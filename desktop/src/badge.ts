@@ -8,6 +8,7 @@ const count = byId<HTMLSpanElement>("count");
 function render(fixes: number) {
   count.textContent = String(fixes);
   badge.dataset.fixes = String(fixes);
+  badge.setAttribute("aria-label", `Show ${fixes} ${fixes === 1 ? "fix" : "fixes"}`);
 }
 
 badge.addEventListener("click", () => {

@@ -94,6 +94,12 @@ impl Platform for MacPlatform {
         unsafe { read_focused_field() }
     }
 
+    fn read_text_field(&self, field: &TextField) -> Option<TextField> {
+        let element = element_for(field.token)?;
+        // SAFETY: the retained element belongs to this field, not current focus.
+        unsafe { read_field(element) }
+    }
+
     fn write_field_text(&self, field: &TextField, text: &str) -> bool {
         if !field.editable {
             return false;
@@ -298,6 +304,13 @@ unsafe fn read_focused_field() -> Option<TextField> {
         // Safari, Mail and other rich text views put the text on a child
         // element; the number is registered on the element that holds it.
         let element = text_subtree(focused.downcast::<AXUIElement>().ok()?);
+        read_field(element)
+    }
+}
+
+unsafe fn read_field(element: CFRetained<AXUIElement>) -> Option<TextField> {
+    // SAFETY: the caller supplies a retained AX element; every attribute is checked.
+    unsafe {
         let role = copy_attribute(&element, "AXRole").and_then(|value| value.downcast::<CFString>().ok());
         let role = role.map(|role| role.to_string()).unwrap_or_default();
         // Secure fields never expose their text; leave them alone.
@@ -380,6 +393,11 @@ unsafe fn ax_range_value(range: CFRange) -> Option<CFRetained<AXValue>> {
 /// the caret at the end. True when the app accepted it.
 unsafe fn write_field(field: &TextField, text: &str) -> bool {
     let Some(element) = element_for(field.token) else { return false };
+    // Refuse a stale replacement before selecting or modifying any text.
+    let current = unsafe { read_field(element.clone()) };
+    if current.as_ref().is_none_or(|current| current.value != field.value) {
+        return false;
+    }
     let string = CFString::from_str(text);
     // SAFETY: the element is the one read for this field; the strings, ranges
     // and values are plain values that outlive each call.

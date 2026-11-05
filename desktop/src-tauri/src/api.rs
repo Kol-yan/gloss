@@ -9,7 +9,7 @@
 //! helpers below are kept for the offline round-trip test only.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
 use reqwest::{StatusCode, redirect};
@@ -259,6 +259,7 @@ impl Client {
     pub async fn proofread(&self, session: &Session, text: &str) -> ApiResult<ProofreadResponse> {
         // The id lets the server answer a retried request from its record.
         let body = serde_json::json!({ "requestId": uuid::Uuid::new_v4().to_string(), "text": text });
+        let started = Instant::now();
         let response = self
             .http
             .post(session.url("api/proofread")?)
@@ -267,8 +268,14 @@ impl Client {
             .timeout(MODEL_TIMEOUT)
             .send()
             .await
-            .map_err(|_| ApiError::Network)?;
-        parse(response).await
+            .map_err(|_| {
+                log::info!("[gloss] proofread: HTTP status=unavailable elapsed_ms={}", started.elapsed().as_millis());
+                ApiError::Network
+            })?;
+        let status = response.status().as_u16();
+        let result = parse(response).await;
+        log::info!("[gloss] proofread: HTTP status={status} elapsed_ms={}", started.elapsed().as_millis());
+        result
     }
 
     /// Records that the learner accepted a suggestion; this is what turns an
@@ -505,6 +512,91 @@ mod tests {
         }
         assert!(error_from_body(StatusCode::UNAUTHORIZED, Some(b"<html>")).is_unauthorized());
         assert!(matches!(error_from_body(StatusCode::BAD_GATEWAY, None), ApiError::BadResponse));
+    }
+
+    #[test]
+    fn proofread_logs_status_and_elapsed_without_text_or_tokens() {
+        use std::io::{Read, Write};
+        use std::sync::Mutex;
+
+        struct ProofreadLog(Mutex<Vec<String>>);
+        impl log::Log for ProofreadLog {
+            fn enabled(&self, _metadata: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                let message = record.args().to_string();
+                if message.starts_with("[gloss] proofread: HTTP status=") {
+                    self.0.lock().unwrap().push(message);
+                }
+            }
+            fn flush(&self) {}
+        }
+        static LOG: ProofreadLog = ProofreadLog(Mutex::new(Vec::new()));
+        log::set_logger(&LOG).expect("test logger");
+        log::set_max_level(log::LevelFilter::Info);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            for status in ["200 OK", "400 Bad Request", "disconnect"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                let (header_end, content_length) = loop {
+                    let read = stream.read(&mut buffer).unwrap();
+                    assert!(read > 0, "request ended before its headers");
+                    request.extend_from_slice(&buffer[..read]);
+                    assert!(request.len() <= 8192, "request exceeded the fixture limit");
+                    if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
+                        let headers = std::str::from_utf8(&request[..end]).unwrap();
+                        let length = headers.lines().find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap())
+                        }).expect("request content length");
+                        break (end + 4, length);
+                    }
+                };
+                assert!(header_end + content_length <= 8192, "body exceeded the fixture limit");
+                while request.len() < header_end + content_length {
+                    let read = stream.read(&mut buffer).unwrap();
+                    assert!(read > 0, "request ended before its body");
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                if status == "disconnect" {
+                    continue;
+                }
+                let body = if status == "200 OK" {
+                    r#"{"textHash":"h","suggestions":[],"quota":{"used":1,"limit":20}}"#
+                } else {
+                    r#"{"error":{"code":"invalid_request","message":"private-response-detail"}}"#
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                ).unwrap();
+            }
+        });
+        let session = Session { server, token: TOKEN.into(), cookie_name: SESSION_COOKIE.into(), owned: true };
+        tauri::async_runtime::block_on(async {
+            let client = Client::new();
+            assert!(client.proofread(&session, "private-request-text").await.is_ok());
+            assert!(matches!(client.proofread(&session, "private-request-text").await, Err(ApiError::Server { .. })));
+            assert!(matches!(client.proofread(&session, "private-request-text").await, Err(ApiError::Network)));
+        });
+        worker.join().unwrap();
+        let entries = LOG.0.lock().unwrap();
+        for status in ["200", "400", "unavailable"] {
+            assert!(entries.iter().any(|line| line.contains(&format!("HTTP status={status} elapsed_ms="))));
+        }
+        for line in entries.iter() {
+            assert!(line.rsplit_once("elapsed_ms=").unwrap().1.parse::<u128>().is_ok());
+            assert!(!line.contains("private-request-text"));
+            assert!(!line.contains("private-response-detail"));
+            assert!(!line.contains(TOKEN));
+        }
     }
 
     /// Talks to a running gloss server:

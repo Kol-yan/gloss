@@ -70,7 +70,7 @@ impl Watcher {
                 // Focus that lands on the same text is not a new check (an app
                 // re-posted the notification); new text counts only after the
                 // learner changed it, which `typed` reports.
-                let same = self.field.as_ref().is_some_and(|field| field.value == value);
+                let same = self.field.as_ref().is_some_and(|field| field.token == token && field.value == value);
                 self.field = Some(Field::new(value, token));
                 if !same && self.worth_checking() {
                     self.due_at = Some(now + DEBOUNCE);
@@ -174,6 +174,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn identical_text_in_another_field_still_needs_its_own_result() {
+        let mut watcher = Watcher::default();
+        let now = Instant::now();
+        watcher.focus(Some(("He go.".into(), 7)), now);
+        watcher.take_due(now + DEBOUNCE);
+        watcher.answered("He go.", 1);
+        assert_eq!(watcher.focus(Some(("He go.".into(), 8)), now + DEBOUNCE),
+            vec![Action::HideBadge, Action::Arm(DEBOUNCE)]);
+    }
+
+    #[test]
     fn waits_for_a_pause_in_typing() {
         let mut watcher = Watcher::default();
         let t0 = Instant::now();
@@ -228,7 +239,7 @@ mod tests {
         watcher.focus(Some(("He go".into(), 3)), t0);
         watcher.take_due(t0 + DEBOUNCE);
         watcher.answered("He go", 1);
-        watcher.focus(Some(("He go".into(), 4)), t0 + Duration::from_secs(5));
+        watcher.focus(Some(("He go".into(), 3)), t0 + Duration::from_secs(5));
         assert!(watcher.take_due(t0 + Duration::from_secs(9)).is_none(), "same text, no second check");
     }
 

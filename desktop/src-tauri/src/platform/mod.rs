@@ -96,6 +96,11 @@ pub trait Platform: Send + Sync {
     fn focused_text_field(&self) -> Option<TextField> {
         None
     }
+    /// Reads the same retained field even while the suggestion panel has focus.
+    /// None means the target is gone or cannot be safely read.
+    fn read_text_field(&self, _field: &TextField) -> Option<TextField> {
+        None
+    }
     /// Writes `text` into the field previously read as `field`, replacing the
     /// whole value or the field's own selection (see `selection`). False when
     /// the app does not accept it.

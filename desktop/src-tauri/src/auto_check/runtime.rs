@@ -245,23 +245,18 @@ fn check(app: &AppHandle) {
     }
     keep_field(&field);
     log::info!("[gloss] as-you-type: checking {} characters", text.chars().count());
-    let Some(fixes) = proofread(&state, &text) else { return };
-    let actions = with_watcher(|watcher| {
-        // The field may already show the answer, or a newer text; then the
-        // watcher keeps its state, but the badge still follows this answer.
-        let current = watcher.field.as_ref().map(|field| (field.value.clone(), field.token));
-        let actions = watcher.answered(&text, fixes);
-        if actions.is_empty() {
-            if fixes == 0 {
-                vec![super::Action::HideBadge]
-            } else if let Some((_, token)) = current {
-                vec![super::Action::ShowBadge { fixes, token }]
-            } else {
-                Vec::new()
-            }
-        } else {
-            actions
+    let checked = match tauri::async_runtime::block_on(crate::check::check_field(&state, &field)) {
+        Ok(checked) => checked,
+        Err(_) => {
+            log::info!("[gloss] as-you-type: check failed");
+            return;
         }
+    };
+    let fixes = checked.fixes();
+    let actions = with_watcher(|watcher| {
+        // Identity matters even when two fields contain the same sentence.
+        // A late response must never paint the new field's badge.
+        answer_field(watcher, field.token, &text, fixes)
     });
     log::info!("[gloss] as-you-type: {} fix(es) for {} characters", fixes, text.chars().count());
     for action in actions {
@@ -269,15 +264,11 @@ fn check(app: &AppHandle) {
     }
 }
 
-/// The same call the panel makes; None when the server could not answer.
-fn proofread(state: &AppState, text: &str) -> Option<usize> {
-    match tauri::async_runtime::block_on(crate::check::proofread_with_recovery(state, text)) {
-        Ok(response) => Some(response.suggestions.len()),
-        Err(error) => {
-            log::info!("[gloss] as-you-type: check failed ({error:?})");
-            None
-        }
+fn answer_field(watcher: &mut Watcher, token: u64, text: &str, fixes: usize) -> Vec<super::Action> {
+    if !watcher.shows(token) {
+        return Vec::new();
     }
+    watcher.answered(text, fixes)
 }
 
 /// The learner clicked the badge: open the panel with the current field.
@@ -341,6 +332,18 @@ pub fn settings_changed(app: &AppHandle) {
 mod tests {
     use super::*;
     use crate::auto_check::{Action, DEBOUNCE};
+
+    #[test]
+    fn late_responses_never_relabel_another_field_or_newer_text() {
+        let mut watcher = Watcher::default();
+        let now = Instant::now();
+        watcher.focus(Some(("He go.".into(), 8)), now);
+        assert!(answer_field(&mut watcher, 7, "He go.", 2).is_empty());
+        assert_eq!(watcher.badge_text(), None);
+        watcher.typed("He went.".into(), now);
+        assert!(answer_field(&mut watcher, 8, "He go.", 2).is_empty());
+        assert_eq!(watcher.badge_text(), None);
+    }
 
     #[test]
     fn repeated_focus_polls_preserve_the_debounce_and_finished_badge() {

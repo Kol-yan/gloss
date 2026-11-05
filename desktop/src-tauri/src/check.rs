@@ -46,11 +46,13 @@ pub enum Source {
     Clipboard,
 }
 
+#[derive(Clone)]
 struct CheckResult {
     text: String,
     response: ProofreadResponse,
     session: Session,
     source: Source,
+    automatic: bool,
 }
 
 #[derive(Default)]
@@ -67,47 +69,108 @@ pub fn view(state: &AppState) -> PanelView {
     lock(&state.panel).view.clone()
 }
 
-/// Opens the panel for a field the automatic checker found fixes in, without
-/// reading the selection again or moving focus.
+/// One completed automatic check. Keeping the field lease pins its identity;
+/// the server hash and exact normalized text identify the checked revision.
+#[derive(Clone)]
+pub struct FieldCheck {
+    field: TextField,
+    text: String,
+    response: ProofreadResponse,
+    session: Session,
+}
+
+impl FieldCheck {
+    fn matches(&self, field: &TextField, session: &Session) -> bool {
+        self.field.token == field.token
+            && self.text == text::normalize(&field.value)
+            && self.session.server == session.server
+            && self.session.token == session.token
+    }
+
+    fn panel_result(&self) -> CheckResult {
+        CheckResult {
+            text: self.text.clone(),
+            response: self.response.clone(),
+            session: self.session.clone(),
+            source: Source::Field { field: self.field.clone(), previous: self.field.value.clone() },
+            automatic: true,
+        }
+    }
+}
+
+/// Shared by the watcher, badge and panel. A cache hit makes no HTTP request.
+pub(crate) async fn check_field(state: &AppState, field: &TextField) -> Result<FieldCheck, crate::api::ApiError> {
+    // A panel refresh can race the watcher's debounce. Serialize and look up
+    // the completed revision again so both consumers share one request.
+    let _request = state.field_check_request.lock().await;
+    if let Some(session) = state.session()
+        && let Some(checked) = lock(&state.field_check).as_ref().filter(|checked| checked.matches(field, &session)).cloned()
+    {
+        return Ok(checked);
+    }
+    let text = text::normalize(&field.value);
+    if text.trim().is_empty() || text::utf16_len(&text) > MAX_TEXT_UTF16 {
+        return Err(crate::api::ApiError::BadResponse);
+    }
+    let (response, session) = proofread_with_session(state, &text).await?;
+    let checked = FieldCheck { field: field.clone(), text, response, session };
+    if state.server() == checked.session.server {
+        *lock(&state.field_check) = Some(checked.clone());
+    }
+    Ok(checked)
+}
+
+impl FieldCheck {
+    pub(crate) fn fixes(&self) -> usize {
+        self.response.suggestions.len()
+    }
+}
+
+fn install_field_result(app: &AppHandle, generation: u64, checked: &FieldCheck) -> bool {
+    let state = app.state::<AppState>();
+    {
+        let mut panel = lock(&state.panel);
+        if panel.generation != generation {
+            return false;
+        }
+        panel.result = Some(checked.panel_result());
+    }
+    set_view(app, generation, PanelView::Ready {
+        text: checked.text.clone(),
+        suggestions: checked.response.suggestions.clone(),
+        quota: checked.response.quota,
+    })
+}
+
+/// Opens the badge's stored result. Only a changed field revision needs a new check.
 pub fn open_field(app: &AppHandle, field: TextField) {
     let state = app.state::<AppState>();
-    let Some(session) = state.session() else { return };
-    let text = field.value.clone();
-    if text.trim().is_empty() {
-        return;
-    }
-    log::info!("[gloss] check: opening the panel for the typed text");
     let generation = next_generation(&state, state.platform.focused_app());
-    let app_handle = app.clone();
+    let app = app.clone();
     thread::spawn(move || {
-        let state = app_handle.state::<AppState>();
-        let result = tauri::async_runtime::block_on(proofread_with_recovery(&state, &text));
-        match result {
-            Ok(response) => {
-                let view = PanelView::Ready {
-                    text: text.clone(),
-                    suggestions: response.suggestions.clone(),
-                    quota: response.quota,
-                };
-                {
-                    let state = app_handle.state::<AppState>();
-                    let mut panel = lock(&state.panel);
-                    if panel.generation != generation {
-                        return;
-                    }
-                    panel.result = Some(CheckResult {
-                        text,
-                        response,
-                        session,
-                        source: Source::Field { field: field.clone(), previous: field.value },
-                    });
+        let state = app.state::<AppState>();
+        let Some(current) = state.platform.read_text_field(&field) else {
+            notice(&app, generation, "Couldn't read this field", "Return to the field and try again.", None);
+            return;
+        };
+        if !set_view(&app, generation, PanelView::Checking { preview: text::preview(&current.value, 140) }) {
+            return;
+        }
+        windows::show_panel(&app);
+        match tauri::async_runtime::block_on(check_field(&state, &current)) {
+            Ok(checked) => {
+                let unchanged = state.platform.read_text_field(&current)
+                    .is_some_and(|now| now.token == current.token && text::normalize(&now.value) == checked.text);
+                if !unchanged {
+                    notice(&app, generation, "The text changed", "Pause typing and open suggestions again.", None);
+                    return;
                 }
-                set_view(&app_handle, generation, view);
-                windows::show_panel(&app_handle);
+                if install_field_result(&app, generation, &checked) {
+                    windows::show_panel(&app);
+                }
             }
             Err(error) => {
-                let origin = app_handle.state::<AppState>().origin();
-                notice(&app_handle, generation, "Couldn't check this text", &error.learner_message(&origin), None);
+                notice(&app, generation, "Couldn't check this text", &error.learner_message(&state.origin()), None);
             }
         }
     });
@@ -151,6 +214,13 @@ pub(crate) async fn proofread_with_recovery(
     state: &AppState,
     text: &str,
 ) -> Result<ProofreadResponse, crate::api::ApiError> {
+    proofread_with_session(state, text).await.map(|(response, _)| response)
+}
+
+async fn proofread_with_session(
+    state: &AppState,
+    text: &str,
+) -> Result<(ProofreadResponse, Session), crate::api::ApiError> {
     let Some(session) = state::working_session(state).await else {
         return Err(crate::api::ApiError::Unauthorized);
     };
@@ -159,9 +229,9 @@ pub(crate) async fn proofread_with_recovery(
             log::info!("[gloss] proofread refused the session; starting a new guest and retrying once");
             state.credentials.delete(&state.origin());
             let Some(fresh) = state::working_session(state).await else { return Err(error) };
-            state.client.proofread(&fresh, text).await
+            state.client.proofread(&fresh, text).await.map(|response| (response, fresh))
         }
-        other => other,
+        other => other.map(|response| (response, session)),
     }
 }
 
@@ -278,7 +348,7 @@ fn run(app: AppHandle, generation: u64) {
                 if panel.generation != generation {
                     return;
                 }
-                panel.result = Some(CheckResult { text, response, session, source });
+                panel.result = Some(CheckResult { text, response, session, source, automatic: false });
             }
             set_view(&app, generation, view);
         }
@@ -338,50 +408,100 @@ pub fn preview(state: &AppState, chosen: &[String]) -> Result<String, String> {
     corrected_text(&result.text, &result.response.suggestions, chosen)
 }
 
-/// Applies every default suggestion to the field the automatic checker read
-/// and returns the written text; used by the manual check and the debug hook.
+/// The debug helper opens the very same result and calls the real panel Apply path.
+/// Changed text is rechecked for review, never automatically applied with old choices.
+#[cfg(debug_assertions)]
 pub fn apply_default_fixes(app: &AppHandle) -> Result<String, String> {
     let state = app.state::<AppState>();
-    let Some(field) = crate::auto_check::runtime::last_field() else { return Err("No field.".into()) };
-    let text = field.value.clone();
-    let result = tauri::async_runtime::block_on(proofread_with_recovery(&state, &text))
-        .map_err(|error| error.learner_message(&state.origin()))?;
-    let chosen: Vec<String> = result
-        .suggestions
-        .iter()
-        .filter(|suggestion| suggestion.category == crate::api::SuggestionCategory::Error && !suggestion.meaning_change)
-        .map(|suggestion| suggestion.id.clone())
-        .collect();
-    let corrected = corrected_text(&text, &result.suggestions, &chosen)?;
-    if !state.platform.write_field_text(&field, &corrected) {
-        return Err("The field did not take the text.".into());
+    let field = crate::auto_check::runtime::last_field().ok_or("No field.")?;
+    let current = state.platform.read_text_field(&field).ok_or("Couldn't read this field.")?;
+    let checked = state.session().and_then(|session| {
+        lock(&state.field_check).as_ref().filter(|checked| checked.matches(&current, &session)).cloned()
+    });
+    let Some(checked) = checked else {
+        open_field(app, current.clone());
+        return Ok(current.value);
+    };
+    let chosen = default_choices(&checked.response.suggestions);
+    let generation = next_generation(&state, state.platform.focused_app());
+    if !install_field_result(app, generation, &checked) {
+        return Err("The check changed. Try again.".into());
     }
-    log::info!("[gloss] apply: {} fixes written through accessibility", chosen.len());
-    Ok(corrected)
+    apply(app, chosen)?;
+    state.platform.read_text_field(&current).map(|field| field.value).ok_or("Couldn't read this field.".into())
+}
+
+fn default_choices(suggestions: &[Suggestion]) -> Vec<String> {
+    let mut picked: Vec<&Suggestion> = Vec::new();
+    let mut ordered: Vec<_> = suggestions.iter().collect();
+    ordered.sort_by_key(|suggestion| suggestion.start);
+    for suggestion in ordered {
+        if suggestion.category == crate::api::SuggestionCategory::Error
+            && !suggestion.meaning_change
+            && !picked.iter().any(|other| suggestion.start < other.end && other.start < suggestion.end)
+        {
+            picked.push(suggestion);
+        }
+    }
+    picked.into_iter().map(|suggestion| suggestion.id.clone()).collect()
+}
+
+enum ApplyPlan {
+    Refresh(TextField),
+    Ready { corrected: String },
+}
+
+/// Both panel Apply and the debug helper pass through this validation.
+/// Never resolve a badge target from whichever window currently has focus.
+fn prepare_apply(platform: &dyn crate::platform::Platform, result: &CheckResult, chosen: &[String]) -> Result<ApplyPlan, String> {
+    if result.automatic {
+        let Source::Field { field, .. } = &result.source else { return Err("No field.".into()) };
+        let current = platform.read_text_field(field).ok_or("Couldn't read this field. Return to it and try again.")?;
+        if current.token != field.token {
+            return Err("The field changed. Return to it and try again.".into());
+        }
+        if text::normalize(&current.value) != result.text {
+            return Ok(ApplyPlan::Refresh(current));
+        }
+    }
+    Ok(ApplyPlan::Ready { corrected: corrected_text(&result.text, &result.response.suggestions, chosen)? })
 }
 
 /// Pastes the corrected text over the selection in the original app and
 /// records the applied suggestions as accepted.
 pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let (original, corrected, focus, session, text_hash) = {
+    let (result, focus, generation) = {
         let panel = lock(&state.panel);
-        let result = panel.result.as_ref().ok_or("Nothing to apply.")?;
-        let corrected = corrected_text(&result.text, &result.response.suggestions, &chosen)?;
-        (result.text.clone(), corrected, panel.focus, result.session.clone(), result.response.text_hash.clone())
+        (panel.result.clone().ok_or("Nothing to apply.")?, panel.focus, panel.generation)
     };
+    let corrected = match prepare_apply(state.platform.as_ref(), &result, &chosen)? {
+        ApplyPlan::Refresh(current) => {
+            open_field(app, current);
+            return Ok(());
+        }
+        ApplyPlan::Ready { corrected } => corrected,
+    };
+    if lock(&state.panel).generation != generation {
+        return Ok(());
+    }
+    let (original, session, text_hash) = (result.text.clone(), result.session.clone(), result.response.text_hash.clone());
     log::info!("[gloss] apply: {} chosen suggestion(s)", chosen.len());
     if corrected == original {
         dismiss(app, true);
         return Ok(());
     }
-    let source = { lock(&state.panel).result.as_ref().map(|result| result.source.clone()) };
+    let source = Some(result.source.clone());
 
     // First route: write into the field itself, with no app switching at all.
     if let Some(Source::Field { field, .. }) = &source
         && state.platform.write_field_text(field, &corrected)
     {
         log::info!("[gloss] apply: wrote the text through accessibility, no app switch");
+        if result.automatic {
+            *lock(&state.field_check) = None;
+            windows::hide_badge(app);
+        }
         end_session(&state);
         windows::hide_panel(app);
         let (chosen_for_log, hash) = (chosen.clone(), text_hash.clone());
@@ -392,6 +512,12 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
             tauri::async_runtime::block_on(record_accepted(&state, &session, &chosen_for_log, &hash));
         });
         return Ok(());
+    }
+    if result.automatic {
+        if let ApplyPlan::Refresh(current) = prepare_apply(state.platform.as_ref(), &result, &chosen)? {
+            open_field(app, current);
+            return Ok(());
+        }
     }
     log::info!("[gloss] apply: the field did not take the text, pasting instead");
     end_session(&state);
@@ -416,9 +542,20 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
         // When the app exposes its whole value, make sure nothing changed in
         // the meantime before pasting over it; a selection copy cannot tell.
         let field_now = platform.focused_text_field();
+        if result.automatic
+            && let Some(now) = field_now.as_ref()
+            && let Source::Field { field, .. } = &result.source
+            && now.token == field.token
+            && text::normalize(&now.value) != original
+        {
+            open_field(&app, now.clone());
+            return;
+        }
         let unchanged = match (&source, &field_now) {
+            (Some(Source::Field { field, previous }), Some(now)) if result.automatic =>
+                automatic_paste_matches(field, now, previous),
             (Some(Source::Field { previous, .. }), Some(now)) => &now.value == previous,
-            (Some(Source::Field { .. }), None) => true,
+            (Some(Source::Field { .. }), None) => !result.automatic,
             _ => platform.selected_text().filter(|current| !current.trim().is_empty())
                 .is_none_or(|current| text::normalize(&current) == original),
         };
@@ -443,9 +580,20 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
             return;
         }
         log::info!("[gloss] apply: pasted the corrected text");
+        if result.automatic {
+            *lock(&state.field_check) = None;
+            windows::hide_badge(&app);
+        }
         tauri::async_runtime::block_on(record_accepted(&state, &session, &chosen, &text_hash));
     });
     Ok(())
+}
+
+// Clipboard fallback must replace the entire checked revision in the same field.
+fn automatic_paste_matches(checked: &TextField, current: &TextField, previous: &str) -> bool {
+    current.token == checked.token
+        && current.value == previous
+        && current.selection == Some((0, text::utf16_len(&current.value)))
 }
 
 pub fn copy(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
@@ -526,7 +674,7 @@ mod tests {
     use super::*;
     use crate::api::SuggestionCategory;
 
-    fn suggestion(id: &str, start: usize, end: usize, original: &str, replacement: &str) -> Suggestion {
+    pub(super) fn suggestion(id: &str, start: usize, end: usize, original: &str, replacement: &str) -> Suggestion {
         Suggestion {
             id: id.into(),
             source: "ai".into(),
@@ -576,3 +724,7 @@ mod tests {
         assert_eq!(serde_json::to_value(PanelView::Idle).unwrap(), serde_json::json!({ "phase": "idle" }));
     }
 }
+
+#[cfg(test)]
+#[path = "check_field_tests.rs"]
+mod field_tests;
