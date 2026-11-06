@@ -11,7 +11,7 @@ const SOURCE_EXTENSION = path.join(ROOT, "extension");
 const HARPER_DIST = path.join(ROOT, "node_modules/harper.js/dist");
 const PUBLIC_FILES = new Set([".js", ".mjs", ".html", ".css", ".json", ".png", ".svg"]);
 
-export type BuildPackageOptions = { outputDirectory?: string; testHarness?: boolean };
+export type BuildPackageOptions = { outputDirectory?: string; testHarness?: boolean; testRuntime?: boolean };
 
 function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
@@ -53,9 +53,11 @@ async function copyRuntimeFiles(source: string, destination: string): Promise<vo
     if (entry.name.startsWith(".")) continue;
     if (entry.isDirectory() && ["store", "packaging", "tests"].includes(entry.name)) continue;
     if (entry.isFile() && /^(README|CHANGELOG)(\.|$)/i.test(entry.name)) continue;
+    if (entry.isFile() && entry.name === "writing-local-checker.js") continue;
     if (entry.isFile() && !PUBLIC_FILES.has(path.extname(entry.name).toLowerCase())) continue;
     const from = path.join(source, entry.name);
     const to = path.join(destination, entry.name);
+    if (entry.isFile() && path.relative(SOURCE_EXTENSION, from) === path.join("content", "checks.js")) continue;
     if (entry.isDirectory()) {
       await mkdir(to, { recursive: true });
       await copyRuntimeFiles(from, to);
@@ -110,9 +112,25 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
       }));
     },
   };
+  const localCheckerAlias: Plugin = {
+    name: "gloss-background-harper-checker",
+    setup(esbuild) {
+      esbuild.onResolve({ filter: /^\.\/writing-local-checker\.js$/ }, (args) => {
+        if (path.resolve(args.importer) !== path.join(SOURCE_EXTENSION, "background.js")) return undefined;
+        return { path: path.join(SOURCE_EXTENSION, "packaging/harper-checker.ts") };
+      });
+    },
+  };
   const results = await Promise.all([
     build({ ...buildOptions, entryPoints: [path.join(SOURCE_EXTENSION, "packaging/writing-api.ts")], format: "iife", outfile: path.join(outputDirectory, "writing-shared.js") }),
-    build({ ...buildOptions, plugins: [browserFsGuard], entryPoints: [path.join(SOURCE_EXTENSION, "packaging/harper-checker.ts")], format: "esm", outfile: path.join(outputDirectory, "writing-local-checker.js") }),
+    build({
+      ...buildOptions,
+      define: { "globalThis.__GLOSS_TEST_RUNTIME__": options.testRuntime ? "true" : "false" },
+      plugins: [browserFsGuard, localCheckerAlias],
+      entryPoints: [path.join(SOURCE_EXTENSION, "background.js")],
+      format: "esm",
+      outfile: path.join(outputDirectory, "background.js"),
+    }),
     ...(options.testHarness
       ? [build({ ...buildOptions, plugins: [browserFsGuard], entryPoints: [path.join(SOURCE_EXTENSION, "packaging/test-service-worker.ts")], format: "esm", outfile: path.join(outputDirectory, "writing-test-worker.js") })]
       : []),
@@ -163,7 +181,10 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
 
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
 if (invokedPath === fileURLToPath(import.meta.url)) {
-  buildExtensionPackage({ testHarness: process.argv.includes("--test-harness") }).then(
+  buildExtensionPackage({
+    testHarness: process.argv.includes("--test-harness"),
+    testRuntime: process.argv.includes("--test-runtime"),
+  }).then(
     (directory) => process.stdout.write(`Extension package: ${directory}\n`),
     (error: unknown) => {
       process.stderr.write(`Extension package failed: ${error instanceof Error ? error.message : "unavailable"}\n`);

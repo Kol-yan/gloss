@@ -32,6 +32,7 @@
       <section aria-labelledby="sign-in-title">
         <h2 id="sign-in-title">Your workspace</h2>
         <p>The extension uses your <span class="brand-word">gloss</span> session in this browser. If you have none yet, open <span class="brand-word">gloss</span> once and it starts one for you.</p>
+        <p class="hint">Connect your own provider key on the <span class="brand-word">gloss</span> website. The extension cannot access or use that key; cloud checks here need hosted access.</p>
       </section>
 
       <section aria-labelledby="checks-title">
@@ -39,6 +40,7 @@
         <label class="check"><input id="checks-enabled" type="checkbox" disabled /> Check my writing in text fields on all sites</label>
         <p class="hint">After you pause typing, the text of the field you are writing in is sent to your <span class="brand-word">gloss</span> server for a cloud check. Each check counts toward your daily allowance. Password and other structured fields are never checked.</p>
         <h3>Sites where checks are off</h3>
+        <p id="off-sites-help" class="hint"></p>
         <ul id="off-sites"></ul>
         <p id="no-off-sites" class="hint">None. Use “Off on this site” in the toolbar popup to add one.</p>
       </section>

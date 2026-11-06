@@ -9,7 +9,12 @@
   const ext = globalThis.browser ?? globalThis.chrome;
   const ui = globalThis.glossUi;
   const highlight = globalThis.glossHighlight;
-  const checks = globalThis.glossChecks;
+  // The legacy checker remains available to adapter regressions but is never
+  // started here: a missing local package must not turn typing into full-text
+  // cloud checks.
+  const checks = globalThis.glossWritingChecks ?? {
+    setEnabled() {}, isEnabled: () => false, unsupportedEditorOnPage: () => null,
+  };
   let pageChecks = { on: false, offHere: false, globalOff: false, isApp: false };
   let checksGeneration = 0;
 

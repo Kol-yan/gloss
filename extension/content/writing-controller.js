@@ -1,0 +1,1465 @@
+// Per-field writing state. The shared reducer is the single source of truth
+// for local, AI, and Learning suggestions shown here and in inline cards.
+(() => {
+  const G = globalThis.GlossWriting;
+  const F = globalThis.glossFields;
+  const Geometry = globalThis.glossGeometry;
+  const ui = globalThis.glossUi;
+  const panel = globalThis.glossPanel;
+  const EMPTY = () => ({ ok: false, error: "unavailable" });
+  if (!G || !F || !Geometry || !ui || !panel || typeof G.createDoc !== "function"
+    || typeof G.editorReducer !== "function" || typeof G.SentenceDetector !== "function") {
+    globalThis.glossWritingChecks = Object.freeze({
+      setEnabled() {},
+      isEnabled: () => false,
+      unsupportedEditorOnPage: () => F?.unsupportedEditorIn?.(document.activeElement)?.name ?? null,
+    });
+    return;
+  }
+
+  const MAX_LOCAL_LENGTH = 6000;
+  const MAX_SENTENCE_LENGTH = 6000;
+  const LOCAL_PAUSE_MS = 280;
+  const DETECT_PAUSE_MS = 800;
+  const MAX_REMOTE_SENTENCES = 8;
+  const MAX_LEARNING_SUGGESTIONS = 2;
+  const fields = new Map();
+  let enabled = false;
+  let listening = false;
+  let sender = async () => EMPTY();
+  let active = null;
+  let fieldSerial = 0;
+  let documentSerial = 0;
+  let generation = 0;
+  let identityGeneration = 0;
+  let statusRequest = 0;
+  let identity = null;
+  let pointer = null;
+  let pointerFrame = 0;
+  let renderFrame = 0;
+  let applyCard = null;
+  let resizeObserver = null;
+  let mutationObserver = null;
+
+  const asElement = (event) => {
+    const path = event?.composedPath?.() ?? [];
+    const first = path.find((node) => node instanceof Element);
+    const target = first ?? event?.target;
+    return target instanceof Element ? target : target?.parentElement ?? null;
+  };
+
+  function identityKey(value) {
+    return value ? JSON.stringify([value.origin, value.learnerId]) : null;
+  }
+
+  function sameIdentity(a, b) {
+    return identityKey(a) !== null && identityKey(a) === identityKey(b);
+  }
+
+  function uniqueId(prefix, serial) {
+    try {
+      const value = globalThis.crypto?.randomUUID?.();
+      if (typeof value === "string" && value) return value;
+    } catch {
+      // Old or insecure sites may not expose randomUUID; local checks still work.
+    }
+    const seed = `${prefix}-${serial}-${Date.now()}-${Math.random()}`;
+    let cursor = 0;
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (marker) => {
+      const random = (seed.charCodeAt(cursor++ % seed.length) + Math.floor(Math.random() * 16)) % 16;
+      return (marker === "x" ? random : (random & 0x3) | 0x8).toString(16);
+    });
+  }
+
+  function diff(before, after) {
+    if (before === after) return null;
+    const common = Math.min(before.length, after.length);
+    let start = 0;
+    while (start < common && before.charCodeAt(start) === after.charCodeAt(start)) start += 1;
+    let oldEnd = before.length;
+    let newEnd = after.length;
+    while (oldEnd > start && newEnd > start
+      && before.charCodeAt(oldEnd - 1) === after.charCodeAt(newEnd - 1)) {
+      oldEnd -= 1;
+      newEnd -= 1;
+    }
+    return { start, oldEnd, newEnd };
+  }
+
+  function moveUntouched(ranges, change) {
+    if (!change) return ranges.map((range) => ({ ...range }));
+    const shift = change.newEnd - change.oldEnd;
+    const moved = [];
+    for (const range of ranges) {
+      if (change.oldEnd <= range.start) moved.push({ start: range.start + shift, end: range.end + shift });
+      else if (change.start >= range.end) moved.push({ ...range });
+      // Any range changed in the middle is dropped rather than guessed.
+    }
+    return moved.filter((range) => range.end > range.start);
+  }
+
+  function mergeRanges(ranges) {
+    const sorted = ranges
+      .filter((range) => Number.isInteger(range.start) && Number.isInteger(range.end) && range.end > range.start)
+      .map((range) => ({ start: range.start, end: range.end }))
+      .sort((a, b) => a.start - b.start || a.end - b.end);
+    const merged = [];
+    for (const range of sorted) {
+      const last = merged.at(-1);
+      if (last && range.start <= last.end) last.end = Math.max(last.end, range.end);
+      else merged.push(range);
+    }
+    return merged;
+  }
+
+  function rangesOverlap(a, b) {
+    return a.start < b.end && b.start < a.end;
+  }
+
+  function sentencesTouched(text, change) {
+    if (!change || !text) return [];
+    const start = change.start;
+    const end = change.newEnd;
+    const sentences = G.splitSentences(text);
+    const touched = sentences.filter((sentence) => end > start
+      ? sentence.start < end && start < sentence.end
+      : sentence.start <= start && start <= sentence.end);
+    return touched.map(({ start: from, end: to }) => ({ start: from, end: to }));
+  }
+
+  function complementRanges(text, included) {
+    const length = text.length;
+    const typed = mergeRanges(included)
+      .map(({ start, end }) => ({ start: Math.max(0, Math.min(length, start)), end: Math.max(0, Math.min(length, end)) }))
+      .filter((range) => range.end > range.start);
+    const excluded = [];
+    let cursor = 0;
+    for (const range of typed) {
+      if (range.start > cursor) excluded.push({ start: cursor, end: range.start });
+      cursor = Math.max(cursor, range.end);
+    }
+    if (cursor < length) excluded.push({ start: cursor, end: length });
+    return excluded;
+  }
+
+  function rangeFullyIncluded(start, end, ranges) {
+    let cursor = start;
+    for (const range of mergeRanges(ranges)) {
+      if (range.end <= cursor) continue;
+      if (range.start > cursor) return false;
+      cursor = Math.max(cursor, range.end);
+      if (cursor >= end) return true;
+    }
+    return cursor >= end;
+  }
+
+  function hasFullyTypedToken(text, sentence, typedRanges) {
+    const slice = text.slice(sentence.start, sentence.end);
+    for (const match of slice.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}]+)*/gu)) {
+      const start = sentence.start + match.index;
+      const end = start + match[0].length;
+      if (rangeFullyIncluded(start, end, typedRanges)) return true;
+    }
+    return false;
+  }
+
+  function subtractRanges(ranges, excluded) {
+    const blocks = mergeRanges(excluded);
+    const result = [];
+    for (const range of mergeRanges(ranges)) {
+      let cursor = range.start;
+      for (const block of blocks) {
+        if (block.end <= cursor) continue;
+        if (block.start >= range.end) break;
+        if (block.start > cursor) result.push({ start: cursor, end: Math.min(block.start, range.end) });
+        cursor = Math.max(cursor, block.end);
+        if (cursor >= range.end) break;
+      }
+      if (cursor < range.end) result.push({ start: cursor, end: range.end });
+    }
+    return mergeRanges(result);
+  }
+
+  function unassistedTypedRanges(state) {
+    const pending = state.pendingApply?.text === state.text ? state.pendingApply.assisted : [];
+    return subtractRanges(state.typedRanges, mergeRanges([...(state.doc?.assisted ?? []), ...pending]));
+  }
+
+  function observePendingApply(state, snapshot, trusted = false, inputType = "") {
+    const pending = state.pendingApply;
+    if (!pending || !snapshot || snapshot.element !== state.element) return;
+    if (snapshot.text !== pending.text) {
+      const change = diff(pending.text, snapshot.text);
+      const touched = sentencesTouched(snapshot.text, change);
+      pending.assisted = G.moveAssistedRanges(pending.text, snapshot.text, pending.assisted);
+      pending.typedRanges = moveUntouched(pending.typedRanges, change);
+      pending.cloudRanges = moveUntouched(pending.cloudRanges, change)
+        .filter((range) => !touched.some((part) => rangesOverlap(range, part)));
+      pending.text = snapshot.text;
+      const isApplyMutation = !pending.mutationObserved && snapshot.text === pending.expectedText;
+      if (isApplyMutation) {
+        pending.assisted = mergeRanges([...pending.assisted, pending.expectedRange]);
+        pending.mutationObserved = true;
+      } else if (trusted && inputTypeAllowed(inputType) && change?.newEnd > change.start) {
+        pending.typedRanges = mergeRanges([...pending.typedRanges, { start: change.start, end: change.newEnd }]);
+        pending.cloudRanges = mergeRanges([...pending.cloudRanges, ...touched]);
+      } else if (trusted && inputTypeAllowed(inputType) && change) {
+        pending.cloudRanges = mergeRanges([...pending.cloudRanges, ...touched]);
+      }
+    }
+    if (pending.mutationObserved && snapshot.text === pending.originalText) {
+      pending.assisted = mergeRanges([...pending.assisted, pending.originalRange]);
+    }
+  }
+
+  function fieldStillValid(state) {
+    if (!enabled || !state || state.removed || state.fieldId === null || !state.element?.isConnected) return false;
+    try {
+      if (state.element.closest?.("[hidden], [aria-hidden='true']")) return false;
+      for (let element = state.element; element; element = element.parentElement) {
+        const style = getComputedStyle(element);
+        if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return false;
+      }
+      return F.resolve(state.element) === state.field;
+    } catch {
+      return false;
+    }
+  }
+
+  function readCurrent(state) {
+    if (!fieldStillValid(state)) {
+      if (state && !state.removed) untrack(state);
+      return null;
+    }
+    try {
+      const snapshot = F.snapshot(state.field);
+      if (snapshot?.element === state.element && typeof snapshot.text === "string") return snapshot;
+    } catch {
+      // A page-owned editor may have changed shape while the request was pending.
+    }
+    untrack(state);
+    return null;
+  }
+
+  function stateFor(target) {
+    if (!(target instanceof Element) || panel.isOwnNode(target) || ui.isOwnNode(target)) return null;
+    let field;
+    try { field = F.resolve(target); } catch { field = null; }
+    if (!field) return null;
+    const existing = fields.get(field.element);
+    if (existing) return fieldStillValid(existing) ? existing : null;
+    const snapshot = F.snapshot(field);
+    if (!snapshot) return null;
+    if (fields.size >= 24) untrack(fields.values().next().value);
+    const state = {
+      element: field.element,
+      field,
+      fieldId: uniqueId("field", ++fieldSerial),
+      documentId: uniqueId("document", ++documentSerial),
+      text: snapshot.text,
+      snapshot,
+      doc: G.createDoc(snapshot.text),
+      typedRanges: [],
+      cloudRanges: [],
+      suggestionsContext: new Map(),
+      analysisStatus: new Map(),
+      analysisQueueGeneration: 0,
+      analysisQueueRunning: false,
+      analysisQueueRequested: false,
+      learningTried: new Set(),
+      remoteLearningCount: 0,
+      learningGeneration: 0,
+      evidenceTried: new Set(),
+      expressions: [],
+      personalKey: identityKey(identity),
+      personalStatus: identity ? "ready" : "unknown",
+      localStatus: "idle",
+      learningStatus: "idle",
+      detector: null,
+      localTimer: 0,
+      composing: null,
+      pendingInput: null,
+      pendingApply: null,
+      applying: false,
+      marks: [],
+      activeTab: "checks",
+      removed: false,
+    };
+    replaceDetector(state);
+    fields.set(field.element, state);
+    resizeObserver?.observe(field.element);
+    return state;
+  }
+
+  function stopDetector(state) {
+    try { state.detector?.stop(); } catch { /* A disabled field must still be cleared. */ }
+  }
+
+  function replaceDetector(state) {
+    try { state.detectorUnsubscribe?.(); } catch { /* Nothing to detach. */ }
+    stopDetector(state);
+    state.detector = new G.SentenceDetector({
+      pauseMs: DETECT_PAUSE_MS,
+      detect: async (sentences) => detectSentences(state, sentences),
+    });
+    state.detectorUnsubscribe = state.detector.subscribe(() => {
+      requestRender();
+      if (state.activeTab === "ai") requestAnalysisQueue(state);
+    });
+  }
+
+  function untrack(state) {
+    if (!state || state.removed) return;
+    state.removed = true;
+    invalidatePanelWork(state);
+    clearTimeout(state.localTimer);
+    stopDetector(state);
+    try { state.detectorUnsubscribe?.(); } catch { /* Nothing to detach. */ }
+    state.detector = null;
+    state.detectorUnsubscribe = null;
+    resizeObserver?.unobserve(state.element);
+    ui.setLines(state, []);
+    if (applyCard?.state === state) closeCard();
+    fields.delete(state.element);
+    if (active === state) {
+      active = null;
+      panel.setField(null);
+    }
+    state.fieldId = null;
+    state.text = "";
+    state.typedRanges = [];
+    state.cloudRanges = [];
+    state.suggestionsContext.clear();
+    state.analysisStatus.clear();
+    state.learningTried.clear();
+    state.remoteLearningCount = 0;
+    state.evidenceTried.clear();
+    state.evidenceIds = [];
+    state.expressions = [];
+    state.doc = G.createDoc("");
+    state.snapshot = null;
+    state.composing = null;
+    state.pendingInput = null;
+    state.pendingApply = null;
+    state.element = null;
+    state.field = null;
+  }
+
+  function eligibleSentences(state) {
+    if (!state.text || !state.cloudRanges.length) return [];
+    return G.detectableSentences(state.text).filter((sentence) => sentence.text.length <= MAX_SENTENCE_LENGTH
+      && state.cloudRanges.some((range) => rangesOverlap(range, sentence)));
+  }
+
+  function heldSentences(state) {
+    return G.splitSentences(state.text)
+      .filter((sentence) => !state.cloudRanges.some((range) => rangesOverlap(range, sentence)))
+      .map(({ start, end }) => ({ start, end }));
+  }
+
+  async function detectSentences(state, sentences) {
+        const expected = identity ? { learnerId: identity.learnerId, origin: identity.origin } : null;
+        const expectedKey = identityKey(expected);
+        const expectedGeneration = identityGeneration;
+        if (!expected || !stateStillBound(state, expectedKey)) return { ok: false, reason: "cancelled" };
+        const snapshot = readCurrent(state);
+        if (!snapshot || snapshot.text !== state.text) return { ok: false, reason: "cancelled" };
+        const eligible = eligibleSentences(state);
+        const selected = sentences.filter((item) => eligible.some((sentence) => sentence.text === item.text));
+        if (!selected.length) return { ok: false, reason: "cancelled" };
+        let answer;
+        try {
+          answer = await sender({ type: "detect", fieldId: state.fieldId, sentences: selected, expectedIdentity: expected });
+        } catch {
+          answer = EMPTY();
+        }
+        if (!stateStillBound(state, expectedKey) || identityGeneration !== expectedGeneration) {
+          return { ok: false, reason: "cancelled" };
+        }
+        if (!answer?.ok) return { ok: false, reason: reasonOf(answer?.error) };
+        if (!responseIdentityMatches(answer, expected)) return { ok: false, reason: "cancelled" };
+        const results = Array.isArray(answer.sentences) ? answer.sentences : answer.results;
+        return {
+          ok: true,
+          results: (Array.isArray(results) ? results : []).map((item) => ({
+            hash: item.hash,
+            scores: {
+              correction: item.needs_correction ?? item.scores?.correction ?? 0,
+              clarity: item.needs_clarity ?? item.scores?.clarity ?? 0,
+              word_choice: item.needs_word_choice ?? item.scores?.word_choice ?? 0,
+            },
+          })),
+        };
+  }
+
+  function reasonOf(error) {
+    if (error === "quota") return "quota";
+    if (error === "unavailable" || error === "paused") return "unavailable";
+    if (error === "busy" || error === "rate_limited") return "busy";
+    if (error === "stale" || error === "signed_out" || error === "settings" || error === "identity") return "cancelled";
+    return "failed";
+  }
+
+  function responseIdentityMatches(answer, expected) {
+    if (!expected) return false;
+    const returned = answer?.identity;
+    return Boolean(returned && typeof returned === "object"
+      && returned.learnerId === expected.learnerId && returned.origin === expected.origin);
+  }
+
+  function stateStillBound(state, key) {
+    return fieldStillValid(state) && identityKey(identity) === key && state.personalKey === key;
+  }
+
+  function rememberEdit(state, snapshot, trusted) {
+    const before = state.text;
+    const after = snapshot.text;
+    if (before === after) {
+      state.snapshot = snapshot;
+      return false;
+    }
+    const change = diff(before, after);
+    const touched = sentencesTouched(after, change);
+    state.typedRanges = moveUntouched(state.typedRanges, change);
+    state.cloudRanges = moveUntouched(state.cloudRanges, change);
+
+    // A supplied replacement invalidates the changed sentence's eligibility,
+    // even when another edit in that sentence was typed earlier this session.
+    state.cloudRanges = state.cloudRanges.filter((range) => !touched.some((part) => rangesOverlap(range, part)));
+    if (trusted) {
+      if (change.newEnd > change.start) {
+        state.typedRanges = mergeRanges([...state.typedRanges, { start: change.start, end: change.newEnd }]);
+      }
+      state.cloudRanges = mergeRanges([...state.cloudRanges, ...touched]);
+    }
+    if (!after) {
+      replaceDetector(state);
+      state.typedRanges = [];
+      state.cloudRanges = [];
+      state.suggestionsContext.clear();
+      state.analysisStatus.clear();
+      state.analysisQueueGeneration += 1;
+      state.learningTried.clear();
+      state.remoteLearningCount = 0;
+      state.evidenceTried.clear();
+      state.documentId = uniqueId("document", ++documentSerial);
+      state.doc = G.createDoc("");
+    } else {
+      state.doc = G.editorReducer(state.doc, { type: "edit", text: after });
+    }
+    state.text = after;
+    state.snapshot = snapshot;
+    state.pendingInput = null;
+    refreshLearningMatches(state);
+    if (state.cloudRanges.length) scheduleDetect(state);
+    else stopDetector(state);
+    requestRender();
+    scheduleLocal(state);
+    if (state.activeTab === "learning") void loadLearning(state);
+    return true;
+  }
+
+  function inputTypeAllowed(type) {
+    if (["insertText", "insertCompositionText", "insertFromComposition", "insertLineBreak", "insertParagraph"].includes(type)) return true;
+    return typeof type === "string" && type.startsWith("delete")
+      && !["deleteByCut", "deleteByDrag"].includes(type);
+  }
+
+  function scheduleLocal(state) {
+    clearTimeout(state.localTimer);
+    state.localTimer = setTimeout(() => {
+      state.localTimer = 0;
+      void runLocal(state);
+    }, LOCAL_PAUSE_MS);
+  }
+
+  function localSlice(state, snapshot) {
+    const text = snapshot.text;
+    if (text.length <= MAX_LOCAL_LENGTH) return { start: 0, text };
+    const caret = F.selectionOffset(state.field, snapshot);
+    if (!Number.isInteger(caret)) return null;
+    const start = Math.max(0, Math.min(text.length - MAX_LOCAL_LENGTH, caret - Math.floor(MAX_LOCAL_LENGTH / 2)));
+    return { start, text: text.slice(start, start + MAX_LOCAL_LENGTH) };
+  }
+
+  async function runLocal(state) {
+    if (!fieldStillValid(state)) return;
+    const snapshot = readCurrent(state);
+    if (!snapshot) return;
+    const slice = localSlice(state, snapshot);
+    if (!slice || !slice.text.trim()) {
+      state.localStatus = "idle";
+      requestRender();
+      return;
+    }
+    const fieldId = state.fieldId;
+    const capturedText = state.text;
+    const capturedGeneration = generation;
+    state.localStatus = "pending";
+    requestRender();
+    let answer;
+    try {
+      answer = await sender({ type: "local-check", fieldId, text: G.normalizeText(slice.text) });
+    } catch {
+      answer = EMPTY();
+    }
+    if (capturedGeneration !== generation || !fieldStillValid(state) || state.fieldId !== fieldId) return;
+    const current = readCurrent(state);
+    if (!current) return;
+    state.localStatus = answer?.ok ? "ready" : answer?.error === "busy" ? "idle" : "unavailable";
+    if (answer?.ok && answer.fieldId === fieldId && answer.text === G.normalizeText(slice.text)
+      && Array.isArray(answer.suggestions)) {
+      const suggestions = answer.suggestions
+        .filter((suggestion) => Number.isInteger(suggestion.start) && Number.isInteger(suggestion.end)
+          && suggestion.start >= 0 && suggestion.end >= suggestion.start && suggestion.end <= slice.text.length)
+        .map((suggestion) => ({
+          ...suggestion,
+          source: "local",
+          start: suggestion.start + slice.start,
+          end: suggestion.end + slice.start,
+        }));
+      state.doc = G.editorReducer(state.doc, {
+        type: "receive", source: "local", forText: capturedText, suggestions,
+      });
+      refreshLearningMatches(state);
+    }
+    requestRender();
+  }
+
+  function scheduleDetect(state) {
+    if (!identity || state.personalKey !== identityKey(identity) || !eligibleSentences(state).length) return;
+    const read = () => {
+      if (!fieldStillValid(state)) return { text: "", localRanges: [], holdRanges: [] };
+      const current = readCurrent(state);
+      if (!current || current.text !== state.text) return { text: "", localRanges: [], holdRanges: [] };
+      return {
+        text: state.text,
+        localRanges: state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning")
+          .map(({ start, end }) => ({ start, end })),
+        holdRanges: heldSentences(state),
+      };
+    };
+    state.detector.schedule(read);
+    requestRender();
+  }
+
+  function flagsFor(state) {
+    try { return state.detector.flagsFor(state.text, heldSentences(state)); } catch { return []; }
+  }
+
+  function learningSuggestions(state) {
+    if (!state.expressions.length || !state.text) return [];
+    const typed = unassistedTypedRanges(state);
+    const matches = G.unassistedMatches(state.text, state.expressions, complementRanges(state.text, typed));
+    return matches
+      .filter((match) => rangeFullyIncluded(match.start, match.end, typed))
+      .map(({ expression, start, end }) => ({
+        id: `learning-local-${expression.id}-${start}-${end}`,
+        source: "local",
+        origin: "learning",
+        category: "expression",
+        start,
+        end,
+        original: state.text.slice(start, end),
+        replacement: expression.text,
+        reason: "You used a phrase from My words.",
+        meaningChange: false,
+        meaning: expression.meaning ?? "",
+        ipa: expression.ipa ?? null,
+      }));
+  }
+
+  function updateLearningSuggestions(state, remoteSuggestions) {
+    if (!state.doc) return;
+    state.doc = G.editorReducer(state.doc, {
+      type: "receiveLearning",
+      forText: state.doc.text,
+      suggestions: [...remoteSuggestions, ...learningSuggestions(state)].slice(0, MAX_LEARNING_SUGGESTIONS),
+    });
+  }
+
+  function refreshLearningMatches(state) {
+    if (!state.doc) return;
+    const remote = state.doc.suggestions.filter((suggestion) => suggestion.origin === "learning" && suggestion.source === "ai");
+    updateLearningSuggestions(state, remote);
+  }
+
+  function normalizedExpressions(answer) {
+    const list = Array.isArray(answer?.expressions) ? answer.expressions : Array.isArray(answer?.words) ? answer.words : [];
+    const result = [];
+    for (const entry of list) {
+      const expression = entry?.expression && typeof entry.expression === "object" ? entry.expression : entry;
+      if (typeof expression?.text !== "string" || !expression.text.trim()) continue;
+      result.push({
+        id: typeof expression.id === "string" && expression.id ? expression.id : `word-${expression.text}`,
+        text: expression.text,
+        meaning: typeof expression.meaning === "string" ? expression.meaning : "",
+        ipa: typeof expression.ipa === "string" ? expression.ipa : null,
+        familiarity: expression.familiarity ?? "new",
+      });
+    }
+    return result;
+  }
+
+  function clearPersonalState(nextIdentity) {
+    identityGeneration += 1;
+    identity = nextIdentity;
+    const key = identityKey(nextIdentity);
+    for (const state of fields.values()) {
+      const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
+      replaceDetector(state);
+      state.cloudRanges = [];
+      state.typedRanges = [];
+      state.suggestionsContext.clear();
+      state.analysisStatus.clear();
+      state.analysisQueueGeneration += 1;
+      state.learningTried.clear();
+      state.remoteLearningCount = 0;
+      state.evidenceTried.clear();
+      state.expressions = [];
+      state.personalKey = key;
+      state.personalStatus = nextIdentity ? "ready" : "signed_out";
+      state.learningStatus = "idle";
+      state.doc = G.createDoc(state.text, locals);
+    }
+    requestRender();
+  }
+
+  function identityFrom(answer) {
+    const returned = answer?.identity && typeof answer.identity === "object" ? answer.identity : answer;
+    if (!answer?.ok || typeof returned?.learnerId !== "string" || !returned.learnerId.trim()
+      || typeof returned?.origin !== "string" || !returned.origin.trim()) return null;
+    return { learnerId: returned.learnerId, origin: returned.origin };
+  }
+
+  async function refreshIdentity(state) {
+    if (!fieldStillValid(state)) return null;
+    const request = ++statusRequest;
+    const enabledGeneration = generation;
+    let answer;
+    try { answer = await sender({ type: "status" }); } catch { answer = EMPTY(); }
+    if (request !== statusRequest || enabledGeneration !== generation || !fieldStillValid(state)) return null;
+    const observed = identityFrom(answer);
+    if (observed) {
+      if (!sameIdentity(identity, observed)) clearPersonalState(observed);
+      state.personalStatus = "ready";
+      state.personalKey = identityKey(observed);
+    } else {
+      // Without a fresh identity, private caches are hidden until they can be
+      // confirmed again. Device-local checks do not depend on this request.
+      if (identity || fields.size) clearPersonalState(null);
+      state.personalStatus = answer?.error === "signed_out" ? "signed_out" : "unavailable";
+      requestRender();
+      return null;
+    }
+    const expected = { learnerId: observed.learnerId, origin: observed.origin };
+    const expectedKey = identityKey(expected);
+    const expectedGeneration = identityGeneration;
+    try {
+      const words = await sender({ type: "words", force: true, expectedIdentity: expected });
+      if (request !== statusRequest || enabledGeneration !== generation || expectedGeneration !== identityGeneration
+        || !fieldStillValid(state) || !sameIdentity(identity, expected)) return null;
+      if (words?.ok && responseIdentityMatches(words, expected)) {
+        state.expressions = normalizedExpressions(words);
+        state.personalStatus = "ready";
+        state.personalKey = expectedKey;
+        refreshLearningMatches(state);
+      } else if (words?.error === "signed_out" || words?.error === "identity") {
+        clearPersonalState(null);
+        state.personalStatus = "signed_out";
+      } else {
+        state.expressions = [];
+        refreshLearningMatches(state);
+        state.personalStatus = "unavailable";
+      }
+    } catch {
+      if (request === statusRequest && expectedGeneration === identityGeneration) {
+        state.expressions = [];
+        refreshLearningMatches(state);
+        state.personalStatus = "unavailable";
+      }
+    }
+    if (sameIdentity(identity, expected) && state.cloudRanges.length) scheduleDetect(state);
+    requestRender();
+    return sameIdentity(identity, expected) ? expected : null;
+  }
+
+  function analysisKey(flag) {
+    return `${identityKey(identity)}\u0000${flag.id}`;
+  }
+
+  function queueAnalyze(state) {
+    if (!isAIViewActive(state) || state.analysisQueueRunning || !identity) return;
+    const queueGeneration = ++state.analysisQueueGeneration;
+    state.analysisQueueRunning = true;
+    void (async () => {
+      try {
+        while (isAIViewActive(state) && state.analysisQueueGeneration === queueGeneration
+          && identity && fieldStillValid(state)) {
+          const next = flagsFor(state).find((flag) => !["pending", "ready", "failed"].includes(state.analysisStatus.get(analysisKey(flag))));
+          if (!next) return;
+          await analyze(state, next, { queueGeneration });
+        }
+      } finally {
+        state.analysisQueueRunning = false;
+        requestRender();
+        const restart = state.analysisQueueRequested || state.analysisQueueGeneration !== queueGeneration;
+        state.analysisQueueRequested = false;
+        if (restart && isAIViewActive(state)) queueAnalyze(state);
+      }
+    })();
+  }
+
+  function requestAnalysisQueue(state) {
+    if (!isAIViewActive(state)) return;
+    if (state.analysisQueueRunning) {
+      state.analysisQueueRequested = true;
+      return;
+    }
+    queueAnalyze(state);
+  }
+
+  async function analyze(state, flag, options = {}) {
+    if (!isAIViewActive(state) || !identity || !flag
+      || !eligibleSentences(state).some((sentence) => sentence.text === flag.text)) return;
+    const expected = { learnerId: identity.learnerId, origin: identity.origin };
+    const expectedKey = identityKey(expected);
+    const expectedGeneration = identityGeneration;
+    const snapshot = readCurrent(state);
+    if (!snapshot || state.text.slice(flag.start, flag.end) !== flag.text) return;
+    const key = analysisKey(flag);
+    const previous = state.analysisStatus.get(key);
+    if (previous === "pending" || previous === "ready" || (previous === "failed" && options.retry !== true)) return;
+    if (options.queueGeneration !== undefined
+      && (state.activeTab !== "ai" || state.analysisQueueGeneration !== options.queueGeneration)) return;
+    state.analysisStatus.set(key, "pending");
+    state.learningStatus = "idle";
+    requestRender();
+    let answer;
+    try {
+      answer = await sender({ type: "analyze", fieldId: state.fieldId, text: flag.text, expectedIdentity: expected });
+    } catch {
+      answer = EMPTY();
+    }
+    if (!fieldStillValid(state) || !sameIdentity(identity, expected) || expectedGeneration !== identityGeneration) return;
+    const current = readCurrent(state);
+    if (!current || current.text.slice(flag.start, flag.end) !== flag.text || !answer?.ok
+      || !responseIdentityMatches(answer, expected) || typeof answer.contextToken !== "string"
+      || !answer.contextToken || typeof answer.textHash !== "string" || !Array.isArray(answer.suggestions)) {
+      state.analysisStatus.set(key, "failed");
+      requestRender();
+      return false;
+    }
+    const suggestions = answer.suggestions.map((suggestion) => ({
+      ...suggestion,
+      source: "ai",
+      start: suggestion.start + flag.start,
+      end: suggestion.end + flag.start,
+    }));
+    state.doc = G.editorReducer(state.doc, {
+      type: "receiveSentence", sentenceText: flag.text, start: flag.start, end: flag.end, suggestions,
+    });
+    for (const suggestion of suggestions) {
+      state.suggestionsContext.set(suggestion.id, {
+        fieldId: state.fieldId,
+        textHash: answer.textHash,
+        contextToken: answer.contextToken,
+        identityKey: expectedKey,
+      });
+    }
+    state.analysisStatus.set(key, "ready");
+    try { state.detector.markHandled(flag.id); } catch { /* The suggestion still appears in the AI tab. */ }
+    requestRender();
+    return true;
+  }
+
+  function eligibleEvidenceSentences(state) {
+    const eligible = eligibleSentences(state);
+    return eligible.slice(0, MAX_REMOTE_SENTENCES);
+  }
+
+  async function sendEvidence(state, expected, viewGeneration) {
+    if (!state.typedRanges.length || !sameIdentity(identity, expected)
+      || !learningViewStillActive(state, viewGeneration)) return;
+    const expectedKey = identityKey(expected);
+    const identityEpochAtStart = identityGeneration;
+    const snapshot = readCurrent(state);
+    if (!snapshot || snapshot.text !== state.text) return;
+    if (state.text.length <= MAX_LOCAL_LENGTH) {
+      const typedOnly = unassistedTypedRanges(state);
+      if (!typedOnly.length || !hasFullyTypedToken(state.text, { start: 0, end: state.text.length }, typedOnly)) return;
+      const key = `${expectedKey}\u0000${state.documentId}\u0000${state.text}`;
+      if (state.evidenceTried.has(key)) return;
+      state.evidenceTried.add(key);
+      if (!learningViewStillActive(state, viewGeneration) || !sameIdentity(identity, expected)) return;
+      try {
+        const answer = await sender({
+          type: "writing-evidence", fieldId: state.fieldId, documentId: state.documentId,
+          text: state.text, assistedRanges: complementRanges(state.text, typedOnly), expectedIdentity: expected,
+        });
+        if (learningViewStillActive(state, viewGeneration) && sameIdentity(identity, expected) && identityGeneration === identityEpochAtStart
+          && answer?.ok && responseIdentityMatches(answer, expected)) state.evidenceIds = answer.expressionIds ?? [];
+      } catch { /* Evidence is optional; no writing state is changed on failure. */ }
+      return;
+    }
+    for (const sentence of eligibleEvidenceSentences(state)) {
+      if (!learningViewStillActive(state, viewGeneration) || !sameIdentity(identity, expected)) return;
+      const typedOnly = unassistedTypedRanges(state);
+      if (!hasFullyTypedToken(state.text, sentence, typedOnly)) continue;
+      const key = `${expectedKey}\u0000${state.documentId}\u0000${sentence.start}\u0000${sentence.text}`;
+      if (state.evidenceTried.has(key)) continue;
+      state.evidenceTried.add(key);
+      const typed = typedOnly
+        .filter((range) => rangesOverlap(range, sentence))
+        .map((range) => ({ start: Math.max(range.start, sentence.start) - sentence.start, end: Math.min(range.end, sentence.end) - sentence.start }));
+      try {
+        const answer = await sender({
+          type: "writing-evidence", fieldId: state.fieldId, documentId: state.documentId,
+          text: sentence.text, assistedRanges: complementRanges(sentence.text, typed), expectedIdentity: expected,
+        });
+        if (!learningViewStillActive(state, viewGeneration) || !sameIdentity(identity, expected)
+          || identityGeneration !== identityEpochAtStart) return;
+        if (answer?.ok && responseIdentityMatches(answer, expected)) state.evidenceIds = answer.expressionIds ?? [];
+      } catch { /* Continue only while the same field and learner still own this text. */ }
+    }
+  }
+
+  function appendLearning(state, range, suggestions) {
+    const keptRemote = state.doc.suggestions.filter((item) => item.origin === "learning" && item.source === "ai"
+      && !(item.start < range.end && range.start < item.end));
+    const remote = suggestions.filter((item) => item.origin === "learning" && item.source === "ai");
+    updateLearningSuggestions(state, [...keptRemote, ...remote]);
+  }
+
+  async function loadLearning(state) {
+    if (state.applying) {
+      state.learningStatus = "pending";
+      requestRender();
+      return;
+    }
+    if (!isLearningViewActive(state)) return;
+    const viewGeneration = ++state.learningGeneration;
+    state.learningStatus = "pending";
+    requestRender();
+    const expected = await refreshIdentity(state);
+    if (!learningViewStillActive(state, viewGeneration)) return;
+    if (!expected || !sameIdentity(identity, expected)) {
+      state.learningStatus = "unavailable";
+      requestRender();
+      return;
+    }
+    await sendEvidence(state, expected, viewGeneration);
+    if (!learningViewStillActive(state, viewGeneration)) return;
+    const expectedKey = identityKey(expected);
+    const identityEpochAtStart = identityGeneration;
+    const snapshot = readCurrent(state);
+    if (!snapshot) return;
+    if (state.remoteLearningCount >= MAX_LEARNING_SUGGESTIONS) {
+      state.learningStatus = "ready";
+      requestRender();
+      return;
+    }
+    const typedOnly = unassistedTypedRanges(state);
+    const sentences = eligibleEvidenceSentences(state).filter((sentence) => sentence.text.length <= MAX_SENTENCE_LENGTH
+      && hasFullyTypedToken(state.text, sentence, typedOnly));
+    let anyFailure = false;
+    let anyRequest = false;
+    for (const sentence of sentences) {
+      if (!learningViewStillActive(state, viewGeneration)) return;
+      if (state.remoteLearningCount >= MAX_LEARNING_SUGGESTIONS) break;
+      const key = `${expectedKey}\u0000${state.fieldId}\u0000${sentence.start}\u0000${sentence.text}`;
+      if (state.learningTried.has(key)) continue;
+      state.learningTried.add(key);
+      anyRequest = true;
+      let answer;
+      try {
+        answer = await sender({ type: "learning", fieldId: state.fieldId, text: sentence.text, expectedIdentity: expected });
+      } catch {
+        answer = EMPTY();
+      }
+      if (!fieldStillValid(state) || !sameIdentity(identity, expected) || identityEpochAtStart !== identityGeneration) return;
+      const current = readCurrent(state);
+      if (!current || current.text.slice(sentence.start, sentence.end) !== sentence.text) continue;
+      if (!answer?.ok || !responseIdentityMatches(answer, expected) || !Array.isArray(answer.suggestions)
+        || typeof answer.contextToken !== "string" || !answer.contextToken
+        || typeof answer.textHash !== "string") {
+        anyFailure = true;
+        continue;
+      }
+      const remaining = Math.max(0, MAX_LEARNING_SUGGESTIONS - state.remoteLearningCount);
+      const eligible = answer.suggestions.filter((suggestion) => Number.isInteger(suggestion.start)
+        && Number.isInteger(suggestion.end) && suggestion.start >= 0 && suggestion.end > suggestion.start
+        && suggestion.end <= sentence.text.length
+        && sentence.text.slice(suggestion.start, suggestion.end) === suggestion.original
+        && rangeFullyIncluded(sentence.start + suggestion.start, sentence.start + suggestion.end, unassistedTypedRanges(state)));
+      const suggestions = eligible.slice(0, remaining).map((suggestion) => ({
+        ...suggestion,
+        source: "ai",
+        origin: "learning",
+        category: "expression",
+        start: suggestion.start + sentence.start,
+        end: suggestion.end + sentence.start,
+      }));
+      appendLearning(state, { start: sentence.start, end: sentence.end }, suggestions);
+      state.remoteLearningCount += suggestions.length;
+      for (const suggestion of suggestions) {
+        state.suggestionsContext.set(suggestion.id, {
+          fieldId: state.fieldId,
+          textHash: answer.textHash,
+          contextToken: answer.contextToken,
+          identityKey: expectedKey,
+        });
+      }
+    }
+    if (!learningViewStillActive(state, viewGeneration) || !sameIdentity(identity, expected)
+      || identityEpochAtStart !== identityGeneration) return;
+    state.learningStatus = anyFailure ? "failed" : anyRequest ? "ready" : state.expressions.length ? "ready" : "idle";
+    refreshLearningMatches(state);
+    requestRender();
+  }
+
+  function isAIViewActive(state) {
+    return Boolean(enabled && state && active === state && state.activeTab === "ai"
+      && panel.isOpen() && fieldStillValid(state));
+  }
+
+  function isLearningViewActive(state) {
+    return Boolean(enabled && state && active === state && state.activeTab === "learning"
+      && panel.isOpen() && fieldStillValid(state));
+  }
+
+  function learningViewStillActive(state, viewGeneration) {
+    return isLearningViewActive(state) && state.learningGeneration === viewGeneration;
+  }
+
+  function invalidatePanelWork(state) {
+    if (!state) return;
+    state.analysisQueueGeneration += 1;
+    state.analysisQueueRequested = false;
+    state.learningGeneration += 1;
+  }
+
+  function updatePanel(state) {
+    if (!state || !fieldStillValid(state)) return;
+    const flags = flagsFor(state).map((flag) => {
+      const status = state.analysisStatus.get(analysisKey(flag));
+      return { ...flag, busy: status === "pending", failed: status === "failed" };
+    });
+    const all = state.doc.suggestions;
+    const counts = G.railIndicators(all, flags.length, 0);
+    const tab = state.activeTab;
+    const suggestions = all.filter((suggestion) => G.tabForSuggestion(suggestion) === tab);
+    let status = "";
+    if (state.localStatus === "pending") status = "Checking this field on your device…";
+    else if (tab === "checks" && state.localStatus === "unavailable") status = "Device-local checks are unavailable right now.";
+    else if (tab === "ai" && state.detector.getStatus() === "scanning") status = "Checking changed sentences…";
+    else if (tab === "ai" && state.detector.getStatus() === "quota") status = "Today's automatic checking allowance is used up.";
+    else if (tab === "ai" && state.detector.getStatus() === "unavailable") status = "AI checks are unavailable. Local checks still work.";
+    else if (tab === "learning" && state.learningStatus === "pending") status = "Looking for matches in changed sentences…";
+    else if (tab === "learning" && state.learningStatus === "failed") status = "Learning suggestions are unavailable right now.";
+    else if (tab !== "checks" && state.personalStatus === "signed_out") status = "Open gloss in this browser to use your workspace and My words.";
+    else if (tab !== "checks" && state.personalStatus === "unavailable") status = "Your workspace could not be checked. Device-local checks still work.";
+    const empty = tab === "checks"
+      ? "No local suggestions on this field."
+      : tab === "ai"
+        ? "AI flags appear only for sentences changed by typing in this session."
+        : "Type a word or phrase in this field to find matches from My words.";
+    panel.render({
+      tab,
+      counts,
+      suggestions,
+      flags: tab === "ai" ? flags : [],
+      status,
+      empty: suggestions.length || (tab === "ai" && flags.length) ? "" : empty,
+      canUndo: G.canUndo?.(state.doc) === true,
+    }, {
+      onOpen: () => {
+        void refreshIdentity(state).then((current) => {
+          if (current && isAIViewActive(state)) requestAnalysisQueue(state);
+        });
+      },
+      onClose: () => {
+        invalidatePanelWork(state);
+        if (applyCard?.state === state) closeCard();
+      },
+      onTab: (next) => {
+        const previous = state.activeTab;
+        if (previous !== next) invalidatePanelWork(state);
+        state.activeTab = next;
+        requestRender();
+        if (next === "learning") void loadLearning(state);
+        else if (next === "ai") {
+          void refreshIdentity(state).then((current) => {
+            if (current && isAIViewActive(state)) requestAnalysisQueue(state);
+          });
+        }
+      },
+      onApply: (id) => void applySuggestion(state, id),
+      onDismiss: (id) => dismissSuggestion(state, id),
+      onAnalyze: (flag) => void analyze(state, flag, {
+        retry: state.analysisStatus.get(analysisKey(flag)) === "failed",
+      }),
+      onDismissFlag: (id) => {
+        try { state.detector.markHandled(id); } catch { /* The tab remains usable. */ }
+        requestRender();
+      },
+    });
+  }
+
+  function measureState(state) {
+    if (!fieldStillValid(state)) return [];
+    const marks = [];
+    for (const suggestion of state.doc.suggestions) {
+      if (suggestion.origin === "learning") continue;
+      const rects = Geometry.measure(state.field, state.snapshot, suggestion);
+      if (rects?.length) marks.push({ suggestion, rects });
+    }
+    return marks;
+  }
+
+  function requestRender() {
+    if (renderFrame) return;
+    renderFrame = requestAnimationFrame(render);
+  }
+
+  function render() {
+    renderFrame = 0;
+    for (const state of [...fields.values()]) {
+      if (!fieldStillValid(state)) {
+        untrack(state);
+        continue;
+      }
+      state.marks = enabled ? measureState(state) : [];
+      ui.setLines(state, state.marks.flatMap((mark) => mark.rects.map((rect) => ({ rect, category: mark.suggestion.category }))));
+    }
+    if (applyCard && !applyCard.state.marks.some((mark) => mark.suggestion.id === applyCard.suggestion.id)) closeCard();
+    if (active && panel.isOpen()) updatePanel(active);
+    panel.position?.();
+  }
+
+  function hitTest(x, y) {
+    for (const state of fields.values()) {
+      if (!fieldStillValid(state)) continue;
+      for (const mark of state.marks) {
+        for (const rect of mark.rects) {
+          if (x >= rect.left - 2 && x <= rect.left + Math.max(rect.width, 6) + 2
+            && y >= rect.top - 2 && y <= rect.bottom + 3) return { state, suggestion: mark.suggestion, rect };
+        }
+      }
+    }
+    return null;
+  }
+
+  function closeCard() {
+    applyCard = null;
+    ui.hideCard();
+  }
+
+  function openCard(state, suggestion, rect) {
+    if (!fieldStillValid(state) || suggestion.origin === "learning") return;
+    if (applyCard?.suggestion.id === suggestion.id && applyCard.state === state) return;
+    applyCard = { state, suggestion };
+    ui.showCard(rect, suggestion, {
+      apply: () => void applySuggestion(state, suggestion.id),
+      dismiss: () => dismissSuggestion(state, suggestion.id),
+      hover: () => undefined,
+    });
+  }
+
+  function onPointerMove(event) {
+    if (!fields.size || panel.isOwnNode(asElement(event)) || ui.isOwnNode(asElement(event))) return;
+    pointer = { x: event.clientX, y: event.clientY };
+    if (!pointerFrame) pointerFrame = requestAnimationFrame(() => {
+      pointerFrame = 0;
+      if (!pointer) return;
+      const hit = hitTest(pointer.x, pointer.y);
+      if (hit) openCard(hit.state, hit.suggestion, hit.rect);
+    });
+  }
+
+  function onPointerUp(event) {
+    const target = asElement(event);
+    if (!target || panel.isOwnNode(target) || ui.isOwnNode(target)) return;
+    const state = stateFor(target);
+    if (!state) return;
+    const snapshot = readCurrent(state);
+    if (!snapshot) return;
+    const offset = F.selectionOffset(state.field, snapshot);
+    if (!Number.isInteger(offset)) return;
+    const suggestion = state.doc.suggestions.find((item) => item.start <= offset && offset <= item.end);
+    const mark = suggestion && state.marks.find((item) => item.suggestion.id === suggestion.id);
+    if (mark) openCard(state, suggestion, mark.rects[0]);
+  }
+
+  function sendDecision(state, suggestion, decision, context) {
+    if (suggestion.source !== "ai" || !context || !fieldStillValid(state) || !identity
+      || context.fieldId !== state.fieldId || context.identityKey !== identityKey(identity)
+      || !context.contextToken || !context.textHash) return;
+    const expected = { learnerId: identity.learnerId, origin: identity.origin };
+    const generationAtSend = identityGeneration;
+    void Promise.resolve(sender({
+      type: "decide",
+      id: suggestion.id,
+      decision,
+      textHash: context.textHash,
+      fieldId: context.fieldId,
+      contextToken: context.contextToken,
+      expectedIdentity: expected,
+    })).then(() => {
+      if (!fieldStillValid(state) || identityGeneration !== generationAtSend || !sameIdentity(identity, expected)) return;
+      state.suggestionsContext.delete(suggestion.id);
+    }, () => undefined);
+  }
+
+  function dismissSuggestion(state, id) {
+    if (!fieldStillValid(state)) return;
+    const suggestion = state.doc.suggestions.find((item) => item.id === id);
+    if (!suggestion) return;
+    const context = state.suggestionsContext.get(id);
+    state.doc = G.editorReducer(state.doc, { type: "dismiss", id });
+    state.suggestionsContext.delete(id);
+    if (applyCard?.suggestion.id === id) closeCard();
+    sendDecision(state, suggestion, "rejected", context);
+    requestRender();
+  }
+
+  async function applySuggestion(state, id) {
+    if (!fieldStillValid(state) || state.applying) return;
+    let suggestion = state.doc.suggestions.find((item) => item.id === id);
+    if (!suggestion || suggestion.origin === "learning" || suggestion.category === "expression") return;
+    let context = state.suggestionsContext.get(id);
+    if (suggestion.source === "ai") {
+      if (!context?.identityKey) return;
+      const confirmed = await refreshIdentity(state);
+      if (!confirmed || identityKey(confirmed) !== context.identityKey || !fieldStillValid(state)) return;
+      suggestion = state.doc.suggestions.find((item) => item.id === id);
+      if (!suggestion || suggestion.source !== "ai" || suggestion.origin === "learning"
+        || state.suggestionsContext.get(id) !== context) return;
+    }
+    const before = readCurrent(state);
+    if (!before || before.text !== state.doc.text
+      || before.text.slice(suggestion.start, suggestion.end) !== suggestion.original) return;
+    context = state.suggestionsContext.get(id);
+    const expected = before.text.slice(0, suggestion.start) + suggestion.replacement + before.text.slice(suggestion.end);
+    const pendingApply = {
+      text: before.text,
+      originalText: before.text,
+      expectedText: expected,
+      expectedRange: { start: suggestion.start, end: suggestion.start + suggestion.replacement.length },
+      originalRange: { start: suggestion.start, end: suggestion.end },
+      assisted: [],
+      typedRanges: state.typedRanges.map((range) => ({ ...range })),
+      cloudRanges: state.cloudRanges.map((range) => ({ ...range })),
+      mutationObserved: false,
+      identityGeneration,
+    };
+    state.pendingApply = pendingApply;
+    state.applying = true;
+    let result;
+    try {
+      const applying = F.apply(state.field, before, {
+        start: suggestion.start, end: suggestion.end,
+        original: suggestion.original, replacement: suggestion.replacement,
+      });
+      const immediate = readCurrent(state);
+      if (immediate) observePendingApply(state, immediate);
+      result = await applying;
+    } catch {
+      result = { ok: false, reason: "rejected" };
+    } finally {
+      state.applying = false;
+    }
+    if (!fieldStillValid(state)) return;
+    const after = readCurrent(state);
+    if (!after) return;
+    observePendingApply(state, after);
+    if (!result?.ok || after.text !== expected || result.snapshot?.text !== expected) {
+      if (after.text !== state.text) rememberEdit(state, after, false);
+      if (pendingApply.mutationObserved) {
+        state.doc = {
+          ...state.doc,
+          assisted: mergeRanges([...state.doc.assisted, ...pendingApply.assisted]),
+        };
+      }
+      state.typedRanges = pendingApply.identityGeneration === identityGeneration
+        ? pendingApply.typedRanges
+        : [];
+      state.cloudRanges = pendingApply.identityGeneration === identityGeneration
+        ? pendingApply.cloudRanges
+        : [];
+      state.pendingApply = null;
+      state.pendingInput = null;
+      refreshLearningMatches(state);
+      requestRender();
+      if (state.activeTab === "learning") void loadLearning(state);
+      return;
+    }
+    const next = G.editorReducer(state.doc, { type: "apply", id });
+    if (next.text !== after.text) {
+      rememberEdit(state, after, false);
+      state.pendingApply = null;
+      return;
+    }
+    state.typedRanges = pendingApply.identityGeneration === identityGeneration
+      ? pendingApply.typedRanges
+      : [];
+    state.cloudRanges = pendingApply.identityGeneration === identityGeneration
+      ? pendingApply.cloudRanges
+      : [];
+    state.doc = next;
+    state.pendingApply = null;
+    state.text = after.text;
+    state.snapshot = after;
+    state.suggestionsContext.delete(id);
+    closeCard();
+    refreshLearningMatches(state);
+    if (context) sendDecision(state, suggestion, "accepted", context);
+    if (state.cloudRanges.length) scheduleDetect(state);
+    scheduleLocal(state);
+    requestRender();
+    if (state.activeTab === "learning") void loadLearning(state);
+  }
+
+  function activate(state, { refresh = true, local = true } = {}) {
+    if (!state || !fieldStillValid(state)) return;
+    if (active !== state) {
+      if (active) {
+        invalidatePanelWork(active);
+        stopDetector(active);
+      }
+      closeCard();
+      active = state;
+      panel.setField(state.element);
+    }
+    ui.setNotice(null);
+    updatePanel(state);
+    if (refresh) {
+      void refreshIdentity(state).then((current) => {
+        if (!current || active !== state || !fieldStillValid(state)) return;
+        if (state.activeTab === "ai" && panel.isOpen()) requestAnalysisQueue(state);
+        if (state.activeTab === "learning" && panel.isOpen()) void loadLearning(state);
+      });
+    }
+    if (local) scheduleLocal(state);
+  }
+
+  function onFocus(event) {
+    const target = asElement(event);
+    if (!target || panel.isOwnNode(target) || ui.isOwnNode(target)) return;
+    const unsupported = F.unsupportedEditorIn(target);
+    if (unsupported) {
+      if (active) stopDetector(active);
+      active = null;
+      closeCard();
+      panel.setField(null);
+      ui.setNotice("writing");
+      return;
+    }
+    const state = stateFor(target);
+    if (!state) {
+      if (active) stopDetector(active);
+      active = null;
+      panel.setField(null);
+      ui.setNotice(null);
+      return;
+    }
+    activate(state);
+  }
+
+  function onFocusOut(event) {
+    if (panel.isOwnNode(asElement(event)) || ui.isOwnNode(asElement(event))) return;
+    setTimeout(() => {
+      if (!enabled || panel.isOwnNode(document.activeElement)) return;
+      let next = null;
+      try { next = F.resolve(document.activeElement); } catch { next = null; }
+      if (next) {
+        const state = fields.get(next.element);
+        if (state) { activate(state); return; }
+      }
+      if (active) stopDetector(active);
+      active = null;
+      closeCard();
+      panel.setField(null);
+      ui.setNotice(null);
+    }, 0);
+  }
+
+  function onBeforeInput(event) {
+    const target = asElement(event);
+    if (!target || panel.isOwnNode(target) || ui.isOwnNode(target)) return;
+    const state = stateFor(target);
+    if (!state || state.composing) return;
+    state.pendingInput = { type: event.inputType, trusted: event.isTrusted === true };
+  }
+
+  function onInput(event) {
+    const target = asElement(event);
+    if (!target || panel.isOwnNode(target) || ui.isOwnNode(target)) return;
+    const state = stateFor(target);
+    if (!state) return;
+    if (state.applying) {
+      const snapshot = readCurrent(state);
+      if (!snapshot) return;
+      const prior = state.pendingInput;
+      const type = typeof event.inputType === "string" && event.inputType ? event.inputType : prior?.type;
+      const trusted = event.isTrusted === true || (prior?.trusted === true && event.isTrusted !== false);
+      observePendingApply(state, snapshot, trusted, type);
+      state.pendingInput = null;
+      return;
+    }
+    activate(state, { refresh: false, local: false });
+    const snapshot = readCurrent(state);
+    if (!snapshot) return;
+    if (state.composing || event.isComposing === true) {
+      if (state.composing) state.composing.latest = snapshot;
+      return;
+    }
+    const prior = state.pendingInput;
+    const type = typeof event.inputType === "string" && event.inputType ? event.inputType : prior?.type;
+    const trusted = event.isTrusted === true || (prior?.trusted === true && event.isTrusted !== false);
+    rememberEdit(state, snapshot, trusted && inputTypeAllowed(type));
+  }
+
+  function onCompositionStart(event) {
+    const target = asElement(event);
+    if (!target || panel.isOwnNode(target) || ui.isOwnNode(target)) return;
+    const state = stateFor(target);
+    if (!state || state.applying) return;
+    activate(state, { refresh: false, local: false });
+    const snapshot = readCurrent(state);
+    if (!snapshot) return;
+    state.composing = { before: snapshot.text, trusted: event.isTrusted === true, latest: snapshot };
+    state.pendingInput = null;
+  }
+
+  function onCompositionEnd(event) {
+    const target = asElement(event);
+    const state = target && fields.get(F.resolve(target)?.element);
+    if (!state?.composing) return;
+    const composition = state.composing;
+    if (event.isTrusted !== true) composition.trusted = false;
+    setTimeout(() => {
+      if (!fieldStillValid(state) || state.composing !== composition) return;
+      const snapshot = readCurrent(state);
+      if (!snapshot) return;
+      const trusted = composition.trusted && snapshot.text !== composition.before;
+      state.composing = null;
+      rememberEdit(state, snapshot, trusted);
+    }, 0);
+  }
+
+  function onKeyDown(event) {
+    const target = asElement(event);
+    if (event.key === "Escape" && applyCard && !panel.isOwnNode(target) && !ui.isOwnNode(target)) closeCard();
+  }
+
+  function onScroll() {
+    requestRender();
+  }
+
+  function mutationIsOurs(node) {
+    return panel.isOwnNode(node) || ui.isOwnNode(node);
+  }
+
+  function onMutations(records) {
+    let pageChanged = false;
+    for (const record of records) {
+      if (mutationIsOurs(record.target)) continue;
+      if (record.type === "attributes") {
+        const state = fields.get(record.target);
+        if (state && !fieldStillValid(state)) untrack(state);
+        pageChanged = true;
+        continue;
+      }
+      const nodes = [...record.addedNodes, ...record.removedNodes];
+      if (nodes.some((node) => !(node instanceof Element) || !mutationIsOurs(node))) pageChanged = true;
+    }
+    for (const state of [...fields.values()]) {
+      if (!state.element?.isConnected || !fieldStillValid(state)) untrack(state);
+    }
+    if (pageChanged) requestRender();
+  }
+
+  function startListeners() {
+    if (listening) return;
+    listening = true;
+    document.addEventListener("focusin", onFocus, true);
+    document.addEventListener("focusout", onFocusOut, true);
+    document.addEventListener("beforeinput", onBeforeInput, true);
+    document.addEventListener("input", onInput, true);
+    document.addEventListener("compositionstart", onCompositionStart, true);
+    document.addEventListener("compositionend", onCompositionEnd, true);
+    document.addEventListener("pointermove", onPointerMove, true);
+    document.addEventListener("pointerup", onPointerUp, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
+    resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => requestRender()) : null;
+    mutationObserver = typeof MutationObserver === "function" ? new MutationObserver(onMutations) : null;
+    mutationObserver?.observe(document.documentElement, {
+      attributes: true, childList: true, subtree: true,
+      attributeFilter: ["type", "data-gloss", "data-gramm", "data-enable-grammarly", "spellcheck", "autocomplete", "readonly", "disabled", "contenteditable", "hidden", "class", "style"],
+    });
+  }
+
+  function stopListeners() {
+    if (!listening) return;
+    listening = false;
+    document.removeEventListener("focusin", onFocus, true);
+    document.removeEventListener("focusout", onFocusOut, true);
+    document.removeEventListener("beforeinput", onBeforeInput, true);
+    document.removeEventListener("input", onInput, true);
+    document.removeEventListener("compositionstart", onCompositionStart, true);
+    document.removeEventListener("compositionend", onCompositionEnd, true);
+    document.removeEventListener("pointermove", onPointerMove, true);
+    document.removeEventListener("pointerup", onPointerUp, true);
+    document.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", onScroll);
+    mutationObserver?.disconnect();
+    mutationObserver = null;
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+  }
+
+  function setEnabled(value, send, handlers) {
+    void handlers;
+    sender = typeof send === "function" ? send : async () => EMPTY();
+    const next = value === true;
+    if (enabled === next) return;
+    enabled = next;
+    generation += 1;
+    statusRequest += 1;
+    if (!enabled) {
+      stopListeners();
+      for (const state of [...fields.values()]) untrack(state);
+      fields.clear();
+      active = null;
+      identity = null;
+      identityGeneration += 1;
+      closeCard();
+      panel.setEnabled(false);
+      ui.setNotice(null);
+      ui.hideCard();
+      return;
+    }
+    panel.setEnabled(true);
+    startListeners();
+    const state = stateFor(document.activeElement);
+    if (state) activate(state);
+    else {
+      const unsupported = F.unsupportedEditorIn(document.activeElement);
+      ui.setNotice(unsupported ? "writing" : null);
+    }
+  }
+
+  function unsupportedEditorOnPage() {
+    try { return F.unsupportedEditorIn(document.activeElement)?.name ?? null; } catch { return null; }
+  }
+
+  globalThis.glossWritingChecks = Object.freeze({
+    setEnabled,
+    isEnabled: () => enabled,
+    unsupportedEditorOnPage,
+  });
+})();

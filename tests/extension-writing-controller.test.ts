@@ -1,0 +1,787 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { describe, expect, it } from "vitest";
+import "../extension/packaging/writing-api";
+
+// The test harness mirrors loosely typed DOM and extension message envelopes.
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Message = Record<string, any>;
+type Identity = { learnerId: string; origin: string } | null;
+type TimerRecord = { id: number; at: number; callback: () => unknown; cancelled: boolean };
+type Handler = (message: Message) => unknown;
+
+class FakeElement {
+  tagName: string;
+  attributes: Record<string, string> = {};
+  style: Record<string, string> = {};
+  parentElement: FakeElement | null = null;
+  isConnected = true;
+  readOnly = false;
+  disabled = false;
+  isContentEditable = false;
+
+  constructor(tagName = "DIV") { this.tagName = tagName; }
+  getAttribute(name: string): string | null { return this.attributes[name] ?? null; }
+  setAttribute(name: string, value: string): void { this.attributes[name] = value; }
+  closest(selector: string): FakeElement | null {
+    if (selector.includes("[hidden]") && this.attributes.hidden !== undefined) return this;
+    if (selector.includes("aria-hidden") && this.attributes["aria-hidden"] === "true") return this;
+    if (selector.includes("data-gloss") && this.attributes["data-gloss"] === "off") return this;
+    return this.parentElement?.closest(selector) ?? null;
+  }
+  getBoundingClientRect() { return { left: 30, top: 40, right: 300, bottom: 80, width: 270, height: 40 }; }
+  focus(): void { /* Focus is controlled by the test document. */ }
+}
+
+class FakeInput extends FakeElement {
+  value: string;
+  selectionStart = 0;
+  selectionEnd = 0;
+  constructor(value: string) { super("INPUT"); this.value = value; }
+  setSelectionRange(start: number, end: number): void { this.selectionStart = start; this.selectionEnd = end; }
+}
+
+class Deferred<T> {
+  promise: Promise<T>;
+  resolve!: (value: T) => void;
+  constructor() {
+    this.promise = new Promise<T>((resolve) => { this.resolve = resolve; });
+  }
+}
+
+function harness(options: {
+  identity?: Identity;
+  handler?: Handler;
+  localSuggestions?: (text: string) => unknown[];
+  learningResponse?: Message;
+  expressions?: unknown[];
+  randomUUID?: boolean;
+} = {}) {
+  let currentIdentity = options.identity === undefined ? { learnerId: "learner-a", origin: "https://gloss.test" } : options.identity;
+  let now = 1_800_000_000_000;
+  let timerId = 0;
+  let fieldId = 0;
+  const timers: TimerRecord[] = [];
+  const messages: Message[] = [];
+  const listeners = new Map<string, ((event: any) => void)[]>();
+  const observers: FakeMutationObserver[] = [];
+  const lines: unknown[][] = [];
+  const panel = {
+    field: null as FakeElement | null,
+    open: false,
+    model: null as Message | null,
+    handlers: {} as Record<string, (...args: any[]) => unknown>,
+    setEnabled(value: boolean) { if (!value) this.close(); },
+    setField(field: FakeElement | null) { this.field = field; if (!field && this.open) this.close(); },
+    render(model: Message, handlers: Record<string, (...args: any[]) => unknown>) { this.model = model; this.handlers = handlers; },
+    isOpen() { return this.open; },
+    isOwnNode(node: unknown) { return node === this; },
+    openRail() { this.handlers.onOpen?.(); this.open = true; },
+    close() { if (!this.open) return; this.open = false; this.handlers.onClose?.(); },
+    tab(tab: string) { this.handlers.onTab?.(tab); },
+  };
+  const document = {
+    activeElement: null as FakeElement | null,
+    documentElement: new FakeElement("HTML"),
+    addEventListener(type: string, listener: (event: any) => void) {
+      listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+    },
+    removeEventListener(type: string, listener: (event: any) => void) {
+      listeners.set(type, (listeners.get(type) ?? []).filter((item) => item !== listener));
+    },
+  };
+  const setTimer = (callback: () => unknown, delay = 0) => {
+    const timer = { id: ++timerId, at: now + delay, callback, cancelled: false };
+    timers.push(timer);
+    return timer.id;
+  };
+  class FakeMutationObserver {
+    constructor(private readonly callback: (records: any[]) => void) { observers.push(this); }
+    options: Record<string, unknown> | null = null;
+    observe(_target: unknown, optionsValue: Record<string, unknown>) { this.options = optionsValue; }
+    disconnect() { /* The observer remains available for assertions. */ }
+    trigger(records: any[]) { this.callback(records); }
+  }
+  const context: Record<string, any> = {
+    Element: FakeElement,
+    HTMLInputElement: FakeInput,
+    HTMLTextAreaElement: class extends FakeElement {},
+    document,
+    window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1200, innerHeight: 900 },
+    Date: class extends Date { static now() { return now; } },
+    crypto: options.randomUUID === false ? {} : { randomUUID: () => `00000000-0000-4000-8000-${String(++fieldId).padStart(12, "0")}` },
+    setTimeout: setTimer,
+    clearTimeout(id: number) { const timer = timers.find((item) => item.id === id); if (timer) timer.cancelled = true; },
+    requestAnimationFrame(callback: () => unknown) { return setTimer(callback, 16); },
+    getComputedStyle(element: FakeElement) { return { display: element.style.display ?? "block", visibility: element.style.visibility ?? "visible" }; },
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    MutationObserver: FakeMutationObserver,
+    glossUi: {
+      isOwnNode: () => false,
+      setLines(_state: unknown, next: unknown[]) { lines.push(next); },
+      setNotice() {},
+      showCard() {},
+      hideCard() {},
+    },
+    glossPanel: panel,
+  };
+  const handles = new WeakMap<FakeInput, any>();
+  const versions = new WeakMap<FakeInput, { rawText: string; version: number }>();
+  const fieldApi: Record<string, any> = {
+    resolve(target: unknown) {
+      if (!(target instanceof FakeInput) || !target.isConnected || target.disabled || target.readOnly
+        || target.getAttribute("type") === "password" || target.closest('[data-gloss="off"]')) return null;
+      const autocomplete = target.getAttribute("autocomplete");
+      if (autocomplete && !["on", "off"].includes(autocomplete)) return null;
+      let field = handles.get(target);
+      if (!field) {
+        field = Object.freeze({ element: target, kind: "input", adapter: {} });
+        handles.set(target, field);
+      }
+      return field;
+    },
+    unsupportedEditorIn() { return null; },
+    snapshot(field: { element: FakeInput; kind: string }) {
+      if (!fieldApi.resolve(field.element)) return null;
+      const rawText = field.element.value;
+      const old = versions.get(field.element);
+      const version = old ? old.version + Number(old.rawText !== rawText) : 1;
+      versions.set(field.element, { rawText, version });
+      const text = rawText.normalize("NFC").replace(/\r\n?/g, "\n");
+      return {
+        element: field.element, kind: field.kind, rawText, text, version,
+        map: {
+          normalizedToRaw: Array.from({ length: text.length + 1 }, (_item, index) => index),
+          rawToNormalized: Array.from({ length: rawText.length + 1 }, (_item, index) => index),
+        },
+        segments: [],
+      };
+    },
+    selectionOffset(field: { element: FakeInput }) { return field.element.selectionStart; },
+    async apply(field: { element: FakeInput; kind: string }, snapshot: { text: string }, range: Message): Promise<any> {
+      const expected = snapshot.text.slice(0, range.start) + range.replacement + snapshot.text.slice(range.end);
+      field.element.value = expected;
+      return { ok: true, snapshot: fieldApi.snapshot(field) };
+    },
+  };
+  context.glossFields = fieldApi;
+  context.glossGeometry = { measure: () => [] };
+  const shared = (globalThis as typeof globalThis & { GlossWriting: Record<string, any> }).GlossWriting;
+  const detectors: FakeDetector[] = [];
+  class FakeDetector {
+    private readonly detect: (sentences: Message[]) => Promise<Message>;
+    private readonly listeners = new Set<() => void>();
+    private readonly handled = new Set<string>();
+    private flags: Message[] = [];
+    private timer = 0;
+    private status = "idle";
+    constructor(config: { detect: (sentences: Message[]) => Promise<Message>; pauseMs: number }) {
+      this.detect = config.detect;
+      this.pauseMs = config.pauseMs;
+      detectors.push(this);
+    }
+    private readonly pauseMs: number;
+    subscribe(listener: () => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+    private emit() { for (const listener of this.listeners) listener(); }
+    getStatus() { return this.status; }
+    stop() { context.clearTimeout(this.timer); this.status = "idle"; }
+    markHandled(id: string) { this.handled.add(id); this.emit(); }
+    flagsFor(text: string, holds: { start: number; end: number }[]) {
+      return this.flags.filter((flag) => !this.handled.has(flag.id) && text.slice(flag.start, flag.end) === flag.text
+        && !holds.some((range) => range.start < flag.end && flag.start < range.end));
+    }
+    schedule(read: () => Message) {
+      context.clearTimeout(this.timer);
+      this.timer = context.setTimeout(() => { void this.run(read); }, this.pauseMs);
+    }
+    private async run(read: () => Message) {
+      const input = read();
+      const candidates = shared.detectableSentences(input.text).filter((sentence: Message) =>
+        !input.holdRanges.some((range: Message) => range.start < sentence.end && sentence.start < range.end));
+      if (!candidates.length) return;
+      this.status = "scanning";
+      this.emit();
+      const items = candidates.map((sentence: Message) => ({ hash: `${sentence.start}:${sentence.text}`, text: sentence.text, localRanges: [] }));
+      const answer = await this.detect(items);
+      if (answer.ok) {
+        const resultByHash = new Map((answer.results ?? []).map((item: Message) => [item.hash, item.scores]));
+        this.flags = candidates.flatMap((sentence: Message) => {
+          const id = `${sentence.start}:${sentence.text}`;
+          const scores = resultByHash.get(id) as Message | undefined;
+          const categories = scores ? Object.keys(scores).filter((category) => scores[category] >= 0.5) : [];
+          return categories.length ? [{ id, start: sentence.start, end: sentence.end, text: sentence.text, scores, categories }] : [];
+        });
+      }
+      this.status = "idle";
+      this.emit();
+    }
+  }
+  context.GlossWriting = { ...shared, SentenceDetector: FakeDetector };
+  context.panel = panel;
+  const source = readFileSync("extension/content/writing-controller.js", "utf8");
+  runInNewContext(source, context);
+  const controller = context.glossWritingChecks as {
+    setEnabled(value: boolean, send: (message: Message) => unknown): void;
+    isEnabled(): boolean;
+    unsupportedEditorOnPage(): string | null;
+  };
+  const field = (value: string) => {
+    const element = new FakeInput(value);
+    element.parentElement = document.documentElement;
+    document.activeElement = element;
+    fire("focusin", element);
+    return element;
+  };
+  const defaultResponse = (message: Message): any => {
+    const identity = currentIdentity ? { ...currentIdentity } : undefined;
+    if (message.type === "status") return currentIdentity ? { ok: true, identity } : { ok: false, error: "signed_out" };
+    if (message.type === "words") return currentIdentity ? { ok: true, identity, expressions: options.expressions ?? [] } : { ok: false, error: "signed_out" };
+    if (message.type === "local-check") {
+      const suggestions = options.localSuggestions?.(message.text) ?? [];
+      return { ok: true, fieldId: message.fieldId, text: message.text, suggestions };
+    }
+    if (message.type === "detect") return {
+      ok: true, identity,
+      sentences: message.sentences.map((sentence: Message) => ({ hash: sentence.hash, needs_correction: 1, needs_clarity: 0, needs_word_choice: 0 })),
+    };
+    if (message.type === "analyze") {
+      const original = message.text.slice(0, 1);
+      return {
+        ok: true, identity, textHash: "text-hash", contextToken: `context-${message.fieldId}`,
+        suggestions: [{ id: `ai-${message.fieldId}-${message.text}`, category: "error", start: 0, end: 1, original, replacement: "W", meaningChange: false }],
+      };
+    }
+    if (message.type === "learning") return options.learningResponse ?? { ok: true, identity, textHash: "learning-hash", contextToken: "learning-context", suggestions: [] };
+    if (message.type === "writing-evidence") return { ok: true, identity, expressionIds: [] };
+    return { ok: true };
+  };
+  let handler = options.handler;
+  const send = (message: Message) => {
+    messages.push(message);
+    const response = handler?.(message);
+    return response === undefined ? defaultResponse(message) : response;
+  };
+  controller.setEnabled(true, send);
+
+  async function flush() {
+    for (let index = 0; index < 12; index += 1) await Promise.resolve();
+  }
+  async function advance(ms: number) {
+    const target = now + ms;
+    for (let index = 0; index < 100; index += 1) {
+      const next = timers.filter((timer) => !timer.cancelled && timer.at <= target).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      next.cancelled = true;
+      now = next.at;
+      next.callback();
+      await flush();
+    }
+    now = target;
+    await flush();
+  }
+  function fire(type: string, target: FakeElement, detail: Record<string, unknown> = {}) {
+    const event = { target, isTrusted: false, composedPath: () => [target], preventDefault() {}, ...detail };
+    for (const listener of [...(listeners.get(type) ?? [])]) listener(event);
+  }
+  function focus(target: FakeInput) {
+    document.activeElement = target;
+    fire("focusin", target);
+  }
+  function change(target: FakeInput, value: string, inputType = "insertText") {
+    fire("beforeinput", target, { isTrusted: true, inputType });
+    target.value = value;
+    target.selectionStart = value.length;
+    target.selectionEnd = value.length;
+    fire("input", target, { isTrusted: true, inputType });
+  }
+  function mutate(records: any[]) { observers.at(-1)?.trigger(records); }
+
+  return {
+    controller, context, document, field, focus, change, fire, advance, flush, send, messages, panel, lines, observers, detectors,
+    setIdentity(value: Identity) { currentIdentity = value; },
+    setHandler(value: Handler) { handler = value; },
+    fieldApi,
+    mutate,
+  };
+}
+
+describe("active writing controller", () => {
+  it("keeps ready and pasted text out of paid requests and detects only a typed sentence", async () => {
+    const h = harness();
+    const input = h.field("");
+    await h.flush();
+    expect(h.messages.map((message) => message.type)).toEqual(["status", "words"]);
+    h.change(input, "First sentence. Second sentence. Third sentence.", "insertFromPaste");
+    await h.advance(800);
+    expect(h.messages.filter((message) => ["detect", "analyze", "learning", "writing-evidence"].includes(message.type))).toHaveLength(0);
+
+    h.change(input, "First sentence. Second sentence changed. Third sentence.");
+    await h.advance(800);
+    const detect = h.messages.find((message) => message.type === "detect");
+    expect(detect?.sentences.map((sentence: Message) => sentence.text)).toEqual(["Second sentence changed."]);
+    expect(h.messages.some((message) => message.type === "analyze")).toBe(false);
+  });
+
+  it("bounds local checks to 6,000 characters and reports local failure without cloud fallback", async () => {
+    const h = harness({ handler: (message) => message.type === "local-check"
+      ? { ok: false, error: "unavailable" }
+      : undefined });
+    const input = h.field(`${"First sentence. ".repeat(600)}caret here.`);
+    input.selectionStart = 7000;
+    await h.advance(280);
+    const local = h.messages.find((message) => message.type === "local-check");
+    expect(local?.text).toHaveLength(6000);
+    h.panel.openRail();
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.status).toContain("Device-local checks are unavailable");
+    expect(h.messages.some((message) => ["detect", "analyze", "learning"].includes(message.type))).toBe(false);
+  });
+
+  it("sends decomposed field text to the active local checker in NFC", async () => {
+    const h = harness();
+    const input = h.field("Cafe\u0301 is fine.");
+    await h.advance(280);
+    const local = h.messages.find((message) => message.type === "local-check");
+    expect(local?.text).toBe("Café is fine.");
+    expect(input.isConnected).toBe(true);
+    expect(h.panel.field).toBe(input);
+  });
+
+  it("untracks a field that becomes a password and drops its delayed local reply", async () => {
+    const reply = new Deferred<Message>();
+    const h = harness({ handler: (message) => message.type === "local-check" ? reply.promise : undefined });
+    const input = h.field("A normal typed sentence.");
+    await h.advance(280);
+    expect(h.messages.some((message) => message.type === "local-check")).toBe(true);
+    input.setAttribute("type", "password");
+    h.mutate([{ type: "attributes", target: input, attributeName: "type" }]);
+    expect(h.panel.field).toBeNull();
+    reply.resolve({ ok: true, fieldId: "old-field", text: input.value, suggestions: [] });
+    await h.flush();
+    h.change(input, "New password value.");
+    await h.advance(2000);
+    expect(h.messages.filter((message) => message.type === "local-check")).toHaveLength(1);
+    expect(h.messages.some((message) => ["detect", "analyze", "learning", "writing-evidence"].includes(message.type))).toBe(false);
+  });
+
+  it("honors a site opt-out before its local debounce fires", async () => {
+    const h = harness();
+    const input = h.field("A normal sentence on an opted out site.");
+    input.setAttribute("data-gloss", "off");
+    h.mutate([{ type: "attributes", target: input, attributeName: "data-gloss" }]);
+    await h.advance(2000);
+    expect(h.messages.some((message) => ["local-check", "detect", "analyze", "learning", "writing-evidence"].includes(message.type))).toBe(false);
+    expect(h.panel.field).toBeNull();
+  });
+
+  it("drops a late detector reply when a field becomes a password or site checks stop", async () => {
+    const answer = new Deferred<Message>();
+    const h = harness({ handler: (message) => message.type === "detect" ? answer.promise : undefined });
+    const input = h.field("A sentence to change.");
+    await h.flush();
+    h.change(input, "A sentence to change safely.");
+    await h.advance(800);
+    expect(h.messages.some((message) => message.type === "detect")).toBe(true);
+    input.setAttribute("type", "password");
+    h.mutate([{ type: "attributes", target: input, attributeName: "type" }]);
+    answer.resolve({
+      ok: true,
+      identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      sentences: h.messages.find((message) => message.type === "detect")?.sentences.map((sentence: Message) => ({
+        hash: sentence.hash, needs_correction: 1, needs_clarity: 0, needs_word_choice: 0,
+      })),
+    });
+    await h.flush();
+    expect(h.messages.some((message) => message.type === "analyze" || message.type === "decide")).toBe(false);
+
+    const pending = new Deferred<Message>();
+    const stopped = harness({ handler: (message) => message.type === "detect" ? pending.promise : undefined });
+    const second = stopped.field("A different sentence.");
+    await stopped.flush();
+    stopped.change(second, "A different sentence changed.");
+    await stopped.advance(800);
+    stopped.controller.setEnabled(false, stopped.send);
+    pending.resolve({
+      ok: true,
+      identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      sentences: stopped.messages.find((message) => message.type === "detect")?.sentences.map((sentence: Message) => ({
+        hash: sentence.hash, needs_correction: 1, needs_clarity: 0, needs_word_choice: 0,
+      })),
+    });
+    await stopped.flush();
+    expect(stopped.controller.isEnabled()).toBe(false);
+    expect(stopped.messages.some((message) => message.type === "analyze" || message.type === "decide")).toBe(false);
+  });
+
+  it("keeps zero-width local suggestions and marks trusted deletions for detection", async () => {
+    const h = harness({ localSuggestions: (text) => [{
+      id: "insert-comma", category: "error", start: text.length, end: text.length,
+      original: "", replacement: ",", reason: "Add punctuation.", meaningChange: false,
+    }] });
+    h.field("A short sentence.");
+    await h.advance(280);
+    h.panel.openRail();
+    await h.advance(16);
+    expect(h.panel.model?.suggestions.some((item: Message) => item.id === "insert-comma")).toBe(true);
+
+    const deletion = harness();
+    const second = deletion.field("Sentence with deletion.");
+    await deletion.flush();
+    deletion.change(second, "Sentence with .", "deleteContentBackward");
+    await deletion.advance(800);
+    const detected = deletion.messages.find((message) => message.type === "detect");
+    expect(detected?.sentences.map((sentence: Message) => sentence.text)).toEqual(["Sentence with ."]);
+  });
+
+  it("keeps an applied-and-undone phrase excluded from Learning evidence", async () => {
+    const phrase = "sampleword";
+    const initial = `I used ${phrase} here.`;
+    const firstStart = initial.indexOf(phrase);
+    const h = harness({
+      randomUUID: false,
+      expressions: [{ id: "saved-word", text: phrase, meaning: "A saved word", ipa: null }],
+      localSuggestions: (text) => {
+        const start = text.indexOf(phrase);
+        return start < 0 ? [] : [{
+          id: "replace-saved-word", category: "error", start, end: start + phrase.length,
+          original: phrase, replacement: "otherword", reason: "Test replacement.", meaningChange: false,
+        }];
+      },
+    });
+    const input = h.field(initial);
+    await h.advance(280);
+    h.panel.openRail();
+    await h.advance(16);
+    expect(h.panel.model?.suggestions?.[0]?.id).toBe("replace-saved-word");
+    h.panel.handlers.onApply("replace-saved-word");
+    await h.flush();
+    expect(input.value).toBe("I used otherword here.");
+
+    h.change(input, initial, "historyUndo");
+    h.change(input, `${initial} ${phrase}`, "insertText");
+    h.panel.tab("learning");
+    await h.flush();
+    await h.advance(16);
+
+    const newPhraseStart = input.value.lastIndexOf(phrase);
+    const learningItems = h.panel.model?.suggestions ?? [];
+    expect(learningItems.filter((item: Message) => item.origin === "learning").map((item: Message) => item.start)).toEqual([newPhraseStart]);
+    const evidence = h.messages.find((message) => message.type === "writing-evidence");
+    expect(evidence?.documentId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    expect(evidence?.text).toBe(input.value);
+    expect(evidence?.assistedRanges).toEqual(expect.arrayContaining([
+      expect.objectContaining({ start: expect.any(Number), end: expect.any(Number) }),
+    ]));
+    const oldPhraseRange = { start: firstStart, end: firstStart + phrase.length };
+    const newPhraseRange = { start: newPhraseStart, end: newPhraseStart + phrase.length };
+    expect(evidence?.assistedRanges.some((range: Message) => range.start <= oldPhraseRange.start && range.end >= oldPhraseRange.end)).toBe(true);
+    expect(evidence?.assistedRanges.some((range: Message) => range.start < newPhraseRange.end && newPhraseRange.start < range.end)).toBe(false);
+  });
+
+  it("keeps help assisted when native Undo and later typing arrive before Apply confirmation", async () => {
+    const initial = "The opening sentence.";
+    const pasted = `${initial} Pasted sentence.`;
+    const beforeApply = `${pasted} I goed.`;
+    const finalText = `${beforeApply} I also used goed and trulytyped.`;
+    const h = harness({
+      expressions: [
+        { id: "saved-goed", text: "goed", meaning: "A saved word", ipa: null },
+        { id: "saved-trulytyped", text: "trulytyped", meaning: "A typed token", ipa: null },
+      ],
+      localSuggestions: (text) => {
+        const start = text.indexOf("goed");
+        return start < 0 ? [] : [{
+          id: "fix-goed", category: "error", start, end: start + 4,
+          original: "goed", replacement: "good", reason: "Test correction.", meaningChange: false,
+        }];
+      },
+    });
+    const input = h.field(initial);
+    h.change(input, pasted, "insertFromPaste");
+    await h.advance(280);
+    await h.flush();
+    h.change(input, beforeApply, "insertText");
+    await h.advance(280);
+    await h.flush();
+    h.panel.openRail();
+    await h.advance(16);
+    expect(h.panel.model?.suggestions?.some((item: Message) => item.id === "fix-goed")).toBe(true);
+
+    h.panel.handlers.onApply("fix-goed");
+    expect(input.value).toBe(beforeApply.replace("goed", "good"));
+    h.change(input, beforeApply, "historyUndo");
+    h.change(input, finalText, "insertText");
+    await h.flush();
+    expect(input.value).toBe(finalText);
+    expect(h.messages.some((message) => message.type === "decide" && message.decision === "accepted")).toBe(false);
+
+    h.panel.tab("learning");
+    await h.flush();
+    await h.advance(16);
+    const evidence = h.messages.find((message) => message.type === "writing-evidence");
+    expect(evidence?.text).toBe(finalText);
+    const ranges = evidence?.assistedRanges as { start: number; end: number }[];
+    const restoredStart = finalText.indexOf("goed");
+    const laterStart = finalText.lastIndexOf("goed");
+    const newTokenStart = finalText.indexOf("trulytyped");
+    expect(ranges.some((range) => range.start <= restoredStart && range.end >= restoredStart + 4)).toBe(true);
+    expect(ranges.some((range) => range.start < laterStart + 4 && laterStart < range.end)).toBe(false);
+    expect(ranges.some((range) => range.start < newTokenStart + "trulytyped".length && newTokenStart < range.end)).toBe(false);
+  });
+
+  it("keeps an AI queue from sending its second sentence after the panel closes", async () => {
+    const firstAnalysis = new Deferred<Message>();
+    const h = harness({ handler: (message) => message.type === "analyze" ? firstAnalysis.promise : undefined });
+    const input = h.field("First sentence. Second sentence.");
+    await h.flush();
+    h.change(input, "First sentence changed. Second sentence changed.");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(1);
+    h.panel.close();
+    firstAnalysis.resolve({
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "hash", contextToken: "token", suggestions: [],
+    });
+    await h.flush();
+    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(1);
+  });
+
+  it("checks identity again before applying cached AI help and never accepts a rejected apply", async () => {
+    const h = harness();
+    const input = h.field("Bad sentence.");
+    await h.flush();
+    h.change(input, "Bad sentence typed.");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    const suggestion = h.panel.model?.suggestions?.[0];
+    expect(suggestion?.source).toBe("ai");
+    h.setIdentity({ learnerId: "learner-b", origin: "https://gloss.test" });
+    h.panel.handlers.onApply(suggestion.id);
+    await h.flush();
+    expect(input.value).toBe("Bad sentence typed.");
+    expect(h.messages.some((message) => message.type === "decide" && message.decision === "accepted")).toBe(false);
+
+    // Recreate an A-bound suggestion, then let the native adapter reject it.
+    h.setIdentity({ learnerId: "learner-a", origin: "https://gloss.test" });
+    h.focus(input);
+    await h.flush();
+    h.change(input, "Bad sentence typed again.");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    const again = h.panel.model?.suggestions?.[0];
+    expect(again?.source).toBe("ai");
+    h.fieldApi.apply = async () => ({ ok: false, reason: "rejected" });
+    h.panel.handlers.onApply(again.id);
+    await h.flush();
+    expect(h.messages.some((message) => message.type === "decide" && message.decision === "accepted")).toBe(false);
+  });
+
+  it("rejects writing replies that put identity only at the top level", async () => {
+    const h = harness({ handler: (message) => message.type === "analyze" ? {
+      ok: true, learnerId: "learner-a", origin: "https://gloss.test",
+      textHash: "hash", contextToken: "token", suggestions: [],
+    } : undefined });
+    const input = h.field("A typed sentence.");
+    await h.flush();
+    h.change(input, "A typed sentence changed.");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.suggestions).toEqual([]);
+    expect(h.panel.model?.flags?.some((flag: Message) => flag.failed)).toBe(true);
+  });
+
+  it("does not accept an AI suggestion after the field changes to password", async () => {
+    const h = harness();
+    const input = h.field("A typed sentence.");
+    await h.flush();
+    h.change(input, "A typed sentence changed.");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    const suggestion = h.panel.model?.suggestions?.[0];
+    expect(suggestion?.source).toBe("ai");
+    input.setAttribute("type", "password");
+    h.mutate([{ type: "attributes", target: input, attributeName: "type" }]);
+    h.panel.handlers.onApply(suggestion.id);
+    await h.flush();
+    expect(h.messages.some((message) => message.type === "decide" && message.decision === "accepted")).toBe(false);
+  });
+
+  it("caps remote Learning suggestions at two and displays model failure plainly", async () => {
+    const h = harness({ learningResponse: {
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "learning-hash", contextToken: "learning-context",
+      suggestions: [
+        { id: "learn-1", start: 15, end: 20, original: "typed", replacement: "phrase one" },
+        { id: "learn-2", start: 15, end: 20, original: "typed", replacement: "phrase two" },
+      ],
+    } });
+    const input = h.field("First sentence. Second sentence. Third sentence.");
+    await h.flush();
+    h.change(input, "First sentence typed. Second sentence typed. Third sentence typed.");
+    h.panel.openRail();
+    h.panel.tab("learning");
+    await h.flush();
+    expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(1);
+
+    const failed = harness({ handler: (message) => message.type === "learning"
+      ? { ok: false, error: "unavailable" }
+      : undefined });
+    const second = failed.field("First sentence.");
+    await failed.flush();
+    failed.change(second, "First sentence typed.");
+    failed.panel.openRail();
+    failed.panel.tab("learning");
+    await failed.flush();
+    await failed.advance(16);
+    expect(failed.panel.model?.status).toContain("Learning suggestions are unavailable");
+    expect(failed.messages.some((message) => message.type === "analyze")).toBe(false);
+  });
+
+  it("caps local Learning matches at two after typing, a local rerun, and reopening the tab", async () => {
+    const expressions = ["alpha", "bravo", "charlie", "delta"].map((text) => ({
+      id: `saved-${text}`, text, meaning: `Meaning of ${text}`, ipa: null,
+    }));
+    const h = harness({ expressions });
+    const input = h.field("");
+    await h.flush();
+    const text = "I typed alpha, bravo, charlie and delta.";
+    h.change(input, text);
+    h.panel.openRail();
+    h.panel.tab("learning");
+    await h.flush();
+    await h.advance(280);
+
+    const learningItems = () => (h.panel.model?.suggestions ?? [])
+      .filter((item: Message) => item.origin === "learning");
+    expect(learningItems()).toHaveLength(2);
+    expect(learningItems().every((item: Message) => item.source === "local")).toBe(true);
+
+    h.change(input, `${text} I also used alpha.`);
+    await h.advance(280);
+    expect(learningItems()).toHaveLength(2);
+
+    h.panel.tab("checks");
+    h.panel.tab("learning");
+    await h.flush();
+    await h.advance(16);
+    expect(learningItems()).toHaveLength(2);
+  });
+
+  it("keeps remote Learning suggestions within the shared cap ahead of local matches", async () => {
+    const text = "I typed alpha, used bravo, saw charlie and named delta.";
+    const expressions = ["alpha", "bravo", "charlie", "delta"].map((word) => ({
+      id: `saved-${word}`, text: word, meaning: `Meaning of ${word}`, ipa: null,
+    }));
+    const h = harness({ expressions, learningResponse: {
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "learning-hash", contextToken: "learning-context",
+      suggestions: [
+        { id: "remote-typed", category: "expression", start: text.indexOf("typed"), end: text.indexOf("typed") + 5, original: "typed", replacement: "remote guidance", reason: "A contextual phrase.", meaningChange: false },
+        { id: "remote-used", category: "expression", start: text.indexOf("used"), end: text.indexOf("used") + 4, original: "used", replacement: "remote option", reason: "Another contextual phrase.", meaningChange: false },
+      ],
+    } });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, text);
+    h.panel.openRail();
+    h.panel.tab("learning");
+    await h.flush();
+    await h.advance(280);
+
+    const learningItems = () => (h.panel.model?.suggestions ?? [])
+      .filter((item: Message) => item.origin === "learning");
+    expect(learningItems()).toHaveLength(2);
+    expect(learningItems().map((item: Message) => item.id)).toEqual(["remote-typed", "remote-used"]);
+    expect(learningItems().every((item: Message) => item.source === "ai")).toBe(true);
+
+    h.panel.tab("checks");
+    h.panel.tab("learning");
+    await h.flush();
+    await h.advance(16);
+    expect(learningItems()).toHaveLength(2);
+    expect(learningItems().map((item: Message) => item.id)).toEqual(["remote-typed", "remote-used"]);
+  });
+
+  it("keeps appendLearning capped while a later sentence response is pending", async () => {
+    const laterResponse = new Deferred<Message>();
+    const expressions = ["wordone", "wordtwo", "wordthree", "wordfour", "wordfive"].map((word) => ({
+      id: `saved-${word}`, text: word, meaning: `Meaning of ${word}`, ipa: null,
+    }));
+    let learningRequests = 0;
+    const h = harness({ expressions, handler: (message) => {
+      if (message.type !== "learning") return undefined;
+      learningRequests += 1;
+      if (learningRequests === 2) return laterResponse.promise;
+      const start = message.text.indexOf("typed");
+      return {
+        ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+        textHash: "learning-hash", contextToken: "learning-context",
+        suggestions: [{ id: "remote-first", category: "expression", start, end: start + 5, original: "typed", replacement: "remote phrase", reason: "A contextual phrase.", meaningChange: false }],
+      };
+    } });
+    const input = h.field("");
+    await h.flush();
+    const text = "I typed today. I used wordtwo, wordthree, wordfour and wordfive.";
+    h.change(input, text);
+    h.panel.openRail();
+    h.panel.tab("learning");
+    await h.flush();
+    expect(learningRequests).toBe(2);
+
+    await h.advance(16);
+    const learningItems = () => (h.panel.model?.suggestions ?? [])
+      .filter((item: Message) => item.origin === "learning");
+    expect(learningItems()).toHaveLength(2);
+    expect(learningItems().some((item: Message) => item.id === "remote-first")).toBe(true);
+    expect(learningItems().some((item: Message) => item.source === "local")).toBe(true);
+
+    const secondSentence = "I used wordtwo, wordthree, wordfour and wordfive.";
+    const start = secondSentence.indexOf("used");
+    laterResponse.resolve({
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "learning-hash", contextToken: "learning-context",
+      suggestions: [{ id: "remote-second", category: "expression", start, end: start + 4, original: "used", replacement: "another phrase", reason: "A later contextual phrase.", meaningChange: false }],
+    });
+    await h.flush();
+    await h.advance(16);
+    expect(learningItems()).toHaveLength(2);
+    expect(new Set(learningItems().map((item: Message) => item.id))).toEqual(new Set(["remote-first", "remote-second"]));
+  });
+
+  it("untracks removed or hidden fields and observes eligibility and layout attributes", async () => {
+    const h = harness();
+    const input = h.field("A sentence stays local.");
+    await h.flush();
+    const observer = h.observers.at(-1)!;
+    const attributes = observer.options?.attributeFilter as string[];
+    expect(attributes).toEqual(expect.arrayContaining(["contenteditable", "hidden", "class", "style"]));
+    const parent = new FakeElement("DIV");
+    parent.parentElement = h.document.documentElement;
+    input.parentElement = parent;
+    parent.style.display = "none";
+    h.mutate([{ type: "attributes", target: parent, attributeName: "style" }]);
+    expect(h.panel.field).toBeNull();
+
+    const attached = h.field("Another sentence.");
+    await h.flush();
+    attached.isConnected = false;
+    h.mutate([{ type: "childList", target: h.document.documentElement, addedNodes: [], removedNodes: [parent] }]);
+    expect(h.panel.field).toBeNull();
+  });
+});

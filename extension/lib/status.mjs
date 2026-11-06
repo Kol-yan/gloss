@@ -15,13 +15,12 @@ export function accountLines(status) {
       openApp: status?.error === "signed_out",
     };
   }
-  const who = "Connected to gloss";
+  const who = status.byok ? "Connected to gloss · provider key on website" : "Connected to gloss";
   const left = status.checks ? Math.max(0, status.checks.limit - status.checks.used) : null;
-  const text = left === null ? who : `${who} · ${left} of ${status.checks.limit} checks left today`;
+  const text = left === null || status.byok ? who : `${who} · ${left} of ${status.checks.limit} checks left today`;
   let note = "";
-  // A visitor workspace pays with a key kept in the editor tab; the
-  // extension never sees it, so it cannot run cloud checks for them.
-  if (status.byok) note = "Writing checks need hosted access. Your workspace uses its own key, which stays in the editor.";
+  // Provider keys are connected on the website and never reach the extension.
+  if (status.byok) note = "The extension cannot access or use that key. Cloud checks here need hosted access.";
   else if (!status.aiEnabled) note = "Cloud checks are paused right now.";
   return { text, note, openApp: false };
 }
@@ -50,8 +49,8 @@ export function highlightLine(state) {
 export function checksLine(checks, editor = null) {
   if (!checks) return "";
   if (checks.isApp) return "The gloss editor checks your writing itself.";
-  if (["Ace", "Monaco", "CodeMirror"].includes(editor)) return "This kind of editor is not supported yet";
   if (checks.globalOff) return "Writing checks are off on all sites. Turn them on in Settings.";
   if (checks.offHere) return "gloss does not check text fields on this site.";
+  if (["Ace", "Monaco", "CodeMirror"].includes(editor)) return "This kind of editor is not supported yet";
   return "Text fields are checked after you pause typing.";
 }

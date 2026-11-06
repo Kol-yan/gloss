@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { createApi, errorFromResponse, readSuggestions, readWords } from "../extension/lib/api.mjs";
 import { createRouter, MAX_CHECKS_PER_MINUTE, saveToast, selectionToast } from "../extension/lib/router.mjs";
-import { DEFAULT_SETTINGS, normalizeSite, pageChecks, readSettings, withSiteChecks } from "../extension/lib/settings.mjs";
+import {
+  DEFAULT_SETTINGS,
+  MAX_OFF_SITES,
+  normalizeSite,
+  pageChecks,
+  readSettings,
+  withSiteChecks,
+  writeSettingsOperation,
+} from "../extension/lib/settings.mjs";
 import { accountLines, checksLine, highlightLine } from "../extension/lib/status.mjs";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -65,6 +73,80 @@ describe("extension API client", () => {
     expect(JSON.parse(String((fetch.mock.calls[1] as unknown as [string, RequestInit])[1].body))).toEqual({ text: "word", meaning: "a meaning" });
   });
 
+  it("sends the learner fence only on learner-bound calls", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(json({
+        learner: { id: "learner-a", displayName: "Ana" }, accessMode: "hosted", aiEnabled: true,
+        quotas: { proofread: { used: 0, limit: 20 } },
+      }))
+      .mockResolvedValueOnce(json({ textHash: HASH, suggestions: [] }));
+    const api = createApi({
+      fetch,
+      resolveOrigin: async () => ({ origin: "http://localhost:3000" }),
+      randomId: () => "request-1",
+    });
+
+    await api.me({ learnerId: "stale-learner" });
+    await api.check("Some text here.", { learnerId: "learner-a" });
+
+    const meInit = fetch.mock.calls[0][1] as RequestInit;
+    const checkInit = fetch.mock.calls[1][1] as RequestInit;
+    expect(new Headers(meInit.headers).has("X-Gloss-Learner")).toBe(false);
+    expect(new Headers(checkInit.headers).get("X-Gloss-Learner")).toBe("learner-a");
+    expect(JSON.parse(String(checkInit.body))).toEqual({ requestId: "request-1", text: "Some text here." });
+  });
+
+  it("keeps detect and learning bodies to their allowlisted fields", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(json({
+        requestId: "request-1",
+        sentences: [{ hash: HASH, needs_correction: 0.8, needs_clarity: 0.1, needs_word_choice: 0.2 }],
+        quota: { used: 1, limit: 20 },
+      }))
+      .mockResolvedValueOnce(json({
+        suggestions: [suggestion({
+          category: "expression", start: 2, end: 6, original: "good", replacement: "great",
+          source: "ai", origin: "learning", ipa: "/ɡʊd/",
+        })],
+        quota: { used: 2, limit: 20 },
+      }));
+    const api = createApi({
+      fetch,
+      resolveOrigin: async () => ({ origin: "http://localhost:3000" }),
+      randomId: () => "request-1",
+    });
+    const context = { learnerId: "learner-a" };
+    const sentences = [{ hash: HASH, text: "A good day.", localRanges: [{ start: 2, end: 6, extra: "drop" }], vocabulary: ["private"] }];
+    await api.detect(sentences, context);
+    const text = "A good day.";
+    const learning = await api.learning(text, context);
+
+    expect(JSON.parse(String((fetch.mock.calls[0][1] as RequestInit).body))).toEqual({
+      requestId: "request-1", sentences: [{ hash: HASH, text, localRanges: [{ start: 2, end: 6 }] }],
+    });
+    expect(new Headers((fetch.mock.calls[0][1] as RequestInit).headers).get("X-Gloss-Learner")).toBe("learner-a");
+    expect(JSON.parse(String((fetch.mock.calls[1][1] as RequestInit).body))).toEqual({ requestId: "request-1", text });
+    expect(JSON.parse(String((fetch.mock.calls[1][1] as RequestInit).body))).not.toHaveProperty("textHash");
+    expect(new Headers((fetch.mock.calls[1][1] as RequestInit).headers).get("X-Gloss-Learner")).toBe("learner-a");
+    expect(learning).toMatchObject({ ok: true, textHash: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    if (!("suggestions" in learning)) throw new Error("Learning response was unavailable");
+    expect(learning.suggestions[0]).toMatchObject({ source: "ai", origin: "learning", ipa: "/ɡʊd/" });
+  });
+
+  it("keeps writing evidence body to document text and assisted ranges", async () => {
+    const { api, fetch } = setup(json({ expressionIds: ["expression-1"] }));
+    await api.writingEvidence("11111111-1111-4111-8111-111111111111", "Cafe\u0301\r\ntext.", [{ start: 0, end: 5, extra: "drop" }], { learnerId: "learner-a" });
+    const calls = fetch.mock.calls as unknown as [string, RequestInit][];
+    const [url, init] = calls[0];
+    expect(url).toBe("http://localhost:3000/api/expressions/writing");
+    expect(JSON.parse(String(init.body))).toEqual({
+      documentId: "11111111-1111-4111-8111-111111111111",
+      text: "Café\ntext.",
+      assistedRanges: [{ start: 0, end: 5 }],
+    });
+    expect(new Headers(init.headers).get("X-Gloss-Learner")).toBe("learner-a");
+  });
+
   it("makes no request without a server address or permission", async () => {
     for (const error of ["settings", "not_allowed"]) {
       const { api, fetch } = setup(json({}), { error });
@@ -124,7 +206,10 @@ describe("extension API client", () => {
       { expression: { text: "  " } },
       { expression: { text: "no meaning" } },
       null,
-    ] })).toEqual([{ text: "ubiquitous", meaning: "everywhere" }, { text: "no meaning", meaning: "" }]);
+    ] })).toEqual([
+      { text: "ubiquitous", meaning: "everywhere", ipa: null },
+      { text: "no meaning", meaning: "", ipa: null },
+    ]);
     expect(readWords(null)).toEqual([]);
 
     const { api, fetch } = setup(json({ id: "s/1", status: "accepted" }));
@@ -133,7 +218,8 @@ describe("extension API client", () => {
   });
 
   it("drops suggestions whose text does not match", () => {
-    expect(readSuggestions("abc", [suggestion({ start: 0, end: 3, original: "abc" })])).toHaveLength(1);
+    expect(readSuggestions("abc", [suggestion({ start: 0, end: 3, original: "abc", source: "ai", origin: "learning", ipa: "/æbˈsiː/" })]))
+      .toEqual([expect.objectContaining({ source: "ai", origin: "learning", ipa: "/æbˈsiː/" })]);
     expect(readSuggestions("abc", [suggestion({ start: 0, end: 3, original: "abd" })])).toEqual([]);
     expect(readSuggestions("abc", [suggestion({ start: 2, end: 1, original: "" })])).toEqual([]);
     expect(readSuggestions("abc", "nope")).toEqual([]);
@@ -154,7 +240,10 @@ describe("extension message router", () => {
     let origin = settings.appOrigin;
     const api = {
       check: vi.fn(async (text: string) => ({ ok: true, textHash: HASH, suggestions: [suggestion({ original: text.slice(0, 3), end: 3 })] })),
-      listWords: vi.fn(async () => ({ ok: true, words: [{ text: "word", meaning: "" }] })),
+      learning: vi.fn(async (text: string) => ({ ok: true, textHash: HASH, suggestions: [suggestion({ origin: "learning", original: text.slice(0, 3), end: 3 })] })),
+      detect: vi.fn(async (sentences: { hash: string }[]) => ({ ok: true, sentences: sentences.map(({ hash }) => ({ hash, needs_correction: 0.5, needs_clarity: 0, needs_word_choice: 0 })), quota: null })),
+      writingEvidence: vi.fn(async () => ({ ok: true, expressionIds: ["expression-1"] })),
+      listWords: vi.fn(async () => ({ ok: true, words: [{ text: "word", meaning: "", ipa: null }] })),
       saveWord: vi.fn(async (text: string) => ({ ok: true, created: true, word: { text, meaning: "" } })),
       decide: vi.fn(async () => ({ ok: true })),
       me: vi.fn(async (context?: { origin?: string }) => ({ ok: true, learnerId, origin: context?.origin ?? origin, name: "Ana" })),
@@ -169,6 +258,56 @@ describe("extension message router", () => {
       setLearner: (id: string) => { learnerId = id; },
       setOrigin: (value: string) => { origin = value; currentSettings = readSettings({ ...currentSettings, appOrigin: value }); },
       setSettings: (value: ReturnType<typeof readSettings>) => { currentSettings = value; origin = value.appOrigin; },
+    };
+  }
+
+  function setupRealApi(cookieLearner = "learner-a") {
+    let currentCookieLearner = cookieLearner;
+    let requestId = 0;
+    const requests: { path: string; body: unknown; headers: Headers }[] = [];
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+      requests.push({ path: url.pathname, body, headers: new Headers(init?.headers) });
+      switch (url.pathname) {
+        case "/api/me":
+          return json({
+            learner: { id: currentCookieLearner, displayName: currentCookieLearner },
+            accessMode: "hosted", aiEnabled: true,
+            quotas: { proofread: { used: 1, limit: 20 } },
+          });
+        case "/api/expressions":
+          return json({ expressions: [{ expression: { text: currentCookieLearner === "learner-a" ? "alpha" : "beta", meaning: "" } }] });
+        case "/api/proofread":
+          return json({ textHash: HASH, suggestions: [] });
+        case "/api/detect":
+          return json({
+            sentences: (body as { sentences: { hash: string }[] }).sentences.map(({ hash }) => ({
+              hash, needs_correction: 0, needs_clarity: 0, needs_word_choice: 0,
+            })),
+          });
+        case "/api/learning":
+          return json({ suggestions: [] });
+        case "/api/expressions/writing":
+          return json({ expressionIds: [] });
+        default:
+          return json({});
+      }
+    });
+    const api = createApi({
+      fetch,
+      resolveOrigin: async (expectedOrigin?: string) => expectedOrigin && expectedOrigin !== settings.appOrigin
+        ? { error: "settings" }
+        : { origin: settings.appOrigin },
+      randomId: () => `request-${++requestId}`,
+    });
+    const router = createRouter({
+      api, extensionId: me.id, getSettings: async () => settings,
+      randomToken: (() => { let token = 0; return () => `context-${++token}`; })(),
+    });
+    return {
+      router, requests,
+      setCookieLearner: (id: string) => { currentCookieLearner = id; },
     };
   }
 
@@ -196,6 +335,142 @@ describe("extension message router", () => {
     expect(first).toEqual(second);
     expect(await router.handle({ type: "check", fieldId: "field-1", text: "Thsi is it." }, me)).toEqual(first);
     expect(api.check).toHaveBeenCalledOnce();
+  });
+
+  it("accepts analyze as a proofread alias and isolates learning cache entries", async () => {
+    const { router, api } = setup();
+    const text = "Thsi is it.";
+    const expectedIdentity = { learnerId: "l1", origin: settings.appOrigin };
+    const analyzed = await router.handle({ type: "analyze", fieldId: "field-1", text, expectedIdentity }, me);
+    expect(analyzed).toMatchObject({ ok: true, identity: expectedIdentity });
+    expect((await router.handle({ type: "check", fieldId: "field-1", text }, me)).ok).toBe(true);
+    expect((await router.handle({ type: "learning", fieldId: "field-1", text, expectedIdentity }, me)).ok).toBe(true);
+    expect((await router.handle({ type: "learning", fieldId: "field-1", text, expectedIdentity }, me)).ok).toBe(true);
+    expect(api.check).toHaveBeenCalledOnce();
+    expect(api.learning).toHaveBeenCalledOnce();
+  });
+
+  it("establishes the active learner during status before fenced words refresh", async () => {
+    const { router, api } = setup();
+    api.me = vi.fn(async (context?: { origin?: string; canDispatch?: () => boolean }) => {
+      if (context?.canDispatch && !context.canDispatch()) return { ok: false, error: "unavailable" };
+      return { ok: true, learnerId: "l1", origin: context?.origin ?? settings.appOrigin, name: "Ana" };
+    }) as unknown as typeof api.me;
+
+    const status = await router.handle({ type: "status" }, me);
+    expect(status).toMatchObject({ ok: true, learnerId: "l1", origin: settings.appOrigin });
+    const expectedIdentity = { learnerId: "l1", origin: settings.appOrigin };
+    const words = await router.handle({ type: "words", force: true, expectedIdentity }, me);
+    expect(words).toMatchObject({ ok: true, identity: expectedIdentity });
+    expect(api.listWords).toHaveBeenCalledOnce();
+  });
+
+  it("bootstraps fenced words from a cold worker through the real API client", async () => {
+    const { router, requests } = setupRealApi();
+    const expectedIdentity = { learnerId: "learner-a", origin: settings.appOrigin };
+
+    const words = await router.handle({ type: "words", force: true, expectedIdentity }, me);
+
+    expect(words).toMatchObject({
+      ok: true, identity: expectedIdentity,
+      words: [{ text: "alpha", meaning: "" }],
+    });
+    expect(requests.map(({ path }) => path)).toEqual([
+      "/api/me", "/api/expressions", "/api/me",
+    ]);
+    expect(requests.find(({ path }) => path === "/api/expressions")?.headers.get("X-Gloss-Learner"))
+      .toBe("learner-a");
+  });
+
+  it("observes account switches and rejects learner A's cached words and text under learner B", async () => {
+    const { router, requests, setCookieLearner } = setupRealApi();
+    const identityA = { learnerId: "learner-a", origin: settings.appOrigin };
+    const identityB = { learnerId: "learner-b", origin: settings.appOrigin };
+
+    const statusA = await router.handle({ type: "status" }, me);
+    expect(statusA).toMatchObject({ ok: true, ...identityA, name: "learner-a", aiEnabled: true });
+    const wordsA = await router.handle({ type: "words", force: true, expectedIdentity: identityA }, me);
+    expect(wordsA).toMatchObject({ ok: true, identity: identityA, words: [{ text: "alpha" }] });
+
+    setCookieLearner("learner-b");
+    const statusB = await router.handle({ type: "status" }, me);
+    expect(statusB).toMatchObject({ ok: true, ...identityB, name: "learner-b", aiEnabled: true });
+    const wordsB = await router.handle({ type: "words", force: true, expectedIdentity: identityB }, me);
+    expect(wordsB).toMatchObject({ ok: true, identity: identityB, words: [{ text: "beta" }] });
+
+    const staleWords = await router.handle({ type: "words", force: true, expectedIdentity: identityA }, me);
+    expect(staleWords).toMatchObject({ ok: false });
+    expect(staleWords).not.toHaveProperty("words");
+    const staleAnalysis = await router.handle({
+      type: "analyze", fieldId: "field-1", text: "Learner A private text.", expectedIdentity: identityA,
+    }, me);
+    const staleDetection = await router.handle({
+      type: "detect", fieldId: "field-1", sentences: [{ hash: HASH, text: "Learner A private text." }], expectedIdentity: identityA,
+    }, me);
+    const staleEvidence = await router.handle({
+      type: "writing-evidence", fieldId: "field-1", documentId: "11111111-1111-4111-8111-111111111111",
+      text: "Learner A private text.", assistedRanges: [], expectedIdentity: identityA,
+    }, me);
+    expect(staleAnalysis).toMatchObject({ ok: false });
+    expect(staleDetection).toMatchObject({ ok: false });
+    expect(staleEvidence).toMatchObject({ ok: false });
+    expect(requests.filter(({ path }) => [
+      "/api/proofread", "/api/learning", "/api/detect", "/api/expressions/writing",
+    ].includes(path))).toEqual([]);
+    expect(requests.filter(({ path }) => path === "/api/expressions")).toHaveLength(2);
+  });
+
+  it("does not dispatch learner A's queued text after /me observes learner B", async () => {
+    const { router, api, setLearner } = setup();
+    setLearner("learner-b");
+    const expectedIdentity = { learnerId: "l1", origin: settings.appOrigin };
+    const messages = [
+      { type: "words", expectedIdentity },
+      { type: "analyze", fieldId: "field-1", text: "Private learner A text.", expectedIdentity },
+      { type: "learning", fieldId: "field-1", text: "Private learner A text.", expectedIdentity },
+      { type: "detect", fieldId: "field-1", sentences: [{ hash: HASH, text: "Private learner A text." }], expectedIdentity },
+      {
+        type: "writing-evidence", fieldId: "field-1", documentId: "11111111-1111-4111-8111-111111111111",
+        text: "Private learner A text.", assistedRanges: [], expectedIdentity,
+      },
+    ];
+    for (const message of messages) {
+      expect(await router.handle(message, me)).toMatchObject({ ok: false, error: "signed_out" });
+    }
+    expect(api.check).not.toHaveBeenCalled();
+    expect(api.learning).not.toHaveBeenCalled();
+    expect(api.detect).not.toHaveBeenCalled();
+    expect(api.writingEvidence).not.toHaveBeenCalled();
+    expect(api.listWords).not.toHaveBeenCalled();
+  });
+
+  it("guards detect and writing evidence by page and authenticated identity", async () => {
+    const { router, api } = setup();
+    const hash = HASH;
+    const detected = await router.handle({
+      type: "detect", fieldId: "field-1",
+      sentences: [{ hash, text: "A sentence.", localRanges: [{ start: 0, end: 1 }], pageUrl: "https://private.example/" }],
+      expectedIdentity: { learnerId: "l1", origin: settings.appOrigin },
+    }, me);
+    expect(detected).toMatchObject({ ok: true, fieldId: "field-1", identity: { learnerId: "l1", origin: settings.appOrigin }, sentences: [{ hash }] });
+    expect(api.detect).toHaveBeenCalledOnce();
+
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    expect(await router.handle({
+      type: "writing-evidence", fieldId: "field-1", documentId, text: "A saved expression.", assistedRanges: [],
+      expectedIdentity: { learnerId: "l1", origin: settings.appOrigin },
+    }, me)).toMatchObject({ ok: true, expressionIds: ["expression-1"] });
+    expect(api.writingEvidence).toHaveBeenCalledOnce();
+    expect(api.me).toHaveBeenCalled();
+  });
+
+  it("authorizes local checks from page policy without refreshing identity or using the API", async () => {
+    const { router, api, setSettings } = setup();
+    expect(await router.authorizeLocal(me)).toMatchObject({ ok: true });
+    expect(api.me).not.toHaveBeenCalled();
+    setSettings(readSettings({ ...settings, checksEnabled: false }));
+    expect(await router.authorizeLocal(me)).toEqual({ ok: false, error: "not_allowed" });
+    expect(api.me).not.toHaveBeenCalled();
   });
 
   it(`caps automatic checks at ${MAX_CHECKS_PER_MINUTE} a minute`, async () => {
@@ -239,8 +514,10 @@ describe("extension message router", () => {
 
   it("caches the word list until a word is saved", async () => {
     const { router, api, advance } = setup();
-    await router.handle({ type: "words" }, me);
-    await router.handle({ type: "words" }, me);
+    const first = await router.handle({ type: "words" }, me);
+    const second = await router.handle({ type: "words" }, me);
+    expect(first).toMatchObject({ identity: { learnerId: "l1", origin: settings.appOrigin } });
+    expect(second).toMatchObject({ identity: { learnerId: "l1", origin: settings.appOrigin } });
     expect(api.listWords).toHaveBeenCalledOnce();
     expect(await router.handle({ type: "save", text: "new word" }, me)).toMatchObject({ ok: true, toast: { tone: "success" } });
     await router.handle({ type: "words" }, me);
@@ -290,7 +567,10 @@ describe("extension toasts and status lines", () => {
   it("describes the account, highlighting and checks", () => {
     expect(accountLines({ ok: true, name: "Ana", aiEnabled: true, byok: false, checks: { used: 25, limit: 20 } }).text)
       .toBe("Connected to gloss · 0 of 20 checks left today");
-    expect(accountLines({ ok: true, name: "", aiEnabled: true, byok: true, checks: null }).note).toContain("own key");
+    const websiteKey = accountLines({ ok: true, name: "", aiEnabled: true, byok: true, checks: null });
+    expect(websiteKey.text).toContain("provider key on website");
+    expect(websiteKey.note).toContain("cannot access or use that key");
+    expect(websiteKey.note).toContain("hosted access");
     // Signed out is never a dead end: one button opens the site, which starts
     // a workspace, and no line ever asks for an invite.
     const signedOut = accountLines({ ok: false, error: "signed_out" });
@@ -303,6 +583,10 @@ describe("extension toasts and status lines", () => {
     expect(highlightLine({ on: false, error: "unsupported" })).toContain("cannot highlight");
     expect(checksLine({ on: false, offHere: false, globalOff: true, isApp: false })).toContain("off on all sites");
     expect(checksLine(null)).toBe("");
+    expect(checksLine({ on: false, offHere: true, globalOff: false, isApp: false }, "Monaco"))
+      .toBe("gloss does not check text fields on this site.");
+    expect(checksLine({ on: false, offHere: false, globalOff: true, isApp: false }, "CodeMirror"))
+      .toBe("Writing checks are off on all sites. Turn them on in Settings.");
     for (const editor of ["Ace", "Monaco", "CodeMirror"]) {
       expect(checksLine({ on: true, offHere: false, globalOff: false, isApp: false }, editor))
         .toBe("This kind of editor is not supported yet");
@@ -323,11 +607,103 @@ describe("extension settings", () => {
   it("turns checks off and on per host name", () => {
     const settings = readSettings({});
     const off = withSiteChecks(settings, "Mail.Example", true);
-    expect(off).toEqual(["mail.example"]);
-    expect(withSiteChecks({ ...settings, checksOffSites: off }, "mail.example", false)).toEqual([]);
-    expect(withSiteChecks(settings, "not a host", true)).toEqual([]);
+    expect(off).toEqual({ ok: true, checksOffSites: ["mail.example"] });
+    expect(withSiteChecks({ ...settings, checksOffSites: off.checksOffSites }, "mail.example", false))
+      .toEqual({ ok: true, checksOffSites: [] });
+    expect(withSiteChecks(settings, "not a host", true)).toEqual({ ok: false, error: "invalid" });
     expect(normalizeSite("xn--bcher-kva.example")).toBe("xn--bcher-kva.example");
     expect(normalizeSite("")).toBeNull();
+  });
+
+  it("reports a full site exception list instead of silently dropping a new host", () => {
+    const sites = Array.from({ length: MAX_OFF_SITES }, (_, index) => `a${String(index).padStart(3, "0")}.invalid`);
+    const settings = readSettings({ checksOffSites: sites });
+
+    expect(withSiteChecks(settings, "z.invalid", true)).toEqual({ ok: false, error: "limit" });
+    expect(withSiteChecks(settings, sites[0], false)).toEqual({
+      ok: true,
+      checksOffSites: sites.slice(1),
+    });
+  });
+
+  it("serializes settings patches and keeps concurrent changes", async () => {
+    let stored = { ...DEFAULT_SETTINGS, checksOffSites: [] };
+    const storage = {
+      async get() { return { ...stored, checksOffSites: [...stored.checksOffSites] }; },
+      async set(next: typeof stored) {
+        await Promise.resolve();
+        stored = { ...next, checksOffSites: [...next.checksOffSites] };
+      },
+    };
+
+    const [globalSetting, siteSetting] = await Promise.all([
+      writeSettingsOperation({ checksEnabled: false }, storage),
+      writeSettingsOperation({ checksOffSite: { host: "mail.example", off: true } }, storage),
+    ]);
+
+    expect(globalSetting.ok).toBe(true);
+    expect(siteSetting).toMatchObject({
+      ok: true,
+      settings: { checksEnabled: false, checksOffSites: ["mail.example"] },
+    });
+    expect(stored).toMatchObject({ checksEnabled: false, checksOffSites: ["mail.example"] });
+  });
+
+  it("rejects an over-limit settings patch without writing it", async () => {
+    const sites = Array.from({ length: MAX_OFF_SITES }, (_, index) => `a${String(index).padStart(3, "0")}.invalid`);
+    let stored = readSettings({ checksOffSites: sites });
+    let writes = 0;
+    const storage = {
+      async get() { return { ...stored, checksOffSites: [...stored.checksOffSites] }; },
+      async set(next: ReturnType<typeof readSettings>) { writes++; stored = next; },
+    };
+
+    await expect(writeSettingsOperation({ checksOffSite: { host: "z.invalid", off: true } }, storage))
+      .resolves.toEqual({ ok: false, error: "limit" });
+    expect(writes).toBe(0);
+    expect(stored.checksOffSites).toEqual(sites);
+  });
+
+  it("rejects stale client-computed site lists and allows an explicit clear", async () => {
+    let stored = readSettings({ checksOffSites: ["mail.example", "docs.example"] });
+    let writes = 0;
+    const storage = {
+      async get() { return { ...stored, checksOffSites: [...stored.checksOffSites] }; },
+      async set(next: ReturnType<typeof readSettings>) { writes++; stored = next; },
+    };
+
+    await expect(writeSettingsOperation({ checksOffSites: ["news.example"] }, storage))
+      .resolves.toEqual({ ok: false, error: "invalid" });
+    expect(stored.checksOffSites).toEqual(["mail.example", "docs.example"]);
+    expect(writes).toBe(0);
+
+    await expect(writeSettingsOperation({ checksOffSites: [] }, storage))
+      .resolves.toMatchObject({ ok: true, settings: { checksOffSites: [] } });
+    expect(stored.checksOffSites).toEqual([]);
+    expect(writes).toBe(1);
+  });
+
+  it("preserves concurrent distinct site changes and serializes a removal with an addition", async () => {
+    let stored = readSettings({ checksOffSites: ["mail.example"] });
+    const storage = {
+      async get() { return { ...stored, checksOffSites: [...stored.checksOffSites] }; },
+      async set(next: ReturnType<typeof readSettings>) {
+        await Promise.resolve();
+        stored = next;
+      },
+    };
+
+    await Promise.all([
+      writeSettingsOperation({ checksOffSite: { host: "docs.example", off: true } }, storage),
+      writeSettingsOperation({ checksOffSite: { host: "news.example", off: true } }, storage),
+    ]);
+    expect(stored.checksOffSites).toEqual(["docs.example", "mail.example", "news.example"]);
+
+    await Promise.all([
+      writeSettingsOperation({ checksOffSite: { host: "mail.example", off: false } }, storage),
+      writeSettingsOperation({ checksOffSite: { host: "mail.example", off: true } }, storage),
+    ]);
+    expect(stored.checksOffSites).toEqual(["docs.example", "mail.example", "news.example"]);
   });
 
   it("keeps checks off on the gloss server's own pages and when switched off", () => {

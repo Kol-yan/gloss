@@ -7,6 +7,8 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 // A cloud check waits for a model; the editor allows it the same patience.
 const CHECK_TIMEOUT_MS = 45_000;
 const CATEGORIES = new Set(["error", "style", "expression"]);
+const SOURCES = new Set(["local", "ai"]);
+const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
 
 // Extension-level error codes. They name what the learner can do about it,
 // not what the server said.
@@ -32,6 +34,12 @@ export function errorFromResponse(status, body) {
 
 const isText = (value) => typeof value === "string";
 const isIndex = (value) => Number.isInteger(value) && value >= 0;
+const normalizeText = (text) => text.normalize("NFC").replace(/\r\n?/g, "\n");
+
+async function hashText(text) {
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 // Keeps only suggestions that can be placed in the checked text. Ranges are
 // UTF-16 indices into the normalized text the server checked, and a
@@ -40,11 +48,16 @@ export function readSuggestions(text, list) {
   if (!Array.isArray(list)) return [];
   return list.filter((s) =>
     s && isText(s.id) && s.id.length <= 100 && CATEGORIES.has(s.category)
+    && (s.source === undefined || SOURCES.has(s.source))
+    && (s.origin === undefined || s.origin === "learning")
+    && (s.ipa === undefined || s.ipa === null || isText(s.ipa))
     && isIndex(s.start) && isIndex(s.end) && s.end >= s.start && s.end <= text.length
     && isText(s.original) && isText(s.replacement) && isText(s.reason)
     && text.slice(s.start, s.end) === s.original,
   ).map((s) => ({
     id: s.id,
+    source: SOURCES.has(s.source) ? s.source : "ai",
+    ...(s.origin === "learning" ? { origin: "learning" } : {}),
     category: s.category,
     start: s.start,
     end: s.end,
@@ -53,6 +66,7 @@ export function readSuggestions(text, list) {
     reason: s.reason,
     meaningChange: s.meaningChange === true,
     meaning: isText(s.meaning) ? s.meaning : null,
+    ...(isText(s.ipa) || s.ipa === null ? { ipa: s.ipa } : {}),
   }));
 }
 
@@ -62,7 +76,13 @@ export function readWords(body) {
   for (const item of items) {
     const expression = item?.expression;
     if (!isText(expression?.text) || !expression.text.trim()) continue;
-    words.push({ text: expression.text, meaning: isText(expression.meaning) ? expression.meaning : "" });
+    words.push({
+      ...(isText(expression.id) ? { id: expression.id } : {}),
+      text: expression.text,
+      meaning: isText(expression.meaning) ? expression.meaning : "",
+      ipa: isText(expression.ipa) ? expression.ipa : null,
+      ...(FAMILIARITIES.has(expression.familiarity) ? { familiarity: expression.familiarity } : {}),
+    });
   }
   return words;
 }
@@ -70,7 +90,7 @@ export function readWords(body) {
 // `resolveOrigin` answers { origin } or { error }, so a missing setting or
 // permission is reported without a request.
 export function createApi({ fetch, resolveOrigin, randomId }) {
-  async function call(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, context } = {}) {
+  async function call(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, context, learnerBound = false } = {}) {
     // A router operation pins its origin before checking the learner. Later
     // requests in that operation must keep using this origin even if settings
     // change while an earlier request is pending.
@@ -98,6 +118,13 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       }
     }
 
+    const headers = body === undefined
+      ? { Accept: "application/json" }
+      : { Accept: "application/json", "Content-Type": "application/json" };
+    if (learnerBound && isText(context?.learnerId) && context.learnerId.trim()) {
+      headers["X-Gloss-Learner"] = context.learnerId;
+    }
+
     let response;
     try {
       response = await fetch(`${target.origin}${path}`, {
@@ -107,9 +134,7 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
         // API routes never redirect; following one could leave the server.
         redirect: "error",
         referrerPolicy: "no-referrer",
-        headers: body === undefined
-          ? { Accept: "application/json" }
-          : { Accept: "application/json", "Content-Type": "application/json" },
+        headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -149,14 +174,16 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
     },
 
     async listWords(context) {
-      const result = await call("/api/expressions", { context });
+      const result = await call("/api/expressions", { context, learnerBound: true });
       return result.ok ? { ok: true, words: readWords(result.data) } : result;
     },
 
-    async saveWord(text, meaning) {
+    async saveWord(text, meaning, context) {
       const result = await call("/api/expressions/capture", {
         method: "POST",
         body: meaning ? { text, meaning } : { text },
+        context,
+        learnerBound: true,
       });
       if (!result.ok) return result;
       const expression = result.data.expression;
@@ -174,6 +201,7 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
         body: { requestId: randomId(), text },
         timeoutMs: CHECK_TIMEOUT_MS,
         context,
+        learnerBound: true,
       });
       if (!result.ok) return result;
       if (!isText(result.data.textHash)) return { ok: false, error: "unavailable" };
@@ -189,8 +217,80 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
         method: "POST",
         body: { decision, textHash },
         context,
+        learnerBound: true,
       });
       return result.ok ? { ok: true } : result;
+    },
+
+    async detect(sentences, context) {
+      const requestSentences = Array.isArray(sentences) ? sentences.map((sentence) => ({
+        hash: sentence?.hash,
+        text: sentence?.text,
+        ...(Array.isArray(sentence?.localRanges)
+          ? { localRanges: sentence.localRanges.map((range) => ({ start: range?.start, end: range?.end })) }
+          : {}),
+      })) : [];
+      const result = await call("/api/detect", {
+        method: "POST",
+        body: { requestId: randomId(), sentences: requestSentences },
+        timeoutMs: CHECK_TIMEOUT_MS,
+        context,
+        learnerBound: true,
+      });
+      if (!result.ok) return result;
+      if (!Array.isArray(result.data.sentences) || result.data.sentences.length !== sentences.length) {
+        return { ok: false, error: "unavailable" };
+      }
+      const sentHashes = new Set(sentences.map((sentence) => sentence.hash));
+      const received = result.data.sentences.filter((sentence) => sentHashes.has(sentence?.hash)
+        && ["needs_correction", "needs_clarity", "needs_word_choice"].every((key) =>
+          Number.isFinite(sentence[key]) && sentence[key] >= 0 && sentence[key] <= 1));
+      if (received.length !== sentences.length || new Set(received.map((sentence) => sentence.hash)).size !== sentences.length) {
+        return { ok: false, error: "unavailable" };
+      }
+      return { ok: true, sentences: received, quota: result.data.quota ?? null };
+    },
+
+    async learning(text, context) {
+      const normalized = normalizeText(text);
+      const result = await call("/api/learning", {
+        method: "POST",
+        body: { requestId: randomId(), text: normalized },
+        timeoutMs: CHECK_TIMEOUT_MS,
+        context,
+        learnerBound: true,
+      });
+      if (!result.ok) return result;
+      let textHash;
+      try {
+        textHash = await hashText(normalized);
+      } catch {
+        return { ok: false, error: "unavailable" };
+      }
+      const suggestions = readSuggestions(normalized, result.data.suggestions)
+        .slice(0, 2)
+        .map((suggestion) => ({ ...suggestion, origin: "learning" }));
+      return { ok: true, textHash, suggestions, quota: result.data.quota ?? null };
+    },
+
+    async writingEvidence(documentId, text, assistedRanges, context) {
+      const result = await call("/api/expressions/writing", {
+        method: "POST",
+        body: {
+          documentId,
+          text: normalizeText(text),
+          assistedRanges: Array.isArray(assistedRanges)
+            ? assistedRanges.map((range) => ({ start: range?.start, end: range?.end }))
+            : [],
+        },
+        context,
+        learnerBound: true,
+      });
+      if (!result.ok) return result;
+      const expressionIds = Array.isArray(result.data.expressionIds)
+        ? result.data.expressionIds.filter((id) => isText(id) && id.length <= 100)
+        : null;
+      return expressionIds ? { ok: true, expressionIds } : { ok: false, error: "unavailable" };
     },
   };
 }

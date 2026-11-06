@@ -281,7 +281,11 @@ describe("extension session and context safety", () => {
     await vi.waitFor(() => expect(api.listWords).toHaveBeenCalledTimes(2));
     wordGates[1]!.resolve({ ok: true, words: [{ text: "new", meaning: "" }] });
     const [secondList, thirdList] = await Promise.all([secondWords, thirdWords]);
-    expect(secondList).toEqual({ ok: true, words: [{ text: "new", meaning: "" }] });
+    expect(secondList).toEqual({
+      ok: true,
+      identity: { learnerId: "learner-a", origin: "http://localhost:3000" },
+      words: [{ text: "new", meaning: "" }],
+    });
     expect(thirdList).toEqual(secondList);
   });
 

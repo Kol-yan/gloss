@@ -9,10 +9,13 @@ import {
 } from "./capture.mjs";
 import { createApi } from "./lib/api.mjs";
 import { createRouter, saveToast, selectionToast } from "./lib/router.mjs";
-import { DEFAULT_SETTINGS, readSettings } from "./lib/settings.mjs";
+import { DEFAULT_SETTINGS, normalizeSite, readSettings, writeSettingsOperation } from "./lib/settings.mjs";
+import { getHarperInitializationCount, handleLocalCheck } from "./writing-local-checker.js";
 
 // Firefox exposes promise-based APIs as `browser`; Chrome as `chrome`.
 const ext = globalThis.browser ?? globalThis.chrome;
+const TEST_RUNTIME = globalThis.__GLOSS_TEST_RUNTIME__ === true;
+const TEST_BOOT_ID = TEST_RUNTIME ? crypto.randomUUID() : null;
 
 async function getSettings() {
   return readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [] }));
@@ -119,6 +122,26 @@ async function addSelection(info, tab) {
 }
 
 async function respond(message, sender) {
+  if (message?.type === "local-check") {
+    if (sender?.id !== ext.runtime.id) return { ok: false, error: "invalid" };
+    const access = await router.authorizeLocal(sender);
+    if (!access.ok) return { ok: false, error: access.error };
+    try {
+      const result = await handleLocalCheck(message);
+      return TEST_RUNTIME
+        ? { ...result, initializationCount: getHarperInitializationCount(), workerBootId: TEST_BOOT_ID }
+        : result;
+    } catch {
+      // The on-device engine may be missing or fail to initialize; never send
+      // local text to the cloud as a fallback.
+      return TEST_RUNTIME
+        ? { ok: false, error: "unavailable", initializationCount: getHarperInitializationCount(), workerBootId: TEST_BOOT_ID }
+        : { ok: false, error: "unavailable" };
+    }
+  }
+
+  if (message?.type === "settings.write") return writeSettings(message, sender);
+
   // Opening a tab is the only action here that is not about the server.
   if (message?.type === "open" && sender?.id === ext.runtime.id) {
     if (message.target === "options") await showOptions();
@@ -127,6 +150,48 @@ async function respond(message, sender) {
     return { ok: true };
   }
   return router.handle(message, sender);
+}
+
+function extensionPage(sender) {
+  if (sender?.id !== ext.runtime.id || typeof sender.url !== "string") return false;
+  try {
+    const url = new URL(sender.url);
+    const popup = new URL(ext.runtime.getURL("popup.html"));
+    const options = new URL(ext.runtime.getURL("options.html"));
+    return url.origin === popup.origin && [popup.pathname, options.pathname].includes(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+async function writeSettings(message, sender) {
+  if (sender?.id !== ext.runtime.id || !message.patch || typeof message.patch !== "object" || Array.isArray(message.patch)) {
+    return { ok: false, error: "invalid" };
+  }
+  const patch = message.patch;
+  const privileged = Object.hasOwn(patch, "appOrigin") || Object.hasOwn(patch, "checksEnabled") || Object.hasOwn(patch, "checksOffSites");
+  if (privileged && !extensionPage(sender)) return { ok: false, error: "invalid" };
+
+  if (Object.hasOwn(patch, "checksOffSite") && !extensionPage(sender)) {
+    if (Object.keys(patch).length !== 1 || sender?.frameId !== 0 || typeof sender.url !== "string") {
+      return { ok: false, error: "invalid" };
+    }
+    try {
+      const url = new URL(sender.url);
+      if ((url.protocol !== "http:" && url.protocol !== "https:")
+        || normalizeSite(patch.checksOffSite?.host) !== normalizeSite(url.hostname)) {
+        return { ok: false, error: "invalid" };
+      }
+    } catch {
+      return { ok: false, error: "invalid" };
+    }
+  } else if (!extensionPage(sender)) {
+    return { ok: false, error: "invalid" };
+  }
+
+  const result = await writeSettingsOperation(patch);
+  if (result.ok) router.reset();
+  return result;
 }
 
 ext.runtime.onInstalled.addListener(createMenus);

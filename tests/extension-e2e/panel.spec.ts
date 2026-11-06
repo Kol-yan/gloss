@@ -1,0 +1,622 @@
+import { expect, test, type Page } from "@playwright/test";
+import { execFile } from "node:child_process";
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { startHarness, type ApiRequest, type ApiResponse, type Harness } from "./harness";
+
+type Responder = (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
+type SuggestionResponse = { textHash: string; suggestions: Array<Record<string, unknown>> };
+
+const runFile = promisify(execFile);
+const UNDO_SHORTCUT = process.platform === "darwin" ? "Meta+z" : "Control+z";
+const MODEL_PATHS = new Set([
+  "/api/detect",
+  "/api/proofread",
+  "/api/learning",
+  "/api/expressions/writing",
+]);
+const DICTIONARY_SECRET = "tealglasskey";
+
+let packageParent = "";
+let productionPackage = "";
+let diagnosticPackage = "";
+let screenshotDirectory = "";
+let harness: Harness | null = null;
+let responder: Responder = () => undefined;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function textOf(body: unknown): string {
+  return typeof body === "object" && body !== null && "text" in body && typeof body.text === "string"
+    ? body.text
+    : "";
+}
+
+function proofreadResult(text: string, fieldLabel = "writing"): ApiResponse {
+  const start = text.indexOf("goed");
+  const replacement = text.includes("other") ? "fine" : "good";
+  const reason = text.includes("other") ? "Correction for the other field." : `Correction for ${fieldLabel}.`;
+  const suggestions = start < 0 ? [] : [{
+    id: `panel-${start}-${text.length}`,
+    category: "error",
+    start,
+    end: start + 4,
+    original: "goed",
+    replacement,
+    reason,
+    meaningChange: false,
+  }];
+  const body: SuggestionResponse = { textHash: "b".repeat(64), suggestions };
+  return { body };
+}
+
+function defaultPanelApi(request: ApiRequest): ApiResponse {
+  if (request.path === "/probe") return { body: { ok: true } };
+  if (request.path === "/api/me") {
+    return { body: {
+      learner: { id: "e3-fixture-learner", displayName: "Fixture learner" },
+      aiEnabled: true,
+      accessMode: "hosted",
+      quotas: { proofread: { used: 0, limit: 100 } },
+    } };
+  }
+  if (request.path === "/api/expressions") {
+    return { body: { expressions: [
+      { expression: { text: DICTIONARY_SECRET, meaning: "Private fixture entry" } },
+      { expression: { text: "goed", meaning: "The saved expression used in this test" } },
+      { expression: { text: "trulytyped", meaning: "A fully typed fixture token" } },
+    ] } };
+  }
+  if (request.path === "/api/detect") {
+    const sentences = (request.body as { sentences?: Array<{ hash?: string; text?: string }> } | null)?.sentences ?? [];
+    return { body: { sentences: sentences.map((sentence) => ({
+      hash: sentence.hash,
+      needs_correction: sentence.text?.includes("goed") ? 1 : 0,
+      needs_clarity: 0,
+      needs_word_choice: 0,
+    })) } };
+  }
+  if (request.path === "/api/proofread") return proofreadResult(textOf(request.body));
+  if (request.path === "/api/learning") return { body: { suggestions: [] } };
+  if (request.path === "/api/expressions/writing") return { body: { expressionIds: [] } };
+  if (/^\/api\/suggestions\/[^/]+$/.test(request.path)) return { body: {} };
+  return { status: 404, body: { error: { code: "not_found" } } };
+}
+
+async function runExtensionPackage(): Promise<{ parent: string; production: string; diagnostic: string }> {
+  const parent = await mkdtemp(path.join(tmpdir(), "gloss-e5-panel-package-"));
+  const production = path.join(parent, "production");
+  const diagnostic = path.join(parent, "diagnostic-open-roots");
+  try {
+    await runFile(path.resolve("node_modules/.bin/tsx"), ["extension/packaging/build.ts"], {
+      cwd: process.cwd(),
+      env: {
+        PATH: process.env.PATH ?? "",
+        NODE_ENV: "test",
+        GLOSS_EXTENSION_PACKAGE_OUT: production,
+      },
+    });
+    await cp(production, diagnostic, { recursive: true });
+    for (const relative of ["content/panel.js", "content/ui.js"]) {
+      const file = path.join(diagnostic, relative);
+      const source = await readFile(file, "utf8");
+      if (!source.includes('mode: "closed"')) throw new Error(`Closed shadow root not found in ${relative}`);
+      let diagnosticSource = source.replaceAll('mode: "closed"', 'mode: "open"');
+      if (relative === "content/panel.js") {
+        diagnosticSource = diagnosticSource.replace(
+          "return Boolean(host && node === host);",
+          "return Boolean(host && (node === host || shadow?.contains(node)));",
+        );
+        if (!diagnosticSource.includes("shadow?.contains(node)")) throw new Error("Panel test copy could not preserve host event ownership");
+      } else {
+        diagnosticSource = diagnosticSource.replace(
+          "isOwnNode: (node) => node === host,",
+          "isOwnNode: (node) => node === host || shadow?.contains(node),",
+        );
+        if (!diagnosticSource.includes("isOwnNode: (node) => node === host || shadow?.contains(node),")) {
+          throw new Error("UI test copy could not preserve host event ownership");
+        }
+      }
+      await writeFile(file, diagnosticSource);
+    }
+  } catch (error) {
+    await rm(parent, { recursive: true, force: true });
+    throw error;
+  }
+  return { parent, production, diagnostic };
+}
+
+function countRequests(pathname: string): number {
+  return harness?.apiRequests.filter((request) => request.path === pathname).length ?? 0;
+}
+
+function countSuggestionDecisions(decision: "accepted" | "rejected"): number {
+  return harness?.apiRequests.filter((request) => request.path.startsWith("/api/suggestions/")
+    && (request.body as { decision?: unknown } | null)?.decision === decision).length ?? 0;
+}
+
+function modelRequests(): ApiRequest[] {
+  return harness?.apiRequests.filter((request) => MODEL_PATHS.has(request.path)) ?? [];
+}
+
+async function startPanelHarness(rootMode: "diagnostic" | "production" = "diagnostic"): Promise<Harness> {
+  responder = () => undefined;
+  harness = await startHarness({
+    extensionPath: rootMode === "diagnostic" ? diagnosticPackage : productionPackage,
+    onApiRequest: async (request) => (await responder(request)) ?? defaultPanelApi(request),
+  });
+  return harness;
+}
+
+function expectNoExternalRequests(instance: Harness): void {
+  expect(instance.deniedRequests).toEqual([]);
+  expect(instance.requests.every((request) => request.allowed)).toBe(true);
+  expect(modelRequests().every((request) => request.learnerId === "e3-fixture-learner")).toBe(true);
+  expectNoDictionaryInTextRequests(instance);
+}
+
+function expectNoDictionaryInTextRequests(instance: Harness): void {
+  for (const request of instance.apiRequests.filter((entry) =>
+    entry.path === "/api/detect" || entry.path === "/api/proofread")) {
+    expect(JSON.stringify(request.body).toLowerCase()).not.toContain(DICTIONARY_SECRET);
+  }
+}
+
+async function setInitialText(page: Page, selector: string, text: string): Promise<void> {
+  await page.locator(selector).evaluate((element, value) => {
+    if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) throw new Error("Expected a text field");
+    element.value = value;
+  }, text);
+}
+
+async function typeAtEnd(page: Page, selector: string, text: string): Promise<void> {
+  const field = page.locator(selector);
+  await field.focus();
+  await field.evaluate((element) => {
+    if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) throw new Error("Expected a text field");
+    element.setSelectionRange(element.value.length, element.value.length);
+  });
+  await field.pressSequentially(text);
+}
+
+async function pasteAtEnd(page: Page, selector: string, text: string): Promise<void> {
+  await page.locator(selector).evaluate((element, value) => {
+    if (!(element instanceof HTMLTextAreaElement)) throw new Error("Expected a textarea");
+    element.focus();
+    const at = element.value.length;
+    element.setSelectionRange(at, at);
+    element.dispatchEvent(new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertFromPaste",
+      data: value,
+    }));
+    element.setRangeText(value, at, at, "end");
+    element.dispatchEvent(new InputEvent("input", {
+      bubbles: true,
+      inputType: "insertFromPaste",
+      data: value,
+    }));
+  }, text);
+}
+
+async function openPanel(page: Page, selector: string): Promise<void> {
+  await page.locator(selector).focus();
+  const button = page.getByRole("button", { name: "Open gloss writing suggestions" });
+  await expect(button).toBeVisible();
+  await button.click();
+  await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toBeVisible();
+}
+
+async function selectTab(page: Page, tab: "Checks" | "AI" | "Learning"): Promise<void> {
+  const target = page.getByRole("tab", { name: tab });
+  await target.click();
+  await expect(target).toHaveAttribute("aria-selected", "true");
+}
+
+async function focusedPanelTab(page: Page): Promise<string | null> {
+  return page.evaluate(() => {
+    const host = document.querySelector("gloss-writing-panel") as HTMLElement | null;
+    return host?.shadowRoot?.activeElement?.getAttribute("data-tab") ?? null;
+  });
+}
+
+async function detectCountFor(text: string): Promise<number> {
+  return harness?.apiRequests.filter((request) =>
+    request.path === "/api/detect" && JSON.stringify(request.body).includes(text)).length ?? 0;
+}
+
+async function proofreadTexts(): Promise<string[]> {
+  return (harness?.apiRequests.filter((request) => request.path === "/api/proofread") ?? [])
+    .map((request) => textOf(request.body));
+}
+
+function isRangeCovered(ranges: Array<{ start: number; end: number }>, start: number, end: number): boolean {
+  return ranges.some((range) => range.start <= start && range.end >= end);
+}
+
+function overlapsRange(ranges: Array<{ start: number; end: number }>, start: number, end: number): boolean {
+  return ranges.some((range) => range.start < end && start < range.end);
+}
+
+async function expectAssistedEvidenceAfterApplyUndo(waitForApplyCommit: boolean): Promise<void> {
+  const instance = harness;
+  if (!instance) throw new Error("Panel harness did not start");
+  const page = instance.page;
+  await setInitialText(page, "#apply", "The opening sentence.");
+  const field = page.locator("#apply");
+  await field.focus();
+  await pasteAtEnd(page, "#apply", " Pasted sentence.");
+  await typeAtEnd(page, "#apply", " I goed.");
+  await expect.poll(() => detectCountFor("I goed."), { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(countRequests("/api/learning")).toBe(0);
+
+  await openPanel(page, "#apply");
+  await selectTab(page, "AI");
+  await expect(page.getByRole("button", { name: "Apply" })).toBeVisible();
+  const firstValue = await field.inputValue();
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(field).toHaveValue(firstValue.replace("goed", "good"));
+  if (waitForApplyCommit) await expect(page.getByRole("button", { name: "Apply" })).toHaveCount(0);
+  await field.press(UNDO_SHORTCUT);
+  await expect(field).toHaveValue(firstValue);
+  await typeAtEnd(page, "#apply", " I also used goed and trulytyped.");
+  await expect(field).toHaveValue(`${firstValue} I also used goed and trulytyped.`);
+
+  await selectTab(page, "Learning");
+  await expect.poll(() => countRequests("/api/expressions/writing"), { timeout: 10_000 }).toBeGreaterThan(0);
+  await expect.poll(() => countRequests("/api/learning"), { timeout: 10_000 }).toBeGreaterThan(0);
+
+  const evidence = instance.apiRequests.find((request) => request.path === "/api/expressions/writing");
+  expect(evidence, "Learning sends writing evidence after actual typing").toBeDefined();
+  const body = evidence?.body as { text?: string; assistedRanges?: Array<{ start: number; end: number }> } | undefined;
+  expect(body?.text).toBe(await field.inputValue());
+  const ranges = body?.assistedRanges ?? [];
+  const text = body?.text ?? "";
+  const initialStart = text.indexOf("The opening sentence.");
+  const pasteStart = text.indexOf("Pasted sentence.");
+  const assistedUndoStart = text.indexOf("goed");
+  const laterTypedStart = text.lastIndexOf("goed");
+  const laterNewTokenStart = text.indexOf("trulytyped");
+  expect(initialStart).toBe(0);
+  expect(isRangeCovered(ranges, initialStart, initialStart + "The opening sentence.".length)).toBe(true);
+  expect(isRangeCovered(ranges, pasteStart, pasteStart + "Pasted sentence.".length)).toBe(true);
+  expect.soft(
+    isRangeCovered(ranges, assistedUndoStart, assistedUndoStart + 4),
+    `Apply/undo phrase should remain assisted: text=${JSON.stringify(text)} ranges=${JSON.stringify(ranges)}`,
+  ).toBe(true);
+  expect.soft(overlapsRange(ranges, laterTypedStart, laterTypedStart + 4)).toBe(false);
+  expect.soft(overlapsRange(ranges, laterNewTokenStart, laterNewTokenStart + "trulytyped".length)).toBe(false);
+
+  const localLearning = page.getByRole("tabpanel", { name: "Learning suggestions" });
+  await expect(localLearning.getByText(/You used one of your words: goed/)).toBeVisible();
+  await expect(localLearning.getByText(/You used one of your words: trulytyped/)).toBeVisible();
+  if (waitForApplyCommit) {
+    await expect.poll(() => countSuggestionDecisions("accepted"), { timeout: 5_000 }).toBeGreaterThan(0);
+  } else {
+    await page.waitForTimeout(250);
+    expect(countSuggestionDecisions("accepted"), "a fast undone Apply must not be reported as accepted").toBe(0);
+  }
+  expectNoDictionaryInTextRequests(instance);
+  expectNoExternalRequests(instance);
+  expect(modelRequests().length).toBeLessThanOrEqual(6);
+}
+
+test.describe.configure({ mode: "serial", timeout: 120_000 });
+
+test.beforeAll(async () => {
+  const built = await runExtensionPackage();
+  packageParent = built.parent;
+  productionPackage = built.production;
+  diagnosticPackage = built.diagnostic;
+  screenshotDirectory = process.env.GLOSS_E5_SCREENSHOT_DIR?.trim()
+    ? path.resolve(process.env.GLOSS_E5_SCREENSHOT_DIR)
+    : await mkdtemp(path.join(tmpdir(), "gloss-e5-panel-screenshots-"));
+  await mkdir(screenshotDirectory, { recursive: true });
+});
+
+test.afterAll(async () => {
+  if (packageParent) await rm(packageParent, { recursive: true, force: true });
+});
+
+test.afterEach(async () => {
+  await harness?.close();
+  harness = null;
+});
+
+test("caps total Learning cards at two and keeps remote suggestions ahead of local matches", async () => {
+  const localWords = ["alpha", "bravo", "charlie", "delta", "echo"];
+  await startPanelHarness();
+  responder = (request) => {
+    if (request.path === "/api/expressions") {
+      return { body: { expressions: localWords.map((text) => ({
+        expression: { id: `saved-${text}`, text, meaning: `Meaning of ${text}`, ipa: null },
+      })) } };
+    }
+    if (request.path === "/api/learning") {
+      const text = textOf(request.body);
+      const start = text.indexOf("typed");
+      return { body: { suggestions: start < 0 ? [] : [{
+        id: "remote-guidance",
+        category: "expression",
+        start,
+        end: start + "typed".length,
+        original: "typed",
+        replacement: "remote guidance",
+        reason: "A contextual phrase.",
+        meaningChange: false,
+        meaning: "A test suggestion.",
+      }] } };
+    }
+    return undefined;
+  };
+
+  const instance = harness;
+  if (!instance) throw new Error("Panel harness did not start");
+  const page = instance.page;
+  await setInitialText(page, "#apply", "");
+  await typeAtEnd(page, "#apply", "I typed alpha, used bravo, saw charlie and named delta.");
+  await openPanel(page, "#apply");
+  await selectTab(page, "Learning");
+
+  const learningPanel = page.getByRole("tabpanel", { name: "Learning suggestions" });
+  const cards = learningPanel.locator("article.item");
+  await expect.poll(() => countRequests("/api/learning"), { timeout: 10_000 }).toBeGreaterThan(0);
+  await expect.poll(() => cards.count(), { timeout: 10_000 }).toBe(2);
+  await expect(learningPanel.getByText(/remote guidance/)).toBeVisible();
+  await expect(learningPanel.getByText(/one of your words: alpha/)).toBeVisible();
+
+  await typeAtEnd(page, "#apply", " echo.");
+  await page.waitForTimeout(350);
+  await expect(cards).toHaveCount(2);
+  await expect(learningPanel.getByText(/remote guidance/)).toBeVisible();
+  await expect(learningPanel.getByText(/one of your words: alpha/)).toBeVisible();
+
+  await selectTab(page, "Checks");
+  await selectTab(page, "Learning");
+  await expect(cards).toHaveCount(2);
+  await expect(learningPanel.getByText(/remote guidance/)).toBeVisible();
+  await expect(learningPanel.getByText(/one of your words: alpha/)).toBeVisible();
+  expectNoExternalRequests(instance);
+});
+
+test("keeps a ready document local, opens AI on demand, preserves keyboard navigation, and captures themes", async () => {
+  await startPanelHarness();
+  const instance = harness;
+  if (!instance) throw new Error("Panel harness did not start");
+  const page = instance.page;
+  const initial = Array.from({ length: 64 }, (_, index) => `The ready draft sentence ${index + 1} is already complete.`).join(" ");
+  await page.evaluate((value) => {
+    const field = document.createElement("textarea");
+    field.id = "large-ready-document";
+    field.className = "field";
+    field.setAttribute("aria-label", "Large ready document");
+    field.value = value;
+    document.body.append(field);
+  }, initial);
+  const field = page.locator("#large-ready-document");
+  await field.focus();
+  await page.waitForTimeout(1_000);
+  expect(modelRequests()).toEqual([]);
+
+  await field.evaluate((element) => {
+    if (!(element instanceof HTMLTextAreaElement)) throw new Error("Expected the large textarea");
+    element.setSelectionRange(element.value.length, element.value.length);
+  });
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("I goed.");
+  await expect.poll(() => detectCountFor("I goed."), { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(countRequests("/api/proofread")).toBe(0);
+  expect(countRequests("/api/learning")).toBe(0);
+
+  const held = deferred<ApiResponse>();
+  responder = (request) => request.path === "/api/proofread" && textOf(request.body) === "I goed."
+    ? held.promise
+    : undefined;
+  try {
+    await openPanel(page, "#large-ready-document");
+    expect(countRequests("/api/proofread")).toBe(0);
+    expect(countRequests("/api/learning")).toBe(0);
+    await selectTab(page, "AI");
+    await expect.poll(() => countRequests("/api/proofread"), { timeout: 10_000 }).toBe(1);
+    const aiTab = page.getByRole("tab", { name: "AI" });
+    await aiTab.focus();
+    held.resolve(proofreadResult("I goed.", "large document"));
+    await expect(page.getByRole("dialog").getByText("Correction for large document.")).toBeVisible();
+    await page.waitForTimeout(120);
+    const tabFocusAfterModelRender = await focusedPanelTab(page);
+
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.screenshot({ path: path.join(screenshotDirectory, "panel-light.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: path.join(screenshotDirectory, "panel-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 420, height: 560 });
+    await page.screenshot({ path: path.join(screenshotDirectory, "panel-small-window.png") });
+
+    const modelCallsBeforeReopen = modelRequests().length;
+    await page.getByRole("tab", { name: "AI" }).focus();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("large-ready-document");
+    await openPanel(page, "#large-ready-document");
+    await selectTab(page, "AI");
+    await page.waitForTimeout(250);
+    expect(modelRequests().length).toBe(modelCallsBeforeReopen);
+
+    await page.getByRole("tab", { name: "AI" }).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByRole("tab", { name: "Learning" })).toHaveAttribute("aria-selected", "true");
+    await expect.poll(() => countRequests("/api/learning"), { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect(page.locator("gloss-writing-panel .status").filter({ hasText: "Looking for matches in changed sentences" })).toHaveCount(0);
+    await expect(page.getByRole("tabpanel", { name: "Learning suggestions" }).getByText(/You used one of your words: goed/)).toBeVisible();
+    await page.waitForTimeout(120);
+    const learningTabFocusAfterRender = await focusedPanelTab(page);
+
+    await page.getByRole("tab", { name: "Learning" }).focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.getByRole("tab", { name: "AI" })).toHaveAttribute("aria-selected", "true");
+    await page.waitForTimeout(120);
+    const arrowLeftTabFocus = await focusedPanelTab(page);
+
+    await page.getByRole("tab", { name: "AI" }).focus();
+    await page.keyboard.press("Home");
+    await expect(page.getByRole("tab", { name: "Checks" })).toHaveAttribute("aria-selected", "true");
+    await page.waitForTimeout(80);
+    const homeTabFocus = await focusedPanelTab(page);
+
+    await page.getByRole("tab", { name: "Checks" }).focus();
+    await page.keyboard.press("End");
+    await expect(page.getByRole("tab", { name: "Learning" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator("gloss-writing-panel .status").filter({ hasText: "Looking for matches in changed sentences" })).toHaveCount(0);
+    await expect(page.getByRole("tabpanel", { name: "Learning suggestions" }).getByText(/You used one of your words: goed/)).toBeVisible();
+    await page.waitForTimeout(120);
+    const endTabFocus = await focusedPanelTab(page);
+    const learningCallsAfterReturn = countRequests("/api/learning");
+
+    await page.getByRole("tab", { name: "Learning" }).focus();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("large-ready-document");
+    expect(countRequests("/api/learning")).toBe(learningCallsAfterReturn);
+
+    expect(tabFocusAfterModelRender, "selected AI tab remains focused after the async model reply").toBe("ai");
+    expect(learningTabFocusAfterRender, "selected Learning tab remains focused after its async response").toBe("learning");
+    expect(arrowLeftTabFocus, "ArrowLeft leaves focus on AI after the controller rerender").toBe("ai");
+    expect(homeTabFocus, "Home leaves focus on Checks after the controller rerender").toBe("checks");
+    expect(endTabFocus, "End leaves focus on Learning after the controller rerender").toBe("learning");
+    expectNoDictionaryInTextRequests(instance);
+    expectNoExternalRequests(instance);
+    expect(modelRequests().length).toBeLessThanOrEqual(6);
+  } finally {
+    held.resolve(proofreadResult("I goed.", "large document"));
+  }
+});
+
+test("keeps assisted provenance when native Undo immediately follows Apply", async () => {
+  await startPanelHarness();
+  await expectAssistedEvidenceAfterApplyUndo(false);
+});
+
+test("keeps assisted provenance after a committed Apply and native Undo", async () => {
+  await startPanelHarness();
+  await expectAssistedEvidenceAfterApplyUndo(true);
+});
+
+test("isolates Dismiss and native Apply/Undo across two fields", async () => {
+  await startPanelHarness();
+  const instance = harness;
+  if (!instance) throw new Error("Panel harness did not start");
+  const page = instance.page;
+  await setInitialText(page, "#apply", "I ");
+  await setInitialText(page, "#insert", "You ");
+  await typeAtEnd(page, "#apply", "goed first.");
+  await expect.poll(() => detectCountFor("I goed first."), { timeout: 10_000 }).toBeGreaterThan(0);
+
+  await openPanel(page, "#apply");
+  await selectTab(page, "AI");
+  await expect(page.getByRole("button", { name: "Dismiss" })).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  await expect(page.getByRole("dialog").getByText("Correction for writing.")).toHaveCount(0);
+
+  await typeAtEnd(page, "#insert", "goed second.");
+  await expect.poll(() => detectCountFor("You goed second."), { timeout: 10_000 }).toBeGreaterThan(0);
+  await selectTab(page, "AI");
+  await expect(page.getByRole("dialog").getByText("Correction for writing.")).toBeVisible();
+  const second = page.locator("#insert");
+  await expect(page.getByRole("button", { name: "Apply" })).toBeVisible();
+  const secondBefore = await second.inputValue();
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(second).toHaveValue(secondBefore.replace("goed", "good"));
+  await expect(page.getByRole("button", { name: "Apply" })).toHaveCount(0);
+  await second.press(UNDO_SHORTCUT);
+  await expect(second).toHaveValue(secondBefore);
+  expect(await page.locator("#apply").inputValue()).toBe("I goed first.");
+  expect(await second.inputValue()).toBe("You goed second.");
+  expect(await proofreadTexts()).toEqual(["I goed first.", "You goed second."]);
+  expectNoExternalRequests(instance);
+  expect(modelRequests().length).toBeLessThanOrEqual(6);
+});
+
+test("closing AI cancels its queued follow-up and a late result stays with its field", async () => {
+  await startPanelHarness();
+  const instance = harness;
+  if (!instance) throw new Error("Panel harness did not start");
+  const page = instance.page;
+  const firstReply = deferred<ApiResponse>();
+  responder = (request) => request.path === "/api/proofread" && textOf(request.body).includes("first")
+    ? firstReply.promise
+    : undefined;
+
+  await setInitialText(page, "#apply", "I ");
+  await typeAtEnd(page, "#apply", "goed first. I goed second.");
+  await expect.poll(() => detectCountFor("I goed second."), { timeout: 10_000 }).toBeGreaterThan(0);
+  await openPanel(page, "#apply");
+  await selectTab(page, "AI");
+  await expect.poll(() => countRequests("/api/proofread"), { timeout: 10_000 }).toBe(1);
+  expect(await proofreadTexts()).toEqual(["I goed first."]);
+  await page.getByRole("button", { name: "Close writing suggestions" }).click();
+  await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("apply");
+
+  await setInitialText(page, "#insert", "You ");
+  await typeAtEnd(page, "#insert", "goed other.");
+  await expect.poll(() => detectCountFor("You goed other."), { timeout: 10_000 }).toBeGreaterThan(0);
+  await openPanel(page, "#insert");
+  await selectTab(page, "AI");
+  await expect(page.getByRole("dialog").getByText("Correction for the other field.")).toBeVisible();
+  expect(await proofreadTexts()).toEqual(["I goed first.", "You goed other."]);
+
+  firstReply.resolve(proofreadResult("I goed first.", "first field"));
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("dialog").getByText("Correction for the other field.")).toBeVisible();
+  await expect(page.getByRole("dialog").getByText("Correction for first field.")).toHaveCount(0);
+  expect(await proofreadTexts()).toEqual(["I goed first.", "You goed other."]);
+  expectNoExternalRequests(instance);
+  expect(modelRequests().length).toBeLessThanOrEqual(6);
+});
+
+test("opens the packaged closed-shadow panel without test hooks", async () => {
+  const instance = await startPanelHarness("production");
+  harness = instance;
+  const page = instance.page;
+  await page.locator("#apply").focus();
+  const fieldBox = await page.locator("#apply").boundingBox();
+  if (!fieldBox) throw new Error("The production fixture field has no viewport bounds");
+  const viewport = page.viewportSize();
+  if (!viewport) throw new Error("The browser viewport is unavailable");
+  const buttonLeft = Math.max(8, Math.min(fieldBox.x + fieldBox.width - 34, viewport.width - 42));
+  let buttonTop = fieldBox.height < 38 ? fieldBox.y + fieldBox.height + 4 : fieldBox.y + fieldBox.height - 34;
+  if (buttonTop + 34 > viewport.height - 8) buttonTop = fieldBox.y - 38;
+  buttonTop = Math.max(8, Math.min(buttonTop, viewport.height - 42));
+  await page.mouse.click(buttonLeft + 17, buttonTop + 17);
+  await expect(page.locator("gloss-writing-panel")).toBeAttached();
+  expect(await page.locator("gloss-writing-panel").evaluate((host) => (host as HTMLElement).shadowRoot)).toBeNull();
+
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    await cdp.send("Accessibility.enable");
+    const snapshot = async () => {
+      const result = await cdp.send("Accessibility.getFullAXTree") as {
+        nodes: Array<{ role?: { value?: string }; name?: { value?: string } }>;
+      };
+      return result.nodes;
+    };
+    await expect.poll(async () => (await snapshot()).some((node) =>
+      node.role?.value === "dialog" && node.name?.value === "Writing suggestions")).toBe(true);
+    const nodes = await snapshot();
+    const tabNames = nodes.filter((node) => node.role?.value === "tab").map((node) => node.name?.value);
+    expect(tabNames).toEqual(expect.arrayContaining(["Checks", "AI", "Learning"]));
+    await page.screenshot({ path: path.join(screenshotDirectory, "panel-production-closed-root.png") });
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+  expect(countRequests("/api/proofread")).toBe(0);
+  expect(countRequests("/api/detect")).toBe(0);
+  expect(countRequests("/api/learning")).toBe(0);
+  expect(countRequests("/api/expressions/writing")).toBe(0);
+  expectNoExternalRequests(instance);
+});

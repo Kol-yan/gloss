@@ -44,7 +44,8 @@
         "content/adapters/plain.js",
         "content/adapters/contenteditable.js",
         "content/geometry.js",
-        "content/checks.js",
+        "content/panel.js",
+        "content/writing-controller.js",
         "content/main.js"
       ],
       "run_at": "document_idle"

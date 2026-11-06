@@ -10,6 +10,11 @@ const WORDS_TTL_MS = 2 * 60_000;
 // these limits equal means old handles disappear exactly when their result is
 // evicted, while delayed Apply remains valid for as long as the result is kept.
 const CHECK_CACHE_SIZE = 200;
+const AUX_CACHE_TTL_MS = 2 * 60_000;
+const MAX_DETECT_SENTENCES = 8;
+const MAX_LOCAL_RANGES = 32;
+const MAX_ASSISTED_RANGES = 500;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // Automatic checks spend the learner's daily proofreading quota, so the
 // background caps them however many tabs or fields are busy.
 export const MAX_CHECKS_PER_MINUTE = 6;
@@ -78,6 +83,8 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
   const wordsPending = new Map();
   const checks = new Map();
   const inflight = new Map();
+  const auxiliaryCache = new Map();
+  const auxiliaryPending = new Map();
   const contexts = new Map();
   const sent = [];
   let pause = null;
@@ -87,6 +94,18 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     return JSON.stringify([identity.origin, identity.learnerId]);
   }
 
+  function expectedIdentity(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)
+      || !isText(value.learnerId, 200) || !isText(value.origin, 500)) return null;
+    try {
+      const origin = new URL(value.origin);
+      if ((origin.protocol !== "http:" && origin.protocol !== "https:") || origin.origin !== value.origin) return null;
+      return { learnerId: value.learnerId, origin: value.origin };
+    } catch {
+      return null;
+    }
+  }
+
   function clearState(clearNotices = true) {
     generation += 1;
     activeIdentityKey = null;
@@ -94,6 +113,8 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     wordsPending.clear();
     checks.clear();
     inflight.clear();
+    auxiliaryCache.clear();
+    auxiliaryPending.clear();
     contexts.clear();
     pause = null;
     if (clearNotices) notified.clear();
@@ -197,7 +218,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     }
 
     const validation = async (target) => {
-      if (generation !== startedAt || (expected && activeIdentityKey !== identityKey(expected))) {
+      if (generation !== startedAt || (expected && activeIdentityKey !== null && activeIdentityKey !== identityKey(expected))) {
         return { ok: false, error: "stale" };
       }
       if (requirePage) {
@@ -215,7 +236,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     };
     const result = await api.me({
       ...(expected ?? {}),
-      canDispatch: () => generation === startedAt && (!expected || activeIdentityKey === identityKey(expected)),
+      canDispatch: () => generation === startedAt && (!expected || activeIdentityKey === null || activeIdentityKey === identityKey(expected)),
       validateBeforeRequest: validation,
     });
     if (generation !== startedAt) return { ok: false, error: "stale", notice: null };
@@ -244,11 +265,11 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     const identity = { origin: result.origin, learnerId: result.learnerId };
     const nextGeneration = observeIdentity(identity);
     if (expected && identityKey(identity) !== identityKey(expected)) return fail("signed_out", expected);
-    return { ok: true, ...identity, generation: nextGeneration };
+    return { ok: true, ...result, ...identity, generation: nextGeneration };
   }
 
-  function checkKey(identity, page, fieldId, text) {
-    return JSON.stringify([identity.origin, identity.learnerId, page.key, fieldId, text]);
+  function checkKey(identity, page, fieldId, text, channel = "ai") {
+    return JSON.stringify([identity.origin, identity.learnerId, page.key, fieldId, channel, text]);
   }
 
   function removeCheck(key) {
@@ -272,6 +293,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     if (!token) return fail("unavailable");
     const entry = {
       ok: true,
+      identity: { learnerId: identity.learnerId, origin: identity.origin },
       textHash: result.textHash,
       suggestions: Array.isArray(result.suggestions) ? result.suggestions : [],
       contextToken: token,
@@ -314,12 +336,62 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     return { ok: false, error, notice: notice(error) };
   }
 
-  async function loadWords(force, sender) {
-    const identity = await currentIdentity(null, sender, false);
+  function takeCloudSlot() {
+    while (sent.length && now() - sent[0] >= 60_000) sent.shift();
+    if (sent.length >= MAX_CHECKS_PER_MINUTE) return false;
+    sent.push(now());
+    return true;
+  }
+
+  function auxiliaryKey(identity, page, channel, fieldId, payload) {
+    return JSON.stringify([identity.origin, identity.learnerId, page.key, channel, fieldId, payload]);
+  }
+
+  function cacheAuxiliary(key, result) {
+    auxiliaryCache.set(key, { at: now(), result });
+    while (auxiliaryCache.size > CHECK_CACHE_SIZE) auxiliaryCache.delete(auxiliaryCache.keys().next().value);
+  }
+
+  function readDetectSentences(value) {
+    if (!Array.isArray(value) || value.length < 1 || value.length > MAX_DETECT_SENTENCES) return null;
+    const seen = new Set();
+    let total = 0;
+    const sentences = [];
+    for (const sentence of value) {
+      if (!sentence || !HASH.test(sentence.hash ?? "") || !isText(sentence.text, MAX_CHECK_LENGTH)) return null;
+      total += sentence.text.length;
+      if (total > MAX_CHECK_LENGTH || seen.has(sentence.hash)) return null;
+      seen.add(sentence.hash);
+      const localRanges = sentence.localRanges ?? [];
+      if (!Array.isArray(localRanges) || localRanges.length > MAX_LOCAL_RANGES) return null;
+      const ranges = [];
+      for (const range of localRanges) {
+        if (!Number.isInteger(range?.start) || !Number.isInteger(range?.end)
+          || range.start < 0 || range.end <= range.start || range.end > sentence.text.length) return null;
+        ranges.push({ start: range.start, end: range.end });
+      }
+      sentences.push({ hash: sentence.hash, text: sentence.text, ...(ranges.length ? { localRanges: ranges } : {}) });
+    }
+    return sentences;
+  }
+
+  async function confirmPageIdentity(identity, sender) {
+    const confirmation = await currentIdentity(identity, sender, true);
+    if (!confirmation.ok) return confirmation;
+    if (!isCurrent(identity) || confirmation.generation !== identity.generation) return stale();
+    const access = await authorizePage(sender, identity.origin, identity);
+    if (generation !== identity.generation) return stale();
+    return access.ok ? { ok: true } : fail(access.error, identity);
+  }
+
+  async function loadWords(force, sender, requestedIdentity) {
+    const expected = requestedIdentity === undefined ? null : expectedIdentity(requestedIdentity);
+    if (requestedIdentity !== undefined && !expected) return { ok: false, error: "invalid" };
+    const identity = await currentIdentity(expected, sender, false);
     if (!identity.ok) return identity;
     const key = identityKey(identity);
     if (!force && wordsCache?.key === key && now() - wordsCache.at < WORDS_TTL_MS) {
-      return { ok: true, words: wordsCache.words };
+      return { ok: true, identity: { learnerId: identity.learnerId, origin: identity.origin }, words: wordsCache.words };
     }
     if (wordsPending.has(key)) {
       const pendingResult = await wordsPending.get(key);
@@ -344,7 +416,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       if (!confirmation.ok) return confirmation;
       if (!isCurrent(identity) || confirmation.generation !== identity.generation) return stale();
       wordsCache = { key, at: now(), words: result.words };
-      return result;
+      return { ...result, identity: { learnerId: identity.learnerId, origin: identity.origin } };
     })();
     wordsPending.set(key, pending);
     try {
@@ -355,20 +427,24 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     }
   }
 
-  async function check(message, sender) {
+  async function check(message, sender, channel = "ai", requireExpectedIdentity = false) {
     if (!isText(message.text, MAX_CHECK_LENGTH) || !isText(message.fieldId, 100)) return { ok: false, error: "invalid" };
+    const expected = message.expectedIdentity === undefined ? null : expectedIdentity(message.expectedIdentity);
+    if ((message.expectedIdentity !== undefined && !expected) || (requireExpectedIdentity && !expected)) {
+      return { ok: false, error: "invalid" };
+    }
     const startedAt = generation;
     const initialAccess = await authorizePage(sender);
     if (generation !== startedAt) return stale();
     if (!initialAccess.ok) return fail(initialAccess.error);
 
-    const identity = await currentIdentity(null, sender, true);
+    const identity = await currentIdentity(expected, sender, true);
     if (!identity.ok) return identity;
     const access = await authorizePage(sender, identity.origin, identity);
     if (generation !== identity.generation) return stale();
     if (!access.ok) return fail(access.error);
     const page = access.page;
-    const key = checkKey(identity, page, message.fieldId, message.text);
+    const key = checkKey(identity, page, message.fieldId, message.text, channel);
 
     const cached = checks.get(key);
     if (cached && contexts.has(cached.contextToken)) {
@@ -383,16 +459,16 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     }
     if (pause && now() < pause.until) return { ok: false, error: pause.error, notice: null };
     pause = null;
-    while (sent.length && now() - sent[0] >= 60_000) sent.shift();
-    if (sent.length >= MAX_CHECKS_PER_MINUTE) return { ok: false, error: "busy", notice: null };
-    sent.push(now());
+    if (!takeCloudSlot()) return { ok: false, error: "busy", notice: null };
 
     const request = requestContext(identity, sender, true);
     let pending;
     pending = (async () => {
       let result;
       try {
-        result = await api.check(message.text, request);
+        result = channel === "learning"
+          ? await api.learning(message.text, request)
+          : await api.check(message.text, request);
       } catch {
         result = { ok: false, error: "unavailable" };
       }
@@ -419,6 +495,127 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
         : answer?.ok ? stale() : answer;
     } finally {
       if (inflight.get(key) === pending) inflight.delete(key);
+    }
+  }
+
+  async function detect(message, sender) {
+    if (!isText(message.fieldId, 100)) return { ok: false, error: "invalid" };
+    const expected = expectedIdentity(message.expectedIdentity);
+    if (!expected) return { ok: false, error: "invalid" };
+    const sentences = readDetectSentences(message.sentences);
+    if (!sentences) return { ok: false, error: "invalid" };
+    const startedAt = generation;
+    const initialAccess = await authorizePage(sender);
+    if (generation !== startedAt) return stale();
+    if (!initialAccess.ok) return fail(initialAccess.error);
+    const identity = await currentIdentity(expected, sender, true);
+    if (!identity.ok) return identity;
+    const access = await authorizePage(sender, identity.origin, identity);
+    if (generation !== identity.generation) return stale();
+    if (!access.ok) return fail(access.error, identity);
+    const key = auxiliaryKey(identity, access.page, "detect", message.fieldId, sentences);
+    const cached = auxiliaryCache.get(key);
+    if (cached && now() - cached.at < AUX_CACHE_TTL_MS) return cached.result;
+    if (cached) auxiliaryCache.delete(key);
+    if (auxiliaryPending.has(key)) {
+      const pending = await auxiliaryPending.get(key);
+      return isCurrent(identity) ? pending : stale();
+    }
+    if (pause && now() < pause.until) return { ok: false, error: pause.error, notice: null };
+    pause = null;
+    if (!takeCloudSlot()) return { ok: false, error: "busy", notice: null };
+
+    const request = requestContext(identity, sender, true);
+    let pending;
+    pending = (async () => {
+      let result;
+      try {
+        result = await api.detect(sentences, request);
+      } catch {
+        result = { ok: false, error: "unavailable" };
+      }
+      if (!isCurrent(identity)) return stale();
+      if (!result?.ok) {
+        if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
+        return fail(result?.error ?? "unavailable", identity);
+      }
+      const confirmed = await confirmPageIdentity(identity, sender);
+      if (!confirmed.ok) return confirmed;
+      const answer = {
+        ok: true, fieldId: message.fieldId,
+        identity: { learnerId: identity.learnerId, origin: identity.origin },
+        sentences: result.sentences, quota: result.quota ?? null,
+      };
+      cacheAuxiliary(key, answer);
+      return answer;
+    })();
+    auxiliaryPending.set(key, pending);
+    try {
+      return await pending;
+    } finally {
+      if (auxiliaryPending.get(key) === pending) auxiliaryPending.delete(key);
+    }
+  }
+
+  async function writingEvidence(message, sender) {
+    if (!isText(message.fieldId, 100) || !UUID.test(message.documentId ?? "")
+      || !isText(message.text, MAX_CHECK_LENGTH) || !Array.isArray(message.assistedRanges)
+      || message.assistedRanges.length > MAX_ASSISTED_RANGES) return { ok: false, error: "invalid" };
+    const expected = expectedIdentity(message.expectedIdentity);
+    if (!expected) return { ok: false, error: "invalid" };
+    const assistedRanges = [];
+    for (const range of message.assistedRanges) {
+      if (!Number.isInteger(range?.start) || !Number.isInteger(range?.end)
+        || range.start < 0 || range.end <= range.start || range.end > message.text.length) return { ok: false, error: "invalid" };
+      assistedRanges.push({ start: range.start, end: range.end });
+    }
+    const startedAt = generation;
+    const initialAccess = await authorizePage(sender);
+    if (generation !== startedAt) return stale();
+    if (!initialAccess.ok) return fail(initialAccess.error);
+    const identity = await currentIdentity(expected, sender, true);
+    if (!identity.ok) return identity;
+    const access = await authorizePage(sender, identity.origin, identity);
+    if (generation !== identity.generation) return stale();
+    if (!access.ok) return fail(access.error, identity);
+    const body = { documentId: message.documentId, text: message.text, assistedRanges };
+    const key = auxiliaryKey(identity, access.page, "writing-evidence", message.fieldId, body);
+    const cached = auxiliaryCache.get(key);
+    if (cached && now() - cached.at < AUX_CACHE_TTL_MS) return cached.result;
+    if (cached) auxiliaryCache.delete(key);
+    if (auxiliaryPending.has(key)) {
+      const pending = await auxiliaryPending.get(key);
+      return isCurrent(identity) ? pending : stale();
+    }
+    const request = requestContext(identity, sender, true);
+    let pending;
+    pending = (async () => {
+      let result;
+      try {
+        result = await api.writingEvidence(body.documentId, body.text, body.assistedRanges, request);
+      } catch {
+        result = { ok: false, error: "unavailable" };
+      }
+      if (!isCurrent(identity)) return stale();
+      if (!result?.ok) {
+        if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
+        return fail(result?.error ?? "unavailable", identity);
+      }
+      const confirmed = await confirmPageIdentity(identity, sender);
+      if (!confirmed.ok) return confirmed;
+      const answer = {
+        ok: true, fieldId: message.fieldId,
+        identity: { learnerId: identity.learnerId, origin: identity.origin },
+        expressionIds: result.expressionIds,
+      };
+      cacheAuxiliary(key, answer);
+      return answer;
+    })();
+    auxiliaryPending.set(key, pending);
+    try {
+      return await pending;
+    } finally {
+      if (auxiliaryPending.get(key) === pending) auxiliaryPending.delete(key);
     }
   }
 
@@ -471,9 +668,17 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     }
     switch (message.type) {
       case "words":
-        return loadWords(message.force === true, sender);
+        return loadWords(message.force === true, sender, message.expectedIdentity);
       case "check":
-        return check(message, sender);
+        return check(message, sender, "ai", false);
+      case "analyze":
+        return check(message, sender, "ai", true);
+      case "learning":
+        return check(message, sender, "learning", true);
+      case "detect":
+        return detect(message, sender);
+      case "writing-evidence":
+        return writingEvidence(message, sender);
       case "decide":
         return decide(message, sender);
       case "save": {
@@ -485,7 +690,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
         return { ...result, toast: message.meaning ? null : saveToast(result, message.text) };
       }
       case "status":
-        return api.me();
+        return currentIdentity(null, sender, false);
       case "page": {
         const page = pageContext(sender);
         if (!page) return { ok: false, error: "invalid" };
@@ -500,6 +705,10 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
 
   return {
     handle,
+    async authorizeLocal(sender) {
+      const access = await authorizePage(sender);
+      return access.ok ? { ok: true, page: access.page } : { ok: false, error: access.error };
+    },
     // A saved word must show up the next time a page asks for the list.
     forgetWords() { wordsCache = null; },
     // New settings may fix what an earlier error reported.

@@ -15,7 +15,7 @@ The hosted demo at gloss.li is free for a limited time: [gloss.li](https://gloss
 | Surface | State |
 |---|---|
 | Web app | Landing page at `/`; editor at `/editor`; no sign-in, with a guest workspace and optional OpenRouter key. |
-| Browser extension ([`extension/`](extension/README.md)) | Beta for Chromium, installed unpacked against a gloss server. Firefox is not supported yet. |
+| Browser extension ([`extension/`](extension/README.md)) | Chromium beta, locally packaged with device-local Harper checks and session-bound AI/Learning requests. Firefox is not supported yet. |
 | Desktop app ([`desktop/`](desktop/README.md)) | macOS, beta. |
 
 ## How a word moves from passive to active
@@ -137,12 +137,20 @@ backups are in [SELF_HOSTING.md](SELF_HOSTING.md).
 
 Until a store listing is available, install the unpacked extension:
 
-1. Open gloss in the same browser to create a guest workspace, or open an invite
+1. Run `npm run extension:package` from the repository root and note the
+   generated package folder printed by the command.
+2. Open gloss in the same browser to create a guest workspace, or open an invite
    link and press **Continue**.
-2. Open `chrome://extensions` in Chrome and turn on **Developer mode**.
-3. Choose **Load unpacked** and select the repository's `extension` folder.
-4. Open the extension settings, set your gloss server address (default
-   `http://localhost:3000`), then choose **Check connection**.
+3. Open `chrome://extensions` in Chrome and turn on **Developer mode**.
+4. Choose **Load unpacked** and select the generated package folder.
+5. Open the extension settings and choose **Check connection**. The default
+   gloss server is `https://gloss.li`; set a different origin only when using a
+   self-hosted server.
+
+Local checks run on the device. AI proofreading uses eligible changed
+sentences; opening Learning can send qualifying typed-writing evidence. Both
+use the current gloss session. The extension stores no provider keys and does
+not support visitor BYOK workspaces.
 
 Firefox is not supported yet. See the
 [extension installation and setup guide](extension/README.md#install).

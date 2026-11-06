@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { accountLines, checksLine, highlightLine } from "../extension/lib/status.mjs";
-import { DEFAULT_SETTINGS, pageChecks, readSettings, withSiteChecks } from "../extension/lib/settings.mjs";
+import { DEFAULT_SETTINGS, MAX_OFF_SITES, pageChecks, readSettings } from "../extension/lib/settings.mjs";
 import { describe, expect, it } from "vitest";
 
 type Deferred<T> = {
@@ -110,7 +110,7 @@ function createMainHarness() {
     location: { hostname: "site.invalid", origin: "https://site.invalid" },
     glossUi: { showToast() {} },
     glossHighlight: { stop() { stopCount++; }, state: () => ({ on: false }) },
-    glossChecks: {
+    glossWritingChecks: {
       setEnabled(value: boolean) { enabled.push(value); },
       unsupportedEditorOnPage: () => null,
     },
@@ -149,7 +149,11 @@ class PopupElement {
   }
 }
 
-function createPopupHarness(initiallyOff: boolean) {
+function createPopupHarness(
+  initiallyOff: boolean,
+  offSites = initiallyOff ? ["site.invalid"] : [],
+  status: { ok: boolean; error?: string; checks?: { limit: number; used: number } } = { ok: true, checks: { limit: 30, used: 0 } },
+) {
   const elements = new Map<string, PopupElement>();
   for (const id of [
     "controls-section", "site", "site-off", "checks-status", "highlight", "highlight-status",
@@ -162,13 +166,20 @@ function createPopupHarness(initiallyOff: boolean) {
     highlight: { on: false },
     editor: null,
   };
-  const stored = { ...DEFAULT_SETTINGS, checksOffSites: initiallyOff ? ["site.invalid"] : [] };
-  const save = deferred<void>();
+  const stored = { ...DEFAULT_SETTINGS, checksOffSites: offSites };
+  const save = deferred<{ ok: boolean; settings?: ReturnType<typeof readSettings>; error?: string }>();
   const saved: unknown[] = [];
   const extension = {
     runtime: {
       id: "test-extension",
-      sendMessage: async () => ({ ok: true, checks: { limit: 30, used: 0 } }),
+      sendMessage: async (message: { type: string }) => {
+        if (message.type === "status") return status;
+        if (message.type === "settings.write") {
+          saved.push(message);
+          return save.promise;
+        }
+        return { ok: true };
+      },
       openOptionsPage: async () => undefined,
     },
     tabs: {
@@ -178,7 +189,6 @@ function createPopupHarness(initiallyOff: boolean) {
     storage: {
       local: {
         get: async () => stored,
-        set(value: unknown) { saved.push(value); return save.promise; },
       },
     },
   };
@@ -190,8 +200,8 @@ function createPopupHarness(initiallyOff: boolean) {
     document: { getElementById: (id: string) => elements.get(id) },
     window: { close() {} },
     DEFAULT_SETTINGS,
+    MAX_OFF_SITES,
     readSettings,
-    withSiteChecks,
     accountLines,
     checksLine,
     highlightLine,
@@ -203,6 +213,7 @@ function createPopupHarness(initiallyOff: boolean) {
     await turn();
     return {
       page,
+      elements,
       saved,
       save,
       siteToggle: elements.get("site-off") as PopupElement,
@@ -299,7 +310,7 @@ describe("extension lifecycle boundaries", () => {
   it.each([
     { initiallyOff: false, nextChecked: false, label: "turning checks off" },
     { initiallyOff: true, nextChecked: true, label: "turning checks on" },
-  ])("restores the previous site switch and re-enables it after a rejected save while $label", async ({ initiallyOff, nextChecked }) => {
+  ])("restores the previous site switch after a rejected background write while $label", async ({ initiallyOff, nextChecked }) => {
     const popup = await createPopupHarness(initiallyOff);
     const previousChecked = !initiallyOff;
     expect(popup.siteToggle.checked).toBe(previousChecked);
@@ -309,6 +320,10 @@ describe("extension lifecycle boundaries", () => {
     expect(popup.siteToggle.disabled).toBe(true);
     await turn();
     expect(popup.saved).toHaveLength(1);
+    expect(popup.saved[0]).toMatchObject({
+      type: "settings.write",
+      patch: { checksOffSite: { host: "site.invalid", off: initiallyOff ? false : true } },
+    });
     popup.save.reject(new Error("synthetic storage failure"));
     await saving;
 
@@ -319,15 +334,51 @@ describe("extension lifecycle boundaries", () => {
     expect(popup.checksStatus.textContent).toBe("The setting could not be saved. Please try again.");
   });
 
-  it("characterizes the deferred 500-site cap behavior", () => {
-    const sites = Array.from({ length: 500 }, (_, index) => `a${String(index).padStart(3, "0")}.invalid`);
-    const settings = readSettings({ ...DEFAULT_SETTINGS, checksOffSites: sites });
+  it("updates the current page after the background confirms the site setting", async () => {
+    const popup = await createPopupHarness(false);
+    popup.siteToggle.checked = false;
+    const saving = popup.change();
+    await turn();
+    popup.save.resolve({
+      ok: true,
+      settings: readSettings({ ...DEFAULT_SETTINGS, checksOffSites: ["site.invalid"] }),
+    });
+    await saving;
 
-    expect(withSiteChecks(settings, "z.invalid", true)).not.toContain("z.invalid");
+    expect(popup.siteToggle.checked).toBe(false);
+    expect(popup.page.checks.offHere).toBe(true);
+    expect(popup.page.checks.on).toBe(false);
   });
 
-  it("characterizes the deferred CodeMirror status wording", () => {
-    const checks = pageChecks({ ...DEFAULT_SETTINGS, checksEnabled: false }, {
+  it("shows a visible refusal when a new site would exceed the 500-site limit", async () => {
+    const sites = Array.from({ length: 500 }, (_, index) => `a${String(index).padStart(3, "0")}.invalid`);
+    const popup = await createPopupHarness(false, sites);
+    popup.siteToggle.checked = false;
+
+    const saving = popup.change();
+    await turn();
+    popup.save.resolve({ ok: false, error: "limit" });
+    await saving;
+
+    expect(popup.siteToggle.checked).toBe(true);
+    expect(popup.siteToggle.disabled).toBe(false);
+    expect(popup.saved).toHaveLength(1);
+    expect(popup.checksStatus.textContent).toContain("maximum of 500 sites");
+  });
+
+  it("keeps site controls available without a gloss session", async () => {
+    const popup = await createPopupHarness(false, [], { ok: false, error: "signed_out" });
+    await turn();
+
+    expect(popup.elements.get("controls-section")?.hidden).toBe(false);
+    expect(popup.siteToggle.disabled).toBe(false);
+    expect(popup.elements.get("highlight")?.disabled).toBe(true);
+    expect(popup.elements.get("highlight-status")?.textContent).toContain("Open gloss");
+    expect(popup.elements.get("open-app-row")?.hidden).toBe(false);
+  });
+
+  it("keeps site and global controls ahead of field-specific CodeMirror status", () => {
+    const checks = pageChecks({ ...DEFAULT_SETTINGS }, {
       host: "site.invalid",
       origin: "https://site.invalid",
     });

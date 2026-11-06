@@ -281,7 +281,11 @@ describe("extension background wiring", () => {
       : json({ expressions: [{ expression: { id: "e1", text: "ubiquitous", meaning: "everywhere" } }] }));
     const respond = vi.fn();
     expect(onMessage({ type: "words" }, { id: "gloss-extension" }, respond)).toBe(true);
-    await vi.waitFor(() => expect(respond).toHaveBeenCalledWith({ ok: true, words: [{ text: "ubiquitous", meaning: "everywhere" }] }));
+    await vi.waitFor(() => expect(respond).toHaveBeenCalledWith({
+      ok: true,
+      identity: { learnerId: "learner-1", origin: "http://localhost:13320" },
+      words: [{ id: "e1", text: "ubiquitous", meaning: "everywhere", ipa: null }],
+    }));
 
     const stranger = vi.fn();
     onMessage({ type: "words" }, { id: "another-extension" }, stranger);

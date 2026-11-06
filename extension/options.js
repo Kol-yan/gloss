@@ -1,5 +1,5 @@
 import { DEFAULT_ORIGIN, originPermission, parseAppOrigin } from "./capture.mjs";
-import { DEFAULT_SETTINGS, readSettings, withSiteChecks } from "./lib/settings.mjs";
+import { DEFAULT_SETTINGS, MAX_OFF_SITES, readSettings } from "./lib/settings.mjs";
 import { accountLines } from "./lib/status.mjs";
 
 const ext = globalThis.browser ?? globalThis.chrome;
@@ -12,6 +12,22 @@ const test = document.querySelector("#test");
 const checksEnabled = document.querySelector("#checks-enabled");
 const offSites = document.querySelector("#off-sites");
 const noOffSites = document.querySelector("#no-off-sites");
+const offSitesHelp = document.querySelector("#off-sites-help");
+
+async function send(message) {
+  try {
+    return (await ext.runtime.sendMessage(message)) ?? { ok: false, error: "unavailable" };
+  } catch {
+    return { ok: false, error: "unavailable" };
+  }
+}
+
+function writeError(error) {
+  if (error === "limit") {
+    return `You can turn checks off on up to ${MAX_OFF_SITES} sites. Turn checks on for one site before adding another.`;
+  }
+  return "The setting could not be saved. Please try again.";
+}
 
 async function currentSettings() {
   return readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [] }));
@@ -28,15 +44,28 @@ function showOffSites(sites) {
     button.textContent = "Turn on";
     button.setAttribute("aria-label", `Turn writing checks on for ${site}`);
     button.addEventListener("click", async () => {
-      const settings = await currentSettings();
-      const next = withSiteChecks(settings, site, false);
-      await ext.storage.local.set({ checksOffSites: next });
-      showOffSites(next);
+      button.disabled = true;
+      try {
+        const answer = await send({ type: "settings.write", patch: { checksOffSite: { host: site, off: false } } });
+        if (!answer?.ok) {
+          status.textContent = writeError(answer?.error);
+          return;
+        }
+        showOffSites(answer.settings.checksOffSites);
+        status.textContent = `Writing checks are on for ${site}.`;
+      } catch {
+        status.textContent = writeError("unavailable");
+      } finally {
+        button.disabled = false;
+      }
     });
     item.append(name, button);
     return item;
   }));
   noOffSites.hidden = sites.length > 0;
+  offSitesHelp.textContent = sites.length >= MAX_OFF_SITES
+    ? `All ${MAX_OFF_SITES} site exceptions are in use. Turn checks on for one before adding another.`
+    : `Exact hostnames, up to ${MAX_OFF_SITES} sites.`;
 }
 
 async function loadSettings() {
@@ -71,8 +100,12 @@ form.addEventListener("submit", async (event) => {
       status.textContent = "Allow website access in your browser's extension settings, then try again.";
       return;
     }
-    await ext.storage.local.set({ appOrigin: origin });
-    input.value = origin;
+    const answer = await send({ type: "settings.write", patch: { appOrigin: origin } });
+    if (!answer?.ok) {
+      status.textContent = writeError(answer?.error);
+      return;
+    }
+    input.value = answer.settings.appOrigin;
     status.textContent = "Server address saved.";
   } catch {
     status.textContent = "The address could not be saved. Try again.";
@@ -89,21 +122,25 @@ useDefault.addEventListener("click", () => {
 
 test.addEventListener("click", async () => {
   status.textContent = "Checking…";
-  let answer;
-  try {
-    answer = await ext.runtime.sendMessage({ type: "status" });
-  } catch {
-    answer = { ok: false, error: "unavailable" };
-  }
+  const answer = await send({ type: "status" });
   const lines = accountLines(answer);
   status.textContent = [lines.text, lines.note].filter(Boolean).join(" ");
 });
 
 checksEnabled.addEventListener("change", async () => {
+  const previous = !checksEnabled.checked;
+  checksEnabled.disabled = true;
   try {
-    await ext.storage.local.set({ checksEnabled: checksEnabled.checked });
+    const answer = await send({ type: "settings.write", patch: { checksEnabled: checksEnabled.checked } });
+    if (!answer?.ok) {
+      checksEnabled.checked = previous;
+      status.textContent = writeError(answer?.error);
+    }
   } catch {
-    checksEnabled.checked = !checksEnabled.checked;
+    checksEnabled.checked = previous;
+    status.textContent = writeError("unavailable");
+  } finally {
+    checksEnabled.disabled = false;
   }
 });
 

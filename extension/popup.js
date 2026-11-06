@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, readSettings, withSiteChecks } from "./lib/settings.mjs";
+import { MAX_OFF_SITES } from "./lib/settings.mjs";
 import { accountLines, checksLine, highlightLine } from "./lib/status.mjs";
 import { brandFragment } from "./lib/brand.mjs";
 
@@ -34,7 +34,7 @@ function showHighlight(state) {
 }
 
 function showChecks(checks) {
-  $("controls-section").hidden = needsWorkspace && !page?.editor;
+  $("controls-section").hidden = !page?.ok;
   const host = page?.host ?? null;
   $("site").textContent = host ?? "";
   $("site-off").checked = Boolean(host && checks && !checks.offHere);
@@ -51,10 +51,12 @@ async function loadAccount() {
   $("account-note").replaceChildren(brandFragment(lines.note));
   $("account-note").hidden = !lines.note;
   $("open-app-row").hidden = !lines.openApp;
-  // Without a workspace neither switch can do anything, so the popup stays
-  // down to the status line and one button.
   needsWorkspace = lines.openApp;
-  $("controls-section").hidden = needsWorkspace && !page?.editor;
+  $("highlight").disabled = needsWorkspace || !page?.ok;
+  if (needsWorkspace) {
+    $("highlight").checked = false;
+    $("highlight-status").textContent = "Open gloss in this browser to use My words.";
+  }
 }
 
 async function init() {
@@ -72,7 +74,7 @@ async function init() {
     showChecks(null);
     return;
   }
-  $("highlight").disabled = false;
+  $("highlight").disabled = needsWorkspace;
   showHighlight(page.highlight);
   showChecks(page.checks);
 }
@@ -94,8 +96,14 @@ $("site-off").addEventListener("change", async () => {
   if (!host) return;
   siteToggle.disabled = true;
   try {
-    const settings = readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [] }));
-    await ext.storage.local.set({ checksOffSites: withSiteChecks(settings, host, off) });
+    const answer = await send({ type: "settings.write", patch: { checksOffSite: { host, off } } });
+    if (!answer?.ok) {
+      siteToggle.checked = previousChecked;
+      $("checks-status").textContent = answer?.error === "limit"
+        ? `You have turned checks off on the maximum of ${MAX_OFF_SITES} sites. Turn checks on for one site in Settings before adding another.`
+        : "The setting could not be saved. Please try again.";
+      return;
+    }
     if (page) page.checks = { ...page.checks, offHere: off, on: !off && !page.checks.globalOff && !page.checks.isApp };
     showChecks(page?.checks ?? null);
   } catch {

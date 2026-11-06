@@ -1,10 +1,9 @@
-/* Same light paper palette as the gloss website (src/app/globals.css). The
-   popup never follows the operating system's dark mode: it is a light card. */
+/* Use one paper palette across extension controls, following the system theme. */
 :root {
-  color-scheme: only light;
+  color-scheme: light dark;
   font-family: "Avenir Next", "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
   --paper: #f4efe7;
-  --card: #fffdf9;
+  --card: #fffdf8;
   --ink: #203139;
   --ink-muted: #51656e;
   --line: #d6cec1;
@@ -12,6 +11,7 @@
   --accent-strong: #0a665f;
   --accent-soft: #d6efe8;
   --on-accent: #ffffff;
+  --switch-off: #b9c2c0;
   color: var(--ink);
   background: var(--paper);
 }
@@ -57,7 +57,7 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--accent); ou
 
 input[role="switch"] {
   appearance: none; flex: none; position: relative; width: 40px; height: 23px; margin: 0;
-  border-radius: 12px; background: #b9c2c0; cursor: pointer; transition: background 0.15s;
+  border-radius: 12px; background: var(--switch-off); cursor: pointer; transition: background 0.15s;
 }
 input[role="switch"]::after {
   content: ""; position: absolute; top: 3px; left: 3px; width: 17px; height: 17px;
@@ -67,3 +67,19 @@ input[role="switch"]::after {
 input[role="switch"]:checked { background: var(--accent); }
 input[role="switch"]:checked::after { transform: translateX(17px); }
 input[role="switch"]:disabled { cursor: default; opacity: 0.45; }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #18272c;
+    --card: #203139;
+    --ink: #e9efed;
+    --ink-muted: #c0cdcc;
+    --line: #526462;
+    --accent: #8fd9cf;
+    --accent-strong: #a2e4db;
+    --accent-soft: #203e3b;
+    --on-accent: #102629;
+    --switch-off: #637776;
+  }
+}
