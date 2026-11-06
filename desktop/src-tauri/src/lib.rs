@@ -8,6 +8,7 @@ mod check;
 mod commands;
 mod credentials;
 mod dictation;
+mod dictation_state;
 mod platform;
 mod push_to_talk;
 mod selection;
@@ -130,9 +131,11 @@ pub fn run() {
 
             let handle = app.handle().clone();
             tray::build(&handle)?;
-            // The right Option monitor first: on macOS the dictation setting
-            // is the key itself, not a global shortcut.
-            push_to_talk::start(&handle, &app.state::<AppState>().settings().dictation_shortcut);
+            // The native keyboard monitor handles bare right-side modifiers,
+            // Escape and system sleep; custom chords use the global plugin.
+            if let Err(error) = push_to_talk::start(&handle, &app.state::<AppState>().settings().dictation_shortcut) {
+                log::warn!("[gloss] dictation keyboard monitor could not start: {error}");
+            }
             shortcuts::register_saved(&handle);
 
             // There is no sign-in: the first launch creates a guest
@@ -170,6 +173,10 @@ pub fn run() {
             commands::refresh_account,
             commands::save_server_url,
             commands::save_shortcuts,
+            commands::save_dictation_settings,
+            commands::dictation_status,
+            commands::stop_dictation,
+            commands::cancel_dictation,
             commands::suspend_shortcuts,
             commands::shortcut_pressed,
             commands::set_check_as_you_type,

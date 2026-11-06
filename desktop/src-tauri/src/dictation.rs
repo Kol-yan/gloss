@@ -1,9 +1,7 @@
-//! Push-to-talk dictation: hold the shortcut and speak, release to send the
-//! audio to `POST /api/speech/dictate`, and the cleaned-up text is pasted
-//! into the focused field. A quick tap starts hands-free recording instead;
-//! the next press ends it. The focused app keeps focus throughout, and the
-//! tray shows what is happening.
+//! Generation-scoped capture, transcription and insertion for push-to-talk.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,209 +9,203 @@ use tauri::{AppHandle, Manager};
 
 use crate::audio::{AudioError, Recorder};
 use crate::check::{self, PanelAction};
+use crate::dictation_state::{DictationMachine, DictationStatus, Effect, Phase, TAP_THRESHOLD};
 use crate::selection;
 use crate::state::{self, AppState, lock};
 use crate::tray::{self, Activity};
 use crate::wav;
 use crate::windows;
 
-// A press shorter than this is a tap that latches recording on.
-const TAP: Duration = Duration::from_millis(350);
-const LIMIT: Duration = Duration::from_secs(60);
 // Below this peak level the microphone delivered silence.
 const SILENCE: f32 = 0.002;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase {
-    Idle,
-    Recording { started: Instant, latched: bool },
-    Sending,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step {
-    Start,
-    Stop,
-    Nothing,
-}
-
-/// The shortcut's state machine, kept free of side effects so it can be tested.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PushToTalk {
-    pub phase: Phase,
-}
-
-impl Default for PushToTalk {
-    fn default() -> Self {
-        Self { phase: Phase::Idle }
-    }
-}
-
-impl PushToTalk {
-    pub fn press(&mut self, now: Instant) -> Step {
-        match self.phase {
-            Phase::Idle => {
-                self.phase = Phase::Recording { started: now, latched: false };
-                Step::Start
-            }
-            Phase::Recording { latched: true, .. } => {
-                self.phase = Phase::Sending;
-                Step::Stop
-            }
-            // Key repeat while held, or busy sending.
-            Phase::Recording { latched: false, .. } | Phase::Sending => Step::Nothing,
-        }
-    }
-
-    pub fn release(&mut self, now: Instant) -> Step {
-        match self.phase {
-            Phase::Recording { started, latched: false } if now.duration_since(started) < TAP => {
-                self.phase = Phase::Recording { started, latched: true };
-                Step::Nothing
-            }
-            Phase::Recording { latched: false, .. } => {
-                self.phase = Phase::Sending;
-                Step::Stop
-            }
-            _ => Step::Nothing,
-        }
-    }
-
-    /// The time limit or a menu click ends a recording.
-    pub fn stop(&mut self) -> Step {
-        match self.phase {
-            Phase::Recording { .. } => {
-                self.phase = Phase::Sending;
-                Step::Stop
-            }
-            _ => Step::Nothing,
-        }
-    }
-
-    pub fn failed_to_start(&mut self) {
-        self.phase = Phase::Idle;
-    }
-
-    pub fn finish(&mut self) {
-        self.phase = Phase::Idle;
-    }
-}
-
 #[derive(Default)]
 pub struct DictationSession {
-    machine: PushToTalk,
-    recorder: Option<Recorder>,
-    // Identifies one recording, so a stale time-limit timer does nothing.
-    take: u64,
+    pub machine: DictationMachine,
+    recorder: Option<(u64, Recorder)>,
+    cancellation: Option<(u64, Arc<AtomicBool>)>,
+}
+
+pub fn status(state: &AppState) -> DictationStatus {
+    lock(&state.dictation).machine.status(Instant::now())
 }
 
 pub fn is_recording(state: &AppState) -> bool {
-    matches!(lock(&state.dictation).machine.phase, Phase::Recording { .. })
+    matches!(lock(&state.dictation).machine.phase(), Phase::Recording { .. })
 }
 
 pub fn on_press(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let mut changed = false;
-    state.update_account(|account| {
-        if !account.shortcut_pressed {
-            account.shortcut_pressed = true;
-            changed = true;
-        }
-    });
-    if changed {
-        // The settings window can now show that the key is being heard.
-        state::publish(app);
+    on_press_with_chord(app, false);
+}
+
+pub fn on_press_with_chord(app: &AppHandle, modifier_chord: bool) {
+    set_shortcut_pressed(app, true);
+    let (effect, pending_generation) = {
+        let state = app.state::<AppState>();
+        let mut session = lock(&state.dictation);
+        let effect = session.machine.key_down(Instant::now(), modifier_chord);
+        let generation = match session.machine.phase() {
+            Phase::Pending { generation, suppressed: false, .. } => Some(generation),
+            _ => None,
+        };
+        (effect, generation)
+    };
+    perform(app, effect);
+    if let Some(generation) = pending_generation {
+        let app = app.clone();
+        thread::spawn(move || {
+            thread::sleep(TAP_THRESHOLD);
+            let state = app.state::<AppState>();
+            let effect = lock(&state.dictation).machine.hold_threshold(generation, Instant::now());
+            perform(&app, effect);
+        });
     }
-    let step = lock(&state.dictation).machine.press(Instant::now());
-    perform(app, step);
 }
 
 pub fn on_release(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let mut changed = false;
-    state.update_account(|account| {
-        if account.shortcut_pressed {
-            account.shortcut_pressed = false;
-            changed = true;
-        }
-    });
-    if changed {
-        state::publish(app);
-    }
-    let step = lock(&state.dictation).machine.release(Instant::now());
-    perform(app, step);
+    set_shortcut_pressed(app, false);
+    let effect = lock(&app.state::<AppState>().dictation).machine.key_up(Instant::now());
+    perform(app, effect);
+}
+
+pub fn on_chord(app: &AppHandle) {
+    let effect = lock(&app.state::<AppState>().dictation).machine.chord();
+    perform(app, effect);
 }
 
 /// The tray menu item: starts hands-free recording, or ends it.
 pub fn toggle(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let step = {
-        let mut session = lock(&state.dictation);
-        match session.machine.phase {
-            Phase::Idle => {
-                let step = session.machine.press(Instant::now());
-                session.machine.phase = Phase::Recording { started: Instant::now(), latched: true };
-                step
-            }
-            _ => session.machine.stop(),
-        }
-    };
-    perform(app, step);
+    let effect = lock(&app.state::<AppState>().dictation).machine.toggle(Instant::now());
+    perform(app, effect);
 }
 
-fn perform(app: &AppHandle, step: Step) {
-    match step {
-        Step::Start => start(app),
-        Step::Stop => stop(app),
-        Step::Nothing => {}
+pub fn stop(app: &AppHandle) -> DictationStatus {
+    let effect = lock(&app.state::<AppState>().dictation).machine.stop();
+    perform(app, effect);
+    status(&app.state::<AppState>())
+}
+
+pub fn cancel(app: &AppHandle) -> DictationStatus {
+    let effect = lock(&app.state::<AppState>().dictation).machine.cancel();
+    perform(app, effect);
+    set_shortcut_pressed(app, false);
+    status(&app.state::<AppState>())
+}
+
+fn set_shortcut_pressed(app: &AppHandle, pressed: bool) {
+    let state = app.state::<AppState>();
+    let mut changed = false;
+    state.update_account(|account| {
+        if account.shortcut_pressed != pressed {
+            account.shortcut_pressed = pressed;
+            changed = true;
+        }
+    });
+    if changed {
+        state::publish(app);
     }
 }
 
-fn start(app: &AppHandle) {
+fn perform(app: &AppHandle, effect: Effect) {
+    match effect {
+        Effect::None => {}
+        Effect::Start { generation, .. } => start(app, generation),
+        Effect::Stop { generation } => stop_generation(app, generation),
+        Effect::StartAndStop { generation } => start(app, generation),
+        Effect::Cancel { generation } => cancel_generation(app, generation),
+    }
+}
+
+fn start(app: &AppHandle, generation: u64) {
+    let cancellation = {
+        let state = app.state::<AppState>();
+        let mut session = lock(&state.dictation);
+        if !session.machine.is_starting(generation) {
+            return;
+        }
+        let cancellation = Arc::new(AtomicBool::new(false));
+        session.cancellation = Some((generation, cancellation.clone()));
+        cancellation
+    };
+    let app = app.clone();
+    thread::spawn(move || start_worker(&app, generation, cancellation));
+}
+
+fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>) {
     let state = app.state::<AppState>();
+    if is_start_cancelled(&state, generation, &cancellation) {
+        return;
+    }
     if state.session().is_none() {
-        lock(&state.dictation).machine.failed_to_start();
-        check::standalone_notice(
-            app,
-            "gloss is not set up yet",
-            "Open gloss settings to connect to the server.",
-            Some(PanelAction::OpenSettings),
-        );
+        if fail_start(&state, generation) && !cancellation.load(Ordering::Acquire) {
+            check::standalone_notice(
+                app,
+                "gloss is not set up yet",
+                "Open gloss settings to connect to the server.",
+                Some(PanelAction::OpenSettings),
+            );
+        }
         return;
     }
     // The text goes to the focused field, which must not be the panel.
     if windows::panel_visible(app) {
         check::dismiss(app, true);
     }
-    match Recorder::start(LIMIT) {
+    if is_start_cancelled(&state, generation, &cancellation) {
+        return;
+    }
+    let limit = Duration::from_secs(u64::from(state.settings().dictation_max_duration_minutes) * 60);
+    match Recorder::start(limit) {
         Ok(recorder) => {
-            let take = {
+            let mut recorder = Some(recorder);
+            let stop_after_start = {
                 let mut session = lock(&state.dictation);
-                session.recorder = Some(recorder);
-                session.take += 1;
-                session.take
-            };
-            tray::set_activity(app, Activity::Listening);
-            // Ends a forgotten hands-free recording at the server's limit.
-            let app = app.clone();
-            thread::spawn(move || {
-                thread::sleep(LIMIT);
-                let state = app.state::<AppState>();
-                let step = {
-                    let mut session = lock(&state.dictation);
-                    if session.take != take { Step::Nothing } else { session.machine.stop() }
-                };
-                perform(&app, step);
-            });
-        }
-        Err(error) => {
-            lock(&state.dictation).machine.failed_to_start();
-            let detail = match error {
-                AudioError::NoDevice => "No microphone was found. Connect one and try again.",
-                AudioError::Unavailable => {
-                    "The microphone could not be opened. Check that gloss may use it in your system's privacy settings."
+                if cancellation.load(Ordering::Acquire)
+                    || !session.machine.is_starting(generation)
+                    || !session.cancellation.as_ref().is_some_and(|(current, _)| *current == generation)
+                {
+                    None
+                } else {
+                    let stop_after_start = session.machine.started(generation, Instant::now());
+                    if stop_after_start || session.machine.is_recording(generation) {
+                        session.recorder = recorder.take().map(|recorder| (generation, recorder));
+                        Some(stop_after_start)
+                    } else {
+                        None
+                    }
                 }
             };
+            let Some(stop_after_start) = stop_after_start else {
+                if let Some(recorder) = recorder {
+                    let _ = recorder.stop();
+                }
+                return;
+            };
+            tray::set_activity(app, Activity::Listening);
+            if stop_after_start {
+                perform(app, Effect::Stop { generation });
+            } else {
+                let timer_app = app.clone();
+                thread::spawn(move || {
+                    thread::sleep(limit);
+                    let effect = lock(&timer_app.state::<AppState>().dictation).machine.stop_generation(generation);
+                    perform(&timer_app, effect);
+                });
+            }
+        }
+        Err(error) => {
+            let current = fail_start(&state, generation);
+            if !current {
+                return;
+            }
+            if cancellation.load(Ordering::Acquire) {
+                return;
+            }
+            let detail = match error {
+                AudioError::NoDevice => "No microphone was found. Connect one and try again.",
+                _ => "The microphone could not be opened. Check that gloss may use it in your system's privacy settings.",
+            };
+            tray::set_activity(app, Activity::Idle);
             check::standalone_notice(
                 app,
                 "Can't use the microphone",
@@ -224,20 +216,66 @@ fn start(app: &AppHandle) {
     }
 }
 
-fn stop(app: &AppHandle) {
+fn fail_start(state: &AppState, generation: u64) -> bool {
+    let mut session = lock(&state.dictation);
+    let current = session.machine.failed_to_start(generation);
+    if session.cancellation.as_ref().is_some_and(|(active, _)| *active == generation) {
+        session.cancellation = None;
+    }
+    current
+}
+
+fn is_start_cancelled(state: &AppState, generation: u64, cancellation: &AtomicBool) -> bool {
+    cancellation.load(Ordering::Acquire) || !lock(&state.dictation).machine.is_starting(generation)
+}
+
+fn stop_generation(app: &AppHandle, generation: u64) {
     let state = app.state::<AppState>();
-    let recorder = lock(&state.dictation).recorder.take();
-    let Some(recorder) = recorder else {
-        lock(&state.dictation).machine.finish();
-        tray::set_activity(app, Activity::Idle);
-        return;
+    let (recorder, cancellation) = {
+        let mut session = lock(&state.dictation);
+        if !session.machine.is_sending(generation) {
+            return;
+        }
+        let recorder = match session.recorder.take() {
+            Some((current, recorder)) if current == generation => Some(recorder),
+            Some(other) => {
+                session.recorder = Some(other);
+                None
+            }
+            None => None,
+        };
+        let Some(recorder) = recorder else {
+            session.machine.finish(generation);
+            tray::set_activity(app, Activity::Idle);
+            return;
+        };
+        let cancellation = match session.cancellation.as_ref() {
+            Some((current, cancellation)) if *current == generation => cancellation.clone(),
+            _ => {
+                let cancellation = Arc::new(AtomicBool::new(false));
+                session.cancellation = Some((generation, cancellation.clone()));
+                cancellation
+            }
+        };
+        (recorder, cancellation)
     };
     tray::set_activity(app, Activity::Transcribing);
     let app = app.clone();
     thread::spawn(move || {
-        let outcome = transcribe_and_insert(&app, recorder);
+        let outcome = transcribe_and_insert(&app, recorder, generation, &cancellation);
         let state = app.state::<AppState>();
-        lock(&state.dictation).machine.finish();
+        let current = {
+            let mut session = lock(&state.dictation);
+            if let Some((active, _)) = session.cancellation.as_ref()
+                && *active == generation
+            {
+                session.cancellation = None;
+            }
+            session.machine.finish(generation)
+        };
+        if !current || cancellation.load(Ordering::Acquire) {
+            return;
+        }
         match outcome {
             Outcome::Inserted => tray::set_activity(&app, Activity::Idle),
             Outcome::Brief(message) => tray::flash(&app, message),
@@ -245,8 +283,41 @@ fn stop(app: &AppHandle) {
                 tray::set_activity(&app, Activity::Idle);
                 check::standalone_notice(&app, title, &detail, action);
             }
+            Outcome::Cancelled => {}
         }
     });
+}
+
+fn cancel_generation(app: &AppHandle, generation: u64) {
+    let state = app.state::<AppState>();
+    let (recorder, cancellation) = {
+        let mut session = lock(&state.dictation);
+        let recorder = match session.recorder.take() {
+            Some((current, recorder)) if current == generation => Some(recorder),
+            Some(other) => {
+                session.recorder = Some(other);
+                None
+            }
+            None => None,
+        };
+        let cancellation = match session.cancellation.take() {
+            Some((current, cancellation)) if current == generation => Some(cancellation),
+            Some(other) => {
+                session.cancellation = Some(other);
+                None
+            }
+            None => None,
+        };
+        if let Some(cancellation) = &cancellation {
+            cancellation.store(true, Ordering::Release);
+        }
+        (recorder, cancellation)
+    };
+    if let Some(recorder) = recorder {
+        let _ = recorder.stop();
+    }
+    drop(cancellation);
+    tray::set_activity(app, Activity::Idle);
 }
 
 enum Outcome {
@@ -258,11 +329,15 @@ enum Outcome {
         detail: String,
         action: Option<PanelAction>,
     },
+    Cancelled,
 }
 
-fn transcribe_and_insert(app: &AppHandle, recorder: Recorder) -> Outcome {
+fn transcribe_and_insert(app: &AppHandle, recorder: Recorder, generation: u64, cancellation: &AtomicBool) -> Outcome {
     let state = app.state::<AppState>();
     let recording = recorder.stop();
+    if is_cancelled(&state, generation, cancellation) {
+        return Outcome::Cancelled;
+    }
     let samples = wav::resample(&recording.samples, recording.sample_rate, wav::TARGET_RATE);
     if wav::seconds(samples.len(), wav::TARGET_RATE) < wav::MIN_SECONDS {
         return Outcome::Brief("Hold the key while you speak");
@@ -283,30 +358,50 @@ fn transcribe_and_insert(app: &AppHandle, recorder: Recorder) -> Outcome {
     };
     let audio = wav::encode_pcm16(&samples, wav::TARGET_RATE);
     let _ = &session;
+    if is_cancelled(&state, generation, cancellation) {
+        return Outcome::Cancelled;
+    }
     let result = tauri::async_runtime::block_on(async {
+        if cancellation.load(Ordering::Acquire) {
+            return Err(crate::api::ApiError::Unauthorized);
+        }
         let Some(session) = state::working_session(&state).await else {
             return Err(crate::api::ApiError::Unauthorized);
         };
+        if cancellation.load(Ordering::Acquire) {
+            return Err(crate::api::ApiError::Unauthorized);
+        }
         match state.client.dictate(&session, audio.clone()).await {
-            Err(error) if error.is_unauthorized() => {
+            Err(error) if error.is_unauthorized() && !cancellation.load(Ordering::Acquire) => {
                 log::info!("[gloss] dictation refused the session; starting a new guest and retrying once");
                 state.credentials.delete(&state.origin());
                 let Some(fresh) = state::working_session(&state).await else { return Err(error) };
+                if cancellation.load(Ordering::Acquire) {
+                    return Err(error);
+                }
                 state.client.dictate(&fresh, audio).await
             }
             other => other,
         }
     });
+    if is_cancelled(&state, generation, cancellation) {
+        return Outcome::Cancelled;
+    }
     match result {
         Ok(result) if result.text.trim().is_empty() => Outcome::Brief("Nothing heard"),
-        Ok(result) => match selection::insert(state.platform.as_ref(), &result.text) {
-            Ok(()) => Outcome::Inserted,
-            Err(_) => Outcome::Notice {
-                title: "Couldn't paste the text",
-                detail: format!("Here is what gloss heard: {}", result.text),
-                action: None,
-            },
-        },
+        Ok(result) => {
+            if is_cancelled(&state, generation, cancellation) {
+                return Outcome::Cancelled;
+            }
+            match selection::insert(state.platform.as_ref(), &result.text) {
+                Ok(()) => Outcome::Inserted,
+                Err(_) => Outcome::Notice {
+                    title: "Couldn't paste the text",
+                    detail: format!("Here is what gloss heard: {}", result.text),
+                    action: None,
+                },
+            }
+        }
         Err(error) => {
             state::forget_session_if_unauthorized(app, &error);
             Outcome::Notice {
@@ -318,50 +413,6 @@ fn transcribe_and_insert(app: &AppHandle, recorder: Recorder) -> Outcome {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hold_records_until_release() {
-        let t0 = Instant::now();
-        let mut ptt = PushToTalk::default();
-        assert_eq!(ptt.press(t0), Step::Start);
-        // Key repeat while held does nothing.
-        assert_eq!(ptt.press(t0 + Duration::from_millis(500)), Step::Nothing);
-        assert_eq!(ptt.release(t0 + Duration::from_secs(2)), Step::Stop);
-        assert_eq!(ptt.phase, Phase::Sending);
-        assert_eq!(ptt.press(t0 + Duration::from_secs(3)), Step::Nothing, "busy while sending");
-        ptt.finish();
-        assert_eq!(ptt.phase, Phase::Idle);
-    }
-
-    #[test]
-    fn a_tap_latches_until_the_next_press() {
-        let t0 = Instant::now();
-        let mut ptt = PushToTalk::default();
-        assert_eq!(ptt.press(t0), Step::Start);
-        assert_eq!(ptt.release(t0 + Duration::from_millis(120)), Step::Nothing);
-        assert!(matches!(ptt.phase, Phase::Recording { latched: true, .. }));
-        assert_eq!(ptt.release(t0 + Duration::from_secs(5)), Step::Nothing);
-        assert_eq!(ptt.press(t0 + Duration::from_secs(10)), Step::Stop);
-        assert_eq!(ptt.release(t0 + Duration::from_secs(10)), Step::Nothing);
-    }
-
-    #[test]
-    fn the_time_limit_stops_a_recording_once() {
-        let mut ptt = PushToTalk::default();
-        ptt.press(Instant::now());
-        assert_eq!(ptt.stop(), Step::Stop);
-        assert_eq!(ptt.stop(), Step::Nothing);
-    }
-
-    #[test]
-    fn a_failed_start_returns_to_idle() {
-        let mut ptt = PushToTalk::default();
-        ptt.press(Instant::now());
-        ptt.failed_to_start();
-        assert_eq!(ptt.phase, Phase::Idle);
-        assert_eq!(ptt.press(Instant::now()), Step::Start);
-    }
+fn is_cancelled(state: &AppState, generation: u64, cancellation: &AtomicBool) -> bool {
+    cancellation.load(Ordering::Acquire) || !lock(&state.dictation).machine.is_sending(generation)
 }

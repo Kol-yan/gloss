@@ -9,17 +9,17 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 // A release build talks to the public server; a debug build to this computer.
-pub const DEFAULT_SERVER_URL: &str =
-    if cfg!(debug_assertions) { "http://localhost:3000" } else { "https://gloss.li" };
+pub const DEFAULT_SERVER_URL: &str = if cfg!(debug_assertions) { "http://localhost:3000" } else { "https://gloss.li" };
 // Control+Option on macOS and Control+Alt elsewhere are rarely taken by
 // system or app shortcuts, and the same keys work on every platform.
 pub const DEFAULT_CHECK_SHORTCUT: &str = "Control+Alt+G";
-// macOS dictates with a push-to-talk monitor of the right Option key (see
-// `push_to_talk`), so the shortcut is only the fallback everywhere else.
-pub const DEFAULT_DICTATION_SHORTCUT: &str = "Control+Alt+D";
-// The push-to-talk accelerator, kept in settings so old files keep loading; a
-// stored Control+Alt+D is replaced by the right Option key on macOS.
-pub const PUSH_TO_TALK_DICTATION: &str = "RightOption";
+pub const RIGHT_COMMAND_DICTATION: &str = "RightCommand";
+pub const RIGHT_OPTION_DICTATION: &str = "RightOption";
+pub const RIGHT_CONTROL_DICTATION: &str = "RightControl";
+pub const DEFAULT_DICTATION_SHORTCUT: &str =
+    if cfg!(target_os = "macos") { RIGHT_COMMAND_DICTATION } else { "Control+Alt+D" };
+pub const DEFAULT_DICTATION_MAX_DURATION_MINUTES: u16 = 15;
+pub const DICTATION_MAX_DURATION_OPTIONS: [u16; 3] = [5, 15, 30];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -28,6 +28,11 @@ pub struct Settings {
     pub server_url: String,
     pub check_shortcut: String,
     pub dictation_shortcut: String,
+    #[serde(
+        default = "default_dictation_max_duration_minutes",
+        deserialize_with = "deserialize_dictation_max_duration_minutes"
+    )]
+    pub dictation_max_duration_minutes: u16,
     /// Check text while the learner types in another app.
     #[serde(default = "default_true")]
     pub check_as_you_type: bool,
@@ -37,21 +42,40 @@ fn default_true() -> bool {
     true
 }
 
+fn default_dictation_max_duration_minutes() -> u16 {
+    DEFAULT_DICTATION_MAX_DURATION_MINUTES
+}
+
+fn deserialize_dictation_max_duration_minutes<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .and_then(|minutes| u16::try_from(minutes).ok())
+        .filter(|minutes| valid_dictation_max_duration(*minutes))
+        .unwrap_or(DEFAULT_DICTATION_MAX_DURATION_MINUTES))
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             server_url: DEFAULT_SERVER_URL.to_owned(),
             check_shortcut: DEFAULT_CHECK_SHORTCUT.to_owned(),
             dictation_shortcut: default_dictation_shortcut(),
+            dictation_max_duration_minutes: DEFAULT_DICTATION_MAX_DURATION_MINUTES,
             check_as_you_type: true,
         }
     }
 }
 
-// macOS uses the push-to-talk monitor of the right Option key; other
-// platforms keep the shortcut that works with the global shortcut plugin.
 pub fn default_dictation_shortcut() -> String {
-    if cfg!(target_os = "macos") { PUSH_TO_TALK_DICTATION } else { DEFAULT_DICTATION_SHORTCUT }.to_owned()
+    DEFAULT_DICTATION_SHORTCUT.to_owned()
+}
+
+pub fn valid_dictation_max_duration(minutes: u16) -> bool {
+    DICTATION_MAX_DURATION_OPTIONS.contains(&minutes)
 }
 
 /// Accepts an HTTPS origin, or HTTP on this computer only: the session token
@@ -120,8 +144,13 @@ impl SettingsStore {
             Ok(url) => settings.server_url = origin_string(&url),
             Err(_) => settings.server_url = DEFAULT_SERVER_URL.to_owned(),
         }
+        if !valid_dictation_max_duration(settings.dictation_max_duration_minutes) {
+            settings.dictation_max_duration_minutes = DEFAULT_DICTATION_MAX_DURATION_MINUTES;
+        }
+        // The old cross-platform default was only a fallback on macOS; the
+        // current native default is Right Command. Preserve other custom keys.
         if cfg!(target_os = "macos") && settings.dictation_shortcut == "Control+Alt+D" {
-            settings.dictation_shortcut = PUSH_TO_TALK_DICTATION.to_owned();
+            settings.dictation_shortcut = RIGHT_COMMAND_DICTATION.to_owned();
         }
         // An older file can hold the development server address; a release
         // build starts on the public server instead.
@@ -155,6 +184,27 @@ mod tests {
         assert!(Settings::default().check_as_you_type);
         assert!(serde_json::from_str::<Settings>("{}").unwrap().check_as_you_type);
         assert!(!serde_json::from_str::<Settings>(r#"{"checkAsYouType":false}"#).unwrap().check_as_you_type);
+        assert_eq!(Settings::default().dictation_max_duration_minutes, 15);
+        assert_eq!(
+            serde_json::from_str::<Settings>(r#"{"dictationShortcut":"RightOption"}"#)
+                .unwrap()
+                .dictation_max_duration_minutes,
+            15
+        );
+        let invalid_limit: Settings = serde_json::from_str(
+            r#"{"serverUrl":"https://gloss.example","dictationShortcut":"RightOption","dictationMaxDurationMinutes":60}"#,
+        )
+        .unwrap();
+        assert_eq!(invalid_limit.server_url, "https://gloss.example");
+        assert_eq!(invalid_limit.dictation_shortcut, "RightOption");
+        assert_eq!(invalid_limit.dictation_max_duration_minutes, 15);
+        let invalid_type: Settings =
+            serde_json::from_str(r#"{"serverUrl":"https://gloss.example","dictationMaxDurationMinutes":"unlimited"}"#)
+                .unwrap();
+        assert_eq!(invalid_type.server_url, "https://gloss.example");
+        assert_eq!(invalid_type.dictation_max_duration_minutes, 15);
+        assert!(DICTATION_MAX_DURATION_OPTIONS.into_iter().all(valid_dictation_max_duration));
+        assert!(!valid_dictation_max_duration(60));
     }
 
     #[test]
@@ -198,13 +248,29 @@ mod tests {
         assert_eq!(store.load().server_url, DEFAULT_SERVER_URL);
         // A file from an older build gets the right Option key on macOS.
         fs::write(dir.join("settings.json"), br#"{"dictationShortcut":"Control+Alt+D"}"#).unwrap();
-        let migrated = store.load().dictation_shortcut;
-        assert_eq!(migrated, if cfg!(target_os = "macos") { PUSH_TO_TALK_DICTATION } else { DEFAULT_DICTATION_SHORTCUT });
+        let migrated = store.load();
+        assert_eq!(migrated.dictation_shortcut, DEFAULT_DICTATION_SHORTCUT);
+        assert_eq!(migrated.dictation_max_duration_minutes, DEFAULT_DICTATION_MAX_DURATION_MINUTES);
+
+        // The old right Option value is still an explicit supported choice;
+        // adding the new duration field must not erase it or other settings.
+        fs::write(
+            dir.join("settings.json"),
+            br#"{"serverUrl":"https://gloss.example","checkShortcut":"Alt+Shift+K","dictationShortcut":"RightOption","checkAsYouType":false}"#,
+        )
+        .unwrap();
+        let migrated = store.load();
+        assert_eq!(migrated.server_url, "https://gloss.example");
+        assert_eq!(migrated.check_shortcut, "Alt+Shift+K");
+        assert_eq!(migrated.dictation_shortcut, "RightOption");
+        assert_eq!(migrated.dictation_max_duration_minutes, DEFAULT_DICTATION_MAX_DURATION_MINUTES);
+        assert!(!migrated.check_as_you_type);
 
         let custom = Settings {
             server_url: "https://gloss.example".into(),
             check_shortcut: "Alt+Shift+K".into(),
             dictation_shortcut: default_dictation_shortcut(),
+            dictation_max_duration_minutes: DEFAULT_DICTATION_MAX_DURATION_MINUTES,
             check_as_you_type: true,
         };
         store.save(&custom).unwrap();

@@ -5,9 +5,8 @@ use std::str::FromStr;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
 
-use crate::settings::PUSH_TO_TALK_DICTATION;
 use crate::state::{AppState, lock};
-use crate::{check, dictation};
+use crate::{check, dictation, push_to_talk};
 
 #[derive(Default)]
 pub struct Registered {
@@ -31,9 +30,9 @@ pub fn parse(accelerator: &str) -> Result<Shortcut, String> {
 /// previous shortcuts stay registered.
 pub fn apply(app: &AppHandle, check_accelerator: &str, dictation_accelerator: &str) -> Result<(), String> {
     let check = parse(check_accelerator)?;
-    // The right Option key is watched by its own monitor (see
-    // `crate::push_to_talk`), so it is not a global shortcut.
-    if dictation_accelerator.trim().eq_ignore_ascii_case(PUSH_TO_TALK_DICTATION) {
+    // A bare right-side modifier is watched by the native monitor, not
+    // registered as an ordinary global shortcut.
+    if push_to_talk::dedicated_keycode(dictation_accelerator).is_some() {
         return apply_one(app, check, None);
     }
     let dictate = parse(dictation_accelerator)?;
@@ -135,8 +134,14 @@ pub fn label(accelerator: &str) -> String {
 }
 
 fn label_for(accelerator: &str, mac: bool) -> String {
-    if accelerator.trim().eq_ignore_ascii_case(PUSH_TO_TALK_DICTATION) {
-        return if mac { "Right Option".into() } else { "Right Alt".into() };
+    if let Some(keycode) = push_to_talk::dedicated_keycode(accelerator) {
+        return match keycode {
+            push_to_talk::RIGHT_COMMAND_KEYCODE => "Right Command".into(),
+            push_to_talk::RIGHT_OPTION_KEYCODE => "Right Option".into(),
+            push_to_talk::RIGHT_CONTROL_KEYCODE => "Right Control".into(),
+            _ if mac => "Right modifier".into(),
+            _ => "Right modifier".into(),
+        };
     }
     let mut modifiers = Vec::new();
     let mut key = String::new();
@@ -193,8 +198,12 @@ mod tests {
     #[test]
     fn parses_the_defaults_and_requires_a_modifier() {
         assert!(parse(DEFAULT_CHECK_SHORTCUT).is_ok());
-        assert!(parse(DEFAULT_DICTATION_SHORTCUT).is_ok());
-        assert_ne!(parse(DEFAULT_CHECK_SHORTCUT).unwrap().id(), parse(DEFAULT_DICTATION_SHORTCUT).unwrap().id());
+        if push_to_talk::dedicated_keycode(DEFAULT_DICTATION_SHORTCUT).is_some() {
+            assert!(parse(DEFAULT_DICTATION_SHORTCUT).is_err(), "a bare modifier uses the native monitor");
+        } else {
+            assert!(parse(DEFAULT_DICTATION_SHORTCUT).is_ok());
+            assert_ne!(parse(DEFAULT_CHECK_SHORTCUT).unwrap().id(), parse(DEFAULT_DICTATION_SHORTCUT).unwrap().id());
+        }
         assert!(parse("G").is_err());
         assert!(parse("Control+Alt+").is_err());
         assert!(parse("Hyper+G").is_err());
@@ -202,8 +211,10 @@ mod tests {
 
     #[test]
     fn reads_and_labels_the_push_to_talk_key() {
-        assert_eq!(label_for(PUSH_TO_TALK_DICTATION, true), "Right Option");
-        assert!(parse(PUSH_TO_TALK_DICTATION).is_err(), "it is not a global shortcut");
+        assert_eq!(label_for("RightCommand", true), "Right Command");
+        assert_eq!(label_for("RightOption", true), "Right Option");
+        assert_eq!(label_for("RightControl", true), "Right Control");
+        assert!(parse("RightCommand").is_err(), "a bare modifier is not a global shortcut");
         assert_eq!(label("Control+Alt+G"), "⌃⌥G");
     }
 

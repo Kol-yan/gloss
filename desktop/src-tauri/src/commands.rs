@@ -27,6 +27,7 @@ pub async fn save_server_url(app: AppHandle, url: String) -> CommandResult<Overv
     let server = settings::parse_server_url(&url)?;
     let state = app.state::<AppState>();
     let next = Settings { server_url: settings::origin_string(&server), ..state.settings() };
+    crate::dictation::cancel(&app);
     save(&state, next)?;
     // The new server may not know this app yet, so it gets its own workspace.
     ensure_guest(&app).await;
@@ -57,20 +58,108 @@ pub fn save_shortcuts(app: AppHandle, check: String, dictation: String) -> Comma
     let dictation = dictation.trim().to_owned();
     let state = app.state::<AppState>();
     let previous = state.settings();
-    // The right Option key is watched by the monitor, not registered as a
-    // global shortcut, so it is not parsed here.
-    shortcuts::apply(&app, &check, &dictation)?;
-    let next =
-        Settings { check_shortcut: check.trim().to_owned(), dictation_shortcut: dictation.clone(), ..previous.clone() };
-    if let Err(error) = save(&state, next) {
-        // Put the old shortcuts back rather than leaving them half applied.
-        let _ = shortcuts::apply(&app, &previous.check_shortcut, &previous.dictation_shortcut);
-        crate::push_to_talk::start(&app, &previous.dictation_shortcut);
+    let next = Settings {
+        check_shortcut: check.trim().to_owned(),
+        dictation_shortcut: dictation,
+        ..previous
+    };
+    save_shortcut_settings(&app, &state, next)?;
+    Ok(state.overview())
+}
+
+#[tauri::command]
+pub fn save_dictation_settings(
+    app: AppHandle,
+    dictation: String,
+    max_duration_minutes: u16,
+) -> CommandResult<Overview> {
+    if !settings::valid_dictation_max_duration(max_duration_minutes) {
+        return Err("Choose a dictation limit of 5, 15, or 30 minutes.".into());
+    }
+    let state = app.state::<AppState>();
+    let next = Settings {
+        dictation_shortcut: dictation.trim().to_owned(),
+        dictation_max_duration_minutes: max_duration_minutes,
+        ..state.settings()
+    };
+    save_shortcut_settings(&app, &state, next)?;
+    Ok(state.overview())
+}
+
+#[tauri::command]
+pub fn dictation_status(state: State<'_, AppState>) -> crate::dictation_state::DictationStatus {
+    crate::dictation::status(&state)
+}
+
+#[tauri::command]
+pub fn stop_dictation(app: AppHandle) -> crate::dictation_state::DictationStatus {
+    crate::dictation::stop(&app)
+}
+
+#[tauri::command]
+pub fn cancel_dictation(app: AppHandle) -> crate::dictation_state::DictationStatus {
+    crate::dictation::cancel(&app)
+}
+
+fn save_shortcut_settings(app: &AppHandle, state: &AppState, next: Settings) -> CommandResult<()> {
+    if !settings::valid_dictation_max_duration(next.dictation_max_duration_minutes) {
+        return Err("Choose a dictation limit of 5, 15, or 30 minutes.".into());
+    }
+    let previous = state.settings();
+    if next == previous {
+        return Ok(());
+    }
+
+    // A setting change invalidates pending keys, recordings and old responses.
+    crate::dictation::cancel(app);
+    shortcut_settings_transaction(
+        &previous,
+        &next,
+        |settings| {
+            shortcuts::apply(app, &settings.check_shortcut, &settings.dictation_shortcut)?;
+            crate::push_to_talk::start(app, &settings.dictation_shortcut)
+        },
+        |settings| state.store.save(settings).map_err(|_| "Settings could not be saved.".to_string()),
+        |settings| *lock(&state.settings) = settings.clone(),
+        || disable_shortcuts(app),
+    )?;
+    state::publish(app);
+    Ok(())
+}
+
+fn shortcut_settings_transaction(
+    previous: &Settings,
+    next: &Settings,
+    mut register: impl FnMut(&Settings) -> CommandResult<()>,
+    mut persist: impl FnMut(&Settings) -> CommandResult<()>,
+    mut commit: impl FnMut(&Settings),
+    mut disable: impl FnMut(),
+) -> CommandResult<()> {
+    if let Err(error) = register(next) {
+        if register(previous).is_err() {
+            log::error!("[gloss] dictation shortcut registration rollback was incomplete");
+            disable();
+            return Err("Settings could not be applied or restored. Restart gloss before dictating.".into());
+        }
         return Err(error);
     }
-    crate::push_to_talk::start(&app, &dictation);
-    state::publish(&app);
-    Ok(state.overview())
+    if let Err(error) = persist(next) {
+        if register(previous).is_err() {
+            log::error!("[gloss] dictation shortcut persistence rollback was incomplete");
+            disable();
+            return Err("Settings could not be saved or restored. Restart gloss before dictating.".into());
+        }
+        return Err(error);
+    }
+    commit(next);
+    Ok(())
+}
+
+fn disable_shortcuts(app: &AppHandle) {
+    crate::push_to_talk::stop();
+    if shortcuts::suspend(app).is_err() {
+        log::error!("[gloss] global shortcuts could not be suspended after rollback failure");
+    }
 }
 
 /// Switches checking as the learner types on or off.
@@ -129,9 +218,15 @@ pub fn suspend_shortcuts(app: AppHandle) -> CommandResult<()> {
 #[tauri::command]
 pub fn resume_shortcuts(app: AppHandle) -> CommandResult<Overview> {
     // Coming back from recording a key: register what is saved again.
-    crate::push_to_talk::start(&app, &app.state::<AppState>().settings().dictation_shortcut);
     let settings = app.state::<AppState>().settings();
-    shortcuts::apply(&app, &settings.check_shortcut, &settings.dictation_shortcut)?;
+    if let Err(error) = crate::push_to_talk::start(&app, &settings.dictation_shortcut) {
+        disable_shortcuts(&app);
+        return Err(error);
+    }
+    if let Err(error) = shortcuts::apply(&app, &settings.check_shortcut, &settings.dictation_shortcut) {
+        disable_shortcuts(&app);
+        return Err(error);
+    }
     Ok(app.state::<AppState>().overview())
 }
 
@@ -193,4 +288,117 @@ pub fn panel_dismiss(app: AppHandle) {
 #[tauri::command]
 pub fn panel_action(app: AppHandle, action: PanelAction) {
     check::run_action(&app, action);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_registration_failure_restores_the_previous_shortcut_without_persisting() {
+        let previous = Settings::default();
+        let next = Settings { dictation_shortcut: "Control+Alt+D".into(), ..previous.clone() };
+        let mut registered = previous.clone();
+        let mut attempts = Vec::new();
+        let mut committed = None;
+        let result = shortcut_settings_transaction(
+            &previous,
+            &next,
+            |settings| {
+                attempts.push(settings.dictation_shortcut.clone());
+                registered = settings.clone();
+                if settings == &next { Err("Shortcut is already in use.".into()) } else { Ok(()) }
+            },
+            |_| panic!("registration failure must not write settings"),
+            |settings| committed = Some(settings.clone()),
+            || {},
+        );
+        assert!(result.is_err());
+        assert_eq!(registered, previous);
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0], next.dictation_shortcut);
+        assert_eq!(attempts[1], previous.dictation_shortcut);
+        assert!(committed.is_none());
+    }
+
+    #[test]
+    fn a_persistence_failure_restores_registration_and_keeps_memory_unchanged() {
+        let previous = Settings::default();
+        let next = Settings { dictation_max_duration_minutes: 30, ..previous.clone() };
+        let mut registered = previous.clone();
+        let mut persist_attempts = 0;
+        let mut committed = None;
+        let result = shortcut_settings_transaction(
+            &previous,
+            &next,
+            |settings| {
+                registered = settings.clone();
+                Ok(())
+            },
+            |_| {
+                persist_attempts += 1;
+                Err("Settings could not be saved.".into())
+            },
+            |settings| committed = Some(settings.clone()),
+            || {},
+        );
+        assert!(result.is_err());
+        assert_eq!(registered, previous);
+        assert_eq!(persist_attempts, 1);
+        assert!(committed.is_none());
+    }
+
+    #[test]
+    fn successful_settings_save_persists_before_committing_memory() {
+        let previous = Settings::default();
+        let next = Settings { dictation_max_duration_minutes: 5, ..previous.clone() };
+        let mut registered = previous.clone();
+        let mut persisted = None;
+        let mut committed = None;
+        shortcut_settings_transaction(
+            &previous,
+            &next,
+            |settings| {
+                registered = settings.clone();
+                Ok(())
+            },
+            |settings| {
+                persisted = Some(settings.clone());
+                Ok(())
+            },
+            |settings| committed = Some(settings.clone()),
+            || {},
+        )
+        .unwrap();
+        assert_eq!(registered, next);
+        assert_eq!(persisted, Some(next.clone()));
+        assert_eq!(committed, Some(next));
+    }
+
+    #[test]
+    fn failed_registration_rollback_disables_all_shortcuts() {
+        let previous = Settings::default();
+        let next = Settings { dictation_shortcut: "RightOption".into(), ..previous.clone() };
+        let mut enabled = true;
+        let mut attempts = 0;
+        let mut disabled = false;
+        let result = shortcut_settings_transaction(
+            &previous,
+            &next,
+            |_| {
+                attempts += 1;
+                Err("registration failed".into())
+            },
+            |_| panic!("registration failure must not persist"),
+            |_| panic!("registration failure must not commit memory"),
+            || {
+                enabled = false;
+                disabled = true;
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(attempts, 2);
+        assert!(!enabled);
+        assert!(disabled);
+    }
 }
