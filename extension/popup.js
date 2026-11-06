@@ -87,17 +87,22 @@ $("highlight").addEventListener("change", async () => {
 });
 
 $("site-off").addEventListener("change", async () => {
-  const off = !$("site-off").checked;
+  const siteToggle = $("site-off");
+  const previousChecked = !siteToggle.checked;
+  const off = !siteToggle.checked;
   const host = page?.host;
   if (!host) return;
+  siteToggle.disabled = true;
   try {
     const settings = readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [] }));
     await ext.storage.local.set({ checksOffSites: withSiteChecks(settings, host, off) });
     if (page) page.checks = { ...page.checks, offHere: off, on: !off && !page.checks.globalOff && !page.checks.isApp };
     showChecks(page?.checks ?? null);
   } catch {
-    $("site-off").checked = !off;
+    siteToggle.checked = previousChecked;
     $("checks-status").textContent = "The setting could not be saved. Please try again.";
+  } finally {
+    siteToggle.disabled = !page?.checks || !host || Boolean(page.checks.isApp);
   }
 });
 

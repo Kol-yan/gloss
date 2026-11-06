@@ -11,6 +11,7 @@
   const highlight = globalThis.glossHighlight;
   const checks = globalThis.glossChecks;
   let pageChecks = { on: false, offHere: false, globalOff: false, isApp: false };
+  let checksGeneration = 0;
 
   async function send(message) {
     try {
@@ -33,8 +34,13 @@
   };
 
   async function refreshChecks() {
+    const generation = ++checksGeneration;
+    pageChecks = { ...pageChecks, on: false };
+    checks.setEnabled(false, send, handlers);
     const answer = await send({ type: "page", host: location.hostname, origin: location.origin });
+    if (generation !== checksGeneration) return;
     pageChecks = answer.ok ? answer.checks : { ...pageChecks, on: false };
+    if (!answer.ok) highlight.stop();
     checks.setEnabled(pageChecks.on, send, handlers);
   }
 
@@ -71,8 +77,10 @@
     return false;
   });
 
-  ext.storage.onChanged.addListener((_changes, area) => {
-    if (area === "local") void refreshChecks();
+  ext.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    if (Object.prototype.hasOwnProperty.call(changes ?? {}, "appOrigin")) highlight.stop();
+    void refreshChecks();
   });
 
   void refreshChecks();

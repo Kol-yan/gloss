@@ -276,7 +276,9 @@ describe("extension background wiring", () => {
   });
 
   it("answers messages asynchronously and only from this extension", async () => {
-    fetchMock.mockResolvedValue(json({ expressions: [{ expression: { id: "e1", text: "ubiquitous", meaning: "everywhere" } }] }));
+    fetchMock.mockImplementation(async (input: string) => input.endsWith("/api/me")
+      ? json({ learner: { id: "learner-1", displayName: "Ana" }, accessMode: "hosted", aiEnabled: true })
+      : json({ expressions: [{ expression: { id: "e1", text: "ubiquitous", meaning: "everywhere" } }] }));
     const respond = vi.fn();
     expect(onMessage({ type: "words" }, { id: "gloss-extension" }, respond)).toBe(true);
     await vi.waitFor(() => expect(respond).toHaveBeenCalledWith({ ok: true, words: [{ text: "ubiquitous", meaning: "everywhere" }] }));
@@ -284,6 +286,11 @@ describe("extension background wiring", () => {
     const stranger = vi.fn();
     onMessage({ type: "words" }, { id: "another-extension" }, stranger);
     await vi.waitFor(() => expect(stranger).toHaveBeenCalledWith({ ok: false, error: "invalid" }));
-    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "http://localhost:13320/api/me",
+      "http://localhost:13320/api/expressions",
+      "http://localhost:13320/api/me",
+    ]);
   });
 });

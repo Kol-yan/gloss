@@ -70,9 +70,33 @@ export function readWords(body) {
 // `resolveOrigin` answers { origin } or { error }, so a missing setting or
 // permission is reported without a request.
 export function createApi({ fetch, resolveOrigin, randomId }) {
-  async function call(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
-    const target = await resolveOrigin();
+  async function call(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS, context } = {}) {
+    // A router operation pins its origin before checking the learner. Later
+    // requests in that operation must keep using this origin even if settings
+    // change while an earlier request is pending.
+    const target = await resolveOrigin(context?.origin);
     if (!target.origin) return { ok: false, error: target.error ?? "settings" };
+    if (context?.origin && target.origin !== context.origin) return { ok: false, error: "settings" };
+
+    if (typeof context?.validateBeforeRequest === "function") {
+      try {
+        const validation = await context.validateBeforeRequest(target);
+        if (validation !== true) {
+          return { ok: false, error: validation?.error ?? "stale" };
+        }
+      } catch {
+        return { ok: false, error: "stale" };
+      }
+    }
+    // The asynchronous permission and site checks can yield. Recheck the
+    // router generation synchronously at the last point before dispatch.
+    if (typeof context?.canDispatch === "function") {
+      try {
+        if (context.canDispatch() !== true) return { ok: false, error: "stale" };
+      } catch {
+        return { ok: false, error: "stale" };
+      }
+    }
 
     let response;
     try {
@@ -101,16 +125,20 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
     }
     if (!response.ok) return { ok: false, error: errorFromResponse(response.status, json) };
     if (json === null || typeof json !== "object") return { ok: false, error: "unavailable" };
-    return { ok: true, data: json };
+    return { ok: true, data: json, origin: target.origin };
   }
 
   return {
-    async me() {
-      const result = await call("/api/me");
+    async me(context) {
+      const result = await call("/api/me", { context });
       if (!result.ok) return result;
+      const learnerId = result.data.learner?.id;
+      if (!isText(learnerId) || !learnerId.trim()) return { ok: false, error: "unavailable" };
       const quota = result.data.quotas?.proofread;
       return {
         ok: true,
+        learnerId,
+        origin: context?.origin ?? result.origin,
         name: isText(result.data.learner?.displayName) ? result.data.learner.displayName : "",
         aiEnabled: result.data.aiEnabled === true,
         byok: result.data.accessMode === "byok",
@@ -120,8 +148,8 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       };
     },
 
-    async listWords() {
-      const result = await call("/api/expressions");
+    async listWords(context) {
+      const result = await call("/api/expressions", { context });
       return result.ok ? { ok: true, words: readWords(result.data) } : result;
     },
 
@@ -140,11 +168,12 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       };
     },
 
-    async check(text) {
+    async check(text, context) {
       const result = await call("/api/proofread", {
         method: "POST",
         body: { requestId: randomId(), text },
         timeoutMs: CHECK_TIMEOUT_MS,
+        context,
       });
       if (!result.ok) return result;
       if (!isText(result.data.textHash)) return { ok: false, error: "unavailable" };
@@ -155,10 +184,11 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       };
     },
 
-    async decide(id, decision, textHash) {
+    async decide(id, decision, textHash, context) {
       const result = await call(`/api/suggestions/${encodeURIComponent(id)}`, {
         method: "POST",
         body: { decision, textHash },
+        context,
       });
       return result.ok ? { ok: true } : result;
     },

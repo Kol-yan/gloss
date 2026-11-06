@@ -19,10 +19,18 @@
   const PAUSE_MS = 2000;
   // Each check spends one of the learner's daily cloud checks.
   const MIN_INTERVAL_MS = 8000;
-  const BUSY_RETRY_MS = 10_000;
+  const FAILURE_RETRY_MS = [10_000, 30_000, 60_000];
+  const MAX_FAILURE_RETRIES = FAILURE_RETRY_MS.length;
+  const RETRY_COOLDOWN_MS = 60_000;
+  const APPLY_CONFIRM_MS = 60;
   const MAX_FIELDS = 20;
   const HIDE_DELAY_MS = 300;
   const NOTICE_ACTIONS = { signed_out: "app", not_allowed: "options", settings: "options" };
+  const FAILURE_NOTICES = {
+    settings: "Set your gloss server address in extension settings.",
+    unreachable: "Could not reach your gloss server.",
+    not_allowed: "Allow gloss to reach your server in extension settings.",
+  };
   const COPIED_STYLES = [
     "direction", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
     "fontStyle", "fontVariant", "fontWeight", "fontStretch", "fontSize", "fontFamily",
@@ -36,6 +44,7 @@
   let send = async () => ({ ok: false, error: "unavailable" });
   let handlers = { open: () => undefined };
   const fields = new Map();
+  let fieldSequence = 0;
   let frame = 0;
   let pointer = null;
   let hoverFrame = 0;
@@ -103,6 +112,35 @@
     };
   }
 
+  function newFieldId() {
+    try {
+      const id = globalThis.crypto?.randomUUID?.();
+      if (typeof id === "string" && id) return id;
+    } catch {
+      // Keep checking available in older browsers without crypto.randomUUID.
+    }
+    return `${Date.now().toString(36)}-${(++fieldSequence).toString(36)}-${Math.random().toString(36).slice(2)}`;
+  }
+
+  function validState(state) {
+    try {
+      if (state && fields.get(state.element) === state && state.element.isConnected
+        && E.fieldKind(describe(state.element)) === state.kind) return true;
+    } catch {
+      // If the host changed or detached the field, discard its cached text.
+    }
+    if (state) untrack(state);
+    return false;
+  }
+
+  function clearSuggestions(state) {
+    state.suggestions = [];
+    state.suggestionContexts.clear();
+    state.marks = [];
+    if (card?.state === state) closeCard();
+    requestRender();
+  }
+
   // --- Reading text ------------------------------------------------------
 
   // Text of a rich text editor, and where each text node starts in it.
@@ -128,6 +166,7 @@
   }
 
   function readText(state) {
+    if (!validState(state)) return null;
     return state.kind === "editable" ? readEditable(state.element).text : state.element.value;
   }
 
@@ -147,66 +186,131 @@
     const element = fieldOf(target);
     if (!element) return null;
     const existing = fields.get(element);
-    if (existing) return existing;
+    if (existing) return validState(existing) ? existing : null;
+    if (!element.isConnected) return null;
     const kind = E.fieldKind(describe(element));
     if (!kind) return null;
     if (fields.size >= MAX_FIELDS) untrack(fields.values().next().value);
     const state = {
       element,
       kind,
+      fieldId: newFieldId(),
       text: "",
       checked: null,
-      textHash: null,
       suggestions: [],
+      suggestionContexts: new Map(),
       marks: [],
       dismissed: new Set(),
       timer: 0,
+      applyTimers: new Set(),
       lastCheckAt: 0,
       busy: false,
+      retryText: null,
+      retryCount: 0,
+      retryExhaustedAt: 0,
     };
-    state.text = readText(state);
     fields.set(element, state);
     resizes?.observe(element);
+    const text = readText(state);
+    if (text === null) return null;
+    state.text = text;
     return state;
   }
 
   function untrack(state) {
+    if (!state) return;
+    const isCurrent = fields.get(state.element) === state;
     clearTimeout(state.timer);
-    resizes?.unobserve(state.element);
-    ui.setLines(state, []);
-    if (card?.state === state) closeCard();
-    fields.delete(state.element);
+    for (const timer of state.applyTimers) clearTimeout(timer);
+    state.applyTimers.clear();
+    if (isCurrent) {
+      resizes?.unobserve(state.element);
+      ui.setLines(state, []);
+      if (card?.state === state) closeCard();
+      fields.delete(state.element);
+    }
+    state.fieldId = null;
+    state.text = "";
+    state.checked = null;
+    state.suggestions = [];
+    state.suggestionContexts.clear();
+    state.marks = [];
+    state.dismissed.clear();
+    state.busy = false;
+    state.retryText = null;
+    state.retryCount = 0;
+    state.retryExhaustedAt = 0;
   }
 
   // Moves suggestions along with whatever the learner (or the page) changed.
   function sync(state) {
     const next = readText(state);
+    if (next === null) return null;
     if (next === state.text) return false;
-    state.suggestions = E.rebaseSuggestions(state.suggestions, state.text, next);
+    const rebased = [];
+    const contexts = new Map();
+    for (const suggestion of state.suggestions) {
+      const current = E.rebaseSuggestions([suggestion], state.text, next)[0];
+      if (!current) continue;
+      rebased.push(current);
+      const context = state.suggestionContexts.get(suggestion);
+      if (context) contexts.set(current, context);
+    }
+    state.suggestions = rebased;
+    state.suggestionContexts = contexts;
     state.text = next;
+    state.retryText = null;
+    state.retryCount = 0;
+    state.retryExhaustedAt = 0;
     if (card?.state === state && !state.suggestions.includes(card.suggestion)) closeCard();
     requestRender();
     return true;
   }
 
-  function schedule(state, delay = PAUSE_MS) {
-    clearTimeout(state.timer);
-    if (!enabled) return;
-    if (!E.checkableText(state.text)) {
-      if (state.suggestions.length) {
-        state.suggestions = [];
-        requestRender();
-      }
+  function schedule(state, delay = PAUSE_MS, options = {}) {
+    if (!enabled || !validState(state)) {
+      clearTimeout(state.timer);
+      state.timer = 0;
       return;
     }
-    if (state.text === state.checked) return;
+    if (sync(state) === null) {
+      clearTimeout(state.timer);
+      state.timer = 0;
+      return;
+    }
+    if (!E.checkableText(state.text)) {
+      clearTimeout(state.timer);
+      state.timer = 0;
+      if (state.suggestions.length) clearSuggestions(state);
+      return;
+    }
+    if (state.text === state.checked) {
+      clearTimeout(state.timer);
+      state.timer = 0;
+      return;
+    }
+    if (state.retryText === state.text && state.retryCount >= MAX_FAILURE_RETRIES && options.retry !== true) {
+      if (state.timer && !state.retryExhaustedAt) return;
+      if (!options.restart || !state.retryExhaustedAt || Date.now() - state.retryExhaustedAt < RETRY_COOLDOWN_MS) return;
+      state.retryText = null;
+      state.retryCount = 0;
+      state.retryExhaustedAt = 0;
+    }
+    clearTimeout(state.timer);
+    state.timer = 0;
     const wait = Math.max(delay, state.lastCheckAt + MIN_INTERVAL_MS - Date.now());
-    state.timer = setTimeout(() => void runCheck(state), wait);
+    state.timer = setTimeout(() => {
+      state.timer = 0;
+      if (!enabled || !validState(state)) return;
+      if (sync(state) === null) return;
+      void runCheck(state);
+    }, wait);
   }
 
   async function runCheck(state) {
+    if (!enabled || !validState(state) || sync(state) === null) return;
     const text = state.text;
-    if (!enabled || !fields.has(state.element) || text === state.checked || !E.checkableText(text)) return;
+    if (text === state.checked || !E.checkableText(text)) return;
     if (state.busy) {
       schedule(state);
       return;
@@ -215,25 +319,55 @@
     state.lastCheckAt = Date.now();
     let result;
     try {
-      result = await send({ type: "check", text });
+      result = await send({ type: "check", text, fieldId: state.fieldId });
+    } catch {
+      result = { ok: false, error: "unreachable" };
     } finally {
       state.busy = false;
     }
-    if (!enabled || !fields.has(state.element)) return;
+    if (!enabled || !validState(state) || sync(state) === null) return;
+    if (result?.ok && (typeof result.contextToken !== "string" || !result.contextToken)) {
+      result = { ok: false, error: "unavailable" };
+    }
 
     if (!result?.ok) {
-      if (result?.notice) ui.showToast({ tone: "info", text: result.notice, action: NOTICE_ACTIONS[result.error] }, handlers);
-      if (result?.error === "busy") schedule(state, BUSY_RETRY_MS);
-      // A text the server could not check is not sent again until it changes.
-      else if (result?.error === "invalid" || result?.error === "unavailable") state.checked = text;
+      if (state.text !== text) {
+        schedule(state);
+        return;
+      }
+      if (state.retryText !== text) {
+        state.retryText = text;
+        state.retryCount = 0;
+      }
+      const retrying = state.retryCount < MAX_FAILURE_RETRIES;
+      const baseMessage = result?.notice || FAILURE_NOTICES[result?.error] || "Writing checks are temporarily unavailable.";
+      if (state.retryCount === 0 || !retrying) {
+        const suffix = retrying ? " We'll retry automatically." : " Focus this field again after a minute to retry.";
+        const message = `${baseMessage}${suffix}`;
+        ui.showToast({ tone: "info", text: message, action: NOTICE_ACTIONS[result?.error] }, handlers);
+      }
+      if (retrying) {
+        const retryDelay = FAILURE_RETRY_MS[state.retryCount];
+        state.retryCount += 1;
+        schedule(state, retryDelay, { retry: true });
+      } else {
+        state.retryExhaustedAt = Date.now();
+      }
       return;
     }
+
+    state.retryText = null;
+    state.retryCount = 0;
+    state.retryExhaustedAt = 0;
     state.checked = text;
-    state.textHash = result.textHash;
-    // The learner may have kept typing while the check ran.
-    sync(state);
-    const current = E.rebaseSuggestions(result.suggestions, text, state.text);
+    const suggestions = Array.isArray(result.suggestions) ? result.suggestions : [];
+    const current = E.rebaseSuggestions(suggestions, text, state.text);
     state.suggestions = E.visibleSuggestions(current, state.dismissed);
+    state.suggestionContexts = new Map(state.suggestions.map((suggestion) => [suggestion, {
+      fieldId: state.fieldId,
+      contextToken: result.contextToken,
+      textHash: result.textHash,
+    }]));
     requestRender();
     if (state.text !== text) schedule(state);
   }
@@ -243,7 +377,7 @@
     if (!enabled || !target) return;
     const state = track(target);
     if (state) {
-      sync(state);
+      if (sync(state) === null) return;
       schedule(state);
     }
   }
@@ -260,8 +394,8 @@
       return;
     }
     ui.setNotice(null);
-    sync(state);
-    schedule(state);
+    if (sync(state) === null) return;
+    schedule(state, PAUSE_MS, { restart: true });
   }
 
   // --- Measuring and drawing --------------------------------------------
@@ -273,11 +407,9 @@
   function render() {
     frame = 0;
     for (const state of [...fields.values()]) {
-      if (!state.element.isConnected) {
-        untrack(state);
-        continue;
-      }
+      if (!validState(state)) continue;
       state.marks = enabled ? measure(state) : [];
+      if (!validState(state)) continue;
       ui.setLines(state, state.marks.flatMap((m) => m.rects.map((rect) => ({ rect, category: m.suggestion.category }))));
     }
     if (card && !card.state.marks.some((m) => m.suggestion === card.suggestion)) closeCard();
@@ -303,7 +435,7 @@
   }
 
   function measure(state) {
-    if (!state.suggestions.length) return [];
+    if (!validState(state) || !state.suggestions.length) return [];
     const area = visibleBox(state.element);
     if (!area) return [];
     return state.kind === "editable" ? measureEditable(state, area) : measureField(state, area);
@@ -446,6 +578,7 @@
 
   // Where the caret is in the field's text, or null for a selection.
   function caretOffset(state) {
+    if (!validState(state)) return null;
     if (state.kind !== "editable") {
       const { selectionStart, selectionEnd } = state.element;
       return selectionStart === selectionEnd ? selectionStart : null;
@@ -461,7 +594,7 @@
     const target = targetOf(event);
     const element = target && fieldOf(target);
     const state = element && fields.get(element);
-    if (!state) return;
+    if (!state || !validState(state)) return;
     const offset = caretOffset(state);
     const suggestion = offset === null ? null : E.suggestionAt(state.suggestions, offset);
     const mark = suggestion && state.marks.find((m) => m.suggestion === suggestion);
@@ -491,8 +624,10 @@
   }
 
   function selectForApply(state, suggestion) {
+    if (!validState(state)) return false;
     const { element } = state;
     element.focus({ preventScroll: true });
+    if (!validState(state) || sync(state) !== false || !state.suggestions.includes(suggestion)) return false;
     if (state.kind !== "editable") {
       element.setSelectionRange(suggestion.start, suggestion.end);
       return true;
@@ -505,46 +640,78 @@
     return true;
   }
 
+  function sendDecision(state, suggestion, decision, context) {
+    if (!enabled || !validState(state) || !context || context.fieldId !== state.fieldId
+      || typeof context.contextToken !== "string" || !context.contextToken || !context.textHash) return;
+    void Promise.resolve(send({
+      type: "decide",
+      id: suggestion.id,
+      decision,
+      textHash: context.textHash,
+      fieldId: context.fieldId,
+      contextToken: context.contextToken,
+    })).catch(() => undefined);
+  }
+
   function apply(state, suggestion) {
+    if (!enabled || !validState(state) || sync(state) === null) return;
     const { element } = state;
-    sync(state);
     const before = state.text;
     const expected = E.applySuggestion(before, suggestion);
+    const context = state.suggestionContexts.get(suggestion);
     closeCard();
-    if (expected === null || !state.suggestions.includes(suggestion) || !selectForApply(state, suggestion)) {
+    if (expected === null || !state.suggestions.includes(suggestion)) {
       state.suggestions = state.suggestions.filter((s) => s !== suggestion);
+      state.suggestionContexts.delete(suggestion);
       requestRender();
       return;
     }
-    const inserted = insert(suggestion.replacement);
-    if (state.kind !== "editable" && (!inserted || element.value === before)) {
-      element.setRangeText(suggestion.replacement, suggestion.start, suggestion.end, "end");
-      element.dispatchEvent(new InputEvent("input", {
-        bubbles: true,
-        inputType: "insertReplacementText",
-        data: suggestion.replacement,
-      }));
+    if (!selectForApply(state, suggestion)) return;
+    insert(suggestion.replacement);
+    if (state.kind !== "editable") {
+      const afterInsert = readText(state);
+      if (afterInsert === null) return;
+      if (afterInsert === before) {
+        try {
+          if (!validState(state)) return;
+          element.setRangeText(suggestion.replacement, suggestion.start, suggestion.end, "end");
+          if (!validState(state)) return;
+          element.dispatchEvent(new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertReplacementText",
+            data: suggestion.replacement,
+          }));
+        } catch {
+          // The delayed confirmation below reports a refused or rolled-back edit.
+        }
+      }
     }
-    // Some editors update their text a moment later, through their own model.
-    setTimeout(() => {
-      sync(state);
+    let timer = 0;
+    timer = setTimeout(() => {
+      state.applyTimers.delete(timer);
+      if (!enabled || !validState(state) || sync(state) === null) return;
       if (state.text === expected) {
         // The fix came from this check, so the result is not sent for another one.
         state.checked = expected;
         clearTimeout(state.timer);
+        state.timer = 0;
+        sendDecision(state, suggestion, "accepted", context);
       } else if (state.text === before) {
         ui.showToast({ tone: "info", text: "This editor did not accept the change. You can make it by hand." }, handlers);
       }
-    }, 60);
-    if (state.textHash) void send({ type: "decide", id: suggestion.id, decision: "accepted", textHash: state.textHash });
+    }, APPLY_CONFIRM_MS);
+    state.applyTimers.add(timer);
   }
 
   function dismiss(state, suggestion) {
+    if (!enabled || !validState(state) || !state.suggestions.includes(suggestion)) return;
+    const context = state.suggestionContexts.get(suggestion);
     state.dismissed.add(E.dismissKey(suggestion));
     state.suggestions = state.suggestions.filter((s) => s !== suggestion);
+    state.suggestionContexts.delete(suggestion);
     closeCard();
     requestRender();
-    if (state.textHash) void send({ type: "decide", id: suggestion.id, decision: "rejected", textHash: state.textHash });
+    sendDecision(state, suggestion, "rejected", context);
   }
 
   // --- On and off -----------------------------------------------------------

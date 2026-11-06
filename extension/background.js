@@ -18,12 +18,17 @@ async function getSettings() {
   return readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [] }));
 }
 
-async function resolveOrigin() {
+async function resolveOrigin(expectedOrigin) {
   try {
     const { appOrigin } = await getSettings();
     if (!appOrigin) return { error: "settings" };
+    // A request started for one server must never follow a settings change to
+    // another server while retaining the identity context from the first.
+    if (expectedOrigin && appOrigin !== expectedOrigin) return { error: "settings" };
     const granted = await ext.permissions.contains({ origins: [originPermission(appOrigin)] });
-    return granted ? { origin: appOrigin } : { error: "not_allowed" };
+    return granted && (!expectedOrigin || appOrigin === expectedOrigin)
+      ? { origin: appOrigin }
+      : { error: granted ? "settings" : "not_allowed" };
   } catch {
     return { error: "settings" };
   }
@@ -34,7 +39,7 @@ const api = createApi({
   resolveOrigin,
   randomId: () => crypto.randomUUID(),
 });
-const router = createRouter({ api, extensionId: ext.runtime.id, getSettings });
+const router = createRouter({ api, extensionId: ext.runtime.id, getSettings, randomToken: () => crypto.randomUUID() });
 
 async function createMenus() {
   try {

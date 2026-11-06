@@ -36,6 +36,7 @@
   let frame = 0;
   let pointer = null;
   let shown = null;
+  let operationGeneration = 0;
 
   function skipElement(element) {
     return isSkippedTag(element.tagName) || element.isContentEditable || ui.isOwnNode(element) || element === host;
@@ -200,6 +201,7 @@
   }
 
   function stop() {
+    operationGeneration++;
     on = false;
     matcher = null;
     observer?.disconnect();
@@ -219,13 +221,21 @@
 
   // `loadWords(force)` asks the background for the learner's word list.
   async function start(loadWords, force = false) {
+    const generation = ++operationGeneration;
     error = null;
     if (!supported) {
       error = "unsupported";
       stop();
       return state();
     }
-    const result = await loadWords(force);
+    let result;
+    try {
+      result = await loadWords(force);
+    } catch (cause) {
+      if (generation !== operationGeneration) return state();
+      throw cause;
+    }
+    if (generation !== operationGeneration) return state();
     if (!result?.ok) {
       error = result?.error ?? "unavailable";
       stop();
