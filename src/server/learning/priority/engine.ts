@@ -13,9 +13,24 @@ import { ConflictError, NotFoundError } from "../../errors";
 import { newId } from "../../ids";
 import { starterSet } from "../starter";
 import type { StarterEntry } from "../starter/entries";
+import { learnerLevel } from "../onboarding/word-check";
 import { entryRung, estimateBand, normalizeWord, wordCheckOutcome, type WordCheckAnswer } from "./intake";
 import { recordAnswer, applyRealUse, productiveAfterAnswer, applyReaction, comebackAfter } from "./rules";
 import { isBrandNew, pickWords } from "./scheduler";
+import {
+  ACCURACY_WINDOW,
+  DAY_MS,
+  ERRORS_TO_STEP_DOWN,
+  MAX_CONSECUTIVE_SESSIONS,
+  REAL_USES_TO_ACTIVE,
+  RUNG_MAX,
+  RUNG_MIN,
+  REPLENISH_LEARNING_BELOW,
+  REPLENISH_PER_DAY,
+  SESSION_MAX_SIZE,
+  WEAK_ACCURACY,
+  WEAK_MIN_ANSWERS,
+} from "./settings";
 import {
   DEFAULT_RUNG,
   RARE_CHECK_DAYS,
@@ -30,10 +45,8 @@ import {
 
 export type { SessionWord, WordStatus, FrequencyBand };
 
-const DAY_MS = 86_400_000;
 // Accuracy over the learner's last answers; a small sample is ignored.
-const ACCURACY_WINDOW = 20;
-const ACCURACY_MIN_ANSWERS = 4;
+const ACCURACY_MIN_ANSWERS = WEAK_MIN_ANSWERS;
 
 interface WordRow {
   expression_id: string;
@@ -89,19 +102,144 @@ function toStored(row: WordRow): StoredWord {
   };
 }
 
-function readWords(db: DatabaseSync, learnerId: string): StoredWord[] {
+function readWords(db: DatabaseSync, learnerId: string, now: Date): StoredWord[] {
   const rows = db
     .prepare("SELECT * FROM word_progress WHERE learner_id = ?")
     .all(learnerId) as unknown as WordRow[];
-  return rows.map(toStored);
+  return enrichWords(db, learnerId, rows.map(toStored), now);
+}
+
+interface SavedExpressionFact {
+  savedAt: string;
+}
+
+function savedExpressionFacts(db: DatabaseSync, learnerId: string): Map<string, SavedExpressionFact> {
+  const rows = db
+    .prepare("SELECT text, created_at FROM expressions WHERE learner_id = ? ORDER BY created_at, id")
+    .all(learnerId) as unknown as { text: string; created_at: string }[];
+  const facts = new Map<string, SavedExpressionFact>();
+  for (const row of rows) {
+    const normalized = normalizeWord(row.text);
+    const current = facts.get(normalized);
+    if (!current || row.created_at < current.savedAt) facts.set(normalized, { savedAt: row.created_at });
+  }
+  return facts;
+}
+
+function enrichWords(db: DatabaseSync, learnerId: string, words: StoredWord[], now = new Date()): StoredWord[] {
+  if (!words.length) return words;
+  const saved = savedExpressionFacts(db, learnerId);
+  const wanted = new Set(words.map((word) => word.normalized));
+  const successStreaks = new Map<string, number>();
+  const brokenStreaks = new Set<string>();
+  const events = db
+    .prepare(
+      `SELECT COALESCE(x.text, p.text) AS text, e.correct, e.used_hint
+       FROM word_practice_events e
+       LEFT JOIN expressions x ON x.id = e.expression_id AND x.learner_id = e.learner_id
+       LEFT JOIN word_progress p ON p.expression_id = e.expression_id AND p.learner_id = e.learner_id
+       WHERE e.learner_id = ?
+       ORDER BY e.created_at DESC, e.rowid DESC`,
+    )
+    .all(learnerId) as unknown as { text: string | null; correct: number; used_hint: number }[];
+  for (const event of events) {
+    if (!event.text) continue;
+    const normalized = normalizeWord(event.text);
+    if (!wanted.has(normalized) || brokenStreaks.has(normalized)) continue;
+    if (event.correct === 1 && event.used_hint === 0) {
+      successStreaks.set(normalized, (successStreaks.get(normalized) ?? 0) + 1);
+    } else {
+      brokenStreaks.add(normalized);
+    }
+  }
+
+  const day = now.toISOString().slice(0, 10);
+  const dayStart = `${day}T00:00:00.000Z`;
+  const dayEnd = new Date(Date.parse(dayStart) + DAY_MS).toISOString();
+  const dailyShows = new Map<string, number>();
+  const todayItems = db
+    .prepare(
+      `SELECT i.word_text FROM practice_session_items i
+       JOIN practice_sessions s ON s.id = i.session_id AND s.learner_id = i.learner_id
+       WHERE i.learner_id = ? AND s.created_at >= ? AND s.created_at < ?`,
+    )
+    .all(learnerId, dayStart, dayEnd) as unknown as { word_text: string }[];
+  for (const item of todayItems) {
+    const normalized = normalizeWord(item.word_text);
+    if (wanted.has(normalized)) dailyShows.set(normalized, (dailyShows.get(normalized) ?? 0) + 1);
+  }
+
+  // The last three session records are the streak window. Empty and failed
+  // sessions remain breaks; only item reservations in non-failed sessions
+  // contribute membership, including items that are still unanswered.
+  const recentSessions = db
+    .prepare("SELECT id, status FROM practice_sessions WHERE learner_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?")
+    .all(learnerId, MAX_CONSECUTIVE_SESSIONS) as unknown as { id: string; status: string }[];
+  const sessionMembership = recentSessions.map(() => new Set<string>());
+  recentSessions.forEach((session, index) => {
+    if (session.status === "failed") return;
+    const items = db
+      .prepare(
+        `SELECT word_text FROM practice_session_items
+         WHERE learner_id = ? AND session_id = ?`,
+      )
+      .all(learnerId, session.id) as unknown as { word_text: string }[];
+    for (const item of items) {
+      const normalized = normalizeWord(item.word_text);
+      if (wanted.has(normalized)) sessionMembership[index].add(normalized);
+    }
+  });
+  const consecutive = new Map<string, number>();
+  for (const normalized of wanted) {
+    let count = 0;
+    for (const membership of sessionMembership) {
+      if (!membership.has(normalized)) break;
+      count += 1;
+    }
+    consecutive.set(normalized, count);
+  }
+
+  return words.map((word) => {
+    const savedFact = saved.get(word.normalized);
+    return {
+      ...word,
+      savedByUser: Boolean(savedFact),
+      savedAt: savedFact?.savedAt ?? null,
+      successStreak: successStreaks.get(word.normalized) ?? 0,
+      dailyShows: dailyShows.get(word.normalized) ?? 0,
+      consecutiveSessions: consecutive.get(word.normalized) ?? 0,
+    };
+  });
+}
+
+function syncExpressionSchedule(
+  db: DatabaseSync,
+  learnerId: string,
+  normalized: string,
+  nextAt: string | null,
+): void {
+  const aliases = db
+    .prepare("SELECT id, text FROM expressions WHERE learner_id = ?")
+    .all(learnerId) as unknown as { id: string; text: string }[];
+  const update = db.prepare("UPDATE expressions SET next_practice_at = ? WHERE learner_id = ? AND id = ?");
+  for (const alias of aliases) {
+    if (normalizeWord(alias.text) === normalized) update.run(nextAt, learnerId, alias.id);
+  }
 }
 
 // The old real-use evidence can arrive before the engine is asked for a
 // session, so the engine reads it directly. One document counts once even when
 // the Learning tab reports it twice.
+interface RealUseDocument {
+  documentId: string;
+  firstAt: string;
+  lastAt: string;
+}
+
 interface RealUseFact {
-  documents: number;
-  days: number;
+  documents: RealUseDocument[];
+  firstAt: string | null;
+  lastAt: string | null;
 }
 
 // A word and every expression id that shares its normalized text. The engine
@@ -110,86 +248,141 @@ interface RealUseFact {
 // a starter entry, or both when texts collide. Counting the evidence of the
 // whole identity set means nothing is lost and nothing is counted twice.
 // The empty set for a word that has no evidence rows.
-function realUseFacts(db: DatabaseSync, learnerId: string, words: readonly StoredWord[]): Map<string, RealUseFact> {
+function realUseFacts(db: DatabaseSync, learnerId: string, words: readonly StoredWord[], now: Date): Map<string, RealUseFact> {
   if (!words.length) return new Map();
-  const byNormalized = new Map<string, StoredWord[]>();
-  for (const word of words) {
-    const group = byNormalized.get(word.normalized);
-    if (group) group.push(word);
-    else byNormalized.set(word.normalized, [word]);
-  }
+  const wanted = new Set(words.map((word) => word.normalized));
   const rows = db
     .prepare(
-      `SELECT e.expression_id, e.document_id, substr(e.created_at, 1, 10) AS day,
+      `SELECT e.document_id, e.created_at,
               COALESCE(x.text, p.text) AS text
        FROM evidence_events e
        LEFT JOIN expressions x ON x.id = e.expression_id AND x.learner_id = e.learner_id
        LEFT JOIN word_progress p ON p.expression_id = e.expression_id AND p.learner_id = e.learner_id
-       WHERE e.learner_id = ? AND e.kind = 'independent_writing'`,
+       WHERE e.learner_id = ? AND e.kind = 'independent_writing'
+         AND e.document_id IS NOT NULL AND e.created_at <= ?
+       ORDER BY e.created_at, e.rowid`,
     )
-    .all(learnerId) as unknown as {
-    expression_id: string;
-    document_id: string | null;
-    day: string;
+    .all(learnerId, now.toISOString()) as unknown as {
+    document_id: string;
+    created_at: string;
     text: string | null;
   }[];
-  // Evidence rows that share a document id count as one use, across the whole
-  // identity set: the same sentence in the same document is one act of writing.
-  const seen = new Map<string, { documents: Set<string>; days: Set<string> }>();
+  const grouped = new Map<string, Map<string, RealUseDocument>>();
+  const boundaries = new Map<string, { firstAt: string; lastAt: string }>();
   for (const row of rows) {
-    const word = row.text ? byNormalized.get(normalizeWord(row.text))?.[0] : undefined;
-    const key = word?.expressionId ?? row.expression_id;
-    const fact = seen.get(key) ?? { documents: new Set<string>(), days: new Set<string>() };
-    fact.documents.add(row.document_id ?? "");
-    fact.days.add(row.day);
-    seen.set(key, fact);
+    if (!row.text) continue;
+    const normalized = normalizeWord(row.text);
+    if (!wanted.has(normalized)) continue;
+    const at = Date.parse(row.created_at);
+    if (!Number.isFinite(at)) continue;
+    const createdAt = new Date(at).toISOString();
+    const documents = grouped.get(normalized) ?? new Map<string, RealUseDocument>();
+    const current = documents.get(row.document_id);
+    if (!current) documents.set(row.document_id, { documentId: row.document_id, firstAt: createdAt, lastAt: createdAt });
+    else current.lastAt = createdAt;
+    grouped.set(normalized, documents);
+    const boundary = boundaries.get(normalized);
+    if (!boundary) boundaries.set(normalized, { firstAt: createdAt, lastAt: createdAt });
+    else boundary.lastAt = createdAt;
   }
-  if (!seen.size) return new Map();
   const facts = new Map<string, RealUseFact>();
-  for (const [expressionId, fact] of seen) {
-    facts.set(expressionId, { documents: fact.documents.size, days: fact.days.size });
+  for (const word of words) {
+    const documents = [...(grouped.get(word.normalized)?.values() ?? [])]
+      .sort((a, b) => a.firstAt.localeCompare(b.firstAt) || a.documentId.localeCompare(b.documentId));
+    const boundary = boundaries.get(word.normalized);
+    facts.set(word.normalized, {
+      documents,
+      firstAt: boundary?.firstAt ?? null,
+      lastAt: boundary?.lastAt ?? null,
+    });
   }
   return facts;
 }
 
-// Bring stored real-use counters in line with the evidence and apply the
-// status rule. A stored row may already carry a direct real-use record, so the
-// sync only advances the counts; it never lowers them.
+// Bring stored real-use counters in line with distinct, independent writing
+// documents. Only newly observed, sufficiently spaced documents can advance
+// the activation state; old evidence is not replayed after a demotion.
 function syncRealUse(
   db: DatabaseSync,
   learnerId: string,
   words: StoredWord[],
   now: Date,
 ): StoredWord[] {
-  const facts = realUseFacts(db, learnerId, words);
-  if (!facts.size) return words;
+  const facts = realUseFacts(db, learnerId, words, now);
   const update = db.prepare(
     `UPDATE word_progress SET
-       real_use_count = ?, real_use_documents = ?, real_use_days = ?,
-       status = ?, next_at = ?, updated_at = ?
+       status = ?, real_use_count = ?, real_use_documents = ?, real_use_days = ?,
+       real_use_last_at = ?, next_at = ?, updated_at = ?
      WHERE learner_id = ? AND expression_id = ?`,
   );
   return words.map((word) => {
-    const fact = facts.get(word.expressionId);
+    const fact = facts.get(word.normalized);
     if (!fact) return word;
-    if (fact.documents <= word.realUseDocuments && fact.days <= word.realUseDays) return word;
 
-    const documents = Math.max(word.realUseDocuments, fact.documents);
-    const days = Math.max(word.realUseDays, fact.days);
-    let status = word.status;
-    let nextAt = word.nextAt;
-    if (word.status !== "hidden") {
-      if (documents >= 2 && (word.status === "learning" || word.status === "ready")) {
-        status = "active";
-      } else if (documents >= 1 && word.status === "learning") {
-        status = "ready";
-      }
-      if (status === "active" && word.status !== "active") {
-        nextAt = word.nextAt ?? new Date(now.getTime() + RARE_CHECK_DAYS * DAY_MS).toISOString();
-      }
+    const hasVerifiedCheckpoint =
+      word.realUseLastAt !== null && fact.documents.some((document) => document.firstAt === word.realUseLastAt);
+    let state: StoredWord = hasVerifiedCheckpoint
+      ? word
+      : { ...word, realUseCount: 0, realUseDays: 0, realUseLastAt: null };
+    const lastAt = state.realUseLastAt;
+    const aggregateHasEvidence = fact.firstAt !== null && fact.lastAt !== null;
+    const aggregateHasUnseenTime = fact.lastAt !== null && (!lastAt || fact.lastAt > lastAt);
+    for (const document of fact.documents) {
+      if (!aggregateHasEvidence) continue;
+      if (lastAt && document.firstAt <= lastAt) continue;
+      if (hasVerifiedCheckpoint && !aggregateHasUnseenTime) continue;
+      const result = applyRealUse(state, new Date(document.firstAt));
+      state = {
+        ...state,
+        status: result.status,
+        realUseCount: result.realUseCount,
+        realUseDays: result.realUseDays,
+        realUseLastAt: result.realUseLastAt,
+      };
     }
-    update.run(documents, documents, days, status, nextAt, now.toISOString(), learnerId, word.expressionId);
-    return { ...word, realUseCount: documents, realUseDocuments: documents, realUseDays: days, status, nextAt };
+
+    const documents = fact.documents.length;
+    const realUseCount = state.realUseCount;
+    const realUseDays = state.realUseDays;
+    let status = state.status;
+    let nextAt = word.nextAt;
+    if (status === "active" && realUseCount < REAL_USES_TO_ACTIVE) {
+      status = "ready";
+      nextAt = now.toISOString();
+    }
+    if (status === "active" && word.status !== "active") {
+      nextAt = new Date(now.getTime() + RARE_CHECK_DAYS * DAY_MS).toISOString();
+    }
+    if (
+      documents !== word.realUseDocuments ||
+      realUseCount !== word.realUseCount ||
+      realUseDays !== word.realUseDays ||
+      state.realUseLastAt !== word.realUseLastAt ||
+      status !== word.status ||
+      nextAt !== word.nextAt
+    ) {
+      update.run(
+        status,
+        realUseCount,
+        documents,
+        realUseDays,
+        state.realUseLastAt,
+        nextAt,
+        now.toISOString(),
+        learnerId,
+        word.expressionId,
+      );
+      syncExpressionSchedule(db, learnerId, word.normalized, nextAt);
+    }
+    return {
+      ...word,
+      realUseCount,
+      realUseDocuments: documents,
+      realUseDays,
+      realUseLastAt: state.realUseLastAt,
+      status,
+      nextAt,
+    };
   });
 }
 
@@ -197,47 +390,56 @@ function starterIndex(): Map<string, StarterEntry> {
   return starterSet().byText;
 }
 
-// One row per saved expression. A saved row that matches a starter entry is
-// stored with the curated band and starter source but no word row is created
-// twice: the `normalized` unique key decides.
+// One row per saved expression. A saved expression keeps saved provenance and
+// takes a curated band when its normalized text matches a starter entry. If a
+// starter identity already exists, the unique normalized key preserves its id,
+// source and progress while the saved fact is derived at read time.
 function materializeSavedWords(db: DatabaseSync, learnerId: string, now: Date): void {
   const saved = db
-    .prepare("SELECT id, text, meaning, familiarity FROM expressions WHERE learner_id = ?")
+    .prepare("SELECT id, text, familiarity, next_practice_at FROM expressions WHERE learner_id = ? ORDER BY created_at, id")
     .all(learnerId) as unknown as {
     id: string;
     text: string;
-    meaning: string;
     familiarity: string;
+    next_practice_at: string | null;
   }[];
   if (!saved.length) return;
 
   const insert = db.prepare(
     `INSERT INTO word_progress
-       (expression_id, learner_id, text, normalized, source, status, band, rung,
-        created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (expression_id, learner_id, text, normalized, source, status, band, rung, level,
+        next_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (learner_id, normalized) DO NOTHING`,
   );
   const starter = starterIndex();
+  const schedule = db.prepare("SELECT next_at FROM word_progress WHERE learner_id = ? AND normalized = ?");
   const iso = now.toISOString();
   for (const expression of saved) {
-    const matched = starter.get(normalizeWord(expression.text));
+    const normalized = normalizeWord(expression.text);
+    const matched = starter.get(normalized);
     // A saved word the learner marked "known but unused" starts on the edge.
     const status: WordStatus = expression.familiarity === "known_unused" ? "ready" : "learning";
-    const source: WordSource = matched ? "starter" : "saved";
+    // The saved expression created this new identity. Its curated band is a
+    // separate fact; an existing starter row keeps its stable source on conflict.
+    const source: WordSource = "saved";
     const band = matched?.band ?? estimateBand(expression.text, matched?.tags);
     insert.run(
       expression.id,
       learnerId,
       expression.text,
-      normalizeWord(expression.text),
+      normalized,
       source,
       status,
       band,
       entryRung(status),
+      matched?.level ?? null,
+      expression.next_practice_at,
       iso,
       iso,
     );
+    const row = schedule.get(learnerId, normalized) as { next_at: string | null } | undefined;
+    if (row) syncExpressionSchedule(db, learnerId, normalized, row.next_at);
   }
 }
 
@@ -245,26 +447,133 @@ function readAccuracy(db: DatabaseSync, learnerId: string): number | null {
   const rows = db
     .prepare(
       `SELECT correct FROM word_practice_events
-       WHERE learner_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+       WHERE learner_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`,
     )
     .all(learnerId, ACCURACY_WINDOW) as unknown as { correct: number }[];
   if (rows.length < ACCURACY_MIN_ANSWERS) return null;
   return rows.filter((row) => row.correct === 1).length / rows.length;
 }
 
+function latestFinishedSessionAccuracy(db: DatabaseSync, learnerId: string): number | null {
+  const session = db
+    .prepare(
+      `SELECT s.id FROM practice_sessions s
+       WHERE s.learner_id = ? AND s.status = 'finished' AND s.total > 0
+       ORDER BY s.finished_at DESC, s.created_at DESC, s.rowid DESC LIMIT 1`,
+    )
+    .get(learnerId) as { id: string } | undefined;
+  if (!session) return readAccuracy(db, learnerId);
+  const score = db
+    .prepare(
+      `SELECT COUNT(answer_correct) AS answered, COALESCE(SUM(answer_correct), 0) AS correct
+       FROM practice_session_items WHERE learner_id = ? AND session_id = ?`,
+    )
+    .get(learnerId, session.id) as { answered: number; correct: number };
+  if (!score.answered) return readAccuracy(db, learnerId);
+  return Number(score.correct) / Number(score.answered);
+}
+
+function insertStarterWords(
+  db: DatabaseSync,
+  learnerId: string,
+  level: "A2" | "B1" | "B2" | "C1",
+  now: Date,
+  requested: number,
+): number {
+  if (requested <= 0) return 0;
+  const day = now.toISOString().slice(0, 10);
+  const start = `${day}T00:00:00.000Z`;
+  const end = new Date(Date.parse(start) + DAY_MS).toISOString();
+  const createdToday = Number(
+    (db.prepare(
+      `SELECT COUNT(*) AS n FROM word_progress
+       WHERE learner_id = ? AND source = 'starter' AND created_at >= ? AND created_at < ?`,
+    ).get(learnerId, start, end) as { n: number }).n,
+  );
+  const remaining = Math.max(0, REPLENISH_PER_DAY - createdToday);
+  if (remaining === 0) return 0;
+
+  const existing = new Set(
+    (db.prepare("SELECT normalized FROM word_progress WHERE learner_id = ?").all(learnerId) as { normalized: string }[])
+      .map((row) => row.normalized),
+  );
+  const savedExpressions = db
+    .prepare("SELECT text FROM expressions WHERE learner_id = ?")
+    .all(learnerId) as unknown as { text: string }[];
+  for (const row of savedExpressions) existing.add(normalizeWord(row.text));
+  const answeredWordCheck = db
+    .prepare("SELECT text FROM word_check_entries WHERE learner_id = ? AND word_check_answer IS NOT NULL")
+    .all(learnerId) as unknown as { text: string }[];
+  for (const row of answeredWordCheck) existing.add(normalizeWord(row.text));
+
+  const candidates = starterSet().entries.filter(
+    (entry) => levelRank(entry.level) <= levelRank(level) && !existing.has(normalizeWord(entry.text)),
+  );
+  const count = Math.min(remaining, requested, candidates.length);
+  if (count === 0) return 0;
+  const insert = db.prepare(
+    `INSERT INTO word_progress
+       (expression_id, learner_id, text, normalized, source, status, band, rung, level, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'starter', 'learning', ?, ?, ?, ?, ?)
+     ON CONFLICT (learner_id, normalized) DO NOTHING`,
+  );
+  let inserted = 0;
+  for (const entry of candidates.slice(0, count)) {
+    const result = insert.run(
+      newId(), learnerId, entry.text, normalizeWord(entry.text), entry.band,
+      entryRung("learning"), entry.level, now.toISOString(), now.toISOString(),
+    );
+    inserted += Number(result.changes);
+  }
+  return inserted;
+}
+
+function replenishStarterWords(db: DatabaseSync, learnerId: string, now: Date, words: readonly StoredWord[]): number {
+  const learningCount = words.filter((word) => word.status === "learning").length;
+  if (learningCount >= REPLENISH_LEARNING_BELOW) return 0;
+  const accuracy = latestFinishedSessionAccuracy(db, learnerId);
+  if (accuracy !== null && accuracy < WEAK_ACCURACY) return 0;
+  return insertStarterWords(
+    db,
+    learnerId,
+    learnerLevel(learnerId, db),
+    now,
+    REPLENISH_LEARNING_BELOW - learningCount,
+  );
+}
+
+function reservedExpressions(db: DatabaseSync, learnerId: string): Set<string> {
+  const rows = db
+    .prepare(
+      `SELECT i.word_text FROM practice_session_items i
+       JOIN practice_sessions s ON s.id = i.session_id AND s.learner_id = i.learner_id
+       WHERE i.learner_id = ? AND s.status IN ('preparing', 'ready')
+         AND i.status IN ('pending', 'generating', 'ready', 'issued')`,
+    )
+    .all(learnerId) as unknown as { word_text: string }[];
+  return new Set(rows.map((row) => normalizeWord(row.word_text)));
+}
+
 // The session for this learner. Deterministic for a given database state and
 // clock.
-export function pickSessionWords(learnerId: string, size: number = 8, deps: { db?: DatabaseSync; now?: Date } = {}): SessionWord[] {
+export function pickSessionWords(
+  learnerId: string,
+  size: number = SESSION_MAX_SIZE,
+  deps: { db?: DatabaseSync; now?: Date } = {},
+): SessionWord[] {
   if (!learnerId) throw new TypeError("A learner id is required");
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
-  const limit = Math.max(1, Math.min(8, Number.isFinite(size) ? Math.trunc(size) : 8));
+  const limit = Math.max(1, Math.min(SESSION_MAX_SIZE, Number.isFinite(size) ? Math.trunc(size) : SESSION_MAX_SIZE));
   return immediate((tx) => {
     materializeSavedWords(tx, learnerId, now);
-    const words = syncRealUse(tx, learnerId, readWords(tx, learnerId), now);
+    const existingWords = syncRealUse(tx, learnerId, readWords(tx, learnerId, now), now);
+    replenishStarterWords(tx, learnerId, now, existingWords);
+    const words = syncRealUse(tx, learnerId, readWords(tx, learnerId, now), now);
     const today = now.toISOString().slice(0, 10);
+    const reserved = reservedExpressions(tx, learnerId);
     const picked = pickWords({
-      words,
+      words: words.filter((word) => !reserved.has(word.normalized)),
       brandNewToday: words.filter((word) => word.introducedOn === today).length,
       accuracy: readAccuracy(tx, learnerId),
       now,
@@ -292,12 +601,17 @@ function findWord(
   const row = db
     .prepare("SELECT * FROM word_progress WHERE learner_id = ? AND expression_id = ?")
     .get(learnerId, expressionId) as unknown as WordRow | undefined;
-  if (row) return syncRealUse(db, learnerId, [toStored(row)], now)[0];
+  if (row) return syncRealUse(db, learnerId, enrichWords(db, learnerId, [toStored(row)], now), now)[0];
   // A saved expression whose row was not materialised yet (the first answer
   // can arrive before the first session).
   const saved = db
-    .prepare("SELECT id, text, familiarity FROM expressions WHERE learner_id = ? AND id = ?")
-    .get(learnerId, expressionId) as unknown as { id: string; text: string; familiarity: string } | undefined;
+    .prepare("SELECT id, text, familiarity, next_practice_at FROM expressions WHERE learner_id = ? AND id = ?")
+    .get(learnerId, expressionId) as unknown as {
+    id: string;
+    text: string;
+    familiarity: string;
+    next_practice_at: string | null;
+  } | undefined;
   if (!saved) throw new NotFoundError();
   const normalized = normalizeWord(saved.text);
   // A saved expression and a starter entry with the same text are one word.
@@ -309,23 +623,27 @@ function findWord(
   if (existing) {
     // Engine-issued identities stay stable even when a saved expression with
     // the same text appears later. Aliases resolve through normalized text.
-    return syncRealUse(db, learnerId, [toStored(existing)], now)[0];
+    return syncRealUse(db, learnerId, enrichWords(db, learnerId, [toStored(existing)], now), now)[0];
   }
   const status: WordStatus = saved.familiarity === "known_unused" ? "ready" : "learning";
-  const band = estimateBand(saved.text);
+  const matched = starterIndex().get(normalized);
+  const band = matched?.band ?? estimateBand(saved.text);
   const iso = now.toISOString();
   db.prepare(
     `INSERT INTO word_progress
-       (expression_id, learner_id, text, normalized, source, status, band, rung, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'saved', ?, ?, ?, ?, ?)
+       (expression_id, learner_id, text, normalized, source, status, band, rung, level, next_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'saved', ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (learner_id, normalized) DO NOTHING`,
-  ).run(expressionId, learnerId, saved.text, normalized, status, band, entryRung(status), iso, iso);
+  ).run(
+    expressionId, learnerId, saved.text, normalized, status, band,
+    entryRung(status), matched?.level ?? null, saved.next_practice_at, iso, iso,
+  );
   const row2 = db
     .prepare(
       "SELECT * FROM word_progress WHERE learner_id = ? AND (expression_id = ? OR normalized = ?) LIMIT 1",
     )
     .get(learnerId, expressionId, normalized) as unknown as WordRow;
-  return syncRealUse(db, learnerId, [toStored(row2)], now)[0];
+  return syncRealUse(db, learnerId, enrichWords(db, learnerId, [toStored(row2)], now), now)[0];
 }
 
 // Store one practice answer and return where the word goes next. Two errors in
@@ -352,7 +670,7 @@ export function recordPracticeResult(
       }, eventId);
       return result;
     }
-    const steppedDown = errorsAfter >= 2 && !input.correct;
+    const steppedDown = errorsAfter >= ERRORS_TO_STEP_DOWN && !input.correct;
     const productiveAnswers = productiveAfterAnswer(word, input, errorsAfter);
     persist(tx, word, result, input, now, {
       answers: word.answers + 1,
@@ -412,6 +730,7 @@ export function recordPracticeReaction(
       input.learnerId,
       word.expressionId,
     );
+    syncExpressionSchedule(tx, input.learnerId, word.normalized, comesBackAt);
     return { status: outcome.status, nextRung: outcome.rung, comesBackAt };
   }, db);
 }
@@ -462,17 +781,18 @@ function persist(
     eventId,
     word.learnerId,
     word.expressionId,
-    Math.min(6, Math.max(1, Math.round(input.rung))) || DEFAULT_RUNG,
+    Math.min(RUNG_MAX, Math.max(RUNG_MIN, Math.round(input.rung))) || DEFAULT_RUNG,
     input.productive ? 1 : 0,
     input.correct ? 1 : 0,
     input.usedHint ? 1 : 0,
     input.reaction ?? null,
     now.toISOString(),
   );
+  syncExpressionSchedule(db, word.learnerId, word.normalized, result.comesBackAt);
 }
 
-// Real use from the learner's own writing ("Used on your own in real writing").
-// It is recorded by the Learning tab and counts toward Active.
+// Synchronize only verified Learning-tab evidence. Calling this function by
+// itself is not a self-report and cannot manufacture a use.
 export function recordRealUse(
   learnerId: string,
   expressionId: string,
@@ -480,35 +800,14 @@ export function recordRealUse(
 ): { status: WordStatus; active: boolean } {
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
-  const word = findWord(db, learnerId, expressionId, now);
-  const result = applyRealUse(word);
-  const hidden = result.status === "hidden";
-  const realUseCount = hidden ? word.realUseCount : word.realUseCount + 1;
-  const today = now.toISOString().slice(0, 10);
-  const newDay = word.realUseLastAt?.slice(0, 10) !== today;
-  const documents = hidden ? word.realUseDocuments : word.realUseDocuments + 1;
-  const days = hidden ? word.realUseDays : word.realUseDays + (newDay ? 1 : 0);
-  db.prepare(
-    `UPDATE word_progress SET
-       status = ?, real_use_count = ?, real_use_documents = ?, real_use_days = ?,
-       real_use_last_at = ?, updated_at = ?
-     WHERE learner_id = ? AND expression_id = ?`,
-  ).run(
-    result.status,
-    realUseCount,
-    documents,
-    days,
-    hidden ? word.realUseLastAt : now.toISOString(),
-    now.toISOString(),
-    learnerId,
-    word.expressionId,
-  );
-  return result;
+  return immediate((tx) => {
+    const word = findWord(tx, learnerId, expressionId, now);
+    return { status: word.status, active: word.status === "active" };
+  }, db);
 }
 
-// Seed this learner's starter words at or below their level. Written once per
-// learner; later calls are a no-op. Words the learner already keeps (a Word
-// check row with the same text) are not duplicated.
+// Add a bounded, idempotent batch. Normalized identities and all saved or
+// answered Word check texts are excluded, regardless of their source/status.
 export function seedStarterWords(
   learnerId: string,
   level: "A2" | "B1" | "B2" | "C1" = "B1",
@@ -516,24 +815,7 @@ export function seedStarterWords(
 ): number {
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
-  const exists = db
-    .prepare("SELECT 1 FROM word_progress WHERE learner_id = ? AND source = 'starter' LIMIT 1")
-    .get(learnerId);
-  if (exists) return 0;
-  const iso = now.toISOString();
-  const insert = db.prepare(
-    `INSERT INTO word_progress
-       (expression_id, learner_id, text, normalized, source, status, band, rung, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'starter', 'learning', ?, 1, ?, ?)
-     ON CONFLICT (learner_id, normalized) DO NOTHING`,
-  );
-  let inserted = 0;
-  for (const entry of starterSet().entries) {
-    if (levelRank(entry.level) > levelRank(level)) continue;
-    const result = insert.run(newId(), learnerId, entry.text, normalizeWord(entry.text), entry.band, iso, iso);
-    inserted += Number(result.changes);
-  }
-  return inserted;
+  return immediate((tx) => insertStarterWords(tx, learnerId, level, now, REPLENISH_PER_DAY), db);
 }
 
 function levelRank(level: string): number {
@@ -586,7 +868,7 @@ export function recordWordCheckAnswer(
     estimateBand(text),
     entryRung(outcome.status),
     answer === "not_sure" ? 1 : isDeep ? 1 : 0,
-    isDeep ? iso.slice(0, 10) : null,
+    null,
     answer,
     iso,
     iso,
@@ -604,15 +886,15 @@ export function wordEngineCounts(
 ): Record<WordStatus | "due", number> {
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
-  const rows = db
-    .prepare("SELECT status, next_at FROM word_progress WHERE learner_id = ?")
-    .all(learnerId) as unknown as { status: WordStatus; next_at: string | null }[];
-  const counts = { learning: 0, ready: 0, active: 0, hidden: 0, due: 0 };
-  for (const row of rows) {
-    counts[row.status] += 1;
-    if (row.status !== "hidden" && (!row.next_at || Date.parse(row.next_at) - now.getTime() <= DAY_MS)) {
-      counts.due += 1;
+  return immediate((tx) => {
+    const words = syncRealUse(tx, learnerId, readWords(tx, learnerId, now), now);
+    const counts = { learning: 0, ready: 0, active: 0, hidden: 0, due: 0 };
+    for (const word of words) {
+      counts[word.status] += 1;
+      if (word.status !== "hidden" && (!word.nextAt || Date.parse(word.nextAt) - now.getTime() <= DAY_MS)) {
+        counts.due += 1;
+      }
     }
-  }
-  return counts;
+    return counts;
+  }, db);
 }

@@ -219,7 +219,7 @@ describe("onboarding level groups", () => {
     expect(high.entries.filter((entry) => entry.level === "C1")).toHaveLength(16);
   });
 
-  it("refines the chosen canonical level once Word check answers exist", async () => {
+  it("returns the measured level without overwriting the chosen canonical level", async () => {
     const learner = newLearner();
     asLearner(learner);
     expect((await postJson(postLevel, { level: "proficient" })).status).toBe(200);
@@ -237,6 +237,13 @@ describe("onboarding level groups", () => {
     expect(result.status).toBe(200);
     const body = (await result.json()) as { level: string };
     expect(body.level).toBe("A2");
-    expect(storedLevel(learner.id)).toBe("A2");
+    expect(storedLevel(learner.id)).toBe("C1");
+
+    asLearner(learner);
+    expect((await postJson(postLevel, { level: "advanced" })).status).toBe(200);
+    expect(storedLevel(learner.id)).toBe("B2");
+    const nextRound = await fetchRound(learner);
+    expect(nextRound.level).toBe("B2");
+    expect(nextRound.entries.map((entry) => entry.id)).toEqual(round.entries.map((entry) => entry.id));
   });
 });

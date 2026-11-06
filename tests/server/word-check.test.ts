@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { defaultMigrationsDir, migrate } from "@/server/db";
 import {
   estimateLevel,
+  learnerLevel,
+  measuredLearnerLevel,
   pickWordCheckEntries,
   recordChosenLevel,
   recordWordCheckAnswers,
@@ -88,6 +90,8 @@ describe("pickWordCheckEntries", () => {
   it("serves 24 distinct starter entries in three bands around the default B1 level", () => {
     temp = createTempDb();
     const learner = insertLearner(temp.db);
+    expect(measuredLearnerLevel(learner, temp.db)).toBeNull();
+    expect(learnerLevel(learner, temp.db)).toBe("B1");
     const round = pickWordCheckEntries(learner, { db: temp.db, now: NOW });
     expect(round.level).toBeNull();
     expect(round.entries).toHaveLength(WORD_CHECK_SIZE);
@@ -246,7 +250,7 @@ describe("recordChosenLevel", () => {
     expect(round.entries.filter((entry) => entry.level === "C1")).toHaveLength(16);
   });
 
-  it("does not move a round already served, and Word check answers refine the level after it", () => {
+  it("keeps a served round frozen while measured level overrides later self-reports", () => {
     temp = createTempDb();
     const newDb = temp.db;
     const learner = insertLearner(newDb);
@@ -268,10 +272,19 @@ describe("recordChosenLevel", () => {
       { db: temp.db, now: NOW },
     );
     expect(result.level).toBe("A2");
-    expect(newDb.prepare("SELECT level FROM learners WHERE id = ?").get(learner)).toEqual({ level: "A2" });
-    // The next round is built around the refined estimate.
+    expect(newDb.prepare("SELECT level FROM learners WHERE id = ?").get(learner)).toEqual({ level: "C1" });
+    expect(measuredLearnerLevel(learner, newDb)).toBe("A2");
+    expect(learnerLevel(learner, newDb)).toBe("A2");
+
+    // Rechoosing a starting group persists it without changing the measured
+    // level used for replenishment and later rounds.
+    recordChosenLevel(learner, "B2", { db: newDb });
+    expect(newDb.prepare("SELECT level FROM learners WHERE id = ?").get(learner)).toEqual({ level: "B2" });
+    expect(learnerLevel(learner, newDb)).toBe("A2");
+
     const next = pickWordCheckEntries(learner, { db: newDb, now: new Date("2026-11-05T09:00:00.000Z") });
     expect(next.entries.filter((entry) => entry.level === "A2")).toHaveLength(16);
+    expect(next.level).toBe("B2");
   });
 
   it("rejects a level outside the range and a learner that does not exist", () => {
@@ -318,15 +331,19 @@ describe("recordWordCheckAnswers", () => {
     expect(levelOfWord(learner, db, edge.text)).toMatchObject({ status: "ready", word_check_answer: "know_unused" });
     expect(levelOfWord(learner, db, unsure.text)).toMatchObject({ status: "learning", word_check_answer: "not_sure" });
     expect(levelOfWord(learner, db, fresh.text)).toMatchObject({ status: "learning", word_check_answer: "new" });
+    const mappedCounts = wordEngineCounts(learner, { db, now: NOW });
+    expect(mappedCounts).toMatchObject({ active: 0, ready: 1, learning: 2 });
     // Only the words that need work reach the session; the "use" word is not
     // ranked at all, and the edge word is what practice starts on.
     const session = pickSessionWords(learner, 8, { db, now: NOW });
     expect(session.map((word) => word.text)).not.toContain(used.text);
     expect(session.some((word) => word.text === edge.text)).toBe(true);
-    expect(wordEngineCounts(learner, { db, now: NOW })).toMatchObject({ active: 0, ready: 1, learning: 2 });
+    const afterSessionSelection = wordEngineCounts(learner, { db, now: NOW });
+    expect(afterSessionSelection).toMatchObject({ active: 0, ready: 1, learning: 7 });
+    expect(afterSessionSelection.learning - mappedCounts.learning).toBe(5);
   });
 
-  it("stores the level estimate in the learner profile and refines it on a later round", () => {
+  it("derives the measured level from durable answers and refines it on a later round", () => {
     const { learner, round, db } = setup();
     // Eight "use" at B2 (level 2 + 1 = 3) and eight "know but don't use" at
     // B1 (1 + 0 = 1) average to 2.0: B2.
@@ -341,10 +358,11 @@ describe("recordWordCheckAnswers", () => {
       { db, now: NOW },
     );
     expect(result.level).toBe("B2");
-    expect(db.prepare("SELECT level FROM learners WHERE id = ?").get(learner)).toEqual({ level: "B2" });
-    // The next GET reports the stored level, and a second learner has none.
+    expect(db.prepare("SELECT level FROM learners WHERE id = ?").get(learner)).toEqual({ level: null });
+    expect(measuredLearnerLevel(learner, db)).toBe("B2");
+    // The next round uses the measured level while preserving the self-report field.
     const nextDay = new Date("2026-11-05T09:00:00.000Z");
-    expect(pickWordCheckEntries(learner, { db, now: nextDay }).level).toBe("B2");
+    expect(pickWordCheckEntries(learner, { db, now: nextDay }).level).toBeNull();
     // A second round refines the estimate: "not sure" on every word of the
     // next round pulls the level down, and the profile follows.
     const next = pickWordCheckEntries(learner, { db, now: nextDay });
@@ -354,9 +372,36 @@ describe("recordWordCheckAnswers", () => {
       { db, now: nextDay },
     );
     expect(refined.level).toBe("B1");
-    expect(db.prepare("SELECT level FROM learners WHERE id = ?").get(learner)).toEqual({ level: "B1" });
+    expect(db.prepare("SELECT level FROM learners WHERE id = ?").get(learner)).toEqual({ level: null });
+    expect(measuredLearnerLevel(learner, db)).toBe("B1");
     const other = insertLearner(db, "pilot", "Other");
     expect(pickWordCheckEntries(other, { db, now: NOW }).level).toBeNull();
+    expect(measuredLearnerLevel(other, db)).toBeNull();
+    expect(learnerLevel(other, db)).toBe("B1");
+  });
+
+  it("does not charge Word check answers against daily introduction slots", () => {
+    const { learner, round, db } = setup();
+    recordWordCheckAnswers(
+      learner,
+      round.entries.map((entry) => ({ id: entry.id, answer: "new" as const })),
+      { db, now: NOW },
+    );
+    expect(
+      db.prepare("SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ? AND introduced_on IS NOT NULL").get(learner),
+    ).toEqual({ n: 0 });
+
+    const session = pickSessionWords(learner, 8, { db, now: NOW });
+    const candidates = new Set(
+      (db.prepare("SELECT expression_id FROM word_progress WHERE learner_id = ? AND word_check_answer = 'new'").all(learner) as { expression_id: string }[])
+        .map((row) => row.expression_id),
+    );
+    const selectedNew = session.filter((word) => candidates.has(word.expressionId));
+    expect(selectedNew).toHaveLength(3);
+    expect(
+      db.prepare("SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ? AND word_check_answer = 'new' AND introduced_on = ?")
+        .get(learner, NOW.toISOString().slice(0, 10)),
+    ).toEqual({ n: 3 });
   });
 
   it("is idempotent: the same POST twice gives the same answer and no duplicates", () => {

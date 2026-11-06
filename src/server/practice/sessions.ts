@@ -21,6 +21,7 @@ import { ConflictError, NotFoundError, QuotaExceededError, UnauthorizedError } f
 import { utcDayBounds } from "../budget";
 import { newId } from "../ids";
 import { starterEntry } from "../learning/starter";
+import { SESSION_SIZE } from "../learning/priority/settings";
 import type { ProviderAccess } from "../models/access";
 import { checkPracticeAnswer, normalizePracticeAnswer } from "./checking";
 import { takePoolExercise, type PoolExercise } from "./exercise-pool";
@@ -69,7 +70,7 @@ export function preparePracticeSession(
   deps: PracticeSessionDeps = {},
 ): Readiness {
   const db = deps.db ?? getDb();
-  const size = input.size ?? 8;
+  const size = input.size ?? SESSION_SIZE;
   const sessionId = newId();
   const nowDate = deps.now ?? new Date();
   const now = nowDate.toISOString();

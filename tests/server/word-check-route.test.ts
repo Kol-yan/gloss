@@ -6,6 +6,7 @@ import {
   type WordCheckAnswer,
 } from "@/shared/contracts";
 import { starterEntry } from "@/server/learning/starter";
+import { learnerLevel, recordChosenLevel } from "@/server/learning/onboarding/word-check";
 import { GET, POST } from "@/app/api/onboarding/word-check/route";
 import { db, installApp, login, postJson, session } from "./helpers/app";
 
@@ -212,8 +213,12 @@ describe("POST /api/onboarding/word-check", () => {
   it("estimates a lower level for a lower answer pattern and stores it per learner", async () => {
     const low = newLearner();
     const high = newLearner();
+    recordChosenLevel(low.id, "B2", { db: db() });
+    recordChosenLevel(high.id, "B2", { db: db() });
     const lowRound = await fetchRound(low);
     const highRound = await fetchRound(high);
+    expect(lowRound.level).toBe("B2");
+    expect(highRound.level).toBe("B2");
 
     // Higher half "use" in both; the lower half is "new" for one learner and
     // "know_unused" for the other.
@@ -231,11 +236,15 @@ describe("POST /api/onboarding/word-check", () => {
     expect(LEVELS).toContain(lowResult.level);
     expect(LEVELS).toContain(highResult.level);
     expect(rank(lowResult.level)).toBeLessThan(rank(highResult.level));
+    expect(rank(lowResult.level)).toBeLessThan(rank("B2"));
+    expect(learnerLevel(low.id, db())).toBe(lowResult.level);
+    expect(learnerLevel(high.id, db())).toBe(highResult.level);
 
-    // The estimate is stored: a second GET returns it for that learner only.
-    expect((await fetchRound(low)).level).toBe(lowResult.level);
-    expect((await fetchRound(high)).level).toBe(highResult.level);
-    expect(storedLevel(low.id)).toBe(lowResult.level);
+    // POST returns the measured estimate; GET keeps each frozen round's chosen level.
+    expect((await fetchRound(low)).level).toBe("B2");
+    expect((await fetchRound(high)).level).toBe("B2");
+    expect(storedLevel(low.id)).toBe("B2");
+    expect(storedLevel(high.id)).toBe("B2");
 
     const unanswered = newLearner();
     expect((await fetchRound(unanswered)).level).toBeNull();

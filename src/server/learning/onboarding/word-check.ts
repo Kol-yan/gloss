@@ -18,18 +18,14 @@ import { InvalidRequestError } from "../../errors";
 import { starterSet } from "../starter";
 import type { StarterEntry } from "../starter/entries";
 import { entryRung, estimateBand, normalizeWord, wordCheckOutcome } from "../priority/intake";
+import { DEFAULT_LEVEL, WORD_CHECK_ANSWER_WEIGHTS, WORD_CHECK_PER_LEVEL, WORD_CHECK_SIZE } from "../priority/settings";
 import type { CefrLevel as StarterLevel } from "../starter/entries";
 
 // The Word check answers, from the shared contract.
 export type WordCheckAnswer = "use" | "know_unused" | "not_sure" | "new";
 export type CefrLevel = StarterLevel;
 
-// The default when the learner has no estimate yet: the middle of the starter
-// range, so a round covers one level below and one above from the start.
-export const DEFAULT_LEVEL: CefrLevel = "B1";
-export const WORD_CHECK_SIZE = 24;
-// Eight entries at each level of a three-level round.
-const PER_LEVEL = 8;
+export { DEFAULT_LEVEL, WORD_CHECK_SIZE };
 
 // Lowest to highest. Written out rather than imported so the level order the
 // estimate depends on is visible where it is used.
@@ -80,13 +76,17 @@ export function isCefrLevel(value: unknown): value is CefrLevel {
   return typeof value === "string" && (LEVELS as readonly string[]).includes(value);
 }
 
-// The stored level, or DEFAULT_LEVEL when the learner has none yet.
+// Measured Word check evidence takes priority; otherwise use the learner's
+// self-reported starting level or the default.
 export function learnerLevel(learnerId: string, db: DatabaseSync = getDb()): CefrLevel {
-  const row = db.prepare("SELECT level FROM learners WHERE id = ?").get(learnerId) as
-    | { level: string | null }
-    | undefined;
-  if (!row) throw new InvalidRequestError();
-  return isCefrLevel(row.level) ? row.level : DEFAULT_LEVEL;
+  const chosen = readChosenLevel(db, learnerId);
+  return measuredLevelFromEvidence(db, learnerId) ?? chosen ?? DEFAULT_LEVEL;
+}
+
+// Read the estimate without replacing the self-reported level in learners.
+export function measuredLearnerLevel(learnerId: string, db: DatabaseSync = getDb()): CefrLevel | null {
+  readChosenLevel(db, learnerId);
+  return measuredLevelFromEvidence(db, learnerId);
 }
 
 // One level below, the learner's own and one above, clamped at the ends of the
@@ -96,12 +96,12 @@ export function roundLevels(level: CefrLevel): { level: CefrLevel; share: number
   const below = LEVELS[Math.max(0, index - 1)];
   const above = LEVELS[Math.min(LEVELS.length - 1, index + 1)];
   if (below === above) return [{ level, share: WORD_CHECK_SIZE }];
-  if (below === level) return [{ level, share: PER_LEVEL * 2 }, { level: above, share: PER_LEVEL }];
-  if (above === level) return [{ level: below, share: PER_LEVEL }, { level, share: PER_LEVEL * 2 }];
+  if (below === level) return [{ level, share: WORD_CHECK_PER_LEVEL * 2 }, { level: above, share: WORD_CHECK_PER_LEVEL }];
+  if (above === level) return [{ level: below, share: WORD_CHECK_PER_LEVEL }, { level, share: WORD_CHECK_PER_LEVEL * 2 }];
   return [
-    { level: below, share: PER_LEVEL },
-    { level, share: PER_LEVEL },
-    { level: above, share: PER_LEVEL },
+    { level: below, share: WORD_CHECK_PER_LEVEL },
+    { level, share: WORD_CHECK_PER_LEVEL },
+    { level: above, share: WORD_CHECK_PER_LEVEL },
   ];
 }
 
@@ -140,13 +140,15 @@ export function pickWordCheckEntries(
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
   const today = now.toISOString().slice(0, 10);
-  const level = readLevel(db, learnerId);
+  const chosenLevel = readChosenLevel(db, learnerId);
+  const measuredLevel = measuredLevelFromEvidence(db, learnerId);
+  const level = measuredLevel ?? chosenLevel;
 
   // The round the learner is in today. It is frozen once served: a level
   // chosen after the first GET moves the next round, never this one, so the
   // ids the page already holds keep answering the same words.
   const served = readRoundForDay(db, learnerId, today);
-  if (served.length) return roundView(served, level);
+  if (served.length) return roundView(served, chosenLevel);
 
   // Already answered in an earlier round, or already a word this learner
   // keeps (for example from the editor): do not ask again.
@@ -203,7 +205,7 @@ export function pickWordCheckEntries(
     }
     return views;
   }, db);
-  return roundView(rows, level);
+  return roundView(rows, chosenLevel);
 }
 
 interface ServedRow {
@@ -252,12 +254,17 @@ function readRoundForDay(db: DatabaseSync, learnerId: string, day: string): Serv
     .all(learnerId, day) as unknown as ServedRow[];
 }
 
-function readLevel(db: DatabaseSync, learnerId: string): CefrLevel | null {
+function readChosenLevel(db: DatabaseSync, learnerId: string): CefrLevel | null {
   const row = db.prepare("SELECT level FROM learners WHERE id = ?").get(learnerId) as
     | { level: string | null }
     | undefined;
   if (!row) throw new InvalidRequestError();
   return isCefrLevel(row.level) ? row.level : null;
+}
+
+function measuredLevelFromEvidence(db: DatabaseSync, learnerId: string): CefrLevel | null {
+  const answers = readAnswered(db, learnerId);
+  return answers.length ? estimateLevel(answers) : null;
 }
 
 function readHistory(db: DatabaseSync, learnerId: string): Map<string, History> {
@@ -312,8 +319,8 @@ export function estimateLevel(
   let count = 0;
   for (const item of answers) {
     if (!isCefrLevel(item.level)) continue;
-    const weight = answerWeight(item.answer);
-    if (weight === null) continue;
+    const weight = WORD_CHECK_ANSWER_WEIGHTS[item.answer];
+    if (typeof weight !== "number") continue;
     total += levelRank(item.level) + weight;
     count += 1;
   }
@@ -334,7 +341,8 @@ function readAnswered(db: DatabaseSync, learnerId: string): { level: CefrLevel; 
   for (const row of db
     .prepare("SELECT text, word_check_answer AS answer FROM word_progress WHERE learner_id = ? AND word_check_answer IS NOT NULL")
     .all(learnerId) as unknown as { text: string; answer: string }[]) {
-    byText.set(normalizeWord(row.text), row.answer as WordCheckAnswer);
+    const answer = asAnswer(row.answer);
+    if (answer) byText.set(normalizeWord(row.text), answer);
   }
   const out: { level: CefrLevel; answer: WordCheckAnswer }[] = [];
   const seen = new Set<string>();
@@ -364,20 +372,12 @@ function readAnswered(db: DatabaseSync, learnerId: string): { level: CefrLevel; 
     .all(learnerId) as unknown as { text: string; level: string; answer: string }[]) {
     const key = normalizeWord(row.text);
     if (seen.has(key) || !isCefrLevel(row.level)) continue;
+    const answer = asAnswer(row.answer);
+    if (!answer) continue;
     seen.add(key);
-    out.push({ level: row.level, answer: row.answer as WordCheckAnswer });
+    out.push({ level: row.level, answer });
   }
   return out;
-}
-
-// Each answer's distance from its word's level. A word the learner uses lifts
-// the line by one level; a word they have not met drops it by two.
-function answerWeight(answer: WordCheckAnswer): number | null {
-  if (answer === "use") return 1;
-  if (answer === "know_unused") return 0;
-  if (answer === "not_sure") return -1;
-  if (answer === "new") return -2;
-  return null;
 }
 
 interface ServedRow {
@@ -429,7 +429,6 @@ export function recordWordCheckAnswers(
       counts[outcome.add ? (outcome.status === "ready" ? "ready" : "learning") : "active"] += 1;
     }
     const level = estimateLevel(readAnswered(tx, learnerId));
-    tx.prepare("UPDATE learners SET level = ? WHERE id = ?").run(level, learnerId);
     return { level, answered: answers.length, counts };
   }, db);
 }
@@ -459,14 +458,10 @@ function writeAnswer(
 
   if (!outcome.add) return;
 
-  const previous = db
-    .prepare("SELECT deep_known, word_check_answer FROM word_progress WHERE learner_id = ? AND normalized = ?")
-    .get(learnerId, normalized) as unknown as { deep_known: number; word_check_answer: string | null } | undefined;
   // "New to me" is a deep first meeting. "Not sure" is not: the word is met.
   // A repeated POST of the same answer changes nothing (see the conflict
   // branch), so it cannot turn a "not sure" word into a deep one either.
   const isDeep = answer === "new";
-  const knownBefore = previous !== undefined && previous.word_check_answer !== null;
   db.prepare(
     `INSERT INTO word_progress
        (expression_id, learner_id, text, normalized, source, status, band, rung,
@@ -485,7 +480,7 @@ function writeAnswer(
     entry?.band ?? estimateBand(text, entry?.tags),
     entryRung(outcome.status),
     isDeep ? 1 : 0,
-    !knownBefore && isDeep ? iso.slice(0, 10) : null,
+    null,
     answer,
     level,
     iso,

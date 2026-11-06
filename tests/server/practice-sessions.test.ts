@@ -61,7 +61,7 @@ import { POST as hintRoute } from "@/app/api/practice/sessions/[sessionId]/hint/
 import { POST as reactionRoute } from "@/app/api/practice/sessions/[sessionId]/reactions/route";
 import { login, installApp, db, seedExpression } from "./helpers/app";
 import { normalizeWord } from "@/server/learning/priority/intake";
-import { starterEntry, starterSet } from "@/server/learning/starter";
+import { starterSet } from "@/server/learning/starter";
 import { newId } from "@/server/ids";
 import {
   finishPracticeSession,
@@ -115,6 +115,13 @@ describe("practice session API", () => {
     for (const text of keep) {
       const { expressionId } = seedExpression(learner.learner.id, { text });
       seedEngineWord(learner.learner.id, expressionId, text, "active", 4);
+      const independentWriting = db().prepare(`INSERT INTO evidence_events
+        (id, learner_id, expression_id, kind, created_at, document_id)
+        VALUES (?, ?, ?, 'independent_writing', ?, ?)`);
+      for (const daysAgo of [7, 4]) {
+        const createdAt = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000).toISOString();
+        independentWriting.run(newId(), learner.learner.id, expressionId, createdAt, newId());
+      }
     }
 
     const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8 });
@@ -245,8 +252,12 @@ describe("practice session API", () => {
 
     const reaction = await reactionRoute(post({ exerciseId, reaction: "already_know" }), params(readiness.sessionId));
     expect(reaction.status).toBe(200);
-    expect(d.prepare("SELECT answers, correct_answers, status FROM word_progress WHERE learner_id = ? AND expression_id = ?")
-      .get(learner.learner.id, String(first.expression_id))).toMatchObject({ answers: 1, correct_answers: 1, status: "active" });
+    expect(d.prepare("SELECT answers, correct_answers, status, real_use_count, real_use_days FROM word_progress WHERE learner_id = ? AND expression_id = ?")
+      .get(learner.learner.id, String(first.expression_id))).toMatchObject({
+      answers: 1, correct_answers: 1, status: "ready", real_use_count: 0, real_use_days: 0,
+    });
+    expect(d.prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ? AND expression_id = ? AND kind = 'independent_writing'")
+      .get(learner.learner.id, String(first.expression_id))).toEqual({ n: 0 });
     expect(d.prepare("SELECT COUNT(*) AS n FROM word_practice_events WHERE learner_id = ? AND expression_id = ? AND reaction = 'already_know'")
       .get(learner.learner.id, String(first.expression_id))).toEqual({ n: 1 });
 

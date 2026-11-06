@@ -70,6 +70,8 @@ const expressionRow = (id: string) =>
 const events = (expressionId: string) =>
   db().prepare("SELECT * FROM evidence_events WHERE expression_id = ? ORDER BY created_at, rowid").all(expressionId) as Record<string, unknown>[];
 const practiceEvents = (expressionId: string) => events(expressionId).filter((e) => e.kind !== "assisted_use");
+const engineEventForAttempt = (attemptId: string) =>
+  db().prepare("SELECT * FROM word_practice_events WHERE id = ?").get(attemptId) as Record<string, unknown> | undefined;
 const evaluationFor = (attemptId: string) => db().prepare("SELECT * FROM evaluations WHERE attempt_id = ?").get(attemptId);
 const reservationsFor = (attemptId: string) =>
   db().prepare("SELECT * FROM usage_reservations WHERE request_id LIKE ?").all(`${attemptId}:%`) as Record<string, unknown>[];
@@ -144,6 +146,13 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
         attempt_id: attemptId,
       }),
     ]);
+    expect(engineEventForAttempt(attemptId)).toMatchObject({ id: attemptId, rung: 5, correct: 1, productive: 1, used_hint: 0 });
+    expect(db().prepare("SELECT status, productive_answers, next_at FROM word_progress WHERE learner_id = ? AND expression_id = ?")
+      .get(learner.id, expressionId)).toMatchObject({ status: "ready", productive_answers: 1 });
+    expect(expressionRow(expressionId).next_practice_at).toBe(
+      (db().prepare("SELECT next_at FROM word_progress WHERE learner_id = ? AND expression_id = ?")
+        .get(learner.id, expressionId) as { next_at: string }).next_at,
+    );
     expect(reservationsFor(attemptId)).toHaveLength(1);
     const [evaluation_reservation] = reservationsFor(attemptId) as { kind: string; units: number; status: string; max_cost_micros: number; actual_cost_micros: number }[];
     expect(evaluation_reservation).toMatchObject({ kind: "evaluate", units: 1, status: "settled" });
@@ -162,11 +171,12 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
     expect(practiceEvents(expressionId)).toEqual([
       expect.objectContaining({ kind: "spoken_attempt", cue: "hidden", hint_used: 1 }),
     ]);
+    expect(engineEventForAttempt(attemptId)).toMatchObject({ id: attemptId, rung: 6, correct: 1, productive: 0, used_hint: 1 });
   });
 
   describe("idempotency", () => {
     it("returns the stored evaluation for the same answer without another call", async () => {
-      const { attemptId, expressionId } = setup();
+      const { learner, attemptId, expressionId } = setup();
       fetchMock.mockResolvedValueOnce(chatReply(facts({ form_correct: false })));
       const first = await (await submit(attemptId, answer())).json();
       const again = await submit(attemptId, { ...answer("  That is unlikely to happen again.  "), hintUsed: true });
@@ -176,6 +186,9 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(reservationsFor(attemptId)).toHaveLength(1);
       expect(practiceEvents(expressionId)).toHaveLength(1);
+      expect(engineEventForAttempt(attemptId)).toMatchObject({ id: attemptId });
+      expect(db().prepare("SELECT COUNT(*) AS n FROM word_practice_events WHERE learner_id = ?")
+        .get(learner.id)).toEqual({ n: 1 });
       expect(db().prepare("SELECT COUNT(*) AS n FROM attempts WHERE previous_attempt_id = ?").get(attemptId)).toEqual({ n: 1 });
     });
 
@@ -314,15 +327,22 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
       expect(attemptRow(attemptId).status).toBe("evaluated");
       expect(reservationsFor(attemptId)).toHaveLength(2);
       expect(practiceEvents(expressionId)).toHaveLength(1);
+      expect(engineEventForAttempt(attemptId)).toMatchObject({ id: attemptId });
+      expect(db().prepare("SELECT COUNT(*) AS n FROM word_practice_events WHERE expression_id = ?")
+        .get(expressionId)).toEqual({ n: 1 });
       // The first attempt of the task, evaluated at last, schedules the expression.
       expect(expressionRow(expressionId).next_practice_at).not.toBeNull();
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
   });
 
-  describe("scheduling", () => {
+  describe("engine scheduling", () => {
     const scheduled = (expressionId: string) => new Date(String(expressionRow(expressionId).next_practice_at)).getTime();
-    const HOUR = 3_600_000;
+    const engineSchedule = (expressionId: string) => {
+      const row = db().prepare("SELECT next_at FROM word_progress WHERE expression_id = ?").get(expressionId) as { next_at: string };
+      expect(expressionRow(expressionId).next_practice_at).toBe(row.next_at);
+      return Date.parse(row.next_at);
+    };
 
     async function firstAttempt(
       over: Facts,
@@ -331,29 +351,32 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
     ) {
       const s = setup({ cue });
       fetchMock.mockResolvedValueOnce(chatReply(facts(over)));
-      const before = Date.now();
       const evaluation = Evaluation.parse(await (await submit(s.attemptId, answer(undefined, hintUsed))).json());
-      return { ...s, evaluation, before, at: scheduled(s.expressionId) };
+      return { ...s, evaluation, at: scheduled(s.expressionId) };
     }
 
-    it("waits 3 days after a clean recall with the expression hidden and no hint", async () => {
+    it("records clean hidden recall as productive, unassisted practice", async () => {
       const r = await firstAttempt({}, "hidden", false);
-      expect(r.at - r.before).toBeGreaterThanOrEqual(72 * HOUR - 5000);
-      expect(r.at - r.before).toBeLessThan(72 * HOUR + 5000);
-      expect(r.evaluation.nextPracticeLabel).toBe("In 3 days");
+      expect(engineEventForAttempt(r.attemptId)).toMatchObject({ productive: 1, correct: 1, used_hint: 0 });
+      expect(r.at).toBe(engineSchedule(r.expressionId));
+      expect(r.evaluation.nextPracticeLabel).not.toBeNull();
     });
 
-    it("waits 24 hours in every other case", async () => {
-      for (const [over, cue, hint] of [
-        [{}, "shown", false],
-        [{}, "hidden", true],
-        [{ form_correct: false }, "hidden", false],
-        [{ target_used: false }, "hidden", false],
+    it("marks a shown cue, hint or edited transcript as assisted and uses the engine schedule", async () => {
+      for (const [over, cue, hint, expectedCorrect, expectedUsedHint] of [
+        [{}, "shown", false, 1, 1],
+        [{}, "hidden", true, 1, 1],
+        [{ form_correct: false }, "hidden", false, 0, 0],
+        [{ target_used: false }, "hidden", false, 0, 0],
       ] as const) {
         const r = await firstAttempt(over, cue, hint);
-        expect(r.at - r.before).toBeGreaterThanOrEqual(24 * HOUR - 5000);
-        expect(r.at - r.before).toBeLessThan(24 * HOUR + 5000);
-        expect(r.evaluation.nextPracticeLabel).toBe("Tomorrow");
+        expect(engineEventForAttempt(r.attemptId)).toMatchObject({
+          productive: 0,
+          correct: expectedCorrect,
+          used_hint: expectedUsedHint,
+        });
+        expect(r.at).toBe(engineSchedule(r.expressionId));
+        expect(r.evaluation.nextPracticeLabel).not.toBeNull();
       }
     });
 
@@ -362,16 +385,14 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
       const other = seedTask(first.learner.id, first.expressionId, { cue: "hidden" });
       fetchMock.mockResolvedValueOnce(chatReply(facts())).mockResolvedValueOnce(chatReply(facts()));
       expect((await submit(first.attemptId, answer())).status).toBe(200);
-      const before = Date.now();
       expect((await submit(other.attemptId, answer())).status).toBe(200);
       expect(practiceEvents(first.expressionId).map(event => event.cue)).toEqual(["hidden", "shown"]);
-      const delay = scheduled(first.expressionId) - before;
-      expect(delay).toBeGreaterThanOrEqual(24 * HOUR - 5000);
-      expect(delay).toBeLessThan(24 * HOUR + 5000);
+      expect(engineEventForAttempt(other.attemptId)).toMatchObject({ productive: 0, correct: 1, used_hint: 1 });
+      expect(scheduled(first.expressionId)).toBe(engineSchedule(first.expressionId));
     });
 
     it("creates a retry for anything but used_well, and a retry evaluation only adds evidence", async () => {
-      const { attemptId, expressionId } = setup({ cue: "shown" });
+      const { learner, attemptId, expressionId } = setup({ cue: "shown" });
       fetchMock.mockResolvedValueOnce(chatReply(facts({ target_used: false })));
       const first = Evaluation.parse(await (await submit(attemptId, answer("Probably not going to occur."))).json());
       expect(first.verdict).toBe("not_yet");
@@ -388,9 +409,12 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
       fetchMock.mockResolvedValueOnce(chatReply(facts()));
       const retry = Evaluation.parse(await (await submit(first.retryAttemptId!, answer("That is unlikely to happen."))).json());
       expect(retry).toMatchObject({ verdict: "used_well", retryAttemptId: null });
-      expect(retry.nextPracticeLabel).toBe("Tomorrow");
+      expect(retry.nextPracticeLabel).toBe(first.nextPracticeLabel);
       expect(expressionRow(expressionId).next_practice_at).toBe(afterFirst);
       expect(practiceEvents(expressionId).map((e) => e.verdict)).toEqual(["not_yet", "used_well"]);
+      expect(db().prepare("SELECT COUNT(*) AS n FROM word_practice_events WHERE learner_id = ? AND expression_id = ?")
+        .get(learner.id, expressionId)).toEqual({ n: 1 });
+      expect(engineEventForAttempt(attemptId)).toMatchObject({ id: attemptId, productive: 0, correct: 0 });
 
       // Another miss on a retry offers yet another retry, still without moving the schedule.
       const again = setup({ cue: "shown" });
@@ -402,6 +426,8 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
       const two = Evaluation.parse(await (await submit(one.retryAttemptId!, answer("Another try."))).json());
       expect(two.retryAttemptId).toEqual(expect.any(String));
       expect(expressionRow(again.expressionId).next_practice_at).toBe(scheduledAfterOne);
+      expect(db().prepare("SELECT COUNT(*) AS n FROM word_practice_events WHERE expression_id = ?")
+        .get(again.expressionId)).toEqual({ n: 1 });
     });
 
     it("does not schedule on a failed evaluation", async () => {
@@ -409,6 +435,7 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
       fetchMock.mockResolvedValueOnce(new Response("down", { status: 500 }));
       await submit(attemptId, answer());
       expect(expressionRow(expressionId).next_practice_at).toBeNull();
+      expect(engineEventForAttempt(attemptId)).toBeUndefined();
     });
 
     it("replays the label and retry id of a stored evaluation", async () => {
@@ -432,6 +459,10 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
       const stored = attemptRow(s.attemptId).transcript_edited;
       const event = practiceEvents(s.expressionId)[0].transcript_edited;
       expect([stored, event]).toEqual([evaluation.transcriptEdited ? 1 : 0, evaluation.transcriptEdited ? 1 : 0]);
+      expect(engineEventForAttempt(s.attemptId)).toMatchObject({
+        productive: evaluation.transcriptEdited ? 0 : 1,
+        used_hint: evaluation.transcriptEdited ? 1 : 0,
+      });
       return evaluation.transcriptEdited;
     }
 

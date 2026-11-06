@@ -48,6 +48,10 @@ function newToday(id: string, overrides: Partial<StoredWord> = {}): StoredWord {
   return fresh(id, { createdAt: NOW.toISOString(), introducedOn: NOW.toISOString().slice(0, 10), ...overrides });
 }
 
+function pickedIds(picked: { expressionId: string }[]): string[] {
+  return picked.map((item) => item.expressionId);
+}
+
 describe("slot mix", () => {
   it("fills a session of 8 as 3 activate, 3 learn and 2 keep", () => {
     const words = [
@@ -278,5 +282,132 @@ describe("slot assignment and brand-new words", () => {
     expect(isBrandNew(word({ expressionId: "a", status: "ready", wordCheckAnswer: "know_unused" }))).toBe(false);
     expect(isBrandNew(fresh("a", { wordCheckAnswer: "know_unused" }))).toBe(false);
     expect(isBrandNew(word({ expressionId: "a", status: "ready" }))).toBe(false);
+  });
+});
+
+describe("due and history caps", () => {
+  it("never selects future Ready or Learning words in a slot or the top-up", () => {
+    const future = new Date(NOW.getTime() + 24 * 60 * 60 * 1000).toISOString();
+    const picked = pickWords({
+      words: [
+        word({ expressionId: "ready-future", status: "ready", nextAt: future }),
+        word({ expressionId: "learning-future", source: "starter", status: "learning", answers: 1, nextAt: future }),
+        word({ expressionId: "ready-due", status: "ready", nextAt: NOW.toISOString() }),
+      ],
+      brandNewToday: 0,
+      accuracy: null,
+      now: NOW,
+    });
+    expect(pickedIds(picked)).toEqual(["ready-due"]);
+  });
+
+  it("excludes words already shown twice today or in three consecutive sessions", () => {
+    const picked = pickWords({
+      words: [
+        word({ expressionId: "daily-cap", dailyShows: 2 }),
+        word({ expressionId: "session-cap", consecutiveSessions: 3 }),
+        word({ expressionId: "below-caps", dailyShows: 1, consecutiveSessions: 2 }),
+      ],
+      brandNewToday: 0,
+      accuracy: null,
+      now: NOW,
+    });
+    expect(pickedIds(picked)).toEqual(["below-caps"]);
+  });
+
+  it("does not let tail fill exceed the calm or reduced new-word cap", () => {
+    const allNew = Array.from({ length: 20 }, (_, index) =>
+      fresh(`new-${index}`, { band: "common", introducedOn: null }),
+    );
+    const calm = pickWords({ words: allNew, brandNewToday: 0, accuracy: null, now: NOW });
+    const weak = pickWords({ words: allNew, brandNewToday: 0, accuracy: 0.4, now: NOW });
+    expect(calm).toHaveLength(3);
+    expect(weak).toHaveLength(1);
+  });
+});
+
+describe("saved-word fairness", () => {
+  it("prioritizes never-practiced saved words, then saved words, before starter frequency", () => {
+    const picked = pickWords({
+      words: [
+        word({ expressionId: "starter-core", source: "starter", status: "ready", band: "core" }),
+        word({ expressionId: "saved-practiced", source: "starter", savedByUser: true, status: "ready", band: "common", answers: 1 }),
+        word({ expressionId: "saved-unserved-rare", source: "starter", savedByUser: true, status: "ready", band: "rare", savedAt: "2026-11-03T09:00:00.000Z" }),
+        word({ expressionId: "saved-unserved-core", source: "starter", savedByUser: true, status: "ready", band: "core", savedAt: "2026-11-03T09:00:00.000Z" }),
+      ],
+      brandNewToday: 0,
+      accuracy: null,
+      now: NOW,
+    });
+    expect(pickedIds(picked)).toEqual([
+      "saved-unserved-core",
+      "saved-unserved-rare",
+      "saved-practiced",
+      "starter-core",
+    ]);
+  });
+
+  it("uses oldest-first FIFO after an unserved saved word reaches seven days", () => {
+    const picked = pickWords({
+      words: [
+        word({ expressionId: "recent-core", source: "saved", savedByUser: true, band: "core", savedAt: "2026-11-01T09:00:00.000Z" }),
+        word({ expressionId: "old-rare", source: "saved", savedByUser: true, band: "rare", savedAt: "2026-10-27T09:00:00.000Z" }),
+      ],
+      brandNewToday: 0,
+      accuracy: null,
+      now: NOW,
+    });
+    expect(pickedIds(picked)).toEqual(["old-rare", "recent-core"]);
+  });
+
+  it("assigns a feasible set of six Ready and two new saved words within seven daily sessions", () => {
+    const fixture = [
+      ...Array.from({ length: 6 }, (_, index) =>
+        word({
+          expressionId: `saved-ready-${index}`,
+          source: "saved",
+          savedByUser: true,
+          status: "ready",
+          band: "common",
+          savedAt: "2026-10-28T09:00:00.000Z",
+        }),
+      ),
+      ...Array.from({ length: 2 }, (_, index) =>
+        word({
+          expressionId: `saved-new-${index}`,
+          source: "saved",
+          savedByUser: true,
+          status: "learning",
+          band: "rare",
+          savedAt: "2026-10-28T09:00:00.000Z",
+        }),
+      ),
+    ];
+    let candidates = fixture;
+    const assigned = new Set<string>();
+    for (let day = 0; day < 7 && assigned.size < fixture.length; day += 1) {
+      const now = new Date(NOW.getTime() + day * 24 * 60 * 60 * 1000);
+      const today = now.toISOString().slice(0, 10);
+      const picked = pickWords({
+        words: candidates,
+        brandNewToday: candidates.filter((item) => item.introducedOn === today).length,
+        accuracy: null,
+        now,
+      });
+      const selected = new Set(pickedIds(picked));
+      for (const expressionId of selected) assigned.add(expressionId);
+      candidates = candidates.map((item) => {
+        if (!selected.has(item.expressionId)) return item;
+        const wasNew = item.status === "learning" && item.answers === 0;
+        return {
+          ...item,
+          status: wasNew ? "ready" : item.status,
+          answers: wasNew ? 1 : item.answers,
+          introducedOn: wasNew ? today : item.introducedOn,
+          nextAt: new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString(),
+        };
+      });
+    }
+    expect(assigned).toEqual(new Set(fixture.map((item) => item.expressionId)));
   });
 });

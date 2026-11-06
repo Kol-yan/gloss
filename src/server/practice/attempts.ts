@@ -21,6 +21,7 @@ import { estimateMaxCostMicros } from "../models/meta";
 import { resolveProviderAccess, resolveTextRoute } from "../models/access";
 import { runReservedChat } from "../models/reserved-chat";
 import { EVALUATE_ATTEMPT_ROLE } from "../models/roles";
+import { recordPracticeResult } from "./word-source";
 import {
   buildEvaluationMessages,
   computeVerdict,
@@ -33,12 +34,6 @@ import {
 import { nextPracticeLabel } from "./labels";
 import { isTranscriptEdited } from "./text";
 import { HIDDEN_CUE_AFTER_MS } from "./recall";
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-// First evaluated attempt of a task: a clean recall (expression hidden, no
-// hint) earns a longer gap than anything else.
-const CLEAN_RECALL_DELAY_MS = 3 * DAY_MS;
-const DEFAULT_DELAY_MS = DAY_MS;
 
 const UNAVAILABLE_MESSAGE =
   "We could not check this answer just now. It is saved, so you can try again.";
@@ -253,14 +248,22 @@ export async function submitAttempt(
       nowIso,
     );
 
-    // Only a task's first attempt schedules; its retries add evidence only.
+    // Only a task's first evaluated attempt updates the word engine; retries
+    // remain evidence events and cannot duplicate the practice result.
     let nextPracticeAt = expression.next_practice_at === null ? null : String(expression.next_practice_at);
     if (attempt.previous_attempt_id === null) {
-      const delay =
-        verdict === "used_well" && effectiveCue === "hidden" && !hintUsed
-          ? CLEAN_RECALL_DELAY_MS
-          : DEFAULT_DELAY_MS;
-      nextPracticeAt = new Date(now.getTime() + delay).toISOString();
+      const correct = verdict === "used_well";
+      const usedHint = effectiveCue !== "hidden" || hintUsed || transcriptEdited;
+      const schedule = recordPracticeResult({
+        learnerId: learner.id,
+        expressionId: String(expression.id),
+        rung: task.kind === "voice" ? 6 : 5,
+        productive: correct && effectiveCue === "hidden" && !hintUsed && !transcriptEdited,
+        correct,
+        usedHint,
+        eventId: attemptId,
+      }, { db: tx, now });
+      nextPracticeAt = schedule.comesBackAt;
       tx.prepare("UPDATE expressions SET next_practice_at = ? WHERE id = ? AND learner_id = ?").run(
         nextPracticeAt,
         String(expression.id),

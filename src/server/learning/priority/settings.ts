@@ -1,0 +1,85 @@
+import type { SessionSlot } from "@/shared/contracts";
+
+// These values are product heuristics. Spaced practice and avoiding same-day
+// cramming are supported by learning research, but this exact expanding ladder
+// has not been shown to be optimal for productive vocabulary use. Anki uses a
+// one-day default after a lapse; FSRS is not implemented here.
+export const DAY_MS = 24 * 60 * 60 * 1000;
+export const SUCCESS_INTERVAL_DAYS = [1, 3, 7, 14] as const;
+export const ERROR_INTERVAL_DAYS = SUCCESS_INTERVAL_DAYS[0];
+export const ACTIVE_SUCCESS_INTERVAL_DAYS = SUCCESS_INTERVAL_DAYS[3];
+
+// A word becomes Active only through independent, spaced real use. The
+// three-day gap and two-use threshold are adjustable product rules, not a
+// validated mastery threshold.
+export const REAL_USES_TO_ACTIVE = 2;
+export const REAL_USE_DAYS_GAP = 3;
+export const ERRORS_TO_STEP_DOWN = 2;
+
+// A 3/3/2 session preserves the current balance of activation, learning and
+// maintenance work. Daily and streak caps limit repetition; these exact caps
+// are product choices rather than research-derived constants.
+export const SLOT_CAPACITY: Record<SessionSlot, number> = {
+  activate: 3,
+  learn: 3,
+  keep: 2,
+};
+export const SESSION_MAX_SIZE = SLOT_CAPACITY.activate + SLOT_CAPACITY.learn + SLOT_CAPACITY.keep;
+export const SESSION_SIZE = SESSION_MAX_SIZE;
+export const MAX_DAILY_SHOWS = 2;
+export const MAX_CONSECUTIVE_SESSIONS = 3;
+
+// New-word pacing is a workload heuristic. The research supports limiting new
+// work when reviews pile up or accuracy is low, but does not establish these
+// particular thresholds.
+export const BRAND_NEW_PER_DAY = 3;
+export const REDUCED_NEW_PER_DAY = 1;
+export const REVIEW_BACKLOG = 6;
+export const WEAK_ACCURACY = 0.5;
+export const WEAK_MIN_ANSWERS = 4;
+export const ACCURACY_WINDOW = 20;
+export const REPLENISH_PER_DAY = 5;
+export const REPLENISH_LEARNING_BELOW = 8;
+
+// Saved words should receive a first task within a week when the learner
+// practises daily and the incoming queue fits the session and daily limits.
+// This is a conditional service target, not an unconditional guarantee.
+export const FIRST_SAVED_WAIT_DAYS = 7;
+
+// Rung numbers are part of the learner-facing progression contract.
+export const RUNG_MIN = 1;
+export const RUNG_MAX = 6;
+export const DEFAULT_RUNG = 1;
+export const FIRST_PRODUCTIVE_RUNG = 2;
+
+// Word Check estimates vocabulary level from learner self-reports; it is not a
+// standardized CEFR assessment. The answer weights are coarse product choices.
+export const DEFAULT_LEVEL = "B1" as const;
+export const WORD_CHECK_SIZE = 24;
+export const WORD_CHECK_PER_LEVEL = 8;
+export const WORD_CHECK_ANSWER_WEIGHTS = {
+  use: 1,
+  know_unused: 0,
+  not_sure: -1,
+  new: -2,
+} as const;
+
+// Kept only for the existing priorityScore export. The selector uses explicit
+// ordering rules, so these compatibility coefficients do not decide sessions.
+export const COMPAT_PRIORITY_SCORE = {
+  readyBonus: 100,
+  band: { core: 3, common: 2, uncommon: 1, rare: 0 },
+  bandMultiplier: 6,
+  source: { saved: 2, added: 2, word_check: 1, starter: 0 },
+  sourceMultiplier: 5,
+  maxOverdueDays: 30,
+  overdueMultiplier: 2,
+  consecutiveErrors: 3,
+  deepKnown: 4,
+  bland: 2,
+  productiveAnswers: -2,
+  realUseCount: -6,
+} as const;
+
+// Backward-compatible names used by the database engine and existing callers.
+export const RARE_CHECK_DAYS = ACTIVE_SUCCESS_INTERVAL_DAYS;

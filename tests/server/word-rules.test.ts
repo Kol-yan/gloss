@@ -9,6 +9,7 @@ import type { AnswerInput } from "@/server/learning/priority/rules";
 import type { StoredWord } from "@/server/learning/priority/types";
 
 const NOW = new Date("2026-11-04T09:00:00.000Z");
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 function word(overrides: Partial<StoredWord> = {}): StoredWord {
   return {
@@ -43,6 +44,10 @@ function answer(overrides: Partial<AnswerInput> = {}): AnswerInput {
   return { expressionId: "w1", rung: 1, productive: false, correct: true, usedHint: false, ...overrides };
 }
 
+function daysLater(days: number): Date {
+  return new Date(NOW.getTime() + days * DAY_MS);
+}
+
 describe("practice ladder", () => {
   it("moves one rung up and down, bounded to 1..6", () => {
     expect(nextRungUp(1)).toBe(2);
@@ -53,13 +58,23 @@ describe("practice ladder", () => {
     expect(nextRungUp(Number.NaN)).toBe(1);
   });
 
-  it("a correct answer from Learning moves to Ready to activate", () => {
-    const result = recordAnswer(answer({ rung: 1, correct: true }), word(), NOW);
+  it("a correct answer moves a word to Ready without activating it", () => {
+    const result = recordAnswer(answer({ rung: 1, productive: true }), word(), NOW);
     expect(result).toMatchObject({ status: "ready", nextRung: 2 });
-    expect(Date.parse(result.comesBackAt)).toBeGreaterThan(NOW.getTime());
+    expect(result.status).not.toBe("active");
   });
 
-  it("a wrong answer keeps a new word in Learning and brings it back tomorrow", () => {
+  it("practice never activates a word, even with old productive or real-use counts", () => {
+    const result = recordAnswer(
+      answer({ rung: 4, productive: true }),
+      word({ status: "ready", rung: 4, productiveAnswers: 20, realUseCount: 10, realUseDays: 5 }),
+      NOW,
+      0,
+    );
+    expect(result.status).toBe("ready");
+  });
+
+  it("keeps a wrong answer in Learning and schedules it for tomorrow", () => {
     const result = recordAnswer(answer({ correct: false }), word(), NOW);
     expect(result.status).toBe("learning");
     expect(result.nextRung).toBe(1);
@@ -67,183 +82,151 @@ describe("practice ladder", () => {
   });
 });
 
-describe("active after 3 productive answers", () => {
-  it("counts only correct productive answers", () => {
-    const current = word({ status: "ready", rung: 4, productiveAnswers: 2 });
-    const result = recordAnswer(answer({ rung: 4, productive: true, correct: true }), current, NOW, 0);
-    expect(result.status).toBe("active");
+describe("spaced practice intervals", () => {
+  it("uses the configured interval after the preceding unhinted successes", () => {
+    const expectedDays = [1, 3, 7, 14, 14];
+    for (const [successStreak, days] of expectedDays.entries()) {
+      const result = recordAnswer(
+        answer({ correct: true }),
+        word({ status: "ready", successStreak }),
+        NOW,
+        0,
+      );
+      expect(result.comesBackAt).toBe(daysLater(days).toISOString());
+    }
   });
 
-  it("does not count recognition or a wrong answer", () => {
-    const afterRecognition = recordAnswer(
-      answer({ rung: 1, productive: false, correct: true }),
-      word({ status: "ready", rung: 2, productiveAnswers: 2 }),
-      NOW,
-      0,
-    );
-    expect(afterRecognition.status).toBe("ready");
-    const afterWrong = recordAnswer(
-      answer({ rung: 3, productive: true, correct: false }),
-      word({ status: "ready", rung: 3, productiveAnswers: 2 }),
-      NOW,
-      1,
-    );
-    expect(afterWrong.status).toBe("ready");
+  it("resets to one day after an error or hinted answer", () => {
+    for (const input of [answer({ correct: false }), answer({ usedHint: true })]) {
+      const result = recordAnswer(input, word({ status: "ready", successStreak: 4 }), NOW, input.correct ? 0 : 1);
+      expect(result.comesBackAt).toBe(daysLater(1).toISOString());
+    }
   });
 
-  it("any productive answer from a word that already has real use makes it active", () => {
+  it("keeps successful Active checks on a fixed 14-day interval", () => {
     const result = recordAnswer(
-      answer({ rung: 2, productive: true, correct: true }),
-      word({ status: "ready", rung: 2, realUseCount: 2 }),
+      answer({ rung: 4, productive: true }),
+      word({ status: "active", rung: 4, successStreak: 0, productiveAnswers: 30 }),
       NOW,
       0,
     );
     expect(result.status).toBe("active");
+    expect(result.comesBackAt).toBe(daysLater(14).toISOString());
+  });
+
+  it("schedules wrong or hinted Active checks one day later", () => {
+    for (const input of [answer({ correct: false }), answer({ usedHint: true })]) {
+      const result = recordAnswer(
+        input,
+        word({ status: "active", rung: 4, successStreak: 4 }),
+        NOW,
+        input.correct ? 0 : 1,
+      );
+      expect(result.status).toBe("active");
+      expect(result.comesBackAt).toBe(daysLater(1).toISOString());
+    }
+  });
+
+  it("does not let a reaction advance the success interval", () => {
+    const result = recordAnswer(
+      answer({ reaction: "already_know" }),
+      word({ successStreak: 4 }),
+      NOW,
+      0,
+    );
+    expect(result.status).toBe("ready");
+    expect(result.comesBackAt).toBe(daysLater(1).toISOString());
   });
 });
 
-describe("real use outweighs exercise", () => {
-  it("two uses in the learner's own writing make a passive word active at once", () => {
-    const first = applyRealUse(word({ status: "learning" }));
-    expect(first).toEqual({ status: "ready", active: false });
-    const second = applyRealUse(word({ status: "learning", realUseCount: 1 }));
-    expect(second).toEqual({ status: "active", active: true });
+describe("independent real use", () => {
+  it("keeps the first use Ready and ignores a same-day repeat", () => {
+    const first = applyRealUse(word(), NOW);
+    expect(first).toMatchObject({
+      status: "ready",
+      active: false,
+      accepted: true,
+      realUseCount: 1,
+      realUseDays: 1,
+      realUseLastAt: NOW.toISOString(),
+    });
+
+    const sameDay = applyRealUse(
+      word({ realUseCount: 1, realUseDays: 1, realUseLastAt: NOW.toISOString() }),
+      new Date(NOW.getTime() + 12 * 60 * 60 * 1000),
+    );
+    expect(sameDay).toMatchObject({ accepted: false, status: "learning", realUseCount: 1, realUseDays: 1 });
   });
 
-  it("one real use is enough sooner than one productive answer", () => {
-    expect(applyRealUse(word({ status: "ready", realUseCount: 1 })).status).toBe("active");
-    const oneAnswer = recordAnswer(
-      answer({ rung: 2, productive: true, correct: true }),
-      word({ status: "ready", rung: 2 }),
-      NOW,
-      0,
-    );
-    expect(oneAnswer.status).toBe("ready");
+  it("requires a different day and at least three full days before activation", () => {
+    const first = word({ realUseCount: 1, realUseDays: 1, realUseLastAt: NOW.toISOString() });
+    const twoDays = applyRealUse(first, daysLater(2));
+    expect(twoDays).toMatchObject({ accepted: false, active: false, realUseCount: 1, realUseDays: 1 });
+
+    const threeDays = applyRealUse(first, daysLater(3));
+    expect(threeDays).toMatchObject({
+      status: "active",
+      active: true,
+      accepted: true,
+      realUseCount: 2,
+      realUseDays: 2,
+      realUseLastAt: daysLater(3).toISOString(),
+    });
+  });
+
+  it("does not count a later use without a prior timestamp", () => {
+    const result = applyRealUse(word({ realUseCount: 1, realUseDays: 1 }), daysLater(7));
+    expect(result).toMatchObject({ accepted: false, active: false, realUseCount: 1, realUseDays: 1 });
   });
 
   it("does not resurrect a hidden word", () => {
-    expect(applyRealUse(word({ status: "hidden" }))).toEqual({ status: "hidden", active: false });
+    const result = applyRealUse(word({ status: "hidden" }), NOW);
+    expect(result).toMatchObject({ status: "hidden", active: false, accepted: false, realUseCount: 0 });
   });
 });
 
-describe("two errors in a row move a word one step down", () => {
-  it("Ready falls to Learning", () => {
-    const result = recordAnswer(answer({ rung: 2, correct: false }), word({ status: "ready", rung: 2, consecutiveErrors: 1 }), NOW, 2);
-    expect(result.status).toBe("learning");
-  });
-
-  it("Active falls to Ready", () => {
-    const result = recordAnswer(
-      answer({ rung: 4, correct: false }),
-      word({ status: "active", rung: 4, productiveAnswers: 3, consecutiveErrors: 1 }),
+describe("two errors and self-reports", () => {
+  it("moves Ready to Learning and Active to Ready after two consecutive errors", () => {
+    const ready = recordAnswer(
+      answer({ rung: 2, correct: false }),
+      word({ status: "ready", rung: 2, consecutiveErrors: 1 }),
       NOW,
       2,
     );
-    expect(result).toMatchObject({ status: "ready", nextRung: 3 });
+    expect(ready).toMatchObject({ status: "learning", nextRung: 1 });
+
+    const active = recordAnswer(
+      answer({ rung: 4, correct: false }),
+      word({ status: "active", rung: 4, realUseCount: 2, realUseDays: 2, consecutiveErrors: 1 }),
+      NOW,
+      2,
+    );
+    expect(active).toMatchObject({ status: "ready", nextRung: 3 });
   });
 
-  it("one error does not move the status", () => {
-    const result = recordAnswer(answer({ rung: 2, correct: false }), word({ status: "ready", rung: 2 }), NOW, 1);
+  it("already know makes a non-active word Ready, never Active", () => {
+    const result = recordAnswer(answer({ reaction: "already_know" }), word(), NOW, 0);
     expect(result.status).toBe("ready");
+    expect(result.nextRung).toBe(2);
   });
 
-  it("the demotion holds even when old credit would lift the word again", () => {
-    // A word that was Active with three productive answers falls to Ready on
-    // the second error. The demotion resets the credit, so a third wrong
-    // answer does not bring it back through the old counter.
-    const demoted = word({ status: "active", rung: 4, productiveAnswers: 3, consecutiveErrors: 1 });
-    const second = recordAnswer(answer({ rung: 4, correct: false }), demoted, NOW, 2);
-    expect(second.status).toBe("ready");
-    const third = recordAnswer(
-      answer({ rung: 3, correct: false }),
-      { ...demoted, status: "ready", rung: 3, productiveAnswers: 0, consecutiveErrors: 0 },
-      NOW,
-      1,
-    );
-    expect(third.status).toBe("ready");
-    // A word that keeps two real uses stays Active: real use outranks practice.
-    const realUse = recordAnswer(
-      answer({ rung: 3, correct: false }),
-      word({ status: "ready", rung: 3, realUseCount: 2 }),
-      NOW,
-      1,
-    );
-    expect(realUse.status).toBe("active");
-  });
-
-  it("a correct answer keeps Active", () => {
-    const result = recordAnswer(
-      answer({ rung: 4, productive: true, correct: true }),
-      word({ status: "active", rung: 4, productiveAnswers: 3 }),
-      NOW,
-      0,
-    );
-    expect(result.status).toBe("active");
-  });
-});
-
-describe("reactions", () => {
-  it("Already know makes the word Active with a rare check", () => {
-    const result = recordAnswer(answer({ reaction: "already_know" }), word({ status: "learning", rung: 1 }), NOW, 1);
-    const days = (Date.parse(result.comesBackAt) - NOW.getTime()) / 86_400_000;
-    expect(result.status).toBe("active");
-    expect(days).toBeGreaterThanOrEqual(7);
-    expect(days).toBeLessThanOrEqual(14);
-  });
-
-  it("Not relevant hides the word and keeps it out of later sessions", () => {
-    const result = recordAnswer(answer({ reaction: "not_relevant" }), word({ status: "ready", rung: 2 }), NOW, 0);
+  it("not relevant hides a word and a hidden word stays hidden", () => {
+    const result = recordAnswer(answer({ reaction: "not_relevant" }), word({ status: "ready" }), NOW, 0);
     expect(result.status).toBe("hidden");
-    const later = recordAnswer(answer({ reaction: "too_easy" }), word({ status: "hidden", rung: 2 }), NOW, 0);
+    const later = recordAnswer(answer({ reaction: "too_easy" }), word({ status: "hidden" }), NOW, 0);
     expect(later.status).toBe("hidden");
   });
 
-  it("Too hard moves to an easier rung and brings the word back tomorrow", () => {
-    const result = recordAnswer(answer({ rung: 3, correct: false, reaction: "too_hard" }), word({ status: "ready", rung: 3 }), NOW, 1);
-    expect(result.nextRung).toBe(2);
-    expect(result.comesBackAt).toBe("2026-11-05T09:00:00.000Z");
-    // One "too hard" is not an error streak; the word stays where it is.
-    expect(result.status).toBe("ready");
-  });
-
-  it("Too hard from rung 1 never goes below 1", () => {
-    const result = recordAnswer(answer({ rung: 1, correct: false, reaction: "too_hard" }), word({ rung: 1 }), NOW, 1);
-    expect(result.nextRung).toBe(1);
-    expect(result.status).toBe("learning");
-  });
-
-  it("Too easy jumps to productive work and marks the word ready", () => {
-    const result = recordAnswer(answer({ rung: 1, reaction: "too_easy" }), word({ status: "learning", rung: 1 }), NOW, 0);
-    expect(result.nextRung).toBe(2);
-    expect(result.status).toBe("ready");
-  });
-
-  it("Too easy on an Active word keeps it Active", () => {
-    const result = recordAnswer(answer({ rung: 3, reaction: "too_easy" }), word({ status: "active", rung: 3 }), NOW, 0);
-    expect(result.status).toBe("active");
-  });
-});
-
-describe("comeback time", () => {
-  it("an Active word comes back for its rare check, sooner when produced more", () => {
-    const result = recordAnswer(
-      answer({ rung: 3, correct: true }),
-      word({ status: "active", rung: 3, productiveAnswers: 0 }),
+  it("too hard moves down one rung, while too easy only marks Ready", () => {
+    const hard = recordAnswer(
+      answer({ rung: 3, correct: false, reaction: "too_hard" }),
+      word({ status: "ready", rung: 3 }),
       NOW,
-      0,
+      1,
     );
-    const days = (Date.parse(result.comesBackAt) - NOW.getTime()) / 86_400_000;
-    expect(days).toBe(14);
-  });
+    expect(hard).toMatchObject({ status: "ready", nextRung: 2, comesBackAt: daysLater(1).toISOString() });
 
-  it("a correct answer from Learning moves to Ready and comes back in two days", () => {
-    const result = recordAnswer(answer({ rung: 1, correct: true }), word({ rung: 1 }), NOW, 0);
-    expect(result.status).toBe("ready");
-    expect(result.comesBackAt).toBe("2026-11-06T09:00:00.000Z");
-  });
-
-  it("a correct answer on Ready comes back in two days", () => {
-    const result = recordAnswer(answer({ rung: 2, correct: true }), word({ status: "ready", rung: 2 }), NOW, 0);
-    expect(result.comesBackAt).toBe("2026-11-06T09:00:00.000Z");
+    const easy = recordAnswer(answer({ reaction: "too_easy" }), word(), NOW, 0);
+    expect(easy).toMatchObject({ status: "ready", nextRung: 2 });
   });
 });

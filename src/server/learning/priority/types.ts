@@ -60,15 +60,25 @@ export type StoredWordCheckAnswer =
   | "not_sure"
   | "new";
 
-// A word as it is stored, with the facts the rules need and nothing else.
+// A word as it is stored, with the facts the rules and scheduler need.
 // `deepKnown` counts Word check "not sure" answers; `bland` counts "too easy"
-// reactions. Both lift a word in the order; neither is shown to the learner.
+// reactions. Both are deterministic tie-breakers and are never shown as scores.
 export interface StoredWord {
   expressionId: string;
   learnerId: string;
   text: string;
   normalized: string;
   source: WordSource;
+  // Derived from this learner's saved expressions; source remains the stable
+  // persisted identity/origin used by starter seeding.
+  savedByUser?: boolean;
+  // First saved-expression timestamp; keeps the original priority wait when a
+  // saved alias appears after its starter identity.
+  savedAt?: string | null;
+  // Derived from practice history when loading words for a session.
+  successStreak?: number;
+  dailyShows?: number;
+  consecutiveSessions?: number;
   status: WordStatus;
   band: FrequencyBand;
   rung: number;
@@ -93,27 +103,17 @@ export interface StoredWord {
   createdAt: string;
 }
 
-export const RUNG_MIN = 1;
-export const RUNG_MAX = 6;
-
-// The practice ladder: learn from recognition up, activate from production.
-export const DEFAULT_RUNG = 1;
-export const FIRST_PRODUCTIVE_RUNG = 2;
-
-// Session shape, from the owner decisions of Nov 3.
-export const SESSION_SIZE = 8;
-export const SLOT_CAPACITY: Record<SessionSlot, number> = {
-  activate: 3,
-  learn: 3,
-  keep: 2,
-};
-// Brand-new words per day (a "deep" first meeting, not a confident "I know the
-// meaning").
-export const BRAND_NEW_PER_DAY = 3;
-// Reviews that are due before new words are held back.
-export const REVIEW_BACKLOG = 6;
-// Accuracy (over a small sample) below this holds new words back.
-export const WEAK_ACCURACY = 0.5;
-export const WEAK_MIN_ANSWERS = 4;
-// Active words that come back for one rare check.
-export const RARE_CHECK_DAYS = 14;
+// Preserve existing imports while keeping every learning-policy value in one
+// module.
+export {
+  BRAND_NEW_PER_DAY,
+  DEFAULT_RUNG,
+  FIRST_PRODUCTIVE_RUNG,
+  RARE_CHECK_DAYS,
+  RUNG_MAX,
+  RUNG_MIN,
+  SESSION_SIZE,
+  SLOT_CAPACITY,
+  WEAK_ACCURACY,
+  WEAK_MIN_ANSWERS,
+} from "./settings";
