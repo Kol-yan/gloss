@@ -222,6 +222,83 @@ export const DictationResponse = z.object({
 });
 export type DictationResponse = z.infer<typeof DictationResponse>;
 
+export const SpeechStreamAudioEncoding = z.enum(["PCM_16KHZ", "PCM_24KHZ"]);
+export type SpeechStreamAudioEncoding = z.infer<typeof SpeechStreamAudioEncoding>;
+
+const SpeechStreamDuration = z.union([z.literal(300), z.literal(900), z.literal(1800)]);
+
+export const SpeechStreamStartRequest = z.object({
+  recordingId: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/),
+  audioEncoding: SpeechStreamAudioEncoding,
+  maxDurationSeconds: SpeechStreamDuration,
+}).strict();
+export type SpeechStreamStartRequest = z.infer<typeof SpeechStreamStartRequest>;
+
+export const SpeechStreamStartResponse = z.object({
+  sessionId: z.uuid(),
+  recordingId: z.string(),
+  audioEncoding: SpeechStreamAudioEncoding,
+  maxDurationSeconds: z.number().int().positive().max(1800),
+});
+export type SpeechStreamStartResponse = z.infer<typeof SpeechStreamStartResponse>;
+
+export const SpeechStreamAudioResponse = z.object({ acceptedThrough: z.number().int().nonnegative() });
+export type SpeechStreamAudioResponse = z.infer<typeof SpeechStreamAudioResponse>;
+
+export const SpeechStreamErrorCode = z.enum([
+  "batch_transcription_required",
+  "ai_disabled",
+  "budget_exhausted",
+  "quota_exceeded",
+  "rate_limited",
+  "invalid_audio",
+  "invalid_sequence",
+  "duration_limit",
+  "audio_incomplete",
+  "provider_unavailable",
+  "session_expired",
+  "internal",
+]);
+export type SpeechStreamErrorCode = z.infer<typeof SpeechStreamErrorCode>;
+
+export const SpeechStreamEvent = z.discriminatedUnion("type", [
+  z.object({
+    id: z.number().int().positive(),
+    type: z.literal("Ready"),
+    recordingId: z.string(),
+    audioEncoding: SpeechStreamAudioEncoding,
+    maxDurationSeconds: z.number().int().positive().max(1800),
+  }),
+  z.object({ id: z.number().int().positive(), type: z.literal("Partial"), text: z.string() }),
+  z.object({
+    id: z.number().int().positive(),
+    type: z.literal("Final"),
+    text: z.string(),
+    rawText: z.string(),
+    cleaned: z.boolean(),
+    durationSeconds: z.number().nonnegative(),
+  }),
+  z.object({
+    id: z.number().int().positive(),
+    type: z.literal("Error"),
+    code: SpeechStreamErrorCode,
+    message: z.string(),
+  }),
+]);
+export type SpeechStreamEvent = z.infer<typeof SpeechStreamEvent>;
+
+export const SpeechStreamEventsResponse = z.object({
+  events: z.array(SpeechStreamEvent),
+  nextEventId: z.number().int().nonnegative(),
+});
+export type SpeechStreamEventsResponse = z.infer<typeof SpeechStreamEventsResponse>;
+
+export const SpeechStreamStopRequest = z.object({ lastAudioSequence: z.number().int().min(-1).max(100_000) }).strict();
+export type SpeechStreamStopRequest = z.infer<typeof SpeechStreamStopRequest>;
+
+export const SpeechStreamControlResponse = z.object({ status: z.enum(["stopping", "cancelled"]) });
+export type SpeechStreamControlResponse = z.infer<typeof SpeechStreamControlResponse>;
+
 // POST /api/practice/attempts/{attemptId}. For voice tasks `answer` is the
 // transcript as confirmed by the learner; the server compares it with the
 // raw transcript it stored and records substantial edits.

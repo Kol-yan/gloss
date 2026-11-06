@@ -1,0 +1,1042 @@
+import type { DatabaseSync } from "node:sqlite";
+import { isSameOriginPost } from "../auth/origin";
+import { hashToken } from "../auth/tokens";
+import { getSessionCookieName, type Learner } from "../auth/sessions";
+import { getBudgetStatus, getQuotaUsage, isAiEnabled, markUnknown, reserve, settle } from "../budget";
+import {
+  claimSpeechStreamDispatch,
+  SPEECH_STREAM_MODEL,
+  SPEECH_STREAM_ROLE,
+} from "../budget/speech-stream";
+import { getConfig, type AppConfig } from "../config";
+import { getDb } from "../db";
+import {
+  AiDisabledError,
+  BudgetExhaustedError,
+  ConflictError,
+  InvalidRequestError,
+  NotFoundError,
+  QuotaExceededError,
+  RateLimitedError,
+  UnauthorizedError,
+} from "../errors";
+import { newId } from "../ids";
+import { fundingSource } from "../models/access";
+import { errorResponse } from "../http";
+import {
+  MAX_STREAM_TRANSCRIPT_BYTES,
+  metaRealtimeSpeechProvider,
+  type MetaRealtimeSocketFactory,
+} from "../models/meta-realtime-asr";
+import type {
+  SpeechStreamProviderConnection,
+  SpeechStreamProviderEvent,
+} from "../models/speech-stream-provider";
+import { asrCostMicros } from "../models/prices";
+import type {
+  SpeechStreamAudioEncoding,
+  SpeechStreamAudioResponse,
+  SpeechStreamControlResponse,
+  SpeechStreamErrorCode,
+  SpeechStreamEvent,
+  SpeechStreamEventsResponse,
+  SpeechStreamStartRequest,
+  SpeechStreamStartResponse,
+  SpeechStreamStopRequest,
+} from "@/shared/contracts";
+
+const REGISTRY_KEY = Symbol.for("gloss.speech.stream.registry.v1");
+const RESERVATION_CHUNK_SECONDS = 10;
+const MAX_ACTIVE_STREAMS = 8;
+const MAX_STREAM_SESSIONS = 72;
+export const SPEECH_STREAM_MAX_AUDIO_FRAME_BYTES = 16 * 1024;
+const MAX_REALTIME_LEAD_SECONDS = 2;
+const MAX_PENDING_STOP_FRAMES = 4;
+const MAX_EVENT_BUFFER_BYTES = 600 * 1024;
+const MAX_EVENT_WAIT_MS = 20_000;
+const MAX_EVENT_WAITERS_PER_SESSION = 2;
+const MAX_PENDING_PROVIDER_EVENTS = 8;
+const STOP_DRAIN_TIMEOUT_MS = 3_000;
+const FINAL_TIMEOUT_MS = 15_000;
+const IDLE_TIMEOUT_MS = 30_000;
+const MAX_WALL_GRACE_MS = 30_000;
+const AUTH_CHECK_INTERVAL_MS = 1_000;
+const TERMINAL_RETENTION_MS = 10 * 60_000;
+
+const ERROR_MESSAGES: Record<SpeechStreamErrorCode, string> = {
+  batch_transcription_required: "Live dictation is unavailable with your own key. Transcribe after stopping.",
+  ai_disabled: "Cloud dictation is switched off right now.",
+  budget_exhausted: "The hosted dictation budget is unavailable right now.",
+  quota_exceeded: "Today's audio allowance is used up.",
+  rate_limited: "Please wait a moment before trying dictation again.",
+  invalid_audio: "This audio frame could not be used.",
+  invalid_sequence: "Audio arrived out of order. Please stop and try again.",
+  duration_limit: "This dictation reached its time limit.",
+  audio_incomplete: "Some audio did not reach the server. Please try again.",
+  provider_unavailable: "Live dictation is not available right now. Please try again.",
+  session_expired: "Your session ended. Sign in again to continue dictation.",
+  internal: "Dictation could not continue. Please try again.",
+};
+
+type StreamStatus = "starting" | "ready" | "stopping" | "final" | "error" | "cancelled";
+
+interface StreamState {
+  sessionId: string;
+  recordingId: string;
+  learnerId: string;
+  sessionFingerprint: string;
+  db: DatabaseSync;
+  config: AppConfig;
+  audioEncoding: SpeechStreamAudioEncoding;
+  maxDurationSeconds: number;
+  startedMono: number;
+  lastActivityMono: number;
+  audioBytes: number;
+  nextAudioSequence: number;
+  reservedSeconds: number;
+  reservations: Array<{ id: string; status: string; maxCostMicros: number }>;
+  inFlightAudio: boolean;
+  status: StreamStatus;
+  connection: SpeechStreamProviderConnection | null;
+  stopLastSequence: number | null;
+  stopResolver: (() => void) | null;
+  stopDrainTimer: ReturnType<typeof setTimeout> | null;
+  finalTimer: ReturnType<typeof setTimeout> | null;
+  durationTimer: ReturnType<typeof setTimeout> | null;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  authTimer: ReturnType<typeof setInterval> | null;
+  retentionTimer: ReturnType<typeof setTimeout> | null;
+  providerQueue: SpeechStreamProviderEvent[];
+  processingProviderEvents: boolean;
+  providerDrainWaiters: Array<() => void>;
+  closeQueued: boolean;
+  finalReceived: boolean;
+  pendingFinalText: string | null;
+  finalEventId: number | null;
+  nextEventId: number;
+  events: SpeechStreamEvent[];
+  waiters: Set<() => void>;
+  finalAcknowledged: boolean;
+}
+
+interface StreamRegistry {
+  byId: Map<string, StreamState>;
+  byRecording: Map<string, string>;
+  createSocket?: MetaRealtimeSocketFactory;
+  monotonicNow: () => number;
+  cleanFinal?: (
+    learnerId: string,
+    transcript: string,
+    deps: { config: AppConfig; db: DatabaseSync; now: Date },
+  ) => Promise<string | null>;
+}
+
+interface GlobalRegistryHost {
+  [key: symbol]: unknown;
+}
+
+export class SpeechStreamHttpError extends Error {
+  constructor(
+    readonly code: SpeechStreamErrorCode,
+    readonly status: number,
+  ) {
+    super(ERROR_MESSAGES[code]);
+    this.name = "SpeechStreamHttpError";
+  }
+}
+
+export function speechStreamErrorResponse(error: unknown): Response {
+  if (error instanceof SpeechStreamHttpError) {
+    return Response.json({ type: "Error", code: error.code, message: error.message }, {
+      status: error.status,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+  return errorResponse(error);
+}
+
+export interface SpeechAudioLease {
+  readonly state: StreamState;
+  readonly sequence: number;
+  released: boolean;
+}
+
+export function sessionFingerprintFromRequest(request: Request): string {
+  const cookieName = getSessionCookieName(undefined, request.headers.get("host") ?? new URL(request.url).host);
+  const cookie = request.headers.get("cookie");
+  if (!cookie) throw new UnauthorizedError();
+  const entry = cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${cookieName}=`));
+  if (!entry) throw new UnauthorizedError();
+  const value = entry.slice(cookieName.length + 1);
+  if (!value) throw new UnauthorizedError();
+  try {
+    return hashToken(decodeURIComponent(value));
+  } catch {
+    throw new UnauthorizedError();
+  }
+}
+
+export function requestHasAllowedOrigin(request: Request): boolean {
+  return isSameOriginPost(request);
+}
+
+export async function startSpeechStream(
+  learner: Learner,
+  fingerprint: string,
+  input: SpeechStreamStartRequest,
+): Promise<SpeechStreamStartResponse> {
+  const registry = getRegistry();
+  const recordingKey = `${learner.id}:${input.recordingId}`;
+  const priorId = registry.byRecording.get(recordingKey);
+  if (priorId) {
+    const prior = registry.byId.get(priorId);
+    if (prior && prior.sessionFingerprint === fingerprint) return startResponse(prior);
+    throw new NotFoundError();
+  }
+
+  const active = [...registry.byId.values()].filter((state) => isActive(state.status));
+  if (active.length >= MAX_ACTIVE_STREAMS || active.some((state) => state.learnerId === learner.id)) {
+    throw new SpeechStreamHttpError("rate_limited", 429);
+  }
+
+  const db = getDb();
+  const config = getConfig();
+  const now = new Date();
+  if (fundingSource(learner.id, db) === "byok") {
+    throw new SpeechStreamHttpError("batch_transcription_required", 409);
+  }
+  if (!config.meta.apiKey && !config.modelMock) throw new AiDisabledError();
+  const budget = getBudgetStatus({ db, now, config });
+  if (!budget.switchOn) throw new AiDisabledError();
+  if (budget.expired) throw new BudgetExhaustedError();
+
+  const profileMax = learner.quotaProfile === "guest" ? 300 : 1800;
+  const quota = getQuotaUsage(learner, { db, now, config }).asrSeconds;
+  const remaining = Math.max(0, quota.limit - quota.used);
+  const maxDurationSeconds = Math.min(input.maxDurationSeconds, profileMax, remaining);
+  if (maxDurationSeconds < 1) throw new QuotaExceededError("asrSeconds", quota.used, quota.limit);
+  if (!reserveRegistrySlot(registry)) throw new SpeechStreamHttpError("rate_limited", 429);
+
+  const sessionId = newId();
+  const startedMono = registry.monotonicNow();
+  const initialUnits = Math.min(RESERVATION_CHUNK_SECONDS, maxDurationSeconds);
+  const reservation = reserve({
+    learnerId: learner.id,
+    kind: "asrSeconds",
+    role: SPEECH_STREAM_ROLE,
+    requestId: streamRequestId(sessionId, 0),
+    units: initialUnits,
+    maxCostMicros: asrCostMicros(SPEECH_STREAM_MODEL, initialUnits),
+  }, { db, now, config });
+  const claim = claimSpeechStreamDispatch(reservation, sessionId, { db, config, now });
+
+  const state: StreamState = {
+    sessionId,
+    recordingId: input.recordingId,
+    learnerId: learner.id,
+    sessionFingerprint: fingerprint,
+    db,
+    config,
+    audioEncoding: input.audioEncoding,
+    maxDurationSeconds,
+    startedMono,
+    lastActivityMono: startedMono,
+    audioBytes: 0,
+    nextAudioSequence: 0,
+    reservedSeconds: initialUnits,
+    reservations: [{ id: reservation.id, status: reservation.status, maxCostMicros: reservation.maxCostMicros }],
+    inFlightAudio: false,
+    status: "starting",
+    connection: null,
+    stopLastSequence: null,
+    stopResolver: null,
+    stopDrainTimer: null,
+    finalTimer: null,
+    durationTimer: null,
+    idleTimer: null,
+    authTimer: null,
+    retentionTimer: null,
+    providerQueue: [],
+    processingProviderEvents: false,
+    providerDrainWaiters: [],
+    closeQueued: false,
+    finalReceived: false,
+    pendingFinalText: null,
+    finalEventId: null,
+    nextEventId: 0,
+    events: [],
+    waiters: new Set(),
+    finalAcknowledged: false,
+  };
+  registry.byId.set(sessionId, state);
+  registry.byRecording.set(recordingKey, sessionId);
+  startAuthMonitor(state);
+
+  try {
+    const connection = await metaRealtimeSpeechProvider.open({
+      sessionId,
+      learnerId: learner.id,
+      credential: config.meta.apiKey ?? "",
+      audioEncoding: input.audioEncoding,
+      initialClaim: claim,
+      beforeAudioSend: () => assertStreamCanContinue(state),
+      onEvent: (event) => queueProviderEvent(state, event),
+    }, {
+      ...(registry.createSocket ? { createSocket: registry.createSocket } : {}),
+      mock: config.modelMock,
+    });
+    state.connection = connection;
+    state.startedMono = registry.monotonicNow();
+    state.lastActivityMono = state.startedMono;
+    await drainProviderEvents(state);
+    if (state.status === "error" || state.status === "cancelled") {
+      throw new SpeechStreamHttpError("provider_unavailable", 503);
+    }
+    state.status = "ready";
+    appendEvent(state, {
+      type: "Ready",
+      recordingId: state.recordingId,
+      audioEncoding: state.audioEncoding,
+      maxDurationSeconds: state.maxDurationSeconds,
+    });
+    scheduleActiveTimers(state);
+    return startResponse(state);
+  } catch {
+    markReservationsUnknown(state);
+    stopTimers(state);
+    state.connection?.close();
+    removeState(registry, state);
+    throw new SpeechStreamHttpError("provider_unavailable", 503);
+  }
+}
+
+export function beginSpeechStreamAudio(
+  sessionId: string,
+  learner: Learner,
+  fingerprint: string,
+  sequence: number,
+): SpeechAudioLease {
+  const state = requireOwnedState(sessionId, learner, fingerprint);
+  if ((state.status !== "ready" && state.status !== "stopping") || state.inFlightAudio) {
+    throw new SpeechStreamHttpError("invalid_sequence", 409);
+  }
+  if (!Number.isSafeInteger(sequence) || sequence !== state.nextAudioSequence ||
+    (state.stopLastSequence !== null && sequence > state.stopLastSequence)) {
+    throw new SpeechStreamHttpError("invalid_sequence", 409);
+  }
+  state.inFlightAudio = true;
+  state.lastActivityMono = getRegistry().monotonicNow();
+  resetIdleTimer(state);
+  return { state, sequence, released: false };
+}
+
+export async function acceptSpeechStreamAudio(
+  lease: SpeechAudioLease,
+  frame: Uint8Array,
+): Promise<SpeechStreamAudioResponse> {
+  const state = lease.state;
+  if (lease.released || state.status === "cancelled" || state.status === "error") {
+    throw new SpeechStreamHttpError("provider_unavailable", 409);
+  }
+  if (frame.byteLength === 0 || frame.byteLength > SPEECH_STREAM_MAX_AUDIO_FRAME_BYTES || frame.byteLength % 2 !== 0) {
+    throw new SpeechStreamHttpError("invalid_audio", 413);
+  }
+  if (lease.sequence !== state.nextAudioSequence) throw new SpeechStreamHttpError("invalid_sequence", 409);
+
+  assertStreamCanContinue(state);
+  const bps = bytesPerSecond(state.audioEncoding);
+  const projectedBytes = state.audioBytes + frame.byteLength;
+  const projectedSeconds = projectedBytes / bps;
+  const elapsedSeconds = Math.max(0, (getRegistry().monotonicNow() - state.startedMono) / 1000);
+  if (projectedBytes > state.maxDurationSeconds * bps) {
+    await failStream(state, "duration_limit");
+    throw new SpeechStreamHttpError("duration_limit", 413);
+  }
+  if (projectedSeconds > elapsedSeconds + MAX_REALTIME_LEAD_SECONDS) {
+    await failStream(state, "rate_limited");
+    throw new SpeechStreamHttpError("rate_limited", 429);
+  }
+
+  try {
+    await ensureAudioCoverage(state, projectedSeconds);
+    assertStreamCanContinue(state);
+    if (!state.connection) throw new Error("Speech provider is unavailable");
+    await state.connection.sendAudio(frame);
+  } catch (error) {
+    if (error instanceof SpeechStreamHttpError) throw error;
+    if (error instanceof QuotaExceededError) {
+      await failStream(state, "quota_exceeded");
+      throw new SpeechStreamHttpError("quota_exceeded", 429);
+    }
+    if (error instanceof AiDisabledError) {
+      await failStream(state, "ai_disabled");
+      throw new SpeechStreamHttpError("ai_disabled", 503);
+    }
+    if (error instanceof BudgetExhaustedError) {
+      await failStream(state, "budget_exhausted");
+      throw new SpeechStreamHttpError("budget_exhausted", 503);
+    }
+    if (error instanceof RateLimitedError) {
+      await failStream(state, "rate_limited");
+      throw new SpeechStreamHttpError("rate_limited", 429);
+    }
+    await failStream(state, "provider_unavailable");
+    throw new SpeechStreamHttpError("provider_unavailable", 503);
+  }
+
+  state.audioBytes = projectedBytes;
+  state.nextAudioSequence += 1;
+  state.lastActivityMono = getRegistry().monotonicNow();
+  if (state.audioBytes >= state.maxDurationSeconds * bps && state.status === "ready") {
+    state.status = "stopping";
+    state.stopLastSequence = lease.sequence;
+  }
+  resetIdleTimer(state);
+  return { acceptedThrough: lease.sequence };
+}
+
+export function releaseSpeechStreamAudio(lease: SpeechAudioLease): void {
+  if (lease.released) return;
+  lease.released = true;
+  lease.state.inFlightAudio = false;
+  maybeEndStreamAfterDrain(lease.state);
+}
+
+export async function pollSpeechStreamEvents(
+  sessionId: string,
+  learner: Learner,
+  fingerprint: string,
+  after: number,
+  waitMs: number,
+  signal?: AbortSignal,
+): Promise<SpeechStreamEventsResponse> {
+  const state = requireOwnedState(sessionId, learner, fingerprint);
+  if (!Number.isSafeInteger(after) || after < 0 || after > state.nextEventId ||
+    !Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > MAX_EVENT_WAIT_MS) {
+    throw new InvalidRequestError();
+  }
+
+  acknowledgeEvents(state, after);
+  let events = eventsAfter(state, after);
+  if (!events.length && waitMs > 0 && state.status !== "cancelled" && !signal?.aborted) {
+    if (state.waiters.size >= MAX_EVENT_WAITERS_PER_SESSION) throw new RateLimitedError();
+    await waitForEvent(state, waitMs, signal);
+    acknowledgeEvents(state, after);
+    events = eventsAfter(state, after);
+  }
+  return {
+    events,
+    nextEventId: events.length ? events[events.length - 1]!.id : after,
+  };
+}
+
+export async function stopSpeechStream(
+  sessionId: string,
+  learner: Learner,
+  fingerprint: string,
+  input: SpeechStreamStopRequest,
+): Promise<SpeechStreamControlResponse> {
+  const state = requireOwnedState(sessionId, learner, fingerprint);
+  if (state.status === "cancelled") throw new ConflictError();
+  if (state.status === "final" || state.status === "error") return { status: "stopping" };
+  if (state.stopLastSequence !== null) {
+    if (state.stopLastSequence !== input.lastAudioSequence) throw new ConflictError();
+    await waitForDrain(state);
+    return { status: "stopping" };
+  }
+
+  const lastAccepted = state.nextAudioSequence - 1;
+  if (input.lastAudioSequence < lastAccepted || input.lastAudioSequence > lastAccepted + MAX_PENDING_STOP_FRAMES) {
+    throw new SpeechStreamHttpError("invalid_sequence", 409);
+  }
+  if (state.status !== "ready") throw new ConflictError();
+  state.status = "stopping";
+  state.stopLastSequence = input.lastAudioSequence;
+  state.lastActivityMono = getRegistry().monotonicNow();
+  state.stopDrainTimer = setTimeout(() => {
+    if (state.status === "stopping" && state.stopLastSequence !== null &&
+      state.nextAudioSequence <= state.stopLastSequence) {
+      void failStream(state, "audio_incomplete");
+      resolveStop(state);
+    }
+  }, STOP_DRAIN_TIMEOUT_MS);
+  state.stopDrainTimer.unref?.();
+  maybeEndStreamAfterDrain(state);
+  await waitForDrain(state);
+  return { status: "stopping" };
+}
+
+export async function cancelSpeechStream(
+  sessionId: string,
+  learner: Learner,
+  fingerprint: string,
+): Promise<SpeechStreamControlResponse> {
+  const state = requireOwnedState(sessionId, learner, fingerprint);
+  if (state.status !== "cancelled") {
+    state.status = "cancelled";
+    state.events = [];
+    state.finalEventId = null;
+    stopTimers(state);
+    state.connection?.close();
+    markReservationsUnknown(state);
+    resolveStop(state);
+    notifyWaiters(state);
+    scheduleRetention(state);
+  }
+  return { status: "cancelled" };
+}
+
+export function installSpeechStreamTestRuntime(options: {
+  createSocket?: MetaRealtimeSocketFactory;
+  monotonicNow?: () => number;
+  cleanFinal?: StreamRegistry["cleanFinal"];
+}): void {
+  const registry = getRegistry();
+  registry.createSocket = options.createSocket;
+  registry.monotonicNow = options.monotonicNow ?? (() => performance.now());
+  registry.cleanFinal = options.cleanFinal;
+}
+
+export function resetSpeechStreamRegistry(): void {
+  const registry = getRegistry();
+  for (const state of registry.byId.values()) {
+    stopTimers(state);
+    state.connection?.close();
+    resolveStop(state);
+    notifyWaiters(state);
+  }
+  registry.byId.clear();
+  registry.byRecording.clear();
+  registry.createSocket = undefined;
+  registry.cleanFinal = undefined;
+  registry.monotonicNow = () => performance.now();
+}
+
+export function sweepSpeechStreamSessions(): void {
+  const registry = getRegistry();
+  for (const state of registry.byId.values()) {
+    if (!sessionStillActive(state)) void failStream(state, "session_expired", true);
+  }
+}
+
+async function ensureAudioCoverage(state: StreamState, projectedSeconds: number): Promise<void> {
+  assertStreamCanContinue(state);
+  const learner = {
+    id: state.learnerId,
+    displayName: "",
+    quotaProfile: quotaProfileFor(state),
+  } satisfies Learner;
+  const now = new Date();
+  const usage = getQuotaUsage(learner, { db: state.db, now, config: state.config }).asrSeconds;
+  let available = Math.max(0, usage.limit - usage.used);
+
+  while (projectedSeconds > state.reservedSeconds) {
+    const units = Math.min(
+      RESERVATION_CHUNK_SECONDS,
+      state.maxDurationSeconds - state.reservedSeconds,
+      available,
+    );
+    if (units < 1) throw new QuotaExceededError("asrSeconds", usage.used, usage.limit);
+
+    const blockIndex = state.reservations.length;
+    const reservation = reserve({
+      learnerId: state.learnerId,
+      kind: "asrSeconds",
+      role: SPEECH_STREAM_ROLE,
+      requestId: streamRequestId(state.sessionId, blockIndex),
+      units,
+      maxCostMicros: asrCostMicros(SPEECH_STREAM_MODEL, units),
+    }, { db: state.db, now, config: state.config });
+    const claim = claimSpeechStreamDispatch(reservation, state.sessionId, {
+      db: state.db,
+      config: state.config,
+      now,
+    });
+    if (!state.connection) throw new Error("Speech provider is unavailable");
+    state.connection.extendCoverage(claim);
+    state.reservations.push({ id: reservation.id, status: reservation.status, maxCostMicros: reservation.maxCostMicros });
+    state.reservedSeconds += units;
+    available -= units;
+  }
+}
+
+function assertStreamCanContinue(state: StreamState): void {
+  if (!sessionStillActive(state)) {
+    void failStream(state, "session_expired", true);
+    throw new SpeechStreamHttpError("session_expired", 401);
+  }
+  if (!isAiEnabled({ db: state.db, config: state.config })) {
+    void failStream(state, "ai_disabled", true);
+    throw new SpeechStreamHttpError("ai_disabled", 503);
+  }
+  if (fundingSource(state.learnerId, state.db) !== "hosted") {
+    void failStream(state, "batch_transcription_required", true);
+    throw new SpeechStreamHttpError("batch_transcription_required", 409);
+  }
+  const status = getBudgetStatus({ db: state.db, now: new Date(), config: state.config });
+  if (status.expired) {
+    void failStream(state, "budget_exhausted", true);
+    throw new SpeechStreamHttpError("budget_exhausted", 503);
+  }
+}
+
+function queueProviderEvent(state: StreamState, event: SpeechStreamProviderEvent): void {
+  if (state.status === "cancelled" || state.status === "error") return;
+  if (state.closeQueued && event.type !== "closed") return;
+  if (event.type === "closed") {
+    if (state.closeQueued) return;
+    state.closeQueued = true;
+  }
+  if (event.type === "transcript") {
+    if (state.finalReceived || state.providerQueue.some((item) => item.type === "transcript" && item.final)) return;
+    if (!event.final) {
+      const previousPartial = state.providerQueue.findIndex((item) => item.type === "transcript" && !item.final);
+      if (previousPartial >= 0) {
+        state.providerQueue[previousPartial] = event;
+        return;
+      }
+    } else {
+      state.providerQueue = state.providerQueue.filter((item) => item.type !== "transcript" || item.final);
+    }
+  }
+  if (event.type === "failure" && state.providerQueue.some((item) => item.type === "failure")) return;
+  if (state.providerQueue.length >= MAX_PENDING_PROVIDER_EVENTS) {
+    void failStream(state, "provider_unavailable");
+    return;
+  }
+  state.providerQueue.push(event);
+  void drainProviderEvents(state);
+}
+
+async function drainProviderEvents(state: StreamState): Promise<void> {
+  if (state.processingProviderEvents) {
+    await new Promise<void>((resolve) => state.providerDrainWaiters.push(resolve));
+    return;
+  }
+  state.processingProviderEvents = true;
+  try {
+    while (state.providerQueue.length) {
+      const event = state.providerQueue.shift()!;
+      try {
+        await handleProviderEvent(state, event);
+      } catch {
+        await failStream(state, "provider_unavailable");
+      }
+    }
+  } finally {
+    state.processingProviderEvents = false;
+    for (const resolve of state.providerDrainWaiters.splice(0)) resolve();
+  }
+}
+
+async function handleProviderEvent(state: StreamState, event: SpeechStreamProviderEvent): Promise<void> {
+  if (state.status === "cancelled" || state.status === "error") return;
+  if (event.type === "failure") {
+    await failStream(state, "provider_unavailable");
+    return;
+  }
+  if (event.type === "closed") {
+    if (event.code !== 1000) {
+      if (state.status === "final") markReservationsUnknown(state);
+      else await failStream(state, "provider_unavailable");
+      return;
+    }
+    if (!state.finalReceived) {
+      await failStream(state, "provider_unavailable");
+      return;
+    }
+    clearTimeout(state.finalTimer ?? undefined);
+    clearTimeout(state.durationTimer ?? undefined);
+    clearTimeout(state.idleTimer ?? undefined);
+    clearTimeout(state.stopDrainTimer ?? undefined);
+    state.finalTimer = null;
+    state.durationTimer = null;
+    state.idleTimer = null;
+    state.stopDrainTimer = null;
+    settleReservations(state);
+    await emitFinalTranscript(state);
+    if (isCancelledOrErrored(state)) return;
+    state.connection = null;
+    stopActiveTimers(state);
+    scheduleRetention(state);
+    return;
+  }
+
+  if (event.type !== "transcript" || state.finalReceived || state.status === "stopping" && !state.connection) return;
+  if (Buffer.byteLength(event.transcript, "utf8") > MAX_STREAM_TRANSCRIPT_BYTES) {
+    await failStream(state, "provider_unavailable");
+    return;
+  }
+  if (!event.final) {
+    appendEvent(state, { type: "Partial", text: event.transcript });
+    return;
+  }
+
+  state.finalReceived = true;
+  state.pendingFinalText = event.transcript.trim();
+}
+
+async function emitFinalTranscript(state: StreamState): Promise<void> {
+  if (state.pendingFinalText === null || state.status === "cancelled") return;
+  const rawText = state.pendingFinalText;
+  let cleanedText: string | null = null;
+  if (rawText) {
+    try {
+      const cleaner = await resolveFinalCleaner(state);
+      if (cleaner && canCleanFinal(state)) cleanedText = await cleaner(rawText);
+    } catch {
+      cleanedText = null;
+    }
+  }
+  if (isCancelledOrErrored(state)) return;
+  if (!sessionStillActive(state)) {
+    state.status = "cancelled";
+    state.events = [];
+    state.finalEventId = null;
+    markReservationsUnknown(state);
+    state.connection?.close();
+    stopActiveTimers(state);
+    notifyWaiters(state);
+    scheduleRetention(state);
+    return;
+  }
+  if (state.status !== "stopping") return;
+  if (cleanedText !== null && Buffer.byteLength(cleanedText, "utf8") > MAX_STREAM_TRANSCRIPT_BYTES) {
+    cleanedText = null;
+  }
+  state.status = "final";
+  const finalEvent: SpeechStreamEvent = {
+    id: nextEventId(state),
+    type: "Final",
+    text: cleanedText ?? rawText,
+    rawText,
+    cleaned: cleanedText !== null,
+    durationSeconds: Math.min(state.maxDurationSeconds, state.audioBytes / bytesPerSecond(state.audioEncoding)),
+  };
+  state.events = state.events.filter((item) => item.type !== "Partial");
+  appendExistingEvent(state, finalEvent);
+  state.finalEventId = finalEvent.id;
+  scheduleRetention(state);
+}
+
+function isCancelledOrErrored(state: StreamState): boolean {
+  return state.status === "cancelled" || state.status === "error";
+}
+
+function canCleanFinal(state: StreamState): boolean {
+  try {
+    const status = getBudgetStatus({ db: state.db, now: new Date(), config: state.config });
+    return sessionStillActive(state) && isAiEnabled({ db: state.db, config: state.config }) && !status.expired &&
+      fundingSource(state.learnerId, state.db) === "hosted";
+  } catch {
+    return false;
+  }
+}
+
+async function resolveFinalCleaner(state: StreamState): Promise<((transcript: string) => Promise<string | null>) | null> {
+  const custom = getRegistry().cleanFinal;
+  if (custom) {
+    return (transcript) => custom(state.learnerId, transcript, {
+      config: state.config,
+      db: state.db,
+      now: new Date(),
+    });
+  }
+  const dictationService = await import("./service") as unknown as {
+    cleanDictationFinal?: (
+      learnerId: string,
+      transcript: string,
+      access: { provider: "meta" },
+      deps: { config: AppConfig; db: DatabaseSync; now: Date },
+    ) => Promise<string | null>;
+  };
+  if (!dictationService.cleanDictationFinal) return null;
+  return (transcript) => dictationService.cleanDictationFinal!(state.learnerId, transcript, { provider: "meta" }, {
+      config: state.config,
+      db: state.db,
+      now: new Date(),
+    });
+}
+
+async function failStream(
+  state: StreamState,
+  code: SpeechStreamErrorCode,
+  suppressEvents = false,
+): Promise<void> {
+  if (state.status === "cancelled" || state.status === "error") return;
+  if (state.status === "final") {
+    markReservationsUnknown(state);
+    state.connection?.close();
+    stopActiveTimers(state);
+    return;
+  }
+  state.status = "error";
+  stopActiveTimers(state);
+  state.connection?.close();
+  markReservationsUnknown(state);
+  if (suppressEvents) state.events = [];
+  else appendEvent(state, { type: "Error", code, message: ERROR_MESSAGES[code] });
+  resolveStop(state);
+  notifyWaiters(state);
+  scheduleRetention(state);
+}
+
+function maybeEndStreamAfterDrain(state: StreamState): void {
+  if (state.status !== "stopping" || state.inFlightAudio || state.stopLastSequence === null) return;
+  if (state.nextAudioSequence - 1 !== state.stopLastSequence) return;
+  if (!state.connection) {
+    void failStream(state, "provider_unavailable");
+    resolveStop(state);
+    return;
+  }
+  clearTimeout(state.stopDrainTimer ?? undefined);
+  state.stopDrainTimer = null;
+  void state.connection.endStream().then(() => {
+    if (state.status === "stopping" && !state.finalTimer) {
+      state.finalTimer = setTimeout(() => {
+      if (state.status === "stopping") void failStream(state, "provider_unavailable");
+      }, FINAL_TIMEOUT_MS);
+      state.finalTimer.unref?.();
+    }
+    resolveStop(state);
+  }).catch(() => {
+    void failStream(state, "provider_unavailable");
+    resolveStop(state);
+  });
+}
+
+async function waitForDrain(state: StreamState): Promise<void> {
+  if (state.stopLastSequence === null ||
+    (state.nextAudioSequence - 1 === state.stopLastSequence && !state.inFlightAudio && state.finalTimer)) return;
+  await new Promise<void>((resolve) => {
+    const previous = state.stopResolver;
+    state.stopResolver = () => {
+      previous?.();
+      resolve();
+    };
+  });
+}
+
+function resolveStop(state: StreamState): void {
+  const resolve = state.stopResolver;
+  state.stopResolver = null;
+  resolve?.();
+}
+
+function appendEvent(
+  state: StreamState,
+  event: Omit<Extract<SpeechStreamEvent, { type: "Ready" }>, "id"> |
+    Omit<Extract<SpeechStreamEvent, { type: "Partial" }>, "id"> |
+    Omit<Extract<SpeechStreamEvent, { type: "Error" }>, "id">,
+): void {
+  if (state.status === "cancelled") return;
+  if (event.type === "Partial") state.events = state.events.filter((item) => item.type !== "Partial");
+  appendExistingEvent(state, { ...event, id: nextEventId(state) } as SpeechStreamEvent);
+}
+
+function appendExistingEvent(state: StreamState, event: SpeechStreamEvent): void {
+  if (state.status === "cancelled") return;
+  const next = [...state.events, event];
+  const bytes = next.reduce((total, item) => total + Buffer.byteLength(JSON.stringify(item), "utf8"), 0);
+  if (bytes > MAX_EVENT_BUFFER_BYTES) {
+    void failStream(state, "provider_unavailable");
+    return;
+  }
+  state.events = next;
+  notifyWaiters(state);
+}
+
+function nextEventId(state: StreamState): number {
+  state.nextEventId += 1;
+  return state.nextEventId;
+}
+
+function eventsAfter(state: StreamState, after: number): SpeechStreamEvent[] {
+  return state.status === "cancelled" ? [] : state.events.filter((event) => event.id > after);
+}
+
+function acknowledgeEvents(state: StreamState, after: number): void {
+  state.events = state.events.filter((event) => event.id > after);
+  if (state.finalEventId !== null && after >= state.finalEventId) {
+    state.finalAcknowledged = true;
+    state.finalEventId = null;
+    scheduleRetention(state);
+  }
+  if (state.status === "error" && state.events.length === 0) scheduleRetention(state);
+}
+
+function notifyWaiters(state: StreamState): void {
+  for (const wake of [...state.waiters]) wake();
+}
+
+function requireOwnedState(sessionId: string, learner: Learner, fingerprint: string): StreamState {
+  const state = getRegistry().byId.get(sessionId);
+  if (!state || state.learnerId !== learner.id || state.sessionFingerprint !== fingerprint) throw new NotFoundError();
+  return state;
+}
+
+function scheduleActiveTimers(state: StreamState): void {
+  state.durationTimer = setTimeout(
+    () => void failStream(state, "duration_limit"),
+    state.maxDurationSeconds * 1000 + MAX_WALL_GRACE_MS,
+  );
+  state.durationTimer.unref?.();
+  resetIdleTimer(state);
+}
+
+function resetIdleTimer(state: StreamState): void {
+  clearTimeout(state.idleTimer ?? undefined);
+  if (!isActive(state.status)) return;
+  state.idleTimer = setTimeout(() => void failStream(state, "provider_unavailable"), IDLE_TIMEOUT_MS);
+  state.idleTimer.unref?.();
+}
+
+function startAuthMonitor(state: StreamState): void {
+  state.authTimer = setInterval(() => {
+    if (!sessionStillActive(state)) void failStream(state, "session_expired", true);
+  }, AUTH_CHECK_INTERVAL_MS);
+  state.authTimer.unref?.();
+}
+
+function sessionStillActive(state: StreamState): boolean {
+  try {
+    return Boolean(state.db.prepare(
+      "SELECT 1 FROM sessions s JOIN learners l ON l.id = s.learner_id WHERE s.token_hash = ? AND s.expires_at > ? AND l.deleted_at IS NULL",
+    ).get(state.sessionFingerprint, new Date().toISOString()));
+  } catch {
+    return false;
+  }
+}
+
+function stopActiveTimers(state: StreamState): void {
+  clearTimeout(state.durationTimer ?? undefined);
+  clearTimeout(state.idleTimer ?? undefined);
+  clearTimeout(state.finalTimer ?? undefined);
+  clearTimeout(state.stopDrainTimer ?? undefined);
+  if (state.authTimer) clearInterval(state.authTimer);
+  state.durationTimer = null;
+  state.idleTimer = null;
+  state.finalTimer = null;
+  state.stopDrainTimer = null;
+  state.authTimer = null;
+}
+
+function stopTimers(state: StreamState): void {
+  stopActiveTimers(state);
+  clearTimeout(state.retentionTimer ?? undefined);
+  state.retentionTimer = null;
+}
+
+function scheduleRetention(state: StreamState): void {
+  if (state.retentionTimer) clearTimeout(state.retentionTimer);
+  state.retentionTimer = setTimeout(() => removeState(getRegistry(), state), TERMINAL_RETENTION_MS);
+  state.retentionTimer.unref?.();
+}
+
+function reserveRegistrySlot(registry: StreamRegistry): boolean {
+  while (registry.byId.size >= MAX_STREAM_SESSIONS) {
+    const evictable = [...registry.byId.values()].find((state) =>
+      state.status === "error" || state.status === "cancelled" ||
+      (state.status === "final" && state.finalAcknowledged),
+    );
+    if (!evictable) return false;
+    removeState(registry, evictable);
+  }
+  return true;
+}
+
+function markReservationsUnknown(state: StreamState): void {
+  for (const reservation of state.reservations) {
+    try {
+      markUnknown(reservation.id, { db: state.db, now: new Date(), config: state.config });
+    } catch {
+      // A ledger failure cannot make an uncertain provider charge disappear.
+    }
+  }
+}
+
+function settleReservations(state: StreamState): void {
+  for (const reservation of state.reservations) {
+    try {
+      settle(reservation.id, reservation.maxCostMicros, {
+        db: state.db,
+        now: new Date(),
+        config: state.config,
+      });
+    } catch {
+      markUnknown(reservation.id, { db: state.db, now: new Date(), config: state.config });
+    }
+  }
+}
+
+function startResponse(state: StreamState): SpeechStreamStartResponse {
+  return {
+    sessionId: state.sessionId,
+    recordingId: state.recordingId,
+    audioEncoding: state.audioEncoding,
+    maxDurationSeconds: state.maxDurationSeconds,
+  };
+}
+
+function isActive(status: StreamStatus): boolean {
+  return status === "starting" || status === "ready" || status === "stopping";
+}
+
+function bytesPerSecond(encoding: SpeechStreamAudioEncoding): number {
+  return encoding === "PCM_16KHZ" ? 32_000 : 48_000;
+}
+
+function streamRequestId(sessionId: string, block: number): string {
+  return `speech-stream:${sessionId}:block:${block}`;
+}
+
+function quotaProfileFor(state: StreamState): Learner["quotaProfile"] {
+  const row = state.db.prepare("SELECT quota_profile FROM learners WHERE id = ?").get(state.learnerId);
+  const profile = row?.quota_profile;
+  return profile === "guest" || profile === "pilot" || profile === "judge" || profile === "owner"
+    ? profile
+    : "guest";
+}
+
+function removeState(registry: StreamRegistry, state: StreamState): void {
+  stopTimers(state);
+  registry.byId.delete(state.sessionId);
+  registry.byRecording.delete(`${state.learnerId}:${state.recordingId}`);
+  notifyWaiters(state);
+}
+
+function getRegistry(): StreamRegistry {
+  const host = globalThis as unknown as GlobalRegistryHost;
+  let registry = host[REGISTRY_KEY] as StreamRegistry | undefined;
+  if (!registry) {
+    registry = {
+      byId: new Map(),
+      byRecording: new Map(),
+      monotonicNow: () => performance.now(),
+    };
+    host[REGISTRY_KEY] = registry;
+  }
+  return registry;
+}
+
+function waitForEvent(state: StreamState, waitMs: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", finish);
+      state.waiters.delete(finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, waitMs);
+    timer.unref?.();
+    state.waiters.add(finish);
+    if (signal) {
+      signal.addEventListener("abort", finish, { once: true });
+      if (signal.aborted) finish();
+    }
+  });
+}
+

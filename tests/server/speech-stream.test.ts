@@ -1,0 +1,768 @@
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { getSessionCookieName } from "@/server/auth/sessions";
+import { endSession, switchSessionToByok } from "@/server/auth/byok";
+import { createGuestSession } from "@/server/auth/guest";
+import { hashToken } from "@/server/auth/tokens";
+import { setAiEnabled, reserve, settle } from "@/server/budget";
+import { claimSpeechStreamDispatch, SPEECH_STREAM_ROLE } from "@/server/budget/speech-stream";
+import { asrCostMicros } from "@/server/models/prices";
+import { getConfig } from "@/server/config";
+import {
+  installSpeechStreamTestRuntime,
+  resetSpeechStreamRegistry,
+  sweepSpeechStreamSessions,
+} from "@/server/dictation/stream";
+import type { MetaRealtimeSocket } from "@/server/models/meta-realtime-asr";
+import { SpeechStreamStartRequest } from "@/shared/contracts";
+
+vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
+
+import { POST as startRoute } from "@/app/api/speech/stream/route";
+import { POST as audioRoute } from "@/app/api/speech/stream/[sessionId]/audio/route";
+import { GET as eventsRoute } from "@/app/api/speech/stream/[sessionId]/events/route";
+import { POST as stopRoute } from "@/app/api/speech/stream/[sessionId]/stop/route";
+import { POST as cancelRoute } from "@/app/api/speech/stream/[sessionId]/cancel/route";
+import { db, installApp, login, session } from "./helpers/app";
+import { openMetaRealtimeSession } from "@/server/models/meta-realtime-asr";
+
+installApp();
+
+type Sent = string | Uint8Array;
+interface SocketPlan {
+  closeCode?: number;
+  finalText?: string;
+  sendFinalOnEnd?: boolean;
+  closeOnEnd?: boolean;
+  onAudio?: (socket: FakeMetaSocket) => void;
+}
+
+class FakeMetaSocket extends EventTarget implements MetaRealtimeSocket {
+  readyState = 0;
+  bufferedAmount = 0;
+  readonly sent: Sent[] = [];
+  readonly sessionId: string;
+
+  constructor(url: string, private readonly plan: SocketPlan) {
+    super();
+    this.sessionId = new URL(url).searchParams.get("sessionId") ?? "";
+    queueMicrotask(() => {
+      this.readyState = 1;
+      this.dispatchEvent(new Event("open"));
+    });
+  }
+
+  send(data: string | ArrayBuffer | ArrayBufferView): void {
+    if (this.readyState !== 1) throw new Error("Socket is closed");
+    if (typeof data !== "string") {
+      const bytes = data instanceof ArrayBuffer
+        ? new Uint8Array(data)
+        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      this.sent.push(bytes.slice());
+      this.plan.onAudio?.(this);
+      return;
+    }
+
+    this.sent.push(data);
+    const message = JSON.parse(data) as Record<string, unknown>;
+    if (message.type === "endStream") {
+      if (this.plan.sendFinalOnEnd !== false) {
+        this.message({ type: "unrecognized-provider-event" });
+        this.message({ type: "transcript", transcript: "we need to move", final: false });
+        this.message({ type: "transcript", transcript: "we need to move the meeting", final: false });
+        this.message({
+          type: "transcript",
+          transcript: this.plan.finalText ?? "we need to move the meeting",
+          final: true,
+        });
+        this.message({ type: "transcript", transcript: "duplicate final", final: true });
+      }
+      if (this.plan.closeOnEnd !== false) setTimeout(() => this.close(this.plan.closeCode ?? 1000), 0);
+      return;
+    }
+    if (message.authorization && message.audioEncoding) this.message({ sessionId: this.sessionId });
+  }
+
+  emitProviderEvent(value: unknown): void {
+    this.message(value);
+  }
+
+  close(code = 1000): void {
+    if (this.readyState >= 2) return;
+    this.readyState = 3;
+    const event = new Event("close");
+    Object.defineProperty(event, "code", { value: code });
+    this.dispatchEvent(event);
+  }
+
+  private message(value: unknown): void {
+    const event = new Event("message");
+    Object.defineProperty(event, "data", { value: JSON.stringify(value) });
+    queueMicrotask(() => this.dispatchEvent(event));
+  }
+}
+
+const defaultPlan: SocketPlan = {};
+let plan: SocketPlan;
+let sockets: FakeMetaSocket[];
+let mono: number;
+type FinalCleaner = NonNullable<Parameters<typeof installSpeechStreamTestRuntime>[0]["cleanFinal"]>;
+let cleanFinal: Mock<FinalCleaner>;
+
+beforeEach(() => {
+  plan = { ...defaultPlan };
+  sockets = [];
+  mono = 0;
+  cleanFinal = vi.fn(async () => "We need to move the meeting.");
+  installSpeechStreamTestRuntime({
+    createSocket: (url) => {
+      const socket = new FakeMetaSocket(url, plan);
+      sockets.push(socket);
+      return socket;
+    },
+    monotonicNow: () => mono,
+    cleanFinal: (learnerId, transcript, deps) => cleanFinal(learnerId, transcript, deps),
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  resetSpeechStreamRegistry();
+});
+
+const startInput = (overrides: Partial<SpeechStreamStartRequest> = {}) => ({
+  recordingId: crypto.randomUUID(),
+  audioEncoding: "PCM_16KHZ" as const,
+  maxDurationSeconds: 300 as const,
+  ...overrides,
+});
+
+const cookieHeader = (value = session.cookie): Record<string, string> => {
+  if (!value) return {};
+  const name = getSessionCookieName(undefined, "localhost:3000");
+  return { cookie: `${name}=${encodeURIComponent(value)}` };
+};
+
+async function start(body: unknown = startInput(), headers: Record<string, string> = cookieHeader()) {
+  const encoded = JSON.stringify(body);
+  return startRoute(new Request("http://localhost:3000/api/speech/stream", {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json", "content-length": String(Buffer.byteLength(encoded)) },
+    body: encoded,
+  }));
+}
+
+async function sendAudio(sessionId: string, sequence: number, bytes: Uint8Array, headers = cookieHeader()) {
+  const body = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(body).set(bytes);
+  return audioRoute(new Request(`http://localhost:3000/api/speech/stream/${sessionId}/audio`, {
+    method: "POST",
+    headers: {
+      ...headers,
+      "content-type": "application/octet-stream",
+      "content-length": String(bytes.byteLength),
+      "x-audio-sequence": String(sequence),
+    },
+    body,
+  }), { params: Promise.resolve({ sessionId }) });
+}
+
+async function stop(sessionId: string, lastAudioSequence: number, headers = cookieHeader()) {
+  const body = JSON.stringify({ lastAudioSequence });
+  return stopRoute(new Request(`http://localhost:3000/api/speech/stream/${sessionId}/stop`, {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) },
+    body,
+  }), { params: Promise.resolve({ sessionId }) });
+}
+
+async function cancel(sessionId: string, headers = cookieHeader()) {
+  return cancelRoute(new Request(`http://localhost:3000/api/speech/stream/${sessionId}/cancel`, {
+    method: "POST",
+    headers,
+  }), { params: Promise.resolve({ sessionId }) });
+}
+
+async function poll(sessionId: string, after = 0, headers = cookieHeader()) {
+  return eventsRoute(new Request(`http://localhost:3000/api/speech/stream/${sessionId}/events?after=${after}&waitMs=0`, {
+    headers,
+  }), { params: Promise.resolve({ sessionId }) });
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 750): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error("Timed out waiting for the speech stream");
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+function reservationRows(learnerId: string) {
+  return db().prepare(
+    `SELECT role, units, status, max_cost_micros, actual_cost_micros
+     FROM usage_reservations WHERE learner_id = ? AND role = 'dictation_stream_asr'
+     ORDER BY created_at, request_id`,
+  ).all(learnerId);
+}
+
+describe("realtime speech stream bridge", () => {
+  it("uses the documented server-only handshake and records its durable initial claim before connecting", async () => {
+    const { learner } = login("owner");
+    const response = await start(startInput({ audioEncoding: "PCM_24KHZ", maxDurationSeconds: 1800 }));
+    expect(response.status).toBe(201);
+    const result = await response.json();
+    expect(result).toMatchObject({ audioEncoding: "PCM_24KHZ", maxDurationSeconds: 1800 });
+    expect(JSON.stringify(result)).not.toContain(process.env.META_API_KEY);
+    expect(sockets).toHaveLength(1);
+
+    const handshake = JSON.parse(sockets[0]!.sent[0] as string);
+    expect(handshake).toEqual({
+      authorization: { accessToken: `Bearer ${process.env.META_API_KEY}` },
+      audioEncoding: "PCM_24KHZ",
+      model: "muse-voice-transcribe-1.0",
+      mode: "PUSH_TO_TALK",
+      partialMode: "CUMULATIVE",
+      emitAudioProgress: false,
+    });
+    expect(db().prepare("SELECT COUNT(*) AS count FROM budget_dispatches").get()).toMatchObject({ count: 1 });
+    expect(reservationRows(learner.id)).toEqual([
+      expect.objectContaining({ role: "dictation_stream_asr", units: 10, status: "reserved", max_cost_micros: 625 }),
+    ]);
+    expect(sockets[0]!.sessionId).toBe(result.sessionId);
+  });
+
+  it("rejects anonymous, BYOK and disabled-AI starts before reserving or opening a socket", async () => {
+    const anonymous = await start(startInput(), {});
+    expect(anonymous.status).toBe(401);
+
+    const byok = await import("@/server/auth/byok");
+    const visitor = byok.createByokSession({ db: db() });
+    session.cookie = visitor.sessionToken;
+    const byokResponse = await start();
+    expect(byokResponse.status).toBe(409);
+
+    const hosted = login("owner");
+    setAiEnabled(false, { db: db() });
+    const disabledResponse = await start();
+    expect(disabledResponse.status).toBe(503);
+    expect(sockets).toHaveLength(0);
+    expect(db().prepare("SELECT COUNT(*) AS count FROM usage_reservations WHERE learner_id = ?").get(hosted.learner.id))
+      .toMatchObject({ count: 0 });
+  });
+
+  it("clamps guest duration and binds all operations to both learner and exact session cookie", async () => {
+    const guest = createGuestSession("speech-stream-test-guest", { db: db(), config: getConfig() });
+    session.cookie = guest.sessionToken;
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    expect(response.status).toBe(201);
+    const stream = await response.json();
+    expect(stream.maxDurationSeconds).toBe(300);
+
+    const foreign = login("owner");
+    const wrongLearner = await poll(stream.sessionId, 0);
+    expect(wrongLearner.status).toBe(404);
+    session.cookie = guest.sessionToken;
+    const otherCookie = cookieHeader(foreign.sessionToken);
+    expect((await poll(stream.sessionId, 0, otherCookie)).status).toBe(404);
+    expect((await poll(stream.sessionId, 0, {})).status).toBe(401);
+
+    const crossOrigin = await start(startInput(), {
+      ...cookieHeader(),
+      origin: "https://attacker.example",
+    });
+    expect(crossOrigin.status).toBe(403);
+  });
+
+  it("rejects oversized, out-of-order and over-paced PCM without forwarding the offending frame", async () => {
+    const { learner } = login("owner");
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await response.json();
+    const oversized = await sendAudio(sessionId, 0, new Uint8Array(16 * 1024 + 2));
+    expect(oversized.status).toBe(413);
+
+    const outOfOrder = await sendAudio(sessionId, 1, new Uint8Array(1024));
+    expect(outOfOrder.status).toBe(409);
+    expect(sockets[0]!.sent.filter((item) => typeof item !== "string")).toHaveLength(0);
+
+    for (let sequence = 0; sequence < 3; sequence++) {
+      const accepted = await sendAudio(sessionId, sequence, new Uint8Array(16 * 1024));
+      expect(accepted.status).toBe(202);
+    }
+    const tooFast = await sendAudio(sessionId, 3, new Uint8Array(16 * 1024));
+    expect(tooFast.status).toBe(429);
+    expect(sockets[0]!.sent.filter((item) => typeof item !== "string")).toHaveLength(3);
+    expect(reservationRows(learner.id)).toEqual([
+      expect.objectContaining({ units: 10, status: "unknown", max_cost_micros: 625 }),
+    ]);
+  });
+
+  it("extends by one 10-second reservation before sending audio beyond the first block", async () => {
+    const { learner } = login("owner");
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await response.json();
+    for (let sequence = 0; sequence < 22; sequence++) {
+      mono += 512;
+      expect((await sendAudio(sessionId, sequence, new Uint8Array(16 * 1024))).status).toBe(202);
+    }
+    expect(reservationRows(learner.id)).toEqual([
+      expect.objectContaining({ units: 10, status: "reserved", max_cost_micros: 625 }),
+      expect.objectContaining({ units: 10, status: "reserved", max_cost_micros: 625 }),
+    ]);
+    expect(db().prepare(
+      `SELECT COUNT(*) AS count FROM budget_dispatches d
+       JOIN usage_reservations r ON r.id = d.reservation_id WHERE r.learner_id = ?`,
+    ).get(learner.id)).toMatchObject({ count: 2 });
+
+    expect((await stop(sessionId, 21)).status).toBe(202);
+    await waitFor(() => sockets[0]!.readyState === 3);
+    await waitFor(() => reservationRows(learner.id).every((row) => row.status === "settled"));
+    expect(sockets[0]!.sent.at(-1)).toBe(JSON.stringify({ type: "endStream" }));
+  });
+
+  it("drains a named last sequence before sending endStream", async () => {
+    const { learner } = login("owner");
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await response.json();
+    mono = 2_000;
+    expect((await sendAudio(sessionId, 0, new Uint8Array(1024))).status).toBe(202);
+    const stopping = stop(sessionId, 1);
+    await Promise.resolve();
+    expect((await sendAudio(sessionId, 1, new Uint8Array(1024))).status).toBe(202);
+    expect((await stopping).status).toBe(202);
+    await waitFor(() => sockets[0]!.readyState === 3);
+    const audioIndexes = sockets[0]!.sent.flatMap((item, index) => typeof item === "string" ? [] : [index]);
+    const endIndex = sockets[0]!.sent.findIndex((item) => item === JSON.stringify({ type: "endStream" }));
+    expect(audioIndexes).toHaveLength(2);
+    expect(endIndex).toBeGreaterThan(audioIndexes[1]!);
+    await waitFor(() => reservationRows(learner.id).some((row) => row.status === "settled"));
+  });
+
+  it("accepts the last frame at the exact duration ceiling and finalizes it after a delayed stop", async () => {
+    const guest = createGuestSession("speech-stream-test-short-allowance", { db: db(), config: getConfig() });
+    const { learner } = guest;
+    const prior = reserve({
+      learnerId: learner.id,
+      kind: "asrSeconds",
+      requestId: "speech-stream-test-consume-quota",
+      units: 299,
+      maxCostMicros: asrCostMicros("muse-voice-transcribe-1.0", 299),
+    }, { db: db(), config: getConfig(), now: new Date() });
+    settle(prior.id, prior.maxCostMicros, { db: db(), now: new Date() });
+    session.cookie = guest.sessionToken;
+    const response = await start(startInput());
+    const { sessionId, maxDurationSeconds } = await response.json();
+    expect(maxDurationSeconds).toBe(1);
+
+    mono = 2_000;
+    expect((await sendAudio(sessionId, 0, new Uint8Array(16 * 1024))).status).toBe(202);
+    mono = 3_000;
+    expect((await sendAudio(sessionId, 1, new Uint8Array(15_616))).status).toBe(202);
+    expect((await sendAudio(sessionId, 2, new Uint8Array(2))).status).toBe(409);
+    await waitFor(() => sockets[0]!.readyState === 3);
+    await waitFor(() => reservationRows(learner.id).some((row) => row.status === "settled"));
+    const events = await (await poll(sessionId)).json();
+    expect(events.events.at(-1)).toMatchObject({ type: "Final", durationSeconds: 1 });
+    expect(cleanFinal).toHaveBeenCalledTimes(1);
+  });
+
+  it("coalesces cumulative partials, ignores unknown events and delivers one cleaned final after normal close", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    plan.onAudio = (socket) => {
+      socket.emitProviderEvent({ type: "transcript", transcript: "we need to move", final: false });
+      socket.emitProviderEvent({ type: "transcript", transcript: "we need to move the meeting", final: false });
+    };
+    const { learner } = login("owner");
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await response.json();
+    mono = 1_000;
+    expect((await sendAudio(sessionId, 0, new Uint8Array(1024))).status).toBe(202);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const partials = await (await poll(sessionId, 1)).json();
+    expect(partials.events.filter((event: { type: string }) => event.type === "Partial")).toEqual([
+      expect.objectContaining({ text: "we need to move the meeting" }),
+    ]);
+    expect((await stop(sessionId, 0)).status).toBe(202);
+    await waitFor(() => sockets[0]!.readyState === 3);
+    await waitFor(() => reservationRows(learner.id).some((row) => row.status === "settled"));
+
+    const first = await (await poll(sessionId, partials.nextEventId)).json();
+    expect(first.events.some((event: { type: string }) => event.type === "Partial")).toBe(false);
+    expect(first.events.filter((event: { type: string }) => event.type === "Final")).toEqual([
+      expect.objectContaining({
+        text: "We need to move the meeting.",
+        rawText: "we need to move the meeting",
+        cleaned: true,
+      }),
+    ]);
+    expect(first.events.at(-1).type).toBe("Final");
+    expect(cleanFinal).toHaveBeenCalledTimes(1);
+    expect(cleanFinal).toHaveBeenCalledWith(
+      learner.id,
+      "we need to move the meeting",
+      expect.objectContaining({ config: expect.any(Object), db: expect.any(Object), now: expect.any(Date) }),
+    );
+    const finalId = first.events.at(-1).id;
+    expect((await (await poll(sessionId, finalId)).json()).events).toEqual([]);
+    const logs = JSON.stringify([...warn.mock.calls, ...error.mock.calls]);
+    expect(logs).not.toContain("we need to move the meeting");
+    expect(logs).not.toContain(process.env.META_API_KEY);
+    warn.mockRestore();
+    error.mockRestore();
+  });
+
+  it("does not clean or emit a final on abnormal close and keeps uncertain reservations charged", async () => {
+    plan.closeCode = 1011;
+    const { learner } = login("owner");
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await response.json();
+    mono = 1_000;
+    await sendAudio(sessionId, 0, new Uint8Array(1024));
+    await stop(sessionId, 0);
+    await waitFor(() => reservationRows(learner.id).some((row) => row.status === "unknown"));
+    expect(cleanFinal).not.toHaveBeenCalled();
+    const events = await (await poll(sessionId)).json();
+    expect(events.events.some((event: { type: string }) => event.type === "Final")).toBe(false);
+    expect(events.events.at(-1)).toMatchObject({ type: "Error", code: "provider_unavailable" });
+  });
+
+  it("does not expose provider error details containing a key or transcript", async () => {
+    const privateText = "private dictated phrase; do not expose";
+    const fakeKey = process.env.META_API_KEY!;
+    const spies = [
+      vi.spyOn(console, "log").mockImplementation(() => {}),
+      vi.spyOn(console, "info").mockImplementation(() => {}),
+      vi.spyOn(console, "warn").mockImplementation(() => {}),
+      vi.spyOn(console, "error").mockImplementation(() => {}),
+    ];
+    plan.onAudio = (socket) => socket.emitProviderEvent({
+      type: "error",
+      error: { message: `credential=${fakeKey}; transcript=${privateText}` },
+    });
+    const { learner } = login("owner");
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await response.json();
+    mono = 1_000;
+    await sendAudio(sessionId, 0, new Uint8Array(1024));
+    await waitFor(() => reservationRows(learner.id).some((row) => row.status === "unknown"));
+
+    const events = await (await poll(sessionId)).json();
+    const publicPayload = JSON.stringify(events);
+    const logs = JSON.stringify(spies.flatMap((spy) => spy.mock.calls));
+    expect(publicPayload).not.toContain(fakeKey);
+    expect(publicPayload).not.toContain(privateText);
+    expect(events.events.some((event: { type: string }) => event.type === "Final")).toBe(false);
+    expect(events.events.at(-1)).toMatchObject({
+      type: "Error",
+      code: "provider_unavailable",
+      message: "Live dictation is not available right now. Please try again.",
+    });
+    expect(logs).not.toContain(fakeKey);
+    expect(logs).not.toContain(privateText);
+    expect(cleanFinal).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the session after a slow audio body is read and before forwarding or extending budget", async () => {
+    const { learner } = login("owner");
+    const started = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await started.json();
+    let bodyUnblocked!: () => void;
+    let bodyPullStarted!: () => void;
+    const unblocked = new Promise<void>((resolve) => { bodyUnblocked = resolve; });
+    const pulling = new Promise<void>((resolve) => { bodyPullStarted = resolve; });
+    let sent = false;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent) return;
+        sent = true;
+        bodyPullStarted();
+        await unblocked;
+        controller.enqueue(new Uint8Array(16 * 1024));
+        controller.close();
+      },
+    }, { highWaterMark: 0 });
+    const request = new Request(`http://localhost:3000/api/speech/stream/${sessionId}/audio`, {
+      method: "POST",
+      headers: {
+        ...cookieHeader(),
+        "content-type": "application/octet-stream",
+        "content-length": String(16 * 1024),
+        "x-audio-sequence": "0",
+      },
+      body,
+      duplex: "half",
+    } as RequestInit);
+    const responsePromise = audioRoute(request, { params: Promise.resolve({ sessionId }) });
+    await pulling;
+    db().prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?")
+      .run(new Date(Date.now() - 1_000).toISOString(), hashToken(session.cookie!));
+    bodyUnblocked();
+
+    const response = await responsePromise;
+    expect(response.status).toBe(401);
+    expect(sockets[0]!.sent.filter((item) => typeof item !== "string")).toHaveLength(0);
+    expect(reservationRows(learner.id)).toEqual([
+      expect.objectContaining({ units: 10, status: "unknown", max_cost_micros: 625 }),
+    ]);
+  });
+
+  it("skips cleanup and suppresses a pending final if the session expires before normal provider close", async () => {
+    plan.closeOnEnd = false;
+    const { learner } = login("owner");
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await response.json();
+    mono = 1_000;
+    await sendAudio(sessionId, 0, new Uint8Array(1024));
+    await stop(sessionId, 0);
+    const registry = (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("gloss.speech.stream.registry.v1")] as {
+      byId: Map<string, { finalReceived: boolean; status: string; events: unknown[] }>;
+    };
+    await waitFor(() => registry.byId.get(sessionId)?.finalReceived === true);
+
+    db().prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?")
+      .run(new Date(Date.now() - 1_000).toISOString(), hashToken(session.cookie!));
+    sockets[0]!.close(1000);
+    await waitFor(() => registry.byId.get(sessionId)?.status === "cancelled");
+
+    expect(cleanFinal).not.toHaveBeenCalled();
+    expect(db().prepare(
+      "SELECT COUNT(*) AS count FROM usage_reservations WHERE learner_id = ? AND role = 'dictation_cleanup'",
+    ).get(learner.id)).toMatchObject({ count: 0 });
+    expect(reservationRows(learner.id)).toEqual([
+      expect.objectContaining({ units: 10, status: "settled", max_cost_micros: 625 }),
+    ]);
+    expect(registry.byId.get(sessionId)?.events).toEqual([]);
+    const unauthorizedPoll = await poll(sessionId);
+    expect(unauthorizedPoll.status).toBe(401);
+    expect(JSON.stringify(await unauthorizedPoll.json())).not.toContain("we need to move the meeting");
+  });
+
+  it("refuses an oversized provider transcript without truncating speech", async () => {
+    plan.finalText = "x".repeat(256 * 1024 + 1);
+    const { learner } = login("owner");
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await response.json();
+    mono = 1_000;
+    await sendAudio(sessionId, 0, new Uint8Array(1024));
+    await stop(sessionId, 0);
+    await waitFor(() => reservationRows(learner.id).some((row) => row.status === "unknown"));
+    expect(cleanFinal).not.toHaveBeenCalled();
+    const events = await (await poll(sessionId)).json();
+    expect(events.events.some((event: { type: string }) => event.type === "Final")).toBe(false);
+    expect(events.events.at(-1)).toMatchObject({ type: "Error", code: "provider_unavailable" });
+  });
+
+  it("keeps a final pending until normal close, then fails if the provider never closes", async () => {
+    vi.useFakeTimers();
+    plan.closeOnEnd = false;
+    const { learner } = login("owner");
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await response.json();
+    mono = 1_000;
+    await sendAudio(sessionId, 0, new Uint8Array(1024));
+    await stop(sessionId, 0);
+    await waitFor(() => sockets[0]!.sent.some((item) => item === JSON.stringify({ type: "endStream" })));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cleanFinal).not.toHaveBeenCalled();
+    expect(reservationRows(learner.id).some((row) => row.status === "settled")).toBe(false);
+    await vi.advanceTimersByTimeAsync(15_001);
+    vi.useRealTimers();
+    const events = await (await poll(sessionId)).json();
+    expect(events.events.some((event: { type: string; code?: string }) => event.type === "Error" && event.code === "provider_unavailable")).toBe(true);
+    expect(reservationRows(learner.id).some((row) => row.status === "unknown")).toBe(true);
+    expect(cleanFinal).not.toHaveBeenCalled();
+  });
+
+  it("suppresses delivery on cancel, and closes funding on AI disable, BYOK switch and session revocation", async () => {
+    const firstLogin = login("owner");
+    let response = await start(startInput({ maxDurationSeconds: 1800 }));
+    let { sessionId } = await response.json();
+    expect((await cancel(sessionId)).status).toBe(202);
+    expect(reservationRows(firstLogin.learner.id)).toEqual([
+      expect.objectContaining({ status: "unknown", units: 10 }),
+    ]);
+
+    const second = login("owner");
+    response = await start(startInput({ maxDurationSeconds: 1800 }));
+    ({ sessionId } = await response.json());
+    setAiEnabled(false, { db: db() });
+    expect((await sendAudio(sessionId, 0, new Uint8Array(1024))).status).toBe(503);
+    expect(reservationRows(second.learner.id)).toEqual([
+      expect.objectContaining({ status: "unknown", units: 10 }),
+    ]);
+
+    setAiEnabled(true, { db: db() });
+    const third = login("owner");
+    response = await start(startInput({ maxDurationSeconds: 1800 }));
+    ({ sessionId } = await response.json());
+    switchSessionToByok(third.sessionToken, { db: db() });
+    expect((await sendAudio(sessionId, 0, new Uint8Array(1024))).status).toBe(409);
+    expect(reservationRows(third.learner.id)).toEqual([
+      expect.objectContaining({ status: "unknown", units: 10 }),
+    ]);
+
+    const fourth = login("owner");
+    response = await start(startInput({ maxDurationSeconds: 1800 }));
+    ({ sessionId } = await response.json());
+    endSession(fourth.sessionToken, { db: db() });
+    sweepSpeechStreamSessions();
+    expect((await poll(sessionId)).status).toBe(401);
+    expect(reservationRows(fourth.learner.id)).toEqual([
+      expect.objectContaining({ status: "unknown", units: 10 }),
+    ]);
+    expect(cleanFinal).not.toHaveBeenCalled();
+  });
+
+  it("rechecks owner funding expiry before sending another paid audio frame", async () => {
+    const previous = process.env.OWNER_FUNDED_UNTIL;
+    process.env.OWNER_FUNDED_UNTIL = new Date(Date.now() + 250).toISOString();
+    try {
+      const { learner } = login("owner");
+      const response = await start(startInput({ maxDurationSeconds: 1800 }));
+      const { sessionId } = await response.json();
+      await new Promise((resolve) => setTimeout(resolve, 275));
+      const expired = await sendAudio(sessionId, 0, new Uint8Array(1024));
+      expect(expired.status).toBe(503);
+      expect(sockets[0]!.sent.filter((item) => typeof item !== "string")).toHaveLength(0);
+      expect(reservationRows(learner.id)).toEqual([
+        expect.objectContaining({ units: 10, status: "unknown", max_cost_micros: 625 }),
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env.OWNER_FUNDED_UNTIL;
+      else process.env.OWNER_FUNDED_UNTIL = previous;
+    }
+  });
+
+  it("bounds concurrent and retained process-local sessions", async () => {
+    const active: Array<{ sessionId: string; cookie: string }> = [];
+    for (let index = 0; index < 8; index++) {
+      login("owner");
+      const cookie = session.cookie!;
+      const response = await start(startInput({ maxDurationSeconds: 1800 }));
+      expect(response.status).toBe(201);
+      active.push({ sessionId: (await response.json()).sessionId, cookie });
+    }
+    login("owner");
+    expect((await start(startInput({ maxDurationSeconds: 1800 }))).status).toBe(429);
+    for (const item of active) {
+      session.cookie = item.cookie;
+      expect((await cancel(item.sessionId, cookieHeader(item.cookie))).status).toBe(202);
+    }
+
+    login("owner");
+    const first = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId: firstId } = await first.json();
+    expect((await cancel(firstId)).status).toBe(202);
+    for (let index = 0; index < 64; index++) {
+      const current = await start(startInput({ maxDurationSeconds: 1800 }));
+      expect(current.status).toBe(201);
+      const { sessionId } = await current.json();
+      expect((await cancel(sessionId)).status).toBe(202);
+    }
+    const registry = (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("gloss.speech.stream.registry.v1")] as {
+      byId: Map<string, unknown>;
+    };
+    expect(registry.byId.size).toBeLessThanOrEqual(72);
+    session.cookie = active[0]!.cookie;
+    expect((await poll(active[0]!.sessionId)).status).toBe(404);
+  });
+
+  it("preserves unacknowledged final text at capacity and rejects a new start before reserving", async () => {
+    const { learner } = login("owner");
+    const finals: string[] = [];
+    for (let index = 0; index < 72; index++) {
+      const response = await start(startInput({ maxDurationSeconds: 1800 }));
+      expect(response.status).toBe(201);
+      const { sessionId } = await response.json();
+      finals.push(sessionId);
+      expect((await stop(sessionId, -1)).status).toBe(202);
+      await waitFor(() => sockets[index]!.readyState === 3);
+      await waitFor(() => reservationRows(learner.id).filter((row) => row.status === "settled").length === index + 1);
+    }
+
+    const socketCount = sockets.length;
+    const reservationCount = reservationRows(learner.id).length;
+    const blocked = await start(startInput({ maxDurationSeconds: 1800 }));
+    expect(blocked.status).toBe(429);
+    expect(sockets).toHaveLength(socketCount);
+    expect(reservationRows(learner.id)).toHaveLength(reservationCount);
+    const delivered = await (await poll(finals[0]!)).json();
+    expect(delivered.events.some((event: { type: string }) => event.type === "Final")).toBe(true);
+  });
+
+  it("accepts a durable dispatch claim once and rejects copied or reused claims before connecting", async () => {
+    const { learner } = login("owner");
+    const streamId = crypto.randomUUID();
+    const config = getConfig();
+    const now = new Date();
+    const reservation = reserve({
+      learnerId: learner.id,
+      kind: "asrSeconds",
+      role: SPEECH_STREAM_ROLE,
+      requestId: `speech-stream:${streamId}:block:0`,
+      units: 10,
+      maxCostMicros: 625,
+    }, { db: db(), config, now });
+    const claim = claimSpeechStreamDispatch(reservation, streamId, { db: db(), config, now });
+    const base = {
+      sessionId: streamId,
+      learnerId: learner.id,
+      apiKey: "mock-key",
+      audioEncoding: "PCM_16KHZ" as const,
+      onEvent: vi.fn(),
+    };
+    const copied = { ...claim };
+    await expect(openMetaRealtimeSession({ ...base, initialClaim: copied }, {
+      createSocket: (url) => {
+        const socket = new FakeMetaSocket(url, {});
+        sockets.push(socket);
+        return socket;
+      },
+    })).rejects.toThrow(/claim is invalid/);
+    expect(sockets).toHaveLength(0);
+
+    const connection = await openMetaRealtimeSession({ ...base, initialClaim: claim }, {
+      createSocket: (url) => {
+        const socket = new FakeMetaSocket(url, {});
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    await expect(openMetaRealtimeSession({ ...base, initialClaim: claim }, {
+      createSocket: (url) => {
+        const socket = new FakeMetaSocket(url, {});
+        sockets.push(socket);
+        return socket;
+      },
+    })).rejects.toThrow(/claim is invalid/);
+    expect(sockets).toHaveLength(1);
+    connection.close();
+  });
+
+  it("never falls through to the runtime WebSocket when model mock mode is enabled", async () => {
+    const previous = process.env.GLOSSY_MODEL_MOCK;
+    const previousKey = process.env.META_API_KEY;
+    process.env.GLOSSY_MODEL_MOCK = "true";
+    process.env.META_API_KEY = "";
+    const webSocket = vi.fn(() => { throw new Error("network WebSocket must not be constructed"); });
+    vi.stubGlobal("WebSocket", webSocket);
+    try {
+      const { learner } = login("owner");
+      const response = await start(startInput({ maxDurationSeconds: 1800 }));
+      expect(response.status).toBe(201);
+      const { sessionId } = await response.json();
+      mono = 1_000;
+      await sendAudio(sessionId, 0, new Uint8Array(1024));
+      await stop(sessionId, 0);
+      await waitFor(() => cleanFinal.mock.calls.length === 1);
+      await waitFor(() => reservationRows(learner.id).some((row) => row.status === "settled"));
+      expect(webSocket).not.toHaveBeenCalled();
+      expect((await (await poll(sessionId)).json()).events.some((event: { rawText?: string }) => event.rawText === "Mocked dictation")).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.GLOSSY_MODEL_MOCK;
+      else process.env.GLOSSY_MODEL_MOCK = previous;
+      if (previousKey === undefined) delete process.env.META_API_KEY;
+      else process.env.META_API_KEY = previousKey;
+    }
+  });
+});

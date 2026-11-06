@@ -65,9 +65,9 @@ sessions and 300 audio seconds per UTC day. Operator funding expires at
 expiry, the action points to Settings so a visitor can use their own key.
 
 Before a model call, `reserve()` runs in one `BEGIN IMMEDIATE` transaction: it checks the kill switch, the learner quota and `reserved + actual + maxCost <= ceiling`, then inserts a reservation. `maxCost` is an upper bound from the bounded input size, the role's explicit
-`max_tokens`, and the configured price with a 1.25 safety margin, as defined in `src/server/models/prices.ts`. Audio is limited
-to 60 seconds per request. After the call, `settle()` lowers a charge only for a
-strictly positive provider-reported cost; missing or zero cost retains the bound. If the outcome is unknown (timeout, dropped connection), the reservation stays counted, because the provider may have done the work. Retries are new reservations.
+`max_tokens`, and the configured price with a 1.25 safety margin, as defined in `src/server/models/prices.ts`. Batch audio is limited
+to 60 seconds per request. Realtime dictation reserves audio in 10-second blocks before opening or extending its Meta stream; unknown, cancelled or disconnected blocks remain counted at their bound.
+After a call, `settle()` lowers a charge only for a strictly positive provider-reported cost; missing or zero cost retains the bound. Retries are new reservations.
 
 When the ceiling is reached or `AI_ENABLED=false`, cloud features report `ai_disabled` or `budget_exhausted` and the editor keeps working with local checks.
 
@@ -157,7 +157,7 @@ another provider or tier: a job whose tier cannot be served is refused.
 | Proofreading | fast |
 | Practice situations | fast |
 | Evaluation of learner answers | smart |
-| Dictation clean-up | smart |
+| Dictation clean-up | fast (`openai/gpt-oss-120b`, 2048 output tokens) |
 | Speech-to-text | Meta Muse Voice Transcribe (`meta/muse-voice-transcribe-1.0` for visitors) |
 
 The fast tier asks OpenRouter for strict `json_schema` output, low reasoning,
@@ -180,11 +180,51 @@ For end-to-end tests only, `GLOSSY_MODEL_MOCK=true` replaces the network call in
 (`src/server/models/mock-provider.ts`). Routing, reservations, parsing and error
 handling still run. It is off by default.
 
-BYOK uses OpenRouter with the visitor's key for both tiers and transcription.
-Speech requests use JSON `input_audio` with base64 WAV data. The adapters request
-providers that deny data collection; this routing preference is not a claim of
-independently verified zero retention. There is no fallback to operator-funded
-access when a visitor request fails.
+BYOK uses OpenRouter with the visitor's key for both tiers and batch
+transcription. Speech requests use JSON `input_audio` with base64 WAV data. The
+adapters request providers that deny data collection; this routing preference
+is not a claim of independently verified zero retention. There is no fallback
+to operator-funded access when a visitor request fails.
+
+## Realtime dictation
+
+The desktop bridges to Meta through same-origin HTTP routes. `POST
+/api/speech/stream` starts a session, sequenced binary `POST
+/api/speech/stream/{sessionId}/audio` requests carry raw mono PCM16, `GET
+/api/speech/stream/{sessionId}/events` long-polls `Ready`, cumulative `Partial`,
+`Final` and `Error` events, and `POST .../stop` or `.../cancel` ends the session.
+Stop names the last audio sequence; the server drains through it, sends Meta's
+`endStream` frame and reads through close code 1000. Cancel drops pending events.
+
+Only the Node server connects to `wss://api.meta.ai/v1/asr/realtime`. It sends
+`authorization.accessToken` in the first WebSocket JSON frame (never an HTTP
+Authorization header), uses `PUSH_TO_TALK` and `CUMULATIVE`, and accepts 16 or
+24 kHz PCM16. Provider partials replace one another; a final transcript is
+cleaned once after a normal close, with the raw transcript used when cleanup is
+unavailable. Existing `/api/speech/dictate` and `/api/speech/transcribe` batch
+routes remain available. BYOK uses the batch path because realtime through
+OpenRouter is not supported here.
+
+The stream role, `dictation_stream_asr`, has an audio-time cost bound rather
+than a token limit: Meta's realtime handshake exposes no output-token setting.
+At $0.18 per audio hour, the 1.25 safety factor reserves $0.000625 per 10
+seconds. Guests can request up to 300 seconds per session, capped by their
+remaining 300-second daily ASR quota; other hosted profiles can request up to
+1800 seconds, also capped by quota. The resulting maximum bounds are $0.01875
+and $0.1125. The transcript cleanup role separately reserves 2048 output
+tokens.
+
+Sessions, event cursors and audio queues live in a process-global registry so
+all Next route bundles in one Node process share them. A multi-process deployment
+needs sticky routing or a shared stream registry. The dictation service depends
+on a provider-neutral connection and event contract, implemented here by the
+Meta adapter. Each process holds at most 72 stream sessions total and allows at
+most eight active streams. New starts can evict cancelled, failed or
+acknowledged sessions to free a slot; an unacknowledged `Final` stays available
+until acknowledged or its ten-minute expiry. If no slot can be freed, start is
+rate limited before reserving budget. Each endpoint rechecks the learner
+session and origin; the server bounds frame size, audio lead, duration and
+pending events. Provider errors, keys and transcripts are never logged.
 
 ## Proofreading
 

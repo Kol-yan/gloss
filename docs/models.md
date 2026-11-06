@@ -1,22 +1,26 @@
 # Models: where each one is used and why
 
-gloss splits model work into two text tiers plus speech. A *role* (one kind of
-job, `src/server/models/roles.ts`) fixes its tier, its `max_tokens` and its
-sampling settings. The provider is chosen in `src/server/models/access.ts`,
-and nothing else in the code talks to a model provider.
+gloss splits model work into two text tiers plus speech. A *text role* (one kind
+of job, `src/server/models/roles.ts`) fixes its tier, `max_tokens` and sampling
+settings. Speech roles instead fix their audio-duration and price bounds; Meta's
+realtime protocol has no output-token setting. The provider is chosen in
+`src/server/models/access.ts`, and nothing else in the code talks to a model
+provider.
 
 | Job | Tier | Hosted model | Code |
 |---|---|---|---|
 | Judge a practice answer | smart | Muse Spark 1.3 (`muse-spark-1.3`) | `src/server/practice/evaluation.ts`, `attempts.ts` |
 | Tidy dictated text | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/dictation/service.ts` |
-| Speech-to-text | speech | Muse Voice Transcribe 1.0 (`muse-voice-transcribe-1.0`) | `src/server/models/meta-asr.ts` |
+| Batch speech-to-text | speech | Muse Voice Transcribe 1.0 (`muse-voice-transcribe-1.0`) | `src/server/models/meta-asr.ts` |
+| Realtime dictation | speech | Muse Voice Transcribe 1.0 (`muse-voice-transcribe-1.0`) | `src/server/models/meta-realtime-asr.ts` |
 | Flag sentences after a typing pause | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/detect` |
 | Proofread | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/proofread` |
 | Write a practice situation | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/situation.ts` |
 
 For invited learners, Muse Spark and Muse Voice Transcribe are called directly
-on the Meta API (`META_API_BASE_URL`). The fast tier is an open-weight model on
-the operator's OpenRouter account, not a Meta model. Operators can set
+on the Meta API (`META_API_BASE_URL` and the documented realtime WebSocket).
+The fast tier is an open-weight model on the operator's OpenRouter account, not
+a Meta model. Operators can set
 `OPENROUTER_FAST_MODEL` to another model or preset. Visitors who bring their
 own key use OpenRouter for everything (see [Visitor keys](#visitor-keys)).
 
@@ -42,9 +46,10 @@ as used when it was not, so this job runs on the stronger model.
 
 ## Fast tier: cleaning up dictation
 
-The editor's **Dictate** button records up to 60 seconds and sends it to
-`POST /api/speech/dictate`. First Muse Voice Transcribe produces the
-transcript, then `openai/gpt-oss-120b` via OpenRouter tidies it:
+The desktop **Dictate** action streams PCM audio through the server to Muse Voice
+Transcribe. After a final transcript and normal provider close, the server calls
+`cleanDictationFinal` once and `openai/gpt-oss-120b` via OpenRouter tidies it.
+The web batch route `POST /api/speech/dictate` remains available:
 
 - It may add punctuation and capitals, remove fillers (*um*, *uh*, filler
   *like*) and remove immediate repeats or restarts.
@@ -61,17 +66,30 @@ transcript, then `openai/gpt-oss-120b` via OpenRouter tidies it:
 
 ## Muse Voice Transcribe 1.0: speech
 
-It is used for spoken practice answers (`POST /api/speech/transcribe`) and for
-dictation.
+It is used for spoken practice answers (`POST /api/speech/transcribe`), batch
+dictation and realtime desktop dictation.
 
-- **One batch request per recording.** `PUSH_TO_TALK` mode returns the whole
-  transcript in one answer. An English language bias is sent as a hint and
-  does not force the language.
+- **Batch mode.** `POST /api/speech/transcribe` and `/api/speech/dictate` send
+  one complete WAV recording. `PUSH_TO_TALK` mode returns the whole transcript
+  in one answer. BYOK dictation uses this path after recording stops.
+- **Realtime mode.** The server opens one WebSocket per recording and sends the
+  documented handshake, raw PCM16 mono audio and `endStream` marker. It uses
+  `CUMULATIVE` partials (each replaces the last), then reads until close code
+  1000 before emitting one `Final` event. The API key is inside the server's
+  first handshake frame; it never reaches the desktop.
 - **Input.** The browser converts the recording to WAV (mono, 16-bit PCM,
   16 or 24 kHz, at most 60 seconds and 3 MB). The server checks the WAV before
   it reserves any money.
-- **Cost.** It is priced per minute of audio and reserved per second against
-  the learner's `asrSeconds` quota.
+- **Cost.** Meta charges $0.18 per audio hour. Realtime reservations use 10
+  seconds per block at 1.25 safety margin: $0.000625 per block, $0.01875 for
+  the guest 300-second maximum, or $0.1125 for the hosted 1800-second maximum.
+  The actual session limit is clamped to the learner's remaining `asrSeconds`
+  quota. Because realtime does not report billable cost, successful blocks
+  settle at their reserved bound; interrupted or uncertain blocks remain
+  charged at that bound.
+- **Role limit.** The Meta ASR protocol does not accept a token-output limit.
+  The realtime role is therefore bounded by duration and audio price. The
+  separate cleanup call uses 2,048 output tokens.
 - **Storage.** The audio stays in memory and is dropped. For practice, only the
   transcript and the duration are stored, and you confirm or edit the
   transcript before it is judged.
