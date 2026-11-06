@@ -178,6 +178,9 @@ pub fn run() {
             commands::dictation_status,
             commands::stop_dictation,
             commands::cancel_dictation,
+            commands::dictation_island_state,
+            commands::copy_dictation_text,
+            commands::dismiss_dictation_island,
             commands::suspend_shortcuts,
             commands::shortcut_pressed,
             commands::set_check_as_you_type,
@@ -203,10 +206,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building the gloss desktop app");
 
-    app.run(|_app, event| {
-        // Hiding the last window must not quit a tray app; only Quit does.
-        if let RunEvent::ExitRequested { code: None, api, .. } = event {
+    app.run(|app, event| match event {
+        RunEvent::ExitRequested { code: None, api, .. } => {
+            dictation::cancel(app);
             api.prevent_exit();
         }
+        RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit => {
+            dictation::cancel(app);
+        }
+        _ => {}
     });
 }

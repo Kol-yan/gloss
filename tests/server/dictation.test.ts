@@ -4,9 +4,13 @@ import { DictationResponse } from "@/shared/contracts";
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 
 import { POST as dictateRoute } from "@/app/api/speech/dictate/route";
+import { createByokSession } from "@/server/auth/byok";
+import { loadConfig } from "@/server/config";
+import { buildCleanupMessages, cleanDictationFinal, DICTATION_JSON_SCHEMA, parseCleanup } from "@/server/dictation/service";
 import { DICTATION_CLEANUP_ROLE, PROOFREAD_ROLE } from "@/server/models/roles";
-import { parseCleanup } from "@/server/dictation/service";
-import { chatReply, db, fetchMock, installApp, login, makeWav, sentBody, session } from "./helpers/app";
+import { estimateMaxCostMicros, textPrice } from "@/server/models/prices";
+import { chatReply, db, ENV, fetchMock, installApp, login, makeWav, sentBody, session } from "./helpers/app";
+import { TEST_BYOK_KEY } from "./helpers/budgeted-model-call";
 
 installApp();
 
@@ -41,13 +45,13 @@ describe("POST /api/speech/dictate", () => {
   it("transcribes with Meta, tidies the text on the fast tier and stores no text", async () => {
     const { learner } = login();
     fetchMock.mockResolvedValueOnce(asrReply(spoken));
-    fetchMock.mockResolvedValueOnce(chatReply({ text: "So we need to move the meeting to Friday." }));
+    fetchMock.mockResolvedValueOnce(chatReply({ text: "So we need to move the meeting to Friday you know." }));
 
     const response = await upload(makeWav({ seconds: 2 }));
 
     expect(response.status).toBe(200);
     expect(DictationResponse.parse(await response.json())).toEqual({
-      text: "So we need to move the meeting to Friday.",
+      text: "So we need to move the meeting to Friday you know.",
       rawText: spoken,
       cleaned: true,
       durationSeconds: 2,
@@ -109,6 +113,7 @@ describe("POST /api/speech/dictate", () => {
 describe("dictation clean-up role", () => {
   it("stays on the fast tier with a bounded output budget", () => {
     expect(DICTATION_CLEANUP_ROLE.tier).toBe("fast");
+    expect(DICTATION_CLEANUP_ROLE.model).toBe("openai/gpt-oss-120b");
     expect(DICTATION_CLEANUP_ROLE.maxTokens).toBeGreaterThanOrEqual(2048);
     expect(DICTATION_CLEANUP_ROLE.maxTokens).toBeLessThanOrEqual(PROOFREAD_ROLE.maxTokens);
   });
@@ -119,11 +124,106 @@ describe("parseCleanup", () => {
     expect(parseCleanup('{"text":"We met on Monday."}', "uh we met on monday")).toBe("We met on Monday.");
   });
 
-  it("rejects added, translated or changed words and malformed output", () => {
+  it("rejects removed negation, reordered names, changed numbers or names, and malformed output", () => {
     expect(parseCleanup('{"text":"We did not meet."}', "we met")).toBeNull();
     expect(parseCleanup('{"text":"We met twice."}', "we met")).toBeNull();
     expect(parseCleanup('{"text":"We met met."}', "we met")).toBeNull();
+    expect(parseCleanup('{"text":"Do ship today."}', "do not ship today")).toBeNull();
+    expect(parseCleanup('{"text":"Bob told Alice."}', "Alice told Bob")).toBeNull();
+    expect(parseCleanup('{"text":"Call Alice in room 241."}', "call Alice in room 214")).toBeNull();
+    expect(parseCleanup('{"text":"Call Carol."}', "call Alice")).toBeNull();
+    expect(parseCleanup('{"text":"We lost 5 2 today."}', "We lost -5.2% today")).toBeNull();
+    expect(parseCleanup('{"text":"Send 1,200.50 for 1/2."}', "Send $1,200.50 for 1/2")).toBeNull();
+    expect(parseCleanup('{"text":"The us office opens."}', "The US office opens")).toBeNull();
     expect(parseCleanup('{"text":"  "}', "we met")).toBeNull();
     expect(parseCleanup("We met.", "we met")).toBeNull();
+  });
+
+  it("removes only immediate repeated words or phrases", () => {
+    expect(parseCleanup('{"text":"I need to go now."}', "I need to I need to go now")).toBe("I need to go now.");
+    expect(parseCleanup('{"text":"Alice told Bob."}', "Alice told Alice told Bob")).toBeNull();
+    expect(parseCleanup('{"text":"Can you send me the link again, please?"}',
+      "can you um can you send me the link again please")).toBe("Can you send me the link again, please?");
+    expect(parseCleanup('{"text":"Alice told Bob."}', "Alice told um Alice told Bob")).toBeNull();
+    expect(parseCleanup('{"text":"Do not ship today."}', "Do not um do not ship today")).toBeNull();
+    expect(parseCleanup(
+      '{"text":"Tell him that I don\'t agree with the new plan."}',
+      "tell him that i don't i don't agree with the new plan",
+    )).toBeNull();
+    expect(parseCleanup('{"text":"I do not agree."}', "I do not not agree")).toBeNull();
+    expect(parseCleanup('{"text":"We met on Monday at 9:30."}', "uh we met on monday at 9:30")).toBe("We met on Monday at 9:30.");
+    expect(parseCleanup('{"text":"I know."}', "I know. um I know")).toBeNull();
+  });
+
+  it("rejects ambiguous discourse-word and restart deletions", () => {
+    expect(parseCleanup(
+      '{"text":"So the main problem is that the server is too slow in the evening."}',
+      "so like the main problem is that er the server is too slow in the evening",
+    )).toBeNull();
+    expect(parseCleanup(
+      '{"text":"The thing is, we don\'t have enough time for testing."}',
+      "you know the thing is we don't have enough time for testing",
+    )).toBeNull();
+    expect(parseCleanup(
+      '{"text":"I was really surprised because nobody told me about it."}',
+      "i was like really surprised because nobody told me about it",
+    )).toBeNull();
+    expect(parseCleanup(
+      '{"text":"I need to book a table for six people for Friday evening."}',
+      "i want to i need to book a table for six people for friday evening",
+    )).toBeNull();
+    expect(parseCleanup('{"text":"The kids slept twelve hours."}', "the kids slept like uh twelve hours")).toBeNull();
+    expect(parseCleanup(
+      '{"text":"The kids slept like twelve hours."}',
+      "the kids slept like uh twelve hours",
+    )).toBe("The kids slept like twelve hours.");
+  });
+});
+
+describe("final dictation cleanup routing", () => {
+  it("does not reserve or call a configured Spark fast route for hosted cleanup", async () => {
+    const { learner } = login();
+    const config = loadConfig({ ...ENV, OPENROUTER_FAST_MODEL: "meta/muse-spark-1.3" });
+
+    const cleaned = await cleanDictationFinal(
+      learner.id,
+      "We do not ship today",
+      { provider: "meta" },
+      { config, db: db(), now: new Date() },
+    );
+
+    expect(cleaned).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(db().prepare("SELECT * FROM usage_reservations WHERE learner_id = ?").all(learner.id)).toEqual([]);
+  });
+
+  it("uses gpt-oss and reserves its full output bound for BYOK even when hosted fast is overridden", async () => {
+    const { learner } = createByokSession({ db: db() });
+    const config = loadConfig({ ...ENV, OPENROUTER_FAST_MODEL: "meta/muse-spark-1.3" });
+    const transcript = "um hello";
+    fetchMock.mockResolvedValueOnce(chatReply({ text: "Hello." }));
+
+    const cleaned = await cleanDictationFinal(
+      learner.id,
+      transcript,
+      { provider: "openrouter", apiKey: TEST_BYOK_KEY },
+      { config, db: db(), now: new Date() },
+    );
+
+    expect(cleaned).toBe("Hello.");
+    expect(sentBody().model).toBe("openai/gpt-oss-120b");
+    expect(sentBody().max_tokens).toBe(2048);
+    const messages = buildCleanupMessages(transcript);
+    const inputChars = messages.reduce((total, message) => total + message.content.length, 0) +
+      JSON.stringify(DICTATION_JSON_SCHEMA).length;
+    const maxCost = estimateMaxCostMicros(
+      DICTATION_CLEANUP_ROLE.model,
+      inputChars,
+      DICTATION_CLEANUP_ROLE.maxTokens,
+      textPrice(DICTATION_CLEANUP_ROLE.model),
+    );
+    expect(
+      db().prepare("SELECT role, max_cost_micros, status FROM usage_reservations WHERE learner_id = ?").get(learner.id),
+    ).toEqual({ role: "dictation_cleanup", max_cost_micros: maxCost, status: "settled" });
   });
 });

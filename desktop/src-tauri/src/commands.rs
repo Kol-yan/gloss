@@ -58,11 +58,7 @@ pub fn save_shortcuts(app: AppHandle, check: String, dictation: String) -> Comma
     let dictation = dictation.trim().to_owned();
     let state = app.state::<AppState>();
     let previous = state.settings();
-    let next = Settings {
-        check_shortcut: check.trim().to_owned(),
-        dictation_shortcut: dictation,
-        ..previous
-    };
+    let next = Settings { check_shortcut: check.trim().to_owned(), dictation_shortcut: dictation, ..previous };
     save_shortcut_settings(&app, &state, next)?;
     Ok(state.overview())
 }
@@ -99,6 +95,21 @@ pub fn stop_dictation(app: AppHandle) -> crate::dictation_state::DictationStatus
 #[tauri::command]
 pub fn cancel_dictation(app: AppHandle) -> crate::dictation_state::DictationStatus {
     crate::dictation::cancel(&app)
+}
+
+#[tauri::command]
+pub fn dictation_island_state(app: AppHandle) -> Option<crate::island::IslandState> {
+    crate::island::view(&app)
+}
+
+#[tauri::command]
+pub fn copy_dictation_text(app: AppHandle, recording_id: u64) -> CommandResult<()> {
+    crate::island::copy_text(&app, recording_id)
+}
+
+#[tauri::command]
+pub fn dismiss_dictation_island(app: AppHandle, recording_id: u64) -> bool {
+    crate::dictation::dismiss_island(&app, recording_id)
 }
 
 fn save_shortcut_settings(app: &AppHandle, state: &AppState, next: Settings) -> CommandResult<()> {
@@ -212,6 +223,7 @@ pub fn shortcut_pressed(state: State<'_, AppState>) -> bool {
 #[tauri::command]
 pub fn suspend_shortcuts(app: AppHandle) -> CommandResult<()> {
     // The Option monitor already ignores events in this app's windows.
+    crate::dictation::cancel(&app);
     shortcuts::suspend(&app)
 }
 

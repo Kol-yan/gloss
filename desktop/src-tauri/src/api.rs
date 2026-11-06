@@ -11,10 +11,11 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use reqwest::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
-use reqwest::{StatusCode, redirect};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use reqwest::{RequestBuilder, StatusCode, redirect};
 use serde::{Deserialize, Serialize};
 use url::Url;
+use uuid::Uuid;
 
 use crate::credentials::looks_like_token;
 
@@ -80,6 +81,180 @@ pub struct DictationResponse {
     /// Punctuated, fillers removed, the learner's words unchanged; equal to
     /// the raw transcript when the clean-up step was unavailable.
     pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpeechStreamAudioEncoding {
+    #[serde(rename = "PCM_16KHZ")]
+    Pcm16Khz,
+    #[serde(rename = "PCM_24KHZ")]
+    Pcm24Khz,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechStreamErrorCode {
+    BatchTranscriptionRequired,
+    AiDisabled,
+    BudgetExhausted,
+    QuotaExceeded,
+    RateLimited,
+    InvalidAudio,
+    InvalidSequence,
+    DurationLimit,
+    AudioIncomplete,
+    ProviderUnavailable,
+    SessionExpired,
+    Internal,
+}
+
+impl SpeechStreamErrorCode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::BatchTranscriptionRequired => "batch_transcription_required",
+            Self::AiDisabled => "ai_disabled",
+            Self::BudgetExhausted => "budget_exhausted",
+            Self::QuotaExceeded => "quota_exceeded",
+            Self::RateLimited => "rate_limited",
+            Self::InvalidAudio => "invalid_audio",
+            Self::InvalidSequence => "invalid_sequence",
+            Self::DurationLimit => "duration_limit",
+            Self::AudioIncomplete => "audio_incomplete",
+            Self::ProviderUnavailable => "provider_unavailable",
+            Self::SessionExpired => "session_expired",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type")]
+pub enum SpeechStreamEvent {
+    Ready {
+        id: u64,
+        #[serde(rename = "recordingId")]
+        recording_id: String,
+        #[serde(rename = "audioEncoding")]
+        audio_encoding: SpeechStreamAudioEncoding,
+        #[serde(rename = "maxDurationSeconds")]
+        max_duration_seconds: u32,
+    },
+    Partial {
+        id: u64,
+        text: String,
+    },
+    Final {
+        id: u64,
+        text: String,
+        #[serde(rename = "rawText")]
+        raw_text: String,
+        cleaned: bool,
+        #[serde(rename = "durationSeconds")]
+        duration_seconds: f64,
+    },
+    Error {
+        id: u64,
+        code: SpeechStreamErrorCode,
+        message: String,
+    },
+}
+
+impl SpeechStreamEvent {
+    fn id(&self) -> u64 {
+        match self {
+            Self::Ready { id, .. } | Self::Partial { id, .. } | Self::Final { id, .. } | Self::Error { id, .. } => *id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpeechStreamEventsResponse {
+    pub events: Vec<SpeechStreamEvent>,
+    pub next_event_id: u64,
+}
+
+/// Local generation and server UUID are separate on purpose: UI callbacks
+/// are fenced by `generation`, while the HTTP bridge is addressed by UUID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpeechStreamSession {
+    generation: u64,
+    session_id: Uuid,
+    recording_id: Uuid,
+    max_duration_seconds: u32,
+}
+
+impl SpeechStreamSession {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn session_id(&self) -> Uuid {
+        self.session_id
+    }
+
+    pub fn recording_id(&self) -> Uuid {
+        self.recording_id
+    }
+
+    pub fn max_duration_seconds(&self) -> u32 {
+        self.max_duration_seconds
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeechStreamControlStatus {
+    Stopping,
+    Cancelled,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechStreamStartRequest {
+    recording_id: String,
+    audio_encoding: SpeechStreamAudioEncoding,
+    max_duration_seconds: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechStreamStartResponse {
+    session_id: String,
+    recording_id: String,
+    audio_encoding: SpeechStreamAudioEncoding,
+    max_duration_seconds: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechStreamAudioResponse {
+    accepted_through: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechStreamStopRequest {
+    last_audio_sequence: i64,
+}
+
+#[derive(Deserialize)]
+struct SpeechStreamControlResponse {
+    status: SpeechStreamControlStatus,
+}
+
+#[derive(Deserialize)]
+struct SpeechStreamEventsWireResponse {
+    events: Vec<SpeechStreamEvent>,
+    #[serde(rename = "nextEventId")]
+    next_event_id: u64,
+}
+
+#[derive(Deserialize)]
+struct SpeechStreamHttpErrorBody {
+    #[serde(rename = "type")]
+    kind: String,
+    code: SpeechStreamErrorCode,
+    message: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -176,6 +351,13 @@ const USER_AGENT: &str = concat!("gloss-desktop/", env!("CARGO_PKG_VERSION"));
 // Model calls can take a while; the server bounds them itself.
 const MODEL_TIMEOUT: Duration = Duration::from_secs(90);
 const QUICK_TIMEOUT: Duration = Duration::from_secs(15);
+const STREAM_POLL_TIMEOUT: Duration = Duration::from_secs(25);
+const STREAM_RESPONSE_LIMIT: usize = 1024 * 1024;
+const STREAM_AUDIO_FRAME_LIMIT: usize = 16 * 1024;
+const STREAM_SEQUENCE_LIMIT: u64 = 100_000;
+const STREAM_POLL_WAIT_MS: u64 = 20_000;
+const MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
+const MAX_STREAM_ERROR_MESSAGE_BYTES: usize = 256;
 
 impl Client {
     pub fn new() -> Self {
@@ -321,6 +503,170 @@ impl Client {
         parse(response).await
     }
 
+    /// Opens one hosted realtime recording. The UUID is generated here and
+    /// never derived from the local UI generation counter.
+    pub async fn start_speech_stream(
+        &self,
+        session: &Session,
+        generation: u64,
+        max_duration_seconds: u32,
+    ) -> ApiResult<SpeechStreamSession> {
+        if !matches!(max_duration_seconds, 300 | 900 | 1800) {
+            return Err(ApiError::BadResponse);
+        }
+        let recording_id = Uuid::new_v4();
+        let recording_id_text = recording_id.hyphenated().to_string();
+        let request = SpeechStreamStartRequest {
+            recording_id: recording_id_text.clone(),
+            audio_encoding: SpeechStreamAudioEncoding::Pcm16Khz,
+            max_duration_seconds,
+        };
+        let url = speech_stream_url(session, None, None)?;
+        let request = with_stream_headers(self.http.post(url), session)?.json(&request).timeout(QUICK_TIMEOUT);
+        let response = request.send().await.map_err(|_| ApiError::Network)?;
+        let response: SpeechStreamStartResponse = parse_speech_response(response, StatusCode::CREATED).await?;
+        let session_id = Uuid::parse_str(&response.session_id).map_err(|_| ApiError::BadResponse)?;
+        if session_id.hyphenated().to_string() != response.session_id.to_ascii_lowercase()
+            || response.recording_id != recording_id_text
+            || response.audio_encoding != SpeechStreamAudioEncoding::Pcm16Khz
+            || response.max_duration_seconds == 0
+            || response.max_duration_seconds > max_duration_seconds
+        {
+            return Err(ApiError::BadResponse);
+        }
+        Ok(SpeechStreamSession {
+            generation,
+            session_id,
+            recording_id,
+            max_duration_seconds: response.max_duration_seconds,
+        })
+    }
+
+    /// Sends exactly one ordered PCM16LE frame. This method never retries a
+    /// request: a lost acknowledgment fails the recording closed.
+    pub async fn send_speech_audio(
+        &self,
+        session: &Session,
+        stream: &SpeechStreamSession,
+        sequence: u64,
+        pcm16_le: &[u8],
+    ) -> ApiResult<u64> {
+        if sequence > STREAM_SEQUENCE_LIMIT
+            || pcm16_le.is_empty()
+            || pcm16_le.len() % 2 != 0
+            || pcm16_le.len() > STREAM_AUDIO_FRAME_LIMIT
+        {
+            return Err(ApiError::BadResponse);
+        }
+        let url = speech_stream_url(session, Some(stream), Some("audio"))?;
+        let request = with_stream_headers(self.http.post(url), session)?
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .header(CONTENT_LENGTH, pcm16_le.len().to_string())
+            .header("X-Audio-Sequence", sequence.to_string())
+            .body(pcm16_le.to_vec())
+            .timeout(QUICK_TIMEOUT);
+        let response = request.send().await.map_err(|_| ApiError::Network)?;
+        let response: SpeechStreamAudioResponse = parse_speech_response(response, StatusCode::ACCEPTED).await?;
+        if response.accepted_through != sequence {
+            return Err(ApiError::BadResponse);
+        }
+        Ok(response.accepted_through)
+    }
+
+    /// Polls one bounded event response. Partials are cumulative replacements;
+    /// callers should replace their displayed text with the newest Partial.
+    pub async fn poll_speech_events(
+        &self,
+        session: &Session,
+        stream: &SpeechStreamSession,
+        after: u64,
+    ) -> ApiResult<SpeechStreamEventsResponse> {
+        if after > MAX_SAFE_INTEGER {
+            return Err(ApiError::BadResponse);
+        }
+        let mut url = speech_stream_url(session, Some(stream), Some("events"))?;
+        url.query_pairs_mut()
+            .append_pair("after", &after.to_string())
+            .append_pair("waitMs", &STREAM_POLL_WAIT_MS.to_string());
+        let request = with_stream_headers(self.http.get(url), session)?.timeout(STREAM_POLL_TIMEOUT);
+        let response = request.send().await.map_err(|_| ApiError::Network)?;
+        let wire: SpeechStreamEventsWireResponse = parse_speech_response(response, StatusCode::OK).await?;
+        let mut previous = after;
+        for event in &wire.events {
+            let id = event.id();
+            if id <= previous || id > MAX_SAFE_INTEGER {
+                return Err(ApiError::BadResponse);
+            }
+            if let SpeechStreamEvent::Ready { recording_id, audio_encoding, max_duration_seconds, .. } = event
+                && (recording_id != &stream.recording_id.hyphenated().to_string()
+                    || *audio_encoding != SpeechStreamAudioEncoding::Pcm16Khz
+                    || *max_duration_seconds != stream.max_duration_seconds)
+            {
+                return Err(ApiError::BadResponse);
+            }
+            if let SpeechStreamEvent::Final { duration_seconds, .. } = event
+                && (!duration_seconds.is_finite() || *duration_seconds < 0.0)
+            {
+                return Err(ApiError::BadResponse);
+            }
+            if let SpeechStreamEvent::Error { message, .. } = event
+                && (message.trim().is_empty() || message.len() > MAX_STREAM_ERROR_MESSAGE_BYTES)
+            {
+                return Err(ApiError::BadResponse);
+            }
+            previous = id;
+        }
+        if wire.next_event_id != previous || wire.next_event_id > MAX_SAFE_INTEGER {
+            return Err(ApiError::BadResponse);
+        }
+        Ok(SpeechStreamEventsResponse { events: wire.events, next_event_id: wire.next_event_id })
+    }
+
+    /// Seals audio delivery after all acknowledged frames. `-1` means there
+    /// were no audio frames. Poll for Final/Error after this returns.
+    pub async fn stop_speech_stream(
+        &self,
+        session: &Session,
+        stream: &SpeechStreamSession,
+        last_audio_sequence: i64,
+    ) -> ApiResult<SpeechStreamControlStatus> {
+        if !(-1..=STREAM_SEQUENCE_LIMIT as i64).contains(&last_audio_sequence) {
+            return Err(ApiError::BadResponse);
+        }
+        let url = speech_stream_url(session, Some(stream), Some("stop"))?;
+        let response = with_stream_headers(self.http.post(url), session)?
+            .json(&SpeechStreamStopRequest { last_audio_sequence })
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        let response: SpeechStreamControlResponse = parse_speech_response(response, StatusCode::ACCEPTED).await?;
+        if response.status != SpeechStreamControlStatus::Stopping {
+            return Err(ApiError::BadResponse);
+        }
+        Ok(response.status)
+    }
+
+    /// Cancels a stream in a separate request; callers can dispatch this while
+    /// an audio send or event poll is still in flight.
+    pub async fn cancel_speech_stream(
+        &self,
+        session: &Session,
+        stream: &SpeechStreamSession,
+    ) -> ApiResult<SpeechStreamControlStatus> {
+        let url = speech_stream_url(session, Some(stream), Some("cancel"))?;
+        let response = with_stream_headers(self.http.post(url), session)?
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        let response: SpeechStreamControlResponse = parse_speech_response(response, StatusCode::ACCEPTED).await?;
+        if response.status != SpeechStreamControlStatus::Cancelled {
+            return Err(ApiError::BadResponse);
+        }
+        Ok(response.status)
+    }
+
     /// Ends the session on the server. The access routes accept only an empty
     /// JSON object.
     pub async fn sign_out(&self, session: &Session) -> ApiResult<()> {
@@ -334,6 +680,87 @@ impl Client {
             .await
             .map_err(|_| ApiError::Network)?;
         parse::<serde_json::Value>(response).await.map(|_| ())
+    }
+}
+
+fn speech_stream_url(session: &Session, stream: Option<&SpeechStreamSession>, suffix: Option<&str>) -> ApiResult<Url> {
+    if !matches!(session.server.scheme(), "http" | "https") {
+        return Err(ApiError::BadResponse);
+    }
+    let mut url =
+        if stream.is_some() { session.url("api/speech/stream/")? } else { session.url("api/speech/stream")? };
+    if let Some(stream) = stream {
+        let id = stream.session_id.hyphenated().to_string();
+        let mut segments = url.path_segments_mut().map_err(|_| ApiError::BadResponse)?;
+        segments.pop_if_empty().push(&id);
+        if let Some(suffix) = suffix {
+            segments.push(suffix);
+        }
+    }
+    if url.origin() != session.server.origin() {
+        return Err(ApiError::BadResponse);
+    }
+    Ok(url)
+}
+
+fn with_stream_headers(request: RequestBuilder, session: &Session) -> ApiResult<RequestBuilder> {
+    let cookie = session.cookie()?;
+    if !matches!(session.server.scheme(), "http" | "https") {
+        return Err(ApiError::BadResponse);
+    }
+    Ok(request.header(COOKIE, cookie).header("Origin", session.server.origin().ascii_serialization()))
+}
+
+async fn parse_speech_response<T: for<'de> Deserialize<'de>>(
+    response: reqwest::Response,
+    expected_status: StatusCode,
+) -> ApiResult<T> {
+    let status = response.status();
+    let bytes = read_bounded_speech_body(response).await?;
+    if status != expected_status {
+        if status.is_success() {
+            return Err(ApiError::BadResponse);
+        }
+        return Err(speech_error_from_body(status, &bytes));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| ApiError::BadResponse)
+}
+
+async fn read_bounded_speech_body(mut response: reqwest::Response) -> ApiResult<Vec<u8>> {
+    if response.content_length().is_some_and(|length| length > STREAM_RESPONSE_LIMIT as u64) {
+        return Err(ApiError::BadResponse);
+    }
+    let capacity = response.content_length().unwrap_or(0).min(STREAM_RESPONSE_LIMIT as u64) as usize;
+    let mut body = Vec::with_capacity(capacity);
+    while let Some(chunk) = response.chunk().await.map_err(|_| ApiError::Network)? {
+        if body.len().saturating_add(chunk.len()) > STREAM_RESPONSE_LIMIT {
+            return Err(ApiError::BadResponse);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn speech_error_from_body(status: StatusCode, body: &[u8]) -> ApiError {
+    if let Ok(parsed) = serde_json::from_slice::<SpeechStreamHttpErrorBody>(body)
+        && parsed.kind == "Error"
+        && !parsed.message.trim().is_empty()
+        && parsed.message.len() <= MAX_STREAM_ERROR_MESSAGE_BYTES
+    {
+        return ApiError::Server { code: parsed.code.as_str().into(), message: parsed.message };
+    }
+    if let Ok(parsed) = serde_json::from_slice::<ApiErrorBody>(body)
+        && !parsed.error.code.is_empty()
+        && parsed.error.code.len() <= 64
+        && !parsed.error.message.trim().is_empty()
+        && parsed.error.message.len() <= MAX_STREAM_ERROR_MESSAGE_BYTES
+    {
+        return ApiError::Server { code: parsed.error.code, message: parsed.error.message };
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        ApiError::Server { code: "unauthorized".into(), message: String::new() }
+    } else {
+        ApiError::BadResponse
     }
 }
 
@@ -428,6 +855,61 @@ mod tests {
     use super::*;
 
     const TOKEN: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123-_Q";
+
+    struct StubRequest {
+        line: String,
+        headers: HashMap<String, String>,
+        body: Vec<u8>,
+    }
+
+    fn read_stub_request(stream: &mut std::net::TcpStream) -> StubRequest {
+        use std::io::Read;
+
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut bytes = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let header_end = loop {
+            let read = stream.read(&mut buffer).unwrap();
+            assert!(read > 0, "client closed before sending a request");
+            bytes.extend_from_slice(&buffer[..read]);
+            assert!(bytes.len() <= 2 * 1024 * 1024, "request exceeded fixture bound");
+            if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                break end;
+            }
+        };
+        let header_text = std::str::from_utf8(&bytes[..header_end]).unwrap();
+        let mut lines = header_text.split("\r\n");
+        let line = lines.next().unwrap().to_owned();
+        let headers: HashMap<String, String> = lines
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+            .collect();
+        let content_length = headers.get("content-length").map_or(0, |value| value.parse::<usize>().unwrap());
+        let body_start = header_end + 4;
+        let expected_length = body_start + content_length;
+        while bytes.len() < expected_length {
+            let read = stream.read(&mut buffer).unwrap();
+            assert!(read > 0, "client closed before completing the request body");
+            bytes.extend_from_slice(&buffer[..read]);
+            assert!(bytes.len() <= 2 * 1024 * 1024, "request exceeded fixture bound");
+        }
+        StubRequest { line, headers, body: bytes[body_start..expected_length].to_vec() }
+    }
+
+    fn write_stub_response(stream: &mut std::net::TcpStream, status: &str, body: &str) {
+        use std::io::Write;
+
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    }
+
+    fn test_session(server: Url) -> Session {
+        Session { server, token: TOKEN.into(), cookie_name: SESSION_COOKIE.into(), owned: true }
+    }
 
     #[test]
     fn reads_the_session_cookie() {
@@ -551,10 +1033,14 @@ mod tests {
                     assert!(request.len() <= 8192, "request exceeded the fixture limit");
                     if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
                         let headers = std::str::from_utf8(&request[..end]).unwrap();
-                        let length = headers.lines().find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap())
-                        }).expect("request content length");
+                        let length = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().unwrap())
+                            })
+                            .expect("request content length");
                         break (end + 4, length);
                     }
                 };
@@ -679,7 +1165,11 @@ mod tests {
                         "{}",
                     )
                 } else if stale {
-                    ("401 Unauthorized", "content-type: application/json", "{\"error\":{\"code\":\"unauthorized\",\"message\":\"nope\"}}")
+                    (
+                        "401 Unauthorized",
+                        "content-type: application/json",
+                        "{\"error\":{\"code\":\"unauthorized\",\"message\":\"nope\"}}",
+                    )
                 } else {
                     (
                         "200 OK",
@@ -687,8 +1177,10 @@ mod tests {
                         "{\"learner\":{\"displayName\":\"Guest\"},\"accessMode\":\"hosted\",\"aiEnabled\":true,\"quotas\":{}}",
                     )
                 };
-                let response =
-                    format!("HTTP/1.1 {status}\r\n{headers}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                let response = format!(
+                    "HTTP/1.1 {status}\r\n{headers}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
                 let _ = stream.write_all(response.as_bytes());
             }
         });
@@ -708,10 +1200,7 @@ mod tests {
         };
         tauri::async_runtime::block_on(async {
             let refused = client.me(&stale).await.err();
-            assert!(
-                refused.as_ref().is_none_or(|error| error.is_unauthorized()),
-                "stale session answered {refused:?}"
-            );
+            assert!(refused.as_ref().is_none_or(|error| error.is_unauthorized()), "stale session answered {refused:?}");
             // The same requests the app makes to recover.
             let created = client.create_guest(&server).await;
             assert!(created.is_ok(), "guest creation answered {created:?}");
@@ -737,5 +1226,230 @@ mod tests {
         let parsed: MeResponse = serde_json::from_str(me).unwrap();
         assert_eq!(parsed.learner.display_name, "Judges 1");
         assert_eq!(parsed.quotas["asrSeconds"].used, 12.5);
+    }
+
+    #[test]
+    fn speech_stream_lifecycle_sends_same_origin_auth_sequences_and_contract_events() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server_origin = server.origin().ascii_serialization();
+        let worker = std::thread::spawn(move || {
+            let mut requests: Vec<StubRequest> = Vec::new();
+            let stream_id = "e1c3df74-c8af-4ea4-9358-a3ab417729c0";
+            for step in 0..6 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = read_stub_request(&mut socket);
+                let body = match step {
+                    0 => {
+                        assert_eq!(request.line, "POST /api/speech/stream HTTP/1.1");
+                        let start: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                        let recording = start["recordingId"].as_str().unwrap();
+                        assert!(Uuid::parse_str(recording).is_ok());
+                        assert_eq!(start["audioEncoding"], "PCM_16KHZ");
+                        assert_eq!(start["maxDurationSeconds"], 900);
+                        assert!(start.get("generation").is_none());
+                        format!(
+                            "{{\"sessionId\":\"{stream_id}\",\"recordingId\":\"{recording}\",\"audioEncoding\":\"PCM_16KHZ\",\"maxDurationSeconds\":300}}"
+                        )
+                    }
+                    1 => {
+                        assert!(request.line.starts_with(&format!("POST /api/speech/stream/{stream_id}/audio ")));
+                        assert_eq!(request.headers.get("x-audio-sequence").map(String::as_str), Some("0"));
+                        assert_eq!(
+                            request.headers.get("content-type").map(String::as_str),
+                            Some("application/octet-stream")
+                        );
+                        assert_eq!(
+                            request.headers.get("content-length").unwrap().parse::<usize>().unwrap(),
+                            request.body.len()
+                        );
+                        assert_eq!(
+                            request.body,
+                            [1i16, -2i16, 3i16, -4i16].into_iter().flat_map(i16::to_le_bytes).collect::<Vec<_>>()
+                        );
+                        r#"{"acceptedThrough":0}"#.into()
+                    }
+                    2 => {
+                        assert!(request.line.starts_with(&format!("POST /api/speech/stream/{stream_id}/stop ")));
+                        let stop: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                        assert_eq!(stop["lastAudioSequence"], 0);
+                        r#"{"status":"stopping"}"#.into()
+                    }
+                    3 => {
+                        assert!(
+                            request.line.starts_with(&format!(
+                                "GET /api/speech/stream/{stream_id}/events?after=0&waitMs=20000 "
+                            ))
+                        );
+                        let start_body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+                        let recording = start_body["recordingId"].as_str().unwrap();
+                        format!(
+                            "{{\"events\":[{{\"id\":1,\"type\":\"Ready\",\"recordingId\":\"{recording}\",\"audioEncoding\":\"PCM_16KHZ\",\"maxDurationSeconds\":300}},{{\"id\":2,\"type\":\"Partial\",\"text\":\"hello\"}}],\"nextEventId\":2}}"
+                        )
+                    }
+                    4 => {
+                        assert!(
+                            request.line.starts_with(&format!(
+                                "GET /api/speech/stream/{stream_id}/events?after=2&waitMs=20000 "
+                            ))
+                        );
+                        r#"{"events":[{"id":3,"type":"Partial","text":"hello world"},{"id":4,"type":"Final","text":"Hello, world.","rawText":"hello world","cleaned":true,"durationSeconds":1.2}],"nextEventId":4}"#.into()
+                    }
+                    _ => {
+                        assert!(request.line.starts_with(&format!("POST /api/speech/stream/{stream_id}/cancel ")));
+                        r#"{"status":"cancelled"}"#.into()
+                    }
+                };
+                write_stub_response(
+                    &mut socket,
+                    if step == 0 {
+                        "201 Created"
+                    } else if step == 1 || step == 2 || step == 5 {
+                        "202 Accepted"
+                    } else {
+                        "200 OK"
+                    },
+                    &body,
+                );
+                requests.push(request);
+            }
+            requests
+        });
+
+        let session = test_session(server.clone());
+        let client = Client::new();
+        let requests = tauri::async_runtime::block_on(async {
+            let stream = client.start_speech_stream(&session, 42, 900).await.unwrap();
+            assert_eq!(stream.generation(), 42);
+            assert_eq!(stream.max_duration_seconds(), 300);
+            assert_ne!(stream.recording_id().to_string(), "42");
+            let bytes: Vec<u8> = [1i16, -2i16, 3i16, -4i16].into_iter().flat_map(i16::to_le_bytes).collect();
+            assert_eq!(client.send_speech_audio(&session, &stream, 0, &bytes).await.unwrap(), 0);
+            assert_eq!(
+                client.stop_speech_stream(&session, &stream, 0).await.unwrap(),
+                SpeechStreamControlStatus::Stopping
+            );
+            let first = client.poll_speech_events(&session, &stream, 0).await.unwrap();
+            assert_eq!(first.next_event_id, 2);
+            assert!(matches!(first.events[0], SpeechStreamEvent::Ready { id: 1, .. }));
+            assert!(matches!(first.events[1], SpeechStreamEvent::Partial { id: 2, ref text } if text == "hello"));
+            let second = client.poll_speech_events(&session, &stream, first.next_event_id).await.unwrap();
+            assert_eq!(second.next_event_id, 4);
+            assert!(
+                matches!(second.events[0], SpeechStreamEvent::Partial { id: 3, ref text } if text == "hello world")
+            );
+            match &second.events[1] {
+                SpeechStreamEvent::Final { id: 4, text, raw_text, cleaned, duration_seconds } => {
+                    assert_eq!(text, "Hello, world.");
+                    assert_eq!(raw_text, "hello world");
+                    assert!(*cleaned);
+                    assert_eq!(*duration_seconds, 1.2);
+                }
+                other => panic!("unexpected final event {other:?}"),
+            }
+            assert_eq!(
+                client.cancel_speech_stream(&session, &stream).await.unwrap(),
+                SpeechStreamControlStatus::Cancelled
+            );
+            stream
+        });
+        assert_eq!(requests.generation(), 42);
+        let requests = worker.join().unwrap();
+        assert_eq!(requests.len(), 6);
+        for request in &requests {
+            assert_eq!(
+                request.headers.get("cookie").map(String::as_str),
+                Some(format!("{SESSION_COOKIE}={TOKEN}").as_str())
+            );
+            assert_eq!(request.headers.get("origin").map(String::as_str), Some(server_origin.as_str()));
+            assert!(!request.headers.contains_key("authorization"));
+            assert!(!request.headers.contains_key("x-api-key"));
+        }
+        assert!(requests[3].line.contains("waitMs=20000"));
+    }
+
+    #[test]
+    fn speech_stream_rejects_redirects_without_forwarding_the_session_cookie() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        let redirect_target = TcpListener::bind("127.0.0.1:0").unwrap();
+        redirect_target.set_nonblocking(true).unwrap();
+        let target_origin = format!("http://{}", redirect_target.local_addr().unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_stub_request(&mut socket);
+            assert!(request.headers.contains_key("cookie"));
+            write!(
+                socket,
+                "HTTP/1.1 302 Found\r\nlocation: {target_origin}/sink\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let client = Client::new();
+        let session = test_session(server);
+        let result = tauri::async_runtime::block_on(client.start_speech_stream(&session, 1, 300));
+        assert!(matches!(result, Err(ApiError::BadResponse)));
+        worker.join().unwrap();
+        assert!(matches!(redirect_target.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+    }
+
+    #[test]
+    fn speech_stream_response_body_is_bounded_and_event_order_is_checked() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_stub_request(&mut socket);
+            assert_eq!(request.line, "POST /api/speech/stream HTTP/1.1");
+            write!(
+                socket,
+                "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let body = vec![b'x'; STREAM_RESPONSE_LIMIT + 1];
+            write!(socket, "{:x}\r\n", body.len()).unwrap();
+            socket.write_all(&body).unwrap();
+            socket.write_all(b"\r\n0\r\n\r\n").unwrap();
+        });
+        let client = Client::new();
+        let session = test_session(server);
+        assert!(matches!(
+            tauri::async_runtime::block_on(client.start_speech_stream(&session, 8, 300)),
+            Err(ApiError::BadResponse)
+        ));
+        worker.join().unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_stub_request(&mut socket);
+            assert!(request.line.starts_with("GET /api/speech/stream/"));
+            write_stub_response(
+                &mut socket,
+                "200 OK",
+                r#"{"events":[{"id":2,"type":"Partial","text":"new"},{"id":1,"type":"Partial","text":"old"}],"nextEventId":1}"#,
+            );
+        });
+        let session = test_session(server);
+        let stream = SpeechStreamSession {
+            generation: 8,
+            session_id: Uuid::parse_str("e1c3df74-c8af-4ea4-9358-a3ab417729c0").unwrap(),
+            recording_id: Uuid::parse_str("4b0aa3bf-7b78-43f4-b555-33e5b3de1d2c").unwrap(),
+            max_duration_seconds: 300,
+        };
+        assert!(matches!(
+            tauri::async_runtime::block_on(client.poll_speech_events(&session, &stream, 0)),
+            Err(ApiError::BadResponse)
+        ));
+        worker.join().unwrap();
     }
 }

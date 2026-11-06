@@ -36,8 +36,28 @@ describe("bench datasets", () => {
       const result = ADAPTERS.proofread.judge(item, JSON.stringify({ corrections, improvements: [] }));
       expect(result.role === "proofread" && result.score?.itemCorrect, item.id).toBe(true);
     }
+    const conservativeDictationGoldExceptions = new Map([
+      ["dict-005", "like could be discourse filler or a content word"],
+      ["dict-009", "the expected cleanup removes one occurrence of a protected negation"],
+      ["dict-012", "the first I want to clause may carry meaning as a restart"],
+      ["dict-013", "you know may convey knowledge rather than act as a filler"],
+      ["dict-022", "like may carry quotative or comparison meaning"],
+    ]);
     for (const item of await loadDataset("dictation")) {
       const result = ADAPTERS.dictation.judge(item, JSON.stringify({ text: item.expected }));
+      const ambiguity = conservativeDictationGoldExceptions.get(item.id);
+      if (ambiguity) {
+        expect(result.role === "dictation" && !result.appAccepted, `${item.id}: conservative guard rejects ambiguous gold (${ambiguity})`).toBe(true);
+        const raw = ADAPTERS.dictation.judge(item, JSON.stringify({ text: item.transcript }));
+        expect(raw.role === "dictation" && raw.appAccepted, `${item.id}: raw transcript remains acceptable`).toBe(true);
+        if (item.id === "dict-012") {
+          const retainedRestart = item.accept?.find((answer) => answer.includes("I want to"));
+          expect(retainedRestart, "dict-012: expected a key variant that retains I want to").toBeDefined();
+          const accepted = ADAPTERS.dictation.judge(item, JSON.stringify({ text: retainedRestart }));
+          expect(accepted.role === "dictation" && accepted.appAccepted, "dict-012: retained restart variant is acceptable").toBe(true);
+        }
+        continue;
+      }
       expect(result.role === "dictation" && result.appAccepted && result.score?.wordsPreserved && result.score.exact, item.id).toBe(true);
     }
   });
