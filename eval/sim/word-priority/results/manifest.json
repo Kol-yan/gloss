@@ -1,0 +1,28 @@
+{
+  "head": "4991f4be9613c4ddde785690343f735aa54b7432",
+  "branch": "next",
+  "sourceSha256": {
+    "src/server/learning/priority/engine.ts": "57397af4884beebdf9972fcecc949e15854c028f1bc011f27de9ed6d39a9bb68",
+    "src/server/learning/priority/scheduler.ts": "fc8b9686f7a8abb0d9fb002b866cfde6463d211ec09be7ca333344668852e608",
+    "src/server/learning/priority/rules.ts": "cbcc44cf2b700fae57156542d7e52010f08052cd1942ba68bbb2d66edcf6d2dc",
+    "src/server/learning/priority/intake.ts": "41f2a4f679373830c7749fd26e492cc0ca46cddf15403519b11d22036bdaca4d",
+    "src/server/learning/priority/types.ts": "80fdd8a336a9b7b720f094ec75f7cb681c39bccdb71d00c1ed81c739738220a8",
+    "src/server/learning/onboarding/word-check.ts": "a3597a0023249576304e92d1a680454f7e36c6a4a59afb713a5b7fe98faea1bd",
+    "src/server/practice/sessions.ts": "5588f0a47d6e6fbb4b588a6795570f948775edf6ac1829232078f1289ba1a8aa",
+    "src/server/practice/word-source.ts": "965c41fdf6534c3948b9265f060dcf91d3133c1b4073bc8d1c624d5db3007086",
+    "src/server/practice/checking.ts": "3f55fa45b41ff639b06f0a6652eb32e574616dac4c859bb3a02f56183d918bb9",
+    "src/server/practice/exercise-pool.ts": "19bd181cd160ff5fd66f67fb3fb97e32517796a2e9f0bb1a314397db4bb3e8e8",
+    "src/server/learning/starter/entries-data.ts": "881f3155b276c61218db3fd4c2f72c4c2fb20edec6db254ca9b33216966197d8",
+    "eval/sim/word-priority/priority.sim.test.ts": "d56913d1601a146fbe1e58f04002dea6c9138162d5ef086f9abdfb6437bf7468",
+    "eval/sim/word-priority/vitest.config.mts": "2b36861744f5a59457b086bba97eaa5cc12cdd6992b872c1a3637a8c1278338c"
+  },
+  "artifactSha256": {
+    "MEASUREMENTS.md": "acab7871957256f7e4d46f28a6c4f92c02b63be3d94b6047e276dda09d3ffdfe",
+    "TABLES.md": "f1cfdd6a68d0b630c4a3a8813d70bb2059cf2af9958478ebb59e1bd2c79dcada",
+    "answers.csv": "34928db9c4ebae82e3b71cd0e3dbe4fc5258e5bbd504bdab0121277909da5ce9",
+    "reproducibility.json": "c98360bb2a797ab5f39ed0ef1df4c0d327c96180f1f5f4b86c5cee1f957328e4",
+    "sessions.csv": "33c7562b79475ab8a88f1642550f42380673e1f4778759c8250f929cfecd3ef1",
+    "simulation.json": "5d67ec9c3633cbef120bb66a03f2876bb84dad43835ee575b7dda002d20acc12",
+    "words.csv": "13f4894c7c24729bce7e77122f8dc6c0552c8c5b14e4cfc86a70043dc49d4889"
+  }
+}
