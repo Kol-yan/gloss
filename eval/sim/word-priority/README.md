@@ -19,28 +19,50 @@ fallback, HTTP/authentication, real speech/writing and UI are outside this test.
 Four personas start at B1, B2, B2 and C1. A real 24-entry Word check round gets
 synthetic answers. The harness then inserts eight saved-expression fixtures per
 persona through valid suggestion/expressions rows: six familiar but unused and
-two new. Production code materializes these fixtures as words. No ongoing saves
-or spontaneous real-writing uses are simulated in the longitudinal runs.
+two new. Saved fixture metadata stays separate from the engine source and
+curated frequency band. Production code materializes these fixtures as words.
+No ongoing saves or spontaneous real-writing uses are simulated in the
+longitudinal runs.
 
 Seed 20261105 controls prior knowledge and answers. IDs use a deterministic UUID
 sequence to make score ties reproducible. Normal runs schedule one session per
 UTC day for 30 days, starting the day after Word check. All-success and all-fail
 controls use identical initial states. Another control starts sessions ten
-minutes apart. The expanded catalog diagnostic explicitly calls the real
-`seedStarterWords` helper; it is separate from the normal production path.
-Two alternative seeds vary both synthetic initial knowledge and answer draws.
+minutes apart. A replenishment diagnostic observes the bounded additions made
+by the normal production picker. Two alternative seeds vary both synthetic
+initial knowledge and answer draws.
 
 Correct-answer probabilities depend on stored knowledge status and actual
 exercise rung. The full probability matrix and hint rates are in
-`results/simulation.json`. Interests shape only synthetic initial knowledge and
-the selected saved fixtures; they are not a production selection input. A
-control changes the stored learner level while keeping the word inputs fixed.
-This tests the mechanism; it does not measure how people learn.
+`results/simulation.json`. Interests shape only synthetic initial knowledge;
+they are not a production selection input. The self-report remains the chosen
+starting group, while the measured Word check level comes from the durable
+answered round and stays stable when the control changes self-report. New Word
+check answers do not consume an introduction place: the first actual session
+selection does. The daily cap therefore permits same-day practice after the
+check.
+
+The real-use probe records independent writing in distinct documents. Two
+documents on the same day count as one spaced use; a third document three days
+later can make the word Active. A direct sync without writing evidence and text
+inside an assisted range do not count. Longitudinal runs have no real-writing
+evidence, so their Active count is expected to remain zero. This tests the
+mechanism; it does not measure how people learn.
 
 `new`, `edge` and `review` are exclusive measurement categories: first meeting
 in Learning; Ready; and every other previously started/Active word. Production
 slots (`learn`, `activate`, `keep`) are exported separately. The `early` field
-means the selected word's existing `next_at` was later than the session time.
+means the selected word's existing `next_at` was later than the session time;
+the harness asserts there are none. It also asserts that no word appears in
+more than three consecutive sessions and that all eight feasible saved fixtures
+in each baseline persona receive a first session by session seven.
+
+Replenishment can grow the final eligible pool beyond the original input. The
+reports keep both cohorts visible: `unselectedInitialCohort` uses the original
+pre-session pool, while `neverSelected` uses the final eligible pool, including
+late additions. Active counts show both their final-eligible and original
+cohort denominators. Empty sessions are valid in an all-fail run when no words
+are due; the simulator does not require every session to contain eight items.
 
 Outputs:
 

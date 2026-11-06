@@ -39,9 +39,10 @@ import type { Learner } from "@/server/auth/sessions";
 import { newId } from "@/server/ids";
 import { starterSet, starterEntry } from "@/server/learning/starter";
 import type { CefrLevel, StarterEntry, StarterTag } from "@/server/learning/starter/entries";
-import { recordChosenLevel, pickWordCheckEntries, recordWordCheckAnswers, levelRank,
+import { recordChosenLevel, pickWordCheckEntries, recordWordCheckAnswers, learnerLevel, levelRank,
   type WordCheckAnswer } from "@/server/learning/onboarding/word-check";
-import { seedStarterWords, pickSessionWords, recordPracticeResult, recordRealUse } from "@/server/learning/priority/engine";
+import { pickSessionWords, recordPracticeResult, recordRealUse } from "@/server/learning/priority/engine";
+import { recordWriting } from "@/server/learning/service";
 import { priorityScore, pickWords } from "@/server/learning/priority/scheduler";
 import type { StoredWord } from "@/server/learning/priority/types";
 import { preparePracticeSession, continuePracticePreparation, nextPracticeExercise, submitPracticeAnswer,
@@ -140,7 +141,7 @@ function initialAnswer(entry: StarterEntry, persona: Persona, random: () => numb
   if (draw < weights[0] + weights[1] + weights[2]) return "not_sure";
   return "new";
 }
-function setup(db: DatabaseSync, persona: Persona, expanded = false, seed = SEED) {
+function setup(db: DatabaseSync, persona: Persona, seed = SEED) {
   const learner = newLearner(db, persona);
   recordChosenLevel(learner.id, persona.level, { db });
   const round = pickWordCheckEntries(learner.id, { db, now: START });
@@ -154,17 +155,32 @@ function setup(db: DatabaseSync, persona: Persona, expanded = false, seed = SEED
   // A selection above is not an answered session. With a Ready saved word the
   // first seat is activation and no brand-new place is consumed.
   expect(rows(db).some(row => row.introduced_on === "2026-11-04")).toBe(false);
-  if (expanded) seedStarterWords(learner.id, persona.level, { db, now: START });
-  return { learner, onboarding: { chosenLevel: persona.level, result, answers } };
+  return { learner, onboarding: { chosenLevel: persona.level, result, answers,
+    savedFixtures: persona.saved.map((word, index) => ({ word, familiarity: index < 6 ? "known_unused" : "new" })) } };
+}
+
+function longestConsecutiveSessionStreak(sessions: Session[], words: readonly { text: string }[]) {
+  let longest = 0;
+  for (const word of words) {
+    let streak = 0, previous = -2;
+    for (const session of sessions.filter(item => item.words.includes(word.text))) {
+      streak = session.session === previous + 1 ? streak + 1 : 1;
+      longest = Math.max(longest, streak);
+      previous = session.session;
+    }
+  }
+  return longest;
 }
 
 async function run(persona: Persona, scenario = "baseline", mode: "quality" | "fail" | "success" = "quality",
-  expanded = false, sameDay = false, seed = SEED, profileOverride?: Pick<Persona, "level" | "interests">): Promise<Run> {
+  sameDay = false, seed = SEED, profileOverride?: Pick<Persona, "level" | "interests">): Promise<Run> {
   harness.id = 0;
   const db = openDatabase(":memory:");
   try {
-    const { learner, onboarding } = setup(db, persona, expanded, seed);
+    const { learner, onboarding } = setup(db, persona, seed);
     if (profileOverride) recordChosenLevel(learner.id, profileOverride.level, { db });
+    const runOnboarding = { ...onboarding, chosenLevel: profileOverride?.level ?? persona.level,
+      measuredLevel: learnerLevel(learner.id, db) };
     const initial = rows(db);
     const answers: AnswerRow[] = [], sessions: Session[] = [];
     const firstActive = new Map<string, { session: number; answers: number }>();
@@ -174,9 +190,11 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
       // Baseline starts the day after Word check. Same-day stress begins one
       // day later too, then adds ten minutes between sessions.
       const now = new Date(START.getTime() + (sameDay ? DAY + (session - 1) * 600_000 : session * DAY));
-      const before = new Map(rows(db).map(word => [word.expression_id, word]));
       const prepared = preparePracticeSession(learner, { requestId: newId(), size: 8 }, { db, now, config });
       await continuePracticePreparation(learner.id, prepared.sessionId, { provider: "meta" }, { db, now, config });
+      // Preparation may replenish the pool; snapshot after selection so new
+      // session items have their actual starting state in the answer log.
+      const before = new Map(rows(db).map(word => [word.expression_id, word]));
       const selected = db.prepare("SELECT * FROM practice_session_items WHERE session_id = ? ORDER BY ordinal")
         .all(prepared.sessionId) as { id: string; expression_id: string; word_text: string; slot: string; why: string; exercise_json: string }[];
       const groupList: string[] = [], slotList: string[] = [];
@@ -204,6 +222,7 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
           word.real_use_count === 0 && word.word_check_answer !== "know_unused";
         const group = brandNew ? "new" : word.status === "ready" ? "edge" : "review";
         const isEarly = word.next_at !== null && word.next_at > now.toISOString();
+        expect(isEarly).toBe(false);
         if (isEarly) early++;
         groupList.push(group); slotList.push(item.slot); correctCount += Number(correct);
         if (after.status === "active" && !firstActive.has(word.expression_id)) {
@@ -234,6 +253,15 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
         eligible: true, exclusion: null };
     });
     const texts = new Set(eligible.map(word => word.text));
+    const selectedTexts = new Set(answers.map(answer => answer.word));
+    const unselectedInitialCohort = initial.filter(word => !selectedTexts.has(word.text)).map(word => word.text);
+    const initialTexts = new Set(initial.map(word => word.text));
+    const finalActive = eligible.filter(word => word.status === "active").length;
+    const initialActive = eligible.filter(word => initialTexts.has(word.text) && word.status === "active").length;
+    const longestConsecutiveSessions = longestConsecutiveSessionStreak(sessions, eligible);
+    expect(answers.every(answer => !answer.early)).toBe(true);
+    expect(longestConsecutiveSessions).toBeLessThanOrEqual(3);
+    expect(finalActive).toBe(0);
     const excluded = starterSet().entries.filter(entry => !texts.has(entry.text)).map(entry => ({
       expression_id: "", text: entry.text, normalized: entry.text, source: "catalog_only", status: "learning" as const,
       band: entry.band, rung: 0, answers: 0, productive_answers: 0, correct_answers: 0, consecutive_errors: 0,
@@ -243,14 +271,22 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
     }));
     expect(db.prepare("SELECT COUNT(*) AS n FROM usage_reservations").get()?.n).toBe(0);
     const top = [...eligible].sort((a, b) => b.shows - a.shows || a.text.localeCompare(b.text)).slice(0, 8);
-    return { scenario, persona, seed, onboarding, initial, sessions, answers, words: [...eligible, ...excluded], summary: {
-      eligible: eligible.length, catalogOnly: excluded.filter(word => word.exclusion === "outside_personal_pool").length,
+    const savedRows = eligible.filter(word => persona.saved.includes(word.text));
+    const savedFirstSessions = savedRows.flatMap(word => word.firstSession === null ? [] : [word.firstSession]);
+    return { scenario, persona, seed, onboarding: runOnboarding, initial, sessions, answers, words: [...eligible, ...excluded], summary: {
+      eligible: eligible.length, initialEligible: initial.length, finalEligible: eligible.length,
+      activeDenominators: { finalEligible: { active: finalActive, eligible: eligible.length },
+        initialCohort: { active: initialActive, eligible: initial.length } },
+      unselectedInitialCohort, catalogOnly: excluded.filter(word => word.exclusion === "outside_personal_pool").length,
       excludedAlreadyUsed: excluded.filter(word => word.exclusion === "already_used").length,
       total: answers.length, correct: answers.filter(row => row.correct).length, groups: count(answers.map(row => row.group)),
       slots: count(answers.map(row => row.slot)), initialStatuses: count(initial.map(word => word.status)),
       finalStatuses: count(eligible.map(word => word.status)), distinct: eligible.filter(word => word.shows > 0).length,
       neverSelected: eligible.filter(word => word.shows === 0).map(word => word.text),
       early: answers.filter(row => row.early).length, emptySessions: sessions.filter(row => row.total === 0).length,
+      longestConsecutiveSessions,
+      savedFirstSession: { fixtures: savedRows.length, selected: savedFirstSessions.length,
+        maxSession: savedFirstSessions.length ? Math.max(...savedFirstSessions) : null },
       firstActive: eligible.filter(word => word.firstActiveSession !== null).map(word => ({ word: word.text,
         session: word.firstActiveSession, firstSession: word.firstSession, answers: word.firstActiveAnswers })),
       transitions: count(answers.filter(row => row.statusBefore !== row.statusAfter).map(row => `${row.statusBefore}->${row.statusAfter}`)),
@@ -274,9 +310,12 @@ function probes() {
     recordChosenLevel(learner.id, "B2", { db });
     const round = pickWordCheckEntries(learner.id, { db, now: START });
     recordWordCheckAnswers(learner.id, round.entries.map(entry => ({ id: entry.id, answer: "new" })), { db, now: START });
+    const newAnswers = rows(db).filter(word => word.word_check_answer === "new");
+    expect(newAnswers).toHaveLength(round.entries.length);
+    expect(newAnswers.every(word => word.introduced_on === null)).toBe(true);
     const onDayZero = pickSessionWords(learner.id, 8, { db, now: START });
     const tomorrow = pickSessionWords(learner.id, 8, { db, now: new Date(START.getTime() + DAY) });
-    expect(onDayZero.length).toBe(0);
+    expect(onDayZero.length).toBe(3);
     expect(tomorrow.length).toBe(3);
     const ctx = { now: START, brandNewToday: 0, reviewBacklog: 0, accuracy: null };
     const scores = { starter: priorityScore(scoreFixture(), ctx), saved: priorityScore(scoreFixture({ source: "saved" }), ctx),
@@ -298,17 +337,56 @@ function probes() {
     addSaved(db, learner.id, "deployment pipeline", true);
     pickSessionWords(learner.id, 8, { db, now: new Date(START.getTime() + DAY) });
     const savedSources = rows(db).filter(word => ["set up", "deployment pipeline"].includes(word.text))
-      .map(word => ({ word: word.text, source: word.source, band: word.band }));
+      .map(word => {
+        const saved = db.prepare("SELECT familiarity FROM expressions WHERE learner_id = ? AND text = ?")
+          .get(learner.id, word.text) as { familiarity: string } | undefined;
+        return { word: word.text, savedFixture: Boolean(saved), familiarity: saved?.familiarity ?? null,
+          source: word.source, band: word.band, curatedBand: starterEntry(word.text)?.band ?? null };
+      });
+    expect(savedSources.every(word => word.savedFixture)).toBe(true);
+    expect(savedSources.find(word => word.word === "set up")).toMatchObject({
+      savedFixture: true, familiarity: "known_unused", band: starterEntry("set up")!.band,
+      curatedBand: starterEntry("set up")!.band,
+    });
+
     const target = rows(db).find(word => word.text === "deployment pipeline")!;
+    const assistedText = "We need a deployment pipeline.";
+    const assistedStart = assistedText.indexOf(target.text);
+    const assistedWriting = recordWriting(learner, { documentId: newId(), text: assistedText,
+      assistedRanges: [{ start: assistedStart, end: assistedStart + target.text.length }] }, { db, now: START });
+    expect(assistedWriting.expressionIds).toEqual([]);
+    const bareRealUse = recordRealUse(learner.id, target.expression_id, { db, now: START });
+    const afterBare = rows(db).find(word => word.expression_id === target.expression_id)!;
+    expect(bareRealUse.active).toBe(false);
+    expect(afterBare).toMatchObject({ status: "ready", real_use_count: 0, real_use_documents: 0, real_use_days: 0 });
+
+    const writeDocument = (day: number, document: string) => recordWriting(learner,
+      { documentId: newId(), text: document, assistedRanges: [] },
+      { db, now: new Date(START.getTime() + day * DAY) });
+    expect(writeDocument(0, "We need a deployment pipeline today.").expressionIds.length).toBeGreaterThan(0);
     const firstRealUse = recordRealUse(learner.id, target.expression_id, { db, now: START });
-    const secondRealUse = recordRealUse(learner.id, target.expression_id, { db, now: START });
+    expect(writeDocument(0, "Our deployment pipeline is ready.").expressionIds.length).toBeGreaterThan(0);
+    const secondRealUseSameDay = recordRealUse(learner.id, target.expression_id,
+      { db, now: new Date(START.getTime() + 60 * 60_000) });
+    const afterSecondRealUse = rows(db).find(word => word.expression_id === target.expression_id)!;
+    expect(secondRealUseSameDay.active).toBe(false);
+    expect(afterSecondRealUse).toMatchObject({ status: "ready", real_use_count: 1, real_use_documents: 2, real_use_days: 1 });
+    expect(writeDocument(3, "The deployment pipeline passed review.").expressionIds.length).toBeGreaterThan(0);
+    const thirdRealUseAfterThreeDays = recordRealUse(learner.id, target.expression_id,
+      { db, now: new Date(START.getTime() + 3 * DAY) });
+    const afterThirdRealUse = rows(db).find(word => word.expression_id === target.expression_id)!;
+    expect(thirdRealUseAfterThreeDays.active).toBe(true);
+    expect(afterThirdRealUse).toMatchObject({ status: "active", real_use_count: 2, real_use_documents: 3, real_use_days: 2 });
+
     const targetNew = rows(db).find(word => word.text === "set up")!;
     const hinted = recordPracticeResult({ learnerId: learner.id, expressionId: targetNew.expression_id,
       rung: 4, correct: true, productive: true, usedHint: true }, { db, now: START });
     const afterHint = rows(db).find(word => word.expression_id === targetNew.expression_id)!;
     expect(afterHint.productive_answers).toBe(0);
     return { allNewWordCheck: { words: round.entries.length, sameDaySelection: onDayZero.length,
-      nextDaySelection: tomorrow.length }, scores, sourceControl, identityControl, savedSources, realUse: { firstRealUse, secondRealUse },
+      nextDaySelection: tomorrow.length }, scores, sourceControl, identityControl, savedSources,
+      realUse: { assistedWriting, bareRealUse, firstRealUse, secondRealUseSameDay, afterSecondStatus: afterSecondRealUse.status,
+        thirdRealUseAfterThreeDays, afterThirdStatus: afterThirdRealUse.status },
       hinted: { result: hinted, productiveAnswers: afterHint.productive_answers } };
   } finally { db.close(); }
 }
@@ -320,10 +398,11 @@ function csv(records: object[]) {
 }
 function tables(runs: Run[]) {
   const lines = ["# Word priority simulation", "", "Synthetic inputs; real session selection and progress. No provider calls.", "",
-    "| Scenario | Persona | Pool | Answers | New / edge / review | Active at end | Early selections | Never selected |", "|---|---|---:|---:|---|---:|---:|---:|"];
+    "| Scenario | Persona | Pool initial / final | Answers | New / edge / review | Active / final eligible (initial cohort) | Early selections | Unselected initial / never selected final |", "|---|---|---:|---:|---|---:|---:|---:|"];
   for (const run of runs) {
     const groups = count(run.answers.map(row => row.group));
-    lines.push(`| ${run.scenario} | ${run.persona.id} | ${run.initial.length} | ${run.answers.length} | ${groups.new ?? 0} / ${groups.edge ?? 0} / ${groups.review ?? 0} | ${run.words.filter(word => word.eligible && word.status === "active").length} | ${run.summary.early} | ${(run.summary.neverSelected as string[]).length} |`);
+    const active = run.summary.activeDenominators as { finalEligible: { active: number; eligible: number }; initialCohort: { active: number; eligible: number } };
+    lines.push(`| ${run.scenario} | ${run.persona.id} | ${active.initialCohort.eligible} / ${active.finalEligible.eligible} | ${run.answers.length} | ${groups.new ?? 0} / ${groups.edge ?? 0} / ${groups.review ?? 0} | ${active.finalEligible.active}/${active.finalEligible.eligible} (${active.initialCohort.active}/${active.initialCohort.eligible}) | ${run.summary.early} | ${(run.summary.unselectedInitialCohort as string[]).length} / ${(run.summary.neverSelected as string[]).length} |`);
   }
   for (const run of runs.filter(run => run.scenario === "baseline")) {
     lines.push("", `## ${run.persona.id}: all 30 sessions`, "", "| Session | First three words | New / edge / review | Total | Correct | Early |", "|---:|---|---|---:|---:|---:|");
@@ -345,21 +424,18 @@ function measurements(runs: Run[], diagnostics: object, metadataControl: object)
   };
   for (const run of runs.filter(run => run.scenario === "baseline")) {
     const active = run.summary.firstActive as { word: string; session: number; firstSession: number; answers: number }[];
-    let longestConsecutiveSessions = 0;
-    for (const word of run.words.filter(word => word.eligible)) {
-      let streak = 0, previous = -2;
-      for (const session of run.sessions.filter(session => session.words.includes(word.text))) {
-        streak = session.session === previous + 1 ? streak + 1 : 1;
-        longestConsecutiveSessions = Math.max(longestConsecutiveSessions, streak);
-        previous = session.session;
-      }
-    }
+    const savedWords = run.words.filter(word => word.eligible && run.persona.saved.includes(word.text));
+    const savedSessions = savedWords.flatMap(word => word.firstSession === null ? [] : [word.firstSession]);
+    const savedFirstSessionMax = savedSessions.length ? Math.max(...savedSessions) : null;
+    const denominators = run.summary.activeDenominators as { finalEligible: { active: number; eligible: number }; initialCohort: { active: number; eligible: number } };
     lines.push(`### ${run.persona.id}`, "",
       `Summary: ${JSON.stringify(run.summary)}`,
-      `Activation elapsed days since first selected (only words reaching Active): ${JSON.stringify(stats(active.map(word => word.session - word.firstSession)))}`,
+      `Active counts: ${denominators.finalEligible.active}/${denominators.finalEligible.eligible} final eligible; ${denominators.initialCohort.active}/${denominators.initialCohort.eligible} original cohort.`,
+      `Activation elapsed sessions since first selected (only words reaching Active): ${JSON.stringify(stats(active.map(word => word.session - word.firstSession)))}`,
       `Answers through first Active (only words reaching Active): ${JSON.stringify(stats(active.map(word => word.answers)))}`,
-      `Longest consecutive-session streak: ${longestConsecutiveSessions}.`,
-      `Saved words: ${JSON.stringify(run.words.filter(word => run.persona.saved.includes(word.text)).map(word => ({ word: word.text, shows: word.shows, source: word.source, band: word.band, status: word.status })))}`,
+      `Longest consecutive-session streak: ${run.summary.longestConsecutiveSessions}.`,
+      `Saved first-session maximum: ${savedFirstSessionMax} of ${savedWords.length} saved fixtures; ${savedWords.filter(word => word.firstSession === null).length} never selected.`,
+      `Saved words: ${JSON.stringify(savedWords.map(word => ({ word: word.text, shows: word.shows, firstSession: word.firstSession, source: word.source, band: word.band, status: word.status })))}`,
       `Bands selected: ${JSON.stringify(count(run.answers.map(row => row.band)))}`, "");
   }
   lines.push("## All controls", "");
@@ -378,27 +454,35 @@ it("runs seeded 30-session personas through real selection and persisted progres
   harness.exerciseOutputs = 0;
   const runs: Run[] = [];
   for (const persona of personas) {
-    runs.push(await run(persona));
+    const baseline = await run(persona);
+    const savedWords = baseline.words.filter(word => word.eligible && persona.saved.includes(word.text));
+    expect(persona.saved).toHaveLength(8);
+    expect(savedWords).toHaveLength(8);
+    expect(savedWords.every(word => word.firstSession !== null && word.firstSession <= 7)).toBe(true);
+    runs.push(baseline);
     runs.push(await run(persona, "always_fail", "fail"));
     runs.push(await run(persona, "always_succeed", "success"));
   }
-  runs.push(await run(personas[0], "same_day_success", "success", false, true));
-  // A diagnostic full catalog, separate from the production onboarding path.
-  // source='starter' already exists after materialising saved catalog words;
-  // seedStarterWords intentionally no-ops there. Use no saved words in this run.
-  runs.push(await run({ ...personas[0], saved: [] }, "expanded_starter_pool", "quality", true));
-  runs.push(await run(personas[0], "seed_sensitivity_20261106", "quality", false, false, SEED + 1));
-  runs.push(await run(personas[0], "seed_sensitivity_20261107", "quality", false, false, SEED + 2));
+  runs.push(await run(personas[0], "same_day_success", "success", true));
+  // This run observes the bounded replenishment that the normal picker performs.
+  runs.push(await run({ ...personas[0], saved: [] }, "replenishment_diagnostic"));
+  runs.push(await run(personas[0], "seed_sensitivity_20261106", "quality", false, SEED + 1));
+  runs.push(await run(personas[0], "seed_sensitivity_20261107", "quality", false, SEED + 2));
   const replay = await run(personas[0]);
   expect(replay).toEqual(runs[0]);
   // Hold Word check, saved words and RNG fixed; change the stored learner level.
   // Interests have no production storage/input and remain experiment metadata.
   const override = { level: "C1" as const, interests: ["travel", "emotion"] as StarterTag[] };
-  const changedProfile = await run(personas[0], "profile_only_control", "quality", false, false, SEED, override);
-  const metadataControl = { changedStoredLevel: override.level, inputInterests: override.interests,
+  const changedProfile = await run(personas[0], "profile_only_control", "quality", false, SEED, override);
+  const baselineMeasured = (runs[0].onboarding as { measuredLevel: CefrLevel }).measuredLevel;
+  const changedMeasured = (changedProfile.onboarding as { measuredLevel: CefrLevel }).measuredLevel;
+  const metadataControl = { selfReportedLevelBefore: personas[0].level, selfReportedLevelAfter: override.level,
+    measuredLevelBefore: baselineMeasured, measuredLevelAfter: changedMeasured,
+    measuredLevelStable: baselineMeasured === changedMeasured, inputInterests: override.interests,
     identicalSessionWords: changedProfile.sessions.every((s, i) =>
     JSON.stringify(s.words) === JSON.stringify(runs[0].sessions[i].words)),
     mechanism: "No interests parameter or learner interest field exists in the selection path; all stored word inputs held fixed." };
+  expect(metadataControl.measuredLevelStable).toBe(true);
   expect(metadataControl.identicalSessionWords).toBe(true);
   runs.push(changedProfile);
   const diagnostics = probes();
