@@ -40,6 +40,10 @@
         "content/edits.js",
         "content/ui.js",
         "content/highlight.js",
+        "content/field-registry.js",
+        "content/adapters/plain.js",
+        "content/adapters/contenteditable.js",
+        "content/geometry.js",
         "content/checks.js",
         "content/main.js"
       ],

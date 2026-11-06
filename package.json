@@ -13,7 +13,8 @@
     "invite": "tsx scripts/invite.ts",
     "ai": "tsx scripts/ai-switch.ts",
     "spend:report": "tsx scripts/spend-report.ts",
-    "extension:zip": "tsx scripts/extension-zip.ts"
+    "extension:zip": "tsx scripts/extension-zip.ts",
+    "test:extension:e2e": "playwright test --config tests/extension-e2e/playwright.config.ts --workers=1"
   },
   "dependencies": {
     "harper.js": "3.0.0",

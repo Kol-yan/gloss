@@ -1,0 +1,133 @@
+// Adapter for ordinary contenteditable roots. It records DOM text nodes and
+// explicit barriers so a range that crosses hidden or synthetic text cannot
+// be applied to a different DOM selection.
+(() => {
+  const BLOCK = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|DD|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|TABLE|TBODY|TD|TH|TR|UL)$/;
+  const SKIP = /^(SCRIPT|STYLE|TEMPLATE)$/;
+
+  function hidden(element) {
+    for (let current = element; current; current = current.parentElement) {
+      if (current.hidden || current.getAttribute("aria-hidden") === "true") return true;
+      const style = getComputedStyle(current);
+      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return true;
+    }
+    return false;
+  }
+
+  function isBarrier(element) {
+    return SKIP.test(element.tagName)
+      || element.getAttribute("contenteditable")?.toLowerCase() === "false"
+      || hidden(element)
+      || globalThis.glossUi?.isOwnNode(element) === true;
+  }
+
+  function read(root) {
+    let rawText = "";
+    const segments = [];
+    let barrierBefore = false;
+
+    function appendBoundary() {
+      if (rawText && !rawText.endsWith("\n")) {
+        rawText += "\n";
+        barrierBefore = true;
+      }
+    }
+
+    function appendLineBreak() {
+      rawText += "\n";
+      barrierBefore = true;
+    }
+
+    function visit(node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (!node.data) return;
+        const start = rawText.length;
+        rawText += node.data;
+        segments.push({ node, start, length: node.data.length, barrierBefore });
+        barrierBefore = false;
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const element = node;
+      if (isBarrier(element)) {
+        barrierBefore = true;
+        return;
+      }
+      if (element.tagName === "BR") {
+        appendLineBreak();
+        return;
+      }
+      const children = [...element.childNodes];
+      let previousBlock = false;
+      for (const child of children) {
+        const childElement = child.nodeType === Node.ELEMENT_NODE ? child : null;
+        const currentBlock = childElement
+          ? BLOCK.test(childElement.tagName) || childElement.tagName === "BR" || isBarrier(childElement)
+          : false;
+        // A BR contributes its own authored line break below. Do not also add
+        // a synthetic block separator before it, which would duplicate lines.
+        const explicitBreak = childElement?.tagName === "BR";
+        if (!explicitBreak && (previousBlock || currentBlock) && rawText && !rawText.endsWith("\n")) appendBoundary();
+        visit(child);
+        previousBlock = currentBlock;
+      }
+    }
+
+    visit(root);
+    return { rawText, segments };
+  }
+
+  function position(segments, offset, bias) {
+    const matches = [];
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index];
+      if (offset >= segment.start && offset <= segment.start + segment.length) matches.push({ index, segment });
+    }
+    if (!matches.length) return null;
+    const exactStart = matches.filter(({ segment }) => segment.start === offset);
+    const exactEnd = matches.filter(({ segment }) => segment.start + segment.length === offset);
+    const selected = bias === "start"
+      ? (exactStart.at(-1) ?? matches.at(-1))
+      : (exactEnd[0] ?? matches[0]);
+    return { node: selected.segment.node, offset: offset - selected.segment.start, index: selected.index };
+  }
+
+  function rangeFor(_element, snapshot, start, end, options = {}) {
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start) return null;
+    const segments = snapshot.segments;
+    const from = position(segments, start, "start");
+    const to = position(segments, end, "end");
+    if (!from || !to || to.index < from.index) return null;
+    if (!options.allowGaps) {
+      let covered = segments[from.index].start + segments[from.index].length;
+      for (let index = from.index + 1; index <= to.index; index += 1) {
+        const segment = segments[index];
+        if (segment.barrierBefore || segment.start !== covered) return null;
+        covered = segment.start + segment.length;
+      }
+      if (start < segments[from.index].start || end > covered) return null;
+    }
+    try {
+      const range = document.createRange();
+      range.setStart(from.node, from.offset);
+      range.setEnd(to.node, to.offset);
+      return range;
+    } catch {
+      return null;
+    }
+  }
+
+  function rawOffsetForPosition(snapshot, node, offset) {
+    const segment = snapshot.segments.find((part) => part.node === node
+      && offset >= 0 && offset <= part.length);
+    return segment ? segment.start + offset : null;
+  }
+
+  globalThis.glossFieldRegistry.register({
+    kind: "editable",
+    matches: (element) => element.isContentEditable,
+    read,
+    rangeFor,
+    rawOffsetForPosition,
+  });
+})();

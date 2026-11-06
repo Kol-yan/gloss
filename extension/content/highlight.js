@@ -19,6 +19,7 @@
   const MAX_RANGES = 5000;
   const MAX_NODE_LENGTH = 100_000;
   const SETTLE_MS = 500;
+  const BLOCK = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|DD|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|TABLE|TBODY|TD|TH|TR|UL)$/;
 
   const supported = typeof document.createRange === "function" && typeof Element.prototype.attachShadow === "function";
 
@@ -30,8 +31,8 @@
   let drawFrame = 0;
   let count = 0;
   const marks = new Map();
+  const matches = new Set();
   let observer = null;
-  const pending = new Set();
   let settleTimer = 0;
   let frame = 0;
   let pointer = null;
@@ -39,72 +40,141 @@
   let operationGeneration = 0;
 
   function skipElement(element) {
-    return isSkippedTag(element.tagName) || element.isContentEditable || ui.isOwnNode(element) || element === host;
+    if (isSkippedTag(element.tagName) || element.isContentEditable || element.getAttribute("contenteditable")?.toLowerCase() === "false"
+      || element.hidden || element.getAttribute("aria-hidden") === "true" || ui.isOwnNode(element) || element === host) return true;
+    const style = getComputedStyle(element);
+    return style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse";
   }
 
   function insideSkipped(node) {
-    for (let element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement; element; element = element.parentElement) {
+    for (let element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement; element; element = element.parentElement ?? element.getRootNode?.().host ?? null) {
       if (skipElement(element)) return true;
     }
     return false;
   }
 
-  function unmark(node) {
-    const list = marks.get(node);
-    if (!list) return;
-    count -= list.length;
-    marks.delete(node);
+  function clearMarks() {
+    marks.clear();
+    matches.clear();
+    count = 0;
   }
 
-  function mark(node) {
-    unmark(node);
-    const text = node.data;
-    if (count >= MAX_RANGES || text.length < 2 || text.length > MAX_NODE_LENGTH) return;
-    const list = [];
-    for (const match of findWordMatches(matcher, text, MAX_RANGES - count)) {
-      const range = document.createRange();
-      range.setStart(node, match.start);
-      range.setEnd(node, match.end);
-      list.push({ ...match, range });
+  function locate(segments, offset, bias) {
+    const candidates = [];
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index];
+      if (offset >= segment.start && offset <= segment.start + segment.length) candidates.push({ index, segment });
     }
-    if (list.length) {
-      marks.set(node, list);
-      count += list.length;
+    if (!candidates.length) return null;
+    const atStart = candidates.filter(({ segment }) => segment.start === offset);
+    const atEnd = candidates.filter(({ segment }) => segment.start + segment.length === offset);
+    const selected = bias === "start" ? (atStart.at(-1) ?? candidates.at(-1)) : (atEnd[0] ?? candidates[0]);
+    return { node: selected.segment.node, offset: offset - selected.segment.start };
+  }
+
+  function markRun(segments) {
+    const text = segments.map((segment) => segment.node.data).join("");
+    for (const match of findWordMatches(matcher, text, MAX_RANGES - count)) {
+      const from = locate(segments, match.start, "start");
+      const to = locate(segments, match.end, "end");
+      if (!from || !to) continue;
+      let range;
+      try {
+        range = document.createRange();
+        range.setStart(from.node, from.offset);
+        range.setEnd(to.node, to.offset);
+      } catch {
+        continue;
+      }
+      const touched = segments.filter((segment) => segment.start < match.end && segment.start + segment.length > match.start);
+      const item = { ...match, range, segments, nodes: touched.map((segment) => segment.node) };
+      matches.add(item);
+      for (const node of item.nodes) {
+        const list = marks.get(node) ?? [];
+        list.push(item);
+        marks.set(node, list);
+      }
+      count += 1;
+      if (count >= MAX_RANGES) return;
     }
   }
 
   function scan(root) {
-    if (!matcher || !root?.isConnected) return;
-    if (root.nodeType === Node.TEXT_NODE) {
-      if (!insideSkipped(root)) mark(root);
-      return;
-    }
-    if (root.nodeType !== Node.ELEMENT_NODE || insideSkipped(root)) return;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => node.nodeType === Node.TEXT_NODE
-        ? NodeFilter.FILTER_ACCEPT
-        : skipElement(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP,
-    });
-    for (let node = walker.nextNode(); node && count < MAX_RANGES; node = walker.nextNode()) mark(node);
+    if (!matcher || !root?.isConnected || root.nodeType !== Node.ELEMENT_NODE || insideSkipped(root)) return;
+    let segments = [];
+    let length = 0;
+    const flush = () => {
+      if (segments.length && length <= MAX_NODE_LENGTH) {
+        let start = 0;
+        segments = segments.map((segment) => {
+          const item = { ...segment, start };
+          start += segment.length;
+          return item;
+        });
+        markRun(segments);
+      }
+      segments = [];
+      length = 0;
+    };
+    const walk = (node, isRoot = false) => {
+      if (count >= MAX_RANGES) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (insideSkipped(node) || !node.data) return;
+        if (node.data.length > MAX_NODE_LENGTH || length + node.data.length > MAX_NODE_LENGTH) flush();
+        if (node.data.length > MAX_NODE_LENGTH) return;
+        segments.push({ node, start: length, length: node.data.length });
+        length += node.data.length;
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || (!isRoot && skipElement(node))) {
+        if (!isRoot) flush();
+        return;
+      }
+      if (!isRoot && node.tagName === "BR") {
+        flush();
+        return;
+      }
+      const blockRoot = !isRoot && BLOCK.test(node.tagName);
+      if (blockRoot) flush();
+      for (const child of node.childNodes) {
+        if (child.nodeType === Node.ELEMENT_NODE && BLOCK.test(child.tagName)) flush();
+        walk(child);
+      }
+      if (blockRoot) flush();
+    };
+    walk(root, true);
+    flush();
   }
 
-  // Pages keep changing; new and edited text is marked once things settle.
+  function rebuild() {
+    clearMarks();
+    if (matcher && document.body) scan(document.body);
+    scheduleDraw();
+  }
+
+  // Pages change dynamically. Attribute changes that hide text or create an
+  // editor root trigger one debounced rescan; the extension's own surface is ignored.
   function settle() {
     settleTimer = 0;
-    for (const node of [...marks.keys()]) if (!node.isConnected) unmark(node);
-    const roots = [...pending];
-    pending.clear();
-    for (const root of roots) scan(root);
-    scheduleDraw();
+    rebuild();
   }
 
   function observe(records) {
+    let relevant = false;
     for (const record of records) {
-      if (record.type === "characterData") pending.add(record.target);
-      else record.addedNodes.forEach((node) => pending.add(node));
+      if (record.type === "attributes") {
+        if (!ui.isOwnNode(record.target)) relevant = true;
+        continue;
+      }
+      const nodes = record.type === "childList" ? [...record.addedNodes, ...record.removedNodes] : [];
+      if (nodes.some((node) => node === host && !node.isConnected)) scheduleDraw();
+      if (record.type === "characterData") {
+        if (!insideSkipped(record.target)) relevant = true;
+      } else if (nodes.some((node) => !(node.nodeType === Node.ELEMENT_NODE && (ui.isOwnNode(node) || node === host)))) {
+        relevant = true;
+      }
     }
-    if (!settleTimer) settleTimer = setTimeout(settle, SETTLE_MS);
-    scheduleDraw();
+    if (relevant && !settleTimer) settleTimer = setTimeout(settle, SETTLE_MS);
   }
 
   function caretAt(x, y) {
@@ -121,7 +191,10 @@
     const list = caret && marks.get(caret.node);
     if (!list) return null;
     for (const item of list) {
-      if (caret.offset < item.start || caret.offset > item.end) continue;
+      const segment = item.segments.find((part) => part.node === caret.node);
+      if (!segment) continue;
+      const offset = segment.start + caret.offset;
+      if (offset < item.start || offset > item.end) continue;
       for (const rect of item.range.getClientRects()) {
         if (x >= rect.left - 1 && x <= rect.right + 1 && y >= rect.top - 1 && y <= rect.bottom + 1) return { item, rect };
       }
@@ -151,16 +224,14 @@
     const width = window.innerWidth;
     const height = window.innerHeight;
     const boxes = document.createDocumentFragment();
-    for (const list of marks.values()) {
-      for (const item of list) {
-        for (const rect of item.range.getClientRects()) {
-          if (rect.width <= 0 || rect.height <= 0) continue;
-          if (rect.bottom < 0 || rect.top > height || rect.right < 0 || rect.left > width) continue;
-          const box = document.createElement("div");
-          box.className = "box";
-          box.style.cssText = `left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px`;
-          boxes.append(box);
-        }
+    for (const item of matches) {
+      for (const rect of item.range.getClientRects()) {
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        if (rect.bottom < 0 || rect.top > height || rect.right < 0 || rect.left > width) continue;
+        const box = document.createElement("div");
+        box.className = "box";
+        box.style.cssText = `left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px`;
+        boxes.append(box);
       }
     }
     layer.replaceChildren(boxes);
@@ -194,9 +265,7 @@
   function reset() {
     clearTimeout(settleTimer);
     settleTimer = 0;
-    pending.clear();
-    marks.clear();
-    count = 0;
+    clearMarks();
     layer?.replaceChildren();
   }
 
@@ -247,13 +316,18 @@
       on = true;
       ensureLayer();
       observer = new MutationObserver(observe);
-      observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["class", "contenteditable", "hidden", "style"],
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
       document.addEventListener("mousemove", onPointerMove, { capture: true, passive: true });
       window.addEventListener("scroll", onScroll, { capture: true, passive: true });
       window.addEventListener("resize", onScroll, { passive: true });
     }
-    if (matcher && document.body) scan(document.body);
-    scheduleDraw();
+    if (matcher && document.body) rebuild();
     return state();
   }
 

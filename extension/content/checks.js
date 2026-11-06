@@ -15,6 +15,8 @@
 // command so the site sees a normal edit and undo works.
 (() => {
   const E = globalThis.glossEdits;
+  const F = globalThis.glossFields;
+  const G = globalThis.glossGeometry;
   const ui = globalThis.glossUi;
   const PAUSE_MS = 2000;
   // Each check spends one of the learner's daily cloud checks.
@@ -22,7 +24,6 @@
   const FAILURE_RETRY_MS = [10_000, 30_000, 60_000];
   const MAX_FAILURE_RETRIES = FAILURE_RETRY_MS.length;
   const RETRY_COOLDOWN_MS = 60_000;
-  const APPLY_CONFIRM_MS = 60;
   const MAX_FIELDS = 20;
   const HIDE_DELAY_MS = 300;
   const NOTICE_ACTIONS = { signed_out: "app", not_allowed: "options", settings: "options" };
@@ -31,15 +32,6 @@
     unreachable: "Could not reach your gloss server.",
     not_allowed: "Allow gloss to reach your server in extension settings.",
   };
-  const COPIED_STYLES = [
-    "direction", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
-    "fontStyle", "fontVariant", "fontWeight", "fontStretch", "fontSize", "fontFamily",
-    "fontFeatureSettings", "fontKerning", "fontVariantLigatures", "lineHeight", "letterSpacing",
-    "wordSpacing", "textTransform", "textIndent", "textAlign", "tabSize", "wordBreak",
-    "overflowWrap", "hyphens",
-  ];
-  const BLOCK = /^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|DD|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|TABLE|TBODY|TD|TH|TR|UL)$/;
-
   let enabled = false;
   let send = async () => ({ ok: false, error: "unavailable" });
   let handlers = { open: () => undefined };
@@ -51,6 +43,20 @@
   let card = null;
   let hideTimer = 0;
   const resizes = typeof ResizeObserver === "function" ? new ResizeObserver(() => requestRender()) : null;
+  const layoutChanges = typeof MutationObserver === "function" ? new MutationObserver((records) => {
+    const pageChanged = records.some((record) => {
+      if (record.type === "attributes") return !ui.isOwnNode(record.target);
+      const changed = [...record.addedNodes, ...record.removedNodes];
+      return changed.some((node) => !(node instanceof Element && ui.isOwnNode(node)));
+    });
+    if (pageChanged) requestRender();
+  }) : null;
+  layoutChanges?.observe(document.documentElement, {
+    attributes: true,
+    childList: true,
+    subtree: true,
+    attributeFilter: ["class", "hidden", "style"],
+  });
 
   function targetOf(event) {
     // A field inside an open shadow root reaches the document retargeted to its host.
@@ -58,58 +64,9 @@
     return target instanceof Element ? target : target?.parentElement ?? null;
   }
 
-  // These editors own a document model; editing their DOM or keyboard sink
-  // can desynchronize that model. Keep them out of the generic field adapter.
-  const SEPARATE_EDITORS = [
-    [".ace_editor", "Ace"],
-    [".monaco-editor", "Monaco"],
-    [".cm-editor", "CodeMirror"],
-    [".CodeMirror", "CodeMirror"],
-  ];
-
-  function separateEditorIn(node) {
-    const element = node instanceof Element ? node : node?.parentElement ?? node?.host ?? null;
-    for (const [selector, name] of SEPARATE_EDITORS) {
-      if (element?.closest(selector)) return name;
-    }
-    return null;
-  }
-
-  // The popup reports unsupported editors even before the learner focuses one.
+  // Keep the legacy status API scoped to the active field.
   function unsupportedEditorOnPage() {
-    for (const [selector, name] of SEPARATE_EDITORS) {
-      if (document.querySelector(selector)) return name;
-    }
-    return null;
-  }
-
-  // The element writing checks attach to: the field itself, or the root of
-  // the rich text editor the target is in.
-  function fieldOf(target) {
-    if (!(target instanceof HTMLElement) || ui.isOwnNode(target)) return null;
-    if (!target.isContentEditable || target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) return target;
-    let root = target;
-    while (root.parentElement?.isContentEditable && root !== document.body) root = root.parentElement;
-    return root;
-  }
-
-  function describe(element) {
-    const attributes = {};
-    const separate = separateEditorIn(element) !== null;
-    for (const name of ["spellcheck", "autocomplete", "data-gloss", "data-gramm", "data-enable-grammarly", "name", "id", "aria-label", "placeholder"]) {
-      const value = element.getAttribute(name);
-      if (value !== null) attributes[name] = value;
-    }
-    if (element.closest('[data-gloss="off"]')) attributes["data-gloss"] = "off";
-    return {
-      tag: element.tagName,
-      type: element.getAttribute("type") ?? "text",
-      readOnly: element.readOnly === true,
-      disabled: element.disabled === true,
-      isContentEditable: element.isContentEditable,
-      inSeparateEditor: separate,
-      attributes,
-    };
+    return F.unsupportedEditorIn(document.activeElement)?.name ?? null;
   }
 
   function newFieldId() {
@@ -125,7 +82,7 @@
   function validState(state) {
     try {
       if (state && fields.get(state.element) === state && state.element.isConnected
-        && E.fieldKind(describe(state.element)) === state.kind) return true;
+        && F.resolve(state.element) === state.field) return true;
     } catch {
       // If the host changed or detached the field, discard its cached text.
     }
@@ -141,68 +98,37 @@
     requestRender();
   }
 
-  // --- Reading text ------------------------------------------------------
-
-  // Text of a rich text editor, and where each text node starts in it.
-  function readEditable(root) {
-    let text = "";
-    const segments = [];
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => (node.nodeType === Node.ELEMENT_NODE && /^(SCRIPT|STYLE|TEMPLATE)$/.test(node.tagName)
-        ? NodeFilter.FILTER_REJECT
-        : NodeFilter.FILTER_ACCEPT),
-    });
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (node.nodeType === Node.TEXT_NODE) {
-        segments.push({ node, start: text.length, length: node.data.length });
-        text += node.data;
-      } else if (node.tagName === "BR") {
-        text += "\n";
-      } else if (BLOCK.test(node.tagName) && text && !text.endsWith("\n")) {
-        text += "\n";
-      }
-    }
-    return { text, segments };
-  }
-
-  function readText(state) {
-    if (!validState(state)) return null;
-    return state.kind === "editable" ? readEditable(state.element).text : state.element.value;
-  }
-
-  function rangeFor(segments, start, end) {
-    const from = E.locateOffset(segments, start, "start");
-    const to = E.locateOffset(segments, end, end === start ? "start" : "end");
-    if (!from || !to) return null;
-    const range = document.createRange();
-    range.setStart(segments[from.index].node, from.offset);
-    range.setEnd(segments[to.index].node, to.offset);
-    return range;
+  function checkable(state) {
+    // Keep the existing no-request rule for raw text the server would normalize
+    // differently. Snapshots normalize for coordinates, never for eligibility.
+    return state.snapshot?.rawText === state.snapshot?.text && E.checkableText(state.text);
   }
 
   // --- Tracking fields ---------------------------------------------------
 
   function track(target) {
-    const element = fieldOf(target);
-    if (!element) return null;
+    const field = F.resolve(target);
+    if (!field) return null;
+    const { element, kind } = field;
     const existing = fields.get(element);
     if (existing) return validState(existing) ? existing : null;
     if (!element.isConnected) return null;
-    const kind = E.fieldKind(describe(element));
-    if (!kind) return null;
+    const snapshot = F.snapshot(field);
+    if (!snapshot) return null;
     if (fields.size >= MAX_FIELDS) untrack(fields.values().next().value);
     const state = {
       element,
+      field,
       kind,
       fieldId: newFieldId(),
-      text: "",
+      snapshot,
+      text: snapshot.text,
       checked: null,
       suggestions: [],
       suggestionContexts: new Map(),
       marks: [],
       dismissed: new Set(),
       timer: 0,
-      applyTimers: new Set(),
       lastCheckAt: 0,
       busy: false,
       retryText: null,
@@ -211,9 +137,6 @@
     };
     fields.set(element, state);
     resizes?.observe(element);
-    const text = readText(state);
-    if (text === null) return null;
-    state.text = text;
     return state;
   }
 
@@ -221,8 +144,6 @@
     if (!state) return;
     const isCurrent = fields.get(state.element) === state;
     clearTimeout(state.timer);
-    for (const timer of state.applyTimers) clearTimeout(timer);
-    state.applyTimers.clear();
     if (isCurrent) {
       resizes?.unobserve(state.element);
       ui.setLines(state, []);
@@ -244,8 +165,10 @@
 
   // Moves suggestions along with whatever the learner (or the page) changed.
   function sync(state) {
-    const next = readText(state);
-    if (next === null) return null;
+    const snapshot = F.snapshot(state.field);
+    if (!snapshot) return null;
+    state.snapshot = snapshot;
+    const next = snapshot.text;
     if (next === state.text) return false;
     const rebased = [];
     const contexts = new Map();
@@ -278,7 +201,7 @@
       state.timer = 0;
       return;
     }
-    if (!E.checkableText(state.text)) {
+    if (!checkable(state)) {
       clearTimeout(state.timer);
       state.timer = 0;
       if (state.suggestions.length) clearSuggestions(state);
@@ -310,7 +233,7 @@
   async function runCheck(state) {
     if (!enabled || !validState(state) || sync(state) === null) return;
     const text = state.text;
-    if (text === state.checked || !E.checkableText(text)) return;
+    if (text === state.checked || !checkable(state)) return;
     if (state.busy) {
       schedule(state);
       return;
@@ -385,7 +308,7 @@
   function onFocus(event) {
     const target = targetOf(event);
     if (!enabled || !target) return;
-    const editor = separateEditorIn(target);
+    const editor = F.unsupportedEditorIn(target);
     const state = editor ? null : track(target);
     if (!state) {
       // Either the field is not checked (password, opt-out) or a whole editor
@@ -415,104 +338,11 @@
     if (card && !card.state.marks.some((m) => m.suggestion === card.suggestion)) closeCard();
   }
 
-  // The field's visible inner box: underlines outside it would float over
-  // other content.
-  function visibleBox(element) {
-    const box = element.getBoundingClientRect();
-    if (box.width === 0 || box.height === 0 || box.bottom < 0 || box.top > window.innerHeight) return null;
-    const style = getComputedStyle(element);
-    if (style.visibility === "hidden" || style.display === "none") return null;
-    const left = box.left + element.clientLeft;
-    const top = box.top + element.clientTop;
-    return { box, style, left, top, right: left + element.clientWidth, bottom: top + element.clientHeight };
-  }
-
-  function clip(rect, area) {
-    const left = Math.max(rect.left, area.left);
-    const right = Math.min(rect.left + rect.width, area.right);
-    if (rect.top + rect.height < area.top || rect.top > area.bottom || right < left) return null;
-    return { left, top: rect.top, width: right - left, height: rect.height, right, bottom: rect.top + rect.height };
-  }
-
   function measure(state) {
     if (!validState(state) || !state.suggestions.length) return [];
-    const area = visibleBox(state.element);
-    if (!area) return [];
-    return state.kind === "editable" ? measureEditable(state, area) : measureField(state, area);
-  }
-
-  function measureField(state, area) {
-    const { element } = state;
-    if (element.value !== state.text) return [];
-    const { style } = area;
-    const mirror = ui.mirrorElement();
-    // Only the text metrics and the padding come from the field. A field with
-    // its own border is drawn inside it, so its border width is not copied.
-    for (const name of COPIED_STYLES) mirror.style[name] = style[name];
-    mirror.style.boxSizing = "content-box";
-    mirror.style.width = `${element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)}px`;
-    if (state.kind === "input") {
-      // Inputs center their single line vertically and never wrap.
-      const inner = element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-      mirror.style.whiteSpace = "pre";
-      mirror.style.lineHeight = `${Math.max(inner, 0)}px`;
-    } else {
-      // Long lines break in the field; the mirror must break them the same way.
-      mirror.style.whiteSpace = element.wrap === "off" || style.whiteSpace === "pre" ? "pre" : "pre-wrap";
-      mirror.style.overflowWrap = style.overflowWrap === "normal" ? "break-word" : style.overflowWrap;
-      mirror.style.wordBreak = style.wordBreak === "normal" ? "break-word" : style.wordBreak;
-    }
-
-    const spans = [];
-    let at = 0;
-    for (const suggestion of state.suggestions) {
-      if (suggestion.start > at) mirror.append(state.text.slice(at, suggestion.start));
-      const span = document.createElement("span");
-      // An insertion has no text of its own; a word joiner gives it a position.
-      span.textContent = suggestion.end > suggestion.start ? state.text.slice(suggestion.start, suggestion.end) : "⁠";
-      mirror.append(span);
-      spans.push({ suggestion, span });
-      at = suggestion.end;
-    }
-    mirror.append(state.text.slice(at));
-
-    // Client rects already include any scroll in the reused mirror. Convert
-    // back to text coordinates before applying the field's own scroll.
-    const origin = mirror.getBoundingClientRect();
-    const marks = [];
-    for (const { suggestion, span } of spans) {
-      const rects = [];
-      for (const r of span.getClientRects()) {
-        const rect = clip({
-          left: area.left + r.left - origin.left + mirror.scrollLeft - element.scrollLeft,
-          top: area.top + r.top - origin.top + mirror.scrollTop - element.scrollTop,
-          width: r.width,
-          height: r.height,
-        }, area);
-        if (rect) rects.push(rect);
-      }
-      if (rects.length) marks.push({ suggestion, rects });
-    }
-    // The mirror keeps no learner text between renders.
-    mirror.replaceChildren();
-    return marks;
-  }
-
-  function measureEditable(state, area) {
-    const { text, segments } = readEditable(state.element);
-    if (text !== state.text) return [];
-    const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
     const marks = [];
     for (const suggestion of state.suggestions) {
-      const range = rangeFor(segments, suggestion.start, suggestion.end);
-      if (!range) continue;
-      const rects = [];
-      const boxes = range.collapsed ? [range.getBoundingClientRect()] : range.getClientRects();
-      for (const r of boxes) {
-        const rect = clip({ left: r.left, top: r.top, width: r.width, height: r.height }, area);
-        const shown = rect && clip(rect, viewport);
-        if (shown && (shown.width > 0 || range.collapsed)) rects.push(shown);
-      }
+      const rects = G.measure(state.field, state.snapshot, suggestion);
       if (rects.length) marks.push({ suggestion, rects });
     }
     return marks;
@@ -579,21 +409,14 @@
   // Where the caret is in the field's text, or null for a selection.
   function caretOffset(state) {
     if (!validState(state)) return null;
-    if (state.kind !== "editable") {
-      const { selectionStart, selectionEnd } = state.element;
-      return selectionStart === selectionEnd ? selectionStart : null;
-    }
-    const selection = getSelection();
-    if (!selection?.isCollapsed || !selection.anchorNode) return null;
-    const segment = readEditable(state.element).segments.find((s) => s.node === selection.anchorNode);
-    return segment ? segment.start + selection.anchorOffset : null;
+    return F.selectionOffset(state.field, state.snapshot);
   }
 
   // A click that puts the caret inside an underlined fragment opens its card.
   function onPointerUp(event) {
     const target = targetOf(event);
-    const element = target && fieldOf(target);
-    const state = element && fields.get(element);
+    const field = target && F.resolve(target);
+    const state = field && fields.get(field.element);
     if (!state || !validState(state)) return;
     const offset = caretOffset(state);
     const suggestion = offset === null ? null : E.suggestionAt(state.suggestions, offset);
@@ -611,35 +434,6 @@
     requestRender();
   }
 
-  // insertText keeps the field's undo history and goes through the page's own
-  // input handling, which rich text editors need to keep their state.
-  function insert(replacement) {
-    try {
-      return replacement
-        ? document.execCommand("insertText", false, replacement)
-        : document.execCommand("delete", false);
-    } catch {
-      return false;
-    }
-  }
-
-  function selectForApply(state, suggestion) {
-    if (!validState(state)) return false;
-    const { element } = state;
-    element.focus({ preventScroll: true });
-    if (!validState(state) || sync(state) !== false || !state.suggestions.includes(suggestion)) return false;
-    if (state.kind !== "editable") {
-      element.setSelectionRange(suggestion.start, suggestion.end);
-      return true;
-    }
-    const range = rangeFor(readEditable(element).segments, suggestion.start, suggestion.end);
-    if (!range) return false;
-    const selection = getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-    return true;
-  }
-
   function sendDecision(state, suggestion, decision, context) {
     if (!enabled || !validState(state) || !context || context.fieldId !== state.fieldId
       || typeof context.contextToken !== "string" || !context.contextToken || !context.textHash) return;
@@ -653,10 +447,10 @@
     })).catch(() => undefined);
   }
 
-  function apply(state, suggestion) {
+  async function apply(state, suggestion) {
     if (!enabled || !validState(state) || sync(state) === null) return;
-    const { element } = state;
     const before = state.text;
+    const snapshot = state.snapshot;
     const expected = E.applySuggestion(before, suggestion);
     const context = state.suggestionContexts.get(suggestion);
     closeCard();
@@ -666,41 +460,28 @@
       requestRender();
       return;
     }
-    if (!selectForApply(state, suggestion)) return;
-    insert(suggestion.replacement);
-    if (state.kind !== "editable") {
-      const afterInsert = readText(state);
-      if (afterInsert === null) return;
-      if (afterInsert === before) {
-        try {
-          if (!validState(state)) return;
-          element.setRangeText(suggestion.replacement, suggestion.start, suggestion.end, "end");
-          if (!validState(state)) return;
-          element.dispatchEvent(new InputEvent("input", {
-            bubbles: true,
-            inputType: "insertReplacementText",
-            data: suggestion.replacement,
-          }));
-        } catch {
-          // The delayed confirmation below reports a refused or rolled-back edit.
-        }
-      }
+    const result = await F.apply(state.field, snapshot, {
+      start: suggestion.start,
+      end: suggestion.end,
+      original: suggestion.original,
+      replacement: suggestion.replacement,
+    });
+    if (!enabled || !validState(state)) return;
+    if (!result?.ok) {
+      if (sync(state) === null) return;
+      const text = result?.reason === "boundary"
+        ? "This change cannot be safely applied here. You can make it by hand."
+        : "This editor did not accept the change. You can make it by hand.";
+      ui.showToast({ tone: "info", text }, handlers);
+      return;
     }
-    let timer = 0;
-    timer = setTimeout(() => {
-      state.applyTimers.delete(timer);
-      if (!enabled || !validState(state) || sync(state) === null) return;
-      if (state.text === expected) {
-        // The fix came from this check, so the result is not sent for another one.
-        state.checked = expected;
-        clearTimeout(state.timer);
-        state.timer = 0;
-        sendDecision(state, suggestion, "accepted", context);
-      } else if (state.text === before) {
-        ui.showToast({ tone: "info", text: "This editor did not accept the change. You can make it by hand." }, handlers);
-      }
-    }, APPLY_CONFIRM_MS);
-    state.applyTimers.add(timer);
+    state.snapshot = result.snapshot;
+    if (sync(state) === null || state.text !== expected) return;
+    // The adapter confirmed the exact edit before the decision is sent.
+    state.checked = expected;
+    clearTimeout(state.timer);
+    state.timer = 0;
+    sendDecision(state, suggestion, "accepted", context);
   }
 
   function dismiss(state, suggestion) {

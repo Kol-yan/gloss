@@ -3,6 +3,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
 type Message = Record<string, unknown>;
+type FieldKindApi = { fieldKind(field: unknown): string | null };
 type Suggestion = {
   id: string;
   category: string;
@@ -13,19 +14,19 @@ type Suggestion = {
 };
 type FieldState = {
   element: FakeInput;
+  field: unknown;
   fieldId: string | null;
   text: string;
   checked: string | null;
   suggestions: Suggestion[];
   suggestionContexts: Map<Suggestion, { fieldId: string; contextToken: string; textHash: string }>;
   timer: number;
-  applyTimers: Set<number>;
 };
 type Internals = {
   track(target: FakeInput): FieldState | null;
   runCheck(state: FieldState): Promise<void>;
   schedule(state: FieldState, delay?: number, options?: Record<string, boolean>): void;
-  apply(state: FieldState, suggestion: Suggestion): void;
+  apply(state: FieldState, suggestion: Suggestion): Promise<void>;
   dismiss(state: FieldState, suggestion: Suggestion): void;
   onFocus(event: { target: FakeInput }): void;
   fields: Map<FakeInput, FieldState>;
@@ -96,6 +97,8 @@ function createHarness(answer: (message: Message) => unknown = () => success()) 
     removeEventListener() { /* No browser event loop is needed. */ },
     execCommand() { return false; },
   };
+  const fieldHandles = new Map<FakeInput, { element: FakeInput; kind: string; adapter: object }>();
+  const snapshots = new WeakMap<FakeInput, { rawText: string; version: number }>();
   class ClockDate extends Date {
     static now(): number { return now; }
   }
@@ -131,7 +134,59 @@ function createHarness(answer: (message: Message) => unknown = () => success()) 
     },
     getComputedStyle: () => ({}),
   };
+  const scheduleTimer = context.setTimeout as (callback: () => unknown, delay?: number) => number;
   runInNewContext(readFileSync("extension/content/edits.js", "utf8"), context);
+  context.glossFields = {
+    resolve(target: unknown) {
+      if (!(target instanceof FakeInput)) return null;
+      const kind = (context.glossEdits as FieldKindApi).fieldKind({
+        tag: target.tagName,
+        type: target.getAttribute("type") ?? "text",
+        readOnly: target.readOnly,
+        disabled: target.disabled,
+        isContentEditable: target.isContentEditable,
+        attributes: target.attributes,
+      });
+      if (!kind) return null;
+      let field = fieldHandles.get(target);
+      if (!field || field.kind !== kind) {
+        field = { element: target, kind, adapter: {} };
+        fieldHandles.set(target, field);
+      }
+      return field;
+    },
+    unsupportedEditorIn() { return null; },
+    snapshot(field: { element: FakeInput; kind: string }) {
+      const rawText = field.element.value;
+      const previous = snapshots.get(field.element);
+      const version = previous ? previous.version + Number(previous.rawText !== rawText) : 1;
+      snapshots.set(field.element, { rawText, version });
+      const text = rawText.normalize("NFC").replace(/\r\n?/g, "\n");
+      const normalizedToRaw = Array.from({ length: text.length + 1 }, (_v, i) => i);
+      const rawToNormalized = Array.from({ length: rawText.length + 1 }, (_v, i) => i);
+      return { element: field.element, kind: field.kind, rawText, text, version, map: { normalizedToRaw, rawToNormalized }, segments: [] };
+    },
+    selectionOffset(field: { element: FakeInput }, snapshot: { map: { rawToNormalized: number[] } }) {
+      return snapshot.map.rawToNormalized[field.element.selectionStart] ?? null;
+    },
+    async apply(field: { element: FakeInput; kind: string }, snapshot: { rawText: string; text: string }, range: Suggestion) {
+      const input = field.element;
+      const expected = snapshot.text.slice(0, range.start) + range.replacement + snapshot.text.slice(range.end);
+      if (input.value !== snapshot.rawText || input.rejectRangeText) return { ok: false, reason: "rejected" };
+      input.setRangeText(range.replacement, range.start, range.end);
+      return await new Promise<{ ok: boolean; reason?: string; snapshot?: unknown }>((resolve) => {
+        scheduleTimer(() => {
+          if (input.value !== expected) {
+            resolve({ ok: false, reason: "rejected" });
+            return;
+          }
+          const next = (context.glossFields as { snapshot(field: { element: FakeInput; kind: string }): unknown }).snapshot(field);
+          resolve({ ok: true, snapshot: next });
+        }, 60);
+      });
+    },
+  };
+  context.glossGeometry = { measure: () => [] };
   const source = readFileSync("extension/content/checks.js", "utf8").replace(
     "globalThis.glossChecks = Object.freeze({ setEnabled, isEnabled: () => enabled, unsupportedEditorOnPage });",
     "globalThis.__checkInternals = { track, runCheck, schedule, apply, dismiss, onFocus, fields }; globalThis.glossChecks = Object.freeze({ setEnabled, isEnabled: () => enabled, unsupportedEditorOnPage });",
@@ -280,18 +335,19 @@ describe("extension field safety", () => {
     expect(state.suggestions).toEqual([]);
   });
 
-  it("reports accepted only after the delayed DOM text matches the expected replacement", async () => {
+  it("reports accepted only after the adapter confirms the expected replacement", async () => {
     const harness = createHarness();
     const input = harness.input();
     const state = harness.track(input) as FieldState;
     const item = installSuggestion(state, "apply-context");
 
-    harness.internals.apply(state, item);
+    const applying = harness.internals.apply(state, item);
     expect(harness.messages.filter((message) => message.type === "decide")).toEqual([]);
     expect(input.value).toBe("I went home.");
     const confirmation = harness.timers.find((timer) => !timer.cancelled && timer.delay === 60);
     expect(confirmation).toBeDefined();
     await harness.fireTimer(confirmation?.id);
+    await applying;
 
     const decisions = harness.messages.filter((message) => message.type === "decide");
     expect(decisions).toEqual([{
@@ -308,9 +364,7 @@ describe("extension field safety", () => {
     const state = harness.track(input) as FieldState;
     const item = installSuggestion(state);
 
-    harness.internals.apply(state, item);
-    const confirmation = harness.timers.find((timer) => !timer.cancelled && timer.delay === 60);
-    await harness.fireTimer(confirmation?.id);
+    await harness.internals.apply(state, item);
 
     expect(input.value).toBe(TEXT);
     expect(harness.messages.filter((message) => message.type === "decide" && message.decision === "accepted")).toEqual([]);
@@ -323,11 +377,12 @@ describe("extension field safety", () => {
     const state = harness.track(input) as FieldState;
     const item = installSuggestion(state);
 
-    harness.internals.apply(state, item);
+    const applying = harness.internals.apply(state, item);
     expect(input.value).toBe("I went home.");
     input.value = TEXT;
     const confirmation = harness.timers.find((timer) => !timer.cancelled && timer.delay === 60);
     await harness.fireTimer(confirmation?.id);
+    await applying;
 
     expect(harness.messages.filter((message) => message.type === "decide" && message.decision === "accepted")).toEqual([]);
     expect(state.checked).toBeNull();
@@ -342,13 +397,14 @@ describe("extension field safety", () => {
       const state = harness.track(input) as FieldState;
       const item = installSuggestion(state);
 
-      harness.internals.apply(state, item);
+      const applying = harness.internals.apply(state, item);
       expect(input.value).toBe("I went home.");
       const confirmation = harness.timers.find((timer) => !timer.cancelled && timer.delay === 60);
       if (invalidation === "password") input.attributes.type = "password";
       else if (invalidation === "opt-out") input.attributes["data-gloss"] = "off";
       else harness.checks.setEnabled(false, () => undefined, {});
       await harness.fireTimer(confirmation?.id);
+      await applying;
 
       expect(harness.messages.filter((message) => message.type === "decide" && message.decision === "accepted")).toEqual([]);
       expect(state.text).toBe("");
