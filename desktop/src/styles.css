@@ -281,6 +281,40 @@ label {
   white-space: nowrap;
 }
 
+.settings .dictation-setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(9.5rem, 13rem);
+  align-items: center;
+  gap: 0.65rem;
+  margin-top: 0.35rem;
+}
+
+.settings .dictation-setting label {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.settings select {
+  width: 100%;
+  min-width: 0;
+  padding: 0.42rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+}
+
+.settings select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.settings #dictation-key-hint,
+.settings #dictation-limit {
+  font-size: 0.82rem;
+}
+
 .settings .eyebrow {
   font-size: 0.72rem;
   font-weight: 700;
@@ -627,6 +661,205 @@ button.icon:hover:not(:disabled) {
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation-duration: 2.5s;
+  }
+}
+
+/* Dictation island: compact, non-focusing status above the active screen's Dock. */
+.dictation-island {
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  color-scheme: light;
+  background: transparent;
+  font-size: 0.9rem;
+}
+
+.dictation-island .island {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-color: color-mix(in srgb, var(--line) 72%, transparent);
+  border-radius: 1.1rem;
+  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 96%, white);
+  box-shadow: 0 12px 34px rgba(32, 49, 57, 0.18), 0 1px 0 rgba(255, 255, 255, 0.8) inset;
+  padding: 0.7rem 0.85rem 0.65rem;
+  gap: 0.35rem;
+}
+
+.island-header {
+  display: flex;
+  min-height: 1.85rem;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.island-app-icon {
+  width: 1.55rem;
+  height: 1.55rem;
+  flex: none;
+  object-fit: contain;
+  border-radius: 0.35rem;
+}
+
+.island-app-icon-fallback {
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-family: Georgia, serif;
+  font-size: 1.2rem;
+  line-height: 1;
+}
+
+.island-app-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dictation-island button.island-close {
+  width: 1.75rem;
+  height: 1.75rem;
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  padding: 0;
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.dictation-island button.island-close:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.island-content {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.island-status-row,
+.island-recording-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.island-status {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 0.95rem;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dictation-island[data-phase="error"] .island-status {
+  color: var(--error);
+}
+
+.island-mode,
+.island-limit {
+  flex: none;
+  color: var(--ink-muted);
+  font-size: 0.72rem;
+}
+
+.island-recording-meta {
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.island-time {
+  color: var(--accent-strong);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.island-wave {
+  display: flex;
+  height: 1.4rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+}
+
+.wave-bar {
+  width: 0.18rem;
+  height: 1rem;
+  border-radius: 999px;
+  background: var(--accent);
+  transform: scaleY(0.12);
+  transform-origin: center;
+  transition: transform 90ms linear;
+}
+
+.island-transcript {
+  min-height: 0;
+  max-height: 4.2rem;
+  margin: 0;
+  overflow-y: auto;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  scroll-behavior: smooth;
+}
+
+.island-error {
+  color: var(--error);
+  font-size: 0.78rem;
+}
+
+.island-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.45rem;
+  padding-top: 0.1rem;
+}
+
+.dictation-island button.island-primary,
+.dictation-island button.island-secondary {
+  min-height: 1.85rem;
+  padding: 0.22rem 0.75rem;
+  font-size: 0.8rem;
+}
+
+.dictation-island button.island-secondary {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--ink-muted);
+}
+
+.dictation-island button.island-secondary:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wave-bar {
+    transition: none;
+  }
+
+  .island-transcript {
+    scroll-behavior: auto;
   }
 }
 

@@ -56,6 +56,24 @@
         "visibleOnAllWorkspaces": true,
         "acceptFirstMouse": true,
         "shadow": true
+      },
+      {
+        "label": "dictation",
+        "title": "gloss dictation",
+        "url": "dictation.html",
+        "width": 420,
+        "height": 190,
+        "visible": false,
+        "focus": false,
+        "focusable": false,
+        "decorations": false,
+        "resizable": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visibleOnAllWorkspaces": true,
+        "acceptFirstMouse": true,
+        "shadow": true
       }
     ],
     "security": {

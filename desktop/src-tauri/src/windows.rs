@@ -63,6 +63,75 @@ pub fn fit_panel(app: &AppHandle, height: f64) {
     }
 }
 
+/// Shows the dictation island on the source field's monitor. Pointer position
+/// is consulted only when the recording has no captured target geometry.
+pub fn show_dictation_island(app: &AppHandle, anchor: Option<&crate::island::IslandAnchor>) {
+    let Some(window) = app.get_webview_window("dictation") else { return };
+    // The retained AX frame is in global screen points. On macOS Tao's
+    // monitor_from_point checks CGDisplayBounds in the same point space, so
+    // do not multiply these coordinates by the Retina scale factor.
+    let monitor = match anchor {
+        Some(anchor) => app
+            .monitor_from_point(anchor.x + anchor.width / 2.0, anchor.y + anchor.height / 2.0)
+            .ok()
+            .flatten()
+            .or_else(|| app.primary_monitor().ok().flatten()),
+        None => app
+            .cursor_position()
+            .ok()
+            .and_then(|point| app.monitor_from_point(point.x, point.y).ok().flatten())
+            .or_else(|| app.primary_monitor().ok().flatten()),
+    };
+    if let Some(monitor) = monitor {
+        let area = monitor.work_area();
+        let scale = monitor.scale_factor();
+        let (logical_width, logical_height) = island_logical_size((area.size.width, area.size.height), scale);
+        let _ = window.set_size(LogicalSize::new(logical_width, logical_height));
+        let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(420, 190));
+        let (x, y) = island_position(
+            (area.position.x, area.position.y),
+            (area.size.width, area.size.height),
+            (size.width, size.height),
+            scale,
+            12.0,
+        );
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
+    // `focus: false` and `focusable: false` in tauri.conf keep this show from
+    // activating gloss or moving focus away from the source application.
+    let _ = window.show();
+}
+
+fn island_logical_size(work_size: (u32, u32), scale: f64) -> (f64, f64) {
+    let scale = scale.max(0.1);
+    ((f64::from(work_size.0) / scale).min(420.0).max(1.0), (f64::from(work_size.1) / scale).min(190.0).max(1.0))
+}
+
+pub fn hide_dictation_island(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("dictation") {
+        let _ = window.hide();
+    }
+}
+
+fn island_position(
+    origin: (i32, i32),
+    work_size: (u32, u32),
+    window_size: (u32, u32),
+    scale: f64,
+    gap_points: f64,
+) -> (i32, i32) {
+    let work_width = i64::from(work_size.0);
+    let work_height = i64::from(work_size.1);
+    let width = i64::from(window_size.0).min(work_width);
+    let height = i64::from(window_size.1).min(work_height);
+    let gap = (gap_points.max(0.0) * scale.max(0.1)).round() as i64;
+    let x = i64::from(origin.0) + (work_width - width) / 2;
+    let min_y = i64::from(origin.1);
+    let max_y = min_y + work_height - height;
+    let y = (min_y + work_height - height - gap).clamp(min_y, max_y);
+    (x.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32, y.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+}
+
 /// The settings window was closed: back to the menu bar, no Dock icon.
 pub fn settings_closed(app: &AppHandle) {
     #[cfg(target_os = "macos")]
@@ -131,4 +200,21 @@ fn position_near_pointer(app: &AppHandle) -> Option<PhysicalPosition<i32>> {
     let x = x.clamp(left, (right - width).max(left));
     let y = y.clamp(top, (bottom - height).max(top));
     Some(PhysicalPosition::new(x.round() as i32, y.round() as i32))
+}
+
+#[cfg(test)]
+mod dictation_island_tests {
+    use super::{island_logical_size, island_position};
+
+    #[test]
+    fn island_is_centered_above_the_dock_and_clamped_on_small_work_areas() {
+        assert_eq!(island_position((100, 50), (1200, 800), (420, 190), 2.0, 12.0), (490, 636));
+        assert_eq!(island_position((10, 20), (200, 100), (420, 190), 1.0, 12.0), (10, 20));
+    }
+
+    #[test]
+    fn island_window_resizes_to_the_available_work_area_then_restores_its_normal_size() {
+        assert_eq!(island_logical_size((200, 100), 1.0), (200.0, 100.0));
+        assert_eq!(island_logical_size((1600, 1000), 2.0), (420.0, 190.0));
+    }
 }

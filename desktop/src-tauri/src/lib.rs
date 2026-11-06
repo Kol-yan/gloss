@@ -9,6 +9,7 @@ mod commands;
 mod credentials;
 mod dictation;
 mod dictation_state;
+mod island;
 mod platform;
 mod push_to_talk;
 mod selection;

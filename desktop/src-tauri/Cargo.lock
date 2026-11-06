@@ -1494,6 +1494,7 @@ name = "gloss-desktop"
 version = "1.0.0"
 dependencies = [
  "arboard",
+ "base64 0.22.1",
  "block2",
  "cpal",
  "enigo",

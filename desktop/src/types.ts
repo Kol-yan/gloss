@@ -12,6 +12,7 @@ export interface Settings {
   serverUrl: string;
   checkShortcut: string;
   dictationShortcut: string;
+  dictationMaxDurationMinutes: 5 | 15 | 30;
   checkAsYouType: boolean;
 }
 

@@ -3,6 +3,11 @@ import { remaining, type Overview } from "./types";
 
 const checkKey = byId<HTMLButtonElement>("check-key");
 const dictationKey = byId<HTMLButtonElement>("dictation-key");
+const dictationShortcut = byId<HTMLSelectElement>("dictation-shortcut");
+const dictationMaxDuration = byId<HTMLSelectElement>("dictation-max-duration");
+const dictationLimit = byId<HTMLParagraphElement>("dictation-limit");
+const dictationError = byId<HTMLParagraphElement>("dictation-error");
+const dictationByokNote = byId<HTMLParagraphElement>("dictation-byok-note");
 const resetShortcuts = byId<HTMLButtonElement>("reset-shortcuts");
 const shortcutError = byId<HTMLParagraphElement>("shortcut-error");
 const checkAsYouType = byId<HTMLInputElement>("check-as-you-type");
@@ -19,12 +24,16 @@ const version = byId<HTMLSpanElement>("version");
 
 let os = "";
 let serverEdited = false;
+let latestOverview: Overview | null = null;
 // The button that is recording a new key.
 let recording: HTMLButtonElement | null = null;
 
 // Shortcut accelerators as people read them: ⌃⌥G on macOS, Ctrl+Alt+G elsewhere.
 function keys(accelerator: string): string {
-  if (accelerator.trim().toLowerCase() === "rightoption") return "right Option";
+  const rightKey = accelerator.trim().toLowerCase();
+  if (rightKey === "rightcommand") return "Right Command";
+  if (rightKey === "rightoption") return "Right Option";
+  if (rightKey === "rightcontrol") return "Right Control";
   return accelerator
     .split("+")
     .map((token) => token.trim())
@@ -78,13 +87,29 @@ function renderStatus(overview: Overview) {
 }
 
 function render(overview: Overview) {
+  latestOverview = overview;
   os = overview.os;
   checkKey.dataset.value = overview.settings.checkShortcut;
-  dictationKey.dataset.value = overview.settings.dictationShortcut;
+  const isPhysicalKey = ["RightCommand", "RightOption", "RightControl"].includes(overview.settings.dictationShortcut);
+  const mac = overview.os === "macos";
+  for (const option of dictationShortcut.options) {
+    if (option.value !== "custom") {
+      option.disabled = !mac;
+      option.hidden = !mac;
+    }
+  }
+  dictationShortcut.value = isPhysicalKey && mac ? overview.settings.dictationShortcut : "custom";
+  dictationKey.dataset.value = isPhysicalKey ? "" : overview.settings.dictationShortcut;
+  dictationKey.hidden = dictationShortcut.value !== "custom";
   if (!recording) {
     checkKey.textContent = keys(overview.settings.checkShortcut);
-    dictationKey.textContent = keys(overview.settings.dictationShortcut);
+    dictationKey.textContent = dictationKey.dataset.value
+      ? keys(dictationKey.dataset.value)
+      : "Record a combination";
   }
+  dictationMaxDuration.value = String(overview.settings.dictationMaxDurationMinutes);
+  dictationLimit.textContent = `Up to ${overview.settings.dictationMaxDurationMinutes} minutes per recording. The server may set a shorter limit.`;
+  dictationByokNote.hidden = overview.account.accessMode !== "byok";
   renderStatus(overview);
   if (!serverEdited) server.value = overview.settings.serverUrl;
   // A saved address that does not match the default goes to the top section,
@@ -93,7 +118,6 @@ function render(overview: Overview) {
     advanced.open = true;
   }
   // The permission rows are macOS-specific; elsewhere the system asks itself.
-  const mac = overview.os === "macos";
   accessibility.closest(".permission-row")?.toggleAttribute("hidden", !mac);
   microphone.closest(".permission-row")?.toggleAttribute("hidden", !mac);
   keyLive.hidden = !overview.account.shortcutPressed;
@@ -101,6 +125,43 @@ function render(overview: Overview) {
   checkAsYouType.checked = overview.settings.checkAsYouType;
   checkAsYouType.closest("section")?.toggleAttribute("hidden", !mac);
   version.textContent = `Version ${overview.version}`;
+}
+
+function selectedDictationShortcut(): string | null {
+  if (dictationShortcut.value === "custom") {
+    const custom = dictationKey.dataset.value?.trim();
+    return custom || null;
+  }
+  return dictationShortcut.value;
+}
+
+function selectedDictationDuration(): number {
+  const minutes = Number(dictationMaxDuration.value);
+  return [5, 15, 30].includes(minutes) ? minutes : 15;
+}
+
+function saveDictationSettings(dictation: string, maxDurationMinutes: number) {
+  if (shortcutBusy) return;
+  clearRecording();
+  shortcutBusy = true;
+  dictationError.textContent = "";
+  dictationShortcut.disabled = true;
+  dictationKey.disabled = true;
+  dictationMaxDuration.disabled = true;
+  const previous = latestOverview;
+  queueShortcut(async () => {
+    try {
+      render(await invoke<Overview>("save_dictation_settings", { dictation, maxDurationMinutes }));
+    } catch (failure) {
+      if (previous) render(previous);
+      dictationError.textContent = errorMessage(failure);
+    } finally {
+      shortcutBusy = false;
+      dictationShortcut.disabled = false;
+      dictationKey.disabled = false;
+      dictationMaxDuration.disabled = false;
+    }
+  });
 }
 
 async function run(button: HTMLButtonElement | null, error: HTMLElement | null, action: () => Promise<Overview>) {
@@ -139,8 +200,8 @@ checkAsYouType.addEventListener("change", () => {
 });
 
 // A shortcut is recorded by clicking it and pressing the keys together. While
-// a field records, global shortcuts are paused; the Option monitor ignores
-// this app's focused windows, so recording never starts dictation.
+// a field records, global shortcuts are paused; the native modifier monitor
+// ignores this app's focused windows, so recording never starts dictation.
 const KEY_NAMES: Record<string, string> = {
   Space: "Space",
   Comma: "Comma",
@@ -203,7 +264,9 @@ function queueShortcut(action: () => Promise<void>) {
 function clearRecording() {
   if (recording) {
     recording.classList.remove("recording");
-    recording.textContent = keys(recording.dataset.value ?? "");
+    recording.textContent = recording === dictationKey && !recording.dataset.value
+      ? "Record a combination"
+      : keys(recording.dataset.value ?? "");
   }
   recording = null;
   rightOptionCandidate = false;
@@ -260,15 +323,37 @@ function saveShortcut(check: string, dictation: string) {
 }
 
 function acceptShortcut(button: HTMLButtonElement, value: string) {
-  saveShortcut(
-    button === checkKey ? value : (checkKey.dataset.value ?? ""),
-    button === dictationKey ? value : (dictationKey.dataset.value ?? ""),
-  );
+  if (button === dictationKey) {
+    saveDictationSettings(value, selectedDictationDuration());
+    return;
+  }
+  const dictation = latestOverview?.settings.dictationShortcut ?? dictationKey.dataset.value ?? "";
+  saveShortcut(button === checkKey ? value : (checkKey.dataset.value ?? ""), dictation);
 }
 
 for (const button of [checkKey, dictationKey]) {
   button.addEventListener("click", () => startRecording(button));
 }
+
+dictationShortcut.addEventListener("change", () => {
+  dictationError.textContent = "";
+  dictationKey.hidden = dictationShortcut.value !== "custom";
+  if (dictationShortcut.value === "custom") {
+    if (!dictationKey.dataset.value) dictationKey.textContent = "Record a combination";
+    return;
+  }
+  saveDictationSettings(dictationShortcut.value, selectedDictationDuration());
+});
+
+dictationMaxDuration.addEventListener("change", () => {
+  const shortcut = selectedDictationShortcut();
+  if (!shortcut) {
+    dictationError.textContent = "Record a custom shortcut before saving the recording limit.";
+    if (latestOverview) dictationMaxDuration.value = String(latestOverview.settings.dictationMaxDurationMinutes);
+    return;
+  }
+  saveDictationSettings(shortcut, selectedDictationDuration());
+});
 
 // Only explicit recording can change saved keys; Enter/Space that activates
 // the button must not itself select a shortcut.
@@ -312,7 +397,7 @@ window.addEventListener("blur", cancelRecording);
 resetShortcuts.addEventListener("click", () => {
   if (shortcutBusy) return;
   shortcutError.textContent = "";
-  saveShortcut("Control+Alt+G", os === "macos" ? "RightOption" : "Control+Alt+D");
+  saveShortcut("Control+Alt+G", os === "macos" ? "RightCommand" : "Control+Alt+D");
 });
 
 // Coming back from System Settings should show a newly granted permission.

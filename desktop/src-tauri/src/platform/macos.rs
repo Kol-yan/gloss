@@ -9,11 +9,13 @@ use std::ptr::NonNull;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use base64::Engine;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{AnyThread, rc::Retained};
 use objc2_app_kit::{
-    NSApplicationActivationOptions, NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting,
-    NSRunningApplication, NSWorkspace,
+    NSApplicationActivationOptions, NSBitmapImageFileType, NSBitmapImageRep, NSBitmapImageRepPropertyKey,
+    NSCalibratedRGBColorSpace, NSCompositingOperation, NSGraphicsContext, NSImage, NSPasteboard, NSPasteboardItem,
+    NSPasteboardTypeString, NSPasteboardWriting, NSRunningApplication, NSWorkspace,
 };
 use objc2_application_services::{
     AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement, AXValue, AXValueType,
@@ -22,11 +24,15 @@ use objc2_application_services::{
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRange, CFRetained, CFString, CFType};
 use objc2_core_foundation::{CGPoint, CGSize};
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation};
-use objc2_foundation::{NSArray, NSData, NSString, NSURL};
+use objc2_foundation::{NSArray, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSURL};
 
 use super::{
-    ClipItem, ClipSnapshot, Clipboard, EditKey, FocusedApp, Permission, Platform, PlatformError, PrivacyPane, TextField,
+    AppPresentation, ClipItem, ClipSnapshot, Clipboard, EditKey, FocusedApp, Permission, Platform, PlatformError,
+    PrivacyPane, TextField,
 };
+
+const MAX_APP_ICON_PNG_BYTES: usize = 160 * 1024;
+const APP_ICON_EDGE_PX: usize = 64;
 
 // Virtual key codes of the ANSI C and V keys. Command shortcuts in non-Latin
 // layouts resolve through these positions too.
@@ -42,6 +48,53 @@ impl Platform for MacPlatform {
     fn focused_app(&self) -> Option<FocusedApp> {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
         Some(FocusedApp { pid: app.processIdentifier() })
+    }
+
+    fn app_presentation(&self, app: FocusedApp) -> AppPresentation {
+        let Some(running) = NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid) else {
+            return AppPresentation::default();
+        };
+        let name = running.localizedName().map(|name| name.to_string());
+        let icon_png_data_url = running.icon().and_then(|image: Retained<NSImage>| {
+            let source_size = image.size();
+            if source_size.width <= 0.0 || source_size.height <= 0.0 {
+                return None;
+            }
+            let bitmap = unsafe {
+                NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                    NSBitmapImageRep::alloc(),
+                    std::ptr::null_mut(),
+                    APP_ICON_EDGE_PX as isize,
+                    APP_ICON_EDGE_PX as isize,
+                    8,
+                    4,
+                    true,
+                    false,
+                    NSCalibratedRGBColorSpace,
+                    0,
+                    0,
+                )
+            }?;
+            let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)?;
+            let previous_context = NSGraphicsContext::currentContext();
+            NSGraphicsContext::setCurrentContext(Some(&context));
+            let scale = (APP_ICON_EDGE_PX as f64 / source_size.width).min(APP_ICON_EDGE_PX as f64 / source_size.height);
+            let width = source_size.width * scale;
+            let height = source_size.height * scale;
+            let destination = NSRect::new(
+                NSPoint::new((APP_ICON_EDGE_PX as f64 - width) / 2.0, (APP_ICON_EDGE_PX as f64 - height) / 2.0),
+                NSSize::new(width, height),
+            );
+            let source = NSRect::new(NSPoint::new(0.0, 0.0), source_size);
+            image.drawInRect_fromRect_operation_fraction(destination, source, NSCompositingOperation::Copy, 1.0);
+            NSGraphicsContext::setCurrentContext(previous_context.as_deref());
+            let properties: Retained<NSDictionary<NSBitmapImageRepPropertyKey, AnyObject>> = NSDictionary::new();
+            // SAFETY: the empty dictionary has the exact generic key/value
+            // types required by NSBitmapImageRep's PNG representation API.
+            let png = unsafe { bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties) }?;
+            app_icon_png_data_url(&png.to_vec())
+        });
+        AppPresentation { name, icon_png_data_url }
     }
 
     fn is_own_app(&self, app: FocusedApp) -> bool {
@@ -188,6 +241,13 @@ impl Platform for MacPlatform {
             None => false,
         }
     }
+}
+
+fn app_icon_png_data_url(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > MAX_APP_ICON_PNG_BYTES {
+        return None;
+    }
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
 // Elements handed to the rest of the app are named by a number, so the panel

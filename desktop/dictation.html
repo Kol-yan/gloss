@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>gloss dictation</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body class="dictation-island">
+    <main id="island" class="island" aria-live="polite" aria-atomic="false">
+      <header class="island-header">
+        <img id="app-icon" class="island-app-icon" alt="" hidden />
+        <span id="app-icon-fallback" class="island-app-icon island-app-icon-fallback" aria-hidden="true">¶</span>
+        <span id="app-name" class="island-app-name">Your app</span>
+        <button id="island-close" class="island-close" type="button" aria-label="Close dictation">×</button>
+      </header>
+      <section class="island-content">
+        <div class="island-status-row">
+          <p id="island-status" class="island-status">Starting microphone…</p>
+          <span id="island-mode" class="island-mode" hidden></span>
+        </div>
+        <div id="island-recording-meta" class="island-recording-meta" hidden>
+          <span id="island-elapsed" class="island-time">00:00</span>
+          <span id="island-limit" class="island-limit"></span>
+        </div>
+        <div id="island-wave" class="island-wave" aria-hidden="true" hidden>
+          <span class="wave-bar" data-bar="0"></span>
+          <span class="wave-bar" data-bar="1"></span>
+          <span class="wave-bar" data-bar="2"></span>
+          <span class="wave-bar" data-bar="3"></span>
+          <span class="wave-bar" data-bar="4"></span>
+        </div>
+        <pre id="island-transcript" class="island-transcript" hidden></pre>
+        <p id="island-copy-error" class="island-error" role="alert"></p>
+      </section>
+      <footer class="island-actions">
+        <button id="island-stop" class="island-primary" type="button" hidden>Stop</button>
+        <button id="island-cancel" class="island-secondary" type="button" hidden>Cancel</button>
+        <button id="island-copy" class="island-primary" type="button" hidden>Copy</button>
+      </footer>
+    </main>
+    <script type="module" src="/src/island.ts"></script>
+  </body>
+</html>

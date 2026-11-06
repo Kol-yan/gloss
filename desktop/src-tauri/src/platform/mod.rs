@@ -18,6 +18,13 @@ pub struct FocusedApp {
     pub pid: i32,
 }
 
+/// Small, bounded presentation details for the app captured at dictation start.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppPresentation {
+    pub name: Option<String>,
+    pub icon_png_data_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditKey {
     Copy,
@@ -91,6 +98,11 @@ pub struct TextField {
 
 pub trait Platform: Send + Sync {
     fn focused_app(&self) -> Option<FocusedApp>;
+    /// App metadata for a non-focusing dictation island. Portable backends
+    /// return empty fields until they can provide native app presentation.
+    fn app_presentation(&self, _app: FocusedApp) -> AppPresentation {
+        AppPresentation::default()
+    }
     /// The focused text field of the frontmost app, if it exposes one.
     /// Not implemented for the portable fallback (returns None).
     fn focused_text_field(&self) -> Option<TextField> {

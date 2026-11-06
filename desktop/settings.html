@@ -17,9 +17,31 @@
       </header>
 
       <section class="tile" aria-labelledby="dictation-heading">
-        <h2 id="dictation-heading">Dictation: hold <button id="dictation-key" class="keys keys-button" type="button" aria-label="Change the dictation key">right Option</button> and speak</h2>
-        <p class="hint">Let go to paste the text where you type; tap it quickly to keep recording hands-free. To change the key, click it and press the new one.</p>
-        <p id="key-live" class="live" role="status" hidden>Heard the key. Recording now.</p>
+        <h2 id="dictation-heading">Dictation</h2>
+        <p class="hint">Hold the key and speak. Let go to finish, or tap quickly to keep recording hands-free.</p>
+        <div class="dictation-setting">
+          <label for="dictation-shortcut">Shortcut</label>
+          <select id="dictation-shortcut" aria-describedby="dictation-key-hint">
+            <option value="RightCommand">Right Command</option>
+            <option value="RightOption">Right Option</option>
+            <option value="RightControl">Right Control</option>
+            <option value="custom">Custom combination</option>
+          </select>
+        </div>
+        <button id="dictation-key" class="keys-button" type="button" aria-label="Record a custom dictation shortcut" hidden>Record a combination</button>
+        <p id="dictation-key-hint" class="hint">Custom shortcuts use a modifier and another key.</p>
+        <div class="dictation-setting">
+          <label for="dictation-max-duration">Maximum per recording</label>
+          <select id="dictation-max-duration" aria-describedby="dictation-limit">
+            <option value="5">5 minutes</option>
+            <option value="15">15 minutes</option>
+            <option value="30">30 minutes</option>
+          </select>
+        </div>
+        <p id="dictation-limit" class="hint">The server may set a shorter limit.</p>
+        <p id="dictation-byok-note" class="hint" hidden>Recognize after stopping. Live text is not available for this workspace.</p>
+        <p id="dictation-error" class="error" role="alert"></p>
+        <p id="key-live" class="live" role="status" hidden>Dictation key is down.</p>
       </section>
 
       <section class="tile" aria-labelledby="check-heading">
