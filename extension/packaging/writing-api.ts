@@ -1,0 +1,20 @@
+import * as documentState from "@/shared/writing/editor-reducer";
+import * as localLint from "@/shared/writing/local-lint";
+import * as sentenceDetection from "@/shared/writing/sentence-detect";
+import * as text from "@/shared/writing/text";
+import * as rail from "@/shared/suggestions/rail-state";
+import * as expressions from "@/shared/suggestions/expression-matches";
+import * as voices from "@/shared/writing/voice-selection";
+
+const api = Object.freeze({
+  ...documentState,
+  ...localLint,
+  ...sentenceDetection,
+  ...text,
+  ...rail,
+  ...expressions,
+  ...voices,
+});
+
+const extensionGlobal = globalThis as typeof globalThis & { GlossWriting?: typeof api };
+extensionGlobal.GlossWriting = api;

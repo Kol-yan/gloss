@@ -1,0 +1,173 @@
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { build, type Plugin } from "esbuild";
+import { checkVersion, referencedFiles, storeManifest } from "../../scripts/extension-package";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const SOURCE_EXTENSION = path.join(ROOT, "extension");
+const HARPER_DIST = path.join(ROOT, "node_modules/harper.js/dist");
+const PUBLIC_FILES = new Set([".js", ".mjs", ".html", ".css", ".json", ".png", ".svg"]);
+
+export type BuildPackageOptions = { outputDirectory?: string; testHarness?: boolean };
+
+function isInside(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child);
+  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
+}
+
+async function assertOutsideWorktrees(target: string): Promise<void> {
+  let cursor = path.resolve(target);
+  while (true) {
+    if (existsSync(path.join(cursor, ".git"))) throw new Error(`Extension output must be outside a Git worktree: ${target}`);
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return;
+    cursor = parent;
+  }
+}
+
+async function canonicalOutputPath(target: string): Promise<string> {
+  const absolute = path.resolve(target);
+  let existing = absolute;
+  while (!existsSync(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) throw new Error("Could not resolve extension output path.");
+    existing = parent;
+  }
+  const canonical = path.resolve(await realpath(existing), path.relative(existing, absolute));
+  if (isInside(ROOT, canonical)) throw new Error("Extension output must be outside the repository worktree.");
+  await assertOutsideWorktrees(canonical);
+  await mkdir(path.dirname(canonical), { recursive: true });
+  return canonical;
+}
+
+async function assertEmptyDirectory(target: string): Promise<void> {
+  await mkdir(target, { recursive: true });
+  if ((await readdir(target)).length > 0) throw new Error(`Extension output directory must be empty: ${target}`);
+}
+
+async function copyRuntimeFiles(source: string, destination: string): Promise<void> {
+  for (const entry of (await readdir(source, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.name.startsWith(".")) continue;
+    if (entry.isDirectory() && ["store", "packaging", "tests"].includes(entry.name)) continue;
+    if (entry.isFile() && /^(README|CHANGELOG)(\.|$)/i.test(entry.name)) continue;
+    if (entry.isFile() && !PUBLIC_FILES.has(path.extname(entry.name).toLowerCase())) continue;
+    const from = path.join(source, entry.name);
+    const to = path.join(destination, entry.name);
+    if (entry.isDirectory()) {
+      await mkdir(to, { recursive: true });
+      await copyRuntimeFiles(from, to);
+    } else if (entry.isFile()) {
+      await copyFile(from, to);
+    }
+  }
+}
+
+function packageManifest(source: Record<string, unknown>, testHarness: boolean) {
+  const manifest = storeManifest(source) as Record<string, unknown>;
+  const contentScripts = manifest.content_scripts as { js?: string[] }[];
+  if (contentScripts?.[0]) {
+    const scripts = contentScripts[0].js ?? [];
+    contentScripts[0].js = ["writing-shared.js", ...scripts.filter((script) => script !== "writing-shared.js")];
+  }
+  manifest.content_security_policy = { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';" };
+  if (testHarness) {
+    manifest.background = { service_worker: "writing-test-worker.js", type: "module" };
+  }
+  return manifest;
+}
+
+export async function buildExtensionPackage(options: BuildPackageOptions = {}): Promise<string> {
+  const explicit = options.outputDirectory ?? process.env.GLOSS_EXTENSION_PACKAGE_OUT;
+  const outputDirectory = await canonicalOutputPath(explicit ?? await mkdtemp(path.join(tmpdir(), "gloss-extension-package-")));
+  await assertEmptyDirectory(outputDirectory);
+
+  await copyRuntimeFiles(SOURCE_EXTENSION, outputDirectory);
+  const rawManifest = JSON.parse(await readFile(path.join(SOURCE_EXTENSION, "manifest.json"), "utf8")) as Record<string, unknown>;
+  const manifest = packageManifest(rawManifest, Boolean(options.testHarness));
+  manifest.version = checkVersion(manifest.version);
+  await writeFile(path.join(outputDirectory, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+
+  const buildOptions = {
+    absWorkingDir: ROOT,
+    bundle: true,
+    legalComments: "none" as const,
+    minify: true,
+    platform: "browser" as const,
+    sourcemap: false,
+    target: "chrome128",
+    metafile: true,
+  };
+  const browserFsGuard: Plugin = {
+    name: "harper-browser-filesystem-guard",
+    setup(esbuild) {
+      esbuild.onResolve({ filter: /^fs$/ }, () => ({ path: "fs", namespace: "gloss-browser-fs" }));
+      esbuild.onLoad({ filter: /.*/, namespace: "gloss-browser-fs" }, () => ({
+        contents: "export function readFile() { throw new Error('Filesystem access is unavailable in this browser runtime'); }",
+        loader: "js",
+      }));
+    },
+  };
+  const results = await Promise.all([
+    build({ ...buildOptions, entryPoints: [path.join(SOURCE_EXTENSION, "packaging/writing-api.ts")], format: "iife", outfile: path.join(outputDirectory, "writing-shared.js") }),
+    build({ ...buildOptions, plugins: [browserFsGuard], entryPoints: [path.join(SOURCE_EXTENSION, "packaging/harper-checker.ts")], format: "esm", outfile: path.join(outputDirectory, "writing-local-checker.js") }),
+    ...(options.testHarness
+      ? [build({ ...buildOptions, plugins: [browserFsGuard], entryPoints: [path.join(SOURCE_EXTENSION, "packaging/test-service-worker.ts")], format: "esm", outfile: path.join(outputDirectory, "writing-test-worker.js") })]
+      : []),
+  ]);
+
+  // harper.js resolves this URL relative to its bundled module. Copy the exact
+  // installed WebAssembly asset beside it so no runtime URL leaves the package.
+  await copyFile(path.join(HARPER_DIST, "harper_wasm_bg.wasm"), path.join(outputDirectory, "harper_wasm_bg.wasm"));
+  const bundledPackages = new Set<string>();
+  for (const result of results) {
+    for (const output of Object.values(result.metafile?.outputs ?? {})) {
+      for (const [input, details] of Object.entries(output.inputs)) {
+        if (details.bytesInOutput <= 0 || !input.includes("node_modules/")) continue;
+        const dependency = input.split("node_modules/")[1].split("/");
+        bundledPackages.add(dependency[0].startsWith("@") ? dependency.slice(0, 2).join("/") : dependency[0]);
+      }
+    }
+  }
+  const licensePaths: Record<string, string> = {
+    "harper.js": "node_modules/harper.js/LICENSE",
+    zod: "node_modules/zod/LICENSE",
+  };
+  for (const dependency of bundledPackages) {
+    if (!licensePaths[dependency]) throw new Error(`No bundled license mapping for runtime dependency: ${dependency}`);
+  }
+  await copyFile(path.join(ROOT, "LICENSE"), path.join(outputDirectory, "LICENSE"));
+  await mkdir(path.join(outputDirectory, "licenses"), { recursive: true });
+  const notice: string[] = ["Bundled runtime libraries and licenses:"];
+  for (const dependency of [...bundledPackages].sort()) {
+    const packageJson = JSON.parse(await readFile(path.join(ROOT, "node_modules", dependency, "package.json"), "utf8")) as { version?: string; license?: string };
+    const licensePath = licensePaths[dependency];
+    if (!licensePath) throw new Error(`No bundled license mapping for runtime dependency: ${dependency}`);
+    const target = path.join(outputDirectory, "licenses", `${dependency.replaceAll("/", "-")}-LICENSE.txt`);
+    await copyFile(path.join(ROOT, licensePath), target);
+    notice.push(`- ${dependency} ${packageJson.version ?? "unknown version"} (${packageJson.license ?? "license not declared"})`);
+  }
+  await writeFile(path.join(outputDirectory, "licenses/README.txt"), `${notice.join("\n")}\n`);
+
+  for (const file of referencedFiles(manifest)) {
+    try {
+      await stat(path.join(outputDirectory, file));
+    } catch {
+      throw new Error(`Extension package is missing a manifest resource: ${file}`);
+    }
+  }
+  return outputDirectory;
+}
+
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
+if (invokedPath === fileURLToPath(import.meta.url)) {
+  buildExtensionPackage({ testHarness: process.argv.includes("--test-harness") }).then(
+    (directory) => process.stdout.write(`Extension package: ${directory}\n`),
+    (error: unknown) => {
+      process.stderr.write(`Extension package failed: ${error instanceof Error ? error.message : "unavailable"}\n`);
+      process.exitCode = 1;
+    },
+  );
+}

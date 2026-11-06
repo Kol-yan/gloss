@@ -1,6 +1,8 @@
 import { isSingleLexicalWord } from "@/lib/pronunciation";
+import { selectLocalEnglishVoice } from "@/shared/writing/voice-selection";
 
-type VoiceDetails = Pick<SpeechSynthesisVoice, "lang" | "localService" | "default">;
+export { selectLocalEnglishVoice } from "@/shared/writing/voice-selection";
+
 type PronunciationState = {
   availability: "loading" | "ready" | "unavailable";
   voiceLanguage: string | null;
@@ -21,14 +23,6 @@ let loadingExpired = false;
 let active: { owner: symbol; utterance: SpeechSynthesisUtterance } | null = null;
 const listeners = new Set<() => void>();
 const microphoneLocks = new Set<symbol>();
-
-export function selectLocalEnglishVoice<T extends VoiceDetails>(voices: readonly T[]): T | null {
-  const english = voices.filter((candidate) => candidate.localService === true && /^en(?:-|$)/i.test(candidate.lang));
-  const american = english.filter((candidate) => /^en-US(?:-|$)/i.test(candidate.lang));
-  return american.find((candidate) => candidate.default) ?? american[0]
-    ?? english.find((candidate) => candidate.default)
-    ?? english[0] ?? null;
-}
 
 function update(patch: Partial<PronunciationState>) {
   const next = { ...state, ...patch };

@@ -2,8 +2,9 @@
 // with plain data; the main thread never loads the WebAssembly module.
 import type { LocalLinter } from "harper.js";
 import { binary } from "harper.js/binary";
-import { collectLints, createLinter } from "./harper-lint";
+import { collectLints, createLinter } from "@/shared/writing/harper-lint";
 import type { RawLint } from "./local-lint";
+import { createLazySingleton } from "@/shared/writing/lazy-singleton";
 
 export type WorkerRequest = { id: number; text: string };
 export type WorkerResponse = { id: number; ok: true; lints: RawLint[] } | { id: number; ok: false };
@@ -13,13 +14,12 @@ const scope = self as unknown as {
   postMessage: (message: WorkerResponse) => void;
 };
 
-let linter: Promise<LocalLinter> | null = null;
+const getLinter = createLazySingleton<LocalLinter>(() => createLinter(binary));
 
 scope.onmessage = async (event) => {
   const { id, text } = event.data;
   try {
-    linter ??= createLinter(binary);
-    scope.postMessage({ id, ok: true, lints: await collectLints(await linter, text) });
+    scope.postMessage({ id, ok: true, lints: await collectLints(await getLinter(), text) });
   } catch {
     // A failed start is not retried by the next message; the adapter turns the
     // failure into "no local suggestions".
