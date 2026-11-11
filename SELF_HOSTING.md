@@ -110,13 +110,31 @@ To restore, stop the container, replace `data/glossy.db` with the backup, delete
 
 ## Without Docker
 
-Node 26 is required.
+Node 26 is required. From the repository root on branch `next`, install dependencies once if `node_modules` is missing, then start the local server:
 
 ```bash
-npm ci && npm run build
-cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/
-set -a; . ./.env.production; set +a      # the standalone server reads real environment variables
-cd .next/standalone && PORT=3200 node server.js
+npm ci
+npm run start:local
 ```
 
-Set `GLOSSY_DATABASE_PATH` to an absolute path, so the server and the commands below use the same database. Create invites with `npm run invite -- --label ...` and use the kill switch with `npm run ai -- on|off|status`, both from the source folder with the same variables set.
+`start:local` creates a production standalone build and starts its server on `127.0.0.1:4173`. It does not use `next dev`, so routes are compiled before the server starts rather than on the first page request. The local build uses one Next static-generation worker. Node's heap is capped at 3 GiB; a watchdog checks combined process-group RSS every 100 ms and force-stops the group at 4 GiB. This is a userspace guard rather than an OS-enforced memory limit, so a sharp spike between checks can briefly exceed the threshold. The command pins `GLOSSY_PUBLIC_URL` to `http://127.0.0.1:4173` so invite links point back to this server. The SQLite file defaults to `./data/glossy.db`; set `GLOSSY_DATABASE_PATH` in `.env.local` to use another file. SQLite may create temporary `-wal` and `-shm` companions while the server is running.
+
+Copy `.env.example` to `.env.local` and add your own values there. The example contains variable names only. `OPENROUTER_API_KEY` and `META_API_KEY` are needed for their provider-backed model features; the server can start without them. Keep `GLOSSY_MODEL_MOCK` unset for normal use.
+
+In normal production mode, browser guest enrollment requires both Turnstile keys, so use the invite link below for local browser sign-in. Desktop enrollment also requires both Turnstile keys in normal mode; the app cannot show the widget, so it is refused when the keys are missing.
+
+To run without any provider keys, start the documented local mock server instead:
+
+```bash
+GLOSSY_MODEL_MOCK=true npm run start:local
+```
+
+Only this combination — a production build with `GLOSSY_MODEL_MOCK=true` and the pinned public URL `http://127.0.0.1:4173` — may omit both Turnstile keys. A browser and the desktop app can then create a guest session without the security check because `start:local` binds only to this machine and every model call is simulated. Any other public URL, a build without the model mock, or a partial Turnstile key pair stays fail-closed; when both keys are set, browser guests still require Turnstile verification.
+
+To print a single-use invite link for this server:
+
+```bash
+GLOSSY_PUBLIC_URL=http://127.0.0.1:4173 npm run invite -- --label "Local owner" --uses 1 --profile owner
+```
+
+The command prints the invite URL once. Open it in a browser and choose **Continue** to sign in. Stop the server with **Ctrl+C** in its terminal.
