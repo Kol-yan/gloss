@@ -3,6 +3,22 @@ import { guestClientIp } from "./guest";
 
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
+// Exactly the documented `start:local` setup: simulated model providers on the
+// pinned loopback origin. Any other origin, a real production deployment, or a
+// partial key pair stays fail-closed.
+function localMockAllowsMissingTurnstile(config: AppConfig): boolean {
+  if (!config.modelMock) return false;
+  try {
+    return new URL(config.publicUrl).origin === "http://127.0.0.1:4173";
+  } catch {
+    return false;
+  }
+}
+
+function turnstileCanBeUnconfigured(config: AppConfig): boolean {
+  return process.env.NODE_ENV !== "production" || localMockAllowsMissingTurnstile(config);
+}
+
 export function guestAccessAvailability(config: AppConfig): {
   siteKey: string | null;
   available: boolean;
@@ -10,23 +26,25 @@ export function guestAccessAvailability(config: AppConfig): {
 } {
   const hasSiteKey = Boolean(config.turnstile.siteKey);
   const hasSecretKey = Boolean(config.turnstile.secretKey);
-  const unconfiguredDevelopment = process.env.NODE_ENV !== "production" && !hasSiteKey && !hasSecretKey;
+  const unconfiguredAllowed = !hasSiteKey && !hasSecretKey && turnstileCanBeUnconfigured(config);
   return {
     siteKey: config.turnstile.siteKey ?? null,
-    available: unconfiguredDevelopment || (hasSiteKey && hasSecretKey),
+    available: unconfiguredAllowed || (hasSiteKey && hasSecretKey),
     action: config.turnstile.action,
   };
 }
 
-// Cloudflare Siteverify is fail-closed. Development can omit Turnstile only
-// when both keys are absent; partial production configuration never bypasses it.
+// Cloudflare Siteverify is fail-closed. Development and the documented local
+// mock server can omit Turnstile only when both keys are absent; partial
+// production configuration never bypasses it, and configured keys are always
+// verified.
 export async function verifyGuestTurnstile(
   token: string | undefined,
   request: Request,
   config: AppConfig,
 ): Promise<boolean> {
   const { siteKey, secretKey, action, hostname } = config.turnstile;
-  if (!siteKey && !secretKey && process.env.NODE_ENV !== "production") return true;
+  if (!siteKey && !secretKey && turnstileCanBeUnconfigured(config)) return true;
   if (!siteKey || !secretKey || !token || token.length > 2048) return false;
 
   const ip = guestClientIp(request, config);

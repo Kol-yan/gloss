@@ -333,3 +333,102 @@ describe("desktop guest access", () => {
     }))).status).toBe(400);
   });
 });
+
+describe("guest access on the documented local mock server", () => {
+  const LOCAL_URL = "http://127.0.0.1:4173";
+  const localEnv = {
+    NODE_ENV: "production",
+    GLOSSY_MODEL_MOCK: "true",
+    GLOSSY_PUBLIC_URL: LOCAL_URL,
+    TURNSTILE_SITE_KEY: undefined,
+    TURNSTILE_SECRET_KEY: undefined,
+    TURNSTILE_ACTION: undefined,
+    TURNSTILE_HOSTNAME: undefined,
+  };
+  const localRequest = (path: string) => new Request(`${LOCAL_URL}${path}`, {
+    method: "POST",
+    body: "{}",
+    headers: {
+      "content-type": "application/json",
+      origin: LOCAL_URL,
+      "sec-fetch-site": "same-origin",
+    },
+  });
+  const localWebRequest = () => localRequest("/api/access/guest");
+  const localDesktopRequest = () => localRequest("/api/access/guest/desktop");
+  const enrollmentCount = () => Number(getDb().prepare("SELECT COUNT(*) AS n FROM guest_enrollments").get()?.n);
+
+  beforeEach(() => {
+    session.cookie = undefined;
+    getDb().prepare("DELETE FROM sessions WHERE learner_id IN (SELECT id FROM learners WHERE quota_profile = 'guest')").run();
+    getDb().prepare("DELETE FROM guest_enrollments").run();
+    getDb().prepare("DELETE FROM learners WHERE quota_profile = 'guest'").run();
+  });
+
+  it("lets web and desktop production guests enroll without Turnstile on start:local", async () => {
+    await withEnv(localEnv, async () => {
+      expect(await (await availabilityRoute()).json()).toEqual({ siteKey: null, available: true });
+      expect((await guestRoute(localWebRequest())).status).toBe(200);
+      expect((await desktopGuestRoute(localDesktopRequest())).status).toBe(200);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(getDb().prepare("SELECT source, COUNT(*) AS n FROM guest_enrollments GROUP BY source ORDER BY source").all())
+        .toEqual([{ source: "desktop", n: 1 }, { source: "web", n: 1 }]);
+    });
+  });
+
+  it.each([
+    { name: "model mock is off", env: { GLOSSY_MODEL_MOCK: "false" } },
+    { name: "public URL is remote", env: { GLOSSY_PUBLIC_URL: "https://gloss.example" } },
+    { name: "public URL is another loopback port", env: { GLOSSY_PUBLIC_URL: "http://127.0.0.1:4174" } },
+    { name: "public URL is another loopback scheme", env: { GLOSSY_PUBLIC_URL: "https://127.0.0.1:4173" } },
+    { name: "only the site key is set", env: { TURNSTILE_SITE_KEY: "public-site-key" } },
+    { name: "only the secret key is set", env: { TURNSTILE_SECRET_KEY: "server-secret" } },
+  ])("stays fail-closed when $name", async ({ env }) => {
+    await withEnv({ ...localEnv, ...env }, async () => {
+      expect(await (await availabilityRoute()).json()).toEqual({
+        siteKey: env.TURNSTILE_SITE_KEY ?? null,
+        available: false,
+      });
+
+      const web = await guestRoute(localWebRequest());
+      expect(web.status).toBe(503);
+      expect(ApiError.parse(await web.json()).error.code).toBe("ai_disabled");
+
+      const desktop = await desktopGuestRoute(localDesktopRequest());
+      expect(desktop.status).toBe(503);
+      expect(ApiError.parse(await desktop.json()).error.code).toBe("ai_disabled");
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(enrollmentCount()).toBe(0);
+    });
+  });
+
+  it("still verifies configured Turnstile keys in local mock mode", async () => {
+    await withEnv({
+      ...localEnv,
+      TURNSTILE_SITE_KEY: "public-site-key",
+      TURNSTILE_SECRET_KEY: "server-secret",
+      TURNSTILE_ACTION: "guest_access",
+      TURNSTILE_HOSTNAME: "127.0.0.1",
+    }, async () => {
+      const missingToken = await guestRoute(localWebRequest());
+      expect(missingToken.status).toBe(403);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+        success: true, action: "guest_access", hostname: "127.0.0.1",
+      })));
+      const verified = await guestRoute(new Request(`${LOCAL_URL}/api/access/guest`, {
+        method: "POST",
+        body: JSON.stringify({ turnstileToken: "valid-token" }),
+        headers: {
+          "content-type": "application/json",
+          origin: LOCAL_URL,
+          "sec-fetch-site": "same-origin",
+        },
+      }));
+      expect(verified.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+  });
+});
