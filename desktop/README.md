@@ -31,14 +31,34 @@ You need macOS 11 or later, the Xcode command line tools
 (`xcode-select --install`), [Rust](https://rustup.rs) and Node.js 22.12 or
 later (the repository uses Node 26), plus a gloss server.
 
-1. **Start a gloss server** from the repository root (see the main
-   [README](../README.md)):
+1. **Start the local server** from the repository root on branch `next` (see
+   [self-hosting](../SELF_HOSTING.md#without-docker)):
 
    ```bash
-   npm install
-   cp .env.example .env.local   # fill in your keys
-   npm run dev
+   npm run start:local
    ```
+
+   The command creates a production standalone build and stops its process
+   group at 4 GiB RSS; the build uses one Next static-generation worker. It listens only at
+   `http://127.0.0.1:4173`. Add your
+   own provider keys to `.env.local` if you want provider-backed features.
+
+   The desktop app's guest workspace uses the dedicated desktop enrollment
+   endpoint. In normal mode that endpoint requires both Turnstile keys, so
+   without them the app is refused; browser sign-in can use the invite command
+   in [self-hosting](../SELF_HOSTING.md#without-docker).
+
+   To try the app without provider keys or Turnstile, start the documented
+   local mock server instead:
+
+   ```bash
+   GLOSSY_MODEL_MOCK=true npm run start:local
+   ```
+
+   Only that mode — a production build with `GLOSSY_MODEL_MOCK=true` on
+   `http://127.0.0.1:4173` — may omit both Turnstile keys. Any other public
+   URL, a build without the model mock, or a partial key pair keeps desktop
+   enrollment refused.
 
 2. **Start the desktop app** in development mode:
 
@@ -51,11 +71,10 @@ later (the repository uses Node 26), plus a gloss server.
    The first build compiles the Rust dependencies and takes a few minutes. A
    **g** icon appears in the menu bar and the settings window opens.
 
-3. **Guest workspace.** On first launch the app creates its own guest workspace on
-   the server, the same guest a first visit to the website gets, under the
-   same per-IP limit and spend caps. A development build uses
-   `http://localhost:3000`; change it under **Advanced** if yours runs
-   elsewhere.
+3. **Server address.** In the settings window, open **Advanced**, enter
+   `http://127.0.0.1:4173` under **Server address**, and choose **Save**. On
+   first connection the app creates its own guest workspace on that server,
+   under the same per-IP limit and spend caps.
 
 4. **Allow Accessibility.** gloss reads your selection and pastes text back
    through the Accessibility API. Open **System Settings → Privacy & Security →
