@@ -39,14 +39,17 @@ a Firefox build needs a separate background-script manifest and verification.
 ## Set up
 
 1. **Open gloss**: click the toolbar button and choose **Open gloss**, or
-   visit [gloss.li](https://gloss.li). The site starts a workspace for a new
-   visitor automatically; there is no sign-in screen. The popup shows
-   "Open gloss" whenever this browser has no gloss session yet.
+   visit [gloss.li](https://gloss.li). For a local server, open its invite link
+   in this browser and choose **Continue** so the browser has a session. The
+   site starts a workspace automatically when guest enrollment is available;
+   there is no sign-in screen. The popup shows "Open gloss" whenever this
+   browser has no gloss session yet.
 2. **Server address** (only for a self-hosted server): open the extension's
    settings (popup → **Settings**) → **Advanced**. The default is
    `https://gloss.li` for every installation. To use a local server, explicitly
-   enter its origin (HTTPS, or HTTP on `localhost`/`127.0.0.1`) and choose
-   **Save address**. Web access is already granted at installation.
+   enter its origin (for the local server command, use
+   `http://127.0.0.1:4173`) and choose **Save address**. Web access is already
+   granted at installation.
 3. Choose **Check connection** under the same panel. It should say
    "Connected to gloss" with the number of checks left today.
 
