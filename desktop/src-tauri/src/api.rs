@@ -1145,6 +1145,27 @@ mod tests {
         });
     }
 
+    /// Exercises the desktop guest sign-in calls without opening a Tauri window.
+    /// Run against a local server started with `GLOSSY_MODEL_MOCK=true`:
+    /// `GLOSS_TEST_SERVER=http://127.0.0.1:4173 cargo test api::tests::desktop_guest_sign_in_against_local_server -- --ignored --exact`
+    #[test]
+    #[ignore = "needs a running local gloss server"]
+    fn desktop_guest_sign_in_against_local_server() {
+        let server = Url::parse(&std::env::var("GLOSS_TEST_SERVER").expect("GLOSS_TEST_SERVER")).unwrap();
+        tauri::async_runtime::block_on(async {
+            let client = Client::new();
+            let (cookie_name, token) = client.create_guest(&server).await.expect("create desktop guest");
+            assert!(is_session_cookie_name(&cookie_name));
+            let session = Session { server, token, cookie_name, owned: true };
+            let me = client.me(&session).await.expect("authenticated learner");
+            assert_eq!(me.access_mode, "hosted");
+            assert!(!me.learner.display_name.trim().is_empty());
+
+            client.sign_out(&session).await.expect("sign out desktop guest");
+            assert!(client.me(&session).await.unwrap_err().is_unauthorized());
+        });
+    }
+
     /// A server that answers 401 for a known cookie and, for a fresh guest
     /// request, sets a new cookie, like a production build after a restart.
     fn recovery_server() -> String {
