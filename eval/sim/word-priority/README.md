@@ -14,15 +14,30 @@ The real onboarding round, intake, word selector, session preparation, issuance,
 answer checking, hint handling, reveal protection, progress persistence and
 session completion run unchanged. Only `takePoolExercise` is replaced with a
 deterministic generated exercise. Provider output quality, exercise cache
-fallback, HTTP/authentication, real speech/writing and UI are outside this test.
+fallback, HTTP/authentication, microphone input, transcription/clean-up models and UI are outside this test.
 
 Four personas start at B1, B2, B2 and C1. A real 24-entry Word check round gets
 synthetic answers. The harness then inserts eight saved-expression fixtures per
 persona through valid suggestion/expressions rows: six familiar but unused and
 two new. Saved fixture metadata stays separate from the engine source and
 curated frequency band. Production code materializes these fixtures as words.
-No ongoing saves or spontaneous real-writing uses are simulated in the
-longitudinal runs.
+Word bands first consult the generated Google Books Ngram table
+(`src/server/learning/priority/frequency-bands-data.ts`: 159812 words,
+1483383 bytes); a curated band still wins at every call site, and the old
+rule-based estimate is only the fallback for table misses. In this run the
+baseline engineer band mix and first-session order match the committed HEAD
+outputs, so the new table did not displace any curated band.
+No ongoing saves are simulated. One extra engineer run keeps the same practice
+pattern and adds a deterministic English dictation fixture. It calls the
+production `recordSpeechEvidence` journal before the day's session with a
+synthetic canonical-audio identity, so the normal engine sync sees it. The run
+speaks one saved phrase, replays the same document, adds a non-English clip, a
+too-early document and a document three days later. Only the first and spaced
+documents count; the target becomes Active in the dictation run while the
+matching all-success practice-only control stays at zero. No microphone, audio
+upload, transcription or clean-up model is involved. This synthetic recorder
+fixture exercises the journal-to-engine mechanism only; HTTP route handling,
+cancellation and transcript lifecycle are covered by server tests.
 
 Seed 20261105 controls prior knowledge and answers. IDs use a deterministic UUID
 sequence to make score ties reproducible. Normal runs schedule one session per
@@ -42,12 +57,14 @@ check answers do not consume an introduction place: the first actual session
 selection does. The daily cap therefore permits same-day practice after the
 check.
 
-The real-use probe records independent writing in distinct documents. Two
-documents on the same day count as one spaced use; a third document three days
-later can make the word Active. A direct sync without writing evidence and text
-inside an assisted range do not count. Longitudinal runs have no real-writing
-evidence, so their Active count is expected to remain zero. This tests the
-mechanism; it does not measure how people learn.
+The real-use probe records independent writing and speech in distinct
+documents. Two documents on the same day count as one spaced use; a third
+document three days later can make the word Active. A direct sync without
+evidence, text inside an assisted range, a repeated speech document and a
+non-English transcript do not count. Practice-only longitudinal runs have no
+real-use evidence, so their Active count is expected to remain zero; the
+dictation control reaches one Active word. This tests the mechanism; it does
+not measure how people learn.
 
 `new`, `edge` and `review` are exclusive measurement categories: first meeting
 in Learning; Ready; and every other previously started/Active word. Production
@@ -73,6 +90,7 @@ Outputs:
 - `results/TABLES.md`: readable summary and all 120 baseline session examples.
 - `results/MEASUREMENTS.md`: compact diagnostics, transitions and coverage statistics.
 - `results/reproducibility.json`: canonical result hash and replay check.
+- `results/manifest.json`: git revision and SHA-256 for every source and output.
 
 The baseline engineer run is repeated internally and compared in full. Repeating
 the command produces identical result artifacts. Assertions protect experiment

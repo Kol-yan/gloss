@@ -20,6 +20,7 @@ Synthetic inputs; real session selection and progress. No provider calls.
 | replenishment_diagnostic | engineer | 16 / 49 | 240 | 34 / 177 / 29 | 0/49 (0/16) | 0 | 4 / 6 |
 | seed_sensitivity_20261106 | engineer | 24 / 49 | 240 | 30 / 175 / 35 | 0/49 (0/24) | 0 | 6 / 7 |
 | seed_sensitivity_20261107 | engineer | 24 / 51 | 240 | 30 / 188 / 22 | 0/51 (0/24) | 0 | 4 / 7 |
+| dictation | engineer | 24 / 67 | 229 | 44 / 184 / 1 | 1/67 (1/24) | 0 | 5 / 7 |
 | profile_only_control | engineer | 24 / 52 | 240 | 30 / 180 / 30 | 0/52 (0/24) | 0 | 5 / 9 |
 
 ## engineer: all 30 sessions
@@ -63,34 +64,34 @@ Synthetic inputs; real session selection and progress. No provider calls.
 |---:|---|---|---:|---:|---:|
 | 1 | bring up; deal with; take over | 1 / 7 / 0 | 8 | 7 | 0 |
 | 2 | bring up; deal with; take over | 1 / 7 / 0 | 8 | 8 | 0 |
-| 3 | stand for; conversion rate; as soon as | 1 / 7 / 0 | 8 | 5 | 0 |
-| 4 | conversion rate; on time; arrange | 1 / 7 / 0 | 8 | 7 | 0 |
+| 3 | stand for; brand awareness; as soon as | 1 / 7 / 0 | 8 | 5 | 0 |
+| 4 | brand awareness; on time; arrange | 1 / 7 / 0 | 8 | 7 | 0 |
 | 5 | bring up; deal with; take over | 1 / 7 / 0 | 8 | 6 | 0 |
-| 6 | bring up; put on hold; conversion rate | 1 / 7 / 0 | 8 | 6 | 0 |
+| 6 | bring up; put on hold; brand awareness | 1 / 7 / 0 | 8 | 6 | 0 |
 | 7 | bring up; stand for; on time | 1 / 6 / 1 | 8 | 6 | 0 |
 | 8 | stand for; on time; a bit | 1 / 7 / 0 | 8 | 8 | 0 |
-| 9 | bring up; put on hold; conversion rate | 1 / 7 / 0 | 8 | 4 | 0 |
+| 9 | bring up; put on hold; brand awareness | 1 / 7 / 0 | 8 | 4 | 0 |
 | 10 | bring up; put on hold; get up | 1 / 6 / 1 | 8 | 7 | 0 |
 | 11 | bring up; put on hold; stand for | 1 / 6 / 1 | 8 | 4 | 0 |
-| 12 | deal with; take over; brand awareness | 1 / 5 / 2 | 8 | 6 | 0 |
+| 12 | deal with; take over; conversion rate | 1 / 5 / 2 | 8 | 6 | 0 |
 | 13 | bring up; take over; put on | 1 / 7 / 0 | 8 | 7 | 0 |
 | 14 | bring up; put on hold; come back | 1 / 6 / 1 | 8 | 1 | 0 |
 | 15 | bring up; go out; turn on | 1 / 6 / 1 | 8 | 7 | 0 |
-| 16 | conversion rate; come back; a bit | 1 / 6 / 1 | 8 | 4 | 0 |
-| 17 | bring up; conversion rate; put on | 1 / 5 / 2 | 8 | 4 | 0 |
+| 16 | brand awareness; come back; a bit | 1 / 6 / 1 | 8 | 4 | 0 |
+| 17 | bring up; brand awareness; put on | 1 / 5 / 2 | 8 | 4 | 0 |
 | 18 | bring up; stand for; turn off | 1 / 5 / 2 | 8 | 5 | 0 |
 | 19 | bring up; stand for; get up | 1 / 6 / 1 | 8 | 5 | 0 |
 | 20 | stand for; go out; pick up | 1 / 5 / 2 | 8 | 7 | 0 |
 | 21 | bring up; take over; put on hold | 1 / 5 / 2 | 8 | 5 | 0 |
 | 22 | bring up; turn off; come in | 1 / 6 / 1 | 8 | 2 | 0 |
 | 23 | bring up; stand for; write down | 1 / 5 / 2 | 8 | 6 | 0 |
-| 24 | take over; conversion rate; turn off | 1 / 5 / 2 | 8 | 6 | 0 |
-| 25 | bring up; take over; conversion rate | 1 / 5 / 2 | 8 | 5 | 0 |
+| 24 | take over; brand awareness; turn off | 1 / 5 / 2 | 8 | 6 | 0 |
+| 25 | bring up; take over; brand awareness | 1 / 5 / 2 | 8 | 5 | 0 |
 | 26 | bring up; deal with; take over | 1 / 6 / 1 | 8 | 6 | 0 |
 | 27 | deal with; bring up; right now | 1 / 6 / 1 | 8 | 6 | 0 |
 | 28 | deal with; at home; turn off | 1 / 7 / 0 | 8 | 6 | 0 |
-| 29 | take over; conversion rate; look at | 1 / 6 / 1 | 8 | 6 | 0 |
-| 30 | bring up; conversion rate; stand for | 1 / 7 / 0 | 8 | 4 | 0 |
+| 29 | take over; brand awareness; look at | 1 / 6 / 1 | 8 | 6 | 0 |
+| 30 | bring up; brand awareness; stand for | 1 / 7 / 0 | 8 | 4 | 0 |
 
 ## researcher: all 30 sessions
 

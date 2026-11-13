@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 
@@ -42,7 +43,8 @@ import type { CefrLevel, StarterEntry, StarterTag } from "@/server/learning/star
 import { recordChosenLevel, pickWordCheckEntries, recordWordCheckAnswers, learnerLevel, levelRank,
   type WordCheckAnswer } from "@/server/learning/onboarding/word-check";
 import { pickSessionWords, recordPracticeResult, recordRealUse } from "@/server/learning/priority/engine";
-import { recordWriting } from "@/server/learning/service";
+import { speechDocumentId } from "@/server/dictation/evidence";
+import { recordSpeechEvidence, recordWriting } from "@/server/learning/service";
 import { priorityScore, pickWords } from "@/server/learning/priority/scheduler";
 import type { StoredWord } from "@/server/learning/priority/types";
 import { preparePracticeSession, continuePracticePreparation, nextPracticeExercise, submitPracticeAnswer,
@@ -74,7 +76,8 @@ const personas: Persona[] = [
 type WordRow = {
   expression_id: string; text: string; normalized: string; source: string; status: "learning" | "ready" | "active" | "hidden";
   band: string; rung: number; answers: number; productive_answers: number; correct_answers: number;
-  consecutive_errors: number; real_use_count: number; next_at: string | null; introduced_on: string | null;
+  consecutive_errors: number; real_use_count: number; real_use_days: number; real_use_documents: number;
+  next_at: string | null; introduced_on: string | null;
   word_check_answer: string | null;
 };
 type AnswerRow = {
@@ -89,7 +92,10 @@ type Session = { session: number; time: string; total: number; correct: number; 
 type Run = { scenario: string; persona: Persona; seed: number; onboarding: unknown; initial: WordRow[];
   sessions: Session[]; answers: AnswerRow[]; words: (WordRow & { shows: number; firstSession: number | null;
     firstActiveSession: number | null; firstActiveAnswers: number | null; eligible: boolean; exclusion: string | null })[];
-  summary: Record<string, unknown> };
+  speech: SpeechOutcome[]; journal: SpeechJournalRow[]; summary: Record<string, unknown> };
+type SpeechUtterance = { session: number; label: string; rawText: string; repeat?: boolean };
+type SpeechOutcome = { session: number; label: string; documentId: string; expressionIds: string[]; replay: boolean };
+type SpeechJournalRow = { text: string | null; kind: string; documentId: string; createdAt: string };
 
 function rng(seed: number) {
   let state = seed >>> 0;
@@ -173,7 +179,8 @@ function longestConsecutiveSessionStreak(sessions: Session[], words: readonly { 
 }
 
 async function run(persona: Persona, scenario = "baseline", mode: "quality" | "fail" | "success" = "quality",
-  sameDay = false, seed = SEED, profileOverride?: Pick<Persona, "level" | "interests">): Promise<Run> {
+  sameDay = false, seed = SEED, profileOverride?: Pick<Persona, "level" | "interests">,
+  speech?: { target: string; utterances: SpeechUtterance[] }): Promise<Run> {
   harness.id = 0;
   const db = openDatabase(":memory:");
   try {
@@ -183,6 +190,7 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
       measuredLevel: learnerLevel(learner.id, db) };
     const initial = rows(db);
     const answers: AnswerRow[] = [], sessions: Session[] = [];
+    const spoken: SpeechOutcome[] = [];
     const firstActive = new Map<string, { session: number; answers: number }>();
     const random = rng(seed);
     let previous = new Set<string>();
@@ -190,6 +198,21 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
       // Baseline starts the day after Word check. Same-day stress begins one
       // day later too, then adds ten minutes between sessions.
       const now = new Date(START.getTime() + (sameDay ? DAY + (session - 1) * 600_000 : session * DAY));
+      // Dictation is an independent action before practice, exactly like the
+      // route's deferred journal write. The document id stands for canonical
+      // audio bytes; repeated and non-English reports must not advance a word.
+      for (const utterance of speech?.utterances ?? []) {
+        if (utterance.session !== session) continue;
+        const documentId = speechDocumentId(createHash("sha256")
+          .update(`eval/sim/word-priority:${utterance.label}`).digest("hex"));
+        const input = { rawText: utterance.rawText, documentId };
+        const first = recordSpeechEvidence(learner, input, { db, now });
+        spoken.push({ session, label: utterance.label, documentId, expressionIds: first.expressionIds, replay: false });
+        if (utterance.repeat) {
+          const replay = recordSpeechEvidence(learner, input, { db, now });
+          spoken.push({ session, label: utterance.label, documentId, expressionIds: replay.expressionIds, replay: true });
+        }
+      }
       const prepared = preparePracticeSession(learner, { requestId: newId(), size: 8 }, { db, now, config });
       await continuePracticePreparation(learner.id, prepared.sessionId, { provider: "meta" }, { db, now, config });
       // Preparation may replenish the pool; snapshot after selection so new
@@ -225,9 +248,6 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
         expect(isEarly).toBe(false);
         if (isEarly) early++;
         groupList.push(group); slotList.push(item.slot); correctCount += Number(correct);
-        if (after.status === "active" && !firstActive.has(word.expression_id)) {
-          firstActive.set(word.expression_id, { session, answers: after.answers });
-        }
         const curated = starterEntry(word.text);
         answers.push({ scenario, persona: persona.id, session, ordinal: answers.filter(row => row.session === session).length + 1,
           time: now.toISOString(), word: word.text, source: word.source, band: word.band, level: curated?.level ?? null,
@@ -239,6 +259,13 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
       }
       const finish = finishPracticeSession(learner.id, prepared.sessionId, { db, now });
       expect(finish.answered).toBe(selected.length);
+      // Activation can be synced during preparation even when the word is not
+      // selected; log the session and answer count from the persisted row.
+      for (const row of rows(db)) {
+        if (row.status === "active" && !firstActive.has(row.expression_id)) {
+          firstActive.set(row.expression_id, { session, answers: row.answers });
+        }
+      }
       const chosen = new Set(selected.map(item => item.word_text));
       sessions.push({ session, time: now.toISOString(), total: selected.length, correct: correctCount,
         groups: count(groupList), slots: count(slotList), early, overlapPrevious: [...chosen].filter(word => previous.has(word)).length,
@@ -261,11 +288,12 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
     const longestConsecutiveSessions = longestConsecutiveSessionStreak(sessions, eligible);
     expect(answers.every(answer => !answer.early)).toBe(true);
     expect(longestConsecutiveSessions).toBeLessThanOrEqual(3);
-    expect(finalActive).toBe(0);
+    if (!speech) expect(finalActive).toBe(0);
     const excluded = starterSet().entries.filter(entry => !texts.has(entry.text)).map(entry => ({
       expression_id: "", text: entry.text, normalized: entry.text, source: "catalog_only", status: "learning" as const,
       band: entry.band, rung: 0, answers: 0, productive_answers: 0, correct_answers: 0, consecutive_errors: 0,
-      real_use_count: 0, next_at: null, introduced_on: null, word_check_answer: null, shows: 0,
+      real_use_count: 0, real_use_days: 0, real_use_documents: 0, next_at: null, introduced_on: null,
+      word_check_answer: null, shows: 0,
       firstSession: null, firstActiveSession: null, firstActiveAnswers: null, eligible: false,
       exclusion: onboarding.answers.some(item => item.text === entry.text && item.answer === "use") ? "already_used" : "outside_personal_pool",
     }));
@@ -273,7 +301,14 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
     const top = [...eligible].sort((a, b) => b.shows - a.shows || a.text.localeCompare(b.text)).slice(0, 8);
     const savedRows = eligible.filter(word => persona.saved.includes(word.text));
     const savedFirstSessions = savedRows.flatMap(word => word.firstSession === null ? [] : [word.firstSession]);
-    return { scenario, persona, seed, onboarding: runOnboarding, initial, sessions, answers, words: [...eligible, ...excluded], summary: {
+    const journal = db.prepare(`SELECT COALESCE(x.text, p.text) AS text, e.kind,
+        e.document_id AS documentId, e.created_at AS createdAt
+      FROM evidence_events e
+      LEFT JOIN expressions x ON x.id = e.expression_id AND x.learner_id = e.learner_id
+      LEFT JOIN word_progress p ON p.expression_id = e.expression_id AND p.learner_id = e.learner_id
+      WHERE e.learner_id = ? ORDER BY e.created_at, e.rowid`).all(learner.id) as unknown as SpeechJournalRow[];
+    return { scenario, persona, seed, onboarding: runOnboarding, initial, sessions, answers, speech: spoken,
+      journal, words: [...eligible, ...excluded], summary: {
       eligible: eligible.length, initialEligible: initial.length, finalEligible: eligible.length,
       activeDenominators: { finalEligible: { active: finalActive, eligible: eligible.length },
         initialCohort: { active: initialActive, eligible: initial.length } },
@@ -390,6 +425,60 @@ function probes() {
       hinted: { result: hinted, productiveAnswers: afterHint.productive_answers } };
   } finally { db.close(); }
 }
+const MANIFEST_SOURCES = [
+  "src/server/learning/priority/engine.ts",
+  "src/server/learning/priority/scheduler.ts",
+  "src/server/learning/priority/rules.ts",
+  "src/server/learning/priority/intake.ts",
+  "src/server/learning/priority/types.ts",
+  "src/server/learning/priority/settings.ts",
+  "src/server/learning/priority/frequency-bands.ts",
+  "src/server/learning/priority/frequency-bands-data.ts",
+  "src/server/learning/onboarding/word-check.ts",
+  "src/server/learning/journal.ts",
+  "src/server/learning/service.ts",
+  "src/server/dictation/evidence.ts",
+  "src/server/dictation/service.ts",
+  "src/server/dictation/stream.ts",
+  "src/app/api/speech/dictate/route.ts",
+  "src/app/api/speech/stream/[sessionId]/events/route.ts",
+  "src/server/after-response.ts",
+  "db/migrations/0020_speech_evidence.sql",
+  "src/shared/contracts.ts",
+  "src/server/practice/sessions.ts",
+  "src/server/practice/word-source.ts",
+  "src/server/practice/checking.ts",
+  "src/server/practice/exercise-pool.ts",
+  "src/server/practice/attempts.ts",
+  "src/server/learning/starter/entries-data.ts",
+  "eval/sim/word-priority/priority.sim.test.ts",
+  "eval/sim/word-priority/vitest.config.mts",
+];
+const MANIFEST_ARTIFACTS = [
+  "MEASUREMENTS.md", "TABLES.md", "answers.csv", "sessions.csv",
+  "simulation.json", "words.csv", "reproducibility.json",
+];
+function sha256File(path: string) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+function gitValue(args: string[], fallback: string) {
+  try {
+    return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return fallback;
+  }
+}
+function writeManifest() {
+  const manifest = {
+    head: gitValue(["rev-parse", "HEAD"], "unknown"),
+    branch: gitValue(["rev-parse", "--abbrev-ref", "HEAD"], "unknown"),
+    workingTree: true,
+    sourceSha256: Object.fromEntries(MANIFEST_SOURCES.filter(path => existsSync(path)).map(path => [path, sha256File(path)])),
+    artifactSha256: Object.fromEntries(MANIFEST_ARTIFACTS.map(name => [name, sha256File(`${OUT}/${name}`)])),
+  };
+  writeFileSync(`${OUT}/manifest.json`, JSON.stringify(manifest, null, 2) + "\n");
+}
+
 function csv(records: object[]) {
   if (!records.length) return "";
   const keys = Object.keys(records[0]);
@@ -438,6 +527,21 @@ function measurements(runs: Run[], diagnostics: object, metadataControl: object)
       `Saved words: ${JSON.stringify(savedWords.map(word => ({ word: word.text, shows: word.shows, firstSession: word.firstSession, source: word.source, band: word.band, status: word.status })))}`,
       `Bands selected: ${JSON.stringify(count(run.answers.map(row => row.band)))}`, "");
   }
+  const dictation = runs.find(run => run.scenario === "dictation");
+  if (dictation) {
+    const activation = (dictation.summary.firstActive as { word: string }[])[0];
+    const target = dictation.words.find(word => word.text === activation?.word);
+    const baseline = runs.find(run => run.scenario === "always_succeed" && run.persona.id === dictation.persona.id);
+    const baselineTarget = baseline?.words.find(word => word.text === activation?.word);
+    const baselineActive = baseline
+      ? (baseline.summary.activeDenominators as { finalEligible: { active: number } }).finalEligible.active : null;
+    lines.push("## Dictation control", "",
+      `Matching all-success practice-only ${dictation.persona.id}: Active ${baselineActive}; target ${activation?.word} remained ${baselineTarget?.status ?? "absent"}.`,
+      `Dictation ${dictation.persona.id}: target ${activation?.word} became ${target?.status} at session ${target?.firstActiveSession} after ${target?.firstActiveAnswers} answers.`,
+      `Real use: count ${target?.real_use_count}, days ${target?.real_use_days}, distinct documents ${target?.real_use_documents}.`,
+      `Journal rows for the target: ${dictation.journal.filter(row => row.text === activation?.word).length}; all rows kind independent_speaking.`,
+      "A same-document replay, a too-early document and a non-English clip did not advance the word.", "");
+  }
   lines.push("## All controls", "");
   for (const run of runs.filter(run => run.scenario !== "baseline")) {
     lines.push(`${run.scenario}/${run.persona.id}: ${JSON.stringify({ ...run.summary,
@@ -470,6 +574,47 @@ it("runs seeded 30-session personas through real selection and persisted progres
   runs.push(await run(personas[0], "seed_sensitivity_20261107", "quality", false, SEED + 2));
   const replay = await run(personas[0]);
   expect(replay).toEqual(runs[0]);
+  // The dictation control keeps the same practice-only learner and adds real
+  // English speech on two spaced days. A same-document replay, a too-early
+  // document and a non-English clip must not advance the word.
+  const dictation = await run(personas[0], "dictation", "success", false, SEED, undefined, {
+    target: "deployment pipeline",
+    utterances: [
+      { session: 1, label: "first", rawText: "We need the deployment pipeline today.", repeat: true },
+      { session: 1, label: "spanish", rawText: "Hola, necesito un deployment pipeline para el viernes." },
+      { session: 2, label: "too-early", rawText: "The deployment pipeline is still broken today." },
+      { session: 4, label: "spaced", rawText: "Our deployment pipeline is ready for the review today." },
+    ],
+  });
+  // Compare with the matching all-success practice-only run: dictation uses
+  // the same answer mode, so only speech evidence distinguishes the two.
+  const practiceOnlySuccess = runs.find(run => run.scenario === "always_succeed" && run.persona.id === "engineer")!;
+  const baselineTarget = practiceOnlySuccess.words.find(word => word.text === "deployment pipeline")!;
+  const dictationTarget = dictation.words.find(word => word.text === "deployment pipeline")!;
+  const replayed = dictation.speech.find(item => item.label === "first" && item.replay)!;
+  const firstDocument = dictation.speech.find(item => item.label === "first" && !item.replay)!.documentId;
+  const spanishDocument = dictation.speech.find(item => item.label === "spanish")!.documentId;
+  expect(baselineTarget.status).not.toBe("active");
+  expect((practiceOnlySuccess.summary.activeDenominators as { finalEligible: { active: number } }).finalEligible.active).toBe(0);
+  expect(dictationTarget).toMatchObject({ status: "active", real_use_count: 2, real_use_days: 2,
+    real_use_documents: 3, firstActiveSession: 4 });
+  expect(replayed.expressionIds).toEqual(dictation.speech.find(item => item.label === "first" && !item.replay)!.expressionIds);
+  expect(dictation.journal.filter(row => row.documentId === firstDocument)).toHaveLength(1);
+  expect(dictation.journal.filter(row => row.documentId === spanishDocument)).toHaveLength(0);
+  expect(dictation.journal.filter(row => row.text === "deployment pipeline")).toHaveLength(3);
+  expect((dictation.summary.activeDenominators as { finalEligible: { active: number } }).finalEligible.active)
+    .toBeGreaterThan(0);
+  const dictationControl = {
+    baseline: { scenario: practiceOnlySuccess.scenario, target: baselineTarget.text, status: baselineTarget.status,
+      active: (practiceOnlySuccess.summary.activeDenominators as { finalEligible: { active: number } }).finalEligible.active },
+    dictation: { scenario: dictation.scenario, target: dictationTarget.text, status: dictationTarget.status,
+      active: (dictation.summary.activeDenominators as { finalEligible: { active: number } }).finalEligible.active,
+      firstActiveSession: dictationTarget.firstActiveSession, firstActiveAnswers: dictationTarget.firstActiveAnswers,
+      realUseCount: dictationTarget.real_use_count, realUseDays: dictationTarget.real_use_days,
+      realUseDocuments: dictationTarget.real_use_documents,
+      journal: dictation.journal.map(row => ({ text: row.text, kind: row.kind, documentId: row.documentId, createdAt: row.createdAt })) },
+  };
+  runs.push(dictation);
   // Hold Word check, saved words and RNG fixed; change the stored learner level.
   // Interests have no production storage/input and remain experiment metadata.
   const override = { level: "C1" as const, interests: ["travel", "emotion"] as StarterTag[] };
@@ -491,8 +636,8 @@ it("runs seeded 30-session personas through real selection and persisted progres
     probabilities, hintProbabilities, startingKnowledge: { belowLevel: [0.65, 0.28, 0.06, 0.01],
       atLevel: [0.20, 0.55, 0.15, 0.10], aboveLevel: [0.02, 0.18, 0.35, 0.45],
       interestTransferEdgeToUse: 0.05, answerOrder: ["use", "know_unused", "not_sure", "new"] },
-    catalogStats: starterSet().stats, metadataControl, diagnostics, networkAttempts: harness.networkAttempts,
-    mockedExerciseOutputs: harness.exerciseOutputs, providerReservations: 0, runs };
+    catalogStats: starterSet().stats, metadataControl, diagnostics, dictationControl,
+    networkAttempts: harness.networkAttempts, mockedExerciseOutputs: harness.exerciseOutputs, providerReservations: 0, runs };
   mkdirSync(OUT, { recursive: true });
   writeFileSync(`${OUT}/simulation.json`, JSON.stringify(result, null, 2) + "\n");
   writeFileSync(`${OUT}/answers.csv`, csv(runs.flatMap(run => run.answers)));
@@ -503,6 +648,7 @@ it("runs seeded 30-session personas through real selection and persisted progres
   const digest = createHash("sha256").update(JSON.stringify(result)).digest("hex");
   writeFileSync(`${OUT}/reproducibility.json`, JSON.stringify({ seed: SEED, baselineReplayEqual: true,
     canonicalResultSha256: digest, networkAttempts: harness.networkAttempts, providerReservations: 0 }, null, 2) + "\n");
+  writeManifest();
   console.log(JSON.stringify({ runs: runs.length, sessions: runs.reduce((n, run) => n + run.sessions.length, 0),
     answers: runs.reduce((n, run) => n + run.answers.length, 0), baselineReplayEqual: true, digest, networkAttempts: 0 }));
 }, 60_000);
