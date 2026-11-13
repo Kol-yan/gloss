@@ -197,6 +197,13 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
   let waitingShown = false;
 
   return {
+    async active() {
+      if (name === "error") return failure("Practice could not be prepared.");
+      if (name === "flow" || name === "preparing" || name === "waiting") {
+        return ok({ session: readiness(readyCount, readyCount === 8 ? "ready" : "preparing") });
+      }
+      return ok({ session: null });
+    },
     async prepare() {
       if (name === "error") return failure("Practice could not be prepared.");
       if (name === "preparing") return ok(readiness(2, "preparing"));

@@ -448,7 +448,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       setSelected(null);
       setTypedAnswer("");
       setHint(null);
-      setUsedHint(false);
+      setUsedHint(result.data.hintUsed ?? false);
       setScreen({ name: "exercise" });
     } else if (result.data.status === "waiting") {
       setExercise(null);
@@ -489,6 +489,28 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       setHint(null);
       setUsedHint(false);
       setHintPending(false);
+      const active = await sessionClient.active({ signal: run.controller.signal });
+      if (!isCurrentRun(run)) return;
+      if (isApiFailure(active)) {
+        setFailure(active, "prepare");
+        return;
+      }
+      if (active.data.session) {
+        const resumed = active.data.session;
+        setReadiness(resumed);
+        setSessionId(resumed.sessionId);
+        setCompleted(Math.min(resumed.answered ?? 0, Math.max(0, resumed.total - 1)));
+        if (resumed.status === "failed") {
+          setScreen({ name: "error", title: "Practice couldn't be prepared.", detail: "Try again in a moment.", retry: "prepare" });
+          return;
+        }
+        if (resumed.total === 0 || resumed.status === "empty") {
+          await finishSession(resumed.sessionId, run);
+        } else {
+          await loadNext(resumed.sessionId, run);
+        }
+        return;
+      }
       const result = await sessionClient.prepare(
         { requestId: newRequestId(), size: 8 },
         { signal: run.controller.signal },

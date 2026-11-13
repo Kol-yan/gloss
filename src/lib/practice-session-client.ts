@@ -2,11 +2,13 @@ import { getMe, type ApiResult } from "@/features/api/client";
 import { getAccessSnapshot, getRequestProviderKey } from "@/features/api/access-store";
 import {
   ApiError,
+  PracticeSessionActiveResponse,
   PracticeSessionAnswerResponse,
   PracticeSessionFinishResponse,
   PracticeSessionHintResponse,
   PracticeSessionNextResponse,
   PracticeSessionReadiness,
+  type PracticeSessionActiveResponse as PracticeActiveResponse,
   type PracticeSessionAnswerRequest,
   type PracticeSessionAnswerResponse as PracticeAnswerResponse,
   type PracticeSessionFinishResponse as PracticeFinishResponse,
@@ -22,6 +24,7 @@ import { z } from "zod";
 export type PracticeCallOptions = { signal?: AbortSignal };
 
 export interface PracticeSessionClient {
+  active(options?: PracticeCallOptions): Promise<ApiResult<PracticeActiveResponse>>;
   prepare(request: PracticeSessionPrepareRequest, options?: PracticeCallOptions): Promise<ApiResult<PracticeReadiness>>;
   readiness(sessionId: string, options?: PracticeCallOptions): Promise<ApiResult<PracticeReadiness>>;
   next(sessionId: string, options?: PracticeCallOptions): Promise<ApiResult<PracticeNextResponse>>;
@@ -90,6 +93,7 @@ function postJson(value: unknown): RequestInit {
 }
 
 export const livePracticeSessionClient: PracticeSessionClient = {
+  active: (options) => request("/api/practice/sessions", { method: "GET" }, PracticeSessionActiveResponse, options, true),
   prepare: (input, options) => request("/api/practice/sessions", postJson(input), PracticeSessionReadiness, options, true),
   readiness: (sessionId, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}`, { method: "GET" }, PracticeSessionReadiness, options, true),
   next: (sessionId, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/next`, { method: "GET" }, PracticeSessionNextResponse, options),

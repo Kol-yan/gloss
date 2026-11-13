@@ -372,8 +372,17 @@ export const PracticeSessionReadiness = z.object({
   total: z.number().int().nonnegative(),
   status: PracticeSessionStatus,
   canStart: z.boolean(),
+  // Additive: how many answers this session already recorded, so a reload can
+  // keep the progress bar. Older clients may omit it.
+  answered: z.number().int().nonnegative().optional(),
 }).strict();
 export type PracticeSessionReadiness = z.infer<typeof PracticeSessionReadiness>;
+
+// GET /api/practice/sessions: the learner's unfinished session, if any.
+export const PracticeSessionActiveResponse = z.object({
+  session: PracticeSessionReadiness.nullable(),
+}).strict();
+export type PracticeSessionActiveResponse = z.infer<typeof PracticeSessionActiveResponse>;
 
 export const PracticeSessionExercise = z.object({
   exerciseId: z.uuid(),
@@ -391,6 +400,8 @@ export type PracticeSessionExercise = z.infer<typeof PracticeSessionExercise>;
 export const PracticeSessionNextResponse = z.object({
   status: z.enum(["ready", "waiting", "complete"]),
   exercise: PracticeSessionExercise.nullable(),
+  // Additive: a resumed exercise keeps its recorded hint state.
+  hintUsed: z.boolean().optional(),
 }).strict();
 export type PracticeSessionNextResponse = z.infer<typeof PracticeSessionNextResponse>;
 

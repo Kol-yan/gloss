@@ -142,6 +142,7 @@ export function practiceSessionReadiness(
   const db = deps.db ?? getDb();
   const session = getSession(db, learnerId, sessionId);
   const ready = countItems(db, learnerId, sessionId, "status IN ('ready', 'issued', 'answered')");
+  const answered = countItems(db, learnerId, sessionId, "status = 'answered'");
   const canStart = session.status !== "finished" && session.total > 0 && ready >= Math.min(START_READY_COUNT, session.total);
   return PracticeSessionReadiness.parse({
     sessionId,
@@ -149,7 +150,24 @@ export function practiceSessionReadiness(
     total: Number(session.total),
     status: session.status,
     canStart,
+    answered,
   });
+}
+
+// The most recent unfinished session for this learner, if any. Reloading the
+// practice page resumes it instead of creating a second one.
+export function findActivePracticeSession(
+  learnerId: string,
+  deps: ServerDeps = {},
+): Readiness | null {
+  const db = deps.db ?? getDb();
+  const row = db.prepare(
+    `SELECT id FROM practice_sessions
+     WHERE learner_id = ? AND status IN ('preparing', 'ready')
+     ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+  ).get(learnerId) as Row | undefined;
+  if (!row) return null;
+  return practiceSessionReadiness(learnerId, String(row.id), deps);
 }
 
 export function hasPreparationWork(learnerId: string, sessionId: string, db = getDb()): boolean {
@@ -238,7 +256,7 @@ export function nextPracticeExercise(learnerId: string, sessionId: string, deps:
        WHERE learner_id = ? AND session_id = ? AND status = 'issued'
        ORDER BY ordinal LIMIT 1`,
     ).get(learnerId, sessionId) as ItemRow | undefined;
-    if (issued) return { status: "ready" as const, exercise: publicExercise(issued) };
+    if (issued) return { status: "ready" as const, exercise: publicExercise(issued), hintUsed: Boolean(issued.hint_used) };
 
     const next = tx.prepare(
       `SELECT * FROM practice_session_items
@@ -265,7 +283,7 @@ export function nextPracticeExercise(learnerId: string, sessionId: string, deps:
     const row = tx.prepare(
       "SELECT * FROM practice_session_items WHERE id = ? AND learner_id = ? AND session_id = ?",
     ).get(String(next.id), learnerId, sessionId) as ItemRow;
-    return { status: "ready" as const, exercise: publicExercise(row) };
+    return { status: "ready" as const, exercise: publicExercise(row), hintUsed: Boolean(row.hint_used) };
   }, db);
 }
 

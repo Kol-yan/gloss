@@ -1,9 +1,32 @@
 import { after } from "next/server";
-import { PracticeSessionPrepareRequest, PracticeSessionReadiness } from "@/shared/contracts";
+import {
+  PracticeSessionActiveResponse,
+  PracticeSessionPrepareRequest,
+  PracticeSessionReadiness,
+} from "@/shared/contracts";
 import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk } from "@/server/http";
 import { providerAccessFromRequest } from "@/server/models/access";
-import { continuePracticePreparation, preparePracticeSession } from "@/server/practice/sessions";
+import {
+  continuePracticePreparation,
+  findActivePracticeSession,
+  hasPreparationWork,
+  preparePracticeSession,
+} from "@/server/practice/sessions";
+
+export async function GET(request: Request) {
+  try {
+    const learner = await requireLearner();
+    const session = findActivePracticeSession(learner.id);
+    if (session && hasPreparationWork(learner.id, session.sessionId)) {
+      const providerAccess = providerAccessFromRequest(request, learner);
+      after(async () => continuePracticePreparation(learner.id, session.sessionId, providerAccess));
+    }
+    return jsonOk(PracticeSessionActiveResponse.parse({ session }));
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
 
 export async function POST(request: Request) {
   try {
