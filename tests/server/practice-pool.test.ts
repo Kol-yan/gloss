@@ -6,6 +6,7 @@ import { newId } from "@/server/ids";
 import { AiDisabledError, BudgetExhaustedError, NotFoundError, QuotaExceededError } from "@/server/errors";
 import { ModelOutputError } from "@/server/models/errors";
 import { parseBundle, takePoolExercise } from "@/server/practice/exercise-pool";
+import { choosePracticeTask } from "@/server/practice/pedagogy";
 import { normalizeForMatch } from "@/server/practice/text";
 import { starterSet } from "@/server/learning/starter";
 import { normalizeWord } from "@/server/learning/priority/intake";
@@ -121,7 +122,7 @@ describe("practice exercise pool", () => {
       expect(state.db.prepare("SELECT COUNT(*) AS n FROM expressions WHERE learner_id = ? AND id = ?")
         .get(state.learnerId, expressionId)?.n).toBe(0);
       expect(state.db.prepare("SELECT COUNT(*) AS n FROM practice_exercise_pool WHERE learner_id = ? AND expression_id = ?")
-        .get(state.learnerId, expressionId)?.n).toBe(7);
+        .get(state.learnerId, expressionId)?.n).toBe(8);
     } finally { state.cleanup(); }
   });
 
@@ -181,6 +182,56 @@ describe("practice exercise pool", () => {
     } finally { state.cleanup(); }
   });
 
+  it("keeps claimed variants and returns a saved variant after its cooldown", async () => {
+    const state = setup();
+    const fetchMock = installResponse(bundle());
+    try {
+      const first = await takePoolExercise(state.learnerId, state.expressionId, 3, { db: state.db, now: AT, config: state.config });
+      const second = await takePoolExercise(state.learnerId, state.expressionId, 3, { db: state.db, now: AT, config: state.config });
+      expect(second.id).not.toBe(first.id);
+      expect(state.db.prepare("SELECT COUNT(*) AS n FROM practice_exercise_pool WHERE learner_id = ? AND expression_id = ?")
+        .get(state.learnerId, state.expressionId)?.n).toBe(8);
+
+      const afterCooldown = new Date(AT.getTime() + 7 * 24 * 60 * 60 * 1000);
+      vi.setSystemTime(afterCooldown);
+      const reused = await takePoolExercise(state.learnerId, state.expressionId, 3, {
+        db: state.db, now: afterCooldown, config: state.config,
+      });
+      expect([first.id, second.id]).toContain(reused.id);
+      expect(state.db.prepare("SELECT id FROM practice_exercise_pool WHERE learner_id = ? AND expression_id = ? AND id = ?")
+        .get(state.learnerId, state.expressionId, reused.id)).toBeDefined();
+      expect(state.db.prepare("SELECT COUNT(*) AS n FROM practice_exercise_history WHERE learner_id = ? AND expression_id = ?")
+        .get(state.learnerId, state.expressionId)?.n).toBe(3);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally { state.cleanup(); }
+  });
+
+  it("keeps the selected word on each requested rung through the stored pool", async () => {
+    const state = setup();
+    const fetchMock = installResponse(bundle());
+    const choices = [0, 1, 2, 3, 4, 5, 6].map((repetitions) => choosePracticeTask({
+      repetitions,
+      familiarity: null,
+      reaction: null,
+      status: "learning",
+      hasCollocations: false,
+      recent: [],
+    }));
+    try {
+      const actual = [];
+      for (const choice of choices) {
+        const exercise = await takePoolExercise(state.learnerId, state.expressionId, choice.rung, {
+          db: state.db, now: AT, config: state.config,
+        });
+        actual.push(exercise.rung);
+      }
+      expect(new Set(choices.map((choice) => choice.taskType)).size).toBeGreaterThan(1);
+      expect(actual).toEqual(choices.map((choice) => choice.rung));
+      expect(actual).toEqual([3, 3, 2, 3, 3, 4, 4]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally { state.cleanup(); }
+  });
+
   it("keeps a rung-independent history at the seven-day boundary after cache eviction", async () => {
     const state = setup();
     const fetchMock = installResponse(bundle());
@@ -209,7 +260,7 @@ describe("practice exercise pool", () => {
       }), { status: 200 }));
       vi.setSystemTime(boundary);
       const atBoundary = await takePoolExercise(state.learnerId, state.expressionId, 2, { db: state.db, now: boundary, config: state.config });
-      expect(atBoundary.sentence).not.toBe(first.sentence);
+      expect(atBoundary.sentence).toBe(first.sentence);
       const afterBoundaryAt = new Date(boundary.getTime() + 1);
       vi.setSystemTime(afterBoundaryAt);
       const afterBoundary = await takePoolExercise(state.learnerId, state.expressionId, 2, { db: state.db, now: afterBoundaryAt, config: state.config });
@@ -217,7 +268,7 @@ describe("practice exercise pool", () => {
       state.db.prepare("DELETE FROM practice_exercise_pool WHERE learner_id = ? AND expression_id = ?").run(state.learnerId, state.expressionId);
       expect(state.db.prepare("SELECT sentence FROM practice_exercise_history WHERE learner_id = ? AND sentence_hash = ?")
         .get(state.learnerId, createHash("sha256").update(normalizeForMatch(first.sentence)).digest("hex"))?.sentence).toBe(first.sentence);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally { state.cleanup(); }
   });
 

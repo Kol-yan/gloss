@@ -16,6 +16,7 @@ import { runReservedChat } from "../models/reserved-chat";
 import { reserve } from "../budget";
 import { starterEntry } from "../learning/starter";
 import { normalizeForMatch, containsPhrase } from "./text";
+import { pickVariant } from "./variant-rotation";
 
 export type PoolExercise = {
   id: string;
@@ -241,8 +242,6 @@ export function parseBundle(content: string, expression: string, meaning: string
     if (selected.size >= 8) break;
     selected.add(item);
   }
-    tx.prepare("DELETE FROM practice_exercise_history WHERE learner_id = ? AND expression_id = ? AND used_at < ?")
-      .run(learnerId, expressionId, new Date(now.getTime() - DAY_MS).toISOString());
   return { exercises: accepted.filter(item => selected.has(item)), wordData };
 }
 
@@ -259,19 +258,22 @@ function rowExercise(row: Record<string, unknown>): PoolExercise {
   };
 }
 
-function claimCached(db: DatabaseSync, learnerId: string, expressionId: string, rung: PoolExercise["rung"], now: Date, allowFallback = false): PoolExercise | undefined {
+function claimCached(db: DatabaseSync, learnerId: string, expressionId: string, rung: PoolExercise["rung"], now: Date): PoolExercise | undefined {
   return immediate((tx) => {
-    const cutoff = new Date(now.getTime() - DAY_MS).toISOString();
-    const row = tx.prepare(`SELECT p.* FROM practice_exercise_pool p
-      WHERE p.learner_id = ? AND p.expression_id = ? AND (p.rung = ? OR ? = 1)
-        AND NOT EXISTS (SELECT 1 FROM practice_exercise_history h WHERE h.learner_id = p.learner_id
-          AND h.expression_id = p.expression_id AND h.sentence_hash = p.sentence_hash AND h.used_at >= ?)
-      ORDER BY CASE WHEN p.rung = ? THEN 0 ELSE 1 END, ABS(p.rung - ?), p.rung, p.created_at, p.id LIMIT 1`)
-      .get(learnerId, expressionId, rung, allowFallback ? 1 : 0, cutoff, rung, rung);
+    const rows = tx.prepare(`SELECT p.*, COUNT(h.id) AS shown_count, MAX(h.used_at) AS last_shown_at FROM practice_exercise_pool p
+      LEFT JOIN practice_exercise_history h ON h.learner_id = p.learner_id
+        AND h.expression_id = p.expression_id AND h.sentence_hash = p.sentence_hash
+      WHERE p.learner_id = ? AND p.expression_id = ? AND p.rung = ?
+      GROUP BY p.id`).all(learnerId, expressionId, rung) as Array<Record<string, unknown>>;
+    const picked = pickVariant(rows.map((row) => ({
+      id: String(row.id),
+      shownCount: Number(row.shown_count),
+      lastShownAt: row.last_shown_at === null ? null : String(row.last_shown_at),
+    })), now.getTime());
+    const row = picked ? rows.find((candidate) => String(candidate.id) === picked.id) : undefined;
     if (!row) return undefined;
     tx.prepare(`INSERT INTO practice_exercise_history (id, learner_id, expression_id, rung, sentence_hash, sentence, used_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(newId(), learnerId, expressionId, row.rung, row.sentence_hash, row.sentence, now.toISOString());
-    tx.prepare("DELETE FROM practice_exercise_pool WHERE learner_id = ? AND id = ?").run(learnerId, row.id);
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(newId(), learnerId, expressionId, Number(row.rung), String(row.sentence_hash), String(row.sentence), now.toISOString());
     return rowExercise(row);
   }, db);
 }
@@ -282,7 +284,7 @@ export async function takePoolExercise(
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
   const config = deps.config;
-  const cached = claimCached(db, learnerId, expressionId, rung, now, true);
+  const cached = claimCached(db, learnerId, expressionId, rung, now);
   if (cached) return cached;
   const savedExpression = db.prepare(`SELECT text, meaning FROM expressions WHERE learner_id = ? AND id = ?`).get(learnerId, expressionId) as
     | { text: string; meaning: string }
@@ -347,9 +349,15 @@ export async function takePoolExercise(
     if (!value) throw new ModelOutputError("invalid_output", null, 0);
     const claimed = immediate((tx) => {
       assertLease(tx, learnerId, expressionId, generationId);
-      const cutoff = new Date(now.getTime() - DAY_MS).toISOString();
-      tx.prepare("DELETE FROM practice_exercise_pool WHERE learner_id = ? AND expression_id = ? AND created_at < ?")
-        .run(learnerId, expressionId, cutoff);
+      const retentionCutoff = new Date(now.getTime() - 30 * DAY_MS).toISOString();
+      tx.prepare("DELETE FROM practice_exercise_history WHERE learner_id = ? AND expression_id = ? AND used_at < ?")
+        .run(learnerId, expressionId, retentionCutoff);
+      tx.prepare(`DELETE FROM practice_exercise_pool AS p
+        WHERE p.learner_id = ? AND p.expression_id = ? AND p.created_at < ?
+          AND COALESCE((SELECT MAX(h.used_at) FROM practice_exercise_history h
+            WHERE h.learner_id = p.learner_id AND h.expression_id = p.expression_id
+              AND h.sentence_hash = p.sentence_hash), p.created_at) < ?`)
+        .run(learnerId, expressionId, retentionCutoff, retentionCutoff);
       for (const item of value.exercises) {
         const hash = sentenceHash(item.sentence);
         if (recent.hashes.has(hash)) continue;
@@ -374,11 +382,16 @@ export async function takePoolExercise(
           value.wordData.partOfSpeech, JSON.stringify(value.wordData.collocations), JSON.stringify(value.wordData.confusables),
           value.wordData.translation, now.toISOString());
       tx.prepare(`DELETE FROM practice_exercise_pool WHERE learner_id = ? AND expression_id = ? AND id IN
-        (SELECT id FROM practice_exercise_pool WHERE learner_id = ? AND expression_id = ? ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?)`)
-        .run(learnerId, expressionId, learnerId, expressionId, MAX_POOL_ROWS);
+        (SELECT p.id FROM practice_exercise_pool p
+          WHERE p.learner_id = ? AND p.expression_id = ?
+            AND COALESCE((SELECT MAX(h.used_at) FROM practice_exercise_history h
+              WHERE h.learner_id = p.learner_id AND h.expression_id = p.expression_id
+                AND h.sentence_hash = p.sentence_hash), p.created_at) < ?
+          ORDER BY p.created_at DESC, p.id DESC LIMIT -1 OFFSET ?)`)
+        .run(learnerId, expressionId, learnerId, expressionId, retentionCutoff, MAX_POOL_ROWS);
       tx.prepare("DELETE FROM practice_exercise_generation_leases WHERE learner_id = ? AND expression_id = ? AND generation_id = ?")
         .run(learnerId, expressionId, generationId);
-      return claimCached(tx, learnerId, expressionId, rung, now, true);
+      return claimCached(tx, learnerId, expressionId, rung, now);
     }, db);
     if (!claimed) throw new ConflictError();
     return claimed;
