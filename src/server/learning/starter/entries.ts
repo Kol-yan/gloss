@@ -37,4 +37,12 @@ export interface StarterEntry {
   definition: string;
   example: string;
   tags: StarterTag[];
+  // Optional practice enrichment. Empty catalog fields are learned through
+  // the budgeted practice generator and kept per learner in practice_word_data.
+  origin?: string;
+  morphology?: string;
+  partOfSpeech?: string;
+  collocations?: string[];
+  confusables?: string[];
+  translation?: string;
 }

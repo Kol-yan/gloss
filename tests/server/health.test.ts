@@ -57,6 +57,8 @@ describe("GET /api/health", () => {
       "0018_onboarding_completion.sql",
       "0019_guest_enrollment_source.sql",
       "0020_speech_evidence.sql",
+      "0021_practice_pedagogy.sql",
+      "0022_practice_output_claims.sql",
     ]);
   });
 

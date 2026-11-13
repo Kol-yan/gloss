@@ -55,6 +55,12 @@ export const StarterEntrySchema = z
     definition: Definition,
     example: Example,
     tags: z.array(z.enum(STARTER_TAGS)).min(1).max(3),
+    origin: z.string().trim().min(1).max(120).optional(),
+    morphology: z.string().trim().min(1).max(120).optional(),
+    partOfSpeech: z.string().trim().min(1).max(40).optional(),
+    collocations: z.array(z.string().trim().min(1).max(100)).max(8).optional(),
+    confusables: z.array(z.string().trim().min(1).max(100)).max(8).optional(),
+    translation: z.string().trim().min(1).max(120).optional(),
   })
   .strict()
   .superRefine((entry, ctx) => {

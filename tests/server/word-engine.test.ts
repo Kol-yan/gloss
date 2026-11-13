@@ -138,6 +138,8 @@ describe("word engine migrations", () => {
         "0018_onboarding_completion.sql",
         "0019_guest_enrollment_source.sql",
         "0020_speech_evidence.sql",
+        "0021_practice_pedagogy.sql",
+        "0022_practice_output_claims.sql",
       ]);
       expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toEqual(before);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -201,6 +203,8 @@ describe("word engine migrations", () => {
         "0018_onboarding_completion.sql",
         "0019_guest_enrollment_source.sql",
         "0020_speech_evidence.sql",
+        "0021_practice_pedagogy.sql",
+        "0022_practice_output_claims.sql",
       ]);
       const picked = pickSessionWords("old", 8, { db, now: NOW });
       expect(picked.some((word) => word.expressionId === "expression")).toBe(false);

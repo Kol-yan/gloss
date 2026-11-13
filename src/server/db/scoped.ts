@@ -14,6 +14,7 @@ export const LEARNER_OWNED_TABLES = [
   "attempts",
   "evaluations",
   "evidence_events",
+  "practice_output_claims",
 ] as const;
 export type LearnerOwnedTable = (typeof LEARNER_OWNED_TABLES)[number];
 
