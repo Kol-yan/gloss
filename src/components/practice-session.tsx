@@ -138,15 +138,23 @@ function answerForFixture(correct: boolean): PracticeSessionAnswerView {
   const item = practiceFixtureExercises[3];
   return {
     exerciseId: item.exerciseId,
+    taskType: item.taskType,
     correct,
+    aiVerdict: null,
+    feedback: null,
+    checklist: [],
     word: item.word,
+    isNew: true,
+    wordStatus: "learning",
     frequency: item.frequency,
     ipa: item.ipa,
     meaning: item.meaning,
+    translation: null,
     example: item.example,
     comesBackText: correct ? "in 2 days" : "tomorrow",
     allowedReactions: REACTIONS.map(({ key }) => key),
     reaction: null,
+    availableFeedbackActions: ["like_topic"],
   };
 }
 
@@ -368,6 +376,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
   const [selected, setSelected] = useState<number | null>(start.selected);
   const [typedAnswer, setTypedAnswer] = useState("");
   const [hint, setHint] = useState<string | null>(null);
+  const [hintLevel, setHintLevel] = useState(start.exercise?.hintLevel ?? 0);
   const [usedHint, setUsedHint] = useState(false);
   const [hintPending, setHintPending] = useState(false);
   const [notice, setNotice] = useState<ReactNode | null>(null);
@@ -450,7 +459,8 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       setSelected(null);
       setTypedAnswer("");
       setHint(null);
-      setUsedHint(result.data.hintUsed ?? false);
+      setHintLevel(result.data.exercise.hintLevel);
+      setUsedHint(result.data.hintUsed ?? result.data.exercise.hintLevel > 0);
       setScreen({ name: "exercise" });
     } else if (result.data.status === "waiting") {
       setExercise(null);
@@ -489,6 +499,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       setSelected(null);
       setTypedAnswer("");
       setHint(null);
+      setHintLevel(0);
       setUsedHint(false);
       setHintPending(false);
       const active = await sessionClient.active({ signal: run.controller.signal });
@@ -542,7 +553,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
   const submitAnswer = async (dontKnow = false) => {
     if (!sessionId || !exercise) return;
     const run = activeRunRef.current;
-    const value = dontKnow ? "" : exercise.rung === 4
+    const value = dontKnow ? "" : exercise.answerMode !== "choice"
       ? typedAnswer.trim()
       : exercise.options?.[selected ?? -1] ?? "";
     if (!dontKnow && !value) return;
@@ -567,7 +578,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
   };
 
   const requestHint = async () => {
-    if (!sessionId || !exercise || hint || usedHint) return;
+    if (!sessionId || !exercise || hintLevel >= exercise.hintStepCount || hintPending) return;
     await withLock(async () => {
       setHintPending(true);
       setNotice(null);
@@ -585,6 +596,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
         return;
       }
       setHint(result.data.hint);
+      setHintLevel(result.data.level);
       setUsedHint(true);
       setHintPending(false);
     });
@@ -724,7 +736,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
         || element instanceof HTMLTextAreaElement;
 
       if (screen.name === "exercise" && exercise) {
-        if (exercise.rung !== 4 && /^[1-4]$/.test(event.key) && !typing) {
+        if (exercise.answerMode === "choice" && /^[1-4]$/.test(event.key) && !typing) {
           const index = Number(event.key) - 1;
           if (exercise.options?.[index]) {
             event.preventDefault();
@@ -817,9 +829,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
               <p className={styles.hero}>{exercise.sentence}</p>
               {exercise.prompt.length > 100 ? (
                 <>
-                  <p className={styles.instruction}>{exercise.rung === 1 ? "Choose what fits the context."
-                    : exercise.rung === 2 ? "Choose the matching word."
-                      : exercise.rung === 3 ? "Complete the sentence." : "Recall the word from memory."}</p>
+                  <p className={styles.instruction}>{exercise.instruction}</p>
                   <details className={styles.promptDisclosure}>
                     <summary>Full instruction</summary>
                     <p>{exercise.prompt}</p>
@@ -827,7 +837,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
                 </>
               ) : <p className={styles.instruction}>{exercise.prompt}</p>}
 
-              {exercise.rung === 4 ? (
+              {exercise.answerMode !== "choice" ? (
                 <div className={styles.recallField}>
                   <label className={styles.srOnly} htmlFor={recallId}>Your answer</label>
                   <input
@@ -872,7 +882,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
                   className={styles.quietButton}
                   type="button"
                   onClick={() => void requestHint()}
-                  disabled={busy || usedHint}
+                  disabled={busy || hintPending || hintLevel >= exercise.hintStepCount}
                   title="A small clue is recorded with this answer."
                 >
                   {hintPending ? "Hint…" : "Hint"}
@@ -884,7 +894,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
               <button
                 className={styles.primaryButton}
                 type="submit"
-                disabled={busy || (exercise.rung === 4 ? !typedAnswer.trim() : selected === null)}
+                disabled={busy || (exercise.answerMode !== "choice" ? !typedAnswer.trim() : selected === null)}
               >
                 {busy ? "Checking…" : "Check answer"}
               </button>

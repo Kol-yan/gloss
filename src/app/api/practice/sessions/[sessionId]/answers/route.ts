@@ -1,7 +1,13 @@
 import { PracticeSessionAnswerRequest, PracticeSessionAnswerResponse } from "@/shared/contracts";
 import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk } from "@/server/http";
-import { submitPracticeAnswer } from "@/server/practice/sessions";
+import {
+  claimPracticeOutputEvaluation,
+  savePracticeOutputEvaluation,
+  submitPracticeAnswer,
+} from "@/server/practice/sessions";
+import { evaluatePracticeOutput, unavailablePracticeOutput } from "@/server/practice/output-evaluation";
+import { providerAccessFromRequest } from "@/server/models/access";
 
 export async function POST(request: Request, context: { params: Promise<{ sessionId: string }> }) {
   try {
@@ -13,7 +19,26 @@ export async function POST(request: Request, context: { params: Promise<{ sessio
     } catch {
       return jsonError("invalid_request");
     }
-    return jsonOk(PracticeSessionAnswerResponse.parse(submitPracticeAnswer(learner.id, sessionId, input)));
+    const deps = { providerAccess: providerAccessFromRequest(request, learner) };
+    let evaluation;
+    const claim = claimPracticeOutputEvaluation(learner.id, sessionId, input);
+    if (claim.kind === "busy") return jsonError("model_unavailable", 503);
+    if (claim.kind === "saved") {
+      evaluation = claim.evaluation;
+    } else if (claim.kind === "run") {
+      let result;
+      try {
+        result = await evaluatePracticeOutput({
+          ...claim.context,
+          response: input.answer,
+          requestId: `practice-output:${sessionId}:${input.exerciseId}`,
+        }, deps);
+      } catch {
+        result = unavailablePracticeOutput();
+      }
+      evaluation = savePracticeOutputEvaluation(learner.id, input.exerciseId, claim.requestHash, result);
+    }
+    return jsonOk(PracticeSessionAnswerResponse.parse(submitPracticeAnswer(learner.id, sessionId, input, deps, evaluation)));
   } catch (error) {
     return errorResponse(error);
   }

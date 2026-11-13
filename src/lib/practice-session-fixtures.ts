@@ -6,6 +6,8 @@ import type {
   PracticeSessionAnswerResponse,
   PracticeSessionExercise,
   PracticeSessionFinishResponse,
+  PracticeSessionFamiliarityRequest,
+  PracticeSessionFamiliarityResponse,
   PracticeSessionHintRequest,
   PracticeSessionHintResponse,
   PracticeSessionNextResponse,
@@ -36,10 +38,13 @@ type FixtureExercise = PracticeSessionExercise & {
   meaning: string;
   example: string;
 };
+type FixtureExerciseSeed = Omit<FixtureExercise,
+  "taskType" | "answerMode" | "instruction" | "markedExpression" | "hintLevel" | "hintStepCount" |
+  "familiarityQuestion" | "familiarity" | "teachingNote">;
 
 export const fixtureSessionId = "11111111-1111-4111-8111-111111111111";
 
-export const practiceFixtureExercises: readonly FixtureExercise[] = [
+const fixtureExerciseSeeds: readonly FixtureExerciseSeed[] = [
   {
     exerciseId: "22222222-2222-4222-8222-222222222220",
     rung: 1,
@@ -146,6 +151,27 @@ export const practiceFixtureExercises: readonly FixtureExercise[] = [
   },
 ];
 
+export const practiceFixtureExercises: readonly FixtureExercise[] = fixtureExerciseSeeds.map((exercise) => {
+  const taskType = exercise.rung === 1 ? "meaning_recognition"
+    : exercise.rung === 2 ? "definition_match"
+      : exercise.rung === 3 ? "cloze" : "meaning_to_word";
+  return {
+    ...exercise,
+    taskType,
+    answerMode: exercise.rung === 4 ? "typed" : "choice",
+    instruction: taskType === "meaning_recognition" ? "Choose the meaning of the expression."
+      : taskType === "definition_match" ? "Choose the expression that matches the meaning."
+        : taskType === "cloze" ? "Choose the expression that completes the sentence."
+          : "Write the expression that matches the meaning.",
+    markedExpression: null,
+    hintLevel: 0,
+    hintStepCount: 3,
+    familiarityQuestion: false,
+    familiarity: null,
+    teachingNote: null,
+  };
+});
+
 export const fixtureReactionLabels: Record<PracticeReaction, string> = {
   already_know: "I already know this",
   too_easy: "This was too easy",
@@ -167,15 +193,23 @@ function answerView(exercise: FixtureExercise, correct: boolean, reaction: Pract
   return {
     answer: {
       exerciseId: exercise.exerciseId,
+      taskType: exercise.taskType,
       correct,
+      aiVerdict: null,
+      feedback: null,
+      checklist: [],
       word: exercise.word,
+      isNew: false,
+      wordStatus: "learning",
       frequency: exercise.frequency,
       ipa: exercise.ipa,
       meaning: exercise.meaning,
+      translation: null,
       example: exercise.example,
       comesBackText: correct ? "in 2 days" : "tomorrow",
       allowedReactions: ALL_REACTIONS,
       reaction,
+      availableFeedbackActions: ["like_topic"],
     },
   };
 }
@@ -228,9 +262,18 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
       const exercise: PracticeSessionExercise = {
         exerciseId: lastExercise.exerciseId,
         rung: lastExercise.rung,
+        taskType: lastExercise.taskType,
+        answerMode: lastExercise.answerMode,
         sentence: lastExercise.sentence,
         prompt: lastExercise.prompt,
+        instruction: lastExercise.instruction,
+        markedExpression: lastExercise.markedExpression,
         options: lastExercise.options,
+        hintLevel: 0,
+        hintStepCount: 3,
+        familiarityQuestion: lastExercise.familiarityQuestion,
+        familiarity: lastExercise.familiarity,
+        teachingNote: lastExercise.teachingNote,
       };
       return ok({ status: "ready", exercise });
     },
@@ -244,7 +287,11 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
     },
     async hint(_sessionId: string, input: PracticeSessionHintRequest): Promise<ApiResult<PracticeSessionHintResponse>> {
       if (!lastExercise || input.exerciseId !== lastExercise.exerciseId) return failure("That hint is no longer available.");
-      return ok({ exerciseId: input.exerciseId, hint: `Starts with ${lastExercise.word[0]}: ${lastExercise.meaning.toLowerCase()}` });
+      return ok({ exerciseId: input.exerciseId, level: 1, hint: `Think about the meaning: ${lastExercise.meaning.toLowerCase()}`, nextAvailable: true });
+    },
+    async familiarity(_sessionId: string, input: PracticeSessionFamiliarityRequest): Promise<ApiResult<PracticeSessionFamiliarityResponse>> {
+      if (!lastExercise || input.exerciseId !== lastExercise.exerciseId) return failure("That familiarity rating is no longer available.");
+      return ok({ exerciseId: input.exerciseId, rating: input.rating, recorded: true });
     },
     async reaction(_sessionId: string, input: PracticeSessionReactionRequest) {
       if (!lastExercise || !lastAnswer || input.exerciseId !== lastExercise.exerciseId) return failure("That reaction is no longer available.");
@@ -256,6 +303,10 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
         },
       };
       return ok(lastAnswer);
+    },
+    async feedback(_sessionId, input) {
+      if (!lastExercise || !lastAnswer || input.exerciseId !== lastExercise.exerciseId) return failure("That feedback is no longer available.");
+      return ok({ exerciseId: input.exerciseId, action: input.action, recorded: true });
     },
     async finish(): Promise<ApiResult<PracticeSessionFinishResponse>> {
       if (name === "end-wait") {

@@ -46,6 +46,11 @@ export interface PracticeResultInput {
   // Practice sessions use the stable item id so a later reaction annotates
   // the answer event that created that item.
   eventId?: string;
+  taskType?: "cloze" | "meaning_recognition" | "definition_match" | "collocation_fill"
+    | "meaning_to_word" | "define_in_own_words" | "use_in_sentence";
+  hintLevel?: number;
+  responseMs?: number | null;
+  aiVerdict?: "pass" | "almost" | "fail" | "unavailable" | null;
 }
 
 export interface PracticeResult {

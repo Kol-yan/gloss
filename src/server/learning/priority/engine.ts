@@ -866,8 +866,9 @@ function persist(
   );
   db.prepare(
     `INSERT INTO word_practice_events
-       (id, learner_id, expression_id, rung, productive, correct, used_hint, reaction, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, learner_id, expression_id, rung, productive, correct, used_hint, reaction, created_at,
+        task_type, hint_level, response_ms, ai_verdict)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     eventId,
     word.learnerId,
@@ -878,6 +879,10 @@ function persist(
     input.usedHint ? 1 : 0,
     input.reaction ?? null,
     now.toISOString(),
+    input.taskType ?? null,
+    Math.max(0, Math.min(3, Math.floor(input.hintLevel ?? (input.usedHint ? 1 : 0)))),
+    input.responseMs ?? null,
+    input.aiVerdict ?? null,
   );
   syncExpressionSchedule(db, word.learnerId, word.normalized, result.comesBackAt);
 }

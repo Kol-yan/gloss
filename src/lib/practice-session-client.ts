@@ -5,15 +5,21 @@ import {
   PracticeSessionActiveResponse,
   PracticeSessionAnswerResponse,
   PracticeSessionFinishResponse,
+  PracticeSessionFeedbackResponse,
   PracticeSessionHintResponse,
+  PracticeSessionFamiliarityResponse,
   PracticeSessionNextResponse,
   PracticeSessionReadiness,
   type PracticeSessionActiveResponse as PracticeActiveResponse,
   type PracticeSessionAnswerRequest,
   type PracticeSessionAnswerResponse as PracticeAnswerResponse,
   type PracticeSessionFinishResponse as PracticeFinishResponse,
+  type PracticeSessionFeedbackRequest,
+  type PracticeSessionFeedbackResponse as PracticeFeedbackResponse,
   type PracticeSessionHintRequest,
   type PracticeSessionHintResponse as PracticeHintResponse,
+  type PracticeSessionFamiliarityRequest,
+  type PracticeSessionFamiliarityResponse as PracticeFamiliarityResponse,
   type PracticeSessionNextResponse as PracticeNextResponse,
   type PracticeSessionPrepareRequest,
   type PracticeSessionReadiness as PracticeReadiness,
@@ -30,7 +36,9 @@ export interface PracticeSessionClient {
   next(sessionId: string, options?: PracticeCallOptions): Promise<ApiResult<PracticeNextResponse>>;
   answer(sessionId: string, request: PracticeSessionAnswerRequest, options?: PracticeCallOptions): Promise<ApiResult<PracticeAnswerResponse>>;
   hint(sessionId: string, request: PracticeSessionHintRequest, options?: PracticeCallOptions): Promise<ApiResult<PracticeHintResponse>>;
+  familiarity(sessionId: string, request: PracticeSessionFamiliarityRequest, options?: PracticeCallOptions): Promise<ApiResult<PracticeFamiliarityResponse>>;
   reaction(sessionId: string, request: PracticeSessionReactionRequest, options?: PracticeCallOptions): Promise<ApiResult<PracticeAnswerResponse>>;
+  feedback(sessionId: string, request: PracticeSessionFeedbackRequest, options?: PracticeCallOptions): Promise<ApiResult<PracticeFeedbackResponse>>;
   finish(sessionId: string, options?: PracticeCallOptions): Promise<ApiResult<PracticeFinishResponse>>;
 }
 
@@ -99,6 +107,8 @@ export const livePracticeSessionClient: PracticeSessionClient = {
   next: (sessionId, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/next`, { method: "GET" }, PracticeSessionNextResponse, options),
   answer: (sessionId, input, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/answers`, postJson(input), PracticeSessionAnswerResponse, options),
   hint: (sessionId, input, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/hint`, postJson(input), PracticeSessionHintResponse, options),
+  familiarity: (sessionId, input, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/familiarity`, postJson(input), PracticeSessionFamiliarityResponse, options),
   reaction: (sessionId, input, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/reactions`, postJson(input), PracticeSessionAnswerResponse, options),
+  feedback: (sessionId, input, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/feedback`, postJson(input), PracticeSessionFeedbackResponse, options),
   finish: (sessionId, options) => request(`/api/practice/sessions/${encodeURIComponent(sessionId)}/finish`, { method: "POST" }, PracticeSessionFinishResponse, options),
 };

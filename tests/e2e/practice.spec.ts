@@ -27,11 +27,11 @@ test("a learner with no due words gets an empty practice session", async ({ edit
 test("practises a saved expression and gets feedback", async ({ editor, page }) => {
   await saveExpression(editor);
 
-  // The session starts at the rung the stored familiarity earns: choosing the
-  // expression that matches the meaning.
+  // A newly surfaced known-but-unused expression gets a light context task.
+  // The answer card then reveals its meaning.
   const session = page.getByRole("region", { name: "Practice session" });
-  await expect(session).toContainText("Choose by meaning");
-  await expect(session).toContainText("to find a solution to a problem");
+  await expect(session).toContainText("Fill the gap");
+  await expect(session).toContainText("___");
   await page.getByRole("radio", { name: "resolve" }).check();
   await page.getByRole("button", { name: "Check answer" }).click();
 

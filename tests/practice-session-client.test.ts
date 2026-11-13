@@ -44,9 +44,18 @@ const readiness: PracticeSessionReadiness = {
 const exercise: PracticeSessionExercise = {
   exerciseId: EXERCISE_ID,
   rung: 2,
+  taskType: "definition_match",
+  answerMode: "choice",
   sentence: "We need to ___ the meeting until Friday.",
   prompt: "Choose the meaning of the underlined phrase.",
+  instruction: "Choose the expression that matches the meaning.",
+  markedExpression: null,
   options: ["move it later", "cancel it", "start it", "write it down"],
+  hintLevel: 0,
+  hintStepCount: 3,
+  familiarityQuestion: false,
+  familiarity: null,
+  teachingNote: null,
 };
 
 const nextResponse: PracticeSessionNextResponse = { status: "ready", exercise };
@@ -54,21 +63,31 @@ const nextResponse: PracticeSessionNextResponse = { status: "ready", exercise };
 const answerResponse: PracticeSessionAnswerResponse = {
   answer: {
     exerciseId: EXERCISE_ID,
+    taskType: "definition_match",
     correct: true,
+    aiVerdict: null,
+    feedback: null,
+    checklist: [],
     word: "push back",
+    isNew: false,
+    wordStatus: "learning",
     frequency: "common",
     ipa: "/pʊʃ bæk/",
     meaning: "To move something to a later time.",
+    translation: null,
     example: "We pushed back the meeting until Friday.",
     comesBackText: "in 2 days",
     allowedReactions: ["already_know", "too_easy", "not_relevant", "too_hard"],
     reaction: null,
+    availableFeedbackActions: ["like_topic"],
   },
 };
 
 const hintResponse: PracticeSessionHintResponse = {
   exerciseId: EXERCISE_ID,
-  hint: "It starts with “p”.",
+  level: 1,
+  hint: "Think about the meaning.",
+  nextAvailable: true,
 };
 
 const finishResponse: PracticeSessionFinishResponse = {
@@ -115,6 +134,7 @@ describe("live practice session client", () => {
       .mockResolvedValueOnce(jsonResponse(answerResponse))
       .mockResolvedValueOnce(jsonResponse(hintResponse))
       .mockResolvedValueOnce(jsonResponse(answerResponse))
+      .mockResolvedValueOnce(jsonResponse({ exerciseId: EXERCISE_ID, action: "like_topic", recorded: true }))
       .mockResolvedValueOnce(jsonResponse(finishResponse));
     vi.stubGlobal("fetch", fetchMock);
     const signal = new AbortController().signal;
@@ -133,6 +153,10 @@ describe("live practice session client", () => {
         exerciseId: EXERCISE_ID,
         reaction: "too_easy",
       }, { signal }),
+      livePracticeSessionClient.feedback(SESSION_ID, {
+        exerciseId: EXERCISE_ID,
+        action: "like_topic",
+      }, { signal }),
       livePracticeSessionClient.finish(SESSION_ID, { signal }),
     ]);
 
@@ -143,6 +167,7 @@ describe("live practice session client", () => {
       { ok: true, data: answerResponse },
       { ok: true, data: hintResponse },
       { ok: true, data: answerResponse },
+      { ok: true, data: { exerciseId: EXERCISE_ID, action: "like_topic", recorded: true } },
       { ok: true, data: finishResponse },
     ]);
 
@@ -154,10 +179,11 @@ describe("live practice session client", () => {
       `/api/practice/sessions/${SESSION_ID}/answers`,
       `/api/practice/sessions/${SESSION_ID}/hint`,
       `/api/practice/sessions/${SESSION_ID}/reactions`,
+      `/api/practice/sessions/${SESSION_ID}/feedback`,
       `/api/practice/sessions/${SESSION_ID}/finish`,
     ]);
     expect(calls.map(([, init]) => init.method ?? "GET")).toEqual([
-      "POST", "GET", "GET", "POST", "POST", "POST", "POST",
+      "POST", "GET", "GET", "POST", "POST", "POST", "POST", "POST",
     ]);
     expect(JSON.parse(calls[0][1].body as string)).toEqual({ requestId: REQUEST_ID, size: 8 });
     expect(calls[1][1].body).toBeUndefined();
@@ -169,7 +195,8 @@ describe("live practice session client", () => {
     });
     expect(JSON.parse(calls[4][1].body as string)).toEqual({ exerciseId: EXERCISE_ID });
     expect(JSON.parse(calls[5][1].body as string)).toEqual({ exerciseId: EXERCISE_ID, reaction: "too_easy" });
-    expect(calls[6][1].body).toBeUndefined();
+    expect(JSON.parse(calls[6][1].body as string)).toEqual({ exerciseId: EXERCISE_ID, action: "like_topic" });
+    expect(calls[7][1].body).toBeUndefined();
     expect(calls[6][1].signal).toBe(signal);
     for (const [, init] of calls) {
       expect(init.credentials).toBe("same-origin");
@@ -181,7 +208,7 @@ describe("live practice session client", () => {
   it("rejects responses with the wrong number of choices or choices on typed recall", async () => {
     const invalidExercises = [
       { ...exercise, rung: 3, options: ["one", "two", "three"] },
-      { ...exercise, rung: 4, options: ["one", "two", "three", "four"] },
+      { ...exercise, rung: 4, taskType: "meaning_to_word", answerMode: "typed", options: ["one", "two", "three", "four"] },
     ];
 
     for (const invalidExercise of invalidExercises) {
@@ -197,7 +224,7 @@ describe("live practice session client", () => {
   it("accepts typed recall only when its options are null", async () => {
     const recall: PracticeSessionNextResponse = {
       status: "ready",
-      exercise: { ...exercise, rung: 4, options: null },
+      exercise: { ...exercise, rung: 4, taskType: "meaning_to_word", answerMode: "typed", options: null },
     };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(recall)));
 

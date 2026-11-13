@@ -390,26 +390,54 @@ export const PracticeSessionActiveResponse = z.object({
 }).strict();
 export type PracticeSessionActiveResponse = z.infer<typeof PracticeSessionActiveResponse>;
 
+export const PracticeTaskType = z.enum([
+  "cloze",
+  "meaning_recognition",
+  "definition_match",
+  "collocation_fill",
+  "meaning_to_word",
+  "define_in_own_words",
+  "use_in_sentence",
+]);
+export type PracticeTaskType = z.infer<typeof PracticeTaskType>;
+
+export const PracticeFamiliarityRating = z.enum([
+  "unknown",
+  "seen_in_context",
+  "know_not_using",
+  "actively_using",
+]);
+export type PracticeFamiliarityRating = z.infer<typeof PracticeFamiliarityRating>;
+
 export const PracticeSessionExercise = z.object({
   exerciseId: z.uuid(),
   rung: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  taskType: PracticeTaskType,
+  answerMode: z.enum(["choice", "typed", "output"]),
   sentence: z.string(),
   prompt: z.string(),
+  instruction: z.string(),
+  markedExpression: z.object({ start: z.number().int().nonnegative(), end: z.number().int().positive() })
+    .strict().nullable(),
   options: z.array(z.string()).length(4).nullable(),
+  hintLevel: z.number().int().min(0).max(3),
+  hintStepCount: z.literal(3),
+  familiarityQuestion: z.boolean(),
+  familiarity: PracticeFamiliarityRating.nullable(),
+  teachingNote: z.string().max(200).nullable(),
 }).strict().superRefine((exercise, context) => {
-  if ((exercise.rung === 4) !== (exercise.options === null)) {
-    context.addIssue({ code: "custom", message: "Only rung four uses typed recall." });
+  const choice = exercise.answerMode === "choice";
+  if (choice !== (exercise.options !== null)) {
+    context.addIssue({ code: "custom", message: "Choice tasks require four options." });
+  }
+  if (exercise.answerMode === "output" && exercise.taskType !== "define_in_own_words" && exercise.taskType !== "use_in_sentence") {
+    context.addIssue({ code: "custom", message: "Only output tasks use model evaluation." });
+  }
+  if (exercise.answerMode === "typed" && exercise.taskType !== "meaning_to_word" && exercise.taskType !== "collocation_fill") {
+    context.addIssue({ code: "custom", message: "This task does not accept a typed answer." });
   }
 });
 export type PracticeSessionExercise = z.infer<typeof PracticeSessionExercise>;
-
-export const PracticeSessionNextResponse = z.object({
-  status: z.enum(["ready", "waiting", "complete"]),
-  exercise: PracticeSessionExercise.nullable(),
-  // Additive: a resumed exercise keeps its recorded hint state.
-  hintUsed: z.boolean().optional(),
-}).strict();
-export type PracticeSessionNextResponse = z.infer<typeof PracticeSessionNextResponse>;
 
 export const PracticeSessionAnswerRequest = z.object({
   exerciseId: z.uuid(),
@@ -428,19 +456,56 @@ export const PracticeSessionReactionRequest = z.object({
 }).strict();
 export type PracticeSessionReactionRequest = z.infer<typeof PracticeSessionReactionRequest>;
 
+export const PracticeFeedbackAction = z.enum(["like_topic", "ai_verdict_disagreed"]);
+export type PracticeFeedbackAction = z.infer<typeof PracticeFeedbackAction>;
+
+export const PracticeSessionFeedbackRequest = z.object({
+  exerciseId: z.uuid(),
+  action: PracticeFeedbackAction,
+}).strict();
+export type PracticeSessionFeedbackRequest = z.infer<typeof PracticeSessionFeedbackRequest>;
+
+export const PracticeSessionFeedbackResponse = z.object({
+  exerciseId: z.uuid(),
+  action: PracticeFeedbackAction,
+  recorded: z.literal(true),
+}).strict();
+export type PracticeSessionFeedbackResponse = z.infer<typeof PracticeSessionFeedbackResponse>;
+
 export const PracticeSessionAnswerView = z.object({
   exerciseId: z.uuid(),
+  taskType: PracticeTaskType,
   correct: z.boolean(),
+  aiVerdict: z.enum(["pass", "almost", "fail", "unavailable"]).nullable(),
+  feedback: z.string().max(240).nullable(),
+  checklist: z.array(z.object({ check: z.string(), passed: z.boolean() }).strict()).max(4),
   word: z.string(),
+  isNew: z.boolean(),
+  wordStatus: z.enum(["learning", "ready", "active", "hidden"]),
   frequency: PracticeFrequencyBand,
   ipa: z.string().max(MAX_IPA_LENGTH).nullable(),
   meaning: z.string(),
+  translation: z.string().max(120).nullable(),
   example: z.string(),
   comesBackText: z.string(),
   allowedReactions: z.array(PracticeReaction),
   reaction: PracticeReaction.nullable(),
+  availableFeedbackActions: z.array(PracticeFeedbackAction),
 }).strict();
 export type PracticeSessionAnswerView = z.infer<typeof PracticeSessionAnswerView>;
+
+export const PracticeSessionNextResponse = z.object({
+  status: z.enum(["ready", "waiting", "complete"]),
+  exercise: PracticeSessionExercise.nullable(),
+  // Additive: resumed exercises keep their hint state and any first-sight
+  // familiarity question that was interrupted after the answer was revealed.
+  hintUsed: z.boolean().optional(),
+  pendingFamiliarity: z.object({
+    exercise: PracticeSessionExercise,
+    answer: PracticeSessionAnswerView,
+  }).strict().nullable().optional(),
+}).strict();
+export type PracticeSessionNextResponse = z.infer<typeof PracticeSessionNextResponse>;
 
 export const PracticeSessionAnswerResponse = z.object({
   answer: PracticeSessionAnswerView,
@@ -451,9 +516,23 @@ export const PracticeSessionHintRequest = z.object({ exerciseId: z.uuid() }).str
 export type PracticeSessionHintRequest = z.infer<typeof PracticeSessionHintRequest>;
 export const PracticeSessionHintResponse = z.object({
   exerciseId: z.uuid(),
+  level: z.number().int().min(1).max(3),
   hint: z.string().max(200),
+  nextAvailable: z.boolean(),
 }).strict();
 export type PracticeSessionHintResponse = z.infer<typeof PracticeSessionHintResponse>;
+
+export const PracticeSessionFamiliarityRequest = z.object({
+  exerciseId: z.uuid(),
+  rating: PracticeFamiliarityRating,
+}).strict();
+export type PracticeSessionFamiliarityRequest = z.infer<typeof PracticeSessionFamiliarityRequest>;
+export const PracticeSessionFamiliarityResponse = z.object({
+  exerciseId: z.uuid(),
+  rating: PracticeFamiliarityRating,
+  recorded: z.literal(true),
+}).strict();
+export type PracticeSessionFamiliarityResponse = z.infer<typeof PracticeSessionFamiliarityResponse>;
 
 export const PracticeSessionFinishResponse = z.object({
   sessionId: z.uuid(),
