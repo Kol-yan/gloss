@@ -68,7 +68,7 @@ describe("POST /api/practice/tasks", () => {
       expression: EXPRESSION,
       meaning: "not likely to happen",
       situation: CLEAN,
-      hint: "Starts with “u…”: not likely to happen",
+      hint: "Think about this meaning: not likely to happen",
     });
     expect(
       db().prepare("SELECT * FROM attempts WHERE id = ?").get(task.attemptId),
@@ -162,7 +162,7 @@ describe("POST /api/practice/tasks", () => {
     expect(later.cue).toBe("hidden");
     expect(later.expression).toBeNull();
     expect(later.situation).toBe(CLEAN);
-    expect(later.hint).toMatch(/^Starts with/);
+    expect(later.hint).toBe("Think about this meaning: not likely to happen");
   });
 
   it("does not count an unevaluated or failed attempt toward the hidden cue", async () => {

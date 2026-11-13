@@ -29,18 +29,40 @@ export type PoolExercise = {
   example: string;
 };
 
+export interface PracticeWordEnrichment {
+  origin: string;
+  morphology: string;
+  partOfSpeech: string;
+  collocations: string[];
+  confusables: string[];
+  translation: string;
+}
+
 export interface PoolDeps extends ServerDeps { config?: AppConfig }
 
 type GeneratedExercise = Omit<PoolExercise, "id" | "expressionId">;
-type ExerciseBundle = { exercises: GeneratedExercise[] };
+type ExerciseBundle = { exercises: GeneratedExercise[]; wordData: PracticeWordEnrichment };
 
 export const PRACTICE_POOL_JSON_SCHEMA = {
   name: "practice_exercise_pool",
   schema: {
     type: "object",
     additionalProperties: false,
-    required: ["exercises"],
+    required: ["exercises", "wordData"],
     properties: {
+      wordData: {
+        type: "object",
+        additionalProperties: false,
+        required: ["origin", "morphology", "partOfSpeech", "collocations", "confusables", "translation"],
+        properties: {
+          origin: { type: "string" },
+          morphology: { type: "string" },
+          partOfSpeech: { type: "string" },
+          collocations: { type: "array", minItems: 0, maxItems: 8, items: { type: "string" } },
+          confusables: { type: "array", minItems: 0, maxItems: 8, items: { type: "string" } },
+          translation: { type: "string" },
+        },
+      },
       exercises: {
         type: "array",
         minItems: 8,
@@ -70,8 +92,9 @@ const SYSTEM_PROMPT = `Create eight short English practice exercises for one tar
 Rung 1: sentence contains the target expression itself (no gap), asks the learner to choose its meaning; options are four distinct short meanings and answer is the supplied meaning verbatim.
 Rung 2: sentence and prompt describe a situation without the target; prompt asks which expression fits; options are four distinct expressions including the exact target; answer is the exact target.
 Rung 3: sentence has exactly one ___ gap and no other target; prompt asks which expression fills the gap; options are four distinct expressions including the exact target; answer is the exact target.
-Rung 4: sentence and prompt describe a situation where the learner would use it, without revealing the target; options is null; answer is the exact target; hint is a first-letter nudge.
-Always put the exact target expression, as supplied, in the answer of rungs 2, 3 and 4. Use unique natural sentences across all eight exercises. Keep every field concise: send an empty string rather than null, never markdown. Return only the requested JSON.`;
+For rungs 2 and 3, use distractors with the target's part of speech when possible. For rung 1, keep all meanings similar in length and structure. If a rung 3 blank follows "a" or "an", all four options must fit that article equally well.
+Rung 4: sentence and prompt describe a situation where the learner would use it, without revealing the target; options is null; answer is the exact target.
+Also provide wordData: a short factual origin note and word-structure note without repeating the target expression, part of speech, up to eight natural collocations, up to eight known confusable expressions, and a translation only when known from supplied data; use empty strings or empty arrays when information is unavailable. Never invent etymology or confusables. Hints must not reveal the target. Always put the exact target expression, as supplied, in the answer of rungs 2, 3 and 4. Use unique natural sentences across all eight exercises. Keep every field concise: send an empty string rather than null, never markdown. Return only the requested JSON.`;
 
 function clean(value: string): string { return value.replace(/[<>]/g, "").replace(/\s+/g, " ").trim(); }
 
@@ -89,6 +112,27 @@ function readAnswer(exercise: GeneratedExercise, expression: string, meaning: st
   if (exercise.rung === 1 || matchesTarget || !exercise.options) return exercise.answer;
   if (normalizeForMatch(exercise.answer) !== normalizeForMatch(meaning)) return exercise.answer;
   return exercise.options.find((option) => normalizeForMatch(option) === normalizeForMatch(expression)) ?? exercise.answer;
+}
+
+function meaningOptionsAreComparable(options: string[], answer: string): boolean {
+  const wordCount = answer.trim().split(/\s+/).filter(Boolean).length;
+  const length = answer.trim().length;
+  const maximumDistance = Math.max(20, length * 0.6);
+  return options.every((option) => {
+    const optionWords = option.trim().split(/\s+/).filter(Boolean).length;
+    const distance = Math.abs(optionWords - wordCount) * 4 + Math.abs(option.trim().length - length) * 0.15;
+    return distance <= maximumDistance;
+  });
+}
+
+function articleDoesNotReveal(sentence: string, options: string[], answer: string): boolean {
+  const gap = sentence.indexOf("___");
+  if (gap < 0) return false;
+  const article = sentence.slice(0, gap).trimEnd().split(/\s+/).pop()?.toLowerCase();
+  if (article !== "a" && article !== "an") return true;
+  const vowelInitial = (value: string) => /^[aeiou]/i.test(value.trim());
+  const answerShape = vowelInitial(answer);
+  return options.every((option) => vowelInitial(option) === answerShape);
 }
 
 // One item, or null when it cannot be repaired. Every check is about this
@@ -132,14 +176,15 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
       exercise.sentence = exercise.sentence.replace("___", expression);
     }
     if (!containsPhrase(exercise.sentence, expression) || !exercise.options || exercise.options.length !== 4 ||
-      normalizeForMatch(exercise.answer) !== normalizeForMatch(meaning)) return null;
+      normalizeForMatch(exercise.answer) !== normalizeForMatch(meaning) ||
+      !meaningOptionsAreComparable(exercise.options.filter((option) => normalizeForMatch(option) !== normalizeForMatch(exercise.answer)), meaning)) return null;
   } else if (exercise.rung === 2) {
     if (!exercise.options || exercise.options.length !== 4 || normalizeForMatch(exercise.answer) !== normalizedTarget ||
       containsPhrase(exercise.sentence, expression) || containsPhrase(exercise.prompt, expression)) return null;
   } else if (exercise.rung === 3) {
     if (!exercise.options || exercise.options.length !== 4 || (exercise.sentence.match(/___/g) ?? []).length !== 1 ||
       containsPhrase(exercise.sentence.replace("___", ""), expression) || containsPhrase(exercise.prompt, expression) ||
-      normalizeForMatch(exercise.answer) !== normalizedTarget) return null;
+      normalizeForMatch(exercise.answer) !== normalizedTarget || !articleDoesNotReveal(exercise.sentence, exercise.options, exercise.answer)) return null;
   } else {
     if (exercise.options !== null || normalizeForMatch(exercise.answer) !== normalizedTarget ||
       [exercise.sentence, exercise.prompt, exercise.hint].some((s) => containsPhrase(s, expression))) return null;
@@ -149,6 +194,7 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
     if (exercise.options.filter((option) => normalizeForMatch(option) === normalizeForMatch(exercise.answer)).length !== 1) return null;
     if (exercise.options.some((option) => !option || option.length > 120)) return null;
   }
+  if (containsPhrase(exercise.hint, expression)) return null;
   if (exercise.sentence.length < 12 || exercise.sentence.length > 320 || exercise.prompt.length < 4 ||
     exercise.prompt.length > 240 || exercise.answer.length > 120 || !exercise.answer ||
     exercise.hint.length > 200 || exercise.example.length < 12 || exercise.example.length > 320) return null;
@@ -163,8 +209,21 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
 export const MIN_ROUND_ITEMS = 4;
 
 export function parseBundle(content: string, expression: string, meaning: string, recent: Set<string>): ExerciseBundle | null {
-  const parsed = parseModelJson(content) as { exercises?: unknown } | undefined;
-  if (!parsed || !Array.isArray(parsed.exercises)) return null;
+  const parsed = parseModelJson(content) as { exercises?: unknown; wordData?: unknown } | undefined;
+  if (!parsed || !Array.isArray(parsed.exercises) || !parsed.wordData || typeof parsed.wordData !== "object") return null;
+  const rawData = parsed.wordData as Record<string, unknown>;
+  if (!["origin", "morphology", "partOfSpeech", "translation"].every((key) => typeof rawData[key] === "string") ||
+    !Array.isArray(rawData.collocations) || rawData.collocations.some((item) => typeof item !== "string") ||
+    !Array.isArray(rawData.confusables) || rawData.confusables.some((item) => typeof item !== "string")) return null;
+  const wordData: PracticeWordEnrichment = {
+    origin: clean(String(rawData.origin)).slice(0, 120),
+    morphology: clean(String(rawData.morphology)).slice(0, 120),
+    partOfSpeech: clean(String(rawData.partOfSpeech)).slice(0, 40),
+    collocations: (rawData.collocations as string[]).map(clean).filter(Boolean).slice(0, 8),
+    confusables: (rawData.confusables as string[]).map(clean).filter((item) => item && !containsPhrase(item, expression)).slice(0, 8),
+    translation: clean(String(rawData.translation)).slice(0, 120),
+  };
+  if ([wordData.origin, wordData.morphology, wordData.partOfSpeech].some((field) => containsPhrase(field, expression))) return null;
   const accepted: GeneratedExercise[] = [];
   const seenSentences = new Set<string>();
   for (const raw of parsed.exercises) {
@@ -182,7 +241,9 @@ export function parseBundle(content: string, expression: string, meaning: string
     if (selected.size >= 8) break;
     selected.add(item);
   }
-  return { exercises: accepted.filter(item => selected.has(item)) };
+    tx.prepare("DELETE FROM practice_exercise_history WHERE learner_id = ? AND expression_id = ? AND used_at < ?")
+      .run(learnerId, expressionId, new Date(now.getTime() - DAY_MS).toISOString());
+  return { exercises: accepted.filter(item => selected.has(item)), wordData };
 }
 
 export function isUsableRound(exercises: readonly GeneratedExercise[]): boolean {
@@ -241,8 +302,6 @@ export async function takePoolExercise(
   const route = resolveTextRoute(access, appConfig, tier);
   const generationId = newId();
   const recent = immediate((tx) => {
-    tx.prepare("DELETE FROM practice_exercise_history WHERE learner_id = ? AND expression_id = ? AND used_at < ?")
-      .run(learnerId, expressionId, new Date(now.getTime() - DAY_MS).toISOString());
     const hashes = tx.prepare("SELECT sentence_hash, sentence FROM practice_exercise_history WHERE learner_id = ? AND expression_id = ? AND used_at >= ? ORDER BY used_at DESC")
       .all(learnerId, expressionId, new Date(now.getTime() - DAY_MS).toISOString()) as Array<{ sentence_hash: string; sentence: string }>;
     const lease = tx.prepare("SELECT generation_id, started_at FROM practice_exercise_generation_leases WHERE learner_id = ? AND expression_id = ?")
@@ -270,13 +329,19 @@ export async function takePoolExercise(
         ({ value } = await runReservedChat({
           db, now, config: appConfig, reservation, providerAccess: access, tier,
           chat: { messages, jsonSchema: PRACTICE_POOL_JSON_SCHEMA, maxTokens: PRACTICE_GENERATION_ROLE.maxTokens, temperature: PRACTICE_GENERATION_ROLE.temperature },
-          parse: (content) => parseBundle(content, target.text, target.meaning, recent.hashes),
+          parse: (content) => {
+            const bundle = parseBundle(content, target.text, target.meaning, recent.hashes);
+            if (bundle && !bundle.exercises.some((exercise) => exercise.rung === rung)) {
+              return null;
+            }
+            return bundle;
+          },
         }));
         break;
       } catch (error) {
         // Only unusable output warrants a correction; transport and budget failures stop.
         if (!(error instanceof ModelOutputError) || attempt === 1) throw error;
-        messages.push({ role: "user", content: "The bundle was unusable. Return eight valid, unique exercises, two per rung. Check answers, four distinct choices for rungs 1-3, one ___ gap for rung 3, and no target revealed in rungs 2-4. Return JSON only." });
+        messages.push({ role: "user", content: `The bundle was unusable. Return eight valid, unique exercises, two per rung, including at least one valid exercise for requested rung ${rung}. Check answers, four distinct choices for rungs 1-3, one ___ gap for rung 3, and no target revealed in rungs 2-4. Return JSON only.` });
       }
     }
     if (!value) throw new ModelOutputError("invalid_output", null, 0);
@@ -294,6 +359,20 @@ export async function takePoolExercise(
           .run(newId(), learnerId, expressionId, item.rung, item.sentence, hash, item.prompt,
             item.options === null ? null : JSON.stringify(item.options), item.answer, item.hint, item.example, now.toISOString());
       }
+      tx.prepare(`INSERT INTO practice_word_data
+        (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json, confusables_json, translation, source, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'model', ?)
+        ON CONFLICT (learner_id, expression_id) DO UPDATE SET
+          origin = CASE WHEN excluded.origin != '' THEN excluded.origin ELSE practice_word_data.origin END,
+          morphology = CASE WHEN excluded.morphology != '' THEN excluded.morphology ELSE practice_word_data.morphology END,
+          part_of_speech = CASE WHEN excluded.part_of_speech != '' THEN excluded.part_of_speech ELSE practice_word_data.part_of_speech END,
+          collocations_json = CASE WHEN excluded.collocations_json != '[]' THEN excluded.collocations_json ELSE practice_word_data.collocations_json END,
+          confusables_json = CASE WHEN excluded.confusables_json != '[]' THEN excluded.confusables_json ELSE practice_word_data.confusables_json END,
+          translation = CASE WHEN excluded.translation != '' THEN excluded.translation ELSE practice_word_data.translation END,
+          source = 'model', updated_at = excluded.updated_at`)
+        .run(learnerId, expressionId, value.wordData.origin, value.wordData.morphology,
+          value.wordData.partOfSpeech, JSON.stringify(value.wordData.collocations), JSON.stringify(value.wordData.confusables),
+          value.wordData.translation, now.toISOString());
       tx.prepare(`DELETE FROM practice_exercise_pool WHERE learner_id = ? AND expression_id = ? AND id IN
         (SELECT id FROM practice_exercise_pool WHERE learner_id = ? AND expression_id = ? ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?)`)
         .run(learnerId, expressionId, learnerId, expressionId, MAX_POOL_ROWS);

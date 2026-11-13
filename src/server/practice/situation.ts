@@ -90,6 +90,6 @@ export function templateSituation(expression: string): string {
 }
 
 export function buildHint(expression: string, meaning: string): string {
-  const first = [...expression.trim()][0] ?? "";
-  return `Starts with “${first}…”: ${meaning}`;
+  void expression;
+  return `Think about this meaning: ${meaning}`;
 }

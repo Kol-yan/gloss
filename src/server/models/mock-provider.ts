@@ -111,6 +111,8 @@ function answerFor(schema: string, user: string, system: string): unknown {
       return practicePool(user);
     case "attempt_evaluation":
       return evaluate(user);
+    case "practice_output_evaluation":
+      return evaluatePracticeOutput(user);
     case "dictation_cleanup":
       return cleanUp(user);
     default:
@@ -118,37 +120,84 @@ function answerFor(schema: string, user: string, system: string): unknown {
   }
 }
 
+function evaluatePracticeOutput(user: string) {
+  const taskType = user.match(/Task type: (define_in_own_words|use_in_sentence)/)?.[1] ?? "define_in_own_words";
+  const target = user.match(/Target word: ([^\n]*)/)?.[1]?.toLowerCase() ?? "resolve";
+  const response = user.match(/<answer>([\s\S]*?)<\/answer>/)?.[1]?.toLowerCase() ?? "";
+  const labels = taskType === "define_in_own_words"
+    ? ["Target sense understood", "Explanation semantically correct", "No meaning-distorting errors"]
+    : ["Word used in correct sense", "Part of speech correct", "Grammar acceptable", "Collocations and prepositions natural"];
+  const targetPresent = response.includes(target);
+  return {
+    checks: labels.map((check, index) => ({ check, passed: index === 0 ? targetPresent || taskType === "define_in_own_words" : true })),
+    feedback: "Your answer gives a clear example for the target meaning.",
+    suggestedRewrite: response || `I can ${target} the issue today.`,
+  };
+}
+
 // The exercise pool asks for eight exercises for one expression: two on each
 // of the four rungs. The nonce in the request keeps repeated generations
 // distinct, as the real prompt asks for variation.
+function mockOptions(correct: string, candidates: string[]): string[] {
+  const key = (value: string) => value.trim().toLocaleLowerCase().replace(/\s+/g, " ");
+  const seen = new Set([key(correct)]);
+  const options = [correct];
+  for (const candidate of candidates) {
+    const normalized = key(candidate);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    options.push(candidate);
+    if (options.length === 4) break;
+  }
+  return options;
+}
+
 function practicePool(user: string) {
   const expression = user.match(/<expression>([^<]*)<\/expression>/)?.[1] ?? "resolve";
   const meaning = user.match(/<meaning>([^<]*)<\/meaning>/)?.[1] ?? "to find a solution to a problem";
   const nonce = (user.match(/Variation nonce: ([0-9a-f-]+)/)?.[1] ?? "0").slice(0, 8);
-  const lexical = ["resolve", "review", "remind", "reject"];
-  const meanings = [meaning, "to read something again", "to tell someone about a task", "to decide against something"];
+  const lexical = mockOptions(expression, [
+    "resolve", "review", "remind", "reject", "adjust", "clarify", "support", "handle",
+    "consider", "avoid", "follow up", "turn down", "work through",
+  ]);
+  const alternateLexical = [lexical[0], ...lexical.slice(1).reverse()];
+  const meanings = mockOptions(meaning, [
+    "to read something again", "to tell someone about a task", "to decide against something",
+    "to notice a change in the plan", "to explain an idea to another person", "to delay an event until later",
+    "to agree on a useful way forward", "to describe how a task should be done", "to make a choice after careful thought",
+    "to ask another person for helpful advice", "to bring a difficult discussion to a close",
+  ]);
+  const alternateMeanings = [meanings[0], ...meanings.slice(1).reverse()];
   const make = (rung: number, sentence: string, prompt: string, options: string[] | null, answer: string, hint: string) => ({
     rung, sentence: `${sentence} (batch ${nonce})`, prompt, options, answer, hint,
     example: `Example for batch ${nonce}: We used the expression in a short update.`,
   });
   return {
+    wordData: {
+      origin: "A simulated catalog origin note.",
+      morphology: "A base form without an added ending.",
+      partOfSpeech: "verb",
+      collocations: [`${expression} an issue`, `${expression} a concern`],
+      confusables: ["solve"],
+      translation: "",
+    },
     exercises: [
       make(1, `The team agreed to ${expression} the billing issue before Friday.`, "What does the highlighted expression mean?",
-        meanings, meaning, "It is about ending a problem."),
+        meanings, meaning, "Think about the situation and its meaning."),
       make(1, `She helped ${expression} the scheduling conflict in one call.`, "What does the highlighted expression mean?",
-        [...meanings].reverse(), meaning, "It is about ending a problem."),
+        alternateMeanings, meaning, "Think about the situation and its meaning."),
       make(2, `We need to settle the billing issue before Friday.`, `Which expression means: ${meaning}?`,
-        lexical, expression, "The expression begins with r."),
+        lexical, expression, "Think of the action described in the sentence."),
       make(2, `The two leads will settle the scheduling conflict in one call.`, `Which expression means: ${meaning}?`,
-        [...lexical].reverse(), expression, "The expression begins with r."),
+        alternateLexical, expression, "Think of the action described in the sentence."),
       make(3, `We need to ___ the billing issue before Friday.`, "Choose the best expression for the gap.",
-        lexical, expression, "The expression begins with r."),
+        lexical, expression, "Think of the action described in the sentence."),
       make(3, `The two leads will ___ the scheduling conflict in one call.`, "Choose the best expression for the gap.",
-        [...lexical].reverse(), expression, "The expression begins with r."),
+        alternateLexical, expression, "Think of the action described in the sentence."),
       make(4, "A problem with billing is holding up the launch.", `Which expression means: ${meaning}?`,
-        null, expression, "Recall the verb that starts with r."),
+        null, expression, "Recall the action described in the situation."),
       make(4, "A schedule clash is stopping both teams from starting.", `Which expression means: ${meaning}?`,
-        null, expression, "Recall the verb that starts with r."),
+        null, expression, "Recall the action described in the situation."),
     ],
   };
 }

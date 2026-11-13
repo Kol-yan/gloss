@@ -228,9 +228,9 @@ describe("situation helpers", () => {
     expect(leaksExpression("This is unlikely.", expression)).toBe(false);
   });
 
-  it("builds a hint from the first letter and the meaning", () => {
+  it("builds a meaning clue without revealing the expression", () => {
     expect(buildHint("unlikely to happen", "not likely to happen")).toBe(
-      "Starts with “u…”: not likely to happen",
+      "Think about this meaning: not likely to happen",
     );
   });
 

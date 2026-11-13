@@ -25,7 +25,10 @@ function bundle(prefix = "first") {
     rung, sentence, prompt, options, answer, hint: "Think about the situation.",
     example: `A friend said they would ${TARGET} after work.`,
   });
-  return { exercises: [
+  return { wordData: {
+    origin: "A supplied Latin origin note.", morphology: "A phrase with three base words.",
+    partOfSpeech: "phrase", collocations: [`${TARGET} politely`], confusables: ["rain date"], translation: "",
+  }, exercises: [
     make(1, `${prefix} sentence one: The invite arrived late, so I had to ${TARGET}.`, "What does the phrase mean here?", [MEANING, "accept immediately", "cancel permanently", "ask for directions"], MEANING),
     make(1, `${prefix} sentence two: She will ${TARGET} and meet us next week.`, "What does the phrase mean here?", [MEANING, "accept immediately", "cancel permanently", "ask for directions"], MEANING),
     make(2, `${prefix} context one: We can move our lunch to Friday.`, `Which phrase means ${MEANING}?`, [TARGET, "make a reservation", "take a shortcut", "keep in touch"], TARGET),
@@ -79,7 +82,10 @@ function starterBundle(target: string, meaning: string) {
     rung, sentence, prompt, options, answer, hint: "Think about the context.",
     example: `This sentence shows ${target} in a clear context for practice.`,
   });
-  return { exercises: [
+  return { wordData: {
+    origin: "A supplied catalog origin note.", morphology: "A base entry without a suffix.",
+    partOfSpeech: "phrase", collocations: [`${target} politely`], confusables: [], translation: "",
+  }, exercises: [
     make(1, `This sentence uses ${target} naturally in a short example today.`, "What does the expression mean?", [meaning, "a different idea", "another meaning", "a final meaning"], meaning),
     make(1, `We heard ${target} while discussing the new plan.`, "What does the expression mean?", [meaning, "a different idea", "another meaning", "a final meaning"], meaning),
     make(2, "The team moved lunch to Friday morning.", `Which expression means ${meaning}?`, [target, "make a reservation", "take a shortcut", "keep in touch"], target),
@@ -143,6 +149,17 @@ describe("practice exercise pool", () => {
     } finally { state.cleanup(); }
   });
 
+  it("drops meaning choices with a length giveaway and a gap whose article reveals the answer", () => {
+    const guarded = bundle("guarded");
+    guarded.exercises[0].options = [MEANING, "one", "two", "three"];
+    guarded.exercises[4].sentence = "guarded gap one: I noticed an ___ before the event started today.";
+    guarded.exercises[4].options = [TARGET, "another phrase", "an image", "open door"];
+    const parsed = parseBundle(JSON.stringify(guarded), TARGET, MEANING, new Set());
+    expect(parsed?.exercises.some((exercise) => exercise.sentence.includes("guarded sentence one"))).toBe(false);
+    expect(parsed?.exercises.some((exercise) => exercise.sentence.includes("guarded gap one"))).toBe(false);
+    expect(parsed?.exercises.some((exercise) => exercise.rung === 3)).toBe(true);
+  });
+
   it("generates once, reuses distinct rows, and reserves the explicit output budget", async () => {
     const state = setup();
     const fetchMock = installResponse(bundle());
@@ -156,6 +173,8 @@ describe("practice exercise pool", () => {
       expect(request.max_tokens).toBe(4096);
       expect(request.response_format.json_schema.strict).toBe(true);
       expect(request.messages[1].content).toContain("<recent_sentences_json>[]</recent_sentences_json>");
+      expect(state.db.prepare("SELECT confusables_json FROM practice_word_data WHERE learner_id = ? AND expression_id = ?")
+        .get(state.learnerId, state.expressionId)).toEqual({ confusables_json: JSON.stringify(["rain date"]) });
       expect(state.db.prepare("SELECT kind, max_cost_micros, status FROM usage_reservations WHERE learner_id = ?").all(state.learnerId))
         .toEqual([expect.objectContaining({ kind: "detect", max_cost_micros: expect.any(Number), status: "settled" })]);
       expect(state.db.prepare("SELECT COUNT(*) AS n FROM practice_exercise_history WHERE learner_id = ?").get(state.learnerId)?.n).toBe(2);
@@ -225,14 +244,20 @@ describe("practice exercise pool", () => {
   it("keeps four valid items after malformed items and a whole rung are dropped", async () => {
     const state = setup();
     const valid = bundle("partial").exercises;
-    const payload = { exercises: [valid[0], null, { ...valid[2], options: [TARGET, TARGET, "a", "b"] },
+    const payload = { wordData: bundle().wordData, exercises: [valid[0], null, { ...valid[2], options: [TARGET, TARGET, "a", "b"] },
       valid[1], valid[4], valid[5], { ...valid[6], hint: TARGET }, { ...valid[7], answer: "wrong" }] };
     expect(parseBundle(JSON.stringify(payload), TARGET, MEANING, new Set())?.exercises).toHaveLength(4);
-    const fetchMock = installResponse(payload);
+    const fetchMock = installResponse(bundle("corrected"));
+    fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify(payload) }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 100, completion_tokens: 100, cost: 0.001 },
+    }), { status: 200 }));
     try {
       const result = await takePoolExercise(state.learnerId, state.expressionId, 2, { db: state.db, now: AT, config: state.config });
-      expect([1, 3]).toContain(result.rung);
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(result.rung).toBe(2);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body)).messages.at(-1).content)
+        .toContain("requested rung 2");
       expect(state.db.prepare("SELECT rung FROM practice_exercise_history WHERE learner_id = ?").get(state.learnerId)?.rung).toBe(result.rung);
     } finally { state.cleanup(); }
   });
@@ -240,18 +265,21 @@ describe("practice exercise pool", () => {
   it("accepts four surviving items from one rung instead of discarding valid work", () => {
     const item = bundle().exercises[0];
     const exercises = Array.from({ length: 4 }, (_, i) => ({ ...item, sentence: `At meeting number ${i}, she decided to ${TARGET} until Friday.` }));
-    expect(parseBundle(JSON.stringify({ exercises }), TARGET, MEANING, new Set())?.exercises).toHaveLength(4);
+    expect(parseBundle(JSON.stringify({ wordData: bundle().wordData, exercises }), TARGET, MEANING, new Set())?.exercises).toHaveLength(4);
   });
 
   it("drops broken fields, leaked targets, duplicates and recent sentences independently", () => {
     const valid = bundle("mixed").exercises;
+    const metadata = bundle().wordData;
+    metadata.confusables = [TARGET, "rain date"];
     const recent = new Set([createHash("sha256").update(normalizeForMatch(valid[0].sentence)).digest("hex")]);
-    const payload = { exercises: [null, { rung: 1 }, { ...valid[2], prompt: 42 },
+    const payload = { wordData: metadata, exercises: [null, { rung: 1 }, { ...valid[2], prompt: 42 },
       { ...valid[3], sentence: `You should ${TARGET} today.` }, valid[0], valid[1],
       valid[2], valid[2], valid[4], valid[6]] };
     const parsed = parseBundle(JSON.stringify(payload), TARGET, MEANING, recent);
     expect(parsed?.exercises.map(item => item.rung)).toEqual([1, 2, 3, 4]);
-    expect(parseBundle(JSON.stringify({ exercises: valid.slice(0, 3) }), TARGET, MEANING, new Set())).toBeNull();
+    expect(parsed?.wordData.confusables).toEqual(["rain date"]);
+    expect(parseBundle(JSON.stringify({ wordData: bundle().wordData, exercises: valid.slice(0, 3) }), TARGET, MEANING, new Set())).toBeNull();
     expect(parseBundle("not JSON", TARGET, MEANING, new Set())).toBeNull();
   });
 
