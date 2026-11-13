@@ -209,14 +209,15 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
       answer: null,
       summary: {
         sessionId: fixtureSessionId,
-        summary: "8 words in 6 minutes.",
-        correct: 6,
-        answered: 8,
-        total: 8,
-        durationSeconds: 360,
-        durationMinutes: 6,
+        summary: waiting ? "2 words in 1 minute." : "8 words in 6 minutes.",
+        correct: waiting ? 2 : 6,
+        answered: waiting ? 2 : 8,
+        total: waiting ? 2 : 8,
+        durationSeconds: waiting ? 60 : 360,
+        durationMinutes: waiting ? 1 : 6,
+        ...(waiting ? { nextRoundAvailable: false as const, nextRoundText: "tomorrow" } : {}),
       },
-      completed: 8,
+      completed: waiting ? 2 : 8,
       selected: null,
     };
   }
