@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { BrandLockup, BrandName, BrandedText } from "@/components/brand";
@@ -162,17 +162,17 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
     setAnswer(value);
     submitAnswer(value);
   };
+  const onKeyboardChoice = useEffectEvent((event: KeyboardEvent) => {
+    const target = event.target as HTMLElement | null;
+    if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || target?.isContentEditable || /TEXTAREA|SELECT/.test(target?.tagName ?? "")) return;
+    const choice = ANSWERS[Number(event.key) - 1];
+    if (choice) { event.preventDefault(); choose(choice.value); }
+  });
   useEffect(() => {
     if (step !== "check" || busy) return;
-    const keydown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || target?.isContentEditable || /TEXTAREA|SELECT/.test(target?.tagName ?? "")) return;
-      const choice = ANSWERS[Number(event.key) - 1];
-      if (choice) { event.preventDefault(); choose(choice.value); }
-    };
-    window.addEventListener("keydown", keydown);
-    return () => window.removeEventListener("keydown", keydown);
-  }, [choose]);
+    window.addEventListener("keydown", onKeyboardChoice);
+    return () => window.removeEventListener("keydown", onKeyboardChoice);
+  }, [busy, step]);
   const finish = () => run(async () => {
     const result = await client.complete();
     if (!mounted.current) return;
