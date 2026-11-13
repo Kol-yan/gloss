@@ -7,6 +7,7 @@ import { BrandLockup, BrandName, BrandedText } from "@/components/brand";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { useAccess } from "@/features/api/use-access";
 import { bootstrapGuestAccess } from "@/features/api/client";
+import { KeyEntryPanel } from "@/features/api/access-gate";
 import { ONBOARDING_LEVEL_GROUP_LIST, type OnboardingLevelGroup, type WordCheckAnswer, type WordCheckResponse } from "@/shared/contracts";
 import { onboardingClient, type OnboardingClient } from "./client";
 import { WordLine } from "./word-line";
@@ -35,7 +36,10 @@ export function OnboardingSignIn() {
     void bootstrapGuestAccess().then((result) => {
       if (!active) return;
       if (result.kind === "ready") router.refresh();
-      else if (result.kind === "turnstile") setUnavailable(false);
+      // Turnstile verification runs in the global AccessBootstrap widget; the
+      // page still offers the own-key form meanwhile so no-invite visitors are
+      // never stuck on loading. The server still requires the token for guest
+      // enrollment.
       else setUnavailable(true);
     });
     return () => { active = false; };
@@ -43,9 +47,13 @@ export function OnboardingSignIn() {
   return <div className="onboarding-page"><section className="onboarding-window">
     <header className="onb-header"><Link href="/" aria-label="gloss, home"><BrandLockup /></Link></header>
     <div className="onb-content">
-      <h1>{unavailable ? "We couldn't start a workspace" : "Getting your workspace ready…"}</h1>
-      {unavailable && <p className="onb-lede">Free guest access is unavailable right now. Add your own OpenRouter key in Settings to keep going.</p>}
-      {unavailable && <p><Link className="onb-quiet" href="/settings">Open Settings</Link></p>}
+      {unavailable
+        ? <KeyEntryPanel
+            heading="Continue with your own OpenRouter key"
+            lede="Free guest access is unavailable right now. Add your own OpenRouter key to start the word check."
+            onReady={() => router.refresh()}
+          />
+        : <h1>Getting your workspace ready…</h1>}
     </div>
   </section></div>;
 }

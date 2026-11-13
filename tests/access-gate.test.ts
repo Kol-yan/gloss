@@ -1,0 +1,38 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { AccessFallbackBody, KeyEntryPanel } from "@/features/api/access-gate";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }) }));
+
+const props = {
+  heading: "Continue with your own OpenRouter key",
+  lede: "Free guest access is unavailable right now.",
+  loadingLabel: "Getting your workspace ready.",
+};
+
+describe("access fallback when the free guest path is unavailable", () => {
+  it("keeps the shared guest session in flight before offering a key", () => {
+    const html = renderToStaticMarkup(createElement(AccessFallbackBody, { ...props, unavailable: false }));
+    expect(html).toContain("Getting your workspace ready.");
+    expect(html).not.toContain("OpenRouter key");
+  });
+
+  it("shows the visitor's own OpenRouter key form instead of a dead end", () => {
+    const html = renderToStaticMarkup(createElement(AccessFallbackBody, { ...props, unavailable: true }));
+    // ProviderKeyForm is reused; enrollment goes through enrollByok on submit.
+    expect(html).toContain("OpenRouter key");
+    expect(html).toContain("Start with my key");
+    expect(html).toContain("Your key is stored only in this browser.");
+    expect(html).not.toContain("Open Settings");
+  });
+
+  it("uses the same key entry panel on every page", () => {
+    const html = renderToStaticMarkup(createElement(KeyEntryPanel, {
+      heading: props.heading,
+      lede: props.lede,
+    }));
+    expect(html).toContain("Continue with your own OpenRouter key");
+    expect(html).toContain("OpenRouter key");
+  });
+});

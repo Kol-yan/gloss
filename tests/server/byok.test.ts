@@ -3,8 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError, Evaluation, MeResponse, PracticeTask, ProofreadResponse, TranscribeResponse } from "@/shared/contracts";
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
+// Practice preparation schedules background work with after(); the no-key
+// cases below stop before it is scheduled, but the route still imports it.
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: () => {},
+}));
 
 import { POST as enrollRoute } from "@/app/api/access/byok/route";
+import { POST as prepareRoute } from "@/app/api/practice/sessions/route";
 import { POST as signoutRoute } from "@/app/api/access/signout/route";
 import { GET as meRoute } from "@/app/api/me/route";
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
@@ -129,12 +136,28 @@ describe("public BYOK access", () => {
 
   it("never substitutes the operator key for missing or invalid visitor credentials", async () => {
     const body = await enroll();
+    const operatorSpendBefore = getBudgetStatus().spentMicros;
     for (const key of [null, "invalid"]) {
       const response = await proofreadRoute(request("/api/proofread", { requestId: requestId(), text: "A short sentence." }, key));
       expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
     }
     expect(() => resolveProviderAccess(body.learner.id, { provider: "meta" })).toThrow();
     expect(fetchMock).not.toHaveBeenCalled();
+    // A BYOK learner cannot spend the operator's keys or budget.
+    expect(getBudgetStatus().spentMicros).toBe(operatorSpendBefore);
+    expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ?").get(body.learner.id)?.n).toBe(0);
+  });
+
+  it("cannot prepare practice with the operator's keys when the visitor key is missing or invalid", async () => {
+    const body = await enroll();
+    seedExpression(body.learner.id);
+    const operatorSpendBefore = getBudgetStatus().spentMicros;
+    for (const key of [null, "invalid"]) {
+      const response = await prepareRoute(request("/api/practice/sessions", { requestId: requestId(), size: 4 }, key));
+      expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getBudgetStatus().spentMicros).toBe(operatorSpendBefore);
     expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ?").get(body.learner.id)?.n).toBe(0);
   });
 

@@ -3,7 +3,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AppHeader } from "@/components/app-header";
 import { ExpressionsScreen } from "@/features/expressions/expressions-screen";
-import ExpressionsPage from "@/app/expressions/page";
 import WordsPage, { metadata } from "@/app/words/page";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/words" }));
@@ -24,8 +23,8 @@ describe("My words section", () => {
     expect(html).not.toContain("My expressions");
   });
 
-  it("serves the existing section component at the words alias", () => {
-    expect(WordsPage).toBe(ExpressionsPage);
+  it("serves the words page with its own access gate and title", () => {
+    expect(typeof WordsPage).toBe("function");
     expect(metadata.title).toBe("My words");
   });
 });
