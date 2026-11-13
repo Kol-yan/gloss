@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 import { BASE_URL, ROOT, serverEnv } from "./env";
@@ -6,7 +7,8 @@ import { BASE_URL, ROOT, serverEnv } from "./env";
 // simulated model providers (GLOSSY_MODEL_MOCK). No test reaches a real provider.
 export default defineConfig({
   testDir: ".",
-  outputDir: path.join(ROOT, "test-results", "e2e"),
+  // Traces and failure screenshots stay outside the repository.
+  outputDir: process.env.GLOSS_E2E_OUTPUT_DIR ?? path.join(os.tmpdir(), "gloss-e2e-results"),
   globalSetup: "./global-setup.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,

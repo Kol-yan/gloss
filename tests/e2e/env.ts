@@ -7,7 +7,7 @@ import path from "node:path";
 
 export const ROOT = path.resolve(__dirname, "../..");
 
-const PORT = Number(process.env.GLOSS_E2E_PORT ?? 3210);
+const PORT = Number(process.env.GLOSS_E2E_PORT ?? 3721);
 export const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 function dataDir(): string {
@@ -38,6 +38,13 @@ export function serverEnv(): Record<string, string> {
     META_API_BASE_URL: "http://127.0.0.1:9/v1",
     META_TEXT_MODEL: "",
     META_ASR_MODEL: "",
+    // Turnstile stays explicitly unconfigured, so guest access is unavailable
+    // and the own-key entry is exercised. Nothing here inherits a developer's
+    // local settings.
+    TURNSTILE_SITE_KEY: "",
+    TURNSTILE_SECRET_KEY: "",
+    TURNSTILE_ACTION: "",
+    TURNSTILE_HOSTNAME: "",
     // Key-shaped placeholder built at runtime; it is not a credential and never leaves the test process.
     OPENROUTER_API_KEY: ["sk", "or", "v1", "e2e-placeholder-key"].join("-"),
     OPENROUTER_FAST_MODEL: "",
