@@ -319,9 +319,8 @@ sentence that contains the entry (base or inflected form), at most one entry per
 expression, and no two entries with the same stem. A broken edit fails the tests
 and the first request rather than reaching a learner.
 
-**Frequency source and licence.** We checked the licence of every candidate
-frequency list before writing data. None of the lists that carry real word
-frequencies is clean enough to embed here:
+**Frequency source and licence.** The candidates below were considered before
+selecting Google Books Ngram exports for the embedded frequency table:
 
 | Candidate | Licence of the data | Result |
 | --- | --- | --- |
@@ -329,16 +328,12 @@ frequencies is clean enough to embed here:
 | hermitdave/FrequencyWords | CC BY-SA 4.0 | Share-alike |
 | SUBTLEX-US (Brysbaert & New) | CC BY-NC-SA 4.0 on the author's OSF page | Non-commercial and share-alike |
 | google-10000-english | Not an open licence; LDC terms, commercial use discouraged | Not clean |
-| Google Books Ngram exports | CC BY 3.0 | Clean, but needs building a table from very large exports |
+| Google Books Ngram exports | CC BY 3.0 | Used: an embedded band table built by `scripts/build-frequency-bands.ts` |
 | Linguabase | CC0 1.0 | Clean, but ranks familiarity, not corpus frequency |
 
-CC BY-SA 4.0 is a one-way compatible licence for GPLv3 only, so a derived band
-table could not be relicensed under this repository's AGPL-3.0-only terms and
-would have to stay a separate share-alike file. The cheapest route to clean data
-(Google Ngram exports) needs processing of multi-gigabyte files, and Linguabase
-measures how familiar a word feels rather than how often it is written. We
-therefore do not embed any third-party list and no data file carries a
-third-party licence; `THIRD_PARTY_NOTICES.md` is unchanged.
+The derived Google Books word-to-band table retains CC BY 3.0 attribution in
+the generated file and in `THIRD_PARTY_NOTICES.md`. The raw exports are not
+redistributed. Linguabase measures familiarity rather than corpus frequency.
 
 **How a band is assigned (curated).** Each entry is placed by hand into one
 band, using the following definition, applied in order:
@@ -354,17 +349,31 @@ band, using the following definition, applied in order:
 
 Because the bands are curated, they are an editorial approximation of frequency,
 not a measured Zipf value. They are consistent within the starter set and are
-used only to order and explain words, never shown to the learner as a score. A
-licensed frequency list could later replace the curated table behind the same
-loader and band names.
+used only to order and explain words, never shown to the learner as a score.
+The generated Ngram table now supplies measured bands for added words (see
+below); the curated starter bands still win wherever they exist.
 
-**Estimating a band for added words (provisional).** A word that arrives from
-the learner (My words), from Word check or from a model has no curated band. The
-estimate below is implemented in `src/server/learning/priority/intake.ts` and
-used for every word without a curated band; a curated band always wins. It uses
-no corpus and no network call, needs no data file and no third-party licence,
-and is provisional: it is a rough order of magnitude, never shown to the learner
-as a score, and a curated value overrides any band with a curated value.
+**Measured bands for added words (generated).** `src/server/learning/priority/frequency-bands-data.ts`
+holds 159,812 single words with one band each, built from the Google Books
+Ngram English 1-grams (version 20200217, export parts 15..23 of 24: the
+globally ordered shards that hold every untagged all-lower-case ASCII
+spelling). `scripts/build-frequency-bands.ts` streams the exports outside the
+repository, sums every spelling across all export years, and picks the three
+band boundaries that best match the curated starter bands (minimum counts:
+core 112677502, common 35306310, uncommon 1608134). `estimateBand` consults
+this table first: a single word takes its table band, a phrase takes the
+rarest band of its component words, and anything missing falls back to the
+provisional rule below. In-sample agreement with the curated starter set is
+183 of 400 (45.75%): curated bands stay editorial and pedagogical, while the
+table is raw corpus frequency. The table is deterministic for the corpus version, capped
+near 1.5 MB, and carries its source URLs, SHA-256 checksums and own hash in
+its metadata.
+
+**Fallback for words missing from the table.** `estimateBandFromRule` in
+`src/server/learning/priority/intake.ts` preserves the previous estimate for a
+word absent from the corpus table, or a phrase with a missing component. It
+uses no corpus or network call. A curated band always wins, then a complete
+corpus lookup, then this coarse fallback. Bands are never shown as a score.
 
 The rule is a single pass with no ambiguity. Define the input as the normalized
 text (lower case, trimmed, inner whitespace collapsed to one space), an optional
@@ -405,11 +414,8 @@ over` with the `daily` tag -> case 3 -> `common`. `talk it over` with no tags ->
 case 3 -> `uncommon`. Tags do not affect cases 1-3, and case 4 never returns
 `rare`.
 
-This estimate is coarse: it separates very common short words from long words
-with few daily tags and nothing more. It is the provisional default for words
-without a curated band, it is not part of the B2 starter set, and the same rule
-can be swapped for a licensed frequency table later behind the same band names
-without changing the stored band vocabulary.
+This fallback separates short words from long words with few daily tags. It
+does not override a curated or corpus band, and keeps the stored band vocabulary.
 
 ## Word engine: statuses, priority and the session
 

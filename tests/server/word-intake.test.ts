@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { estimateBand, entryRung, normalizeWord, wordCheckOutcome } from "@/server/learning/priority/intake";
+import { estimateBand, estimateBandFromRule, entryRung, normalizeWord, wordCheckOutcome } from "@/server/learning/priority/intake";
+import { frequencyBandFromTable } from "@/server/learning/priority/frequency-bands";
+import { starterEntry } from "@/server/learning/starter";
 
 describe("Word check mapping", () => {
   it('"I use it" is known vocabulary, not a My words entry', () => {
@@ -29,31 +31,49 @@ describe("normalisation", () => {
 });
 
 describe("band estimate for added words", () => {
-  it("recognises the documented core list exactly", () => {
-    // Not on the closed list: three letters and no daily tag score 3.
-    expect(estimateBand("the")).toBe("common");
+  it("answers from the generated frequency table first", () => {
+    // "the" is not on the closed core list, but the corpus table puts it first.
+    expect(frequencyBandFromTable("the")).toBe("core");
+    expect(estimateBand("the")).toBe("core");
     expect(estimateBand("look")).toBe("core");
     expect(estimateBand("IN THE END")).toBe("core");
     expect(estimateBand("on time")).toBe("core");
-  });
-
-  it("reproduces the worked examples of the documented rule", () => {
-    expect(estimateBand("back")).toBe("common");
-    expect(estimateBand("ok")).toBe("common");
+    // Corpus counts overrule the old length heuristic: "back" was common by
+    // rule, "ok" was common by rule.
+    expect(estimateBand("back")).toBe("core");
+    expect(estimateBand("ok")).toBe("uncommon");
     expect(estimateBand("time", ["time"])).toBe("core");
     expect(estimateBand("deadline")).toBe("uncommon");
-    expect(estimateBand("talk it over", ["daily"])).toBe("common");
-    expect(estimateBand("talk it over")).toBe("uncommon");
   });
 
-  it("never returns rare and is not affected by tags on list hits", () => {
-    expect(estimateBand("meticulous")).toBe("uncommon");
-    expect(estimateBand("look", ["work"])).toBe("core");
-    expect(estimateBand("look for")).toBe("uncommon");
+  it("takes a phrase from its rarest component word", () => {
+    // Every component is in the table; "corners" is the rarest, so a curated
+    // common phrase estimates as uncommon and the curated band still wins.
+    expect(estimateBand("cut corners")).toBe("uncommon");
+    expect(starterEntry("cut corners")?.band).not.toBe("uncommon");
+    // A phrase with a component missing from the table falls back to the rule.
+    expect(frequencyBandFromTable("talk it over qzxwv")).toBeUndefined();
   });
 
-  it("uses letter count, not length, for short forms", () => {
+  it("documents where the table and the curated starter set diverge", () => {
+    // "a bit" is curated core but its rarest corpus component is common;
+    // "make a decision" is curated common but every component is core.
+    expect(starterEntry("a bit")?.band).toBe("core");
+    expect(estimateBand("a bit")).toBe("common");
+    expect(starterEntry("make a decision")?.band).toBe("common");
+    expect(estimateBand("make a decision")).toBe("core");
+  });
+
+  it("falls back to the documented rule outside the table", () => {
+    expect(estimateBand("talk it over qzxwv")).toBe("uncommon");
+    expect(estimateBand("talk it over qzxwv", ["daily"])).toBe("common");
+    expect(estimateBandFromRule("talk it over qzxwv", [])).toBe("uncommon");
+    expect(estimateBand("back")).not.toBe(estimateBandFromRule("back", []));
+  });
+
+  it("keeps the rule for spellings the corpus build ignores", () => {
     expect(estimateBand("go-")).toBe("common");
     expect(estimateBand("goal-plan")).toBe("uncommon");
+    expect(estimateBand("meticulous")).toBe("uncommon");
   });
 });

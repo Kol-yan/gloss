@@ -5,6 +5,7 @@
 // profile or a topic list; the owner removed that screen on Nov 3.
 
 import type { FrequencyBand, WordSource, WordStatus } from "./types";
+import { frequencyBandFromTable } from "./frequency-bands";
 
 export type WordCheckAnswer = "use" | "know_unused" | "not_sure" | "new";
 
@@ -59,9 +60,9 @@ export function normalizeWord(text: string): string {
 }
 
 // The provisional band estimate from ARCHITECTURE.md: one linear pass, no
-// corpus, no network. A curated band, when one exists, always wins.
-export function estimateBand(text: string, tags: readonly string[] = []): FrequencyBand {
-  const normalized = normalizeWord(text);
+// corpus, no network. It is only used for words absent from the generated
+// frequency table, and a curated band still wins at every call site.
+export function estimateBandFromRule(normalized: string, tags: readonly string[]): FrequencyBand {
   if (OWN_LIST.has(normalized)) return "core";
   if (OWN_EXPRESSIONS.has(normalized)) return "core";
   const dailyTag = tags.some((tag) => DAILY_OR_TIME.has(tag));
@@ -69,4 +70,11 @@ export function estimateBand(text: string, tags: readonly string[] = []): Freque
   const letters = normalized.replace(/[^a-z]/g, "").length;
   const score = 2 + (dailyTag ? 1 : 0) + (letters <= 7 ? 1 : 0);
   return score >= 4 ? "core" : score === 3 ? "common" : "uncommon";
+}
+
+// The generated Google Books Ngram table answers first; the documented
+// estimate is the fallback for words and phrases outside it.
+export function estimateBand(text: string, tags: readonly string[] = []): FrequencyBand {
+  const normalized = normalizeWord(text);
+  return frequencyBandFromTable(normalized) ?? estimateBandFromRule(normalized, tags);
 }
