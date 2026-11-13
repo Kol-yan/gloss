@@ -513,6 +513,15 @@ export type WordReaction = z.infer<typeof WordReaction>;
 export const LearningWordSource = z.enum(["saved", "starter", "word_check", "added"]);
 export type LearningWordSource = z.infer<typeof LearningWordSource>;
 
+// How far a word has come on the only path to Active: independent uses the
+// engine accepts. The count follows the same journal and spacing rule as the
+// engine, so it is never a raw event or practice count.
+export const LearningWordProgress = z.object({
+  acceptedUses: z.number().int().nonnegative(),
+  requiredUses: z.number().int().positive(),
+}).strict();
+export type LearningWordProgress = z.infer<typeof LearningWordProgress>;
+
 // GET /api/words: saved expressions and practice words in one list. The
 // expression shape is reused so an entry keeps its IPA, meaning and saved
 // history; `status` adds the readable practice stage. `expressionId` is the
@@ -526,6 +535,7 @@ export const LearningWord = z.object({
   status: WordStatus,
   source: LearningWordSource,
   expressionId: z.string().nullable(),
+  activeProgress: LearningWordProgress,
 });
 export type LearningWord = z.infer<typeof LearningWord>;
 

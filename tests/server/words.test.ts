@@ -58,6 +58,23 @@ function rowCounts(learnerId: string) {
   return { progress: progress.n, expressions: expressions.n };
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const RECENT = Date.now() - 10 * DAY_MS;
+
+function seedUse(
+  learnerId: string,
+  expressionId: string,
+  kind: "independent_writing" | "independent_speaking",
+  documentId: string,
+  at: number,
+) {
+  db().prepare(
+    `INSERT INTO evidence_events
+       (id, learner_id, expression_id, kind, created_at, document_id)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(newId(), learnerId, expressionId, kind, new Date(at).toISOString(), documentId);
+}
+
 describe("GET /api/words", () => {
   it("combines saved expressions with word check progress", async () => {
     const learner = login("pilot").learner.id;
@@ -147,6 +164,72 @@ describe("GET /api/words", () => {
     const alone = WordsResponse.parse(await (await get()).json());
     expect(alone.words).toHaveLength(0);
     expect(rowCounts(other)).toEqual({ progress: 0, expressions: 0 });
+  });
+
+  it("shows accepted spaced independent uses, not raw journal events", async () => {
+    const learner = login("pilot").learner.id;
+    const saved = seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
+    seedUse(learner, saved.expressionId, "independent_writing", "doc-1", RECENT);
+    // The same day and one day short of the gap do not count.
+    seedUse(learner, saved.expressionId, "independent_speaking", "doc-2", RECENT + 2 * DAY_MS);
+    seedUse(learner, saved.expressionId, "independent_writing", "doc-3", RECENT + 3 * DAY_MS);
+
+    const body = WordsResponse.parse(await (await get()).json());
+    expect(body.words).toHaveLength(1);
+    expect(body.words[0]).toMatchObject({ activeProgress: { acceptedUses: 2, requiredUses: 2 } });
+  });
+
+  it("counts speech and writing once per document and shares the word identity", async () => {
+    const learner = login("pilot").learner.id;
+    const saved = seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
+    seedUse(learner, saved.expressionId, "independent_writing", "doc-1", RECENT);
+    seedUse(learner, saved.expressionId, "independent_speaking", "speech:one", RECENT);
+
+    const sameDay = WordsResponse.parse(await (await get()).json());
+    expect(sameDay.words[0].activeProgress).toEqual({ acceptedUses: 1, requiredUses: 2 });
+
+    seedUse(learner, saved.expressionId, "independent_speaking", "speech:two", RECENT + 3 * DAY_MS);
+    const later = WordsResponse.parse(await (await get()).json());
+    expect(later.words[0].activeProgress).toEqual({ acceptedUses: 2, requiredUses: 2 });
+  });
+
+  it("caps progress at the two accepted uses even after more spaced use", async () => {
+    const learner = login("pilot").learner.id;
+    const saved = seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
+    for (let index = 0; index < 4; index += 1) {
+      seedUse(learner, saved.expressionId, "independent_writing", `doc-${index}`, RECENT + index * 3 * DAY_MS);
+    }
+
+    const body = WordsResponse.parse(await (await get()).json());
+    expect(body.words[0].activeProgress).toEqual({ acceptedUses: 2, requiredUses: 2 });
+  });
+
+  it("ignores an unreadable journal timestamp instead of failing the list", async () => {
+    const learner = login("pilot").learner.id;
+    const saved = seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
+    db().prepare(
+      `INSERT INTO evidence_events
+         (id, learner_id, expression_id, kind, created_at, document_id)
+       VALUES (?, ?, ?, 'independent_writing', '0000-not-a-date', 'doc-bad')`,
+    ).run(newId(), learner, saved.expressionId);
+    seedUse(learner, saved.expressionId, "independent_speaking", "speech:one", RECENT);
+
+    const body = WordsResponse.parse(await (await get()).json());
+    expect(body.words[0].activeProgress).toEqual({ acceptedUses: 1, requiredUses: 2 });
+  });
+
+  it("does not let practice attempts or hidden words create active progress", async () => {
+    const learner = login("pilot").learner.id;
+    const saved = seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
+    db().prepare(
+      `INSERT INTO evidence_events (id, learner_id, expression_id, kind, verdict, created_at)
+       VALUES (?, ?, ?, 'written_attempt', 'used_well', ?)`,
+    ).run(newId(), learner, saved.expressionId, new Date(RECENT).toISOString());
+    seedProgress(learner, { text: "buried", status: "hidden" });
+
+    const body = WordsResponse.parse(await (await get()).json());
+    expect(body.words).toHaveLength(1);
+    expect(body.words[0]).toMatchObject({ status: "learning", activeProgress: { acceptedUses: 0, requiredUses: 2 } });
   });
 
   it("requires a session", async () => {

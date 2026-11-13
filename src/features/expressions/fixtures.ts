@@ -9,6 +9,7 @@ export const SAMPLE_HISTORY: LearningWord[] = [
     status: "learning",
     source: "saved",
     expressionId: "sample-bottleneck",
+    activeProgress: { acceptedUses: 1, requiredUses: 2 },
     entries: [{ kind: "assisted_use", verdict: null, cue: null, hintUsed: false, transcriptEdited: false, dayLabel: "Today" }],
   },
   {
@@ -18,6 +19,7 @@ export const SAMPLE_HISTORY: LearningWord[] = [
     status: "ready",
     source: "saved",
     expressionId: "sample-workaround",
+    activeProgress: { acceptedUses: 0, requiredUses: 2 },
     entries: [],
   },
   {
@@ -27,6 +29,7 @@ export const SAMPLE_HISTORY: LearningWord[] = [
     status: "learning",
     source: "saved",
     expressionId: "push-back",
+    activeProgress: { acceptedUses: 1, requiredUses: 2 },
     entries: [
       { kind: "spoken_attempt", verdict: "almost", cue: "hidden", hintUsed: true, transcriptEdited: true, dayLabel: "Today" },
       { kind: "written_attempt", verdict: "used_well", cue: "shown", hintUsed: false, transcriptEdited: false, dayLabel: "Yesterday" },
@@ -40,6 +43,7 @@ export const SAMPLE_HISTORY: LearningWord[] = [
     status: "active",
     source: "starter",
     expressionId: null,
+    activeProgress: { acceptedUses: 2, requiredUses: 2 },
     entries: [],
   },
   {
@@ -49,6 +53,7 @@ export const SAMPLE_HISTORY: LearningWord[] = [
     status: "ready",
     source: "saved",
     expressionId: "look-into",
+    activeProgress: { acceptedUses: 1, requiredUses: 2 },
     entries: [
       { kind: "written_attempt", verdict: "not_yet", cue: "shown", hintUsed: false, transcriptEdited: false, dayLabel: "2 days ago" },
       { kind: "assisted_use", verdict: null, cue: null, hintUsed: false, transcriptEdited: false, dayLabel: "30 Oct" },
@@ -61,6 +66,7 @@ export const SAMPLE_HISTORY: LearningWord[] = [
     status: "learning",
     source: "saved",
     expressionId: "in-the-loop",
+    activeProgress: { acceptedUses: 0, requiredUses: 2 },
     entries: [{ kind: "assisted_use", verdict: null, cue: null, hintUsed: false, transcriptEdited: false, dayLabel: "Today" }],
   },
 ];

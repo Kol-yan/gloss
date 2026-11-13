@@ -17,7 +17,12 @@ const KIND_LABEL: Record<HistoryEntryKind, string> = {
   written_attempt: "Written attempt",
   spoken_attempt: "Spoken attempt",
   independent_writing: "Used on your own in real writing",
+  independent_speaking: "Used on your own in speech",
 };
+
+// Active is reached only through independent use over time. The line says how
+// far the word has come; the sentence keeps the rule readable without a score.
+export const ACTIVE_RULE = "A word becomes active after you use it on your own twice, at least three days apart.";
 
 // Small facts about how an attempt went. They are never scores.
 function entryNotes(entry: HistoryEntry): string[] {
@@ -42,7 +47,7 @@ export function ExpressionsScreen({ items }: { items: LearningWord[] }) {
           </Link>
         }
       >
-        Words you save and words you practice appear here, with the stage of each one.
+        Words you save and words you practice appear here, with the stage of each one. {ACTIVE_RULE}
       </EmptyState>
     );
   }
@@ -51,6 +56,7 @@ export function ExpressionsScreen({ items }: { items: LearningWord[] }) {
     <div className="mx-auto w-full max-w-2xl px-4 py-4">
       <p className="eyebrow">History</p>
       <h1 className="mt-1 text-3xl font-semibold leading-tight tracking-tight">My words</h1>
+      <p className="mt-2 text-sm leading-snug text-ink-muted">{ACTIVE_RULE}</p>
       <ul className="mt-4 flex flex-col gap-3">
         {items.map((item) => {
           const { expression } = item;
@@ -69,6 +75,12 @@ export function ExpressionsScreen({ items }: { items: LearningWord[] }) {
                     <p className="text-sm leading-snug text-ink-muted">{expression.meaning}</p>
                     <p className="mt-1 text-sm text-ink-muted">
                       Stage: <span className="font-semibold text-ink">{STAGE_LABEL[item.status]}</span>
+                    </p>
+                    <p className="mt-1 text-sm text-ink-muted">
+                      Used on your own:{" "}
+                      <span className="font-semibold text-ink">
+                        {item.activeProgress.acceptedUses} of {item.activeProgress.requiredUses}
+                      </span>
                     </p>
                   </div>
                   {item.due ? (

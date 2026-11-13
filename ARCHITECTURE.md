@@ -473,6 +473,13 @@ need synthetic saved expressions. Their definitions come from the curated set;
 IPA remains unavailable when there is no saved pronunciation data. Engine word
 IDs stay stable when a saved expression with the same normalized text arrives.
 
+`0020_speech_evidence.sql` adds the independent speech kind while preserving
+existing evidence and separate per-kind document uniqueness. My words reads
+the same journal and replays the same spacing rule without changing status or
+scheduling. Its progress is capped at the two required uses; scored practice
+and assisted use contribute nothing. A word demoted by practice may still show
+two accepted historical uses while its stage is Ready.
+
 Session creation checks its request ID before selecting words, in the same
 transaction that reserves the day's new-word places. Answers update the engine
 and the session item atomically. A later reaction annotates that answer event

@@ -17,4 +17,8 @@ test("saves an expression from a suggestion and lists it", async ({ editor, page
   await expect(item).toContainText("to find a solution to a problem");
   // Accepting a suggestion is help, not knowledge, and is recorded as such.
   await expect(item).toContainText("Used with help");
+  await expect(item).toContainText("Used on your own: 0 of 2");
+  const activeRule = page.getByText("A word becomes active after you use it on your own twice, at least three days apart.", { exact: true });
+  await expect(activeRule).toHaveCount(1);
+  await expect(activeRule).toBeVisible();
 });

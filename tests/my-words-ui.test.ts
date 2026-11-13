@@ -2,7 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AppHeader } from "@/components/app-header";
-import { ExpressionsScreen } from "@/features/expressions/expressions-screen";
+import { ACTIVE_RULE, ExpressionsScreen } from "@/features/expressions/expressions-screen";
+import type { LearningWord } from "@/shared/contracts";
 import WordsPage, { metadata } from "@/app/words/page";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/words" }));
@@ -26,5 +27,36 @@ describe("My words section", () => {
   it("serves the words page with its own access gate and title", () => {
     expect(typeof WordsPage).toBe("function");
     expect(metadata.title).toBe("My words");
+  });
+
+  it("shows one explanation and one progress line per word", () => {
+    const items: LearningWord[] = [0, 1, 2].map((acceptedUses, index) => ({
+      expression: {
+        id: `word-${index}`,
+        text: `word ${index}`,
+        meaning: "a sample word",
+        familiarity: "new" as const,
+      },
+      entries: index === 1
+        ? [{ kind: "independent_speaking" as const, verdict: null, cue: null, hintUsed: false, transcriptEdited: false, dayLabel: "Today" }]
+        : [],
+      nextPracticeLabel: null,
+      due: true,
+      status: index === 2 ? ("active" as const) : ("learning" as const),
+      source: "saved" as const,
+      expressionId: `word-${index}`,
+      activeProgress: { acceptedUses, requiredUses: 2 },
+    }));
+    const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items }));
+    expect(html.split(ACTIVE_RULE)).toHaveLength(2);
+    expect(html).toContain("0 of 2");
+    expect(html).toContain("1 of 2");
+    expect(html).toContain("2 of 2");
+    expect(html).toContain("Used on your own in speech");
+  });
+
+  it("keeps the explanation on the empty state", () => {
+    const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items: [] }));
+    expect(html.split(ACTIVE_RULE)).toHaveLength(2);
   });
 });
