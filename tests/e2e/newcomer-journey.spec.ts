@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { chromium, expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
-import { expectNoRawErrorText } from "./fixtures";
+import { expectNoRawErrorText, waitForOnboardingHydration } from "./fixtures";
 import { BASE_URL, inviteUrl } from "./env";
 
 // The full newcomer path on the real stack: production build, mock providers,
@@ -245,6 +245,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByRole("heading", { name: "You are invited to gloss" })).toBeVisible();
       await tap(page.getByRole("button", { name: "Continue" }));
       await expect(page).toHaveURL("/onboarding");
+      await waitForOnboardingHydration(page);
       await tap(page.getByRole("button", { name: "Get started" }));
       await expect(page.getByRole("heading", { name: "What's your English level?" })).toBeVisible();
       await shot(page, "level");
@@ -417,6 +418,7 @@ test("a Back correction persists on the earlier word check card", async () => {
     await page.goto(inviteUrl());
     await page.getByRole("button", { name: "Continue" }).click();
     await expect(page).toHaveURL("/onboarding");
+    await waitForOnboardingHydration(page);
     await page.getByRole("button", { name: "Get started" }).click();
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expect(page.getByRole("progressbar", { name: "Word check progress" })).toBeVisible();
@@ -438,6 +440,46 @@ test("a Back correction persists on the earlier word check card", async () => {
     await page.getByRole("button", { name: "Back" }).click();
     await expect(page.locator(".check-word")).toHaveText(firstWord);
     await expect(page.getByRole("radio", { name: "I use it", exact: true })).toBeChecked();
+    await expectNoRawErrorText(page);
+    expect(errors).toEqual([]);
+  } finally {
+    await closeJourney(context, profileDir);
+  }
+});
+
+test("Word check resumes the same card after reload and browser Back stays in onboarding", async () => {
+  test.setTimeout(120_000);
+  const { context, profileDir, page, errors } = await launchJourney({ width: 1280, height: 800 });
+  try {
+    await page.goto(inviteUrl());
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page).toHaveURL("/onboarding");
+    await waitForOnboardingHydration(page);
+    await page.getByRole("button", { name: "Get started" }).click();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(page.getByRole("progressbar", { name: "Word check progress" })).toBeVisible();
+    const firstWord = await page.locator(".check-word").innerText();
+    const firstAnswer = page.waitForResponse(
+      (res) => res.url().endsWith("/api/onboarding/word-check") && res.request().method() === "POST",
+    );
+    await page.getByRole("radio", { name: "I know it but don't use it", exact: true }).click();
+    expect((await firstAnswer).status()).toBe(200);
+    await expect(page.getByRole("progressbar", { name: "Word check progress" })).toHaveAttribute("aria-valuenow", "1");
+    const currentWord = await page.locator(".check-word").innerText();
+    expect(currentWord).not.toBe(firstWord);
+
+    const previousHistoryLength = await page.evaluate(() => window.history.length);
+    await page.reload();
+    await expect(page).toHaveURL("/onboarding");
+    await expect.poll(() => page.evaluate(() => window.history.length), { message: "Onboarding history guard should mount after reload" })
+      .toBeGreaterThan(previousHistoryLength);
+    await expect(page.getByRole("progressbar", { name: "Word check progress" })).toHaveAttribute("aria-valuenow", "1");
+    await expect(page.locator(".check-word")).toHaveText(currentWord);
+
+    await page.goBack();
+    await expect(page).toHaveURL("/onboarding");
+    await expect(page.getByRole("progressbar", { name: "Word check progress" })).toBeVisible();
+    await expect(page.locator(".check-word")).toHaveText(currentWord);
     await expectNoRawErrorText(page);
     expect(errors).toEqual([]);
   } finally {

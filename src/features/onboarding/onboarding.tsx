@@ -94,6 +94,22 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [step]);
+  useEffect(() => {
+    const addOnboardingHistoryEntry = () => {
+      window.history.pushState({ ...(window.history.state ?? {}), onboarding: true }, "", window.location.href);
+    };
+    const keepBrowserBackInsideOnboarding = () => {
+      if (window.location.pathname !== "/onboarding") {
+        window.history.pushState({ ...(window.history.state ?? {}), onboarding: true }, "", "/onboarding");
+        router.replace("/onboarding");
+        return;
+      }
+      addOnboardingHistoryEntry();
+    };
+    addOnboardingHistoryEntry();
+    window.addEventListener("popstate", keepBrowserBackInsideOnboarding);
+    return () => window.removeEventListener("popstate", keepBrowserBackInsideOnboarding);
+  }, [router]);
 
   const go = (next: OnboardingStep) => { setError(null); setStep(next); };
   const run = async (action: () => Promise<void>) => {

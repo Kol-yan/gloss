@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { defaultMigrationsDir, migrate } from "@/server/db";
 import {
   estimateLevel,
+  getCurrentWordCheckEntries,
   learnerLevel,
   measuredLearnerLevel,
   pickWordCheckEntries,
@@ -172,6 +173,22 @@ describe("served round state", () => {
     expect(round.answered).toBe(0);
     expect(round.completed).toBe(false);
     expect(round.entries.every((entry) => entry.answer === null)).toBe(true);
+  });
+
+  it("reads the current round without serving one for a new learner", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    expect(getCurrentWordCheckEntries(learner, { db: temp.db, now: NOW })).toBeNull();
+    expect(temp.db.prepare("SELECT COUNT(*) AS count FROM word_check_entries WHERE learner_id = ?").get(learner))
+      .toEqual({ count: 0 });
+
+    const round = pickWordCheckEntries(learner, { db: temp.db, now: NOW });
+    recordWordCheckAnswers(learner, [{ id: round.entries[0].id, answer: "know_unused" }], { db: temp.db, now: NOW });
+    const saved = getCurrentWordCheckEntries(learner, { db: temp.db, now: NOW });
+    expect(saved?.entries.map((entry) => entry.id)).toEqual(round.entries.map((entry) => entry.id));
+    expect(saved?.answered).toBe(1);
+    expect(saved?.entries[0].answer).toBe("know_unused");
+    expect(saved?.entries[1].answer).toBeNull();
   });
 
   it("marks a partial round with the answers given and keeps only open entries open", () => {

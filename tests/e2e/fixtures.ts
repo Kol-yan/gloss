@@ -14,12 +14,30 @@ export async function joinAsNewLearner(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Continue" }).click();
   // A new invite lands on the learning step, not on the empty editor.
   await expect(page).toHaveURL("/onboarding");
+  await waitForOnboardingHydration(page);
   await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
   // Editor and expression tests work on the editor itself, so open it directly.
   await page.goto("/editor");
   await expect(page.getByRole("textbox", { name: "Your text" })).toBeEditable();
   // The quota line appears once the session is known on the page.
   await expect(page.getByText(/\d+ checks? left today/)).toBeVisible();
+}
+
+// A server-rendered onboarding button can be visible before React attaches its
+// click handler. The history marker is written by the mounted client effect.
+export async function waitForOnboardingHydration(page: Page): Promise<void> {
+  await expect.poll(
+    async () => {
+      try {
+        return await page.evaluate(() => (window.history.state as { onboarding?: unknown } | null)?.onboarding === true);
+      } catch (error) {
+        // A redirect can replace the document between polling and evaluation.
+        if (error instanceof Error && error.message.includes("Execution context was destroyed")) return false;
+        throw error;
+      }
+    },
+    { message: "Onboarding should hydrate before interaction" },
+  ).toBe(true);
 }
 
 // Editor and expression tests start after onboarding; onboarding itself has a

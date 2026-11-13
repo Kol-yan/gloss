@@ -124,6 +124,21 @@ function orderCandidates(entries: StarterEntry[], history: Map<string, History>)
   });
 }
 
+// Read today's served round without creating one. The onboarding page uses this
+// to resume saved work while leaving a new learner's level choice in control of
+// the first round.
+export function getCurrentWordCheckEntries(
+  learnerId: string,
+  deps: { db?: DatabaseSync; now?: Date } = {},
+): WordCheckRound | null {
+  const db = deps.db ?? getDb();
+  const now = deps.now ?? new Date();
+  const today = now.toISOString().slice(0, 10);
+  const served = readRoundForDay(db, learnerId, today);
+  if (!served.length) return null;
+  return roundView(served, readChosenLevel(db, learnerId));
+}
+
 // The 24 entries for this learner. Deterministic for a given database state so
 // the same page load sees the same list, and stable across reloads on the same
 // day through the persisted round. Words the learner has already answered in

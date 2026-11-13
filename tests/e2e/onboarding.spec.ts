@@ -1,7 +1,7 @@
 import path from "node:path";
 import { mkdirSync } from "node:fs";
 import { test, expect, type Page } from "@playwright/test";
-import { joinAsNewLearner } from "./fixtures";
+import { joinAsNewLearner, waitForOnboardingHydration } from "./fixtures";
 
 async function shot(page: Page, name: string, size: string) {
   const dir = process.env.GLOSS_ONBOARDING_SHOTS;
@@ -31,6 +31,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(page).toHaveURL("/expressions");
     await page.goto("/practice");
     await expect(page).toHaveURL("/onboarding");
+    await waitForOnboardingHydration(page);
     await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
     await expect(page.locator(".wl-dot")).toHaveCount(44);
     await expect(page.locator(".wl-word").first()).toBeVisible();
@@ -78,6 +79,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 test("unsure uses B1, saved answers resume, and failures stay in place", async ({ page }) => {
   await joinAsNewLearner(page);
   await page.goto("/practice");
+  await waitForOnboardingHydration(page);
   await page.getByRole("button", { name: "Get started" }).click();
   await page.route("**/api/onboarding/level", route => route.fulfill({ status: 500, contentType: "application/json", body: '{"error":{"code":"internal","message":"private provider stack"}}' }));
   await page.getByRole("button", { name: "Continue", exact: true }).click();
@@ -91,16 +93,19 @@ test("unsure uses B1, saved answers resume, and failures stay in place", async (
   await page.keyboard.press("2");
   // The keypress answers immediately; there is no Next button on this step.
   await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "1");
+  const resumedWord = await page.locator(".check-word").innerText();
   await page.reload();
-  await page.getByRole("button", { name: "Get started" }).click();
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "1");
+  await expect(page.getByRole("progressbar", { name: "Word check progress" })).toHaveAttribute("aria-valuenow", "1");
+  await expect(page.locator(".check-word")).toHaveText(resumedWord);
+  await page.keyboard.press("3");
+  await expect(page.getByRole("progressbar", { name: "Word check progress" })).toHaveAttribute("aria-valuenow", "2");
 });
 
 test("reduced motion is static and turning it on stops a living line", async ({ page }) => {
   await joinAsNewLearner(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/practice");
+  await waitForOnboardingHydration(page);
   await expect(page.locator(".wl-dot")).toHaveCount(44);
   await expect(page.locator(".wl-arrow path")).toHaveCount(1);
   const position = await page.locator(".wl-dot").first().getAttribute("style");

@@ -6,6 +6,7 @@ import { Onboarding, OnboardingSignIn } from "@/features/onboarding/onboarding";
 import { requireLearner } from "@/server/auth/request";
 import { UnauthorizedError } from "@/server/errors";
 import { hasCompletedOnboarding } from "@/server/learning/onboarding/completion";
+import { getCurrentWordCheckEntries } from "@/server/learning/onboarding/word-check";
 
 export const metadata: Metadata = { title: "Get started" };
 
@@ -22,5 +23,7 @@ async function OnboardingContent() {
     throw error;
   }
   if (hasCompletedOnboarding(learner.id)) redirect("/practice");
-  return <Onboarding key={learner.id} />;
+  const initialRound = getCurrentWordCheckEntries(learner.id);
+  const initialStep = initialRound?.completed ? "map" : initialRound ? "check" : "welcome";
+  return <Onboarding key={learner.id} initialRound={initialRound} initialStep={initialStep} />;
 }
