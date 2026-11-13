@@ -199,7 +199,8 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
-  if (fixture === "end") {
+  if (fixture === "end" || fixture === "end-wait") {
+    const waiting = fixture === "end-wait";
     return {
       screen: { name: "end" },
       readiness: ready,
@@ -963,13 +964,29 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
           <div className={styles.endScreen}>
             <h1 className={styles.endTitle}>{summary.summary}</h1>
             <p className={styles.endLine}>{summary.correct} correct from {summary.answered} answers.</p>
-            <p className={styles.endLine}>We’ll bring these words back when they’re due.</p>
-            <footer className={styles.endActions}>
-              <Link className={styles.quietLink} href="/editor">Back to writing</Link>
-              <button className={styles.primaryButton} type="button" onClick={() => void startSession()} disabled={busy}>
-                {busy ? "Preparing…" : "Start another round"}
-              </button>
-            </footer>
+            {summary.nextRoundAvailable === false || summary.total === 0 ? (
+              <>
+                <p className={styles.endLine}>
+                  {summary.nextRoundText
+                    ? `The next round will be ready ${summary.nextRoundText}.`
+                    : "There is nothing due right now. New words will arrive soon."}
+                </p>
+                <footer className={styles.endActions}>
+                  <Link className={styles.quietLink} href="/editor">Back to writing</Link>
+                  <Link className={styles.primaryButton} href="/words">See my words</Link>
+                </footer>
+              </>
+            ) : (
+              <>
+                <p className={styles.endLine}>We’ll bring these words back when they’re due.</p>
+                <footer className={styles.endActions}>
+                  <Link className={styles.quietLink} href="/editor">Back to writing</Link>
+                  <button className={styles.primaryButton} type="button" onClick={() => void startSession()} disabled={busy}>
+                    {busy ? "Preparing…" : "Start another round"}
+                  </button>
+                </footer>
+              </>
+            )}
           </div>
         ) : null}
 

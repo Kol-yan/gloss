@@ -24,6 +24,7 @@ export type PracticeFixtureName =
   | "correct"
   | "wrong"
   | "end"
+  | "end-wait"
   | "waiting"
   | "error";
 
@@ -257,6 +258,19 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
       return ok(lastAnswer);
     },
     async finish(): Promise<ApiResult<PracticeSessionFinishResponse>> {
+      if (name === "end-wait") {
+        return ok({
+          sessionId: fixtureSessionId,
+          summary: "2 words in 1 minute.",
+          correct: 2,
+          answered: 2,
+          total: 2,
+          durationSeconds: 60,
+          durationMinutes: 1,
+          nextRoundAvailable: false,
+          nextRoundText: "tomorrow",
+        });
+      }
       return ok({
         sessionId: fixtureSessionId,
         summary: `${answered || 8} words in 6 minutes.`,

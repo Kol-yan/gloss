@@ -16,12 +16,13 @@ import type { StarterEntry } from "../starter/entries";
 import { learnerLevel } from "../onboarding/word-check";
 import { entryRung, estimateBand, normalizeWord, wordCheckOutcome, type WordCheckAnswer } from "./intake";
 import { recordAnswer, applyRealUse, productiveAfterAnswer, applyReaction, comebackAfter } from "./rules";
-import { isBrandNew, pickWords } from "./scheduler";
+import { dailyLearnAllowance, isBrandNew, pickWords } from "./scheduler";
 import {
   ACCURACY_WINDOW,
   DAY_MS,
   ERRORS_TO_STEP_DOWN,
   MAX_CONSECUTIVE_SESSIONS,
+  MAX_DAILY_SHOWS,
   REAL_USES_TO_ACTIVE,
   RUNG_MAX,
   RUNG_MIN,
@@ -473,26 +474,25 @@ function latestFinishedSessionAccuracy(db: DatabaseSync, learnerId: string): num
   return Number(score.correct) / Number(score.answered);
 }
 
-function insertStarterWords(
-  db: DatabaseSync,
-  learnerId: string,
-  level: "A2" | "B1" | "B2" | "C1",
-  now: Date,
-  requested: number,
-): number {
-  if (requested <= 0) return 0;
+function createdStarterToday(db: DatabaseSync, learnerId: string, now: Date): number {
   const day = now.toISOString().slice(0, 10);
   const start = `${day}T00:00:00.000Z`;
   const end = new Date(Date.parse(start) + DAY_MS).toISOString();
-  const createdToday = Number(
+  return Number(
     (db.prepare(
       `SELECT COUNT(*) AS n FROM word_progress
        WHERE learner_id = ? AND source = 'starter' AND created_at >= ? AND created_at < ?`,
     ).get(learnerId, start, end) as { n: number }).n,
   );
-  const remaining = Math.max(0, REPLENISH_PER_DAY - createdToday);
-  if (remaining === 0) return 0;
+}
 
+// Starter entries that replenishment may still add today. Shared by the writer
+// and the read-only next-round preview so both agree on what can arrive.
+function starterFillCandidates(
+  db: DatabaseSync,
+  learnerId: string,
+  level: "A2" | "B1" | "B2" | "C1",
+): StarterEntry[] {
   const existing = new Set(
     (db.prepare("SELECT normalized FROM word_progress WHERE learner_id = ?").all(learnerId) as { normalized: string }[])
       .map((row) => row.normalized),
@@ -506,9 +506,23 @@ function insertStarterWords(
     .all(learnerId) as unknown as { text: string }[];
   for (const row of answeredWordCheck) existing.add(normalizeWord(row.text));
 
-  const candidates = starterSet().entries.filter(
+  return starterSet().entries.filter(
     (entry) => levelRank(entry.level) <= levelRank(level) && !existing.has(normalizeWord(entry.text)),
   );
+}
+
+function insertStarterWords(
+  db: DatabaseSync,
+  learnerId: string,
+  level: "A2" | "B1" | "B2" | "C1",
+  now: Date,
+  requested: number,
+): number {
+  if (requested <= 0) return 0;
+  const remaining = Math.max(0, REPLENISH_PER_DAY - createdStarterToday(db, learnerId, now));
+  if (remaining === 0) return 0;
+
+  const candidates = starterFillCandidates(db, learnerId, level);
   const count = Math.min(remaining, requested, candidates.length);
   if (count === 0) return 0;
   const insert = db.prepare(
@@ -542,6 +556,93 @@ function replenishStarterWords(db: DatabaseSync, learnerId: string, now: Date, w
   );
 }
 
+let previewSavepointId = 0;
+
+// A read-only preview of the next round, used by the finished-session screen.
+// It runs the exact prepare pipeline (materialise, real-use sync, replenish,
+// select) inside a savepoint and rolls it back, so scheduling cannot change.
+// `nextAt` is the earliest honest return time when nothing is available now.
+export interface NextRoundPreview {
+  available: boolean;
+  nextAt: string | null;
+}
+
+function finishPreview(db: DatabaseSync, name: string, result: NextRoundPreview): NextRoundPreview {
+  db.exec(`ROLLBACK TO ${name}`);
+  db.exec(`RELEASE ${name}`);
+  return result;
+}
+
+export function previewNextRound(
+  learnerId: string,
+  deps: { db?: DatabaseSync; now?: Date } = {},
+): NextRoundPreview {
+  if (!learnerId) throw new TypeError("A learner id is required");
+  const db = deps.db ?? getDb();
+  const now = deps.now ?? new Date();
+  const nowMs = now.getTime();
+  const name = `preview_next_round_${(previewSavepointId += 1)}`;
+  db.exec(`SAVEPOINT ${name}`);
+  try {
+    const picked = selectSessionWords(db, learnerId, now, SESSION_MAX_SIZE);
+    if (picked.length > 0) return finishPreview(db, name, { available: true, nextAt: null });
+
+    // The savepoint above already materialised saved words, so word_progress
+    // carries every honest return date. Hidden and reserved words never return
+    // to this learner, so their dates stay out of the estimate.
+    const words = readWords(db, learnerId, now);
+    const byExpr = new Map(words.map((word) => [word.expressionId, word]));
+    const reserved = reservedExpressions(db, learnerId);
+    const visible = words.filter((word) => word.status !== "hidden" && !reserved.has(word.normalized));
+    const futureDates: number[] = [];
+    const rows = db
+      .prepare("SELECT expression_id, next_at FROM word_progress WHERE learner_id = ? AND next_at IS NOT NULL")
+      .all(learnerId) as unknown as { expression_id: string; next_at: string }[];
+    for (const row of rows) {
+      const word = byExpr.get(row.expression_id);
+      if (!word || word.status === "hidden" || reserved.has(word.normalized)) continue;
+      const at = Date.parse(row.next_at);
+      if (Number.isFinite(at) && at > nowMs) futureDates.push(at);
+    }
+    const today = now.toISOString().slice(0, 10);
+    const dueNow = (word: StoredWord) => {
+      if (word.nextAt === null) return true;
+      const at = Date.parse(word.nextAt);
+      return Number.isFinite(at) && at <= nowMs;
+    };
+    const withinCaps = (word: StoredWord) =>
+      (word.dailyShows ?? 0) < MAX_DAILY_SHOWS && (word.consecutiveSessions ?? 0) < MAX_CONSECUTIVE_SESSIONS;
+    const backlog = visible.filter((word) =>
+      !isBrandNew(word) && dueNow(word) &&
+      (word.status === "ready" || word.status === "active" || (word.status === "learning" && word.answers > 0)),
+    ).length;
+    const allowance = dailyLearnAllowance({
+      brandNewToday: words.filter((word) => word.introducedOn === today).length,
+      reviewBacklog: backlog,
+      accuracy: readAccuracy(db, learnerId),
+    });
+    let blockedSoon = false;
+    for (const word of visible) {
+      if (!dueNow(word)) continue;
+      if (!withinCaps(word) || (isBrandNew(word) && allowance <= 0)) blockedSoon = true;
+    }
+
+    // A due word blocked by today's caps or the new-word allowance waits for
+    // the next UTC day, when those limits reset.
+    const dayStart = Date.parse(`${today}T00:00:00.000Z`);
+    const candidates = [...futureDates];
+    if (blockedSoon) candidates.push(dayStart + DAY_MS);
+    return finishPreview(db, name, {
+      available: false,
+      nextAt: candidates.length ? new Date(Math.min(...candidates)).toISOString() : null,
+    });
+  } catch (error) {
+    db.exec(`ROLLBACK TO ${name}`);
+    db.exec(`RELEASE ${name}`);
+    throw error;
+  }
+}
+
 function reservedExpressions(db: DatabaseSync, learnerId: string): Set<string> {
   const rows = db
     .prepare(
@@ -565,7 +666,12 @@ export function pickSessionWords(
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
   const limit = Math.max(1, Math.min(SESSION_MAX_SIZE, Number.isFinite(size) ? Math.trunc(size) : SESSION_MAX_SIZE));
-  return immediate((tx) => {
+  return immediate((tx) => selectSessionWords(tx, learnerId, now, limit), db);
+}
+
+// The exact prepare pipeline without the transaction wrapper, so the
+// read-only preview can run it inside a savepoint and roll it back.
+function selectSessionWords(tx: DatabaseSync, learnerId: string, now: Date, limit: number): SessionWord[] {
     materializeSavedWords(tx, learnerId, now);
     const existingWords = syncRealUse(tx, learnerId, readWords(tx, learnerId, now), now);
     replenishStarterWords(tx, learnerId, now, existingWords);
@@ -589,7 +695,6 @@ export function pickSessionWords(
       if (word.slot === "learn" && brandNew.has(word.expressionId)) mark.run(today, learnerId, word.expressionId);
     }
     return picked;
-  }, db);
 }
 
 function findWord(

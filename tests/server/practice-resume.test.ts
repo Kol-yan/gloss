@@ -29,6 +29,7 @@ vi.mock("@/server/practice/exercise-pool", async () => {
 
 import { GET as activeRoute } from "@/app/api/practice/sessions/route";
 import { login, installApp, db, seedExpression } from "./helpers/app";
+import { previewNextRound } from "@/server/practice/word-source";
 import {
   findActivePracticeSession,
   finishPracticeSession,
@@ -82,6 +83,17 @@ function prepareTwoReady(login: { learner: { id: string } }) {
   db().prepare("UPDATE practice_sessions SET status = 'ready' WHERE id = ? AND learner_id = ?")
     .run(readiness.sessionId, learnerId);
   return readiness.sessionId;
+}
+
+function snapshot(learnerId: string) {
+  const words = db().prepare("SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ?")
+    .get(learnerId) as { n: number };
+  const expressions = db().prepare("SELECT COUNT(*) AS n FROM expressions WHERE learner_id = ?")
+    .get(learnerId) as { n: number };
+  const introduced = db().prepare(
+    "SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ? AND introduced_on IS NOT NULL",
+  ).get(learnerId) as { n: number };
+  return { words: words.n, expressions: expressions.n, introduced: introduced.n };
 }
 
 beforeEach(() => {
@@ -148,5 +160,37 @@ describe("practice resume", () => {
     if (second.status === "ready") expect(second.exercise?.exerciseId).toBe(exerciseId);
   });
 
+  it("preview writes nothing while finish keeps its own changes", () => {
+    const learner = login();
+    const sessionId = prepareTwoReady(learner);
+    const before = snapshot(learner.learner.id);
+    const preview = previewNextRound(learner.learner.id, { now: new Date() });
+    expect(typeof preview.available).toBe("boolean");
+    expect(snapshot(learner.learner.id)).toEqual(before);
 
+    const summary = finishPracticeSession(learner.learner.id, sessionId);
+    expect(typeof summary.nextRoundAvailable).toBe("boolean");
+    expect(findActivePracticeSession(learner.learner.id)).toBeNull();
+    expect(snapshot(learner.learner.id).words).toBe(before.words);
+  });
+
+  it("reports the earliest honest return date when words are due later", () => {
+    const learner = login();
+    const sessionId = prepareTwoReady(learner);
+    // Close the draft session so its words are not reserved by an open round.
+    db().prepare("UPDATE practice_sessions SET status = 'finished' WHERE id = ? AND learner_id = ?")
+      .run(sessionId, learner.learner.id);
+    const now = new Date();
+    const later = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000).toISOString();
+    const sooner = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+    db().prepare("UPDATE word_progress SET next_at = ? WHERE learner_id = ?").run(later, learner.learner.id);
+    const one = db().prepare("SELECT expression_id FROM word_progress WHERE learner_id = ? LIMIT 1")
+      .get(learner.learner.id) as { expression_id: string };
+    db().prepare("UPDATE word_progress SET next_at = ? WHERE learner_id = ? AND expression_id = ?")
+      .run(sooner, learner.learner.id, one.expression_id);
+
+    const preview = previewNextRound(learner.learner.id, { now });
+    expect(preview.available).toBe(false);
+    expect(preview.nextAt).toBe(sooner);
+  });
 });

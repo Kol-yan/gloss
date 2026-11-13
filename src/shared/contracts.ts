@@ -457,6 +457,10 @@ export const PracticeSessionFinishResponse = z.object({
   total: z.number().int().nonnegative(),
   durationSeconds: z.number().int().nonnegative(),
   durationMinutes: z.number().int().nonnegative(),
+  // Additive: whether another round can start now, and when words return when
+  // it cannot. Older clients ignore both.
+  nextRoundAvailable: z.boolean().optional(),
+  nextRoundText: z.string().nullable().optional(),
 }).strict();
 export type PracticeSessionFinishResponse = z.infer<typeof PracticeSessionFinishResponse>;
 

@@ -104,6 +104,16 @@ describe("practice session UI", () => {
     expect(html.match(/<(?:button|a)\b/g) ?? []).toHaveLength(2);
   });
 
+  it("hides the next round button when nothing is due and links words", () => {
+    const html = renderFixture("end-wait");
+
+    expect(html).toContain("2 words in 1 minute.");
+    expect(html).not.toContain("Start another round");
+    expect(html).toContain("tomorrow");
+    expect(html).toContain('href="/words"');
+    expect(html).toContain("See my words");
+  });
+
   it("does not render raw provider errors or stack details", () => {
     const html = renderFixture("error");
 
@@ -116,7 +126,7 @@ describe("practice session UI", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const names: PracticeFixtureName[] = [
-      "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "waiting", "error",
+      "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "end-wait", "waiting", "error",
     ];
 
     for (const name of names) expect(renderFixture(name)).not.toBe("");

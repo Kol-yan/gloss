@@ -28,6 +28,7 @@ import { takePoolExercise, type PoolExercise } from "./exercise-pool";
 import { HIDDEN_CUE_AFTER_MS } from "./recall";
 import {
   pickSessionWords,
+  previewNextRound,
   recordPracticeReaction as recordEnginePracticeReaction,
   recordPracticeResult,
 } from "./word-source";
@@ -432,6 +433,18 @@ export function finishPracticeSession(
     const durationSeconds = startedAt ? Math.max(0, Math.floor((now.getTime() - startedAt.getTime()) / 1000)) : 0;
     const durationMinutes = startedAt ? Math.ceil(durationSeconds / 60) : 0;
     const count = Number(answered.count);
+    // Close the session first so its own items no longer count as reservations
+    // when the read-only preview looks for words that can return.
+    tx.prepare(
+      `UPDATE practice_sessions SET status = 'finished', finished_at = ?
+       WHERE id = ? AND learner_id = ?`,
+    ).run(now.toISOString(), sessionId, learnerId);
+    tx.prepare(
+      `UPDATE practice_session_items SET status = 'failed'
+       WHERE session_id = ? AND learner_id = ? AND status IN ('pending', 'generating', 'ready', 'issued')`,
+    ).run(sessionId, learnerId);
+    const preview = previewNextRound(learnerId, { db: tx, now });
+    const nextRoundAvailable = preview.available && count > 0;
     const summary: FinishResponse = {
       sessionId,
       summary: `${count} ${count === 1 ? "word" : "words"} in ${durationMinutes} ${durationMinutes === 1 ? "minute" : "minutes"}.`,
@@ -440,15 +453,12 @@ export function finishPracticeSession(
       total: Number(session.total),
       durationSeconds,
       durationMinutes,
+      nextRoundAvailable,
+      nextRoundText: nextRoundAvailable ? null : nextRoundReturnText(preview.nextAt, now),
     };
     tx.prepare(
-      `UPDATE practice_sessions SET status = 'finished', finished_at = ?, summary_json = ?
-       WHERE id = ? AND learner_id = ?`,
-    ).run(now.toISOString(), JSON.stringify(summary), sessionId, learnerId);
-    tx.prepare(
-      `UPDATE practice_session_items SET status = 'failed'
-       WHERE session_id = ? AND learner_id = ? AND status IN ('pending', 'generating', 'ready', 'issued')`,
-    ).run(sessionId, learnerId);
+      "UPDATE practice_sessions SET summary_json = ? WHERE id = ? AND learner_id = ?",
+    ).run(JSON.stringify(summary), sessionId, learnerId);
     return PracticeSessionFinishResponse.parse(summary);
   }, db);
 }
@@ -602,6 +612,16 @@ function hasRecentReveal(db: DatabaseSync, learnerId: string, expressionId: stri
 function relativeReturnText(value: string, now: Date): string {
   const days = Math.max(1, Math.ceil((new Date(value).getTime() - now.getTime()) / (24 * 60 * 60 * 1000)));
   return days === 1 ? "tomorrow" : `in ${days} days`;
+}
+
+// Used by the finished-session screen: a return later on the same UTC day is
+// more useful to the learner than calling it "tomorrow".
+function nextRoundReturnText(nextAt: string | null, now: Date): string | null {
+  if (!nextAt) return null;
+  const at = new Date(nextAt);
+  if (Number.isNaN(at.getTime())) return null;
+  if (at.toISOString().slice(0, 10) === now.toISOString().slice(0, 10)) return "later today";
+  return relativeReturnText(nextAt, now);
 }
 
 function containsWord(text: string, word: string): boolean {
