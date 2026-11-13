@@ -66,10 +66,30 @@ async function closeJourney(context: BrowserContext, profileDir: string): Promis
 // element; the page never overflows horizontally (vertical scroll is fine).
 async function assertControlsFit(page: Page): Promise<void> {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const settledBox = async (locator: Locator, label: string) => {
+    type Box = NonNullable<Awaited<ReturnType<Locator["boundingBox"]>>>;
+    let previous: Box | null = null;
+    let stable: Box | null = null;
+    await expect.poll(async () => {
+      const box = await locator.boundingBox();
+      if (!box) { previous = null; return false; }
+      const same = previous !== null
+        && Math.abs(box.x - previous.x) < 0.5
+        && Math.abs(box.y - previous.y) < 0.5
+        && Math.abs(box.width - previous.width) < 0.5
+        && Math.abs(box.height - previous.height) < 0.5;
+      previous = box;
+      if (!same) return false;
+      stable = box;
+      return true;
+    }, { message: `${label} should have a settled layout`, timeout: 10_000 }).toBe(true);
+    expect(stable, label).toBeTruthy();
+    return stable!;
+  };
   for (const name of [/^Start /, /^Continue$/, /^Check answer$/, /^Get started$/, /^Back$/, /^See my words$/, /^Back to writing$/]) {
     const control = page.getByRole("button", { name }).or(page.getByRole("link", { name }));
     if (!(await control.first().isVisible().catch(() => false))) continue;
-    const box = await control.first().boundingBox();
+    const box = await settledBox(control.first(), String(name));
     expect(box, String(name)).toBeTruthy();
     if (!box) continue;
     const viewport = page.viewportSize();
@@ -86,7 +106,7 @@ async function assertControlsFit(page: Page): Promise<void> {
   }
   const lastAnswer = page.locator(".onb-list .onb-row").last();
   if (await lastAnswer.isVisible().catch(() => false)) {
-    const box = await lastAnswer.boundingBox();
+    const box = await settledBox(lastAnswer, "last Word check answer");
     expect(box).toBeTruthy();
     expect(box!.y + box!.height).toBeLessThanOrEqual(page.viewportSize()!.height + 1);
   }

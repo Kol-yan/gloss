@@ -31,8 +31,8 @@ export default defineConfig({
     cwd: ROOT,
     url: `${BASE_URL}/api/health`,
     env: serverEnv(),
-    // A server already on the port would use another database.
-    reuseExistingServer: false,
+    // Opt in only when a managed clean-copy server uses the same test database.
+    reuseExistingServer: process.env.GLOSS_E2E_REUSE_SERVER === "true",
     timeout: 240_000,
     stdout: "ignore",
     stderr: "pipe",
