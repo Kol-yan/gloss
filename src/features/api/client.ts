@@ -17,6 +17,7 @@ import {
   ProofreadResponse,
   SuggestionDecisionResponse,
   TranscribeResponse,
+  WordsResponse,
   type ApiErrorCode,
   type CreateExpressionRequest,
   type DetectSentenceRequest,
@@ -247,6 +248,11 @@ export function createExpression(request: CreateExpressionRequest) {
 
 export function listExpressions() {
   return call("/api/expressions", { method: "GET" }, ExpressionsResponse);
+}
+
+// Saved expressions and practice words together, for My words.
+export function listWords() {
+  return call("/api/words", { method: "GET" }, WordsResponse);
 }
 
 export function learnExpressions(text: string, requestId: string = newRequestId()) {

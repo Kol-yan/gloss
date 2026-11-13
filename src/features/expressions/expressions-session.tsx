@@ -2,13 +2,13 @@
 
 import { AccessUnavailable } from "@/components/invite-required";
 import { LoadError, LoadingState } from "@/components/load-states";
-import { isUnauthorized, listExpressions } from "@/features/api/client";
+import { isUnauthorized, listWords } from "@/features/api/client";
 import { useLoad } from "@/features/api/use-load";
 import { ExpressionsScreen } from "./expressions-screen";
 
-// Loads the learner's expressions and shows them, or the reason they are missing.
+// Loads saved expressions and practice words together, or the reason they are missing.
 export function ExpressionsSession() {
-  const { result, reload } = useLoad(listExpressions);
+  const { result, reload } = useLoad(listWords);
 
   if (!result) return <LoadingState label="Loading your words" />;
   if (!result.ok) {
@@ -19,5 +19,5 @@ export function ExpressionsSession() {
       </LoadError>
     );
   }
-  return <ExpressionsScreen items={result.data.expressions} />;
+  return <ExpressionsScreen items={result.data.words} />;
 }

@@ -2,7 +2,7 @@ import { expect, saveExpression, test } from "./fixtures";
 
 test("saves an expression from a suggestion and lists it", async ({ editor, page }) => {
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "My words" }).click();
-  await expect(page.getByRole("heading", { name: "No expressions yet" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No words yet" })).toBeVisible();
   await page.getByRole("link", { name: "Open the editor" }).click();
 
   await saveExpression(editor);

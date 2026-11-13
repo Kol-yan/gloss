@@ -502,6 +502,30 @@ export type FrequencyBand = z.infer<typeof FrequencyBand>;
 export const WordReaction = z.enum(["already_know", "too_easy", "not_relevant", "too_hard"]);
 export type WordReaction = z.infer<typeof WordReaction>;
 
+// Where a My words entry came from. A saved expression and a practice word
+// with the same normalized text are one entry; `source` stays the stable origin.
+export const LearningWordSource = z.enum(["saved", "starter", "word_check", "added"]);
+export type LearningWordSource = z.infer<typeof LearningWordSource>;
+
+// GET /api/words: saved expressions and practice words in one list. The
+// expression shape is reused so an entry keeps its IPA, meaning and saved
+// history; `status` adds the readable practice stage. `expressionId` is the
+// saved expression id for direct practice, or null for a word the engine
+// created on its own.
+export const LearningWord = z.object({
+  expression: Expression,
+  entries: z.array(HistoryEntry),
+  nextPracticeLabel: z.string().nullable(),
+  due: z.boolean(),
+  status: WordStatus,
+  source: LearningWordSource,
+  expressionId: z.string().nullable(),
+});
+export type LearningWord = z.infer<typeof LearningWord>;
+
+export const WordsResponse = z.object({ words: z.array(LearningWord) });
+export type WordsResponse = z.infer<typeof WordsResponse>;
+
 // ---------------------------------------------------------------------------
 // Onboarding
 //

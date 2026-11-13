@@ -3,7 +3,14 @@ import { buttonClasses } from "@/components/ui/button";
 import { EmptyState } from "@/components/empty-state";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { VerdictBadge } from "@/features/practice/feedback-panel";
-import type { ExpressionHistory, HistoryEntry, HistoryEntryKind } from "@/shared/contracts";
+import type { HistoryEntry, HistoryEntryKind, LearningWord } from "@/shared/contracts";
+
+export const STAGE_LABEL: Record<LearningWord["status"], string> = {
+  learning: "Learning",
+  ready: "Ready to use",
+  active: "In use",
+  hidden: "Hidden",
+};
 
 const KIND_LABEL: Record<HistoryEntryKind, string> = {
   assisted_use: "Used with help",
@@ -21,9 +28,9 @@ function entryNotes(entry: HistoryEntry): string[] {
   return notes;
 }
 
-// History per expression, newest first. No percentages or levels: only what the
-// learner did and when.
-export function ExpressionsScreen({ items }: { items: ExpressionHistory[] }) {
+// Saved expressions and practice words in one list. No percentages or levels:
+// only where the word is on its path and what the learner did with it.
+export function ExpressionsScreen({ items }: { items: LearningWord[] }) {
   if (items.length === 0) {
     return (
       <EmptyState
@@ -35,7 +42,7 @@ export function ExpressionsScreen({ items }: { items: ExpressionHistory[] }) {
           </Link>
         }
       >
-        Words and phrases you accept in the editor appear here, with what you did with each one.
+        Words you save and words you practice appear here, with the stage of each one.
       </EmptyState>
     );
   }
@@ -60,10 +67,17 @@ export function ExpressionsScreen({ items }: { items: ExpressionHistory[] }) {
                     </h2>
                     <VocabularyPronunciation text={expression.text} ipa={expression.ipa} />
                     <p className="text-sm leading-snug text-ink-muted">{expression.meaning}</p>
+                    <p className="mt-1 text-sm text-ink-muted">
+                      Stage: <span className="font-semibold text-ink">{STAGE_LABEL[item.status]}</span>
+                    </p>
                   </div>
                   {item.due ? (
                     <Link
-                      href={`/practice?expression=${encodeURIComponent(expression.id)}`}
+                      href={
+                        item.expressionId
+                          ? `/practice?expression=${encodeURIComponent(item.expressionId)}`
+                          : "/practice"
+                      }
                       className={buttonClasses("soft", "sm", "shrink-0")}
                     >
                       Practice now
