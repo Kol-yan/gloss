@@ -14,7 +14,7 @@ import { POST } from "@/app/join/[token]/continue/route";
 import { JoinCard } from "@/app/join/[token]/join-card";
 import { createByokSession } from "@/server/auth/byok";
 import { createInvite } from "@/server/auth/invites";
-import { getSessionCookieName, SESSION_TTL_SECONDS } from "@/server/auth/sessions";
+import { getSessionCookieName, SESSION_TTL_SECONDS, findLearnerBySessionToken } from "@/server/auth/sessions";
 import { hashToken } from "@/server/auth/tokens";
 import { db, installApp, seedExpression, session } from "./helpers/app";
 
@@ -39,11 +39,11 @@ const uses = (token: string) =>
 const learnerCount = () => (db().prepare("SELECT COUNT(*) AS n FROM learners").get() as { n: number }).n;
 
 describe("POST /join/[token]/continue", () => {
-  it("redeems, sets an httpOnly lax cookie and answers 303 to the editor", async () => {
+  it("redeems, sets an httpOnly lax cookie and answers 303 to onboarding", async () => {
     const token = newInvite();
     const response = await post(token);
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe("/editor");
+    expect(response.headers.get("location")).toBe("/onboarding");
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.headers.get("referrer-policy")).toBe("no-referrer");
     const cookie = response.cookies.get(cookieName());
@@ -158,10 +158,24 @@ describe("POST /join/[token]/continue", () => {
       const second = newInvite();
       const response = await post(second);
       expect(response.status).toBe(303);
-      expect(response.headers.get("location")).toBe("/editor");
+      expect(response.headers.get("location")).toBe("/onboarding");
       expect(response.cookies.get(cookieName())?.value).toBe(session.cookie);
       expect(uses(second)).toBe(0);
       expect(learnerCount()).toBe(learnersBefore);
+    });
+
+    it("sends a learner who finished onboarding to practice", async () => {
+      const first = await post(newInvite());
+      const cookie = first.cookies.get(cookieName())?.value;
+      const learner = findLearnerBySessionToken(cookie);
+      if (!learner) throw new Error("Expected a session for the redeemed invite");
+      db().prepare("UPDATE learners SET onboarding_completed_at = ? WHERE id = ?")
+        .run(new Date().toISOString(), learner.id);
+
+      session.cookie = cookie;
+      const response = await post(newInvite());
+      expect(response.status).toBe(303);
+      expect(response.headers.get("location")).toBe("/practice");
     });
 
     it("upgrades a BYOK learner in place and does not spend the invite twice", async () => {

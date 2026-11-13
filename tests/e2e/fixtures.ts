@@ -12,7 +12,11 @@ export async function joinAsNewLearner(page: Page): Promise<void> {
   await page.goto(inviteUrl());
   await expect(page.getByRole("heading", { name: "You are invited to gloss" })).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page).toHaveURL("/editor");
+  // A new invite lands on the learning step, not on the empty editor.
+  await expect(page).toHaveURL("/onboarding");
+  await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
+  // Editor and expression tests work on the editor itself, so open it directly.
+  await page.goto("/editor");
   await expect(page.getByRole("textbox", { name: "Your text" })).toBeEditable();
   // The quota line appears once the session is known on the page.
   await expect(page.getByText(/\d+ checks? left today/)).toBeVisible();

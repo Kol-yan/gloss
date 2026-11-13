@@ -9,6 +9,7 @@ import {
 } from "@/server/auth/sessions";
 import { InvalidInviteError } from "@/server/errors";
 import { jsonError } from "@/server/http";
+import { hasCompletedOnboarding } from "@/server/learning/onboarding/completion";
 
 function see(location: string): NextResponse {
   return new NextResponse(null, {
@@ -21,6 +22,13 @@ function see(location: string): NextResponse {
       "Referrer-Policy": "no-referrer",
     },
   });
+}
+
+// A successful invite takes the learner to onboarding first and to practice
+// only when that learning step is already done; the editor is never the landing
+// page for a new account.
+function landing(learnerId: string): string {
+  return hasCompletedOnboarding(learnerId) ? "/practice" : "/onboarding";
 }
 
 // The form on /join/{token} posts here. Redeeming changes state, so it only
@@ -36,7 +44,7 @@ export async function POST(request: Request, context: { params: Promise<{ token:
   try {
     const upgrade = redeemInviteForSession(token, sessionToken);
     if (upgrade && sessionToken) {
-      const response = see("/editor");
+      const response = see(landing(upgrade.learner.id));
       response.cookies.set({
         name: cookieName,
         value: sessionToken,
@@ -52,7 +60,8 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     if (error instanceof InvalidInviteError) return see("/editor?invite=invalid");
     throw error;
   }
-  if (findLearnerBySessionToken(sessionToken)) return see("/editor");
+  const existing = findLearnerBySessionToken(sessionToken);
+  if (existing) return see(landing(existing.id));
 
   let redemption;
   try {
@@ -62,7 +71,7 @@ export async function POST(request: Request, context: { params: Promise<{ token:
     throw error;
   }
 
-  const response = see("/editor");
+  const response = see(landing(redemption.learner.id));
   response.cookies.set({
     name: cookieName,
     value: redemption.sessionToken,

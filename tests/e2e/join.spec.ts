@@ -11,7 +11,11 @@ test("an invite link starts a workspace and a second visit only raises its allow
   await page.goto(inviteUrl());
   await expect(page.getByRole("heading", { name: "You are invited to gloss" })).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page).toHaveURL("/editor");
+  // A new learner starts with onboarding; the editor is one explicit step away.
+  await expect(page).toHaveURL("/onboarding");
+  await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
+  await page.goto("/editor");
+  await expect(page.getByRole("textbox", { name: "Your text" })).toBeEditable();
   await expect(page.getByText(/\d+ checks? left today/)).toBeVisible();
 
   // The production server uses the plain cookie name; only development adds a port.
@@ -22,6 +26,9 @@ test("an invite link starts a workspace and a second visit only raises its allow
   await page.goto(inviteUrl());
   await expect(page.getByRole("heading", { name: "Add this invite to your workspace" })).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
+  // The learner has not finished onboarding yet, so the same learning step wins.
+  await expect(page).toHaveURL("/onboarding");
+  await page.goto("/editor");
   await expect(page.getByRole("textbox", { name: "Your text" })).toBeVisible();
 });
 
