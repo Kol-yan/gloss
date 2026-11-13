@@ -76,6 +76,10 @@ const EnvSchema = z.object({
     blankAsUndefined,
     z.coerce.number().int().min(1).max(1_000_000).default(50_000),
   ),
+  PRACTICE_OUTPUT_MAX_COST_MICROS: z.preprocess(
+    blankAsUndefined,
+    z.coerce.number().int().min(1).max(1_000_000).default(50_000),
+  ),
   DAILY_BUDGET_USD: z.preprocess(
     blankAsUndefined,
     z.coerce.number().finite().min(0).max(100_000).default(5),
@@ -118,6 +122,7 @@ export interface AppConfig {
   aiEnabled: boolean;
   practiceGenerationTier: "fast" | "smart";
   practiceGenerationMaxCostMicros: number;
+  practiceOutputMaxCostMicros: number;
   dailyBudgetUsd: number;
   // Integer micro-dollars; the unit all budget arithmetic uses.
   dailyBudgetMicros: number;
@@ -175,6 +180,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     aiEnabled: v.AI_ENABLED,
     practiceGenerationTier: v.PRACTICE_GENERATION_TIER,
     practiceGenerationMaxCostMicros: v.PRACTICE_GENERATION_MAX_COST_MICROS,
+    practiceOutputMaxCostMicros: v.PRACTICE_OUTPUT_MAX_COST_MICROS,
     dailyBudgetUsd: v.DAILY_BUDGET_USD,
     dailyBudgetMicros: Math.round(v.DAILY_BUDGET_USD * 1_000_000),
     periodBudgetMicros: Math.round(v.PERIOD_BUDGET_USD * 1_000_000),

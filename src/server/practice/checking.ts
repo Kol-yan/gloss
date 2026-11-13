@@ -1,7 +1,7 @@
 import { normalizeText } from "@/lib/text";
 
 export function normalizePracticeAnswer(text: string): string {
-  return normalizeText(text)
+  return normalizeText(text.normalize("NFKC"))
     .trim()
     .toLowerCase()
     .replace(/[’‘`´]/g, "'")
@@ -24,8 +24,8 @@ export function checkPracticeAnswer(input: {
   const typoDistance = boundedDamerauLevenshtein(normalizedAnswer, normalizedExpected, typoLimit);
   const nonEmpty = normalizedAnswer.length > 0;
 
-  if (input.rung < 4) {
-    const options = (input.options ?? [input.expected]).map(normalizePracticeAnswer);
+  if (input.options) {
+    const options = input.options.map(normalizePracticeAnswer);
     const isOption = options.includes(normalizedAnswer);
     return {
       correct: nonEmpty && !input.dontKnow && isOption && normalizedAnswer === normalizedExpected,

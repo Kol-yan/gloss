@@ -65,6 +65,7 @@ const ROLE_CONTRACTS: Record<string, { kind: string; operation: ModelOperation; 
   build_practice: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   practice_pool: { kind: "detect", operation: "chat", maxTokens: 4096 },
   evaluate_attempt: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
+  practice_output: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   dictation_cleanup: { kind: "proofread", operation: "chat", maxTokens: 2048 },
   practice_speech: { kind: "asrSeconds", operation: "asr" },
   dictation_asr: { kind: "asrSeconds", operation: "asr" },
@@ -422,6 +423,9 @@ function validateReservation(
     Number(row.max_cost_micros) < outbound.maxCostMicros) throw new ProviderRequestBlockedError();
   if (policy.operation === "chat" && contract.maxTokens !== outbound.units) throw new ProviderRequestBlockedError();
   if (policy.operation === "asr" && (Number(row.units) < outbound.units || Number(row.units) > MAX_AUDIO_SECONDS)) {
+    throw new ProviderRequestBlockedError();
+  }
+  if (role === "practice_output" && Number(row.max_cost_micros) > config.practiceOutputMaxCostMicros) {
     throw new ProviderRequestBlockedError();
   }
 

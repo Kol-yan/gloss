@@ -5,6 +5,7 @@ describe("normalizePracticeAnswer", () => {
   it("normalizes case, Unicode composition, apostrophes, punctuation and whitespace", () => {
     expect(normalizePracticeAnswer("  CAFÉ—don’t\tstop!  ")).toBe("café don't stop");
     expect(normalizePracticeAnswer("Cafe\u0301...  DON`T\nstop")).toBe("café don't stop");
+    expect(normalizePracticeAnswer("ｂｏｔｔｌｅｎｅｃｋ")).toBe("bottleneck");
   });
 });
 
@@ -23,6 +24,8 @@ describe("checkPracticeAnswer", () => {
 
   it("allows one typo below ten characters and two at ten or more", () => {
     expect(checkPracticeAnswer({ rung: 4, answer: "exampl", expected: "example" }).correct).toBe(true);
+    expect(checkPracticeAnswer({ rung: 3, answer: "collocation", expected: "collocation" }).correct).toBe(true);
+    expect(checkPracticeAnswer({ rung: 3, answer: "colocation", expected: "collocation" }).correct).toBe(true);
     expect(checkPracticeAnswer({ rung: 4, answer: "exampelx", expected: "example" }).correct).toBe(false);
     expect(checkPracticeAnswer({ rung: 4, answer: "abcdefghijx", expected: "abcdefghij" }).correct).toBe(true);
     expect(checkPracticeAnswer({ rung: 4, answer: "abcdefghijxyz", expected: "abcdefghij" }).correct).toBe(false);

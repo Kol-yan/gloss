@@ -50,3 +50,10 @@ export const EVALUATE_ATTEMPT_ROLE = {
   reasoningEffort: "low",
   temperature: 0,
 } as const satisfies { tier: ModelTier; maxTokens: number; reasoningEffort: string; temperature: number };
+
+export const PRACTICE_OUTPUT_ROLE = {
+  tier: "smart",
+  maxTokens: 4096,
+  reasoningEffort: "low",
+  temperature: 0,
+} as const satisfies { tier: ModelTier; maxTokens: number; reasoningEffort: string; temperature: number };
