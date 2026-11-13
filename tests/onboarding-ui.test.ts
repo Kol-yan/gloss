@@ -38,7 +38,9 @@ describe("onboarding screens", () => {
     expect(html).toContain("IPA unavailable");
     expect(html.match(/type="radio"/g)).toHaveLength(4);
     expect(html).toContain('role="progressbar"');
-    expect(html).toMatch(/<button[^>]+disabled=""[^>]*>Next<\/button>/);
+    // An answer advances immediately; there is no separate Next step.
+    expect(html).not.toMatch(/>Next<\/button>/);
+    expect(html).toContain('type="radio" name="word-answer"');
   });
   it("puts only known but unused words on the line", () => {
     const html = render("map");

@@ -10,6 +10,7 @@ import { bootstrapGuestAccess } from "@/features/api/client";
 import { KeyEntryPanel } from "@/features/api/access-gate";
 import { ONBOARDING_LEVEL_GROUP_LIST, type OnboardingLevelGroup, type WordCheckAnswer, type WordCheckResponse } from "@/shared/contracts";
 import { onboardingClient, type OnboardingClient } from "./client";
+import { nextCardIndex } from "./word-check-flow";
 import { WordLine } from "./word-line";
 import { ToolIcon } from "./tool-icon";
 import "./onboarding.css";
@@ -93,16 +94,6 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [step]);
-  useEffect(() => {
-    if (step !== "check" || busy) return;
-    const keydown = (event: KeyboardEvent) => {
-      if (event.altKey || event.ctrlKey || event.metaKey || /INPUT|TEXTAREA|SELECT/.test((event.target as HTMLElement)?.tagName)) return;
-      const choice = ANSWERS[Number(event.key) - 1];
-      if (choice) { event.preventDefault(); setAnswer(choice.value); }
-    };
-    window.addEventListener("keydown", keydown);
-    return () => window.removeEventListener("keydown", keydown);
-  }, [step, busy]);
 
   const go = (next: OnboardingStep) => { setError(null); setStep(next); };
   const run = async (action: () => Promise<void>) => {
@@ -124,17 +115,42 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
     setIndex(Math.max(0, next));
     go(next < 0 ? "map" : "check");
   });
-  const nextWord = () => run(async () => {
-    if (!current || !selectedAnswer || !round) return;
-    const result = await client.answer([{ id: current.id, answer: selectedAnswer }]);
-    if (!mounted.current) return;
-    if (!result.ok) { setError(result.message); return; }
-    const entries = round.entries.map(entry => entry.id === current.id ? { ...entry, answer: selectedAnswer } : entry);
-    const next = entries.findIndex(entry => entry.answer === null);
-    setRound({ ...round, entries, answered: entries.filter(entry => entry.answer !== null).length, completed: next < 0, level: result.data.level });
-    setAnswer(null);
-    if (next < 0) go("map"); else { setIndex(next); heading.current?.focus({ preventScroll: true }); }
-  });
+  // Selecting an answer submits it immediately. Revisiting an answered card
+  // corrects the round answer and the estimate, then moves to the next card in
+  // order; the engine keeps the word's first answer on its own row.
+  const submitAnswer = (value: WordCheckAnswer) => {
+    if (!current || !round) return;
+    const card = current;
+    const cardIndex = index;
+    const wasAnswered = card.answer !== null;
+    void run(async () => {
+      setAnswer(value);
+      const result = await client.answer([{ id: card.id, answer: value }]);
+      if (!mounted.current) return;
+      if (!result.ok) { setError(result.message); setAnswer(value); return; }
+      const entries = round.entries.map(entry => entry.id === card.id ? { ...entry, answer: value } : entry);
+      const next = nextCardIndex(entries, cardIndex, wasAnswered);
+      setRound({ ...round, entries, answered: entries.filter(entry => entry.answer !== null).length, completed: next < 0, level: result.data.level });
+      setAnswer(null);
+      if (next < 0) go("map"); else { setIndex(next); heading.current?.focus({ preventScroll: true }); }
+    });
+  };
+  const choose = (value: WordCheckAnswer) => {
+    if (busy) return;
+    setAnswer(value);
+    submitAnswer(value);
+  };
+  useEffect(() => {
+    if (step !== "check" || busy) return;
+    const keydown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || target?.isContentEditable || /TEXTAREA|SELECT/.test(target?.tagName ?? "")) return;
+      const choice = ANSWERS[Number(event.key) - 1];
+      if (choice) { event.preventDefault(); choose(choice.value); }
+    };
+    window.addEventListener("keydown", keydown);
+    return () => window.removeEventListener("keydown", keydown);
+  }, [choose]);
   const finish = () => run(async () => {
     const result = await client.complete();
     if (!mounted.current) return;
@@ -144,7 +160,6 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
   const next = () => {
     if (step === "welcome") go("level");
     else if (step === "level") void loadCheck(level);
-    else if (step === "check") void nextWord();
     else if (step === "map") go("tools");
     else if (step === "tools") go("ready");
     else void finish();
@@ -178,7 +193,7 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
           <div className="check-hero"><span className="check-word">{current.text}</span><VocabularyPronunciation text={current.text} ipa={current.ipa} /></div>
           <p className="check-example">{current.example ?? current.definition}</p>
           <fieldset className="onb-list"><legend className="sr-only">Do you use this word?</legend>{ANSWERS.map((option, i) => <label key={option.value} className={`onb-row ${selectedAnswer === option.value ? "is-selected" : ""}`}>
-            <input type="radio" name="word-answer" value={option.value} checked={selectedAnswer === option.value} onChange={() => setAnswer(option.value)} disabled={busy} /><span className="onb-key" aria-hidden="true">{i + 1}</span><span className="onb-text">{option.label}</span>
+            <input type="radio" name="word-answer" value={option.value} checked={selectedAnswer === option.value} onChange={() => choose(option.value)} onClick={() => { if (selectedAnswer === option.value) choose(option.value); }} disabled={busy} /><span className="onb-key" aria-hidden="true">{i + 1}</span><span className="onb-text">{option.label}</span>
           </label>)}</fieldset>
         </>}
         {step === "map" && <><h1>Your starting words are ready</h1><WordLine mode="map" words={readyWords} />
@@ -199,7 +214,7 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
       {error && <p className="onb-error" role="alert"><BrandedText text={error} /></p>}
       <footer className="onb-actions">
         {step !== "welcome" && <button className="onb-back" type="button" onClick={back} disabled={busy}>{step === "ready" ? "Install tools" : "Back"}</button>}
-        <button className="onb-next" type="button" onClick={next} disabled={busy || (step === "check" && !selectedAnswer)}>{busy ? "Saving…" : step === "welcome" ? "Get started" : step === "ready" ? hasReady ? "Start first practice" : "Open practice" : step === "check" ? "Next" : "Continue"}</button>
+        {step !== "check" && <button className="onb-next" type="button" onClick={next} disabled={busy}>{busy ? "Saving…" : step === "welcome" ? "Get started" : step === "ready" ? hasReady ? "Start first practice" : "Open practice" : "Continue"}</button>}
       </footer>
     </section>
   </div>;

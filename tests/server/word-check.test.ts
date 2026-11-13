@@ -430,6 +430,75 @@ describe("recordWordCheckAnswers", () => {
     ).toEqual(introduced);
   });
 
+  it("lets a Back correction from 'use' create the practice word", () => {
+    const { learner, round, db } = setup();
+    const [target] = round.entries;
+    recordWordCheckAnswers(learner, [{ id: target.id, answer: "use" }], { db, now: NOW });
+    expect(levelOfWord(learner, db, target.text)).toBeUndefined();
+    // Revisiting the card and correcting to "know but don't use" creates the
+    // untouched intake row, so the map and the first practice agree.
+    recordWordCheckAnswers(learner, [{ id: target.id, answer: "know_unused" }], { db, now: NOW });
+    expect(levelOfWord(learner, db, target.text)).toMatchObject({ status: "ready", word_check_answer: "know_unused" });
+    expect(
+      db.prepare("SELECT word_check_answer FROM word_check_entries WHERE learner_id = ? AND id = ?").get(learner, target.id),
+    ).toEqual({ word_check_answer: "know_unused" });
+  });
+
+  it("lets a Back correction to 'use' remove only the untouched intake row", () => {
+    const { learner, round, db } = setup();
+    const [fresh, practiced] = round.entries;
+    recordWordCheckAnswers(
+      learner,
+      [
+        { id: fresh.id, answer: "know_unused" },
+        { id: practiced.id, answer: "new" },
+      ],
+      { db, now: NOW },
+    );
+    expect(levelOfWord(learner, db, fresh.text)).toMatchObject({ status: "ready" });
+    // Once the word has practice history it is established: a correction to
+    // "use" updates the round row and the estimate but keeps the word row.
+    db.prepare("UPDATE word_progress SET answers = 1, last_practiced_at = ? WHERE learner_id = ? AND normalized = ?").run(
+      NOW.toISOString(),
+      learner,
+      practiced.text.toLowerCase(),
+    );
+    recordWordCheckAnswers(
+      learner,
+      [
+        { id: fresh.id, answer: "use" },
+        { id: practiced.id, answer: "use" },
+      ],
+      { db, now: NOW },
+    );
+    expect(levelOfWord(learner, db, fresh.text)).toBeUndefined();
+    expect(levelOfWord(learner, db, practiced.text)).toMatchObject({ status: "learning", word_check_answer: "new" });
+  });
+
+  it("keeps the word row when a saved expression shares its text", () => {
+    const { learner, round, db } = setup();
+    const [target] = round.entries;
+    recordWordCheckAnswers(learner, [{ id: target.id, answer: "know_unused" }], { db, now: NOW });
+    expect(levelOfWord(learner, db, target.text)).toMatchObject({ status: "ready" });
+    // The learner separately saved the same word: the correction to "use"
+    // updates the round row and the estimate but must not delete the
+    // saved-linked canonical identity.
+    db.prepare(
+      "INSERT INTO check_runs (id, learner_id, request_id, text_hash, text_length, provider, model, status, created_at) VALUES (?, ?, ?, 'hash', 1, 'test', 'test', 'ok', ?)",
+    ).run(`check-${target.id}`, learner, `req-${target.id}`, NOW.toISOString());
+    db.prepare(
+      "INSERT INTO suggestions (id, check_run_id, learner_id, start, end, original, replacement, category, reason, meaning) VALUES (?, ?, ?, 0, 1, 'x', ?, 'expression', 'test', ?)",
+    ).run(`sug-${target.id}`, `check-${target.id}`, learner, target.text, "a saved meaning");
+    db.prepare(
+      "INSERT INTO expressions (id, learner_id, suggestion_id, text, meaning, familiarity, created_at) VALUES (?, ?, ?, ?, ?, 'known_unused', ?)",
+    ).run(`expr-${target.id}`, learner, `sug-${target.id}`, target.text, "a saved meaning", NOW.toISOString());
+    recordWordCheckAnswers(learner, [{ id: target.id, answer: "use" }], { db, now: NOW });
+    expect(levelOfWord(learner, db, target.text)).toMatchObject({ status: "ready", word_check_answer: "know_unused" });
+    expect(
+      db.prepare("SELECT word_check_answer FROM word_check_entries WHERE learner_id = ? AND id = ?").get(learner, target.id),
+    ).toEqual({ word_check_answer: "use" });
+  });
+
   it("accepts a single answer and rejects ids this learner was not served", () => {
     const { learner, round, db } = setup();
     expect(recordWordCheckAnswers(learner, [{ id: round.entries[0].id, answer: "new" }], { db, now: NOW }).answered).toBe(1);

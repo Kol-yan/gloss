@@ -333,36 +333,15 @@ export function estimateLevel(
 
 // The stored answers, one per word, read back from the round rows and the
 // word rows, so a second POST continues from what the first one saved instead
-// of starting over. The round row is authoritative: it still holds the answer
-// of a word the learner already keeps, which has no word row of its own for
-// that answer.
+// of starting over. The round row is authoritative for the current answer: a
+// correction updates it and the level estimate, while the word row keeps the
+// first answer that decided the word's practice state.
 function readAnswered(db: DatabaseSync, learnerId: string): { level: CefrLevel; answer: WordCheckAnswer }[] {
-  const byText = new Map<string, WordCheckAnswer>();
-  for (const row of db
-    .prepare("SELECT text, word_check_answer AS answer FROM word_progress WHERE learner_id = ? AND word_check_answer IS NOT NULL")
-    .all(learnerId) as unknown as { text: string; answer: string }[]) {
-    const answer = asAnswer(row.answer);
-    if (answer) byText.set(normalizeWord(row.text), answer);
-  }
   const out: { level: CefrLevel; answer: WordCheckAnswer }[] = [];
   const seen = new Set<string>();
-  // The word rows first: they hold the answer that became the word's state,
-  // including the earliest round of a word answered again later.
-  const levelOf = new Map(
-    (
-      db
-        .prepare("SELECT text, level FROM word_progress WHERE learner_id = ? AND level IS NOT NULL")
-        .all(learnerId) as unknown as { text: string; level: string }[]
-    ).map((row) => [normalizeWord(row.text), row.level]),
-  );
-  for (const [text, answer] of byText) {
-    const level = levelOf.get(text);
-    if (!isCefrLevel(level)) continue;
-    seen.add(text);
-    out.push({ level, answer });
-  }
-  // Then the round rows whose word has no row of its own ("I use it"), latest
-  // answer per word first, so one word is never counted twice.
+  // The round rows first: they hold the latest answer given to the word,
+  // including "I use it" words that have no word row and corrections made by
+  // revisiting a card. Latest round first, so one word is never counted twice.
   for (const row of db
     .prepare(
       `SELECT text, level, word_check_answer AS answer FROM word_check_entries
@@ -377,12 +356,24 @@ function readAnswered(db: DatabaseSync, learnerId: string): { level: CefrLevel; 
     seen.add(key);
     out.push({ level: row.level, answer });
   }
+  // Then word rows without a round row, for example a word that entered
+  // through Word check before round rows were introduced.
+  for (const row of db
+    .prepare("SELECT text, level, word_check_answer AS answer FROM word_progress WHERE learner_id = ? AND word_check_answer IS NOT NULL")
+    .all(learnerId) as unknown as { text: string; level: string; answer: string }[]) {
+    const key = normalizeWord(row.text);
+    const answer = asAnswer(row.answer);
+    if (!answer || seen.has(key) || !isCefrLevel(row.level)) continue;
+    seen.add(key);
+    out.push({ level: row.level, answer });
+  }
   return out;
 }
 
 interface ServedRow {
   id: string;
   text: string;
+  word_check_answer: string | null;
 }
 
 // Store Word check answers. Every id must be one this learner was served; an
@@ -399,10 +390,10 @@ export function recordWordCheckAnswers(
   const now = deps.now ?? new Date();
   const iso = now.toISOString();
 
-  const served = new Map<string, { id: string; text: string }>();
+  const served = new Map<string, ServedRow>();
   for (const row of db
-    .prepare("SELECT id, text FROM word_check_entries WHERE learner_id = ?")
-    .all(learnerId) as unknown as { id: string; text: string }[]) {
+    .prepare("SELECT id, text, word_check_answer FROM word_check_entries WHERE learner_id = ?")
+    .all(learnerId) as unknown as ServedRow[]) {
     served.set(row.id, row);
   }
   const seen = new Set<string>();
@@ -418,7 +409,16 @@ export function recordWordCheckAnswers(
     for (const item of answers) {
       const entry = served.get(item.id);
       if (!entry) throw new InvalidRequestError();
-      writeAnswer(tx, learnerId, entry.text, item.answer, iso);
+      if (entry.word_check_answer === null) {
+        // The first answer decides the practice state.
+        writeAnswer(tx, learnerId, entry.text, item.answer, iso);
+      } else if (item.answer !== entry.word_check_answer) {
+        // A correction from revisiting the card. The round row and the level
+        // estimate always follow the latest answer; the word row follows it
+        // only while the word is still untouched Word check intake (see
+        // applyCorrection). Anything practiced, saved or added keeps its state.
+        applyCorrection(tx, learnerId, entry.text, item.answer, iso);
+      }
       tx.prepare("UPDATE word_check_entries SET word_check_answer = ? WHERE learner_id = ? AND id = ?").run(
         item.answer,
         learnerId,
@@ -431,6 +431,85 @@ export function recordWordCheckAnswers(
     const level = estimateLevel(readAnswered(tx, learnerId));
     return { level, answered: answers.length, counts };
   }, db);
+}
+
+// A correction to an already-answered Word check card.
+//
+// The round row (written by the caller) and the level estimate always follow
+// the latest answer. The word row follows it only while the word is still
+// untouched Word check intake: source `word_check`, no practice answers, no
+// productive answers, no real use, never practiced and never placed into a
+// practice session. Anything else — a practiced word, a saved or added word,
+// a starter word — keeps its established state, so a correction can never
+// demote or delete real learning history. A repeated POST of the same answer
+// never reaches this function and stays idempotent.
+function applyCorrection(
+  db: DatabaseSync,
+  learnerId: string,
+  text: string,
+  answer: WordCheckAnswer,
+  iso: string,
+): void {
+  const outcome = wordCheckOutcome(answer);
+  const normalized = normalizeWord(text);
+  const row = db
+    .prepare(
+      `SELECT expression_id, source, answers, productive_answers, real_use_count, last_practiced_at
+       FROM word_progress WHERE learner_id = ? AND normalized = ?`,
+    )
+    .get(learnerId, normalized) as
+    | {
+        expression_id: string;
+        source: string;
+        answers: number;
+        productive_answers: number;
+        real_use_count: number;
+        last_practiced_at: string | null;
+      }
+    | undefined;
+
+  // "I use it" corrected from anything: no word row exists yet, so a word that
+  // adds practice state is created now and the map stops misleading the
+  // learner. Otherwise there is nothing to add.
+  if (!row) {
+    if (outcome.add) writeAnswer(db, learnerId, text, answer, iso);
+    return;
+  }
+  if (row.source !== "word_check") return;
+  // A word_check row can share its normalized text with a saved expression the
+  // learner kept separately: the source column does not change when that
+  // happens, so a correction to "use" must not delete the saved-linked
+  // canonical identity. The saved expression stays the record of what the
+  // learner chose to practise.
+  const savedAlias = db
+    .prepare("SELECT text FROM expressions WHERE learner_id = ?")
+    .all(learnerId) as unknown as { text: string }[];
+  for (const saved of savedAlias) {
+    if (normalizeWord(saved.text) === normalized) return;
+  }
+  if (
+    row.answers !== 0 ||
+    row.productive_answers !== 0 ||
+    row.real_use_count !== 0 ||
+    row.last_practiced_at !== null
+  ) {
+    return;
+  }
+  const inSession = db
+    .prepare("SELECT 1 FROM practice_session_items WHERE learner_id = ? AND expression_id = ?")
+    .get(learnerId, row.expression_id);
+  if (inSession) return;
+  const practiced = db
+    .prepare("SELECT 1 FROM word_practice_events WHERE learner_id = ? AND expression_id = ?")
+    .get(learnerId, row.expression_id);
+  if (practiced) return;
+
+  // Still untouched intake: rebuild it from the corrected answer. "I use it"
+  // removes the fresh row so the word leaves My words and practice; any other
+  // answer replaces it so the initial practice selection follows the latest
+  // correction instead of the first tap.
+  db.prepare("DELETE FROM word_progress WHERE learner_id = ? AND normalized = ?").run(learnerId, normalized);
+  if (outcome.add) writeAnswer(db, learnerId, text, answer, iso);
 }
 
 // One Word check answer.

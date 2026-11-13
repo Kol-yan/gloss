@@ -2,7 +2,6 @@ import path from "node:path";
 import { mkdirSync } from "node:fs";
 import { test, expect, type Page } from "@playwright/test";
 import { joinAsNewLearner } from "./fixtures";
-import { createFixturePracticeClient } from "@/lib/practice-session-fixtures";
 
 async function shot(page: Page, name: string, size: string) {
   const dir = process.env.GLOSS_ONBOARDING_SHOTS;
@@ -10,7 +9,7 @@ async function shot(page: Page, name: string, size: string) {
     mkdirSync(dir, { recursive: true });
     await page.screenshot({ path: path.join(dir, `${size}-${name}.png`) });
   }
-  const fits = await page.locator(".onb-next").evaluate(el => {
+  const fits = await page.locator(".onb-next, .onb-back").last().evaluate(el => {
     const rect = el.getBoundingClientRect();
     return rect.bottom <= innerHeight && rect.right <= innerWidth;
   });
@@ -42,12 +41,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await page.getByRole("radio", { name: "Advanced" }).check();
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expect(page.getByRole("progressbar", { name: "Word check progress" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
+    // Choosing an answer submits it immediately and moves to the next card.
     for (let i = 0; i < 24; i++) {
       const response = page.waitForResponse(res => res.url().endsWith("/api/onboarding/word-check") && res.request().method() === "POST");
       if (i === 8) await shot(page, "03-word-check", size);
-      await page.getByRole("radio", { name: i < 12 ? "I know it but don't use it" : "I use it", exact: true }).check();
-      await page.getByRole("button", { name: "Next", exact: true }).click();
+      await page.getByRole("radio", { name: i < 12 ? "I know it but don't use it" : "I use it", exact: true }).click();
       expect((await response).status()).toBe(200);
     }
     await expect(page.getByRole("heading", { name: "Your starting words are ready" })).toBeVisible();
@@ -65,20 +63,6 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(page.locator(".word-line")).toHaveClass(/is-morphed/);
     await page.setViewportSize(viewport);
     await shot(page, "06-all-set", size);
-    const practice = createFixturePracticeClient("flow");
-    await page.route("**/api/practice/sessions", async route => {
-      const result = await practice.prepare({ requestId: crypto.randomUUID() });
-      if (result.ok) await route.fulfill({ json: result.data });
-    });
-    await page.route("**/api/practice/sessions/*/next", async route => {
-      const result = await practice.next("fixture");
-      if (result.ok) await route.fulfill({ json: result.data });
-    });
-    await page.route("**/api/practice/sessions/*", async route => {
-      if (route.request().url().endsWith("/next")) { await route.fallback(); return; }
-      const result = await practice.readiness("fixture");
-      if (result.ok) await route.fulfill({ json: result.data });
-    });
     await page.getByRole("button", { name: "Start first practice" }).click();
     await expect(page).toHaveURL("/practice");
     await expect(page.getByRole("region", { name: "Practice session", exact: true })).toBeVisible();
@@ -105,7 +89,7 @@ test("unsure uses B1, saved answers resume, and failures stay in place", async (
   expect((await chosen).postDataJSON()).toEqual({ level: "unsure" });
   await expect(page.getByRole("progressbar", { name: "Word check progress" })).toBeVisible();
   await page.keyboard.press("2");
-  await page.getByRole("button", { name: "Next", exact: true }).click();
+  // The keypress answers immediately; there is no Next button on this step.
   await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "1");
   await page.reload();
   await page.getByRole("button", { name: "Get started" }).click();
