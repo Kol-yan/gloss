@@ -30,6 +30,7 @@ vi.mock("@/server/practice/exercise-pool", async () => {
 import { GET as activeRoute } from "@/app/api/practice/sessions/route";
 import { login, installApp, db, seedExpression } from "./helpers/app";
 import { previewNextRound } from "@/server/practice/word-source";
+import { containsPhrase } from "@/server/practice/text";
 import {
   findActivePracticeSession,
   finishPracticeSession,
@@ -37,6 +38,7 @@ import {
   nextPracticeExercise,
   practiceSessionReadiness,
   preparePracticeSession,
+  recordPracticeFamiliarity,
   submitPracticeAnswer,
 } from "@/server/practice/sessions";
 
@@ -138,6 +140,64 @@ describe("practice resume", () => {
     expect(JSON.stringify(readiness)).not.toContain("careful");
   });
 
+  it.each([false, true])("keeps the meaning answer hidden when resuming stored hints (unsafe saved hints: %s)", (includeUnsafeHints) => {
+    const learner = login();
+    const sessionId = prepareTwoReady(learner);
+    const first = nextPracticeExercise(learner.learner.id, sessionId);
+    if (first.status !== "ready" || !first.exercise) throw new Error("expected a ready exercise");
+    const exerciseId = first.exercise.exerciseId;
+    const item = db().prepare(`SELECT expression_id, word_text, meaning FROM practice_session_items
+      WHERE id = ? AND learner_id = ? AND session_id = ?`)
+      .get(exerciseId, learner.learner.id, sessionId) as { expression_id: string; word_text: string; meaning: string };
+    const snapshot: Record<string, unknown> = {
+      id: crypto.randomUUID(),
+      expressionId: item.expression_id,
+      rung: 1,
+      sentence: `We can use ${item.word_text} in a sentence today.`,
+      prompt: "Choose the meaning of the expression.",
+      options: [item.meaning, "another meaning", "a third meaning", "a fourth meaning"],
+      answer: item.meaning,
+      hint: "A safe hint.",
+      example: `Here is an example with ${item.word_text} in context.`,
+    };
+    if (includeUnsafeHints) {
+      snapshot.hintSteps = [
+        "Origin: a stored note. Structure: a useful form.",
+        "Common phrases: a relevant phrase.",
+        `Meaning: ${item.meaning}`,
+      ];
+    }
+    db().prepare("UPDATE practice_session_items SET exercise_json = ? WHERE id = ? AND learner_id = ?")
+      .run(JSON.stringify(snapshot), exerciseId, learner.learner.id);
+
+    const resumed = nextPracticeExercise(learner.learner.id, sessionId);
+    expect(resumed.status).toBe("ready");
+    if (resumed.status !== "ready" || !resumed.exercise) throw new Error("expected the stored exercise to resume");
+    expect(resumed.exercise.exerciseId).toBe(exerciseId);
+    expect(resumed.exercise.taskType).toBe("meaning_recognition");
+
+    for (let level = 1; level <= 3; level += 1) {
+      const result = getPracticeHint(learner.learner.id, sessionId, exerciseId);
+      expect(result.level).toBe(level);
+      expect(containsPhrase(result.hint, item.meaning)).toBe(false);
+      expect(containsPhrase(result.hint, item.word_text)).toBe(false);
+    }
+  });
+
+  it("invalidates a resumable session when a snapshotted meaning changes", () => {
+    const learner = login();
+    const sessionId = prepareTwoReady(learner);
+    const item = db().prepare(`SELECT expression_id FROM practice_session_items
+      WHERE learner_id = ? AND session_id = ? ORDER BY ordinal LIMIT 1`)
+      .get(learner.learner.id, sessionId) as { expression_id: string };
+    db().prepare("UPDATE expressions SET meaning = 'a changed meaning' WHERE id = ? AND learner_id = ?")
+      .run(item.expression_id, learner.learner.id);
+
+    expect(findActivePracticeSession(learner.learner.id)).toBeNull();
+    expect(db().prepare("SELECT status FROM practice_sessions WHERE id = ? AND learner_id = ?")
+      .get(sessionId, learner.learner.id)).toEqual({ status: "failed" });
+  });
+
   it("keeps learners isolated on the active session lookup", async () => {
     const first = login();
     const second = login();
@@ -158,6 +218,44 @@ describe("practice resume", () => {
     const second = nextPracticeExercise(learner.learner.id, sessionId);
     expect(second.status).toBe("ready");
     if (second.status === "ready") expect(second.exercise?.exerciseId).toBe(exerciseId);
+  });
+
+  it("records first-sight familiarity after reveal and exposes it again on resume", () => {
+    const learner = login();
+    const sessionId = prepareTwoReady(learner);
+    const firstItem = db().prepare(`SELECT expression_id FROM practice_session_items
+      WHERE learner_id = ? AND session_id = ? ORDER BY ordinal LIMIT 1`).get(learner.learner.id, sessionId) as { expression_id: string };
+    db().prepare("UPDATE expressions SET familiarity = 'new' WHERE learner_id = ? AND id = ?")
+      .run(learner.learner.id, firstItem.expression_id);
+    db().prepare("UPDATE word_progress SET status = 'ready', word_check_answer = NULL WHERE learner_id = ? AND expression_id = ?")
+      .run(learner.learner.id, firstItem.expression_id);
+    const first = nextPracticeExercise(learner.learner.id, sessionId);
+    if (first.status !== "ready" || !first.exercise) throw new Error("expected a ready exercise");
+    expect(first.exercise.familiarityQuestion).toBe(true);
+
+    const answer = submitPracticeAnswer(learner.learner.id, sessionId, {
+      exerciseId: first.exercise.exerciseId,
+      answer: String((db().prepare("SELECT word_text FROM practice_session_items WHERE id = ? AND learner_id = ?")
+        .get(first.exercise.exerciseId, learner.learner.id) as { word_text: string }).word_text),
+      usedHint: false,
+    });
+    const resumed = nextPracticeExercise(learner.learner.id, sessionId);
+    expect(resumed.pendingFamiliarity).toMatchObject({
+      exercise: { exerciseId: first.exercise.exerciseId, familiarityQuestion: true },
+      answer: answer.answer,
+    });
+
+    const recorded = recordPracticeFamiliarity(learner.learner.id, sessionId, {
+      exerciseId: first.exercise.exerciseId,
+      rating: "know_not_using",
+    });
+    const repeated = recordPracticeFamiliarity(learner.learner.id, sessionId, {
+      exerciseId: first.exercise.exerciseId,
+      rating: "actively_using",
+    });
+    expect(recorded).toMatchObject({ rating: "know_not_using", recorded: true });
+    expect(repeated).toMatchObject({ rating: "know_not_using", recorded: true });
+    expect(nextPracticeExercise(learner.learner.id, sessionId).pendingFamiliarity).toBeNull();
   });
 
   it("preview writes nothing while finish keeps its own changes", () => {

@@ -269,13 +269,41 @@ export function findActivePracticeSession(
   deps: ServerDeps = {},
 ): Readiness | null {
   const db = deps.db ?? getDb();
-  const row = db.prepare(
-    `SELECT id FROM practice_sessions
-     WHERE learner_id = ? AND status IN ('preparing', 'ready')
-     ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-  ).get(learnerId) as Row | undefined;
-  if (!row) return null;
-  return practiceSessionReadiness(learnerId, String(row.id), deps);
+  const sessionId = immediate((tx) => {
+    const session = tx.prepare(
+      `SELECT id, total FROM practice_sessions
+       WHERE learner_id = ? AND status IN ('preparing', 'ready')
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    ).get(learnerId) as Row | undefined;
+    if (!session) return null;
+    const items = tx.prepare(`SELECT expression_id, word_text, meaning
+      FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
+      .all(learnerId, String(session.id)) as Array<{ expression_id: string; word_text: string; meaning: string }>;
+    const stale = items.length !== Number(session.total) || items.some((item) => {
+      const current = tx.prepare(`SELECT p.text, e.text AS expression_text, e.meaning AS expression_meaning
+        FROM word_progress p LEFT JOIN expressions e
+          ON e.id = p.expression_id AND e.learner_id = p.learner_id
+        WHERE p.learner_id = ? AND p.expression_id = ?`)
+        .get(learnerId, item.expression_id) as {
+          text: string; expression_text: string | null; expression_meaning: string | null;
+        } | undefined;
+      if (!current) return true;
+      const text = current.expression_text ?? current.text;
+      const meaning = current.expression_meaning ?? starterEntry(text)?.definition;
+      return text !== item.word_text || meaning !== item.meaning;
+    });
+    if (stale) {
+      tx.prepare(`UPDATE practice_session_items SET status = 'failed'
+        WHERE learner_id = ? AND session_id = ? AND status IN ('pending', 'generating', 'ready', 'issued')`)
+        .run(learnerId, String(session.id));
+      tx.prepare(`UPDATE practice_sessions SET status = 'failed'
+        WHERE id = ? AND learner_id = ? AND status IN ('preparing', 'ready')`)
+        .run(String(session.id), learnerId);
+      return null;
+    }
+    return String(session.id);
+  }, db);
+  return sessionId ? practiceSessionReadiness(learnerId, sessionId, deps) : null;
 }
 
 export function hasPreparationWork(learnerId: string, sessionId: string, db = getDb()): boolean {
