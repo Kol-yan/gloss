@@ -1,14 +1,19 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { cp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { Readable } from "node:stream";
 import {
-  isProcessGroupAtMemoryLimit,
+  buildRunExitCode,
+  classifyMemorySample,
   MEMORY_SAMPLE_MS,
   NODE_HEAP_LIMIT_MB,
   parseProcessGroupRssKb,
   PROCESS_GROUP_RSS_LIMIT_GIB,
+  serverRunExitCode,
+  type ProcessExitStatus,
+  type ProcessTerminationCause,
 } from "./local-memory";
 
 const HOST = "127.0.0.1";
@@ -54,13 +59,32 @@ function forwardRedacted(source: Readable | null, destination: NodeJS.WriteStrea
   });
 }
 
-function processGroupRssKb(groupId: number): number {
-  const result = spawnSync("ps", ["-A", "-o", "pgid=,rss="], { encoding: "utf8" });
-  if (result.error || result.status !== 0) {
-    throw new Error("Could not read the local build or server memory usage.");
-  }
-
-  return parseProcessGroupRssKb(result.stdout, groupId);
+/**
+ * The sample must not share the terminal's foreground process group: Ctrl+C
+ * would kill `ps` too and the watchdog would mistake that for its own failure.
+ * Keeping the sampler asynchronous also lets the signal handler run while the
+ * sample is in flight.
+ */
+function processGroupRssKb(groupId: number): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const ps = spawn("ps", ["-A", "-o", "pgid=,rss="], {
+      stdio: ["ignore", "pipe", "ignore"],
+      detached: process.platform !== "win32",
+    });
+    let output = "";
+    ps.stdout.setEncoding("utf8");
+    ps.stdout.on("data", (chunk: string) => {
+      output += chunk;
+    });
+    ps.once("error", reject);
+    ps.once("close", (code) => {
+      if (code !== 0) {
+        reject(new Error("Could not read the local build or server memory usage."));
+        return;
+      }
+      resolve(parseProcessGroupRssKb(output, groupId));
+    });
+  });
 }
 
 async function assertPortIsFree(): Promise<void> {
@@ -84,7 +108,7 @@ async function assertPortIsFree(): Promise<void> {
  * Ctrl+C and SIGTERM reach every child they spawn (next workers, npm) and no
  * orphan keeps the port or the CPU.
  */
-function runProcess(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<void> {
+export function runProcess(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<ProcessExitStatus> {
   const child = spawn(command, args, {
     cwd: ROOT,
     env,
@@ -94,7 +118,7 @@ function runProcess(command: string, args: string[], env: NodeJS.ProcessEnv): Pr
   forwardRedacted(child.stdout, process.stdout);
   forwardRedacted(child.stderr, process.stderr);
 
-  let terminationCause: "memory-limit" | "monitor-error" | undefined;
+  let terminationCause: ProcessTerminationCause | undefined;
   let terminationSent = false;
   let killTimer: NodeJS.Timeout | undefined;
   const forwardSignal = (signal: NodeJS.Signals) => {
@@ -137,19 +161,26 @@ function runProcess(command: string, args: string[], env: NodeJS.ProcessEnv): Pr
   };
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM"];
   for (const signal of signals) process.on(signal, forwardSignal);
+  let sampling = false;
   const memoryMonitor = setInterval(() => {
-    if (terminationSent || child.exitCode !== null || child.signalCode !== null || !child.pid) return;
-    try {
-      if (isProcessGroupAtMemoryLimit(processGroupRssKb(child.pid))) {
+    if (sampling || terminationSent || child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+    sampling = true;
+    const sample = processGroupRssKb(child.pid).then(
+      (rssKb) => classifyMemorySample({ rssKb }, terminationSent),
+      () => classifyMemorySample({ failed: true }, terminationSent),
+    );
+    void sample.then((action) => {
+      sampling = false;
+      if (action === "none" || terminationSent || child.exitCode !== null || child.signalCode !== null) return;
+      if (action === "memory-limit") {
         terminationCause = "memory-limit";
         console.error(`Local build or server reached the ${PROCESS_GROUP_RSS_LIMIT_GIB} GiB process-group RSS limit; stopping it.`);
-        forceStop();
+      } else {
+        terminationCause = "monitor-error";
+        console.error("Memory monitoring failed; stopping the local build or server.");
       }
-    } catch {
-      terminationCause = "monitor-error";
-      console.error("Memory monitoring failed; stopping the local build or server.");
       forceStop();
-    }
+    });
   }, MEMORY_SAMPLE_MS);
 
   return new Promise((resolve, reject) => {
@@ -164,13 +195,20 @@ function runProcess(command: string, args: string[], env: NodeJS.ProcessEnv): Pr
     });
     child.once("exit", (code, signal) => {
       cleanup();
-      if (terminationCause) process.exitCode = 1;
-      else if (signal === "SIGINT") process.exitCode = 0;
-      else if (signal) process.exitCode = 1;
-      else process.exitCode = code ?? 1;
-      resolve();
+      resolve({ code, signal, terminationCause });
     });
   });
+}
+
+export async function runBuildThenServer(
+  runBuild: () => Promise<ProcessExitStatus>,
+  prepareServer: () => Promise<void>,
+  runServer: () => Promise<ProcessExitStatus>,
+): Promise<number> {
+  const buildExitCode = buildRunExitCode(await runBuild());
+  if (buildExitCode !== 0) return buildExitCode;
+  await prepareServer();
+  return serverRunExitCode(await runServer());
 }
 
 function buildEnv(): NodeJS.ProcessEnv {
@@ -218,17 +256,21 @@ async function main(): Promise<void> {
   process.env.GLOSSY_PUBLIC_URL = LOCAL_URL;
   await assertPortIsFree();
   console.log(`Building gloss for ${LOCAL_URL}; a watchdog stops its process group at ${PROCESS_GROUP_RSS_LIMIT_GIB} GiB RSS.`);
-  await runProcess(process.execPath, [`--max-old-space-size=${NODE_HEAP_LIMIT_MB}`, NEXT_BIN, "build"], buildEnv());
-  if (process.exitCode) return;
-
-  await prepareStandalone();
-  // The build may take long enough for another process to take the port.
-  await assertPortIsFree();
-  console.log(`Starting gloss on ${LOCAL_URL}; a watchdog stops its process group at ${PROCESS_GROUP_RSS_LIMIT_GIB} GiB RSS. Press Ctrl+C to stop.`);
-  await runProcess(process.execPath, [`--max-old-space-size=${NODE_HEAP_LIMIT_MB}`, STANDALONE_SERVER], serverEnv());
+  process.exitCode = await runBuildThenServer(
+    () => runProcess(process.execPath, [`--max-old-space-size=${NODE_HEAP_LIMIT_MB}`, NEXT_BIN, "build"], buildEnv()),
+    prepareStandalone,
+    async () => {
+      // The build may take long enough for another process to take the port.
+      await assertPortIsFree();
+      console.log(`Starting gloss on ${LOCAL_URL}; a watchdog stops its process group at ${PROCESS_GROUP_RSS_LIMIT_GIB} GiB RSS. Press Ctrl+C to stop.`);
+      return runProcess(process.execPath, [`--max-old-space-size=${NODE_HEAP_LIMIT_MB}`, STANDALONE_SERVER], serverEnv());
+    },
+  );
 }
 
-main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : "Could not start gloss locally.");
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : "Could not start gloss locally.");
+    process.exitCode = 1;
+  });
+}
