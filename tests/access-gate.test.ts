@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { AccessFallbackBody, KeyEntryPanel } from "@/features/api/access-gate";
+import { AccessFallbackBody, KeyEntryPanel, TURNSTILE_ACCESS_LEDE } from "@/features/api/access-gate";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }) }));
 
@@ -34,5 +34,14 @@ describe("access fallback when the free guest path is unavailable", () => {
     }));
     expect(html).toContain("Continue with your own OpenRouter key");
     expect(html).toContain("OpenRouter key");
+  });
+
+  it("explains that configured security verification and a visitor key are both options", () => {
+    const html = renderToStaticMarkup(createElement(KeyEntryPanel, {
+      heading: props.heading,
+      lede: TURNSTILE_ACCESS_LEDE,
+    }));
+    expect(html).toContain("Complete the security check to use free guest access");
+    expect(html).toContain("continue with your own OpenRouter key");
   });
 });

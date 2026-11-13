@@ -7,6 +7,8 @@ import { ProviderKeyForm } from "@/components/provider-access";
 import { bootstrapGuestAccess } from "./client";
 import { useAccess } from "./use-access";
 
+export const TURNSTILE_ACCESS_LEDE = "Complete the security check to use free guest access, or continue with your own OpenRouter key.";
+
 // Shown when the free guest enrollment is not available: the visitor can enter
 // an OpenRouter key in place and continue, instead of reaching a dead end that
 // only points at Settings.
@@ -51,11 +53,15 @@ export function AccessFallback({ heading, lede, loadingLabel, nextHref = "/onboa
   const router = useRouter();
   const { session } = useAccess();
   const [unavailable, setUnavailable] = useState(false);
+  const [turnstileConfigured, setTurnstileConfigured] = useState(false);
 
   useEffect(() => {
     let active = true;
     void bootstrapGuestAccess().then((result) => {
-      if (active && result.kind !== "ready") setUnavailable(true);
+      if (active && result.kind !== "ready") {
+        setUnavailable(true);
+        setTurnstileConfigured(result.kind === "turnstile");
+      }
     });
     return () => { active = false; };
   }, []);
@@ -68,7 +74,7 @@ export function AccessFallback({ heading, lede, loadingLabel, nextHref = "/onboa
     <AccessFallbackBody
       unavailable={unavailable}
       heading={heading}
-      lede={lede}
+      lede={turnstileConfigured ? TURNSTILE_ACCESS_LEDE : lede}
       loadingLabel={loadingLabel}
       onReady={() => router.replace(nextHref)}
     />

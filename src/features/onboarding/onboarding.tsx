@@ -7,7 +7,7 @@ import { BrandLockup, BrandName, BrandedText } from "@/components/brand";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { useAccess } from "@/features/api/use-access";
 import { bootstrapGuestAccess } from "@/features/api/client";
-import { KeyEntryPanel } from "@/features/api/access-gate";
+import { KeyEntryPanel, TURNSTILE_ACCESS_LEDE } from "@/features/api/access-gate";
 import { ONBOARDING_LEVEL_GROUP_LIST, type OnboardingLevelGroup, type WordCheckAnswer, type WordCheckResponse } from "@/shared/contracts";
 import { onboardingClient, type OnboardingClient } from "./client";
 import { nextCardIndex } from "./word-check-flow";
@@ -30,6 +30,7 @@ const TITLES: Record<OnboardingStep, string> = {
 export function OnboardingSignIn() {
   const router = useRouter();
   const [unavailable, setUnavailable] = useState(false);
+  const [turnstileConfigured, setTurnstileConfigured] = useState(false);
   const { session } = useAccess();
   useEffect(() => { if (session) router.refresh(); }, [session, router]);
   useEffect(() => {
@@ -41,7 +42,10 @@ export function OnboardingSignIn() {
       // page still offers the own-key form meanwhile so no-invite visitors are
       // never stuck on loading. The server still requires the token for guest
       // enrollment.
-      else setUnavailable(true);
+      else {
+        setUnavailable(true);
+        setTurnstileConfigured(result.kind === "turnstile");
+      }
     });
     return () => { active = false; };
   }, [router]);
@@ -51,7 +55,9 @@ export function OnboardingSignIn() {
       {unavailable
         ? <KeyEntryPanel
             heading="Continue with your own OpenRouter key"
-            lede="Free guest access is unavailable right now. Add your own OpenRouter key to start the word check."
+            lede={turnstileConfigured
+              ? TURNSTILE_ACCESS_LEDE
+              : "Free guest access is unavailable right now. Add your own OpenRouter key to start the word check."}
             onReady={() => router.refresh()}
           />
         : <h1>Getting your workspace ready…</h1>}

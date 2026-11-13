@@ -391,12 +391,16 @@ test("configured Turnstile still offers own-key entry on practice words onboardi
       return route.continue();
     });
     const ownKeyHeading = page.getByRole("heading", { name: "Continue with your own OpenRouter key" });
+    const turnstileCopy = page.getByText("Complete the security check to use free guest access, or continue with your own OpenRouter key.");
     await page.goto("/practice");
     await expect(ownKeyHeading).toBeVisible();
+    await expect(turnstileCopy).toBeVisible();
     await page.goto("/words");
     await expect(ownKeyHeading).toBeVisible();
+    await expect(turnstileCopy).toBeVisible();
     await page.goto("/onboarding");
     await expect(ownKeyHeading).toBeVisible();
+    await expect(turnstileCopy).toBeVisible();
     expect(guestPosts).toBe(0);
 
     // A successful own-key enrollment reaches onboarding (real BYOK session).
@@ -404,6 +408,7 @@ test("configured Turnstile still offers own-key entry on practice words onboardi
     await page.getByLabel("OpenRouter key").fill(VISITOR_KEY);
     await page.getByRole("button", { name: "Start with my key" }).click();
     await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
+    expect(guestPosts).toBe(0);
     await expectNoRawErrorText(page);
     expect(errors).toEqual([]);
   } finally {
