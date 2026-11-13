@@ -15,6 +15,7 @@ import { starterSet } from "../starter";
 import type { StarterEntry } from "../starter/entries";
 import { learnerLevel } from "../onboarding/word-check";
 import { entryRung, estimateBand, normalizeWord, wordCheckOutcome, type WordCheckAnswer } from "./intake";
+import { readIndependentUseEvents } from "../journal";
 import { recordAnswer, applyRealUse, productiveAfterAnswer, applyReaction, comebackAfter } from "./rules";
 import { dailyLearnAllowance, isBrandNew, pickWords } from "./scheduler";
 import {
@@ -252,38 +253,23 @@ interface RealUseFact {
 function realUseFacts(db: DatabaseSync, learnerId: string, words: readonly StoredWord[], now: Date): Map<string, RealUseFact> {
   if (!words.length) return new Map();
   const wanted = new Set(words.map((word) => word.normalized));
-  const rows = db
-    .prepare(
-      `SELECT e.document_id, e.created_at,
-              COALESCE(x.text, p.text) AS text
-       FROM evidence_events e
-       LEFT JOIN expressions x ON x.id = e.expression_id AND x.learner_id = e.learner_id
-       LEFT JOIN word_progress p ON p.expression_id = e.expression_id AND p.learner_id = e.learner_id
-       WHERE e.learner_id = ? AND e.kind = 'independent_writing'
-         AND e.document_id IS NOT NULL AND e.created_at <= ?
-       ORDER BY e.created_at, e.rowid`,
-    )
-    .all(learnerId, now.toISOString()) as unknown as {
-    document_id: string;
-    created_at: string;
-    text: string | null;
-  }[];
+  // Writing and speech are read through the same journal helper, so both
+  // kinds advance a word identically. Document ids are namespaced per kind.
+  const rows = readIndependentUseEvents(db, learnerId, { until: now });
   const grouped = new Map<string, Map<string, RealUseDocument>>();
   const boundaries = new Map<string, { firstAt: string; lastAt: string }>();
   for (const row of rows) {
-    if (!row.text) continue;
-    const normalized = normalizeWord(row.text);
-    if (!wanted.has(normalized)) continue;
-    const at = Date.parse(row.created_at);
+    if (!wanted.has(row.normalizedText)) continue;
+    const at = Date.parse(row.createdAt);
     if (!Number.isFinite(at)) continue;
     const createdAt = new Date(at).toISOString();
-    const documents = grouped.get(normalized) ?? new Map<string, RealUseDocument>();
-    const current = documents.get(row.document_id);
-    if (!current) documents.set(row.document_id, { documentId: row.document_id, firstAt: createdAt, lastAt: createdAt });
+    const documents = grouped.get(row.normalizedText) ?? new Map<string, RealUseDocument>();
+    const current = documents.get(row.documentId);
+    if (!current) documents.set(row.documentId, { documentId: row.documentId, firstAt: createdAt, lastAt: createdAt });
     else current.lastAt = createdAt;
-    grouped.set(normalized, documents);
-    const boundary = boundaries.get(normalized);
-    if (!boundary) boundaries.set(normalized, { firstAt: createdAt, lastAt: createdAt });
+    grouped.set(row.normalizedText, documents);
+    const boundary = boundaries.get(row.normalizedText);
+    if (!boundary) boundaries.set(row.normalizedText, { firstAt: createdAt, lastAt: createdAt });
     else boundary.lastAt = createdAt;
   }
   const facts = new Map<string, RealUseFact>();

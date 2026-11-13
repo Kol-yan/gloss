@@ -112,6 +112,9 @@ interface StreamState {
   closeQueued: boolean;
   finalReceived: boolean;
   pendingFinalText: string | null;
+  // Raw transcript held only until the final response has been sent, then
+  // taken by the deferred evidence callback. Cancellation clears it.
+  evidenceText: string | null;
   finalEventId: number | null;
   nextEventId: number;
   events: SpeechStreamEvent[];
@@ -262,6 +265,7 @@ export async function startSpeechStream(
     closeQueued: false,
     finalReceived: false,
     pendingFinalText: null,
+    evidenceText: null,
     finalEventId: null,
     nextEventId: 0,
     events: [],
@@ -475,6 +479,7 @@ export async function cancelSpeechStream(
   if (state.status !== "cancelled") {
     state.status = "cancelled";
     state.events = [];
+    state.evidenceText = null;
     state.finalEventId = null;
     stopTimers(state);
     state.connection?.close();
@@ -484,6 +489,22 @@ export async function cancelSpeechStream(
     scheduleRetention(state);
   }
   return { status: "cancelled" };
+}
+
+// The final event has been delivered to the client. Take its raw transcript
+// once for deferred journaling. A cancelled, errored or reclaimed stream
+// yields nothing, and a replay after the first take yields nothing.
+export function takeSpeechEvidence(
+  sessionId: string,
+  learner: Learner,
+  fingerprint: string,
+): { rawText: string; documentId: string } | null {
+  const state = getRegistry().byId.get(sessionId);
+  if (!state || state.learnerId !== learner.id || state.sessionFingerprint !== fingerprint) return null;
+  if (state.status !== "final" || !state.evidenceText) return null;
+  const rawText = state.evidenceText;
+  state.evidenceText = null;
+  return { rawText, documentId: `speech:${state.recordingId}` };
 }
 
 export function installSpeechStreamTestRuntime(options: {
@@ -715,6 +736,7 @@ async function emitFinalTranscript(state: StreamState): Promise<void> {
   };
   state.events = state.events.filter((item) => item.type !== "Partial");
   appendExistingEvent(state, finalEvent);
+  state.evidenceText = rawText;
   state.finalEventId = finalEvent.id;
   scheduleRetention(state);
 }
@@ -771,6 +793,7 @@ async function failStream(
     return;
   }
   state.status = "error";
+  state.evidenceText = null;
   stopActiveTimers(state);
   state.connection?.close();
   markReservationsUnknown(state);
@@ -1000,6 +1023,7 @@ function quotaProfileFor(state: StreamState): Learner["quotaProfile"] {
 
 function removeState(registry: StreamRegistry, state: StreamState): void {
   stopTimers(state);
+  state.evidenceText = null;
   registry.byId.delete(state.sessionId);
   registry.byRecording.delete(`${state.learnerId}:${state.recordingId}`);
   notifyWaiters(state);

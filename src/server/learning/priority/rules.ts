@@ -170,7 +170,7 @@ export interface RealUseOutcome {
   realUseLastAt: string | null;
 }
 
-// Record one independent real-writing event. A later event counts only on a
+// Record one independent writing or speech event. A later event counts only on a
 // different UTC day and at least the configured gap after the last accepted
 // use. The caller deduplicates documents before applying this rule.
 export function applyRealUse(word: StoredWord, now: Date): RealUseOutcome {

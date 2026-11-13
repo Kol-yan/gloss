@@ -328,7 +328,13 @@ export const Evaluation = z.object({
 export type Evaluation = z.infer<typeof Evaluation>;
 
 // GET /api/expressions
-export const HistoryEntryKind = z.enum(["assisted_use", "written_attempt", "spoken_attempt", "independent_writing"]);
+export const HistoryEntryKind = z.enum([
+  "assisted_use",
+  "written_attempt",
+  "spoken_attempt",
+  "independent_writing",
+  "independent_speaking",
+]);
 export type HistoryEntryKind = z.infer<typeof HistoryEntryKind>;
 
 export const HistoryEntry = z.object({
@@ -497,8 +503,8 @@ export type SessionSlot = z.infer<typeof SessionSlot>;
 export const FrequencyBand = z.enum(["core", "common", "uncommon", "rare"]);
 export type FrequencyBand = z.infer<typeof FrequencyBand>;
 
-// Reactions in the answer view. "already_know" retires a word to Active with a
-// rare check, "not_relevant" hides it, "too_hard" moves it down the ladder.
+// Reactions are self-reports: "already_know" moves a word to Ready, while
+// "not_relevant" hides it and "too_hard" moves it down the ladder.
 export const WordReaction = z.enum(["already_know", "too_easy", "not_relevant", "too_hard"]);
 export type WordReaction = z.infer<typeof WordReaction>;
 

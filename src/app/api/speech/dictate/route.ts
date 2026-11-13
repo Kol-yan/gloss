@@ -1,7 +1,9 @@
 import { DictationResponse } from "@/shared/contracts";
+import { scheduleAfterResponse } from "@/server/after-response";
 import { requireLearner } from "@/server/auth/request";
 import { BodyTooLargeError, readBoundedBody } from "@/server/bounded-body";
 import { dictate } from "@/server/dictation/service";
+import { recordSpeechEvidence } from "@/server/learning/service";
 import { errorResponse, jsonError, jsonOk } from "@/server/http";
 import { providerAccessFromRequest } from "@/server/models/access";
 import { MAX_WAV_BYTES } from "@/server/practice/wav";
@@ -36,9 +38,30 @@ export async function POST(request: Request) {
       return jsonError("invalid_request");
     }
 
-    return jsonOk(DictationResponse.parse(await dictate(learner, audio, {
+    const result = await dictate(learner, audio, {
       providerAccess: providerAccessFromRequest(request, learner),
-    })));
+    });
+    // Validate the public shape before registering deferred work, so an
+    // invalid response can never leave evidence behind.
+    const response = DictationResponse.parse(result);
+    const evidence = result.evidence;
+    // Journal only after the learner has their text. The callback re-reads the
+    // authenticated learner, requires the same identity, skips an aborted
+    // request, and swallows every failure: evidence work cannot delay or break
+    // dictation.
+    if (evidence && !request.signal.aborted) {
+      scheduleAfterResponse(async () => {
+        try {
+          if (request.signal.aborted) return;
+          const current = await requireLearner();
+          if (current.id !== learner.id) return;
+          recordSpeechEvidence(current, evidence);
+        } catch {
+          // Never surface evidence failures or log transcript content.
+        }
+      });
+    }
+    return jsonOk(response);
   } catch (error) {
     return errorResponse(error);
   }

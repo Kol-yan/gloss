@@ -1,3 +1,4 @@
+import { scheduleAfterResponse } from "@/server/after-response";
 import { requireLearner } from "@/server/auth/request";
 import { jsonError, jsonOk } from "@/server/http";
 import {
@@ -5,7 +6,9 @@ import {
   requestHasAllowedOrigin,
   sessionFingerprintFromRequest,
   speechStreamErrorResponse,
+  takeSpeechEvidence,
 } from "@/server/dictation/stream";
+import { recordSpeechEvidence } from "@/server/learning/service";
 
 export async function GET(
   request: Request,
@@ -20,14 +23,31 @@ export async function GET(
     const after = readQueryInteger(url.searchParams.get("after"), 0);
     const waitMs = readQueryInteger(url.searchParams.get("waitMs"), 20_000);
     if (after === null || waitMs === null) return jsonError("invalid_request");
-    return jsonOk(await pollSpeechStreamEvents(
+    const result = await pollSpeechStreamEvents(
       sessionId,
       learner,
       fingerprint,
       after,
       waitMs,
       request.signal,
-    ));
+    );
+    // The desktop client stops polling as soon as it sees Final, so this
+    // response (not a later acknowledgement) is the delivery point. Journal
+    // only after it has been sent; a replay finds nothing left to take.
+    if (result.events.some((event) => event.type === "Final") && !request.signal.aborted) {
+      scheduleAfterResponse(async () => {
+        try {
+          if (request.signal.aborted) return;
+          const current = await requireLearner();
+          if (current.id !== learner.id) return;
+          const evidence = takeSpeechEvidence(sessionId, current, fingerprint);
+          if (evidence) recordSpeechEvidence(current, evidence);
+        } catch {
+          // Evidence must never affect the delivered transcript.
+        }
+      });
+    }
+    return jsonOk(result);
   } catch (error) {
     return speechStreamErrorResponse(error);
   }

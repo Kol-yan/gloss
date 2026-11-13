@@ -15,7 +15,7 @@ import {
   wordEngineCounts,
 } from "@/server/learning/priority";
 import { recordPracticeReaction } from "@/server/learning/priority/engine";
-import { recordWriting } from "@/server/learning/service";
+import { recordSpeechEvidence, recordWriting } from "@/server/learning/service";
 import { preparePracticeSession } from "@/server/practice/sessions";
 import type { Learner } from "@/server/auth/sessions";
 import { createTempDb, insertLearner, type TempDb } from "./helpers/db";
@@ -137,6 +137,7 @@ describe("word engine migrations", () => {
         "0017_budget_hardening.sql",
         "0018_onboarding_completion.sql",
         "0019_guest_enrollment_source.sql",
+        "0020_speech_evidence.sql",
       ]);
       expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toEqual(before);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -199,6 +200,7 @@ describe("word engine migrations", () => {
         "0017_budget_hardening.sql",
         "0018_onboarding_completion.sql",
         "0019_guest_enrollment_source.sql",
+        "0020_speech_evidence.sql",
       ]);
       const picked = pickSessionWords("old", 8, { db, now: NOW });
       expect(picked.some((word) => word.expressionId === "expression")).toBe(false);
@@ -211,6 +213,77 @@ describe("word engine migrations", () => {
         next_at: "2026-11-18T09:00:00.000Z",
       });
       expect(learner).toBeTruthy();
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves existing evidence through the speech migration", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "glossy-speech-migration-"));
+    const oldMigrations = path.join(dir, "m");
+    mkdirSync(oldMigrations);
+    const source = defaultMigrationsDir();
+    for (const file of readdirSync(source).filter((name) => /^00(?:0[1-9]|1[0-9])_.*\.sql$/.test(name))) {
+      copyFileSync(path.join(source, file), path.join(oldMigrations, file));
+    }
+    const db = new DatabaseSync(path.join(dir, "existing.db"));
+    db.exec("PRAGMA foreign_keys = ON");
+    try {
+      migrate(db, oldMigrations);
+      const learner = insertLearner(db);
+      const iso = NOW.toISOString();
+      db.prepare(
+        `INSERT INTO check_runs (id, learner_id, request_id, text_hash, text_length, provider, model, status, created_at)
+         VALUES ('run', ?, 'request', 'h', 1, 'openrouter', 'model', 'ok', ?)`,
+      ).run(learner, iso);
+      db.prepare(
+        `INSERT INTO suggestions (id, check_run_id, learner_id, start, end, original, replacement, category, reason, meaning, meaning_change, status)
+         VALUES ('sug', 'run', ?, 0, 1, 'x', 'bottleneck', 'expression', 'A fit.', 'A delay.', 0, 'accepted')`,
+      ).run(learner);
+      db.prepare(
+        `INSERT INTO expressions (id, learner_id, suggestion_id, text, meaning, familiarity, created_at)
+         VALUES ('expression', ?, 'sug', 'bottleneck', 'A delay.', 'new', ?)`,
+      ).run(learner, iso);
+      const insert = db.prepare(
+        `INSERT INTO evidence_events
+           (id, learner_id, expression_id, attempt_id, kind, verdict, cue, hint_used, transcript_edited, created_at, document_id)
+         VALUES (?, ?, 'expression', NULL, ?, ?, NULL, 0, 0, ?, ?)`,
+      );
+      insert.run("writing", learner, "independent_writing", null, iso, "writing-doc");
+      insert.run("assisted", learner, "assisted_use", null, iso, null);
+      insert.run("written", learner, "written_attempt", "used_well", iso, null);
+
+      expect(migrate(db, source)).toContain("0020_speech_evidence.sql");
+      expect(
+        db.prepare("SELECT id, kind, document_id FROM evidence_events WHERE learner_id = ? ORDER BY id").all(learner),
+      ).toEqual([
+        { id: "assisted", kind: "assisted_use", document_id: null },
+        { id: "writing", kind: "independent_writing", document_id: "writing-doc" },
+        { id: "written", kind: "written_attempt", document_id: null },
+      ]);
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      const indexes = db.prepare("PRAGMA index_list('evidence_events')").all() as { name: string }[];
+      expect(indexes.map((index) => index.name)).toEqual(expect.arrayContaining([
+        "independent_writing_document_idx",
+        "independent_speaking_document_idx",
+      ]));
+
+      const speak = db.prepare(
+        `INSERT OR IGNORE INTO evidence_events
+           (id, learner_id, expression_id, kind, created_at, document_id)
+         VALUES (?, ?, 'expression', 'independent_speaking', ?, ?)`,
+      );
+      expect(Number(speak.run("speaking", learner, iso, "speech:one").changes)).toBe(1);
+      expect(Number(speak.run("speaking-replay", learner, iso, "speech:one").changes)).toBe(0);
+      expect(() => db.prepare(
+        `INSERT INTO evidence_events (id, learner_id, expression_id, kind, verdict, created_at, document_id)
+         VALUES ('bad-verdict', ?, 'expression', 'independent_speaking', 'used_well', ?, 'speech:two')`,
+      ).run(learner, iso)).toThrow();
+      expect(() => db.prepare(
+        `INSERT INTO evidence_events (id, learner_id, expression_id, kind, created_at)
+         VALUES ('no-document', ?, 'expression', 'independent_speaking', ?)`,
+      ).run(learner, iso)).toThrow();
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -614,6 +687,49 @@ describe("real use", () => {
         .prepare("SELECT status, real_use_count, real_use_documents, real_use_days FROM word_progress WHERE expression_id = 'expr'")
         .get(),
     ).toEqual({ status: "active", real_use_count: 2, real_use_documents: 2, real_use_days: 2 });
+  });
+
+  it("reads dictated evidence on the same path as writing", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    addExpression(temp.db, learner, "expr", "bottleneck");
+    recordWriting(
+      learnerRow(learner),
+      { text: "The bottleneck slows us down.", documentId: "writing-one", assistedRanges: [] },
+      { db: temp.db, now: new Date("2026-11-01T09:00:00.000Z") },
+    );
+    recordSpeechEvidence(
+      learnerRow(learner),
+      { rawText: "The bottleneck in our work means we need more time.", documentId: "speech:one" },
+      { db: temp.db, now: NOW },
+    );
+    pickSessionWords(learner, 8, { db: temp.db, now: NOW });
+    expect(
+      temp.db
+        .prepare("SELECT status, real_use_count, real_use_documents, real_use_days FROM word_progress WHERE expression_id = 'expr'")
+        .get(),
+    ).toEqual({ status: "active", real_use_count: 2, real_use_documents: 2, real_use_days: 2 });
+  });
+
+  it("does not let a speech document collide with a writing document", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    addExpression(temp.db, learner, "expr", "bottleneck");
+    recordWriting(
+      learnerRow(learner),
+      { text: "The bottleneck slows us down.", documentId: "shared-document", assistedRanges: [] },
+      { db: temp.db, now: NOW },
+    );
+    recordSpeechEvidence(
+      learnerRow(learner),
+      { rawText: "The bottleneck in our work means we need more time.", documentId: "speech:one" },
+      { db: temp.db, now: NOW },
+    );
+    pickSessionWords(learner, 8, { db: temp.db, now: NOW });
+    // Two documents on one UTC day: both are kept, but only one use day.
+    expect(temp.db.prepare(
+      "SELECT status, real_use_count, real_use_documents, real_use_days FROM word_progress WHERE expression_id = 'expr'",
+    ).get()).toEqual({ status: "ready", real_use_count: 1, real_use_documents: 2, real_use_days: 1 });
   });
 
   it("keeps two same-day writing documents Ready until spaced evidence arrives", () => {

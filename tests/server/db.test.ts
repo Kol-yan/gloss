@@ -84,6 +84,7 @@ describe("openDatabase", () => {
       "0017_budget_hardening.sql",
       "0018_onboarding_completion.sql",
       "0019_guest_enrollment_source.sql",
+      "0020_speech_evidence.sql",
     ]);
     const again = openDatabase(temp.path);
     expect(migrate(again)).toEqual([]);
@@ -102,7 +103,7 @@ describe("openDatabase", () => {
     try {
       migrate(db, oldMigrations);
       db.exec("INSERT INTO guest_enrollments (id, ip_hash, created_at) VALUES ('old-guest', 'network-hash', '2026-11-04T12:00:00.000Z')");
-      expect(migrate(db, source)).toEqual(["0019_guest_enrollment_source.sql"]);
+      expect(migrate(db, source)).toEqual(["0019_guest_enrollment_source.sql", "0020_speech_evidence.sql"]);
       expect(db.prepare("SELECT * FROM guest_enrollments").get()).toEqual({
         id: "old-guest", ip_hash: "network-hash", created_at: "2026-11-04T12:00:00.000Z", source: "web",
       });
@@ -158,6 +159,7 @@ describe("openDatabase", () => {
         "0017_budget_hardening.sql",
         "0018_onboarding_completion.sql",
         "0019_guest_enrollment_source.sql",
+        "0020_speech_evidence.sql",
       ]);
       expect(db.prepare("SELECT * FROM evidence_events WHERE id = 'old'").get()).toEqual({ ...before, document_id: null });
       db.exec(`INSERT INTO evidence_events (id, learner_id, expression_id, kind, document_id, created_at)
@@ -217,7 +219,7 @@ describe("openDatabase", () => {
       const practiceBefore = db.prepare("SELECT * FROM practice_sessions WHERE id = 'practice'").get();
       const itemBefore = db.prepare("SELECT * FROM practice_session_items WHERE id = 'practice-item'").get();
 
-      expect(migrate(db, source)).toEqual(["0016_guest_access.sql", "0017_budget_hardening.sql", "0018_onboarding_completion.sql", "0019_guest_enrollment_source.sql"]);
+      expect(migrate(db, source)).toEqual(["0016_guest_access.sql", "0017_budget_hardening.sql", "0018_onboarding_completion.sql", "0019_guest_enrollment_source.sql", "0020_speech_evidence.sql"]);
       const learnerColumnsAfter = db.prepare("PRAGMA table_info(learners)").all() as { name: string }[];
       expect(learnerColumnsAfter.slice(0, learnerColumnsBefore.length)).toEqual(learnerColumnsBefore);
       expect(learnerColumnsAfter.map((column) => column.name)).toContain("onboarding_completed_at");
@@ -307,6 +309,7 @@ describe("openDatabase", () => {
         "0017_budget_hardening.sql",
         "0018_onboarding_completion.sql",
         "0019_guest_enrollment_source.sql",
+        "0020_speech_evidence.sql",
       ]);
 
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'run-old'").get() as Record<string, unknown>;
@@ -405,6 +408,7 @@ describe("openDatabase", () => {
         "0017_budget_hardening.sql",
         "0018_onboarding_completion.sql",
         "0019_guest_enrollment_source.sql",
+        "0020_speech_evidence.sql",
       ]);
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'pre-routing-run'").get() as Record<string, unknown>;
       expect(row).toMatchObject({

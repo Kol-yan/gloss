@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { installAfterResponseForTests, type AfterResponseTask } from "@/server/after-response";
 import { getSessionCookieName } from "@/server/auth/sessions";
 import { endSession, switchSessionToByok } from "@/server/auth/byok";
 import { createGuestSession } from "@/server/auth/guest";
@@ -22,7 +23,7 @@ import { POST as audioRoute } from "@/app/api/speech/stream/[sessionId]/audio/ro
 import { GET as eventsRoute } from "@/app/api/speech/stream/[sessionId]/events/route";
 import { POST as stopRoute } from "@/app/api/speech/stream/[sessionId]/stop/route";
 import { POST as cancelRoute } from "@/app/api/speech/stream/[sessionId]/cancel/route";
-import { db, installApp, login, session } from "./helpers/app";
+import { db, installApp, login, seedExpression, session } from "./helpers/app";
 import { openMetaRealtimeSession } from "@/server/models/meta-realtime-asr";
 
 installApp();
@@ -127,6 +128,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  installAfterResponseForTests();
   resetSpeechStreamRegistry();
 });
 
@@ -764,5 +766,149 @@ describe("realtime speech stream bridge", () => {
       if (previousKey === undefined) delete process.env.META_API_KEY;
       else process.env.META_API_KEY = previousKey;
     }
+  });
+
+  it("journals the delivered final once and not after cancellation", async () => {
+    const tasks: AfterResponseTask[] = [];
+    installAfterResponseForTests((task) => tasks.push(task));
+    const { learner } = login("owner");
+    const { expressionId } = seedExpression(learner.id, { text: "move the meeting" });
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId, recordingId } = await response.json();
+    mono = 1_000;
+    await sendAudio(sessionId, 0, new Uint8Array(1024));
+    await stop(sessionId, 0);
+    await waitFor(() => sockets[0]!.readyState === 3);
+    await waitFor(() => reservationRows(learner.id).some((row) => row.status === "settled"));
+
+    const first = await (await poll(sessionId)).json();
+    const finalEvent = first.events.at(-1);
+    expect(finalEvent).toMatchObject({ type: "Final", rawText: "we need to move the meeting" });
+    // The response is ready and the journal work is still only queued.
+    expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 0 });
+    expect(tasks).toHaveLength(1);
+
+    await tasks.shift()!();
+    expect(db().prepare("SELECT kind, document_id FROM evidence_events WHERE learner_id = ?").all(learner.id)).toEqual([
+      { kind: "independent_speaking", document_id: `speech:${recordingId}` },
+    ]);
+    expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ? AND expression_id = ?").get(learner.id, expressionId)).toEqual({ n: 1 });
+
+    // A replay of the same final response schedules nothing new.
+    const replay = await (await poll(sessionId, finalEvent.id)).json();
+    expect(replay.events).toEqual([]);
+    expect(tasks).toHaveLength(0);
+    expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 1 });
+  });
+
+  it("does not journal twice when the same original cursor delivers the Final again", async () => {
+    const tasks: AfterResponseTask[] = [];
+    installAfterResponseForTests((task) => tasks.push(task));
+    const { learner } = login("owner");
+    seedExpression(learner.id, { text: "move the meeting" });
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await response.json();
+    mono = 1_000;
+    await sendAudio(sessionId, 0, new Uint8Array(1024));
+    await stop(sessionId, 0);
+    await waitFor(() => sockets[0]!.readyState === 3);
+    await waitFor(() => reservationRows(learner.id).some((row) => row.status === "settled"));
+
+    const first = await (await poll(sessionId)).json();
+    expect(first.events.at(-1).type).toBe("Final");
+    expect(tasks).toHaveLength(1);
+    await tasks.shift()!();
+    expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 1 });
+
+    // An unchanged cursor is not an acknowledgement: the response still
+    // carries Final, but the evidence was taken only once.
+    const replay = await (await poll(sessionId)).json();
+    expect(replay.events.at(-1).type).toBe("Final");
+    expect(tasks).toHaveLength(1);
+    await tasks.shift()!();
+    expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 1 });
+  });
+
+  it("swallows an evidence write failure after delivering the Final", async () => {
+    const tasks: AfterResponseTask[] = [];
+    installAfterResponseForTests((task) => tasks.push(task));
+    const { learner } = login("owner");
+    seedExpression(learner.id, { text: "move the meeting" });
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await response.json();
+    mono = 1_000;
+    await sendAudio(sessionId, 0, new Uint8Array(1024));
+    await stop(sessionId, 0);
+    await waitFor(() => sockets[0]!.readyState === 3);
+    await waitFor(() => reservationRows(learner.id).some((row) => row.status === "settled"));
+
+    const final = await (await poll(sessionId)).json();
+    expect(final.events.at(-1)).toMatchObject({ type: "Final", rawText: "we need to move the meeting" });
+    expect(tasks).toHaveLength(1);
+
+    db().exec(
+      "CREATE TEMP TRIGGER evidence_write_fails BEFORE INSERT ON evidence_events " +
+      "WHEN NEW.kind = 'independent_speaking' BEGIN SELECT RAISE(ABORT, 'journal down'); END",
+    );
+    try {
+      await expect(tasks.shift()!()).resolves.toBeUndefined();
+    } finally {
+      db().exec("DROP TRIGGER IF EXISTS evidence_write_fails");
+    }
+    expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 0 });
+  });
+
+  it("journals nothing for non-English or clean-up-only stream finals", async () => {
+    const tasks: AfterResponseTask[] = [];
+    installAfterResponseForTests((task) => tasks.push(task));
+    const { learner } = login("owner");
+    seedExpression(learner.id, { text: "reunion" });
+    seedExpression(learner.id, { text: "next friday" });
+
+    plan.finalText = "Hola, necesito mover la reunion para el viernes.";
+    const first = await start(startInput({ maxDurationSeconds: 1800 }));
+    const firstSession = await first.json();
+    mono = 1_000;
+    await sendAudio(firstSession.sessionId, 0, new Uint8Array(1024));
+    await stop(firstSession.sessionId, 0);
+    await waitFor(() => sockets[0]!.readyState === 3);
+    const spanish = await (await poll(firstSession.sessionId)).json();
+    expect(spanish.events.at(-1).type).toBe("Final");
+    await tasks.shift()!();
+    expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 0 });
+
+    plan.finalText = "we move the meeting to friday";
+    cleanFinal.mockResolvedValue("So we need to move the meeting to next Friday.");
+    const second = await start(startInput({ maxDurationSeconds: 1800 }));
+    const secondSession = await second.json();
+    mono = 1_000;
+    await sendAudio(secondSession.sessionId, 0, new Uint8Array(1024));
+    await stop(secondSession.sessionId, 0);
+    await waitFor(() => sockets[1]!.readyState === 3);
+    const cleanedOnly = await (await poll(secondSession.sessionId)).json();
+    expect(cleanedOnly.events.at(-1)).toMatchObject({ type: "Final", rawText: "we move the meeting to friday" });
+    await tasks.shift()!();
+    expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 0 });
+  });
+
+  it("skips journaling when the stream is cancelled before the deferred write", async () => {
+    const tasks: AfterResponseTask[] = [];
+    installAfterResponseForTests((task) => tasks.push(task));
+    const { learner } = login("owner");
+    seedExpression(learner.id, { text: "move the meeting" });
+    const response = await start(startInput({ maxDurationSeconds: 1800 }));
+    const { sessionId } = await response.json();
+    mono = 1_000;
+    await sendAudio(sessionId, 0, new Uint8Array(1024));
+    await stop(sessionId, 0);
+    await waitFor(() => sockets[0]!.readyState === 3);
+    await waitFor(() => reservationRows(learner.id).some((row) => row.status === "settled"));
+
+    const final = await (await poll(sessionId)).json();
+    expect(final.events.at(-1).type).toBe("Final");
+    expect(tasks).toHaveLength(1);
+    expect((await cancel(sessionId)).status).toBe(202);
+    await tasks.shift()!();
+    expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 0 });
   });
 });

@@ -5,6 +5,7 @@
 // latency-sensitive, so the clean-up never uses the slower smart model.
 // Neither the audio nor the text is stored; only the spending ledger records
 // the two calls. One line per request logs the two durations, never the text.
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { DictationResponse } from "@/shared/contracts";
@@ -12,6 +13,7 @@ import type { Learner } from "../auth/sessions";
 import { markUnknown, reserve, settle } from "../budget";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate } from "../db";
+import { speechDocumentId } from "./evidence";
 import type { ServerDeps } from "../deps";
 import { InvalidRequestError } from "../errors";
 import { newId } from "../ids";
@@ -27,6 +29,12 @@ import { InvalidWavError, parseWav } from "../practice/wav";
 
 export interface DictationDeps extends ServerDeps {
   config?: AppConfig;
+}
+
+// The public response plus the raw evidence the route may journal after the
+// response has been sent. `evidence` never leaves the server.
+export interface DictationResult extends DictationResponse {
+  evidence: { rawText: string; documentId: string } | null;
 }
 
 export const DICTATION_CLEANUP_VERSION = "dictation-cleanup-v2";
@@ -205,7 +213,7 @@ export async function dictate(
   learner: Learner,
   audio: Uint8Array,
   deps: DictationDeps = {},
-): Promise<DictationResponse> {
+): Promise<DictationResult> {
   const config = deps.config ?? getConfig();
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
@@ -218,6 +226,9 @@ export async function dictate(
     throw error;
   }
 
+  // Canonical bytes, not the upload envelope, identify one dictation. The
+  // same upload replayed keeps the same identity; a new recording differs.
+  const documentId = speechDocumentId(createHash("sha256").update(info.canonical).digest("hex"));
   const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
   const model = speechModel(access, config);
   const units = Math.ceil(info.seconds);
@@ -255,7 +266,7 @@ export async function dictate(
   const durationSeconds = info.seconds;
   if (!rawText) {
     console.info(`[gloss] dictation timings transcribe=${transcribeMs}ms cleanup=skipped`);
-    return { text: "", rawText: "", cleaned: false, durationSeconds };
+    return { text: "", rawText: "", cleaned: false, durationSeconds, evidence: null };
   }
 
   const cleanupStarted = performance.now();
@@ -265,8 +276,8 @@ export async function dictate(
   const cleanupMs = Math.round(performance.now() - cleanupStarted);
   console.info(`[gloss] dictation timings transcribe=${transcribeMs}ms cleanup=${cleanupMs}ms cleaned=${text !== null}`);
   return text === null
-    ? { text: rawText, rawText, cleaned: false, durationSeconds }
-    : { text, rawText, cleaned: true, durationSeconds };
+    ? { text: rawText, rawText, cleaned: false, durationSeconds, evidence: { rawText, documentId } }
+    : { text, rawText, cleaned: true, durationSeconds, evidence: { rawText, documentId } };
 }
 
 // The transcript alone is useful, so a failed clean-up returns null and the

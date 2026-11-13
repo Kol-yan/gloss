@@ -226,6 +226,24 @@ rate limited before reserving budget. Each endpoint rechecks the learner
 session and origin; the server bounds frame size, audio lead, duration and
 pending events. Provider errors, keys and transcripts are never logged.
 
+Finished dictations can add `independent_speaking` evidence for the authenticated
+learner's saved expressions. Matching uses the raw transcript, before cleanup,
+and the current speech adapters expose no reliable language result, so a
+conservative English text check rejects ambiguous or short speech. Non-Latin
+speech is rejected, as are Latin-script non-English fixtures; the check is a
+heuristic and can miss English uses. No extra model call is made.
+
+Both routes use Next's `after()` to run best-effort work after the response:
+the batch response or the stream response containing `Final`. The desktop stops
+polling on `Final`, so no later acknowledgment is required. The callback
+rechecks the same learner and abort signal; a cancelled stream yields no
+evidence. Registration and database failures are swallowed without logging
+content. If the process ends before the callback, evidence can be lost. Only
+expression identities, event kind, recording identity and time enter the
+journal, never audio or transcript text. A batch recording uses the SHA-256 of
+its canonical WAV bytes; a stream uses its recording ID. Replayed recordings
+are idempotent per learner and expression.
+
 ## Proofreading
 
 The model does not return independent fragment edits. For each sentence with a
@@ -402,19 +420,18 @@ database code is confined to `engine.ts`, so most tests need no database.
 
 A word is a saved expression, a starter entry or a Word check word. Statuses:
 Learning, Ready to activate (known but not used), Active and Hidden. Active is
-reached after 2 uses in the learner's own writing, which outweigh any exercise,
-or after 3 correct unassisted productive answers. Real use is synced from the
-Learning tab's independent-writing evidence per distinct document, so the same
-document is never counted twice; it is never recorded from practice. Evidence is
+reached only after two independent uses on different UTC days, at least three
+days apart. The shared journal reader accepts both `independent_writing` and
+`independent_speaking`; practice answers and self-reports never activate a word.
+One document or recording is counted once, including a repeated request. Evidence is
 collected over every expression whose text matches the word, so writing recorded
 under a saved id and under a starter id of the same text counts once as the one
 word. Two errors
 in a row move a word one step down (Ready to Learning, Active to Ready); the
-error streak then restarts, and the demotion resets the productive credit so the
-same stale answers cannot reactivate the word. Reactions: Already know makes the
-word Active with a rare check (14 days at most), Not relevant hides it, Too hard
-moves it one rung down and brings it back tomorrow, Too easy jumps the word to
-productive work. Rungs 1-6 are recognition, choice by meaning, gap fill, recall
+error streak then restarts. Historical independent evidence is retained, but
+new evidence is required to reactivate a demoted word. Reactions: Already know
+and Too easy move a word to Ready; Not relevant hides it; Too hard moves it one
+rung down and brings it back tomorrow. Rungs 1-6 are recognition, choice by meaning, gap fill, recall
 from memory, use in a situation and speaking; rung 1 is the entry rung, and a
 correct recognition lifts the word to rung 2. Hinted answers are assisted work:
 they can move the status to Ready but do not lift the rung and are not

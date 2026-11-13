@@ -12,6 +12,8 @@ import { LEARNING_ROLE } from "../models/roles";
 import { toExpression } from "../practice/expressions";
 import { resolveEdits } from "../proofread/edits";
 import { runCheckJob, type ProofreadDeps } from "../proofread/service";
+import { isEnglishSpeech } from "../dictation/evidence";
+import { insertIndependentUse } from "./journal";
 
 // Matching a whole document against every saved expression is pure CPU work,
 // so it stays outside the write transaction. These bounds keep the work
@@ -109,6 +111,37 @@ export function recordWriting(learner: Learner, input: WritingEvidenceRequest, d
       (id, learner_id, expression_id, kind, created_at, document_id)
       VALUES (?, ?, ?, 'independent_writing', ?, ?)`);
     for (const id of expressionIds) insert.run(newId(), learner.id, id, (deps.now ?? new Date()).toISOString(), input.documentId);
+    return { expressionIds };
+  }, db);
+}
+
+// Dictation is independent use of the learner's own words. Only the raw
+// transcript counts: words the clean-up model added were never said. The
+// caller supplies a document identity so a replayed request cannot count the
+// same dictation twice. The journal stores the word, kind and time only.
+export function recordSpeechEvidence(
+  learner: Learner,
+  input: { rawText: string; documentId: string },
+  deps: ServerDeps = {},
+): { expressionIds: string[] } {
+  const rawText = normalizeText(input.rawText);
+  if (!rawText.trim() || !input.documentId || !isEnglishSpeech(rawText)) return { expressionIds: [] };
+  const db = deps.db ?? getDb();
+  // Match outside the write transaction, exactly as recordWriting does.
+  const expressions = activeExpressions(learner, { db }, MAX_WRITING_EXPRESSIONS);
+  if (!expressions.length) return { expressionIds: [] };
+  const expressionIds = [...new Set(
+    unassistedMatches(rawText, expressions, []).map((match) => match.expression.id),
+  )];
+  if (!expressionIds.length) return { expressionIds: [] };
+  return immediate((tx) => {
+    insertIndependentUse(tx, {
+      learnerId: learner.id,
+      expressionIds,
+      kind: "independent_speaking",
+      documentId: input.documentId,
+      createdAt: (deps.now ?? new Date()).toISOString(),
+    });
     return { expressionIds };
   }, db);
 }
