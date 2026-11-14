@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { crc32, inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import { buildExtensionPackage } from "../extension/packaging/build";
 import {
   checkVersion,
   createZip,
@@ -91,5 +95,21 @@ describe("extension store package", () => {
     expect([...files.keys()]).toEqual(["a/ü.txt", "b.txt"]);
     expect(files.get("b.txt")).toBe("b".repeat(500));
     expect(files.get("a/ü.txt")).toBe("tiny");
+  });
+
+  it("only permits replacement for the documented fixed extension output", async () => {
+    const parent = await mkdtemp(path.join(tmpdir(), "gloss-package-output-"));
+    const target = path.join(parent, "preserve-me");
+    await mkdir(target);
+    await writeFile(path.join(target, "keep.txt"), "existing output");
+    try {
+      await expect(buildExtensionPackage({ outputDirectory: target, replaceFixedOutput: true }))
+        .rejects.toThrow("Replacement is allowed only for the fixed extension output directory");
+      await expect(buildExtensionPackage({ outputDirectory: target }))
+        .rejects.toThrow("Extension output directory must be empty");
+      await expect(readFile(path.join(target, "keep.txt"), "utf8")).resolves.toBe("existing output");
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
   });
 });

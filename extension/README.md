@@ -209,6 +209,19 @@ temporary-profile Chromium harness. The extension tests cover shared writing
 logic, message routing, settings, field safety and panel behavior. The capture
 route has its own tests in `tests/server/expressions-capture.test.ts`.
 
+To replace the unpacked package at the shared development path, run this from
+the repository root:
+
+```bash
+npm run extension:package -- --replace-fixed-output
+```
+
+This command clears and rebuilds only the owner-approved fixed output folder.
+The ordinary package command still requires its selected output folder to be
+empty, and the replacement flag refuses every other path. Reload the already-
+loaded unpacked extension from `chrome://extensions` after the command
+finishes.
+
 ## Store package
 
 ```bash

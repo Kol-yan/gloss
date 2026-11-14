@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,8 +10,9 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const SOURCE_EXTENSION = path.join(ROOT, "extension");
 const HARPER_DIST = path.join(ROOT, "node_modules/harper.js/dist");
 const PUBLIC_FILES = new Set([".js", ".mjs", ".html", ".css", ".json", ".png", ".svg"]);
+const REPLACE_OUTPUT_DIRECTORY = path.join(path.parse(ROOT).root, "Volumes", "ExtSSD", "Projects", "Gloss", "tmp", "gloss-extension");
 
-export type BuildPackageOptions = { outputDirectory?: string; testHarness?: boolean; testRuntime?: boolean };
+export type BuildPackageOptions = { outputDirectory?: string; replaceFixedOutput?: boolean; testHarness?: boolean; testRuntime?: boolean };
 
 function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
@@ -46,6 +47,35 @@ async function canonicalOutputPath(target: string): Promise<string> {
 async function assertEmptyDirectory(target: string): Promise<void> {
   await mkdir(target, { recursive: true });
   if ((await readdir(target)).length > 0) throw new Error(`Extension output directory must be empty: ${target}`);
+}
+
+async function prepareOutputDirectory(target: string | undefined, replaceFixedOutput: boolean): Promise<string> {
+  if (!replaceFixedOutput) {
+    const outputDirectory = await canonicalOutputPath(target ?? await mkdtemp(path.join(tmpdir(), "gloss-extension-package-")));
+    await assertEmptyDirectory(outputDirectory);
+    return outputDirectory;
+  }
+
+  const replacementTarget = target ?? REPLACE_OUTPUT_DIRECTORY;
+  if (path.resolve(replacementTarget) !== REPLACE_OUTPUT_DIRECTORY) {
+    throw new Error("Replacement is allowed only for the fixed extension output directory");
+  }
+  const parent = path.dirname(REPLACE_OUTPUT_DIRECTORY);
+  if (await realpath(parent) !== parent) {
+    throw new Error(`Fixed extension output parent must not be a symlink: ${parent}`);
+  }
+  await assertOutsideWorktrees(REPLACE_OUTPUT_DIRECTORY);
+  try {
+    const existing = await lstat(REPLACE_OUTPUT_DIRECTORY);
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new Error(`Fixed extension output must be a real directory: ${REPLACE_OUTPUT_DIRECTORY}`);
+    }
+    await rm(REPLACE_OUTPUT_DIRECTORY, { recursive: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  await mkdir(REPLACE_OUTPUT_DIRECTORY, { recursive: false });
+  return REPLACE_OUTPUT_DIRECTORY;
 }
 
 async function copyRuntimeFiles(source: string, destination: string): Promise<void> {
@@ -83,8 +113,7 @@ function packageManifest(source: Record<string, unknown>, testHarness: boolean) 
 
 export async function buildExtensionPackage(options: BuildPackageOptions = {}): Promise<string> {
   const explicit = options.outputDirectory ?? process.env.GLOSS_EXTENSION_PACKAGE_OUT;
-  const outputDirectory = await canonicalOutputPath(explicit ?? await mkdtemp(path.join(tmpdir(), "gloss-extension-package-")));
-  await assertEmptyDirectory(outputDirectory);
+  const outputDirectory = await prepareOutputDirectory(explicit, options.replaceFixedOutput === true);
 
   await copyRuntimeFiles(SOURCE_EXTENSION, outputDirectory);
   const rawManifest = JSON.parse(await readFile(path.join(SOURCE_EXTENSION, "manifest.json"), "utf8")) as Record<string, unknown>;
@@ -182,6 +211,7 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
 if (invokedPath === fileURLToPath(import.meta.url)) {
   buildExtensionPackage({
+    replaceFixedOutput: process.argv.includes("--replace-fixed-output"),
     testHarness: process.argv.includes("--test-harness"),
     testRuntime: process.argv.includes("--test-runtime"),
   }).then(
