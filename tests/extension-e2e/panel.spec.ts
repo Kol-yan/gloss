@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,6 +8,34 @@ import { startHarness, type ApiRequest, type ApiResponse, type Harness } from ".
 
 type Responder = (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
 type SuggestionResponse = { textHash: string; suggestions: Array<Record<string, unknown>> };
+type FocusRefreshWindow = Window & { __closeControlClicks: number; __panelFocusRefreshes: number; __panelFocusTestArmed: boolean };
+
+const FOCUS_REFRESH_FIXTURE = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Focus-sensitive editor</title></head>
+<body>
+  <textarea id="focus-sensitive" aria-label="Focus-sensitive editor"></textarea>
+  <script>
+    window.__panelFocusRefreshes = 0;
+    window.__panelFocusTestArmed = false;
+    window.__closeControlClicks = 0;
+    document.addEventListener("mousedown", (event) => {
+      const panelOwnsFocusTarget = event.composedPath().some((node) => node instanceof Element && node.localName === "gloss-writing-panel");
+      if (!window.__panelFocusTestArmed || !panelOwnsFocusTarget) return;
+      const field = document.querySelector("#focus-sensitive");
+      field.value = "Updated after editor focus changed.";
+      window.__panelFocusRefreshes += 1;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    document.addEventListener("click", (event) => {
+      const path = event.composedPath();
+      if (path.some((node) => node instanceof Element && node.getAttribute("aria-label") === "Close writing suggestions")) {
+        window.__closeControlClicks += 1;
+      }
+    }, true);
+  </script>
+</body>
+</html>`;
 
 const runFile = promisify(execFile);
 const UNDO_SHORTCUT = process.platform === "darwin" ? "Meta+z" : "Control+z";
@@ -145,10 +173,14 @@ function modelRequests(): ApiRequest[] {
   return harness?.apiRequests.filter((request) => MODEL_PATHS.has(request.path)) ?? [];
 }
 
-async function startPanelHarness(rootMode: "diagnostic" | "production" = "diagnostic"): Promise<Harness> {
+async function startPanelHarness(
+  rootMode: "diagnostic" | "production" = "diagnostic",
+  fixtureHtml?: string,
+): Promise<Harness> {
   responder = () => undefined;
   harness = await startHarness({
     extensionPath: rootMode === "diagnostic" ? diagnosticPackage : productionPackage,
+    fixtureHtml,
     onApiRequest: async (request) => (await responder(request)) ?? defaultPanelApi(request),
   });
   return harness;
@@ -212,6 +244,47 @@ async function openPanel(page: Page, selector: string): Promise<void> {
   await expect(button).toBeVisible();
   await button.click();
   await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toBeVisible();
+}
+
+async function waitForPanelToSettle(page: Page): Promise<void> {
+  const settled = await page.evaluate(() => new Promise<boolean>((resolve, reject) => {
+    const rail = document.querySelector("gloss-writing-panel")?.shadowRoot?.querySelector(".rail");
+    if (!rail) {
+      resolve(false);
+      return;
+    }
+    const observer = new MutationObserver(reset);
+    let stableTimer = 0;
+    const timeout = window.setTimeout(() => finish(false), 5000);
+    function finish(ok: boolean) {
+      observer.disconnect();
+      window.clearTimeout(stableTimer);
+      window.clearTimeout(timeout);
+      if (ok) resolve(true);
+      else reject(new Error("Writing panel did not settle"));
+    }
+    function reset() {
+      window.clearTimeout(stableTimer);
+      stableTimer = window.setTimeout(() => finish(true), 250);
+    }
+    observer.observe(rail, { attributes: true, childList: true, characterData: true, subtree: true });
+    reset();
+  }));
+  expect(settled).toBe(true);
+}
+
+async function stableMouseTarget(page: Page, locator: Locator): Promise<{ x: number; y: number }> {
+  let previous: string | null = null;
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const box = await locator.boundingBox().catch(() => null);
+    const current = box ? `${box.x},${box.y},${box.width},${box.height}` : null;
+    if (box && current === previous) {
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    }
+    previous = current;
+    await page.waitForTimeout(25);
+  }
+  throw new Error("Control never reached a stable mouse target");
 }
 
 async function selectTab(page: Page, tab: "Checks" | "AI" | "Learning"): Promise<void> {
@@ -328,6 +401,39 @@ test.afterAll(async () => {
 test.afterEach(async () => {
   await harness?.close();
   harness = null;
+});
+
+test("preserves tab and close clicks while a page refreshes the field during mouse gestures", async () => {
+  const instance = await startPanelHarness("diagnostic", FOCUS_REFRESH_FIXTURE);
+  const page = instance.page;
+  await page.getByLabel("Focus-sensitive editor").focus();
+  const opener = page.getByRole("button", { name: "Open gloss writing suggestions" });
+  await expect(opener).toBeVisible();
+  await opener.click();
+  await waitForPanelToSettle(page);
+  await page.evaluate(() => { (window as unknown as FocusRefreshWindow).__panelFocusTestArmed = true; });
+
+  const ai = page.getByRole("tab", { name: "AI" });
+  await expect(ai).toBeVisible();
+  await expect(ai).toHaveAttribute("aria-selected", "false");
+  const aiPoint = await stableMouseTarget(page, ai);
+  await page.mouse.click(aiPoint.x, aiPoint.y, { delay: 120 });
+  expect(await page.evaluate(() => (window as unknown as FocusRefreshWindow).__panelFocusRefreshes))
+    .toBeGreaterThan(0);
+  await expect(ai).toHaveAttribute("aria-selected", "true");
+  await waitForPanelToSettle(page);
+
+  const close = page.getByRole("button", { name: "Close writing suggestions" });
+  await expect(close).toBeVisible();
+  const refreshesBeforeClose = await page.evaluate(() => (window as unknown as FocusRefreshWindow).__panelFocusRefreshes);
+  const closePoint = await stableMouseTarget(page, close);
+  await page.mouse.click(closePoint.x, closePoint.y, { delay: 120 });
+  await expect.poll(() => page.evaluate(() => (window as unknown as FocusRefreshWindow).__closeControlClicks)).toBe(1);
+  await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("focus-sensitive");
+  expect(await page.evaluate(() => (window as unknown as FocusRefreshWindow).__panelFocusRefreshes))
+    .toBeGreaterThan(refreshesBeforeClose);
+  expectNoExternalRequests(instance);
 });
 
 test("caps total Learning cards at two and keeps remote suggestions ahead of local matches", async () => {

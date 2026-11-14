@@ -69,6 +69,9 @@
   let resizeObserver = null;
   let speech = null;
   let utterance = null;
+  let panelPointerId = null;
+  let panelPointerClickSeen = false;
+  let panelRenderPending = false;
 
   function root() {
     if (host?.isConnected) return shadow;
@@ -212,6 +215,8 @@
     const tree = root();
     if (!rail) {
       rail = element("section", { class: "rail", role: "dialog", "aria-label": "Writing suggestions" });
+      rail.addEventListener("pointerdown", beginPanelPointer, true);
+      rail.addEventListener("click", finishPanelClick, true);
       tree.append(rail);
     }
     widget?.setAttribute("aria-expanded", "true");
@@ -304,6 +309,10 @@
 
   function render() {
     if (!rail || !model) return;
+    if (panelPointerId !== null) {
+      panelRenderPending = true;
+      return;
+    }
     const focusedTab = shadow?.activeElement;
     const focusedTabName = focusedTab?.getAttribute?.("role") === "tab"
       ? focusedTab.getAttribute("data-tab") : null;
@@ -342,6 +351,40 @@
   function refreshVoiceControls() {
     if (rail) render();
   }
+
+  function finishPanelPointer(pointerId) {
+    if (panelPointerId !== pointerId) return;
+    panelPointerId = null;
+    panelPointerClickSeen = false;
+    if (panelRenderPending) {
+      panelRenderPending = false;
+      render();
+    }
+  }
+
+  function beginPanelPointer(event) {
+    if (event.button !== 0 || !event.isPrimary) return;
+    panelPointerId = event.pointerId;
+    panelPointerClickSeen = false;
+  }
+
+  function finishPanelClick() {
+    if (panelPointerId === null) return;
+    const pointerId = panelPointerId;
+    panelPointerClickSeen = true;
+    setTimeout(() => finishPanelPointer(pointerId), 0);
+  }
+
+  document.addEventListener("pointerup", (event) => {
+    if (panelPointerId !== event.pointerId) return;
+    const pointerId = event.pointerId;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (panelPointerId === pointerId && !panelPointerClickSeen) finishPanelPointer(pointerId);
+    }));
+  }, true);
+  document.addEventListener("pointercancel", (event) => {
+    if (panelPointerId === event.pointerId) setTimeout(() => finishPanelPointer(event.pointerId), 0);
+  }, true);
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && rail && (event.composedPath?.() ?? []).some((node) => node === host || node?.getRootNode?.() === shadow)) {
