@@ -10,6 +10,7 @@ import {
 } from "../scripts/extension-package";
 
 const manifest = JSON.parse(readFileSync("extension/manifest.json", "utf8"));
+const brandMarkSource = readFileSync("extension/icons/brand-mark.svg", "utf8");
 
 // Reads an archive through its central directory, as unzip tools do.
 function readZip(zip: Buffer): Map<string, string> {
@@ -59,6 +60,15 @@ describe("extension store package", () => {
     expect(manifest.description.length).toBeLessThanOrEqual(132);
     expect(checkVersion(manifest.version)).toBe(manifest.version);
     for (const bad of ["1.0.0.0.0", "v1", "1.070000", "01.2", 3]) expect(() => checkVersion(bad)).toThrow();
+  });
+
+  it("embeds the approved panel mark instead of loading a page resource", () => {
+    const path = brandMarkSource.match(/<path d="([^"]+)"/)?.[1];
+    if (!path) throw new Error("Brand mark SVG has no path");
+    const panelSource = readFileSync("extension/content/panel.js", "utf8");
+    expect(panelSource).toContain(JSON.stringify(path));
+    expect(panelSource).toContain('document.createElementNS(SVG_NAMESPACE, "svg")');
+    expect(panelSource).not.toContain('chrome.runtime.getURL("icons/brand-mark.svg")');
   });
 
   it("lists every file the manifest points at", () => {

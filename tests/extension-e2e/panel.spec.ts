@@ -409,6 +409,24 @@ test("preserves tab and close clicks while a page refreshes the field during mou
   await page.getByLabel("Focus-sensitive editor").focus();
   const opener = page.getByRole("button", { name: "Open gloss writing suggestions" });
   await expect(opener).toBeVisible();
+  const brandSvg = opener.locator("svg.brand-mark");
+  const sourceMark = await readFile(path.resolve("extension/icons/brand-mark.svg"), "utf8");
+  const sourcePath = sourceMark.match(/<path d="([^"]+)"/)?.[1];
+  if (!sourcePath) throw new Error("Brand mark SVG has no path");
+  await expect(brandSvg).toHaveAttribute("viewBox", "0 0 60.5441 87.04");
+  await expect(brandSvg.locator("path")).toHaveAttribute("d", sourcePath);
+  await expect(brandSvg.locator("path")).toHaveAttribute("fill", "#fffdf8");
+  const markBounds = await brandSvg.evaluate((node) => {
+    const glyph = node.querySelector("path");
+    const pathBounds = glyph?.getBBox();
+    const box = node.getBoundingClientRect();
+    return pathBounds ? { width: box.width, height: box.height, glyphWidth: pathBounds.width, glyphHeight: pathBounds.height } : null;
+  });
+  if (!markBounds) throw new Error("Inline brand mark did not render an SVG path");
+  expect(markBounds.width).toBe(16);
+  expect(markBounds.height).toBe(23);
+  expect(markBounds.glyphWidth).toBeGreaterThan(0);
+  expect(markBounds.glyphHeight).toBeGreaterThan(0);
   await opener.click();
   await waitForPanelToSettle(page);
   await page.evaluate(() => { (window as unknown as FocusRefreshWindow).__panelFocusTestArmed = true; });
