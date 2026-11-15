@@ -14,8 +14,11 @@ import { errorResponse, jsonError } from "@/server/http";
 // The desktop app creates the same guest learner as a first visit to the
 // website, without Turnstile: it cannot show the widget. The same per-IP daily
 // limit and the same owner spend caps still apply, and a reachable cap still
-// refuses the new guest. The app sends an empty JSON body and persists the
-// returned session across launches; enrollment is only needed without a session.
+// refuses the new guest. Production enrollment without Turnstile keys needs
+// the operator's explicit local-access setting and a loopback public URL.
+// Request headers do not affect that setting. With Turnstile configured,
+// enrollment is refused because the app cannot complete the check. The app
+// sends an empty JSON body and persists the returned session across launches.
 
 const UNAVAILABLE_MESSAGE = "Free guest access is unavailable right now. Add your own OpenRouter key in Settings to keep going.";
 
@@ -25,7 +28,8 @@ export async function POST(request: Request) {
     await requireEmptyAccessBody(request);
     const config = getConfig();
     const cookieName = getSessionCookieName(request);
-    if (!guestAccessAvailability(config).available) {
+    const turnstileConfigured = Boolean(config.turnstile.siteKey || config.turnstile.secretKey);
+    if (turnstileConfigured || !guestAccessAvailability(config).available) {
       return jsonError("ai_disabled", 503, UNAVAILABLE_MESSAGE);
     }
 

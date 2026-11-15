@@ -2,21 +2,19 @@ import type { AppConfig } from "../config";
 import { guestClientIp } from "./guest";
 
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
-
-// Exactly the documented `start:local` setup: simulated model providers on the
-// pinned loopback origin. Any other origin, a real production deployment, or a
-// partial key pair stays fail-closed.
-function localMockAllowsMissingTurnstile(config: AppConfig): boolean {
-  if (!config.modelMock) return false;
+function isLoopbackPublicUrl(value: string): boolean {
   try {
-    return new URL(config.publicUrl).origin === "http://127.0.0.1:4173";
+    const url = new URL(value);
+    const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return ["127.0.0.1", "localhost", "::1"].includes(hostname);
   } catch {
     return false;
   }
 }
 
 function turnstileCanBeUnconfigured(config: AppConfig): boolean {
-  return process.env.NODE_ENV !== "production" || localMockAllowsMissingTurnstile(config);
+  return process.env.NODE_ENV === "test"
+    || (config.localGuestAccess && isLoopbackPublicUrl(config.publicUrl));
 }
 
 export function guestAccessAvailability(config: AppConfig): {
@@ -34,10 +32,9 @@ export function guestAccessAvailability(config: AppConfig): {
   };
 }
 
-// Cloudflare Siteverify is fail-closed. Development and the documented local
-// mock server can omit Turnstile only when both keys are absent; partial
-// production configuration never bypasses it, and configured keys are always
-// verified.
+// Cloudflare Siteverify is fail-closed. A self-hosting operator may explicitly
+// allow no-key guest access on a loopback public URL; request headers do not
+// influence that setting. Tests keep their isolated fixture shortcut.
 export async function verifyGuestTurnstile(
   token: string | undefined,
   request: Request,

@@ -28,6 +28,17 @@ function request(body: unknown = {}, port = 3000, ip?: string): Request {
   });
 }
 
+function nextForwardedHeaders(url: string, host: string): Record<string, string> {
+  const requestUrl = new URL(url);
+  const hostUrl = new URL(`http://${host}`);
+  return {
+    "x-forwarded-for": "127.0.0.1",
+    "x-forwarded-host": host,
+    "x-forwarded-port": hostUrl.port || (requestUrl.protocol === "https:" ? "443" : "80"),
+    "x-forwarded-proto": requestUrl.protocol.slice(0, -1),
+  };
+}
+
 async function withEnv<T>(values: Record<string, string | undefined>, run: () => Promise<T>): Promise<T> {
   const saved = new Map(Object.keys(values).map((key) => [key, process.env[key]]));
   try {
@@ -112,8 +123,13 @@ describe("guest access", () => {
     expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM guest_enrollments").get()?.n)).toBe(0);
   });
 
-  it("fails closed when production guest access has no Turnstile keys", async () => {
-    await withEnv({ NODE_ENV: "production", TURNSTILE_SITE_KEY: undefined, TURNSTILE_SECRET_KEY: undefined }, async () => {
+  it("fails closed without Turnstile keys when production is not a loopback deployment", async () => {
+    await withEnv({
+      NODE_ENV: "production",
+      GLOSSY_PUBLIC_URL: "https://gloss.example",
+      TURNSTILE_SITE_KEY: undefined,
+      TURNSTILE_SECRET_KEY: undefined,
+    }, async () => {
       const available = await availabilityRoute();
       expect(await available.json()).toEqual({ siteKey: null, available: false });
 
@@ -334,28 +350,45 @@ describe("desktop guest access", () => {
   });
 });
 
-describe("guest access on the documented local mock server", () => {
-  const LOCAL_URL = "http://127.0.0.1:4173";
-  const localEnv = {
+describe("guest access without Turnstile in production", () => {
+  const loopbackCases = [
+    { name: "IPv4", origin: "http://127.0.0.1:4123", host: "127.0.0.1:4123" },
+    { name: "localhost", origin: "http://localhost:5123", host: "localhost:5123" },
+    { name: "Next localhost URL with IPv4 Host", origin: "http://localhost:5623", host: "127.0.0.1:5623" },
+    { name: "IPv6", origin: "http://[::1]:6123", host: "[::1]:6123" },
+  ];
+
+  // Production with test-only model-key placeholders, not the mock server.
+  const productionEnv = (publicUrl: string) => ({
     NODE_ENV: "production",
-    GLOSSY_MODEL_MOCK: "true",
-    GLOSSY_PUBLIC_URL: LOCAL_URL,
+    GLOSSY_MODEL_MOCK: "false",
+    GLOSSY_PUBLIC_URL: publicUrl,
+    GLOSS_LOCAL_GUEST_ACCESS: undefined,
+    META_API_KEY: "test-only-meta-key",
+    OPENROUTER_API_KEY: "test-only-or-key",
     TURNSTILE_SITE_KEY: undefined,
     TURNSTILE_SECRET_KEY: undefined,
     TURNSTILE_ACTION: undefined,
     TURNSTILE_HOSTNAME: undefined,
-  };
-  const localRequest = (path: string) => new Request(`${LOCAL_URL}${path}`, {
+  });
+
+  const guestRequest = (
+    path: string,
+    origin: string,
+    host: string,
+    extraHeaders: Record<string, string> = {},
+  ) => new Request(`${origin}${path}`, {
     method: "POST",
     body: "{}",
     headers: {
       "content-type": "application/json",
-      origin: LOCAL_URL,
+      origin,
       "sec-fetch-site": "same-origin",
+      host,
+      ...nextForwardedHeaders(origin, host),
+      ...extraHeaders,
     },
   });
-  const localWebRequest = () => localRequest("/api/access/guest");
-  const localDesktopRequest = () => localRequest("/api/access/guest/desktop");
   const enrollmentCount = () => Number(getDb().prepare("SELECT COUNT(*) AS n FROM guest_enrollments").get()?.n);
 
   beforeEach(() => {
@@ -365,36 +398,14 @@ describe("guest access on the documented local mock server", () => {
     getDb().prepare("DELETE FROM learners WHERE quota_profile = 'guest'").run();
   });
 
-  it("lets web and desktop production guests enroll without Turnstile on start:local", async () => {
-    await withEnv(localEnv, async () => {
-      expect(await (await availabilityRoute()).json()).toEqual({ siteKey: null, available: true });
-      expect((await guestRoute(localWebRequest())).status).toBe(200);
-      expect((await desktopGuestRoute(localDesktopRequest())).status).toBe(200);
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(getDb().prepare("SELECT source, COUNT(*) AS n FROM guest_enrollments GROUP BY source ORDER BY source").all())
-        .toEqual([{ source: "desktop", n: 1 }, { source: "web", n: 1 }]);
-    });
-  });
+  it.each(loopbackCases)("keeps production guest access closed on loopback $name when forwarded values claim a local peer", async ({ origin, host }) => {
+    await withEnv(productionEnv(origin), async () => {
+      expect(await (await availabilityRoute()).json()).toEqual({ siteKey: null, available: false });
 
-  it.each([
-    { name: "model mock is off", env: { GLOSSY_MODEL_MOCK: "false" } },
-    { name: "public URL is remote", env: { GLOSSY_PUBLIC_URL: "https://gloss.example" } },
-    { name: "public URL is another loopback port", env: { GLOSSY_PUBLIC_URL: "http://127.0.0.1:4174" } },
-    { name: "public URL is another loopback scheme", env: { GLOSSY_PUBLIC_URL: "https://127.0.0.1:4173" } },
-    { name: "only the site key is set", env: { TURNSTILE_SITE_KEY: "public-site-key" } },
-    { name: "only the secret key is set", env: { TURNSTILE_SECRET_KEY: "server-secret" } },
-  ])("stays fail-closed when $name", async ({ env }) => {
-    await withEnv({ ...localEnv, ...env }, async () => {
-      expect(await (await availabilityRoute()).json()).toEqual({
-        siteKey: env.TURNSTILE_SITE_KEY ?? null,
-        available: false,
-      });
-
-      const web = await guestRoute(localWebRequest());
+      const web = await guestRoute(guestRequest("/api/access/guest", origin, host));
       expect(web.status).toBe(503);
       expect(ApiError.parse(await web.json()).error.code).toBe("ai_disabled");
-
-      const desktop = await desktopGuestRoute(localDesktopRequest());
+      const desktop = await desktopGuestRoute(guestRequest("/api/access/guest/desktop", origin, host));
       expect(desktop.status).toBe(503);
       expect(ApiError.parse(await desktop.json()).error.code).toBe("ai_disabled");
 
@@ -403,32 +414,182 @@ describe("guest access on the documented local mock server", () => {
     });
   });
 
-  it("still verifies configured Turnstile keys in local mock mode", async () => {
+  it.each(loopbackCases)("allows opt-in production guest access on loopback $name with no Turnstile keys", async ({ origin, host }) => {
+    await withEnv({ ...productionEnv(origin), GLOSS_LOCAL_GUEST_ACCESS: "true" }, async () => {
+      expect(await (await availabilityRoute()).json()).toEqual({ siteKey: null, available: true });
+
+      const web = await guestRoute(guestRequest("/api/access/guest", origin, host));
+      expect(web.status).toBe(200);
+      const desktop = await desktopGuestRoute(guestRequest("/api/access/guest/desktop", origin, host));
+      expect(desktop.status).toBe(200);
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(getDb().prepare("SELECT source, COUNT(*) AS n FROM guest_enrollments GROUP BY source ORDER BY source").all())
+        .toEqual([{ source: "desktop", n: 1 }, { source: "web", n: 1 }]);
+    });
+  });
+
+  it("does not derive the opt-in from forwarded client-address headers", async () => {
+    const origin = "http://127.0.0.1:4123";
+    const forwarded = {
+      "x-forwarded-for": "203.0.113.9",
+      via: "1.1 proxy.example",
+    };
+    await withEnv({ ...productionEnv(origin), GLOSS_LOCAL_GUEST_ACCESS: "true" }, async () => {
+      const web = await guestRoute(guestRequest("/api/access/guest", origin, "127.0.0.1:4123", forwarded));
+      const desktop = await desktopGuestRoute(guestRequest("/api/access/guest/desktop", origin, "127.0.0.1:4123", forwarded));
+
+      expect(web.status).toBe(200);
+      expect(desktop.status).toBe(200);
+      expect(enrollmentCount()).toBe(2);
+    });
+  });
+
+  it("does not trust a client-supplied loopback x-forwarded-for through a proxy", async () => {
+    const origin = "http://127.0.0.1:4123";
+    const host = "127.0.0.1:4123";
+    await withEnv(productionEnv(origin), async () => {
+      const forwarded = nextForwardedHeaders(origin, host);
+      expect(forwarded["x-forwarded-for"]).toBe("127.0.0.1");
+
+      const web = await guestRoute(guestRequest("/api/access/guest", origin, host, forwarded));
+      const desktop = await desktopGuestRoute(guestRequest("/api/access/guest/desktop", origin, host, forwarded));
+      expect(web.status).toBe(503);
+      expect(desktop.status).toBe(503);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(enrollmentCount()).toBe(0);
+    });
+  });
+
+  it("refuses the local-access opt-in on a non-loopback public URL", async () => {
+    const origin = "http://127.0.0.1:4123";
+    await withEnv({ ...productionEnv("https://gloss.example"), GLOSS_LOCAL_GUEST_ACCESS: "true" }, async () => {
+      expect(await (await availabilityRoute()).json()).toEqual({ siteKey: null, available: false });
+
+      const web = await guestRoute(guestRequest("/api/access/guest", origin, "127.0.0.1:4123"));
+      expect(web.status).toBe(503);
+      expect(ApiError.parse(await web.json()).error.code).toBe("ai_disabled");
+
+      const desktop = await desktopGuestRoute(guestRequest("/api/access/guest/desktop", origin, "127.0.0.1:4123"));
+      expect(desktop.status).toBe(503);
+      expect(ApiError.parse(await desktop.json()).error.code).toBe("ai_disabled");
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(enrollmentCount()).toBe(0);
+    });
+  });
+
+  it("does not enable the local exception when the operator switch is off", async () => {
+    const origin = "http://127.0.0.1:4123";
+    await withEnv(productionEnv(origin), async () => {
+      const web = await guestRoute(guestRequest("/api/access/guest", origin, "gloss.example"));
+      expect(web.status).toBe(503);
+      expect(ApiError.parse(await web.json()).error.code).toBe("ai_disabled");
+
+      const desktop = await desktopGuestRoute(guestRequest("/api/access/guest/desktop", origin, "gloss.example"));
+      expect(desktop.status).toBe(503);
+      expect(ApiError.parse(await desktop.json()).error.code).toBe("ai_disabled");
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(enrollmentCount()).toBe(0);
+    });
+  });
+
+  it.each([
+    { header: "x-forwarded-host", value: "gloss.example" },
+    { header: "x-forwarded-port", value: "443" },
+    { header: "x-forwarded-proto", value: "https" },
+    { header: "x-forwarded-for", value: "203.0.113.9" },
+    { header: "forwarded", value: "for=203.0.113.9;host=gloss.example" },
+    { header: "via", value: "1.1 proxy.example" },
+    { header: "cf-connecting-ip", value: "203.0.113.9" },
+  ])("refuses a loopback Host that carries $header", async ({ header, value }) => {
+    const origin = "http://127.0.0.1:4123";
+    const host = "127.0.0.1:4123";
+    await withEnv(productionEnv(origin), async () => {
+      const web = await guestRoute(guestRequest("/api/access/guest", origin, host, { [header]: value }));
+      expect(web.status).toBe(503);
+      expect(ApiError.parse(await web.json()).error.code).toBe("ai_disabled");
+
+      const desktop = await desktopGuestRoute(guestRequest("/api/access/guest/desktop", origin, host, { [header]: value }));
+      expect(desktop.status).toBe(503);
+      expect(ApiError.parse(await desktop.json()).error.code).toBe("ai_disabled");
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(enrollmentCount()).toBe(0);
+    });
+  });
+
+  it.each([
+    { name: "only the site key", env: { TURNSTILE_SITE_KEY: "public-site-key" }, siteKey: "public-site-key" },
+    { name: "only the secret key", env: { TURNSTILE_SECRET_KEY: "server-secret" }, siteKey: null },
+  ])("does not exempt loopback access with $name even when the local switch is on", async ({ env, siteKey }) => {
+    const origin = "http://127.0.0.1:4123";
+    await withEnv({ ...productionEnv(origin), GLOSS_LOCAL_GUEST_ACCESS: "true", ...env }, async () => {
+      expect(await (await availabilityRoute()).json()).toEqual({ siteKey, available: false });
+
+      const web = await guestRoute(guestRequest("/api/access/guest", origin, "127.0.0.1:4123"));
+      expect(web.status).toBe(503);
+      expect(ApiError.parse(await web.json()).error.code).toBe("ai_disabled");
+
+      const desktop = await desktopGuestRoute(guestRequest("/api/access/guest/desktop", origin, "127.0.0.1:4123"));
+      expect(desktop.status).toBe(503);
+      expect(ApiError.parse(await desktop.json()).error.code).toBe("ai_disabled");
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(enrollmentCount()).toBe(0);
+    });
+  });
+
+  it("requires Turnstile for web and refuses desktop when both keys are configured on loopback", async () => {
+    const origin = "http://127.0.0.1:4123";
     await withEnv({
-      ...localEnv,
+      ...productionEnv(origin),
+      GLOSS_LOCAL_GUEST_ACCESS: "true",
+      TURNSTILE_SITE_KEY: "public-site-key",
+      TURNSTILE_SECRET_KEY: "server-secret",
+    }, async () => {
+      expect(await (await availabilityRoute()).json()).toEqual({ siteKey: "public-site-key", available: true });
+
+      const web = await guestRoute(guestRequest("/api/access/guest", origin, "127.0.0.1:4123"));
+      expect(web.status).toBe(403);
+      expect(ApiError.parse(await web.json()).error.code).toBe("invalid_request");
+
+      const desktop = await desktopGuestRoute(guestRequest("/api/access/guest/desktop", origin, "127.0.0.1:4123"));
+      expect(desktop.status).toBe(503);
+      expect(ApiError.parse(await desktop.json()).error.code).toBe("ai_disabled");
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(enrollmentCount()).toBe(0);
+    });
+  });
+
+  it("still verifies configured Turnstile on a loopback web POST with a token", async () => {
+    const origin = "http://127.0.0.1:4123";
+    const host = "127.0.0.1:4123";
+    await withEnv({
+      ...productionEnv(origin),
       TURNSTILE_SITE_KEY: "public-site-key",
       TURNSTILE_SECRET_KEY: "server-secret",
       TURNSTILE_ACTION: "guest_access",
       TURNSTILE_HOSTNAME: "127.0.0.1",
     }, async () => {
-      const missingToken = await guestRoute(localWebRequest());
-      expect(missingToken.status).toBe(403);
-      expect(fetchMock).not.toHaveBeenCalled();
-
       fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
         success: true, action: "guest_access", hostname: "127.0.0.1",
       })));
-      const verified = await guestRoute(new Request(`${LOCAL_URL}/api/access/guest`, {
+      const verified = await guestRoute(new Request(`${origin}/api/access/guest`, {
         method: "POST",
         body: JSON.stringify({ turnstileToken: "valid-token" }),
         headers: {
           "content-type": "application/json",
-          origin: LOCAL_URL,
+          origin,
           "sec-fetch-site": "same-origin",
+          host,
         },
       }));
       expect(verified.status).toBe(200);
       expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(enrollmentCount()).toBe(1);
     });
   });
 });

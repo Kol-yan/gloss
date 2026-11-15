@@ -9,6 +9,7 @@ describe("loadConfig", () => {
     expect(config.dailyBudgetMicros).toBe(5_000_000);
     expect(config.databasePath).toBe("./data/glossy.db");
     expect(config.publicUrl).toBe("http://localhost:3000");
+    expect(config.localGuestAccess).toBe(false);
     expect(config.meta.apiKey).toBeUndefined();
     expect(config.periodBudgetMicros).toBe(25_000_000);
     expect(config.ownerFundedUntil).toBeUndefined();
@@ -35,18 +36,21 @@ describe("loadConfig", () => {
       AI_ENABLED: "false",
       DAILY_BUDGET_USD: "0.1",
       GLOSSY_PUBLIC_URL: "https://glossy.example/",
+      GLOSS_LOCAL_GUEST_ACCESS: "true",
       META_API_BASE_URL: "https://api.example/v1/",
     });
     expect(config.aiEnabled).toBe(false);
     // 0.1 * 1e6 is 100000.00000000001 in floating point; micros must be exact.
     expect(config.dailyBudgetMicros).toBe(100_000);
     expect(config.publicUrl).toBe("https://glossy.example");
+    expect(config.localGuestAccess).toBe(true);
     expect(config.meta.baseUrl).toBe("https://api.example/v1");
   });
 
   it("rejects bad values without echoing them", () => {
     expect(() => loadConfig({ DAILY_BUDGET_USD: "-1" })).toThrow(ConfigError);
     expect(() => loadConfig({ AI_ENABLED: "maybe" })).toThrow(/AI_ENABLED/);
+    expect(() => loadConfig({ GLOSS_LOCAL_GUEST_ACCESS: "maybe" })).toThrow(/GLOSS_LOCAL_GUEST_ACCESS/);
     try {
       loadConfig({ GLOSSY_PUBLIC_URL: "not-a-secret-url" });
       expect.unreachable();
