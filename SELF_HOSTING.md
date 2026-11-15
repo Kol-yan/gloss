@@ -7,7 +7,7 @@ gloss is one Next.js container with a SQLite database on a mounted folder. This 
 - A Linux host with Docker and Compose, about 1 GB of free memory.
 - HTTPS in front of the container (a reverse proxy or a tunnel). The session cookie is `Secure`, so browsers only keep it over HTTPS (or on `localhost`).
 - A Meta API key (evaluation of practice answers and speech-to-text) and an OpenRouter API key (proofreading and practice exercises). Without a key the features that need it report that they are switched off, and the editor still runs its local checks.
-- Cloudflare Turnstile keys when the public instance should offer the free guest demo. In production without both keys, guest enrollment is refused; invites and visitor keys still work.
+- Cloudflare Turnstile keys when the instance should offer the free guest demo. Guest enrollment without both keys is refused by default. A separate opt-in is available only for single-user use on the operator's own computer; see the local setup below.
 
 ## 1. Configure
 
@@ -25,6 +25,7 @@ cp .env.example .env.production
 | `OPENROUTER_FAST_PRICE_IN_PER_M`, `OPENROUTER_FAST_PRICE_OUT_PER_M` | Optional. USD per million input and output tokens that bound and settle the fast model's cost. The defaults are twice the highest price listed for gpt-oss-120b; a preset uses them too. Set both for any other model, or it is refused. |
 | `GLOSSY_PUBLIC_URL` | The address people open, for example `https://gloss.li`. Used for invite links and to accept form posts from your own site only. |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile widget keys. Both are required for guest enrollment in production; optional `TURNSTILE_ACTION` and `TURNSTILE_HOSTNAME` narrow the check. |
+| `GLOSS_LOCAL_GUEST_ACCESS` | Leave unset by default. Set `true` only for your own computer when `GLOSSY_PUBLIC_URL` is a loopback address and neither Turnstile key is set. Never enable it when the server can be reached from another computer or through a proxy or tunnel. |
 | `BYOK_TRUST_PROXY_HEADERS` | Set `true` only behind a proxy that overwrites `CF-Connecting-IP`; otherwise all guests share one enrollment bucket (three per day). |
 | `DAILY_BUDGET_USD` | Hard hosted spending ceiling for the whole instance per UTC day (default `$5`). |
 | `PERIOD_BUDGET_USD` | Hard hosted spending ceiling for the whole period (default `$25`). |
@@ -121,7 +122,11 @@ npm run start:local
 
 Copy `.env.example` to `.env.local` and add your own values there. The example contains variable names only. `OPENROUTER_API_KEY` and `META_API_KEY` are needed for their provider-backed model features; the server can start without them. Keep `GLOSSY_MODEL_MOCK` unset for normal use.
 
-In normal production mode, browser guest enrollment requires both Turnstile keys, so use the invite link below for local browser sign-in. Desktop enrollment also requires both Turnstile keys in normal mode; the app cannot show the widget, so it is refused when the keys are missing.
+By default, guest enrollment without Turnstile keys is refused everywhere. If you run the server only for yourself on this computer, you can set `GLOSS_LOCAL_GUEST_ACCESS=true` in `.env.local`. This works only when `GLOSSY_PUBLIC_URL` uses `127.0.0.1`, `localhost` or `::1`, and neither Turnstile key is set. The check uses this operator setting and public URL; request headers do not establish that a connection is local.
+
+Do not enable this setting if another computer can reach the server, or if a proxy or tunnel exposes it. A loopback URL does not prove that a tunnel is absent. Keep the setting unset for any shared or remotely reachable server and configure both Turnstile keys instead. The default daily budget limits hosted model spending to `$5`, but that limit does not make remote guest access safe.
+
+When either Turnstile key is configured, the local exception is disabled. Browser guest enrollment requires both keys and a successful Turnstile check. The desktop app cannot show the widget, so desktop guest enrollment is refused while either key is configured; use an invite or visitor key instead.
 
 To run without any provider keys, start the documented local mock server instead:
 
@@ -129,7 +134,7 @@ To run without any provider keys, start the documented local mock server instead
 GLOSSY_MODEL_MOCK=true npm run start:local
 ```
 
-Only this combination — a production build with `GLOSSY_MODEL_MOCK=true` and the pinned public URL `http://127.0.0.1:4173` — may omit both Turnstile keys. A browser and the desktop app can then create a guest session without the security check because `start:local` binds only to this machine and every model call is simulated. Any other public URL, a build without the model mock, or a partial Turnstile key pair stays fail-closed; when both keys are set, browser guests still require Turnstile verification.
+For a private local run with real model keys and no Turnstile keys, the opt-in above also enables guest sign-in from the desktop app. It does not verify the TCP peer, and a forwarded header cannot make the server detect a tunnel. The operator must keep the setting off whenever the server is remotely reachable.
 
 To print a single-use invite link for this server:
 
