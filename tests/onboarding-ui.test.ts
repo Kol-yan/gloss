@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { Onboarding, ONBOARDING_STEPS, type OnboardingStep } from "@/features/onboarding/onboarding";
+import { Onboarding, ONBOARDING_STEPS, NO_TRANSLATION_LANGUAGE, resolveTranslationLanguage, type OnboardingStep } from "@/features/onboarding/onboarding";
 import { BrandLockup, BrandName } from "@/components/brand";
 import type { WordCheckResponse } from "@/shared/contracts";
 
@@ -30,6 +30,23 @@ describe("onboarding screens", () => {
     expect(html.indexOf("Advanced")).toBeLessThan(html.indexOf("Intermediate"));
     expect(html.indexOf("Intermediate")).toBeLessThan(html.indexOf("Elementary"));
     expect(html).toContain("Not sure? The word check will tell.");
+  });
+  it("offers runtime language choices and no translation on the existing level step", () => {
+    const html = render("level");
+    expect(html).toContain('name="translation-language"');
+    expect(html).toContain("Your language");
+    const select = html.slice(html.indexOf("<select"), html.indexOf("</select>") + "</select>".length);
+    const options = select.match(/<option/g) ?? [];
+    expect(options.length).toBeGreaterThanOrEqual(31);
+    expect(select).toMatch(/value="en"[^>]*>en<\/option>/);
+    expect(select).toContain(`value="${NO_TRANSLATION_LANGUAGE}"`);
+    expect(select).toContain(">No translation</option>");
+  });
+  it("prefers a saved translation language and falls back to the browser language", () => {
+    expect(resolveTranslationLanguage("fr-CA", "de-DE")).toBe("fr");
+    expect(resolveTranslationLanguage(null, "de-DE")).toBe("de");
+    expect(resolveTranslationLanguage(undefined, undefined)).toBe("en");
+    expect(resolveTranslationLanguage(NO_TRANSLATION_LANGUAGE, "de-DE")).toBe(NO_TRANSLATION_LANGUAGE);
   });
   it("uses real words and examples, accessible answers, and no invented IPA", () => {
     const html = render("check", { ...round, entries: [{ ...round.entries[0], answer: null }], roundSize: 1, answered: 0 });

@@ -28,6 +28,13 @@
 .onb-key { width: 22px; height: 22px; flex: 0 0 auto; border-radius: 6px; display: grid; place-items: center; background: var(--onb-paper); color: var(--onb-muted); font-size: 14px; line-height: 1; box-shadow: 0 1px var(--onb-line); }
 .is-selected .onb-key { background: var(--onb-surface); color: #0a665f; }
 .onb-quiet { margin-top: 12px; padding: 4px 0; border: 0; background: none; color: var(--onb-muted); font-size: 14px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.onb-field { margin-top: 18px; }
+.onb-field-label { display: block; color: var(--onb-ink); font-size: 15px; font-weight: 600; }
+.onb-field-hint { margin: 2px 0 0; color: var(--onb-muted); font-size: 13px; }
+.onb-select { width: 100%; min-height: 48px; margin-top: 8px; padding: 0 14px; border: 1px solid var(--onb-line); border-radius: 12px; background: var(--onb-surface); color: var(--onb-ink); font: inherit; font-size: 16px; cursor: pointer; }
+.onb-select:hover { border-color: var(--onb-teal); }
+.onb-select:focus-visible { outline: 3px solid #0d7a727a; outline-offset: 2px; }
+.onb-select:disabled { opacity: .45; cursor: default; }
 .check-progress { margin-top: 24px; display: flex; gap: 3px; }
 .check-seg { height: 4px; flex: 1 1 0; border-radius: 999px; background: var(--onb-soft); }
 .check-seg.is-done { background: var(--onb-teal); }

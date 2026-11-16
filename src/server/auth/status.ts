@@ -9,7 +9,11 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeRespon
   const config = deps.config ?? getConfig();
   const statusDeps = { ...deps, config };
   return MeResponse.parse({
-    learner: { id: learner.id, displayName: learner.displayName },
+    learner: {
+      id: learner.id,
+      displayName: learner.displayName,
+      translationLanguage: learner.translationLanguage ?? null,
+    },
     accessMode,
     aiEnabled: accessMode === "byok"
       ? isAiEnabled(statusDeps)

@@ -25,6 +25,7 @@ export interface Learner {
   displayName: string;
   quotaProfile: QuotaProfileName;
   fundingSource?: FundingSource;
+  translationLanguage?: string | null;
 }
 
 // Resolves a raw session token to its learner, or null when the token is
@@ -36,7 +37,7 @@ export function findLearnerBySessionToken(
   if (!looksLikeToken(token)) return null;
   const row = (deps.db ?? getDb())
     .prepare(
-      `SELECT l.id, l.display_name, l.quota_profile, l.funding_source
+      `SELECT l.id, l.display_name, l.quota_profile, l.funding_source, l.translation_language
        FROM sessions s JOIN learners l ON l.id = s.learner_id
        WHERE s.token_hash = ? AND s.expires_at > ? AND l.deleted_at IS NULL`,
     )
@@ -47,6 +48,7 @@ export function findLearnerBySessionToken(
     displayName: String(row.display_name),
     quotaProfile: QuotaProfileNameSchema.parse(row.quota_profile),
     fundingSource: row.funding_source === "byok" ? "byok" : "hosted",
+    translationLanguage: typeof row.translation_language === "string" ? row.translation_language : null,
   };
 }
 

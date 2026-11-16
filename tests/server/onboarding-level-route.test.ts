@@ -41,6 +41,10 @@ function storedLevel(learnerId: string): string | null {
   return (db().prepare("SELECT level FROM learners WHERE id = ?").get(learnerId) as { level: string | null }).level;
 }
 
+function storedTranslationLanguage(learnerId: string): string | null {
+  return (db().prepare("SELECT translation_language FROM learners WHERE id = ?").get(learnerId) as { translation_language: string | null }).translation_language;
+}
+
 async function fetchRound(learner: Learner): Promise<WordCheckResponse> {
   asLearner(learner);
   const response = await getWordCheck();
@@ -75,6 +79,18 @@ describe("POST /api/onboarding/level", () => {
     // A re-submit of the same choice changes nothing.
     expect((await postJson(postLevel, { level: "C1" })).status).toBe(200);
     expect(storedLevel(learner.id)).toBe("C1");
+  });
+
+  it("stores the selected practice language on the existing level step and preserves it for legacy requests", async () => {
+    const learner = newLearner();
+    asLearner(learner);
+    expect((await postJson(postLevel, { level: "advanced", translationLanguage: "fr" })).status).toBe(200);
+    expect(storedTranslationLanguage(learner.id)).toBe("fr");
+
+    expect((await postJson(postLevel, { level: "B1" })).status).toBe(200);
+    expect(storedTranslationLanguage(learner.id)).toBe("fr");
+    await expectApiError(await postJson(postLevel, { level: "B1", translationLanguage: "zz" }), 400, "invalid_request");
+    expect(storedTranslationLanguage(learner.id)).toBe("fr");
   });
 
   it("drives the first Word check round", async () => {

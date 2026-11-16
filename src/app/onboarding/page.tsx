@@ -25,5 +25,6 @@ async function OnboardingContent() {
   if (hasCompletedOnboarding(learner.id)) redirect("/practice");
   const initialRound = getCurrentWordCheckEntries(learner.id);
   const initialStep = initialRound?.completed ? "map" : initialRound ? "check" : "welcome";
-  return <Onboarding key={learner.id} initialRound={initialRound} initialStep={initialStep} />;
+  return <Onboarding key={learner.id} initialRound={initialRound} initialStep={initialStep}
+    initialTranslationLanguage={learner.translationLanguage ?? null} />;
 }

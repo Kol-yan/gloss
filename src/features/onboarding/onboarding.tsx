@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { BrandLockup, BrandedText } from "@/components/brand";
@@ -9,6 +9,7 @@ import { useAccess } from "@/features/api/use-access";
 import { bootstrapGuestAccess, newRequestId } from "@/features/api/client";
 import { KeyEntryPanel, TURNSTILE_ACCESS_LEDE } from "@/features/api/access-gate";
 import { ONBOARDING_LEVEL_GROUP_LIST, type OnboardingLevelGroup, type WordCheckAnswer, type WordCheckResponse } from "@/shared/contracts";
+import { getPracticeLanguageOptions, normalizeLanguageCode, practiceLanguageLabel } from "@/shared/practice-languages";
 import { onboardingClient, type OnboardingClient } from "./client";
 import { nextCardIndex } from "./word-check-flow";
 import { WordLine } from "./word-line";
@@ -25,6 +26,33 @@ const ANSWERS: { value: WordCheckAnswer; label: string }[] = [
 const TITLES: Record<OnboardingStep, string> = {
   welcome: "Welcome", level: "Level", check: "Word check", map: "Word map", ready: "Practice",
 };
+
+// The server contract uses this ASCII sentinel for "No translation".
+export const NO_TRANSLATION_LANGUAGE = "none";
+
+/**
+ * The browser language is read through useSyncExternalStore so server markup
+ * stays deterministic and hydration picks up the real locale afterwards.
+ */
+function subscribeToBrowserLanguage(): () => void {
+  return () => {};
+}
+
+/**
+ * A saved learner preference wins over the browser language. With no
+ * preference, the browser language is normalized and becomes the selection.
+ */
+export function resolveTranslationLanguage(
+  preference: string | null | undefined,
+  browserLocale: string | null | undefined,
+): string {
+  if (typeof preference === "string" && preference.trim().length > 0) {
+    return preference === NO_TRANSLATION_LANGUAGE
+      ? NO_TRANSLATION_LANGUAGE
+      : normalizeLanguageCode(preference);
+  }
+  return normalizeLanguageCode(browserLocale);
+}
 
 export function OnboardingSignIn() {
   const router = useRouter();
@@ -77,12 +105,36 @@ function InfoTip({ title, children }: { title: string; children: React.ReactNode
   </span>;
 }
 
-export function Onboarding({ client = onboardingClient, initialRound = null, initialStep = "welcome" }: {
+export function Onboarding({ client = onboardingClient, initialRound = null, initialStep = "welcome", initialTranslationLanguage }: {
   client?: OnboardingClient; initialRound?: WordCheckResponse | null; initialStep?: OnboardingStep;
+  // Saved learner preference; the browser language is the fallback.
+  initialTranslationLanguage?: string | null;
 }) {
   const router = useRouter();
   const [step, setStep] = useState<OnboardingStep>(initialStep);
   const [level, setLevel] = useState<OnboardingLevelGroup>("advanced");
+  // Rendered without a browser locale so server and client markup agree; the
+  // subscription applies the real locale after hydration.
+  const browserLocale = useSyncExternalStore(
+    subscribeToBrowserLanguage,
+    () => navigator.language,
+    () => null,
+  );
+  const [chosenTranslationLanguage, setChosenTranslationLanguage] = useState<string | null>(null);
+  const translationLanguage = chosenTranslationLanguage ??
+    resolveTranslationLanguage(initialTranslationLanguage, browserLocale);
+  const translationFieldId = useId();
+  const translationOptions = useMemo(() => {
+    const options = getPracticeLanguageOptions(browserLocale);
+    if (translationLanguage !== NO_TRANSLATION_LANGUAGE &&
+        !options.some(option => option.code === translationLanguage)) {
+      options.unshift({
+        code: translationLanguage,
+        label: browserLocale ? practiceLanguageLabel(translationLanguage) : translationLanguage,
+      });
+    }
+    return options;
+  }, [browserLocale, translationLanguage]);
   const [round, setRound] = useState<WordCheckResponse | null>(initialRound);
   const [index, setIndex] = useState(() => Math.max(0, initialRound?.entries.findIndex(entry => entry.answer === null) ?? 0));
   const [answer, setAnswer] = useState<WordCheckAnswer | null>(null);
@@ -132,7 +184,7 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
     void client.preparePractice({ requestId, size: 8 }).catch(() => undefined);
   };
   const loadCheck = (choice: OnboardingLevelGroup) => run(async () => {
-    const chosen = await client.level(choice);
+    const chosen = await client.level(choice, translationLanguage);
     if (!mounted.current) return;
     if (!chosen.ok) { setError(chosen.message); return; }
     const result = await client.round();
@@ -214,6 +266,14 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
           <fieldset className="onb-list"><legend className="sr-only">Your English level</legend>{ONBOARDING_LEVEL_GROUP_LIST.filter(option => option.group !== "unsure").map(option => <label className={`onb-row ${level === option.group ? "is-selected" : ""}`} key={option.group}>
             <input type="radio" name="level" value={option.group} checked={level === option.group} onChange={() => setLevel(option.group)} disabled={busy} /><span className="onb-radio" /><span className="onb-text">{option.label}</span><span className="onb-code">{option.rangeLabel}</span>
           </label>)}</fieldset>
+          <div className="onb-field">
+            <label className="onb-field-label" htmlFor={translationFieldId}>Your language</label>
+            <p className="onb-field-hint">Practice can show word meanings in this language.</p>
+            <select id={translationFieldId} className="onb-select" name="translation-language" value={translationLanguage} onChange={event => setChosenTranslationLanguage(event.target.value)} disabled={busy}>
+              {translationOptions.map(option => <option key={option.code} value={option.code}>{option.label}</option>)}
+              <option value={NO_TRANSLATION_LANGUAGE}>No translation</option>
+            </select>
+          </div>
           <button className="onb-quiet" type="button" disabled={busy} onClick={() => { setLevel("unsure"); void loadCheck("unsure"); }}>Not sure? The word check will tell.</button>
         </>}
         {step === "check" && current && round && <>

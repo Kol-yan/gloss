@@ -12,6 +12,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { OnboardingLevelInput, resolveOnboardingEngineLevel } from "@/shared/contracts";
+import { isKnownLanguageCode } from "@/shared/practice-languages";
 import { getDb, immediate } from "../../db";
 import { newId } from "../../ids";
 import { InvalidRequestError } from "../../errors";
@@ -301,15 +302,39 @@ function readHistory(db: DatabaseSync, learnerId: string): Map<string, History> 
 export function recordChosenLevel(
   learnerId: string,
   level: OnboardingLevelInput,
-  deps: { db?: DatabaseSync } = {},
+  deps: { db?: DatabaseSync; translationLanguage?: string } = {},
 ): CefrLevel {
   const db = deps.db ?? getDb();
   const parsed = OnboardingLevelInput.safeParse(level);
   if (!parsed.success) throw new InvalidRequestError();
   const canonical = resolveOnboardingEngineLevel(parsed.data);
-  const result = db.prepare("UPDATE learners SET level = ? WHERE id = ?").run(canonical, learnerId);
+  const translationLanguage = deps.translationLanguage === undefined
+    ? undefined
+    : normalizeTranslationLanguage(deps.translationLanguage);
+  const result = translationLanguage === undefined
+    ? db.prepare("UPDATE learners SET level = ? WHERE id = ?").run(canonical, learnerId)
+    : db.prepare("UPDATE learners SET level = ?, translation_language = ? WHERE id = ?")
+      .run(canonical, translationLanguage, learnerId);
   if (result.changes === 0) throw new InvalidRequestError();
   return canonical;
+}
+
+export function normalizeTranslationLanguage(value: string): string {
+  if (value === "none") return value;
+  if (!isKnownLanguageCode(value) || value !== value.toLowerCase()) throw new InvalidRequestError();
+  return value;
+}
+
+export function recordTranslationLanguage(
+  learnerId: string,
+  value: string,
+  deps: { db?: DatabaseSync } = {},
+): string {
+  const db = deps.db ?? getDb();
+  const language = normalizeTranslationLanguage(value);
+  const result = db.prepare("UPDATE learners SET translation_language = ? WHERE id = ?").run(language, learnerId);
+  if (result.changes === 0) throw new InvalidRequestError();
+  return language;
 }
 
 // The level estimate from Word check answers.

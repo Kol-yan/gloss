@@ -25,7 +25,9 @@ export async function POST(request: Request) {
     } catch {
       return jsonError("invalid_request");
     }
-    const level = recordChosenLevel(learner.id, input.level);
+    const level = recordChosenLevel(learner.id, input.level, {
+      translationLanguage: input.translationLanguage,
+    });
     return jsonOk(CefrLevel.parse(level));
   } catch (error) {
     return errorResponse(error);

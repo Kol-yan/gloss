@@ -124,7 +124,11 @@ export const SuggestionDecisionResponse = z.object({
 export type SuggestionDecisionResponse = z.infer<typeof SuggestionDecisionResponse>;
 
 export const MeResponse = z.object({
-  learner: z.object({ id: z.string(), displayName: z.string() }),
+  learner: z.object({
+    id: z.string(),
+    displayName: z.string(),
+    translationLanguage: z.string().nullable().optional(),
+  }),
   accessMode: z.enum(["hosted", "byok"]),
   // False when the kill switch is off, the hosted budget is spent or its
   // fast-tier key is unavailable. Local checking keeps working either way.
@@ -426,6 +430,10 @@ export const PracticeSessionExercise = z.object({
   options: z.array(z.string()).length(4).nullable(),
   hintLevel: z.number().int().min(0).max(3),
   hintStepCount: z.number().int().min(0).max(3),
+  hintBlocks: z.array(z.object({
+    level: z.number().int().min(1).max(3),
+    text: z.string().max(200),
+  }).strict()).max(3).optional(),
   familiarityQuestion: z.boolean(),
   familiarity: PracticeFamiliarityRating.nullable(),
   teachingNote: z.string().max(200).nullable(),
@@ -797,8 +805,27 @@ export function resolveOnboardingEngineLevel(input: OnboardingLevelInput): CefrL
   return CefrLevel.parse(input);
 }
 
-export const OnboardingLevelRequest = z.object({ level: OnboardingLevelInput }).strict();
+export const PracticeLanguageCode = z.union([
+  z.literal("none"),
+  z.string().regex(/^[a-z]{2,3}$/),
+]);
+export type PracticeLanguageCode = z.infer<typeof PracticeLanguageCode>;
+
+export const OnboardingLevelRequest = z.object({
+  level: OnboardingLevelInput,
+  translationLanguage: PracticeLanguageCode.optional(),
+}).strict();
 export type OnboardingLevelRequest = z.infer<typeof OnboardingLevelRequest>;
+
+export const TranslationLanguageRequest = z.object({
+  translationLanguage: PracticeLanguageCode,
+}).strict();
+export type TranslationLanguageRequest = z.infer<typeof TranslationLanguageRequest>;
+
+export const TranslationLanguageResponse = z.object({
+  translationLanguage: PracticeLanguageCode,
+}).strict();
+export type TranslationLanguageResponse = z.infer<typeof TranslationLanguageResponse>;
 
 export const OnboardingCompletionRequest = z.object({}).strict();
 export const OnboardingCompletionResponse = z.object({ completed: z.literal(true) }).strict();

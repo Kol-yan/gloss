@@ -30,8 +30,15 @@ async function request<S extends z.ZodType>(path: string, schema: S, body?: unkn
   }
 }
 
+// Translation language is optional so older callers keep the original body;
+// the onboarding Level screen always supplies it.
 export const onboardingClient = {
-  level: (level: OnboardingLevelGroup) => request("/api/onboarding/level", CefrLevel, { level }),
+  level: (level: OnboardingLevelGroup, translationLanguage?: string) =>
+    request(
+      "/api/onboarding/level",
+      CefrLevel,
+      translationLanguage === undefined ? { level } : { level, translationLanguage },
+    ),
   round: () => request("/api/onboarding/word-check", WordCheckResponse),
   answer: (answers: WordCheckAnswerInput[]) => request("/api/onboarding/word-check", WordCheckAnswersResponse, { answers }),
   preparePractice: (input: PracticeSessionPrepareRequest) => livePracticeSessionClient.prepare(input),

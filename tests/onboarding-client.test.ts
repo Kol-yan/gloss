@@ -4,11 +4,16 @@ const fetchMock = vi.fn();
 afterEach(() => vi.unstubAllGlobals());
 
 describe("onboarding requests", () => {
-  it("sends the chosen group without any provider key", async () => {
+  it("sends the chosen group and translation language without any provider key", async () => {
     vi.stubGlobal("fetch", fetchMock.mockResolvedValueOnce(Response.json("B1")));
-    const result = await onboardingClient.level("unsure");
+    const result = await onboardingClient.level("unsure", "fr");
     expect(result).toEqual({ ok: true, data: "B1" });
-    expect(fetchMock.mock.calls.at(-1)).toEqual(["/api/onboarding/level", expect.objectContaining({ method: "POST", body: '{"level":"unsure"}', credentials: "same-origin", headers: { "Content-Type": "application/json" } })]);
+    expect(fetchMock.mock.calls.at(-1)).toEqual(["/api/onboarding/level", expect.objectContaining({ method: "POST", body: '{"level":"unsure","translationLanguage":"fr"}', credentials: "same-origin", headers: { "Content-Type": "application/json" } })]);
+  });
+  it("keeps the legacy body when no translation language is given", async () => {
+    vi.stubGlobal("fetch", fetchMock.mockResolvedValueOnce(Response.json("B1")));
+    await onboardingClient.level("unsure");
+    expect(fetchMock.mock.calls.at(-1)?.[1].body).toBe('{"level":"unsure"}');
   });
   it("keeps upstream failures and malformed data out of learner copy", async () => {
     vi.stubGlobal("fetch", fetchMock.mockResolvedValueOnce(Response.json({ stack: "private failure" }, { status: 500 })));
