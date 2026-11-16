@@ -23,6 +23,12 @@ import {
 import type { SentenceJobState } from "./sentence-flag-card";
 import { SuggestionRail, type LearningStatus, type RailNotice } from "./suggestion-rail";
 import { tabForSuggestion, type RailTab } from "./rail-state";
+import {
+  addPersonalDictionaryWord,
+  getEmptyPersonalDictionarySnapshot,
+  getPersonalDictionarySnapshot,
+  subscribePersonalDictionary,
+} from "@/shared/writing/personal-dictionary";
 import { SamplePicker } from "./sample-picker";
 import type { CheckLocal, CheckStatus, CheckWithAi, Dictate, ProofreadOutcome, RecheckSentences } from "./types";
 import { WritingSurface, type WritingSurfaceHandle } from "./writing-surface";
@@ -104,6 +110,11 @@ export function EditorScreen({
   const [activeFlagId, setActiveFlagId] = useState<string | null>(null);
   const [jobs, setJobs] = useState<Record<string, SentenceJobState>>({});
   const [activeTab, setActiveTab] = useState<RailTab>("checks");
+  const dictionaryWords = useSyncExternalStore(
+    subscribePersonalDictionary,
+    getPersonalDictionarySnapshot,
+    getEmptyPersonalDictionarySnapshot,
+  );
   const [learningState, setLearningState] = useState<{ text: string; status: LearningStatus }>({ text: "", status: "idle" });
   const learningRequests = useRef(new Map<string, { status: LearningStatus; suggestions?: Suggestion[] }>());
   const independent = useMemo(() => {
@@ -237,7 +248,7 @@ export function EditorScreen({
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const found = await checkLocal(forText);
+        const found = await checkLocal(forText, dictionaryWords);
         if (!cancelled) dispatch({ type: "receive", source: "local", forText, suggestions: found });
       } catch {
         // Intentionally ignored, see above.
@@ -247,7 +258,7 @@ export function EditorScreen({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [checkLocal, doc.text]);
+  }, [checkLocal, dictionaryWords, doc.text]);
 
   const undo = useCallback(() => {
     dispatch({ type: "undo" });
@@ -362,11 +373,13 @@ export function EditorScreen({
     requestAnimationFrame(() => surfaceRef.current?.focus(caret));
   };
 
-  const apply = (id: string) => {
-    const suggestion = doc.suggestions.find((s) => s.id === id);
-    if (!suggestion) return;
+  const apply = (id: string, replacement?: string) => {
+    const found = doc.suggestions.find((s) => s.id === id);
+    if (!found || (replacement !== undefined
+      && (found.source !== "local" || !found.candidates?.includes(replacement)))) return;
+    const suggestion = replacement === undefined ? found : { ...found, replacement };
     const applicable = canApply(doc.text, suggestion);
-    dispatch({ type: "apply", id });
+    dispatch({ type: "apply", id, ...(replacement === undefined ? {} : { replacement }) });
     setActiveId(null);
     if (!applicable) return;
     showNotice(suggestion.replacement ? `Applied: ${suggestion.replacement}` : "Applied: removed");
@@ -374,6 +387,18 @@ export function EditorScreen({
     const offer = suggestion.origin === "learning" ? null : offerFromSuggestion(suggestion);
     if (offer) setOfferState({ phase: "ask", offer });
     if (sheetOpen && doc.suggestions.length <= 1 && !offer && !offerState) closeSheet();
+  };
+
+  const addToDictionary = (id: string) => {
+    const suggestion = doc.suggestions.find((s) => s.id === id);
+    if (!suggestion || suggestion.source !== "local" || !suggestion.candidates?.length) return;
+    if (addPersonalDictionaryWord(suggestion.original) === null) {
+      showNotice("This word could not be added to the browser dictionary.");
+      return;
+    }
+    dispatch({ type: "dismiss", id });
+    setActiveId(null);
+    showNotice(`Added ${suggestion.original} to your browser dictionary.`);
   };
 
   const dismiss = (id: string) => {
@@ -774,6 +799,7 @@ export function EditorScreen({
             onFocusCard={(id) => surfaceRef.current?.reveal(id)}
             onApply={apply}
             onDismiss={dismiss}
+            onAddToDictionary={addToDictionary}
             onActivateFlag={setActiveFlagId}
             onDeactivateFlag={(id) => setActiveFlagId((current) => (current === id ? null : current))}
             onDismissFlag={dismissFlag}

@@ -91,6 +91,7 @@ export function SuggestionCard({
   onFocusCard,
   onApply,
   onDismiss,
+  onAddToDictionary,
   compact = false,
 }: {
   suggestion: Suggestion;
@@ -101,8 +102,11 @@ export function SuggestionCard({
   onDeactivate: (id: string) => void;
   // Keyboard focus also scrolls the text to the range; hovering does not.
   onFocusCard: (id: string) => void;
-  onApply: (id: string) => void;
+  // A spelling candidate overrides the suggestion's default replacement.
+  onApply: (id: string, replacement?: string) => void;
   onDismiss: (id: string) => void;
+  // Without a handler the dictionary action is not shown at all.
+  onAddToDictionary?: (id: string) => void;
   compact?: boolean;
 }) {
   const { id, category, original, replacement, reason, meaningChange } = suggestion;
@@ -110,6 +114,9 @@ export function SuggestionCard({
   // Harper's message for a spacing or punctuation edit says what the label says.
   const showReason = !(change.label && suggestion.source === "local");
   const summary = change.label ?? `${spoken(original)} to ${spoken(replacement)}`;
+  // Local spelling suggestions list every offered replacement, best first.
+  const spellingCandidates =
+    suggestion.source === "local" ? (suggestion.candidates ?? []).slice(0, 3) : [];
 
   const handleBlur = (event: FocusEvent<HTMLLIElement>) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) onDeactivate(id);
@@ -172,10 +179,34 @@ export function SuggestionCard({
         </p>
       ) : null}
 
-      <div className="mt-2.5 flex items-center gap-1">
-        <Button size="sm" variant="soft" onClick={() => onApply(id)} aria-label={`Apply: ${summary}`}>
-          Apply
-        </Button>
+      <div className="mt-2.5 flex flex-wrap items-center gap-1">
+        {spellingCandidates.length ? (
+          spellingCandidates.map((candidate, index) => (
+            <Button
+              key={`${candidate}-${index}`}
+              size="sm"
+              variant="soft"
+              onClick={() => onApply(id, candidate)}
+              aria-label={`Apply: ${spoken(original)} to ${spoken(candidate)}`}
+            >
+              {candidate}
+            </Button>
+          ))
+        ) : (
+          <Button size="sm" variant="soft" onClick={() => onApply(id)} aria-label={`Apply: ${summary}`}>
+            Apply
+          </Button>
+        )}
+        {spellingCandidates.length && onAddToDictionary ? (
+          <Button
+            size="sm"
+            variant="quiet"
+            onClick={() => onAddToDictionary(id)}
+            aria-label={`Add ${spoken(original)} to dictionary`}
+          >
+            Add to dictionary
+          </Button>
+        ) : null}
         <Button size="sm" variant="quiet" onClick={() => onDismiss(id)} aria-label={`Dismiss: ${change.label ?? spoken(original)}`}>
           Dismiss
         </Button>

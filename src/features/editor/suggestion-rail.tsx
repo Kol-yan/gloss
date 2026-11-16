@@ -23,7 +23,7 @@ export function SuggestionRail({
   onRetryLearning, practiceHref = "/practice", onRetryAi,
   focusRequest = null, text, activeId, canUndo, safeCount = 0,
   notice, textIsEmpty, checkedClean, slot, slotKey,
-  onActivate, onDeactivate, onFocusCard, onApply, onDismiss,
+  onActivate, onDeactivate, onFocusCard, onApply, onDismiss, onAddToDictionary,
   onActivateFlag = () => {}, onDeactivateFlag = () => {}, onDismissFlag = () => {},
   onFixAll = () => {}, onUndo, onClose,
 }: {
@@ -53,8 +53,9 @@ export function SuggestionRail({
   onActivate: (id: string) => void;
   onDeactivate: (id: string) => void;
   onFocusCard: (id: string) => void;
-  onApply: (id: string) => void;
+  onApply: (id: string, replacement?: string) => void;
   onDismiss: (id: string) => void;
+  onAddToDictionary?: (id: string) => void;
   onActivateFlag?: (id: string) => void;
   onDeactivateFlag?: (id: string) => void;
   onDismissFlag?: (id: string) => void;
@@ -155,7 +156,7 @@ export function SuggestionRail({
         ) : null}
         {visible.length ? <ul className="flex flex-col gap-2">{visible.map((suggestion) => (
           <SuggestionCard key={suggestion.id} compact suggestion={suggestion} text={text} active={activeId === suggestion.id}
-            onActivate={onActivate} onDeactivate={onDeactivate} onFocusCard={onFocusCard} onApply={onApply} onDismiss={onDismiss} />
+            onActivate={onActivate} onDeactivate={onDeactivate} onFocusCard={onFocusCard} onApply={onApply} onDismiss={onDismiss} onAddToDictionary={onAddToDictionary} />
         ))}</ul> : !busy && !(activeTab === "learning" && (slot || learningExpressions.length || learningListFailed)) && !(activeTab === "ai" && flags.length) ? (
           <p className="py-5 text-center text-sm leading-relaxed text-ink-muted">{empty}</p>
         ) : null}
