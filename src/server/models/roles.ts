@@ -31,6 +31,11 @@ export const PRACTICE_GENERATION_ROLE = { tier: "fast", maxTokens: 4096, tempera
   maxTokens: number;
   temperature: number;
 };
+export const PRACTICE_QUALITY_ROLE = { tier: "fast", maxTokens: 2048, temperature: 0 } as const satisfies {
+  tier: ModelTier;
+  maxTokens: number;
+  temperature: number;
+};
 // Dictation is latency-sensitive and meaning-sensitive: always use the fixed
 // gpt-oss route, never an operator fast-tier override or Muse Spark.
 export const DICTATION_CLEANUP_ROLE = {

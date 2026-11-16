@@ -57,6 +57,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 const CHAT_MAX_TOKENS = 4096;
 const CHAT_MIN_TOKENS = 2048;
 const MAX_AUDIO_SECONDS = 60;
+export const PRACTICE_QUALITY_MAX_COST_MICROS = 10_000;
 
 const ROLE_CONTRACTS: Record<string, { kind: string; operation: ModelOperation; maxTokens?: number }> = {
   proofread: { kind: "proofread", operation: "chat", maxTokens: 4096 },
@@ -64,6 +65,7 @@ const ROLE_CONTRACTS: Record<string, { kind: string; operation: ModelOperation; 
   learning: { kind: "detect", operation: "chat", maxTokens: 2048 },
   build_practice: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   practice_pool: { kind: "detect", operation: "chat", maxTokens: 4096 },
+  practice_quality: { kind: "detect", operation: "chat", maxTokens: 2048 },
   evaluate_attempt: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   practice_output: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   dictation_cleanup: { kind: "proofread", operation: "chat", maxTokens: 2048 },
@@ -426,6 +428,9 @@ function validateReservation(
     throw new ProviderRequestBlockedError();
   }
   if (role === "practice_output" && Number(row.max_cost_micros) > config.practiceOutputMaxCostMicros) {
+    throw new ProviderRequestBlockedError();
+  }
+  if (role === "practice_quality" && Number(row.max_cost_micros) > PRACTICE_QUALITY_MAX_COST_MICROS) {
     throw new ProviderRequestBlockedError();
   }
 
