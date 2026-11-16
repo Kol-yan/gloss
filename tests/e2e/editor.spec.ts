@@ -32,3 +32,20 @@ test("applies one suggestion and dismisses another", async ({ editor }) => {
   // Nothing is offered for practice from a dismissed expression.
   await expect(editor.rail.getByRole("region", { name: "Try using this yourself" })).toHaveCount(0);
 });
+
+test("shows shared local spelling candidates and remembers words in this browser", async ({ editor }) => {
+  await editor.text.pressSequentially("I wrote somthing and wrd.");
+  await expect(editor.rail.getByRole("button", { name: "Apply: somthing to something" })).toBeVisible();
+  await expect(editor.rail.getByRole("button", { name: "Apply: wrd to word" })).toBeVisible();
+
+  await editor.rail.getByRole("button", { name: "Add somthing to dictionary" }).click();
+  await expect.poll(() => editor.page.evaluate(() => localStorage.getItem("gloss-personal-dictionary-v1")))
+    .toBe('["somthing"]');
+  await expect(editor.rail.getByRole("button", { name: "Apply: somthing to something" })).toHaveCount(0);
+
+  await editor.page.reload();
+  const field = editor.page.getByRole("textbox", { name: "Your text" });
+  await expect(field).toBeEditable();
+  await field.pressSequentially("We talked about somthing again.");
+  await expect(editor.rail.getByRole("button", { name: "Apply: somthing to something" })).toHaveCount(0);
+});
