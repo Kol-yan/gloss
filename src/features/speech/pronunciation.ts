@@ -124,9 +124,8 @@ export function stopOwnedPronunciation(owner: symbol) {
   }
 }
 
-// Called only by an explicit button press. Never let the browser choose a default voice.
-export function pronounceWord(text: string, owner: symbol): boolean {
-  if (!isSingleLexicalWord(text) || microphoneLocks.size > 0) return false;
+function speakWithLocalEnglishVoice(text: string, owner: symbol): boolean {
+  if (microphoneLocks.size > 0) return false;
   connect();
   refreshVoices();
   if (!synth || !voice || typeof SpeechSynthesisUtterance === "undefined") return false;
@@ -155,6 +154,21 @@ export function pronounceWord(text: string, owner: symbol): boolean {
     update({ activeOwner: null, errorOwner: owner });
     return false;
   }
+}
+
+// Called only by an explicit button press. Never let the browser choose a default voice.
+export function pronounceWord(text: string, owner: symbol): boolean {
+  if (!isSingleLexicalWord(text)) return false;
+  return speakWithLocalEnglishVoice(text.trim(), owner);
+}
+
+// Practice sometimes teaches short expressions; those can be spoken only from
+// its explicit, labeled audio control. Other vocabulary surfaces stay word-only.
+export function pronouncePhrase(text: string, owner: symbol): boolean {
+  const phrase = text.normalize("NFC").trim();
+  if (phrase.length < 1 || phrase.length > 120 || !/\p{L}/u.test(phrase)
+      || !/^[\p{L}\p{M}\p{N}'’ -]+$/u.test(phrase)) return false;
+  return speakWithLocalEnglishVoice(phrase, owner);
 }
 
 // The recorder owns this lock from before getUserMedia until tracks are released.

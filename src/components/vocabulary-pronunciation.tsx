@@ -5,19 +5,24 @@ import { isSingleLexicalWord, sanitizeIpa } from "@/lib/pronunciation";
 import {
   getPronunciationState,
   getServerPronunciationState,
+  pronouncePhrase,
   pronounceWord,
   stopOwnedPronunciation,
   subscribePronunciation,
 } from "@/features/speech/pronunciation";
 import { Button } from "./ui/button";
 
-export function VocabularyPronunciation({ text, ipa }: { text: string | null | undefined; ipa?: string | null }) {
-  if (!text || !isSingleLexicalWord(text)) return null;
+export function VocabularyPronunciation({ text, ipa, allowPhrase = false }: {
+  text: string | null | undefined;
+  ipa?: string | null;
+  allowPhrase?: boolean;
+}) {
+  if (!text || (!isSingleLexicalWord(text) && (!allowPhrase || !/^[\p{L}\p{M}\p{N}'’ -]{1,120}$/u.test(text.trim())))) return null;
   const word = text.trim();
-  return <WordPronunciation key={word} word={word} ipa={sanitizeIpa(ipa, word)} />;
+  return <WordPronunciation key={word} word={word} ipa={sanitizeIpa(ipa, word)} allowPhrase={allowPhrase} />;
 }
 
-function WordPronunciation({ word, ipa }: { word: string; ipa: string | null }) {
+function WordPronunciation({ word, ipa, allowPhrase }: { word: string; ipa: string | null; allowPhrase: boolean }) {
   const [owner] = useState(() => Symbol("pronunciation"));
   const statusId = useId();
   const state = useSyncExternalStore(subscribePronunciation, getPronunciationState, getServerPronunciationState);
@@ -50,7 +55,7 @@ function WordPronunciation({ word, ipa }: { word: string; ipa: string | null }) 
         aria-label={playing ? `Stop pronunciation of ${word}` : `Pronounce ${word}`}
         aria-describedby={statusId}
         aria-pressed={playing}
-        onClick={() => playing ? stopOwnedPronunciation(owner) : pronounceWord(word, owner)}
+        onClick={() => playing ? stopOwnedPronunciation(owner) : (isSingleLexicalWord(word) ? pronounceWord(word, owner) : allowPhrase && pronouncePhrase(word, owner))}
       >
         {label}
       </Button>
