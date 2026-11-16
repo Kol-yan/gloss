@@ -93,8 +93,8 @@ describe("POST /api/onboarding/level", () => {
 
     const high = await fetchRound(top);
     expect(high.level).toBe("C1");
-    expect(high.entries.filter((entry) => entry.level === "C1")).toHaveLength(16);
-    expect(high.entries.filter((entry) => entry.level === "B2")).toHaveLength(8);
+    expect(high.entries.filter((entry) => entry.level === "C1")).toHaveLength(18);
+    expect(high.entries.filter((entry) => entry.level === "B2")).toHaveLength(6);
   });
 
   it("rejects a level outside A2-C1 and malformed bodies with invalid_request", async () => {
@@ -216,7 +216,7 @@ describe("onboarding level groups", () => {
     expect((await postJson(postLevel, { level: "proficient" })).status).toBe(200);
     const high = await fetchRound(top);
     expect(high.level).toBe("C1");
-    expect(high.entries.filter((entry) => entry.level === "C1")).toHaveLength(16);
+    expect(high.entries.filter((entry) => entry.level === "C1")).toHaveLength(18);
   });
 
   it("returns the measured level without overwriting the chosen canonical level", async () => {

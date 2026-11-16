@@ -1,4 +1,4 @@
-import type { SessionSlot } from "@/shared/contracts";
+import type { CefrLevel, SessionSlot } from "@/shared/contracts";
 
 // These values are product heuristics. Spaced practice and avoiding same-day
 // cramming are supported by learning research, but this exact expanding ladder
@@ -56,7 +56,30 @@ export const FIRST_PRODUCTIVE_RUNG = 2;
 // standardized CEFR assessment. The answer weights are coarse product choices.
 export const DEFAULT_LEVEL = "B1" as const;
 export const WORD_CHECK_SIZE = 24;
-export const WORD_CHECK_PER_LEVEL = 8;
+// How many entries of each level a round takes, by the learner's level. Each
+// row sums to WORD_CHECK_SIZE. Most of the round sits at the learner's level or
+// above; below it is at most a quarter. The top rows (B2, C1) take no A2 at all.
+// Product choices, tested in tests/server/word-check.test.ts.
+export const WORD_CHECK_MIX: Record<CefrLevel, { level: CefrLevel; share: number }[]> = {
+  A2: [
+    { level: "A2", share: 16 },
+    { level: "B1", share: 8 },
+  ],
+  B1: [
+    { level: "A2", share: 4 },
+    { level: "B1", share: 12 },
+    { level: "B2", share: 8 },
+  ],
+  B2: [
+    { level: "B1", share: 6 },
+    { level: "B2", share: 12 },
+    { level: "C1", share: 6 },
+  ],
+  C1: [
+    { level: "B2", share: 6 },
+    { level: "C1", share: 18 },
+  ],
+};
 export const WORD_CHECK_ANSWER_WEIGHTS = {
   use: 1,
   know_unused: 0,

@@ -2,10 +2,14 @@
 // vocabulary ends and the edge to active use begins.
 //
 // One round is 24 curated starter entries picked around the learner's level.
-// Frequent entries come first, with topics and kinds mixed in a stable order
-// seeded by the learner id. Persisted rounds preserve that order on reload,
-// map submitted ids to the served texts and keep answered words out of later
-// rounds.
+// The mix by level is WORD_CHECK_MIX (priority/settings.ts): most entries sit at
+// the learner's level or above, and below it at most a quarter. The entries
+// are chosen by usefulness (frequent band first, mixed topics and kinds) and
+// ordered by a seed from the learner id, so two learners never get the same
+// round and one learner's order does not change. The rounds are persisted per
+// learner, which lets the POST map the ids the page sends back to entry texts,
+// keeps "I use it" words out of later rounds and makes a repeated POST
+// idempotent.
 //
 // Nothing here calls a model and nothing is shared between learners.
 
@@ -17,7 +21,7 @@ import { InvalidRequestError } from "../../errors";
 import { starterSet } from "../starter";
 import type { StarterEntry } from "../starter/entries";
 import { entryRung, estimateBand, normalizeWord, wordCheckOutcome } from "../priority/intake";
-import { DEFAULT_LEVEL, WORD_CHECK_ANSWER_WEIGHTS, WORD_CHECK_PER_LEVEL, WORD_CHECK_SIZE } from "../priority/settings";
+import { DEFAULT_LEVEL, WORD_CHECK_ANSWER_WEIGHTS, WORD_CHECK_MIX, WORD_CHECK_SIZE } from "../priority/settings";
 import type { CefrLevel as StarterLevel, FrequencyBand } from "../starter/entries";
 
 // The Word check answers, from the shared contract.
@@ -88,20 +92,10 @@ export function measuredLearnerLevel(learnerId: string, db: DatabaseSync = getDb
   return measuredLevelFromEvidence(db, learnerId);
 }
 
-// One level below, the learner's own and one above, clamped at the ends of the
-// range. At A2 the round takes A2 and B1; at C1 it takes B2 and C1.
+// How many entries of each level the round takes for this learner's level.
+// Rows come from WORD_CHECK_MIX; each row is a copy so callers cannot edit it.
 export function roundLevels(level: CefrLevel): { level: CefrLevel; share: number }[] {
-  const index = levelRank(level);
-  const below = LEVELS[Math.max(0, index - 1)];
-  const above = LEVELS[Math.min(LEVELS.length - 1, index + 1)];
-  if (below === above) return [{ level, share: WORD_CHECK_SIZE }];
-  if (below === level) return [{ level, share: WORD_CHECK_PER_LEVEL * 2 }, { level: above, share: WORD_CHECK_PER_LEVEL }];
-  if (above === level) return [{ level: below, share: WORD_CHECK_PER_LEVEL }, { level, share: WORD_CHECK_PER_LEVEL * 2 }];
-  return [
-    { level: below, share: WORD_CHECK_PER_LEVEL },
-    { level, share: WORD_CHECK_PER_LEVEL },
-    { level: above, share: WORD_CHECK_PER_LEVEL },
-  ];
+  return WORD_CHECK_MIX[level].map((row) => ({ ...row }));
 }
 
 // Usefulness order for one learner. A more frequent band comes first. Inside a
@@ -213,8 +207,13 @@ export function pickWordCheckEntries(
     .all(learnerId) as unknown as { normalized: string }[]) {
     taken.add(row.normalized);
   }
+  const anchor = level ?? DEFAULT_LEVEL;
+  const mix = roundLevels(anchor);
   const pool = starterSet().entries;
-  const picks = roundLevels(level ?? DEFAULT_LEVEL).map(({ level: rung, share }) => {
+  // An explicit choice from the Level step is the starting point: the round is
+  // built around it. No choice yet reads the stored estimate, which with no
+  // answers is DEFAULT_LEVEL.
+  const picks = mix.map(({ level: rung, share }) => {
     const chosen = usefulnessOrder(
       pool.filter((entry) => entry.level === rung && !taken.has(normalizeWord(entry.text))),
       learnerId,
@@ -223,13 +222,43 @@ export function pickWordCheckEntries(
     return chosen;
   });
   const picked = interleave(picks);
+  // A level can run short once many entries are taken. Fill only from the
+  // levels of this mix (so a B2 or C1 round never takes A2) and never beyond
+  // the quarter below the learner's level. A round can then stay short when
+  // the mix has no entries left: that is preferred to a round that breaks it.
   if (picked.length < WORD_CHECK_SIZE) {
-    const rest = usefulnessOrder(pool.filter((entry) => !taken.has(normalizeWord(entry.text))), learnerId);
-    for (const entry of rest.slice(0, WORD_CHECK_SIZE - picked.length)) {
+    const mixLevels = new Set(mix.map((row) => row.level));
+    const belowCap = mix
+      .filter((row) => levelRank(row.level) < levelRank(anchor))
+      .reduce((sum, row) => sum + row.share, 0);
+    let belowUsed = picked.filter((entry) => levelRank(entry.level) < levelRank(anchor)).length;
+    const rest = usefulnessOrder(
+      pool.filter((entry) => mixLevels.has(entry.level) && !taken.has(normalizeWord(entry.text))),
+      learnerId,
+    );
+    for (const entry of rest) {
+      if (picked.length >= WORD_CHECK_SIZE) break;
+      const below = levelRank(entry.level) < levelRank(anchor);
+      if (below && belowUsed >= belowCap) continue;
+      if (below) belowUsed += 1;
       picked.push(entry);
       taken.add(normalizeWord(entry.text));
     }
   }
+
+  // The quarter holds for the round actually served, not only for the nominal
+  // size: with A entries at or above the level, at most floor(A / 3) may sit
+  // below it. A short round is preferred to one that breaks the mix.
+  const atOrAbove = picked.filter((entry) => levelRank(entry.level) >= levelRank(anchor)).length;
+  let belowLeft = Math.floor(atOrAbove / 3);
+  const kept = picked.filter((entry) => {
+    if (levelRank(entry.level) >= levelRank(anchor)) return true;
+    if (belowLeft <= 0) return false;
+    belowLeft -= 1;
+    return true;
+  });
+  picked.length = 0;
+  picked.push(...kept);
 
   const iso = now.toISOString();
   const rows = immediate((tx) => {
