@@ -6,7 +6,7 @@ import type { Suggestion } from "@/shared/contracts";
 import { mapLints } from "./local-lint";
 import type { WorkerRequest, WorkerResponse } from "./local-checker.worker";
 
-type Pending = { text: string; resolve: (suggestions: Suggestion[]) => void };
+type Pending = { text: string; dictionaryWords: string[]; resolve: (suggestions: Suggestion[]) => void };
 export type LocalCheckStatus = "idle" | "starting" | "ready" | "failed";
 
 let worker: Worker | null = null;
@@ -57,7 +57,7 @@ function getWorker(): Worker | null {
       pending.delete(response.id);
       if (response.ok) {
         setStatus("ready");
-        entry.resolve(mapLints(entry.text, response.lints));
+        entry.resolve(mapLints(entry.text, response.lints, entry.dictionaryWords));
       } else {
         // The worker could not start (for example the WebAssembly file failed to load).
         failAll();
@@ -75,12 +75,12 @@ function getWorker(): Worker | null {
 }
 
 // Implements the editor's `CheckLocal` hook. `text` must already be normalized.
-export function checkLocal(text: string): Promise<Suggestion[]> {
+export function checkLocal(text: string, dictionaryWords: string[] = []): Promise<Suggestion[]> {
   const target = getWorker();
   if (!target) return Promise.resolve([]);
   return new Promise((resolve) => {
     const id = nextId++;
-    pending.set(id, { text, resolve });
+    pending.set(id, { text, dictionaryWords, resolve });
     const request: WorkerRequest = { id, text };
     try {
       target.postMessage(request);
