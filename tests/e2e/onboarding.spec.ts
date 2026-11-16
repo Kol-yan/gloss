@@ -19,7 +19,7 @@ async function shot(page: Page, name: string, size: string) {
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
   const size = `${viewport.width}x${viewport.height}`;
-  test(`all six steps lead to the first practice, ${size}`, async ({ page }) => {
+  test(`onboarding flows into practice with tools available as a direct path, ${size}`, async ({ page }) => {
     test.setTimeout(90_000);
     await page.setViewportSize(viewport);
     await page.emulateMedia({ reducedMotion: "no-preference", colorScheme: "light" });
@@ -53,17 +53,24 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(page.locator(".wl-chip")).toHaveCount(3);
     await page.locator(".wl-chip").last().evaluate(async el => { await Promise.all(el.getAnimations().map(animation => animation.finished)); });
     await shot(page, "04-word-map", size);
-    await page.getByRole("button", { name: "Continue", exact: true }).click();
-    await expect(page.getByRole("link", { name: "Add to Chrome" })).toHaveAttribute("href", /#browser-extension$/);
-    await expect(page.getByRole("link", { name: "Download for Mac" })).toHaveAttribute("href", /#desktop-app$/);
-    await shot(page, "05-tools", size);
+    const lineBeforeReady = await page.locator(".word-line").elementHandle();
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Your first practice is ready" })).toBeVisible();
+    expect(await lineBeforeReady?.evaluate(el => el === document.querySelector(".word-line"))).toBe(true);
     await expect.poll(() => page.locator(".morph-caption").evaluate(el => Number(getComputedStyle(el).opacity))).toBe(1);
     await page.setViewportSize({ ...viewport, width: viewport.width - 1 });
     await expect(page.locator(".word-line")).toHaveClass(/is-morphed/);
     await page.setViewportSize(viewport);
-    await shot(page, "06-all-set", size);
+    await shot(page, "05-practice-ready", size);
+    await page.getByRole("link", { name: "Here for writing checks? Set up your tools" }).click();
+    await expect(page).toHaveURL("/settings#tools");
+    await expect(page.getByRole("heading", { name: "Keep gloss close" })).toBeVisible();
+    await page.goto("/onboarding");
+    await waitForOnboardingHydration(page);
+    await expect(page.getByRole("heading", { name: "Your starting words are ready" })).toBeVisible();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(page).toHaveURL("/onboarding");
+    await expect(page.getByRole("heading", { name: "Your first practice is ready" })).toBeVisible();
     await page.getByRole("button", { name: "Start first practice" }).click();
     await expect(page).toHaveURL("/practice");
     await expect(page.getByRole("region", { name: "Practice session", exact: true })).toBeVisible();
@@ -125,7 +132,6 @@ test("reduced motion is static and turning it on stops a living line", async ({ 
   await page.getByRole("button", { name: "Get started" }).click();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Your starting words are ready" })).toBeVisible();
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.locator(".word-line")).toHaveClass(/is-morphed/);
   await expect(page.locator(".morph-bar i")).toHaveCount(8);

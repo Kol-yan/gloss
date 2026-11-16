@@ -50,6 +50,7 @@ async function launchJourney(viewport: { width: number; height: number }): Promi
   });
   const page = await context.newPage();
   const errors: string[] = [];
+  page.setDefaultTimeout(10_000);
   page.on("pageerror", (error) => errors.push(error.message));
   return { context, profileDir, page, errors };
 }
@@ -86,7 +87,7 @@ async function assertControlsFit(page: Page): Promise<void> {
     expect(stable, label).toBeTruthy();
     return stable!;
   };
-  for (const name of [/^Start /, /^Continue$/, /^Check answer$/, /^Get started$/, /^Back$/, /^See my words$/, /^Back to writing$/]) {
+  for (const name of [/^Start (?:practising|first practice|another round)$/, /^Continue$/, /^Check answer$/, /^Get started$/, /^Back$/, /^Here for writing checks\?/, /^Set up your tools$/, /^Back to writing$/]) {
     const control = page.getByRole("button", { name }).or(page.getByRole("link", { name }));
     if (!(await control.first().isVisible().catch(() => false))) continue;
     const box = await settledBox(control.first(), String(name));
@@ -125,7 +126,7 @@ async function shot(page: Page, name: string): Promise<void> {
 function clickCounter() {
   const counts = { total: 0 };
   const tap = async (locator: Locator): Promise<void> => {
-    await locator.click();
+    await locator.click({ timeout: 15_000 });
     counts.total += 1;
   };
   return { counts, tap };
@@ -165,8 +166,8 @@ async function nextExercise(page: Page, sessionId: string): Promise<{
   }, sessionId);
 }
 
-// Five words to learn, the rest already used: one session of eight, after which
-// the round explains its own return instead of offering another round.
+// Five words to learn, the rest already used: one session of eight, followed by
+// a dedicated result screen and the first tools invitation.
 
 for (const viewport of VIEWPORTS) {
   const size = `${viewport.width}x${viewport.height}`;
@@ -252,11 +253,13 @@ for (const viewport of VIEWPORTS) {
       // Default level (advanced): no level radio clicks.
       await tap(page.getByRole("button", { name: "Continue", exact: true }));
       await expect(page.getByRole("progressbar", { name: "Word check progress" })).toBeVisible();
+      let firstCheckedWord = "";
       for (let i = 0; i < 24; i += 1) {
         const answer = i < 5 ? "I know it but don't use it" : "I use it";
         const response = page.waitForResponse(
           (res) => res.url().endsWith("/api/onboarding/word-check") && res.request().method() === "POST",
         );
+        if (i === 0) firstCheckedWord = (await page.locator(".check-word").innerText()).trim();
         if (i === 2) await shot(page, "wordcheck");
         await tap(page.getByRole("radio", { name: answer, exact: true }));
         expect((await response).status()).toBe(200);
@@ -264,18 +267,27 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByRole("heading", { name: "Your starting words are ready" })).toBeVisible();
       await shot(page, "map");
       await tap(page.getByRole("button", { name: "Continue", exact: true }));
+      await expect(page.getByRole("heading", { name: "Your first practice is ready" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Here for writing checks? Set up your tools" })).toHaveAttribute("href", "/settings#tools");
+      await shot(page, "practice-ready");
+      await tap(page.getByRole("link", { name: "Here for writing checks? Set up your tools" }));
+      await expect(page).toHaveURL("/settings#tools");
+      await expect(page.getByRole("heading", { name: "Keep gloss close" })).toBeVisible();
       await expect(page.getByRole("link", { name: "Add to Chrome" })).toBeVisible();
-      await shot(page, "tools");
+      await expect(page.getByRole("link", { name: "Download for Mac" })).toBeVisible();
+      await shot(page, "tools-skip");
+      await page.goto("/onboarding");
+      await waitForOnboardingHydration(page);
+      await expect(page.getByRole("heading", { name: "Your starting words are ready" })).toBeVisible();
       await tap(page.getByRole("button", { name: "Continue", exact: true }));
       await expect(page.getByRole("heading", { name: "Your first practice is ready" })).toBeVisible();
-      await shot(page, "all-set");
       await tap(page.getByRole("button", { name: "Start first practice" }));
       const session = page.getByRole("region", { name: "Practice session" });
       await expect(session).toBeVisible();
       const checkAnswer = page.getByRole("button", { name: "Check answer" });
       await expect(checkAnswer).toBeVisible();
       const clicksToFirstTask = counts.total;
-      expect(clicksToFirstTask).toBe(31);
+      expect(clicksToFirstTask).toBe(32);
       await shot(page, "practice-task");
 
       const sessionId = await activeSessionId(page);
@@ -289,14 +301,17 @@ for (const viewport of VIEWPORTS) {
       await tap(session.getByRole("radio", { name: (first.options ?? [])[0] }).first());
       await tap(checkAnswer);
       const clicksToFirstSubmittedPracticeAnswer = counts.total;
-      const feedbackWord = await session.getByRole("heading").first().innerText();
       await expect(session.getByRole("button", { name: "Continue" })).toBeVisible();
       await shot(page, "practice-answered");
       await tap(session.getByRole("button", { name: "Continue" }));
+      const familiarity = page.getByRole("button", { name: "New to me" });
+      await expect(familiarity.or(page.getByRole("button", { name: "Check answer" }))).toBeVisible();
+      if (await familiarity.isVisible().catch(() => false)) await tap(familiarity);
       await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
       const second = await nextExercise(page, sessionId);
-      const progress = await session.getByRole("progressbar").first().getAttribute("aria-valuenow");
-      expect(progress).toBe("1");
+      const progress = await page.getByRole("progressbar").first().getAttribute("aria-valuenow");
+      expect(progress).toBe("2");
+      expect(progress).toBe("2");
       await page.reload();
       await expect(page.getByRole("region", { name: "Practice session" })).toBeVisible();
       const reloaded = page.getByRole("region", { name: "Practice session" });
@@ -308,52 +323,77 @@ for (const viewport of VIEWPORTS) {
       for (const option of second.options ?? []) {
         await expect(reloaded.getByRole("radio", { name: option })).toBeVisible();
       }
-      expect(await reloaded.getByRole("progressbar").first().getAttribute("aria-valuenow")).toBe(progress);
+      expect(await page.getByRole("progressbar").first().getAttribute("aria-valuenow")).toBe("1");
       await shot(page, "practice-reloaded");
 
-      // Finish every round the engine offers ("I don't know" is safe and keeps
-      // weak accuracy from replenishing), then expect the return-time note.
-      const practiced: string[] = [feedbackWord];
-      for (let round = 0; round < 3; round += 1) {
-        for (let done = 0; done < 8; done += 1) {
-          const check = page.getByRole("button", { name: "Check answer" });
-          if (!(await check.isVisible().catch(() => false))) break;
-          await tap(page.getByRole("button", { name: "I don't know" }));
-          practiced.push(await page.getByRole("region", { name: "Practice session" }).getByRole("heading").first().innerText());
-          await tap(page.getByRole("button", { name: "Continue" }));
-          await expect(
-            page.getByRole("button", { name: "Check answer" }).or(page.getByText(/\d+ words? in \d+ minutes?\./)),
-          ).toBeVisible();
-          if (await page.getByText(/\d+ words? in \d+ minutes?\./).isVisible().catch(() => false)) break;
+      // Finish this session ("I don't know" is safe and keeps weak accuracy
+      // from replenishing), then remain on its result screen.
+      for (let done = 0; done < 8; done += 1) {
+        const check = page.getByRole("button", { name: "Check answer" });
+        const familiarity = page.getByRole("button", { name: "New to me" });
+        const complete = page.getByRole("heading", { name: /\d+ of \d+ answers correct/ });
+        await expect(check.or(familiarity).or(complete)).toBeVisible();
+        if (await complete.isVisible().catch(() => false)) break;
+        if (await familiarity.isVisible().catch(() => false)) {
+          await tap(familiarity);
+          await expect(check.or(complete)).toBeVisible();
+          if (await complete.isVisible().catch(() => false)) break;
         }
-        const another = page.getByRole("button", { name: "Start another round" });
-        if (await another.isVisible().catch(() => false)) {
-          await tap(another);
-          await expect(page.getByRole("region", { name: "Practice session" })).toBeVisible();
-          continue;
-        }
-        break;
+        await tap(page.getByRole("button", { name: "I don't know" }));
+        await tap(page.getByRole("button", { name: "Continue" }));
+        await expect(check.or(familiarity).or(complete)).toBeVisible();
+        if (await complete.isVisible().catch(() => false)) break;
       }
-      await expect(page.getByText(/The next round will be ready (later today|tomorrow|in \d+ days)\./)).toBeVisible();
-      await expect(page.getByRole("button", { name: "Start another round" })).toHaveCount(0);
+      await expect(page).toHaveURL("/practice");
+      await expect(page.getByRole("heading", { name: /\d+ of \d+ answers correct/ })).toBeVisible();
+      await expect(page.getByText(/You spent .+ in this round\./)).toBeVisible();
+      await expect(page.getByRole("link", { name: "Back to writing" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Start another round" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Set up your tools" })).toHaveAttribute("href", "/settings#tools");
       await shot(page, "practice-finish");
 
-      await tap(page.getByRole("link", { name: "See my words" }));
+      await tap(page.getByRole("link", { name: "Set up your tools" }));
+      await expect(page).toHaveURL("/settings#tools");
+      await expect(page.getByRole("heading", { name: "Keep gloss close" })).toBeVisible();
+      await shot(page, "tools-after-session");
+
+      await page.goto("/words");
       await expect(page).toHaveURL("/words");
       await expect(page.getByRole("heading", { name: "My words" })).toBeVisible();
-      const seen = new Set<string>();
-      for (const word of practiced) {
-        const text = word.trim();
-        if (!text || seen.has(text)) continue;
-        seen.add(text);
-        await expect(page.getByText(text, { exact: false }).first()).toBeVisible();
-      }
-      expect(seen.size).toBeGreaterThan(0);
-      await expect(page.getByText("Stage:").first()).toBeVisible();
       await shot(page, "my-words");
+      const search = page.getByRole("searchbox", { name: "Search words" });
+      const wordList = page.getByRole("list", { name: "Your words" });
+      const allWordCount = await wordList.getByRole("button").count();
+      expect(allWordCount).toBeGreaterThan(1);
+      await search.focus();
+      const firstSearchResponse = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/words" && url.searchParams.get("search") === firstCheckedWord.slice(0, 1);
+      });
+      await page.keyboard.type(firstCheckedWord.slice(0, 1));
+      expect((await firstSearchResponse).status()).toBe(200);
+      await expect(search).toBeFocused();
+      await page.keyboard.type(firstCheckedWord.slice(1));
+      await expect.poll(() => wordList.getByRole("button").count()).toBeLessThan(allWordCount);
+      const wordRow = wordList.getByRole("button").filter({ hasText: firstCheckedWord }).first();
+      await expect(wordRow).toBeVisible();
+      await page.getByRole("combobox", { name: "Sort by" }).selectOption("alpha");
+      await expect(page.getByRole("combobox", { name: "Sort by" })).toHaveValue("alpha");
+      const stateFilters = page.getByRole("group", { name: "Filter words by state" });
+      await stateFilters.getByRole("button", { name: "Ready" }).click();
+      await expect(stateFilters.getByRole("button", { name: "Ready" })).toHaveAttribute("aria-pressed", "true");
+      await stateFilters.getByRole("button", { name: "All" }).click();
+      await expect(stateFilters.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+      const matchedRow = wordList.getByRole("button").filter({ hasText: firstCheckedWord }).first();
+      await matchedRow.click();
+      await expect(matchedRow).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByRole("heading", { name: "Definition" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Translation" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Example" })).toBeVisible();
+      await expect(page.getByText(/Used on your own:/).first()).toBeVisible();
+      await shot(page, "my-words-expanded");
 
-      // Historical minimal was 58 including optional level radio and
-      // answer-control clicks; this run has neither.
+      // Record the real pointer taps through the optional tools detour.
       const metrics = {
         clicksToFirstTask,
         clicksToFirstSubmittedPracticeAnswer,

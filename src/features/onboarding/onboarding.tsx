@@ -3,7 +3,7 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { BrandLockup, BrandName, BrandedText } from "@/components/brand";
+import { BrandLockup, BrandedText } from "@/components/brand";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { useAccess } from "@/features/api/use-access";
 import { bootstrapGuestAccess } from "@/features/api/client";
@@ -12,10 +12,9 @@ import { ONBOARDING_LEVEL_GROUP_LIST, type OnboardingLevelGroup, type WordCheckA
 import { onboardingClient, type OnboardingClient } from "./client";
 import { nextCardIndex } from "./word-check-flow";
 import { WordLine } from "./word-line";
-import { ToolIcon } from "./tool-icon";
 import "./onboarding.css";
 
-export const ONBOARDING_STEPS = ["welcome", "level", "check", "map", "tools", "ready"] as const;
+export const ONBOARDING_STEPS = ["welcome", "level", "check", "map", "ready"] as const;
 export type OnboardingStep = typeof ONBOARDING_STEPS[number];
 const ANSWERS: { value: WordCheckAnswer; label: string }[] = [
   { value: "use", label: "I use it" },
@@ -24,7 +23,7 @@ const ANSWERS: { value: WordCheckAnswer; label: string }[] = [
   { value: "new", label: "New to me" },
 ];
 const TITLES: Record<OnboardingStep, string> = {
-  welcome: "Welcome", level: "Level", check: "Word check", map: "Word map", tools: "Your tools", ready: "All set",
+  welcome: "Welcome", level: "Level", check: "Word check", map: "Word map", ready: "Practice",
 };
 
 export function OnboardingSignIn() {
@@ -182,8 +181,7 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
   const next = () => {
     if (step === "welcome") go("level");
     else if (step === "level") void loadCheck(level);
-    else if (step === "map") go("tools");
-    else if (step === "tools") go("ready");
+    else if (step === "map") go("ready");
     else void finish();
   };
   const back = () => {
@@ -193,8 +191,7 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
       if (index > 0) setIndex(index - 1); else go("level");
     }
     else if (step === "map") { setIndex(Math.max(0, (round?.entries.length ?? 1) - 1)); setAnswer(null); go("check"); }
-    else if (step === "tools") go("map");
-    else if (step === "ready") go("tools");
+    else if (step === "ready") go("map");
   };
 
   return <div className="onboarding-page">
@@ -218,24 +215,20 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
             <input type="radio" name="word-answer" value={option.value} checked={selectedAnswer === option.value} onChange={() => choose(option.value)} onClick={() => { if (selectedAnswer === option.value) choose(option.value); }} disabled={busy} /><span className="onb-key" aria-hidden="true">{i + 1}</span><span className="onb-text">{option.label}</span>
           </label>)}</fieldset>
         </>}
-        {step === "map" && <><h1>Your starting words are ready</h1><WordLine mode="map" words={readyWords} />
-          {hasReady ? <p className="onb-legend"><span className="legend-line" aria-hidden="true" /><span><b>On the line:</b> words you know but don&apos;t use yet. We start with them.<InfoTip title="Why these first?">You already understand them, so a little practice moves them into use.</InfoTip></span></p>
-            : <p className="onb-legend">Your answers give us a starting point. We&apos;ll find more words to practice as you write.</p>}
+        {(step === "map" || step === "ready") && <>
+          <h1>{step === "map" ? "Your starting words are ready" : hasReady ? "Your first practice is ready" : "You're all set"}</h1>
+          <WordLine mode={step === "map" ? "map" : "ready"} words={readyWords} />
+          {step === "ready"
+            ? <p className="onb-lede ready-lede">{readyEntries.length >= 8 ? "8 words, about 6 minutes. We start with the words on the line." : hasReady ? "We start with the words on the line." : "Add words while you write, then come back to practice."}</p>
+            : hasReady
+              ? <p className="onb-legend"><span className="legend-line" aria-hidden="true" /><span><b>On the line:</b> words you know but don&apos;t use yet. We start with them.<InfoTip title="Why these first?">You already understand them, so a little practice moves them into use.</InfoTip></span></p>
+              : <p className="onb-legend">Your answers give us a starting point. We&apos;ll find more words to practice as you write.</p>}
         </>}
-        {step === "tools" && <><h1>We prepared a few tools for you</h1><div className="onb-tools">
-          <section className="onb-tool"><div className="tool-head"><span className="tool-tile"><ToolIcon name="browser" size={24} /></span><h2>Browser extension</h2></div>
-            <ul><li><ToolIcon name="check" />Writing checks on every site</li><li><ToolIcon name="cursor" /><span>Right-click a word: <strong>Add to <BrandName /></strong></span></li><li><ToolIcon name="highlighter" /><strong>Highlight my words</strong></li></ul>
-            <a href="https://github.com/Kol-yan/gloss#browser-extension" target="_blank" rel="noreferrer">Add to Chrome →</a></section>
-          <span className="tools-divider" aria-hidden="true" />
-          <section className="onb-tool"><div className="tool-head"><span className="tool-tile"><ToolIcon name="laptop" size={24} /></span><h2>Desktop app</h2></div>
-            <ul><li><ToolIcon name="check" />Checks in every app</li><li><ToolIcon name="mic" />Dictation, tidied up</li></ul>
-            <a href="https://github.com/Kol-yan/gloss#desktop-app" target="_blank" rel="noreferrer">Download for Mac →</a></section>
-        </div></>}
-        {step === "ready" && <><h1>{hasReady ? "Your first practice is ready" : "You're all set"}</h1><p className="onb-lede ready-lede">{readyEntries.length >= 8 ? "8 words, about 6 minutes. We start with the words on the line." : hasReady ? "We start with the words on the line." : "Add words while you write, then come back to practice."}</p><WordLine mode="ready" words={readyWords} /></>}
       </div>
       {error && <p className="onb-error" role="alert"><BrandedText text={error} /></p>}
       <footer className="onb-actions">
-        {step !== "welcome" && <button className="onb-back" type="button" onClick={back} disabled={busy}>{step === "ready" ? "Install tools" : "Back"}</button>}
+        {step === "ready" && <Link className="onb-skip-practice" href="/settings#tools">Here for writing checks? Set up your tools</Link>}
+        {step !== "welcome" && <button className="onb-back" type="button" onClick={back} disabled={busy}>Back</button>}
         {step !== "check" && <button className="onb-next" type="button" onClick={next} disabled={busy}>{busy ? "Saving…" : step === "welcome" ? "Get started" : step === "ready" ? hasReady ? "Start first practice" : "Open practice" : "Continue"}</button>}
       </footer>
     </section>

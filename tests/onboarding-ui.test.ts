@@ -15,7 +15,7 @@ const round: WordCheckResponse = {
 const render = (step: OnboardingStep, data = round) => renderToStaticMarkup(createElement(Onboarding, { initialStep: step, initialRound: data }));
 
 describe("onboarding screens", () => {
-  it("renders all six steps in one window without a Skip action", () => {
+  it("renders each of the five onboarding steps in one window without a Skip action", () => {
     for (const step of ONBOARDING_STEPS) {
       const html = render(step);
       expect(html).toContain('aria-label="Get started with gloss"');
@@ -51,18 +51,13 @@ describe("onboarding screens", () => {
     expect(empty).not.toContain("words you know but don");
     expect(empty).toContain("find more words to practice");
   });
-  it("links both tools to existing README installation sections and colors the running brand", () => {
-    const html = render("tools");
-    expect(html).toContain("https://github.com/Kol-yan/gloss#browser-extension");
-    expect(html).toContain("https://github.com/Kol-yan/gloss#desktop-app");
-    expect(html).toContain('class="brand-word">gloss');
-  });
-  it("provides the eight-segment closing bar and one start action", () => {
+  it("provides the closing bar, practice action and direct tools path", () => {
     const html = render("ready");
     expect(html).toContain('aria-label="First practice: 8 words"');
     expect(html.match(/<i><\/i>/g)).toHaveLength(8);
     expect(html).toContain("Start first practice");
-    expect(html).toContain("Install tools");
+    expect(html).toContain('href="/settings#tools"');
+    expect(html).toContain("Here for writing checks? Set up your tools");
   });
   it("does not promise eight words when the check has no words on the line", () => {
     const html = render("ready", { ...round, entries: [{ ...round.entries[0], answer: "use" }] });
