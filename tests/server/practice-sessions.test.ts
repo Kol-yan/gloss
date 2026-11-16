@@ -73,17 +73,21 @@ import { POST as hintRoute } from "@/app/api/practice/sessions/[sessionId]/hint/
 import { POST as familiarityRoute } from "@/app/api/practice/sessions/[sessionId]/familiarity/route";
 import { POST as reactionRoute } from "@/app/api/practice/sessions/[sessionId]/reactions/route";
 import { POST as feedbackRoute } from "@/app/api/practice/sessions/[sessionId]/feedback/route";
+import { GET as wordsRoute } from "@/app/api/words/route";
 import { chatReply, fetchMock, login, installApp, db, seedExpression } from "./helpers/app";
 import { normalizeWord } from "@/server/learning/priority/intake";
+import { containsPhrase } from "@/server/practice/text";
 import { starterSet } from "@/server/learning/starter";
 import { newId } from "@/server/ids";
 import {
   claimPracticeOutputEvaluation,
   continuePracticePreparation,
   finishPracticeSession,
+  getPracticeHint,
   nextPracticeExercise,
   practiceSessionReadiness,
   preparePracticeSession,
+  submitPracticeAnswer,
 } from "@/server/practice/sessions";
 
 installApp();
@@ -94,6 +98,9 @@ beforeEach(() => {
       messages?: Array<{ role?: string; content?: string }>;
     };
     const user = body.messages?.find((message) => message.role === "user")?.content ?? "";
+    if (user.includes("<translation_request_json>")) {
+      return chatReply({ translation: "encontrar una soluci\u00f3n a un problema" });
+    }
     if (!user.includes("<exercise_json>")) return chatReply({});
     const payload = JSON.parse(user.match(/<exercise_json>([\s\S]*?)<\/exercise_json>/)?.[1] ?? "{}") as {
       sentence?: string; prompt?: string; options?: string[] | null; answer?: string;
@@ -198,6 +205,88 @@ beforeEach(() => {
 });
 
 describe("practice session API", () => {
+  it("prepares a cached translation for the hint, answer card, and My words", async () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, {
+      text: "resolve",
+      meaning: "to find a solution to a problem",
+    });
+    seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 1);
+    db().prepare("UPDATE learners SET translation_language = 'es' WHERE id = ?").run(learner.learner.id);
+    db().prepare(`INSERT INTO practice_word_data
+      (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json,
+       confusables_json, translation, source, updated_at)
+      VALUES (?, ?, 'From Latin resolvere', 're- prefix plus solve base', 'verb', ?, ?, NULL, 'starter', ?)`)
+      .run(learner.learner.id, expressionId, JSON.stringify(["resolve an issue"]), JSON.stringify(["solve"]), new Date().toISOString());
+
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+    const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise!;
+    const hints = [1, 2, 3].map(() => getPracticeHint(learner.learner.id, session.sessionId, exercise.exerciseId).hint);
+    expect(hints).toHaveLength(3);
+    expect(hints[1]).toContain("Common phrases:");
+    expect(hints.at(-1)).toBe("Meaning: encontrar una soluci\u00f3n a un problema");
+    expect(hints.every((hint) => !containsPhrase(hint, "resolve"))).toBe(true);
+
+    db().prepare("UPDATE learners SET translation_language = 'none' WHERE id = ?").run(learner.learner.id);
+    const resumedHints = nextPracticeExercise(learner.learner.id, session.sessionId);
+    expect(resumedHints.exercise).toMatchObject({
+      hintLevel: 3,
+      hintStepCount: 3,
+      hintBlocks: [
+        expect.objectContaining({ level: 1, text: expect.stringContaining("Word structure:") }),
+        expect.objectContaining({ level: 2, text: expect.stringContaining("Common phrases:") }),
+        { level: 3, text: "Meaning: to find a solution to a problem" },
+      ],
+    });
+    expect(JSON.stringify(resumedHints)).not.toContain("encontrar una soluci\u00f3n");
+    db().prepare("UPDATE learners SET translation_language = 'es' WHERE id = ?").run(learner.learner.id);
+
+    const answer = submitPracticeAnswer(learner.learner.id, session.sessionId, {
+      exerciseId: exercise.exerciseId,
+      answer: "resolve",
+      usedHint: true,
+    }).answer;
+    expect(answer.translation).toBe("encontrar una soluci\u00f3n a un problema");
+
+    const words = await wordsRoute(new Request("http://localhost/api/words"));
+    const body = await words.json() as { words: Array<{ expression: { text: string }; translation?: string | null }> };
+    expect(body.words.find((word) => word.expression.text === "resolve")?.translation)
+      .toBe("encontrar una soluci\u00f3n a un problema");
+    expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE role = 'practice_translation'").get())
+      .toEqual({ n: 1 });
+  });
+
+  it.each(["none", "en", "fr"] as const)("reprojects a saved answer for the current language %s without another provider call", async (language) => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, {
+      text: "resolve",
+      meaning: "to find a solution to a problem",
+    });
+    seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 1);
+    db().prepare("UPDATE learners SET translation_language = 'es' WHERE id = ?").run(learner.learner.id);
+
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+    const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise!;
+    const answer = exercise.answerMode === "choice" ? exercise.options![0] : "A response for this saved exercise";
+    const submission = { exerciseId: exercise.exerciseId, answer, usedHint: false };
+    const first = submitPracticeAnswer(learner.learner.id, session.sessionId, submission);
+    expect(first.answer.translation).toBe("encontrar una soluci\u00f3n a un problema");
+    const callsBeforeReplay = fetchMock.mock.calls.length;
+
+    db().prepare("UPDATE learners SET translation_language = ? WHERE id = ?").run(language, learner.learner.id);
+    const replay = submitPracticeAnswer(learner.learner.id, session.sessionId, submission);
+    expect(replay.answer.translation).toBeNull();
+
+    const resumed = nextPracticeExercise(learner.learner.id, session.sessionId);
+    expect(resumed.pendingFamiliarity).toBeTruthy();
+    expect(resumed.pendingFamiliarity?.answer.translation).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(callsBeforeReplay);
+    expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE role = 'practice_translation'").get())
+      .toEqual({ n: 1 });
+  });
+
   it("distributes a newcomer across three initial kinds and avoids repeating the word check question", async () => {
     const learner = login();
     const words = Array.from({ length: 8 }, (_, index) => {
@@ -564,14 +653,15 @@ describe("practice session API", () => {
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
     const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise!;
     expect(exercise.taskType).toBe("meaning_recognition");
+    expect(exercise.hintStepCount).toBe(2);
     const stored = JSON.parse(String(db().prepare("SELECT exercise_json FROM practice_session_items WHERE id = ? AND learner_id = ?")
       .get(exercise.exerciseId, learner.learner.id)!.exercise_json)) as { answer: string };
     const hints: string[] = [];
-    for (let level = 1; level <= 3; level += 1) {
+    for (let level = 1; level <= exercise.hintStepCount; level += 1) {
       const response = await hintRoute(post({ exerciseId: exercise.exerciseId }), params(session.sessionId));
       hints.push((await responseJson<{ hint: string }>(response)).hint);
     }
-    expect(hints).toHaveLength(3);
+    expect(hints).toHaveLength(exercise.hintStepCount);
     expect(hints.every((hint) => !hint.toLowerCase().includes(stored.answer.toLowerCase()))).toBe(true);
   });
 
@@ -926,8 +1016,9 @@ describe("practice session API", () => {
       expect(result.hint.toLowerCase()).not.toContain("focus");
     }
     expect(hints[0]).toContain("Origin:");
-    expect(hints[1]).toContain("Word structure:");
-    expect(hints[2]).toContain("Common phrases:");
+    expect(hints[0]).toContain("Word structure:");
+    expect(hints[1]).toContain("Common phrases:");
+    expect(hints[2]).toContain("Meaning: concentrate on something");
     expect(db().prepare("SELECT hint_level, hint_used FROM practice_session_items WHERE id = ? AND learner_id = ?")
       .get(firstExercise.exerciseId, learner.learner.id)).toEqual({ hint_level: 3, hint_used: 1 });
 

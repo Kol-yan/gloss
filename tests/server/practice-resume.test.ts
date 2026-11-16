@@ -180,8 +180,9 @@ describe("practice resume", () => {
     if (resumed.status !== "ready" || !resumed.exercise) throw new Error("expected the stored exercise to resume");
     expect(resumed.exercise.exerciseId).toBe(exerciseId);
     expect(resumed.exercise.taskType).toBe("meaning_recognition");
+    expect(resumed.exercise.hintStepCount).toBe(2);
 
-    for (let level = 1; level <= 3; level += 1) {
+    for (let level = 1; level <= resumed.exercise.hintStepCount; level += 1) {
       const result = getPracticeHint(learner.learner.id, sessionId, exerciseId);
       expect(result.level).toBe(level);
       expect(containsPhrase(result.hint, item.meaning)).toBe(false);

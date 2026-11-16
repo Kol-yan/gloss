@@ -51,32 +51,40 @@ function hasHintContent(hint: string): boolean {
 }
 
 export function buildPracticeHintSteps(data: PracticeHintData): string[] {
-  const candidates: string[] = [];
-  if (data.origin?.trim()) candidates.push(`Origin: ${data.origin.trim()}`);
-  if (data.morphology?.trim()) candidates.push(`Word structure: ${data.morphology.trim()}`);
+  // The first stage is one structural clue: origin and word structure share a
+  // step so the phrase step is not crowded out when both facts exist.
+  const structural = [
+    data.morphology?.trim() ? `Word structure: ${data.morphology.trim()}` : "",
+    data.origin?.trim() ? `Origin: ${data.origin.trim()}` : "",
+  ].filter(Boolean).join(" ");
   const phrases = data.collocations.map((item) => {
     let phrase = item.trim();
     for (const forbidden of forbiddenPhrases(data)) phrase = redactPhrase(phrase, forbidden, "___");
     return phrase;
   }).filter(Boolean);
-  if (phrases.length) candidates.push(`Common phrases: ${phrases.slice(0, 3).join("; ")}`);
   const confusables = data.confusables.map((item) => item.trim()).filter((item) => item &&
     !forbiddenPhrases(data).some((phrase) => containsPhrase(item, phrase)));
-  if (confusables.length) candidates.push(`Compare with: ${confusables.slice(0, 2).join("; ")}`);
   const meaning = data.translation?.trim() || data.meaning.trim();
   const answer = data.answer?.trim() ?? "";
   // For meaning recognition the answer is the meaning itself; echoing it back
   // would be a step without a hint.
   const meaningRepeatsAnswer = Boolean(answer && (meaning === answer || containsPhrase(meaning, answer)));
-  if (meaning && !meaningRepeatsAnswer) candidates.push(`Meaning: ${meaning}`);
-
   const steps: string[] = [];
-  for (const candidate of candidates) {
+  const addStep = (candidate: string) => {
     const hint = safe(candidate, data);
     if (hint && hasHintContent(hint) && !steps.includes(hint)) steps.push(hint);
-    if (steps.length === 3) break;
+  };
+  if (structural) addStep(structural);
+  if (phrases.length) addStep(`Common phrases: ${phrases.slice(0, 3).join("; ")}`);
+  // Confusables are a fallback only when neither structural nor phrase content
+  // is available; the required three stages stay structural, phrases, meaning.
+  if (!structural && !phrases.length && confusables.length) {
+    addStep(`Compare with: ${confusables.slice(0, 2).join("; ")}`);
   }
-  return steps;
+  // Keep the translated meaning as the final hint whenever it exists; when it
+  // does not, the learner sees the English meaning in the same final step.
+  if (meaning && !meaningRepeatsAnswer) addStep(`Meaning: ${meaning}`);
+  return steps.slice(0, 3);
 }
 
 export function buildStuckPracticeNote(data: PracticeHintData): string {

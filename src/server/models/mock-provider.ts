@@ -132,6 +132,8 @@ function answerFor(schema: string, user: string, system: string): unknown {
       return practicePool(user);
     case "practice_exercise_quality":
       return practiceExerciseQuality(user);
+    case "practice_meaning_translation":
+      return practiceMeaningTranslation(user);
     case "attempt_evaluation":
       return evaluate(user);
     case "practice_output_evaluation":
@@ -141,6 +143,25 @@ function answerFor(schema: string, user: string, system: string): unknown {
     default:
       return null;
   }
+}
+
+function practiceMeaningTranslation(user: string) {
+  const content = user.match(/<translation_request_json>([\s\S]*?)<\/translation_request_json>/)?.[1];
+  let request: { targetLanguageCode?: string; targetLanguageName?: string } = {};
+  try {
+    request = content ? JSON.parse(content) as typeof request : {};
+  } catch {
+    request = {};
+  }
+  const language = String(request.targetLanguageCode ?? "");
+  const translations: Record<string, string> = {
+    es: "encontrar una soluci\u00f3n a un problema",
+    fr: "trouver une solution \u00e0 un probl\u00e8me",
+    de: "eine L\u00f6sung f\u00fcr ein Problem finden",
+  };
+  return {
+    translation: translations[language] ?? `Simulated meaning in ${String(request.targetLanguageName ?? language)}.`,
+  };
 }
 
 function practiceExerciseQuality(user: string) {

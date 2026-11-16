@@ -32,6 +32,7 @@ import type { ProviderAccess } from "../models/access";
 import { checkPracticeAnswer, normalizePracticeAnswer } from "./checking";
 import { sentenceHash, takePoolExercise, type PoolExercise } from "./exercise-pool";
 import { practiceExercisePassesQuality } from "@/server/practice/quality-check";
+import { ensurePracticeTranslation, getCachedPracticeTranslation, learnerTranslationLanguage } from "@/server/practice/translations";
 import { buildPracticeHintSteps, buildStuckPracticeNote } from "./hints";
 import { choosePracticeTask, taskAnswerMode, taskInstruction, type PracticeFamiliarity, type PracticeTaskType } from "./pedagogy";
 import { unavailablePracticeOutput, type PracticeOutputEvaluation } from "./output-evaluation";
@@ -346,6 +347,13 @@ export async function continuePracticePreparation(
       const claim = claimNextItem(db, learnerId, sessionId, now);
       if (!claim) return;
       try {
+        const target = String(claim.word_text);
+        const meaning = String(claim.meaning);
+        await ensurePracticeTranslation(learnerId, {
+          word: target,
+          meaning,
+          language: learnerTranslationLanguage(db, learnerId),
+        }, { db, now, config, providerAccess });
         const plannedTaskType = readPlannedTaskType(claim.exercise_json);
         const requestedTaskType = plannedTaskType ?? (isPracticeTaskType(claim.task_type) ? claim.task_type : "meaning_recognition");
         const rung = poolRungForTask(requestedTaskType);
@@ -363,8 +371,6 @@ export async function continuePracticePreparation(
           });
           if (candidate.rung !== rung) throw new ConflictError();
           excludedSentenceHashes.add(sentenceHash(candidate.sentence));
-          const target = String(claim.word_text);
-          const meaning = String(claim.meaning);
           try {
             // Validate the rendered task frame before checking it. Some task
             // kinds replace the pool sentence, prompt, answer, or choices.
@@ -373,7 +379,7 @@ export async function continuePracticePreparation(
               taskType: requestedTaskType,
               word: target,
               meaning,
-              data: readPracticeWordData(db, learnerId, String(claim.expression_id)),
+              data: readPracticeWordData(db, learnerId, String(claim.expression_id), target, meaning),
               familiarityQuestion: taskChoice.familiarityQuestion,
               stuck,
             });
@@ -399,7 +405,7 @@ export async function continuePracticePreparation(
             taskType,
             word: String(claim.word_text),
             meaning: String(claim.meaning),
-            data: readPracticeWordData(db, learnerId, String(claim.expression_id)),
+            data: readPracticeWordData(db, learnerId, String(claim.expression_id), target, meaning),
             familiarityQuestion: taskChoice.familiarityQuestion,
             stuck,
           });
@@ -554,7 +560,7 @@ export function getPracticeOutputContext(
   const exercise = parseStoredExercise(item, db);
   if (exercise.answerMode !== "output" ||
     (exercise.taskType !== "define_in_own_words" && exercise.taskType !== "use_in_sentence")) return null;
-  const data = readPracticeWordData(db, learnerId, String(item.expression_id));
+  const data = readPracticeWordData(db, learnerId, String(item.expression_id), String(item.word_text), String(item.meaning));
   return {
     learnerId,
     taskType: exercise.taskType,
@@ -643,7 +649,7 @@ export function claimPracticeOutputEvaluation(
       (learner_id, session_item_id, request_hash, status, evaluation_json, created_at, updated_at)
       VALUES (?, ?, ?, 'claimed', NULL, ?, ?)`)
       .run(learnerId, input.exerciseId, requestHash, now.toISOString(), now.toISOString());
-    const data = readPracticeWordData(tx, learnerId, item.expression_id);
+    const data = readPracticeWordData(tx, learnerId, item.expression_id, String(item.word_text), String(item.meaning));
     return {
       kind: "run",
       requestHash,
@@ -727,7 +733,7 @@ export function submitPracticeAnswer(
     const digest = practiceAnswerDigest(answer, usedHint, dontKnow);
     if (item.status === "answered") {
       if (item.answer_hash !== digest) throw new ConflictError();
-      return { answer: PracticeSessionAnswerView.parse(JSON.parse(String(item.answer_json))) };
+      return { answer: answerForCurrentTranslation(tx, learnerId, item, JSON.parse(String(item.answer_json))) };
     }
     if (item.status !== "issued") throw new ConflictError();
     if (!dontKnow && exercise.answerMode === "choice" && (!exercise.options || !exercise.options.some((option) =>
@@ -781,7 +787,7 @@ export function submitPracticeAnswer(
       frequency: String(item.frequency),
       ipa: sanitizeIpa(item.ipa, String(item.word_text)),
       meaning: String(item.meaning),
-      translation: readPracticeWordData(tx, learnerId, String(item.expression_id)).translation,
+      translation: readPracticeWordData(tx, learnerId, String(item.expression_id), String(item.word_text), String(item.meaning)).translation,
       example: answerExample,
       comesBackText: schedule ? relativeReturnText(schedule.comesBackAt, now) : "No schedule change",
       allowedReactions: outputUnavailable ? [] : ALLOWED_REACTIONS,
@@ -1063,11 +1069,11 @@ function safePracticeExample(candidate: string | null | undefined, fallback: str
   return "";
 }
 
-function readPracticeWordData(db: DatabaseSync, learnerId: string, expressionId: string) {
-  const row = db.prepare(`SELECT origin, morphology, part_of_speech, collocations_json, confusables_json, translation
+function readPracticeWordData(db: DatabaseSync, learnerId: string, expressionId: string, word?: string, meaning?: string) {
+  const row = db.prepare(`SELECT origin, morphology, part_of_speech, collocations_json, confusables_json
     FROM practice_word_data WHERE learner_id = ? AND expression_id = ?`).get(learnerId, expressionId) as {
     origin: string | null; morphology: string | null; part_of_speech: string | null;
-    collocations_json: string; confusables_json: string; translation: string | null;
+    collocations_json: string; confusables_json: string;
   } | undefined;
   return {
     origin: row?.origin ?? null,
@@ -1075,7 +1081,13 @@ function readPracticeWordData(db: DatabaseSync, learnerId: string, expressionId:
     partOfSpeech: row?.part_of_speech ?? null,
     collocations: row ? JSON.parse(row.collocations_json) as string[] : [],
     confusables: row ? JSON.parse(row.confusables_json) as string[] : [],
-    translation: row?.translation ?? null,
+    translation: word !== undefined && meaning !== undefined
+      ? getCachedPracticeTranslation(db, {
+          word,
+          meaning,
+          language: learnerTranslationLanguage(db, learnerId),
+        })
+      : null,
   };
 }
 
@@ -1203,6 +1215,7 @@ function publicExercise(item: ItemRow, db: DatabaseSync) {
     options: exercise.options,
     hintLevel,
     hintStepCount: exercise.hintSteps.length,
+    hintBlocks: exercise.hintSteps.slice(0, hintLevel).map((text, index) => ({ level: index + 1, text })),
     familiarityQuestion: choice.familiarityQuestion,
     familiarity: choice.familiarity,
     teachingNote: exercise.teachingNote,
@@ -1220,8 +1233,20 @@ function findPendingFamiliarity(db: DatabaseSync, learnerId: string, sessionId: 
   if (!readTaskChoice(db, learnerId, String(item.expression_id)).familiarityQuestion) return null;
   return {
     exercise: publicExercise(item, db),
-    answer: PracticeSessionAnswerView.parse(JSON.parse(String(item.answer_json))),
+    answer: answerForCurrentTranslation(db, learnerId, item, JSON.parse(String(item.answer_json))),
   };
+}
+
+function answerForCurrentTranslation(db: DatabaseSync, learnerId: string, item: ItemRow, storedAnswer: unknown) {
+  const answer = PracticeSessionAnswerView.parse(storedAnswer);
+  return PracticeSessionAnswerView.parse({
+    ...answer,
+    translation: getCachedPracticeTranslation(db, {
+      word: String(item.word_text),
+      meaning: String(item.meaning),
+      language: learnerTranslationLanguage(db, learnerId),
+    }),
+  });
 }
 
 function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredExercise {
@@ -1239,7 +1264,7 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
     expression,
     answer,
     meaning,
-    ...readPracticeWordData(db, item.learner_id, item.expression_id),
+    ...readPracticeWordData(db, item.learner_id, item.expression_id, expression, meaning),
   };
   // Hints are rebuilt from trusted word data so old persisted placeholder
   // steps cannot survive a reload.

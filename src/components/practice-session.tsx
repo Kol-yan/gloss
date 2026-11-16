@@ -35,12 +35,7 @@ import {
   rungFourVariantFixture,
   type PracticeFixtureName,
 } from "@/lib/practice-session-fixtures";
-import {
-  appendPracticeHint,
-  clearPracticeExerciseHints,
-  clearPracticeSessionHints,
-  readPracticeHints,
-} from "@/lib/practice-hint-cache";
+import { clearPracticeSessionHints } from "@/lib/practice-hint-cache";
 import { livePracticeSessionClient, type PracticeSessionClient } from "@/lib/practice-session-client";
 import "./practice-session.css";
 
@@ -693,6 +688,9 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       setFailure(result, "next");
       return;
     }
+    // Discard legacy browser hint text; the server reprojects revealed steps
+    // from the learner's current translation language on every resume.
+    clearPracticeSessionHints(id);
     if (result.data.pendingFamiliarity) {
       setExercise(result.data.pendingFamiliarity.exercise);
       setAnswer(result.data.pendingFamiliarity.answer);
@@ -705,8 +703,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       setAnswer(null);
       setSelected(null);
       setTypedAnswer("");
-      setHintBlocks(readPracticeHints(id, nextExercise.exerciseId)
-        .filter(({ level }) => level <= nextExercise.hintLevel));
+      setHintBlocks((nextExercise.hintBlocks ?? []).filter(({ level }) => level <= nextExercise.hintLevel));
       setHintLevel(nextExercise.hintLevel);
       setUsedHint(result.data.hintUsed ?? result.data.exercise.hintLevel > 0);
       setReactionsOpen(false);
@@ -824,7 +821,6 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
         else setNotice(friendlyFailure(result, "answer").title);
         return;
       }
-      clearPracticeExerciseHints(sessionId, exercise.exerciseId);
       setHintBlocks([]);
       setAnswer(result.data.answer);
       setScreen({ name: "answer" });
@@ -849,7 +845,6 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
         setHintPending(false);
         return;
       }
-      appendPracticeHint(sessionId, exercise.exerciseId, { level: result.data.level, text: result.data.hint });
       setHintBlocks((blocks) => {
         if (blocks.some(({ level }) => level === result.data.level)) return blocks;
         return [...blocks, { level: result.data.level, text: result.data.hint }]

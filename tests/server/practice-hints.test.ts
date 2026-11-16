@@ -3,7 +3,7 @@ import { buildPracticeHintSteps, buildStuckPracticeNote } from "@/server/practic
 import { containsPhrase } from "@/server/practice/text";
 
 describe("staged practice hints", () => {
-  it("returns origin and structure, phrases, then meaning without revealing the answer", () => {
+  it("keeps one structural step, then common phrases, then the final English meaning", () => {
     const answer = "resolve";
     const hints = buildPracticeHintSteps({
       expression: answer,
@@ -16,9 +16,81 @@ describe("staged practice hints", () => {
     });
     expect(hints).toHaveLength(3);
     expect(hints[0]).toContain("Origin:");
-    expect(hints[1]).toContain("Word structure:");
-    expect(hints[2]).toContain("Common phrases:");
+    expect(hints[0]).toContain("Word structure:");
+    expect(hints[1]).toContain("Common phrases:");
+    expect(hints[2]).toContain("Meaning: to find a solution to a problem");
     expect(hints.every((hint) => !containsPhrase(hint, answer))).toBe(true);
+  });
+
+  it("shows the translated meaning as the final hint step after structural and phrase clues", () => {
+    const hints = buildPracticeHintSteps({
+      expression: "resolve",
+      meaning: "to find a solution to a problem",
+      origin: "From Latin resolvere, to loosen",
+      morphology: "re- prefix plus solve base",
+      collocations: ["resolve an issue"],
+      confusables: ["solve"],
+      translation: "encontrar una soluci\u00f3n a un problema",
+    });
+    expect(hints).toHaveLength(3);
+    expect(hints[0]).toContain("Origin:");
+    expect(hints[0]).toContain("Word structure:");
+    expect(hints[1]).toContain("Common phrases:");
+    expect(hints[2]).toBe("Meaning: encontrar una soluci\u00f3n a un problema");
+    expect(hints.every((hint) => !containsPhrase(hint, "resolve"))).toBe(true);
+  });
+
+  it("keeps the three-stage order with sparse data and never exceeds three steps", () => {
+    const base = {
+      expression: "resolve",
+      answer: "resolve",
+      meaning: "to find a solution to a problem",
+      origin: null,
+      morphology: null,
+      collocations: [] as string[],
+      confusables: [] as string[],
+      translation: null as string | null,
+    };
+    expect(buildPracticeHintSteps({
+      ...base,
+      origin: "From Latin resolvere",
+      collocations: ["resolve an issue"],
+    })).toEqual([
+      "Origin: From Latin resolvere",
+      "Common phrases: ___ an issue",
+      "Meaning: to find a solution to a problem",
+    ]);
+    expect(buildPracticeHintSteps({
+      ...base,
+      collocations: ["resolve an issue"],
+    })).toEqual([
+      "Common phrases: ___ an issue",
+      "Meaning: to find a solution to a problem",
+    ]);
+    expect(buildPracticeHintSteps({
+      ...base,
+      morphology: "re- prefix plus solve base",
+      translation: "encontrar una soluci\u00f3n",
+    })).toEqual([
+      "Word structure: re- prefix plus solve base",
+      "Meaning: encontrar una soluci\u00f3n",
+    ]);
+  });
+
+  it("falls back to a confusable clue when structural and phrase data are absent", () => {
+    expect(buildPracticeHintSteps({
+      expression: "resolve",
+      answer: "resolve",
+      meaning: "to find a solution to a problem",
+      origin: null,
+      morphology: null,
+      collocations: [],
+      confusables: ["solve"],
+      translation: null,
+    })).toEqual([
+      "Compare with: solve",
+      "Meaning: to find a solution to a problem",
+    ]);
   });
 
   it("provides no hint steps when real enrichment data is absent", () => {
