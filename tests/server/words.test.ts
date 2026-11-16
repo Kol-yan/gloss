@@ -9,6 +9,7 @@ import {
   recordWordCheckAnswers,
 } from "@/server/learning/onboarding/word-check";
 import { normalizeWord } from "@/server/learning/priority/intake";
+import { practiceTranslationCacheKey } from "@/server/practice/translations";
 import { newId } from "@/server/ids";
 import { db, installApp, login, seedExpression, session } from "./helpers/app";
 
@@ -95,6 +96,15 @@ function seedSavedPracticeDetailsWithDistinctEngineId(learnerId: string, text: s
   return { saved, engineWordId };
 }
 
+function cacheTranslation(learnerId: string, word: string, meaning: string, translation: string) {
+  const createdAt = NOW.toISOString();
+  db().prepare("UPDATE learners SET translation_language = 'es' WHERE id = ?").run(learnerId);
+  db().prepare(`INSERT INTO practice_translations
+    (cache_key, status, translation, created_at, updated_at)
+    VALUES (?, 'ready', ?, ?, ?)`)
+    .run(practiceTranslationCacheKey({ word, meaning, language: "es" }), translation, createdAt, createdAt);
+}
+
 describe("GET /api/words", () => {
   it("combines saved expressions with word check progress", async () => {
     const learner = login("pilot").learner.id;
@@ -138,7 +148,7 @@ describe("GET /api/words", () => {
     expect(matches[0].expressionId).toBeTruthy();
   });
 
-  it("returns the learner's saved practice translation and example", async () => {
+  it("returns a cached language-specific practice translation and example", async () => {
     const learner = login("pilot").learner.id;
     const saved = seedExpression(learner, { text: "custom expression", meaning: "a stored meaning" });
     const createdAt = NOW.toISOString();
@@ -155,23 +165,44 @@ describe("GET /api/words", () => {
       VALUES (?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?)`)
       .run(newId(), learner, saved.expressionId, "We used the expression in a saved example.", "test-hash",
         "Choose the meaning", "custom expression", "Think about the situation", "Saved example sentence.", createdAt);
+    cacheTranslation(learner, "custom expression", "a stored meaning", "significado guardado");
 
     const body = WordsResponse.parse(await (await get()).json());
     expect(body.words).toContainEqual(expect.objectContaining({
       expressionId: saved.expressionId,
-      translation: "Saved translation",
+      translation: "significado guardado",
       example: "Saved example sentence.",
     }));
   });
 
   it("finds a saved translation when the engine word has a different ID", async () => {
     const learner = login("pilot").learner.id;
-    const { saved, engineWordId } = seedSavedPracticeDetailsWithDistinctEngineId(learner, "translation test phrase");
+    const phrase = "translation test phrase";
+    const { saved, engineWordId } = seedSavedPracticeDetailsWithDistinctEngineId(learner, phrase);
+    cacheTranslation(learner, phrase, "a stored meaning", "significado compartido");
 
     expect(engineWordId).not.toBe(saved.expressionId);
     const body = WordsResponse.parse(await (await get()).json());
     const word = body.words.find((entry) => entry.expression.text === "translation test phrase");
-    expect(word).toMatchObject({ expressionId: saved.expressionId, translation: "Saved translation" });
+    expect(word).toMatchObject({ expressionId: saved.expressionId, translation: "significado compartido" });
+  });
+
+  it("does not expose legacy translations before a learner chooses a language", async () => {
+    const learner = login("pilot").learner.id;
+    const { saved } = seedSavedPracticeDetailsWithDistinctEngineId(learner, "legacy translated phrase");
+    const body = WordsResponse.parse(await (await get()).json());
+    const word = body.words.find((entry) => entry.expression.id === saved.expressionId);
+    expect(word?.translation).toBeNull();
+  });
+
+  it.each(["en", "none"])("does not return a cached translation when the learner chooses %s", async (language) => {
+    const learner = login("pilot").learner.id;
+    const { saved } = seedSavedPracticeDetailsWithDistinctEngineId(learner, `hidden translation ${language}`);
+    cacheTranslation(learner, `hidden translation ${language}`, "a stored meaning", "significado guardado");
+    db().prepare("UPDATE learners SET translation_language = ? WHERE id = ?").run(language, learner);
+    const body = WordsResponse.parse(await (await get()).json());
+    const word = body.words.find((entry) => entry.expression.id === saved.expressionId);
+    expect(word?.translation).toBeNull();
   });
 
   it("finds a saved example when the engine word has a different ID", async () => {

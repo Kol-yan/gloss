@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AppHeader } from "@/components/app-header";
-import { ACTIVE_RULE, ExpressionsScreen } from "@/features/expressions/expressions-screen";
+import { ACTIVE_RULE, ExpressionsScreen, TranslationDetail } from "@/features/expressions/expressions-screen";
 import type { LearningWord } from "@/shared/contracts";
 import WordsPage, { metadata } from "@/app/words/page";
 
@@ -63,5 +63,13 @@ describe("My words section", () => {
   it("keeps the explanation on the empty state", () => {
     const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items: [] }));
     expect(html.split(ACTIVE_RULE)).toHaveLength(3);
+  });
+
+  it("renders the translation detail only when a translation exists", () => {
+    expect(renderToStaticMarkup(createElement(TranslationDetail, { translation: null }))).toBe("");
+    expect(renderToStaticMarkup(createElement(TranslationDetail, { translation: "   " }))).toBe("");
+    const html = renderToStaticMarkup(createElement(TranslationDetail, { translation: "encontrar una soluci\u00f3n" }));
+    expect(html).toContain("Translation");
+    expect(html).toContain("encontrar una soluci\u00f3n");
   });
 });

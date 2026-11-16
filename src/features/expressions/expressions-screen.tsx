@@ -199,7 +199,7 @@ export function ExpressionsScreen({
                 {rowExpanded ? (
                   <div id={detailsId} className="grid min-w-0 gap-x-8 gap-y-4 pb-4 pl-1 sm:grid-cols-2">
                     <Detail label="Definition">{expression.meaning || "Not available yet."}</Detail>
-                    <Detail label="Translation">{item.translation || "Not available yet."}</Detail>
+                    <TranslationDetail translation={item.translation} />
                     <div className="min-w-0 sm:col-span-2">
                       <Detail label="Example">
                         {item.example ? <span className="italic">{item.example}</span> : "Not available yet."}
@@ -253,4 +253,8 @@ function Detail({ label, children }: { label: string; children: React.ReactNode 
       <p className="mt-1 min-w-0 [overflow-wrap:anywhere] text-sm leading-relaxed">{children}</p>
     </div>
   );
+}
+
+export function TranslationDetail({ translation }: { translation?: string | null }) {
+  return translation?.trim() ? <Detail label="Translation">{translation}</Detail> : null;
 }

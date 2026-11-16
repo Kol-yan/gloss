@@ -26,11 +26,13 @@ import { applyRealUse } from "./priority/rules";
 import { REAL_USES_TO_ACTIVE } from "./priority/settings";
 import type { StoredWord } from "./priority/types";
 import { starterSet } from "./starter";
+import { getCachedPracticeTranslation } from "../practice/translations";
 
 interface ProgressRow {
   expression_id: string;
   text: string;
   normalized: string;
+  last_meaning: string | null;
   source: string;
   status: string;
   next_at: string | null;
@@ -39,7 +41,6 @@ interface ProgressRow {
 
 interface PracticeDetailsRow {
   expression_id: string;
-  translation: string | null;
   example: string | null;
 }
 
@@ -89,22 +90,25 @@ function statusForSaved(familiarity: Familiarity): WordStatus {
 function readProgress(db: DatabaseSync, learnerId: string): ProgressRow[] {
   return db
     .prepare(
-      `SELECT expression_id, text, normalized, source, status, next_at, created_at
-       FROM word_progress WHERE learner_id = ?
-       ORDER BY created_at DESC, rowid DESC`,
+      `SELECT wp.expression_id, wp.text, wp.normalized, wp.source, wp.status, wp.next_at, wp.created_at,
+        (SELECT i.meaning FROM practice_session_items AS i
+         JOIN practice_sessions AS s ON s.id = i.session_id AND s.learner_id = i.learner_id
+         WHERE i.learner_id = wp.learner_id AND i.expression_id = wp.expression_id
+           AND TRIM(i.meaning) <> ''
+         ORDER BY s.created_at DESC, i.ordinal DESC LIMIT 1) AS last_meaning
+       FROM word_progress AS wp WHERE wp.learner_id = ?
+       ORDER BY wp.created_at DESC, wp.rowid DESC`,
     )
     .all(learnerId) as unknown as ProgressRow[];
 }
 
 function readPracticeDetails(db: DatabaseSync, learnerId: string): Map<string, PracticeDetailsRow> {
-  const rows = db.prepare(`SELECT wp.expression_id, pwd.translation,
+  const rows = db.prepare(`SELECT wp.expression_id,
       (SELECT pool.example FROM practice_exercise_pool AS pool
        WHERE pool.learner_id = wp.learner_id AND pool.expression_id = wp.expression_id
          AND TRIM(pool.example) <> ''
        ORDER BY pool.created_at DESC, pool.id DESC LIMIT 1) AS example
     FROM word_progress AS wp
-    LEFT JOIN practice_word_data AS pwd
-      ON pwd.learner_id = wp.learner_id AND pwd.expression_id = wp.expression_id
     WHERE wp.learner_id = ?`).all(learnerId) as unknown as PracticeDetailsRow[];
   return new Map(rows.map((row) => [row.expression_id, row]));
 }
@@ -243,7 +247,11 @@ export function listWords(
         source: (row?.source as LearningWordSource | undefined) ?? "saved",
         expressionId: item.expression.id,
         activeProgress: learningWordProgress(acceptedUses.get(normalized) ?? 0),
-        translation: details?.translation || starter?.translation || null,
+        translation: getCachedPracticeTranslation(db, {
+          word: row?.text ?? item.expression.text,
+          meaning: item.expression.meaning,
+          language: learner.translationLanguage,
+        }),
         example: details?.example || starter?.example || null,
       },
       addedAt: createdAtByExpression.get(item.expression.id) ?? row?.created_at ?? "",
@@ -264,7 +272,7 @@ export function listWords(
         expression: {
           id: row.expression_id,
           text: row.text,
-          meaning: starter?.definition ?? "A word from your practice.",
+          meaning: row.last_meaning ?? starter?.definition ?? "A word from your practice.",
           ipa: null,
           familiarity: familiarityForStatus(status),
         },
@@ -275,7 +283,11 @@ export function listWords(
         source: row.source as LearningWordSource,
         expressionId: null,
         activeProgress: learningWordProgress(acceptedUses.get(row.normalized) ?? 0),
-        translation: details?.translation || starter?.translation || null,
+        translation: getCachedPracticeTranslation(db, {
+          word: row.text,
+          meaning: row.last_meaning ?? starter?.definition ?? "A word from your practice.",
+          language: learner.translationLanguage,
+        }),
         example: details?.example || starter?.example || null,
       },
       addedAt: row.created_at,
