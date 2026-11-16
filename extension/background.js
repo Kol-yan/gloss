@@ -9,7 +9,14 @@ import {
 } from "./capture.mjs";
 import { createApi } from "./lib/api.mjs";
 import { createRouter, saveToast, selectionToast } from "./lib/router.mjs";
-import { DEFAULT_SETTINGS, normalizeSite, readSettings, writeSettingsOperation } from "./lib/settings.mjs";
+import {
+  DEFAULT_SETTINGS,
+  normalizeSite,
+  readDictionaryWords,
+  readSettings,
+  writeDictionaryWordOperation,
+  writeSettingsOperation,
+} from "./lib/settings.mjs";
 import { getHarperInitializationCount, handleLocalCheck } from "./writing-local-checker.js";
 
 // Firefox exposes promise-based APIs as `browser`; Chrome as `chrome`.
@@ -127,7 +134,8 @@ async function respond(message, sender) {
     const access = await router.authorizeLocal(sender);
     if (!access.ok) return { ok: false, error: access.error };
     try {
-      const result = await handleLocalCheck(message);
+      const dictionaryWords = await readDictionaryWords(ext.storage.local);
+      const result = await handleLocalCheck({ ...message, dictionaryWords });
       return TEST_RUNTIME
         ? { ...result, initializationCount: getHarperInitializationCount(), workerBootId: TEST_BOOT_ID }
         : result;
@@ -138,6 +146,21 @@ async function respond(message, sender) {
         ? { ok: false, error: "unavailable", initializationCount: getHarperInitializationCount(), workerBootId: TEST_BOOT_ID }
         : { ok: false, error: "unavailable" };
     }
+  }
+
+  if (message?.type === "dictionary.list") {
+    if (!optionsPage(sender)) return { ok: false, error: "invalid" };
+    return { ok: true, words: await readDictionaryWords(ext.storage.local) };
+  }
+
+  if (message?.type === "dictionary.remove") {
+    if (!optionsPage(sender)) return { ok: false, error: "invalid" };
+    return writeDictionaryWordOperation(message.word, "remove");
+  }
+
+  if (message?.type === "dictionary.add") {
+    if (!websiteFrame(sender)) return { ok: false, error: "invalid" };
+    return writeDictionaryWordOperation(message.word, "add");
   }
 
   if (message?.type === "settings.write") return writeSettings(message, sender);
@@ -159,6 +182,25 @@ function extensionPage(sender) {
     const popup = new URL(ext.runtime.getURL("popup.html"));
     const options = new URL(ext.runtime.getURL("options.html"));
     return url.origin === popup.origin && [popup.pathname, options.pathname].includes(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function optionsPage(sender) {
+  if (!extensionPage(sender)) return false;
+  try {
+    return new URL(sender.url).pathname === new URL(ext.runtime.getURL("options.html")).pathname;
+  } catch {
+    return false;
+  }
+}
+
+function websiteFrame(sender) {
+  if (sender?.id !== ext.runtime.id || sender?.frameId !== 0 || typeof sender.url !== "string") return false;
+  try {
+    const url = new URL(sender.url);
+    return (url.protocol === "http:" || url.protocol === "https:") && normalizeSite(url.hostname) !== null;
   } catch {
     return false;
   }
@@ -206,6 +248,9 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   respond(message, sender).then(sendResponse, () => sendResponse({ ok: false, error: "unavailable" }));
   return true;
 });
-ext.storage.onChanged.addListener((_changes, area) => {
-  if (area === "local") router.reset();
+ext.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  if (["appOrigin", "checksEnabled", "checksOffSites"].some((key) => Object.hasOwn(changes ?? {}, key))) {
+    router.reset();
+  }
 });

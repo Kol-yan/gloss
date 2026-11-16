@@ -45,7 +45,15 @@
         <p id="no-off-sites" class="hint">None. Use “Off on this site” in the toolbar popup to add one.</p>
       </section>
 
-      <p class="privacy">This extension stores only your server address, whether writing checks are on, and the sites where you turned them off. Saved words travel to your server with fetch requests; nothing is put in page addresses or browser history. “Check with <span class="brand-word">gloss</span>” still opens the editor with the selection in the address fragment.</p>
+      <section aria-labelledby="dictionary-title">
+        <h2 id="dictionary-title">Personal dictionary</h2>
+        <p class="hint">Words in your personal dictionary are ignored by writing checks on every site. They stay in this browser and are never sent to your <span class="brand-word">gloss</span> server.</p>
+        <ul id="dictionary-words" aria-label="Personal dictionary words" hidden></ul>
+        <p id="no-dictionary-words" class="hint" hidden>No saved words yet. Choose "Add to dictionary" on a spelling suggestion to keep a word from being flagged.</p>
+        <p id="dictionary-status" class="dictionary-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <p class="privacy">This extension stores only your server address, whether writing checks are on, the sites where you turned them off, and your personal dictionary on this device. Words you add to My words travel to your server with fetch requests; personal dictionary words never leave this browser. Nothing is put in page addresses or browser history. “Check with <span class="brand-word">gloss</span>” still opens the editor with the selection in the address fragment.</p>
     </main>
   </body>
 </html>

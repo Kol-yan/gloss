@@ -7,7 +7,9 @@ import {
   normalizeSite,
   pageChecks,
   readSettings,
+  readDictionaryWords,
   withSiteChecks,
+  writeDictionaryWordOperation,
   writeSettingsOperation,
 } from "../extension/lib/settings.mjs";
 import { accountLines, checksLine, highlightLine } from "../extension/lib/status.mjs";
@@ -595,6 +597,23 @@ describe("extension toasts and status lines", () => {
 });
 
 describe("extension settings", () => {
+  it("adds, removes and preserves the device-local spelling dictionary", async () => {
+    let stored: Record<string, unknown> = { ...DEFAULT_SETTINGS, checksOffSites: [], dictionaryWords: [] };
+    const storage = {
+      async get(defaults: Record<string, unknown>) { return { ...defaults, ...stored }; },
+      async set(next: Record<string, unknown>) { stored = { ...next }; },
+    };
+
+    await expect(writeDictionaryWordOperation("Somthing", "add", storage))
+      .resolves.toMatchObject({ ok: true, words: ["somthing"] });
+    await writeSettingsOperation({ checksEnabled: false }, storage);
+    expect(stored.dictionaryWords).toEqual(["somthing"]);
+    expect(await readDictionaryWords(storage)).toEqual(["somthing"]);
+    await expect(writeDictionaryWordOperation("somthing", "remove", storage))
+      .resolves.toMatchObject({ ok: true, words: [] });
+    expect(await readDictionaryWords(storage)).toEqual([]);
+  });
+
   it("fails closed on a stored address that is not valid", () => {
     expect(readSettings(undefined)).toEqual({ appOrigin: DEFAULT_SETTINGS.appOrigin, checksEnabled: true, checksOffSites: [] });
     expect(readSettings({ appOrigin: "http://remote.example" }).appOrigin).toBeNull();

@@ -13,6 +13,9 @@ const checksEnabled = document.querySelector("#checks-enabled");
 const offSites = document.querySelector("#off-sites");
 const noOffSites = document.querySelector("#no-off-sites");
 const offSitesHelp = document.querySelector("#off-sites-help");
+const dictionaryWords = document.querySelector("#dictionary-words");
+const noDictionaryWords = document.querySelector("#no-dictionary-words");
+const dictionaryStatus = document.querySelector("#dictionary-status");
 
 async function send(message) {
   try {
@@ -66,6 +69,54 @@ function showOffSites(sites) {
   offSitesHelp.textContent = sites.length >= MAX_OFF_SITES
     ? `All ${MAX_OFF_SITES} site exceptions are in use. Turn checks on for one before adding another.`
     : `Exact hostnames, up to ${MAX_OFF_SITES} sites.`;
+}
+
+function showDictionary(words) {
+  const saved = [...new Set(words.filter((word) => typeof word === "string" && word.length > 0))];
+  dictionaryWords.replaceChildren(...saved.map((word) => {
+    const item = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = word;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary small";
+    button.textContent = "Remove";
+    button.setAttribute("aria-label", `Remove ${word} from your personal dictionary`);
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      dictionaryStatus.textContent = "";
+      try {
+        const answer = await send({ type: "dictionary.remove", word });
+        if (!answer?.ok || !Array.isArray(answer.words)) {
+          dictionaryStatus.textContent = "The word could not be removed. Please try again.";
+          return;
+        }
+        showDictionary(answer.words);
+        dictionaryStatus.textContent = `Removed ${word} from your personal dictionary.`;
+      } catch {
+        dictionaryStatus.textContent = "The word could not be removed. Please try again.";
+      } finally {
+        button.disabled = false;
+      }
+    });
+    item.append(name, button);
+    return item;
+  }));
+  dictionaryWords.hidden = saved.length === 0;
+  noDictionaryWords.hidden = saved.length > 0;
+}
+
+async function loadDictionary() {
+  try {
+    const answer = await send({ type: "dictionary.list" });
+    if (!answer?.ok || !Array.isArray(answer.words)) {
+      dictionaryStatus.textContent = "Saved words could not be loaded. Reload this page to try again.";
+      return;
+    }
+    showDictionary(answer.words);
+  } catch {
+    dictionaryStatus.textContent = "Saved words could not be loaded. Reload this page to try again.";
+  }
 }
 
 async function loadSettings() {
@@ -144,4 +195,4 @@ checksEnabled.addEventListener("change", async () => {
   }
 });
 
-void loadSettings();
+void Promise.all([loadSettings(), loadDictionary()]);

@@ -13,7 +13,7 @@
   // started here: a missing local package must not turn typing into full-text
   // cloud checks.
   const checks = globalThis.glossWritingChecks ?? {
-    setEnabled() {}, isEnabled: () => false, unsupportedEditorOnPage: () => null,
+    setEnabled() {}, refreshLocalChecks() {}, isEnabled: () => false, unsupportedEditorOnPage: () => null,
   };
   let pageChecks = { on: false, offHere: false, globalOff: false, isApp: false };
   let checksGeneration = 0;
@@ -84,6 +84,10 @@
 
   ext.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
+    if (Object.prototype.hasOwnProperty.call(changes ?? {}, "dictionaryWords")) {
+      checks.refreshLocalChecks();
+    }
+    if (!["appOrigin", "checksEnabled", "checksOffSites"].some((key) => Object.hasOwn(changes ?? {}, key))) return;
     if (Object.prototype.hasOwnProperty.call(changes ?? {}, "appOrigin")) highlight.stop();
     void refreshChecks();
   });

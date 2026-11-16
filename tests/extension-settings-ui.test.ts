@@ -44,14 +44,17 @@ class OptionsElement {
   focus(): void {}
 }
 
-async function createOptionsHarness(initialSites: string[] = []) {
+async function createOptionsHarness(initialSites: string[] = [], initialWords: string[] = []) {
   const selectors = [
     "#settings", "#controls", "#app-origin", "#status", "#use-default", "#test",
     "#checks-enabled", "#off-sites", "#no-off-sites", "#off-sites-help",
+    "#dictionary-words", "#no-dictionary-words", "#dictionary-status",
   ];
   const elements = new Map(selectors.map((selector) => [selector, new OptionsElement()]));
   let stored = { ...DEFAULT_SETTINGS, checksOffSites: initialSites };
+  let savedWords = [...initialWords];
   const settingsWrites: unknown[] = [];
+  const dictionaryRequests: Array<{ type: string; word?: string }> = [];
   const directWrites: unknown[] = [];
   const backgroundStorage = {
     async get(defaults: Record<string, unknown>) { return { ...defaults, ...stored }; },
@@ -59,10 +62,19 @@ async function createOptionsHarness(initialSites: string[] = []) {
   };
   const extension = {
     runtime: {
-      async sendMessage(message: { type: string; patch?: Record<string, unknown> }) {
+      async sendMessage(message: { type: string; patch?: Record<string, unknown>; word?: string }) {
         if (message.type === "settings.write" && message.patch) {
           settingsWrites.push(message);
           return writeSettingsOperation(message.patch, backgroundStorage);
+        }
+        if (message.type === "dictionary.list") {
+          dictionaryRequests.push({ type: message.type });
+          return { ok: true, words: [...savedWords] };
+        }
+        if (message.type === "dictionary.remove" && typeof message.word === "string") {
+          dictionaryRequests.push({ type: message.type, word: message.word });
+          savedWords = savedWords.filter((word) => word !== message.word);
+          return { ok: true, words: [...savedWords] };
         }
         if (message.type === "status") return { ok: true, checks: { used: 0, limit: 30 } };
         return { ok: false, error: "invalid" };
@@ -78,7 +90,7 @@ async function createOptionsHarness(initialSites: string[] = []) {
   };
   const source = readFileSync("extension/options.js", "utf8")
     .replace(/^import .*;$/gm, "")
-    .replace("void loadSettings();", "globalThis.__optionsInit = loadSettings();");
+    .replace("void Promise.all([loadSettings(), loadDictionary()]);", "globalThis.__optionsInit = Promise.all([loadSettings(), loadDictionary()]);");
   const realm: Record<string, unknown> = {
     browser: extension,
     document: {
@@ -99,8 +111,10 @@ async function createOptionsHarness(initialSites: string[] = []) {
   return {
     elements,
     settingsWrites,
+    dictionaryRequests,
     directWrites,
     get stored() { return stored; },
+    get savedWords() { return savedWords; },
   };
 }
 
@@ -131,5 +145,45 @@ describe("extension options settings transport", () => {
     expect(options.directWrites).toEqual([]);
     expect(options.stored.checksEnabled).toBe(false);
     expect(options.stored.checksOffSites).toEqual([]);
+  });
+
+  it("lists saved dictionary words and removes one through the background", async () => {
+    const options = await createOptionsHarness([], ["recieve", "teh"]);
+    const list = options.elements.get("#dictionary-words")!;
+
+    expect(list.children.map((item) => item.children[0]?.textContent)).toEqual(["recieve", "teh"]);
+    expect(list.hidden).toBe(false);
+    expect(options.elements.get("#no-dictionary-words")?.hidden).toBe(true);
+    expect(options.dictionaryRequests).toEqual([{ type: "dictionary.list" }]);
+
+    const remove = list.children[0]?.children[1];
+    expect(remove?.textContent).toBe("Remove");
+    expect(remove?.attributes.get("aria-label")).toBe("Remove recieve from your personal dictionary");
+    await remove?.listeners.get("click")?.();
+
+    expect(options.dictionaryRequests[1]).toEqual({ type: "dictionary.remove", word: "recieve" });
+    expect(options.savedWords).toEqual(["teh"]);
+    expect(options.elements.get("#dictionary-words")?.children.map((item) => item.children[0]?.textContent))
+      .toEqual(["teh"]);
+    expect(options.elements.get("#dictionary-status")?.textContent)
+      .toBe("Removed recieve from your personal dictionary.");
+
+    await options.elements.get("#dictionary-words")?.children[0]?.children[1]?.listeners.get("click")?.();
+
+    expect(options.dictionaryRequests[2]).toEqual({ type: "dictionary.remove", word: "teh" });
+    expect(options.elements.get("#dictionary-words")?.children).toEqual([]);
+    expect(options.elements.get("#dictionary-words")?.hidden).toBe(true);
+    expect(options.elements.get("#no-dictionary-words")?.hidden).toBe(false);
+    expect(options.elements.get("#dictionary-status")?.textContent)
+      .toBe("Removed teh from your personal dictionary.");
+  });
+
+  it("shows a clear empty state when the personal dictionary has no words", async () => {
+    const options = await createOptionsHarness();
+
+    expect(options.elements.get("#dictionary-words")?.children).toEqual([]);
+    expect(options.elements.get("#dictionary-words")?.hidden).toBe(true);
+    expect(options.elements.get("#no-dictionary-words")?.hidden).toBe(false);
+    expect(options.elements.get("#dictionary-status")?.textContent).toBe("");
   });
 });

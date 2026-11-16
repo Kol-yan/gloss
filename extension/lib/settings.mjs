@@ -4,7 +4,8 @@ import { DEFAULT_ORIGIN, parseAppOrigin } from "../capture.mjs";
 // - appOrigin: the learner's gloss server.
 // - checksEnabled: writing checks in text fields, on unless switched off.
 // - checksOffSites: host names where the learner turned writing checks off.
-// No text, word list, page address or credential is ever stored.
+// - dictionaryWords: the learner's device-local personal spelling dictionary.
+// No page text, page address or credential is ever stored.
 export const DEFAULT_SETTINGS = Object.freeze({
   appOrigin: DEFAULT_ORIGIN,
   checksEnabled: true,
@@ -12,11 +13,65 @@ export const DEFAULT_SETTINGS = Object.freeze({
 });
 
 export const MAX_OFF_SITES = 500;
+export const MAX_DICTIONARY_WORDS = 5000;
 const WRITABLE_SETTINGS = new Set(["appOrigin", "checksEnabled", "checksOffSite", "checksOffSites"]);
 let settingsWriteQueue = Promise.resolve();
 // Host names as `location.hostname` reports them: lower-case ASCII (IDN in
 // punycode), or a bracketed IPv6 address.
 const HOST = /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:.]+\])$/;
+const DICTIONARY_WORD = /^\p{L}+(?:['’\-]\p{L}+)*$/u;
+
+export function normalizeDictionaryWord(value) {
+  if (typeof value !== "string") return null;
+  const word = value.trim().normalize("NFC");
+  if (!word || word.length > 64 || !DICTIONARY_WORD.test(word)) return null;
+  return word.toLocaleLowerCase("en");
+}
+
+export function normalizeDictionaryWords(value) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map(normalizeDictionaryWord).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, "en"))
+    .slice(0, MAX_DICTIONARY_WORDS);
+}
+
+export async function readDictionaryWords(storage = globalThis.browser?.storage?.local ?? globalThis.chrome?.storage?.local) {
+  if (!storage || typeof storage.get !== "function") throw new Error("Storage is unavailable");
+  const stored = await storage.get({ dictionaryWords: [] });
+  return normalizeDictionaryWords(stored?.dictionaryWords);
+}
+
+export function writeDictionaryWordOperation(
+  value,
+  operation,
+  storage = globalThis.browser?.storage?.local ?? globalThis.chrome?.storage?.local,
+) {
+  const word = normalizeDictionaryWord(value);
+  if (!word || (operation !== "add" && operation !== "remove")) {
+    return Promise.resolve({ ok: false, error: "invalid" });
+  }
+  if (!storage || typeof storage.get !== "function" || typeof storage.set !== "function") {
+    return Promise.resolve({ ok: false, error: "unavailable" });
+  }
+
+  const task = settingsWriteQueue.then(async () => {
+    try {
+      const words = await readDictionaryWords(storage);
+      if (operation === "add" && !words.includes(word) && words.length >= MAX_DICTIONARY_WORDS) {
+        return { ok: false, error: "limit" };
+      }
+      const next = operation === "add"
+        ? normalizeDictionaryWords([...words, word])
+        : words.filter((entry) => entry !== word);
+      await storage.set({ dictionaryWords: next });
+      return { ok: true, words: next };
+    } catch {
+      return { ok: false, error: "unavailable" };
+    }
+  });
+  settingsWriteQueue = task.then(() => undefined, () => undefined);
+  return task;
+}
 
 export function normalizeSite(value) {
   if (typeof value !== "string") return null;
@@ -98,7 +153,8 @@ export function writeSettingsOperation(
 
   const operation = settingsWriteQueue.then(async () => {
     try {
-      const current = readSettings(await storage.get({ ...DEFAULT_SETTINGS, checksOffSites: [] }));
+      const stored = await storage.get({ ...DEFAULT_SETTINGS, checksOffSites: [], dictionaryWords: null });
+      const current = readSettings(stored);
       let settings;
       if (Object.hasOwn(checked.patch, "checksOffSite")) {
         const update = withSiteChecks(current, checked.patch.checksOffSite.host, checked.patch.checksOffSite.off);
@@ -107,7 +163,10 @@ export function writeSettingsOperation(
       } else {
         settings = readSettings({ ...current, ...checked.patch });
       }
-      await storage.set(settings);
+      const preserved = Array.isArray(stored.dictionaryWords)
+        ? { ...settings, dictionaryWords: normalizeDictionaryWords(stored.dictionaryWords) }
+        : settings;
+      await storage.set(preserved);
       return { ok: true, settings };
     } catch {
       return { ok: false, error: "unavailable" };

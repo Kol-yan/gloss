@@ -473,6 +473,13 @@
     }, LOCAL_PAUSE_MS);
   }
 
+  function refreshLocalChecks() {
+    if (!enabled) return;
+    for (const state of fields.values()) {
+      if (fieldStillValid(state)) scheduleLocal(state);
+    }
+  }
+
   function localSlice(state, snapshot) {
     const text = snapshot.text;
     if (text.length <= MAX_LOCAL_LENGTH) return { start: 0, text };
@@ -994,8 +1001,9 @@
           });
         }
       },
-      onApply: (id) => void applySuggestion(state, id),
+      onApply: (id, replacement) => void applySuggestion(state, id, replacement),
       onDismiss: (id) => dismissSuggestion(state, id),
+      onAddToDictionary: (id) => void addToDictionary(state, id),
       onAnalyze: (flag) => void analyze(state, flag, {
         retry: state.analysisStatus.get(analysisKey(flag)) === "failed",
       }),
@@ -1060,8 +1068,9 @@
     if (applyCard?.suggestion.id === suggestion.id && applyCard.state === state) return;
     applyCard = { state, suggestion };
     ui.showCard(rect, suggestion, {
-      apply: () => void applySuggestion(state, suggestion.id),
+      apply: (replacement) => void applySuggestion(state, suggestion.id, replacement),
       dismiss: () => dismissSuggestion(state, suggestion.id),
+      addToDictionary: () => void addToDictionary(state, suggestion.id),
       hover: () => undefined,
     });
   }
@@ -1123,10 +1132,13 @@
     requestRender();
   }
 
-  async function applySuggestion(state, id) {
+  async function applySuggestion(state, id, replacementOverride) {
     if (!fieldStillValid(state) || state.applying) return;
     let suggestion = state.doc.suggestions.find((item) => item.id === id);
     if (!suggestion || suggestion.origin === "learning" || suggestion.category === "expression") return;
+    if (replacementOverride !== undefined
+      && (suggestion.source !== "local" || !suggestion.candidates?.includes(replacementOverride))) return;
+    if (replacementOverride !== undefined) suggestion = { ...suggestion, replacement: replacementOverride };
     let context = state.suggestionsContext.get(id);
     if (suggestion.source === "ai") {
       if (!context?.identityKey) return;
@@ -1194,7 +1206,7 @@
       if (state.activeTab === "learning") void loadLearning(state);
       return;
     }
-    const next = G.editorReducer(state.doc, { type: "apply", id });
+    const next = G.editorReducer(state.doc, { type: "apply", id, ...(replacementOverride === undefined ? {} : { replacement: replacementOverride }) });
     if (next.text !== after.text) {
       rememberEdit(state, after, false);
       state.pendingApply = null;
@@ -1218,6 +1230,23 @@
     scheduleLocal(state);
     requestRender();
     if (state.activeTab === "learning") void loadLearning(state);
+  }
+
+  async function addToDictionary(state, id) {
+    if (!fieldStillValid(state)) return;
+    const suggestion = state.doc.suggestions.find((item) => item.id === id);
+    if (!suggestion || suggestion.source !== "local" || !suggestion.candidates?.length) return;
+    let answer;
+    try {
+      answer = await sender({ type: "dictionary.add", word: suggestion.original });
+    } catch {
+      answer = EMPTY();
+    }
+    if (!fieldStillValid(state) || !answer?.ok) {
+      ui.showToast({ tone: "error", text: "This word could not be added to your personal dictionary." }, { open() {}, async saveMeaning() { return false; } });
+      return;
+    }
+    ui.showToast({ tone: "success", text: `Added ${suggestion.original} to your personal dictionary.` }, { open() {}, async saveMeaning() { return false; } });
   }
 
   function activate(state, { refresh = true, local = true } = {}) {
@@ -1459,6 +1488,7 @@
 
   globalThis.glossWritingChecks = Object.freeze({
     setEnabled,
+    refreshLocalChecks,
     isEnabled: () => enabled,
     unsupportedEditorOnPage,
   });

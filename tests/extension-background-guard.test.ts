@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   set: vi.fn(),
   listener: undefined as undefined | ((message: unknown, sender: unknown, sendResponse: (value: unknown) => void) => boolean),
+  storage: {} as Record<string, unknown>,
 }));
 
 vi.mock("../extension/writing-local-checker.js", () => ({
@@ -25,10 +26,11 @@ describe("extension background guarded operations", () => {
     vi.resetModules();
     mocks.localCheck.mockReset().mockResolvedValue({ ok: true, fieldId: "field-1", text: "Local text.", suggestions: [] });
     mocks.fetch.mockReset();
+    mocks.storage = {};
     mocks.get.mockReset().mockImplementation(async (defaults: Record<string, unknown>) => ({
-      ...defaults, appOrigin: "http://localhost:3000", checksEnabled: true, checksOffSites: [],
+      ...defaults, ...mocks.storage, appOrigin: "http://localhost:3000", checksEnabled: true, checksOffSites: [],
     }));
-    mocks.set.mockReset().mockResolvedValue(undefined);
+    mocks.set.mockReset().mockImplementation(async (value: Record<string, unknown>) => { Object.assign(mocks.storage, value); });
     mocks.listener = undefined;
     vi.stubGlobal("fetch", mocks.fetch);
     vi.stubGlobal("chrome", {
@@ -59,6 +61,16 @@ describe("extension background guarded operations", () => {
     expect(reply).toEqual({ ok: true, fieldId: "field-1", text: "Local text.", suggestions: [] });
     expect(mocks.localCheck).toHaveBeenCalledOnce();
     expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("limits dictionary add to a website top frame and list or remove to options", async () => {
+    const page = { id: "gloss-extension", frameId: 0, url: "https://mail.example/editor" };
+    const options = { id: "gloss-extension", url: "chrome-extension://gloss-extension/options.html" };
+    expect(await send({ type: "dictionary.add", word: "Somthing" }, page)).toMatchObject({ ok: true, words: ["somthing"] });
+    expect(await send({ type: "dictionary.list" }, page)).toEqual({ ok: false, error: "invalid" });
+    expect(await send({ type: "dictionary.list" }, options)).toEqual({ ok: true, words: ["somthing"] });
+    expect(await send({ type: "dictionary.remove", word: "somthing" }, options)).toMatchObject({ ok: true, words: [] });
+    expect(await send({ type: "dictionary.add", word: "another", }, { ...page, frameId: 2 })).toEqual({ ok: false, error: "invalid" });
   });
 
   it("blocks local checks on off sites before loading the engine", async () => {
