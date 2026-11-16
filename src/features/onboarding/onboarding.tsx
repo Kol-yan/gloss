@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { BrandLockup, BrandedText } from "@/components/brand";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { useAccess } from "@/features/api/use-access";
-import { bootstrapGuestAccess } from "@/features/api/client";
+import { bootstrapGuestAccess, newRequestId } from "@/features/api/client";
 import { KeyEntryPanel, TURNSTILE_ACCESS_LEDE } from "@/features/api/access-gate";
 import { ONBOARDING_LEVEL_GROUP_LIST, type OnboardingLevelGroup, type WordCheckAnswer, type WordCheckResponse } from "@/shared/contracts";
 import { onboardingClient, type OnboardingClient } from "./client";
@@ -90,6 +90,7 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
   const [error, setError] = useState<string | null>(null);
   const lock = useRef(false);
   const mounted = useRef(true);
+  const practicePreparationRequestId = useRef<string | null>(null);
   const heading = useRef<HTMLDivElement>(null);
   const current = round?.entries[index];
   const selectedAnswer = answer ?? current?.answer ?? null;
@@ -124,6 +125,12 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
     catch { if (mounted.current) setError("We couldn't save that. Please try again."); }
     finally { lock.current = false; if (mounted.current) setBusy(false); }
   };
+  const startPracticePreparation = () => {
+    if (practicePreparationRequestId.current) return;
+    const requestId = newRequestId();
+    practicePreparationRequestId.current = requestId;
+    void client.preparePractice({ requestId, size: 8 }).catch(() => undefined);
+  };
   const loadCheck = (choice: OnboardingLevelGroup) => run(async () => {
     const chosen = await client.level(choice);
     if (!mounted.current) return;
@@ -134,6 +141,7 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
     setRound(result.data); setAnswer(null);
     const next = result.data.entries.findIndex(entry => entry.answer === null);
     setIndex(Math.max(0, next));
+    if (next < 0) startPracticePreparation();
     go(next < 0 ? "map" : "check");
   });
   // Selecting an answer submits it immediately. Revisiting an answered card
@@ -153,7 +161,10 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
       const next = nextCardIndex(entries, cardIndex, wasAnswered);
       setRound({ ...round, entries, answered: entries.filter(entry => entry.answer !== null).length, completed: next < 0, level: result.data.level });
       setAnswer(null);
-      if (next < 0) go("map"); else { setIndex(next); heading.current?.focus({ preventScroll: true }); }
+      if (next < 0) {
+        startPracticePreparation();
+        go("map");
+      } else { setIndex(next); heading.current?.focus({ preventScroll: true }); }
     });
   };
   const choose = (value: WordCheckAnswer) => {

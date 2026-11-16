@@ -1,16 +1,28 @@
 import { z } from "zod";
 import { CefrLevel, OnboardingCompletionResponse, WordCheckAnswersResponse, WordCheckResponse, type OnboardingLevelGroup, type WordCheckAnswerInput } from "@/shared/contracts";
 import type { ApiResult } from "@/features/api/client";
+import { getRequestProviderKey } from "@/features/api/access-store";
+import { livePracticeSessionClient } from "@/lib/practice-session-client";
+import type { PracticeSessionPrepareRequest } from "@/shared/contracts";
 
-// Onboarding is local vocabulary work: no provider credentials or model calls.
-async function request<S extends z.ZodType>(path: string, schema: S, body?: unknown): Promise<ApiResult<z.infer<S>>> {
+// Word check answers are local; the final answer starts practice preparation.
+async function request<S extends z.ZodType>(path: string, schema: S, body?: unknown, includeProviderKey = false): Promise<ApiResult<z.infer<S>>> {
   try {
+    const providerKey = includeProviderKey ? getRequestProviderKey() : "";
+    const headers: Record<string, string> = {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (providerKey) headers["X-Gloss-Provider-Key"] = providerKey;
     const response = await fetch(path, {
       method: body === undefined ? "GET" : "POST",
       credentials: "same-origin", cache: "no-store",
-      ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+      ...(Object.keys(headers).length ? { headers } : {}),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    const parsed = schema.safeParse(await response.json());
+    const content: unknown = await response.json();
+    if (providerKey && JSON.stringify(content)?.includes(providerKey)) {
+      return { ok: false, code: "bad_response", message: "We couldn't save that. Please try again." };
+    }
+    const parsed = schema.safeParse(content);
     if (response.ok && parsed.success) return { ok: true, data: parsed.data };
     return { ok: false, code: response.status === 401 ? "unauthorized" : "bad_response", message: "We couldn't save that. Please try again." };
   } catch {
@@ -22,6 +34,7 @@ export const onboardingClient = {
   level: (level: OnboardingLevelGroup) => request("/api/onboarding/level", CefrLevel, { level }),
   round: () => request("/api/onboarding/word-check", WordCheckResponse),
   answer: (answers: WordCheckAnswerInput[]) => request("/api/onboarding/word-check", WordCheckAnswersResponse, { answers }),
-  complete: () => request("/api/onboarding/complete", OnboardingCompletionResponse, {}),
+  preparePractice: (input: PracticeSessionPrepareRequest) => livePracticeSessionClient.prepare(input),
+  complete: () => request("/api/onboarding/complete", OnboardingCompletionResponse, {}, true),
 };
 export type OnboardingClient = typeof onboardingClient;

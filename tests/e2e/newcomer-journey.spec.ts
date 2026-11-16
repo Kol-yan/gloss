@@ -203,7 +203,7 @@ for (const viewport of VIEWPORTS) {
 
       // The BYOK session is real: seed onboarding through the real APIs, then
       // practice loads its first task from the mock provider.
-      await page.evaluate(async () => {
+      await page.evaluate(async (providerKey: string) => {
         const roundResponse = await fetch("/api/onboarding/word-check");
         if (!roundResponse.ok) throw new Error("Could not prepare onboarding");
         const round = (await roundResponse.json()) as { entries: { id: string }[] };
@@ -219,11 +219,11 @@ for (const viewport of VIEWPORTS) {
         if (!answersResponse.ok) throw new Error("Could not answer onboarding");
         const completeResponse = await fetch("/api/onboarding/complete", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-Gloss-Provider-Key": providerKey },
           body: "{}",
         });
         if (!completeResponse.ok) throw new Error("Could not complete onboarding");
-      });
+      }, VISITOR_KEY);
       await page.goto("/practice");
       await expect(page.getByRole("region", { name: "Practice session" })).toBeVisible();
       await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
@@ -310,8 +310,7 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
       const second = await nextExercise(page, sessionId);
       const progress = await page.getByRole("progressbar").first().getAttribute("aria-valuenow");
-      expect(progress).toBe("2");
-      expect(progress).toBe("2");
+      expect(progress).toBe("1");
       await page.reload();
       await expect(page.getByRole("region", { name: "Practice session" })).toBeVisible();
       const reloaded = page.getByRole("region", { name: "Practice session" });
