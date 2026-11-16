@@ -15,25 +15,63 @@ describe("staged practice hints", () => {
       translation: null,
     });
     expect(hints).toHaveLength(3);
-    expect(hints[0]).toMatch(/Origin:.*Structure:/);
-    expect(hints[1]).toContain("Common phrases:");
-    expect(hints[1]).not.toContain(answer);
-    expect(hints[2]).toContain("Meaning:");
+    expect(hints[0]).toContain("Origin:");
+    expect(hints[1]).toContain("Word structure:");
+    expect(hints[2]).toContain("Common phrases:");
     expect(hints.every((hint) => !containsPhrase(hint, answer))).toBe(true);
   });
 
-  it("provides safe fallback steps when enrichment fields are absent", () => {
+  it("provides no hint steps when real enrichment data is absent", () => {
     const hints = buildPracticeHintSteps({
       expression: "carry out",
-      meaning: "to do a task",
+      meaning: "",
       origin: null,
       morphology: null,
       collocations: [],
       confusables: [],
       translation: null,
     });
-    expect(hints).toHaveLength(3);
-    expect(hints.every((hint) => !containsPhrase(hint, "carry out"))).toBe(true);
+    expect(hints).toEqual([]);
+  });
+
+  it("does not echo the answer back as a meaning step", () => {
+    const meaning = "to find a solution to a problem";
+    expect(buildPracticeHintSteps({
+      expression: "resolve",
+      answer: meaning,
+      meaning,
+      origin: null,
+      morphology: null,
+      collocations: [],
+      confusables: [],
+      translation: null,
+    })).toEqual([]);
+
+    const withStructure = buildPracticeHintSteps({
+      expression: "resolve",
+      answer: meaning,
+      meaning,
+      origin: null,
+      morphology: "re- prefix plus solve base",
+      collocations: [],
+      confusables: [],
+      translation: null,
+    });
+    expect(withStructure).toEqual(["Word structure: re- prefix plus solve base"]);
+  });
+
+  it("drops a step that becomes only a redaction placeholder", () => {
+    const hints = buildPracticeHintSteps({
+      expression: "resolve",
+      answer: "resolve",
+      meaning: "",
+      origin: null,
+      morphology: null,
+      collocations: ["resolve"],
+      confusables: [],
+      translation: null,
+    });
+    expect(hints).toEqual([]);
   });
 
   it.each([
@@ -55,7 +93,7 @@ describe("staged practice hints", () => {
       confusables: ["solve"],
       translation,
     });
-    expect(hints).toHaveLength(3);
+    expect(hints.length).toBeLessThanOrEqual(3);
     expect(hints.every((hint) => !containsPhrase(hint, answer))).toBe(true);
     expect(hints.every((hint) => !containsPhrase(hint, "resolve"))).toBe(true);
   });

@@ -398,6 +398,8 @@ export const PracticeTaskType = z.enum([
   "definition_match",
   "collocation_fill",
   "meaning_to_word",
+  "context_recall",
+  "example_completion",
   "define_in_own_words",
   "use_in_sentence",
 ]);
@@ -423,7 +425,7 @@ export const PracticeSessionExercise = z.object({
     .strict().nullable(),
   options: z.array(z.string()).length(4).nullable(),
   hintLevel: z.number().int().min(0).max(3),
-  hintStepCount: z.literal(3),
+  hintStepCount: z.number().int().min(0).max(3),
   familiarityQuestion: z.boolean(),
   familiarity: PracticeFamiliarityRating.nullable(),
   teachingNote: z.string().max(200).nullable(),
@@ -435,7 +437,8 @@ export const PracticeSessionExercise = z.object({
   if (exercise.answerMode === "output" && exercise.taskType !== "define_in_own_words" && exercise.taskType !== "use_in_sentence") {
     context.addIssue({ code: "custom", message: "Only output tasks use model evaluation." });
   }
-  if (exercise.answerMode === "typed" && exercise.taskType !== "meaning_to_word" && exercise.taskType !== "collocation_fill") {
+  if (exercise.answerMode === "typed" && exercise.taskType !== "meaning_to_word" && exercise.taskType !== "collocation_fill" &&
+    exercise.taskType !== "context_recall" && exercise.taskType !== "example_completion") {
     context.addIssue({ code: "custom", message: "This task does not accept a typed answer." });
   }
 });

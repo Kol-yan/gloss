@@ -31,42 +31,68 @@ function redactForAnswer(value: string, data: PracticeHintData): string {
   return clean;
 }
 
-function safe(value: string, data: PracticeHintData, fallback: string): string {
+function safe(value: string, data: PracticeHintData): string | null {
   const forbidden = forbiddenPhrases(data);
   const clean = redactForAnswer(value.replace(/\s+/g, " ").trim(), data).slice(0, 200);
   if (clean && forbidden.every((phrase) => !containsPhrase(clean, phrase))) return clean;
-  const safeFallback = redactForAnswer(fallback, data).slice(0, 200);
-  if (safeFallback && forbidden.every((phrase) => !containsPhrase(safeFallback, phrase))) return safeFallback;
-  return "…";
+  return null;
 }
 
-export function buildPracticeHintSteps(data: PracticeHintData): [string, string, string] {
-  const first = `Origin: ${data.origin?.trim() || "No origin note is stored."} Structure: ${data.morphology?.trim() || "Look at the form of the base word."}`;
-  const phrases = data.collocations.map((item) => redactPhrase(item, data.expression, "the expression")).filter(Boolean);
-  const second = phrases.length ? `Common phrases: ${phrases.slice(0, 3).join("; ")}` : "Think of the short phrases people use with this expression.";
-  const rawMeaning = data.translation?.trim() || data.meaning;
-  const third = `Meaning: ${rawMeaning}`;
-  return [
-    safe(first, data, "Think about the word's history and structure."),
-    safe(second, data, "Think of common phrases that fit this meaning."),
-    safe(third, data, "Think about the meaning in context."),
-  ];
+// A step whose payload was entirely the expression or the answer leaves only a
+// placeholder after redaction and teaches nothing, so it must not be shown.
+function hasHintContent(hint: string): boolean {
+  const body = hint.replace(/^[^:]{1,40}:\s*/, "");
+  const meaningful = body
+    .replace(/\bthe (?:answer|expression)\b/gi, " ")
+    .replace(/_+/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  return /\p{L}{2,}/u.test(meaningful);
+}
+
+export function buildPracticeHintSteps(data: PracticeHintData): string[] {
+  const candidates: string[] = [];
+  if (data.origin?.trim()) candidates.push(`Origin: ${data.origin.trim()}`);
+  if (data.morphology?.trim()) candidates.push(`Word structure: ${data.morphology.trim()}`);
+  const phrases = data.collocations.map((item) => {
+    let phrase = item.trim();
+    for (const forbidden of forbiddenPhrases(data)) phrase = redactPhrase(phrase, forbidden, "___");
+    return phrase;
+  }).filter(Boolean);
+  if (phrases.length) candidates.push(`Common phrases: ${phrases.slice(0, 3).join("; ")}`);
+  const confusables = data.confusables.map((item) => item.trim()).filter((item) => item &&
+    !forbiddenPhrases(data).some((phrase) => containsPhrase(item, phrase)));
+  if (confusables.length) candidates.push(`Compare with: ${confusables.slice(0, 2).join("; ")}`);
+  const meaning = data.translation?.trim() || data.meaning.trim();
+  const answer = data.answer?.trim() ?? "";
+  // For meaning recognition the answer is the meaning itself; echoing it back
+  // would be a step without a hint.
+  const meaningRepeatsAnswer = Boolean(answer && (meaning === answer || containsPhrase(meaning, answer)));
+  if (meaning && !meaningRepeatsAnswer) candidates.push(`Meaning: ${meaning}`);
+
+  const steps: string[] = [];
+  for (const candidate of candidates) {
+    const hint = safe(candidate, data);
+    if (hint && hasHintContent(hint) && !steps.includes(hint)) steps.push(hint);
+    if (steps.length === 3) break;
+  }
+  return steps;
 }
 
 export function buildStuckPracticeNote(data: PracticeHintData): string {
   const fallback = "This word has been challenging. Try focusing on how it is used in context.";
   if (data.origin?.trim()) {
-    return safe(`This word has been challenging. Try its origin: ${data.origin}.`, data, fallback);
+    return safe(`This word has been challenging. Try its origin: ${data.origin}.`, data) ?? fallback;
   }
   if (data.morphology?.trim()) {
-    return safe(`This word has been challenging. Look at its structure: ${data.morphology}.`, data, fallback);
+    return safe(`This word has been challenging. Look at its structure: ${data.morphology}.`, data) ?? fallback;
   }
   const confusable = data.confusables.find((item) => item.trim() && !containsPhrase(item, data.expression));
   if (confusable) {
-    return safe(`This word has been challenging. Compare it with “${confusable}”.`, data, fallback);
+    return safe(`This word has been challenging. Compare it with “${confusable}”.`, data) ?? fallback;
   }
   if (data.collocations.length) {
-    return safe("This word has been challenging. Think about a common phrase that uses this expression.", data, fallback);
+    return safe(`This word has been challenging. A common phrase is ${data.collocations[0]}.`, data) ?? fallback;
   }
-  return safe(fallback, data, "Try another way of thinking about it.");
+  return fallback;
 }

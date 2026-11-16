@@ -1,7 +1,14 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PracticeSession } from "@/components/practice-session";
+import {
+  PracticeAnswerDetails,
+  PracticeHintButton,
+  PracticeHintList,
+  PracticeSession,
+} from "@/components/practice-session";
+import type { PracticeSessionAnswerView } from "@/shared/contracts";
+import { buildPracticeHintSteps } from "@/server/practice/hints";
 import {
   createFixturePracticeClient,
   practiceFixtureExercises,
@@ -16,6 +23,39 @@ function renderFixture(name: PracticeFixtureName): string {
     client: createFixturePracticeClient(name),
     initialFixture: name,
   }));
+}
+
+function answerView(overrides: Partial<PracticeSessionAnswerView> = {}): PracticeSessionAnswerView {
+  const item = practiceFixtureExercises[3];
+  return {
+    exerciseId: item.exerciseId,
+    taskType: item.taskType,
+    correct: true,
+    aiVerdict: null,
+    feedback: null,
+    checklist: [],
+    word: item.word,
+    isNew: false,
+    wordStatus: "learning",
+    frequency: item.frequency,
+    ipa: item.ipa,
+    meaning: item.meaning,
+    translation: item.translation,
+    example: item.example,
+    comesBackText: "in 2 days",
+    allowedReactions: ["already_know"],
+    reaction: null,
+    availableFeedbackActions: ["like_topic"],
+    ...overrides,
+  };
+}
+
+function renderAnswerDetails(overrides: Partial<PracticeSessionAnswerView> = {}): string {
+  return renderToStaticMarkup(createElement(PracticeAnswerDetails, { answer: answerView(overrides) }));
+}
+
+function renderHintButton(hintLevel: number, hintStepCount: number): string {
+  return renderToStaticMarkup(createElement(PracticeHintButton, { hintLevel, hintStepCount }));
 }
 
 describe("practice session UI", () => {
@@ -48,10 +88,10 @@ describe("practice session UI", () => {
     const highlighted = renderFixture("meaning-recognition");
     expect(highlighted).toContain("<mark>bottleneck</mark>");
 
-    const labels = ["Origin &amp; structure", "Used in phrases", "Meaning"];
+    const labels = ["Word structure", "Common phrases", "Meaning"];
     for (const [index, fixture] of (["hint-1", "hint-2", "hint-3"] as const).entries()) {
       const html = renderFixture(fixture);
-      for (const label of labels.slice(0, index + 1)) expect(html).toContain(label);
+      for (const label of labels.slice(0, index + 1)) expect(html).toContain(`>${label}</span>`);
       expect(html).toContain(index === 0 ? ">Another hint</button>" : ">Last hint</button>");
       expect(html).toContain("Hints shown");
     }
@@ -60,6 +100,31 @@ describe("practice session UI", () => {
     expect(thirdHint).not.toContain(cloze.answer.toLocaleLowerCase());
     expect(thirdHint).not.toContain(cloze.word.toLocaleLowerCase());
     expect((cloze.options ?? []).some((option) => thirdHint.includes(option.toLocaleLowerCase()))).toBe(false);
+  });
+
+  it("labels the variable steps produced by the server builder by their own kind", () => {
+    const steps = buildPracticeHintSteps({
+      expression: "resolve",
+      answer: "resolve",
+      meaning: "to find a solution to a problem",
+      origin: null,
+      morphology: "re- prefix plus solve base",
+      collocations: ["resolve an issue", "resolve a concern"],
+      confusables: [],
+      translation: null,
+    });
+    expect(steps).toHaveLength(3);
+    const html = renderToStaticMarkup(createElement(PracticeHintList, {
+      blocks: steps.map((text, index) => ({ level: index + 1, text })),
+    }));
+    expect(html).toContain(">Word structure</span>");
+    expect(html).toContain(">Common phrases</span>");
+    expect(html).toContain(">Meaning</span>");
+    expect(html).not.toContain("Origin");
+    expect(html).not.toContain("Used in phrases");
+    expect(html).not.toContain("resolve");
+    expect(html.indexOf(">Word structure</span>")).toBeLessThan(html.indexOf(">Common phrases</span>"));
+    expect(html.indexOf(">Common phrases</span>")).toBeLessThan(html.indexOf(">Meaning</span>"));
   });
 
   it("keeps a labeled exit link in every active practice state", () => {
@@ -91,6 +156,33 @@ describe("practice session UI", () => {
     expect(review).toContain(">Review</p>");
     expect(review).not.toContain("We’ll bring this back sooner");
     expect(newWord).toContain("New word");
+  });
+
+  it("hides answer rows without data and never shows a blank example", () => {
+    const sparse = renderAnswerDetails({ translation: null, ipa: null, example: "   " });
+    expect(sparse).toContain("Meaning");
+    expect(sparse).not.toContain("Translation");
+    expect(sparse).not.toContain("IPA");
+    expect(sparse).not.toContain("Example");
+
+    const blankExample = renderAnswerDetails({ example: "Call me ___ you arrive." });
+    expect(blankExample).not.toContain("Example");
+    expect(blankExample).not.toContain("___");
+
+    const complete = renderAnswerDetails();
+    expect(complete).toContain("Translation:");
+    expect(complete).toContain("US IPA");
+    expect(complete).toContain("Example");
+  });
+
+  it("hides the hint button at zero steps and labels it from the real step count", () => {
+    expect(renderHintButton(0, 0)).toBe("");
+    expect(renderHintButton(0, 1)).toContain(">Hint</button>");
+    expect(renderHintButton(0, 2)).toContain(">Hint</button>");
+    expect(renderHintButton(1, 2)).toContain(">Last hint</button>");
+    expect(renderHintButton(0, 3)).toContain(">Hint</button>");
+    expect(renderHintButton(1, 3)).toContain(">Another hint</button>");
+    expect(renderHintButton(2, 3)).toContain(">Last hint</button>");
   });
 
   it("uses text labels for reactions and renders the expanded reaction list", () => {
@@ -140,6 +232,7 @@ describe("practice session UI", () => {
     const names: PracticeFixtureName[] = [
       "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "end-wait", "waiting", "error",
       "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "define-in-own-words", "use-in-sentence",
+      "context-recall", "example-completion",
       "hint-1", "hint-2", "hint-3", "review", "new-word", "reactions-open", "familiarity", "model-feedback", "loading",
       "resume-hints",
     ];
@@ -155,5 +248,16 @@ describe("practice session UI", () => {
     for (const exercise of practiceFixtureExercises) {
       if (exercise.taskType === "meaning_recognition") expect(exercise.markedExpression).not.toBeNull();
     }
+  });
+
+  it.each(["context-recall", "example-completion"] as const)("builds a resumable typed %s fixture", async (name) => {
+    const result = await createFixturePracticeClient(name).next("fixture-session");
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.data.status !== "ready" || !result.data.exercise) {
+      throw new Error("expected a ready fixture exercise");
+    }
+    expect(result.data.exercise).toMatchObject({ answerMode: "typed", rung: 4 });
+    expect(result.data.exercise.taskType).toBe(name === "context-recall" ? "context_recall" : "example_completion");
+    expect(result.data.exercise.options).toBeNull();
   });
 });

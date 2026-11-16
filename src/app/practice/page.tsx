@@ -16,8 +16,10 @@ type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 const FIXTURES: PracticeFixtureName[] = [
   "flow", "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "end-wait", "waiting", "error",
-  "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "define-in-own-words", "use-in-sentence",
-  "hint-1", "hint-2", "hint-3", "resume-hints", "review", "new-word", "reactions-open", "familiarity", "model-feedback", "loading",
+  "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "context-recall", "example-completion",
+  "define-in-own-words", "use-in-sentence",
+  "hint-1", "hint-2", "hint-3", "no-hints", "one-hint", "two-hints", "sparse-answer", "first-ready",
+  "resume-hints", "review", "new-word", "reactions-open", "familiarity", "model-feedback", "loading",
 ];
 
 function fixtureName(value: string | string[] | undefined): PracticeFixtureName | undefined {

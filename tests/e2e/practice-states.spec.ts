@@ -40,18 +40,25 @@ const FIXTURES = [
   "definition-match",
   "collocation-fill",
   "meaning-to-word",
+  "context-recall",
+  "example-completion",
   "define-in-own-words",
   "use-in-sentence",
   "hint-1",
   "hint-2",
   "hint-3",
+  "no-hints",
+  "one-hint",
+  "two-hints",
   "correct",
+  "sparse-answer",
   "review",
   "new-word",
   "reactions-open",
   "familiarity",
   "model-feedback",
   "loading",
+  "first-ready",
   "end",
 ] as const;
 
@@ -66,18 +73,25 @@ const STATE_TEXT: Record<(typeof FIXTURES)[number], string> = {
   "definition-match": "Match the definition",
   "collocation-fill": "Complete the phrase",
   "meaning-to-word": "Recall the expression",
+  "context-recall": "Recall from context",
+  "example-completion": "Complete the example",
   "define-in-own-words": "Explain the expression",
   "use-in-sentence": "Use the expression",
-  "hint-1": "Origin & structure",
-  "hint-2": "Used in phrases",
+  "hint-1": "Word structure",
+  "hint-2": "Common phrases",
   "hint-3": "Meaning",
+  "no-hints": "Complete the sentence",
+  "one-hint": "Complete the sentence",
+  "two-hints": "Complete the sentence",
   correct: "Correct",
+  "sparse-answer": "Correct",
   review: "Review",
   "new-word": "New word",
   "reactions-open": "Too easy",
   familiarity: "How familiar was this expression before today?",
   "model-feedback": "Your explanation captures the main idea.",
   loading: "Opening your next exercise.",
+  "first-ready": "Meaning in context",
   end: "6 of 8 answers correct",
 };
 
@@ -119,9 +133,38 @@ test.describe("practice screen states", () => {
           await expect(session.getByText("The weather changed before the hike, so we packed different clothes.", { exact: true })).toBeVisible();
           await expect(session.getByText("adapt", { exact: true })).toHaveCount(0);
         }
+        if (name === "context-recall") {
+          await expect(session.getByRole("textbox", { name: "Your answer" })).toBeVisible();
+          await expect(session.getByText("The weather changed before the hike, so we packed different clothes.", { exact: true })).toBeVisible();
+          await expect(session.getByText("adapt", { exact: true })).toHaveCount(0);
+        }
+        if (name === "example-completion") {
+          await expect(session.getByRole("textbox", { name: "Your answer" })).toBeVisible();
+          await expect(session.getByText("Please keep your summary ___ and clear.", { exact: true })).toBeVisible();
+          await expect(session.getByText("concise", { exact: true })).toHaveCount(0);
+          await expect(session.getByRole("button", { name: "distant", exact: true })).toHaveCount(0);
+        }
+        if (name === "no-hints") {
+          await expect(session.getByRole("button", { name: "Hint" })).toHaveCount(0);
+        }
+        if (name === "one-hint") {
+          await expect(session.getByRole("button", { name: "Hint" })).toBeVisible();
+        }
+        if (name === "two-hints") {
+          await expect(session.getByRole("button", { name: "Hint" })).toBeVisible();
+        }
+        if (name === "first-ready") {
+          await expect(session.getByText("The slow approval became a bottleneck for the team.", { exact: true })).toBeVisible();
+        }
+        if (name === "sparse-answer") {
+          await expect(session.getByText("Translation:", { exact: false })).toHaveCount(0);
+          await expect(session.getByRole("button", { name: /Pronounce/ })).toHaveCount(0);
+          await expect(session.getByText("Example", { exact: true })).toHaveCount(0);
+          await expect(session.getByText("Call me ___ when you arrive.", { exact: true })).toHaveCount(0);
+        }
         if (name === "hint-3") {
           const hints = session.getByRole("list", { name: "Hints shown" });
-          await expect(hints.getByText("This word describes a message that stays clear while using few words.", { exact: true })).toBeVisible();
+          await expect(hints.getByText("Using few words while staying clear", { exact: true })).toBeVisible();
           await expect(hints.getByText("A point that slows progress", { exact: true })).toHaveCount(0);
         }
 
@@ -142,9 +185,9 @@ test("restores already revealed hints after reloading the same session", async (
       exercises: [{
         exerciseId: "22222222-2222-4222-8222-222222222222",
         hints: [
-          { level: 1, text: "Look at the word parts and how the expression is built." },
-          { level: 2, text: "Notice which words commonly appear near this expression." },
-          { level: 3, text: "This word describes a message that stays clear while using few words." },
+          { level: 1, text: "Word structure: con- (together) + cise (cut)" },
+          { level: 2, text: "Common phrases: a ___ summary; ___ writing" },
+          { level: 3, text: "Meaning: Using few words while staying clear" },
         ],
       }],
     }));
@@ -159,9 +202,9 @@ test("restores already revealed hints after reloading the same session", async (
   await page.reload();
   await waitForSettled(page);
   await expect(hints.locator("li")).toHaveCount(3);
-  await expect(hints.getByText("Look at the word parts and how the expression is built.", { exact: true })).toBeVisible();
-  await expect(hints.getByText("Notice which words commonly appear near this expression.", { exact: true })).toBeVisible();
-  await expect(hints.getByText("This word describes a message that stays clear while using few words.", { exact: true })).toBeVisible();
+  await expect(hints.getByText("con- (together) + cise (cut)", { exact: true })).toBeVisible();
+  await expect(hints.getByText("a ___ summary; ___ writing", { exact: true })).toBeVisible();
+  await expect(hints.getByText("Using few words while staying clear", { exact: true })).toBeVisible();
   await expect(session.getByRole("button", { name: "Last hint" })).toBeDisabled();
 });
 
@@ -193,9 +236,9 @@ test("practice keyboard shortcuts select, check, continue, hint and submit free 
   await page.goto(appUrl("/practice?fixture=cloze"));
   await waitForSettled(page);
   await page.keyboard.press("h");
-  await expect(session.getByText("Origin & structure", { exact: true })).toBeVisible();
+  await expect(session.getByText("Word structure", { exact: true })).toBeVisible();
   await page.keyboard.press("?");
-  await expect(session.getByText("Used in phrases", { exact: true })).toBeVisible();
+  await expect(session.getByText("Common phrases", { exact: true })).toBeVisible();
   await page.keyboard.press("h");
   await expect(session.getByText("Meaning", { exact: true })).toBeVisible();
 

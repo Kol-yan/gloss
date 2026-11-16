@@ -32,6 +32,7 @@ import {
   fixtureSessionId,
   practiceFixtureHintSteps,
   practiceFixtureExercises,
+  rungFourVariantFixture,
   type PracticeFixtureName,
 } from "@/lib/practice-session-fixtures";
 import {
@@ -170,11 +171,19 @@ const TASK_CAPTIONS: Record<PracticeSessionExercise["taskType"], string> = {
   definition_match: "Match the definition",
   collocation_fill: "Complete the phrase",
   meaning_to_word: "Recall the expression",
+  context_recall: "Recall from context",
+  example_completion: "Complete the example",
   define_in_own_words: "Explain the expression",
   use_in_sentence: "Use the expression",
 };
 
-const HINT_LABELS = ["Origin & structure", "Used in phrases", "Meaning"] as const;
+const HINT_STEP_LABELS: ReadonlyArray<readonly [prefix: string, label: string]> = [
+  ["Origin: ", "Origin"],
+  ["Word structure: ", "Word structure"],
+  ["Common phrases: ", "Common phrases"],
+  ["Compare with: ", "Compare with"],
+  ["Meaning: ", "Meaning"],
+];
 
 const FAMILIARITY_CHOICES: { rating: PracticeFamiliarityRating; label: string }[] = [
   { rating: "unknown", label: "New to me" },
@@ -189,7 +198,7 @@ function blankReadiness(): PracticeSessionReadiness {
 
 function answerForFixture(correct: boolean, fixture: PracticeFixtureName): PracticeSessionAnswerView {
   const item = fixture === "model-feedback" ? practiceFixtureExercises[5] : practiceFixtureExercises[3];
-  return {
+  const answer: PracticeSessionAnswerView = {
     exerciseId: item.exerciseId,
     taskType: item.taskType,
     correct,
@@ -213,6 +222,9 @@ function answerForFixture(correct: boolean, fixture: PracticeFixtureName): Pract
     reaction: null,
     availableFeedbackActions: fixture === "model-feedback" ? ["like_topic", "ai_verdict_disagreed"] : ["like_topic"],
   };
+  return fixture === "sparse-answer"
+    ? { ...answer, ipa: null, translation: null, example: "Call me ___ when you arrive." }
+    : answer;
 }
 
 function initialState(fixture?: PracticeFixtureName): InitialState {
@@ -226,12 +238,17 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     "definition-match": 1,
     cloze: 2,
     "meaning-to-word": 3,
+    "context-recall": 3,
+    "example-completion": 2,
     "collocation-fill": 4,
     "define-in-own-words": 5,
     "use-in-sentence": 6,
     "hint-1": 2,
     "hint-2": 2,
     "hint-3": 2,
+    "no-hints": 2,
+    "one-hint": 2,
+    "two-hints": 2,
   };
 
   if (fixture === "preparing") {
@@ -260,12 +277,28 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
+  if (fixture === "first-ready") {
+    return {
+      screen: { name: "exercise" },
+      readiness: { sessionId: fixtureSessionId, ready: 1, total: 8, status: "preparing", canStart: true },
+      sessionId: fixtureSessionId,
+      exercise: practiceFixtureExercises[0],
+      answer: null,
+      summary: null,
+      completed: 0,
+      selected: null,
+    };
+  }
+
   if (fixture && exerciseIndex[fixture] !== undefined) {
     const completed = exerciseIndex[fixture] ?? 0;
     const hintLevel = fixture === "hint-1" ? 1
       : fixture === "hint-2" ? 2
         : fixture === "hint-3" ? 3 : 0;
-    const exercise = { ...practiceFixtureExercises[completed], hintLevel };
+    const hintStepCount = fixture === "no-hints" ? 0 : fixture === "one-hint" ? 1 : fixture === "two-hints" ? 2 : 3;
+    const exercise = fixture === "context-recall" || fixture === "example-completion"
+      ? { ...rungFourVariantFixture(fixture), hintLevel, hintStepCount }
+      : { ...practiceFixtureExercises[completed], hintLevel, hintStepCount };
     return {
       screen: { name: "exercise" },
       readiness: ready,
@@ -280,7 +313,7 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
   }
 
   if (fixture === "correct" || fixture === "wrong" || fixture === "review" || fixture === "new-word"
-      || fixture === "reactions-open" || fixture === "familiarity" || fixture === "model-feedback") {
+      || fixture === "sparse-answer" || fixture === "reactions-open" || fixture === "familiarity" || fixture === "model-feedback") {
     const familiarity = fixture === "familiarity";
     const exercise = { ...practiceFixtureExercises[fixture === "model-feedback" ? 5 : 3], familiarityQuestion: familiarity };
     return {
@@ -405,6 +438,101 @@ function renderMarkedExpression(sentence: string, range: PracticeSessionExercise
 
 function isApiFailure<T>(result: ApiResult<T>): result is ApiFailure {
   return !result.ok;
+}
+
+function hasText(value: string | null | undefined): value is string {
+  return Boolean(value?.trim());
+}
+
+const BLANK_EXAMPLE = /_{2,}/;
+
+export function isShowableExample(example: string | null | undefined): example is string {
+  return hasText(example) && !BLANK_EXAMPLE.test(example);
+}
+
+export function hintButtonLabel(hintLevel: number, hintStepCount: number): string | null {
+  if (hintStepCount <= 0) return null;
+  if (hintLevel <= 0) return "Hint";
+  return hintLevel >= hintStepCount - 1 ? "Last hint" : "Another hint";
+}
+
+// The server decides which steps exist, so each label comes from the step's own
+// prefix rather than from its position in the list.
+export function splitHintStep(text: string): { label: string; body: string } {
+  const trimmed = text.trim();
+  for (const [prefix, label] of HINT_STEP_LABELS) {
+    if (trimmed.startsWith(prefix)) return { label, body: trimmed.slice(prefix.length) };
+  }
+  return { label: "Hint", body: trimmed };
+}
+
+export function PracticeHintList({ blocks }: { blocks: Array<{ level: number; text: string }> }) {
+  if (!blocks.length) return null;
+  return (
+    <ol className={styles.hintList} aria-label="Hints shown">
+      {blocks.map(({ level, text }) => {
+        const { label, body } = splitHintStep(text);
+        return (
+          <li className={styles.hintItem} key={level}>
+            <span className={styles.hintLabel}>{label}</span>
+            <span>{body}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+export function PracticeHintButton({
+  hintLevel,
+  hintStepCount,
+  pending = false,
+  disabled = false,
+  onRequest,
+}: {
+  hintLevel: number;
+  hintStepCount: number;
+  pending?: boolean;
+  disabled?: boolean;
+  onRequest?: () => void;
+}) {
+  const label = hintButtonLabel(hintLevel, hintStepCount);
+  if (!label) return null;
+  return (
+    <button
+      className={styles.quietButton}
+      type="button"
+      onClick={onRequest}
+      disabled={disabled || pending || hintLevel >= hintStepCount}
+      title="A small clue is recorded with this answer."
+    >
+      {pending ? "Getting hint…" : label}
+    </button>
+  );
+}
+
+export function PracticeAnswerDetails({ answer }: { answer: PracticeSessionAnswerView }) {
+  const showPronunciation = hasText(answer.word) && hasText(answer.ipa);
+  const showTranslation = hasText(answer.translation);
+  const showExample = isShowableExample(answer.example);
+  return (
+    <>
+      {showPronunciation ? (
+        <div className={styles.pronunciation}>
+          <VocabularyPronunciation text={answer.word} ipa={answer.ipa} allowPhrase />
+        </div>
+      ) : null}
+      <p className={styles.sectionLabel}>Meaning</p>
+      <p className={styles.meaning}>{answer.meaning}</p>
+      {showTranslation ? <p className={styles.translation}>Translation: {answer.translation}</p> : null}
+      {showExample ? (
+        <>
+          <p className={styles.sectionLabel}>Example</p>
+          <p className={styles.example}>{answer.example.trim()}</p>
+        </>
+      ) : null}
+    </>
+  );
 }
 
 export interface PracticeSessionProps {
@@ -1037,7 +1165,6 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
                   <p className={styles.promptText}>{exercise.prompt}</p>
                 </div>
               ) : null}
-
               {exercise.answerMode === "typed" ? (
                 <div className={styles.recallField}>
                   <label className={styles.srOnly} htmlFor={recallId}>Your answer</label>
@@ -1089,29 +1216,18 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
                 </fieldset>
               )}
 
-              {hintBlocks.length ? (
-                <ol className={styles.hintList} aria-label="Hints shown">
-                  {hintBlocks.map(({ level, text }) => (
-                    <li className={styles.hintItem} key={level}>
-                      <span className={styles.hintLabel}>{HINT_LABELS[level - 1] ?? "Hint"}</span>
-                      <span>{text}</span>
-                    </li>
-                  ))}
-                </ol>
-              ) : null}
+              <PracticeHintList blocks={hintBlocks} />
               {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
             </div>
             <footer className={styles.footer}>
               <div className={styles.secondaryActions}>
-                <button
-                  className={styles.quietButton}
-                  type="button"
-                  onClick={() => void requestHint()}
-                  disabled={busy || hintPending || hintLevel >= exercise.hintStepCount}
-                  title="A small clue is recorded with this answer."
-                >
-                  {hintPending ? "Getting hint…" : hintLevel === 0 ? "Hint" : hintLevel === 1 ? "Another hint" : "Last hint"}
-                </button>
+                <PracticeHintButton
+                  hintLevel={hintLevel}
+                  hintStepCount={exercise.hintStepCount}
+                  pending={hintPending}
+                  disabled={busy}
+                  onRequest={() => void requestHint()}
+                />
                 <button className={styles.quietButton} type="button" onClick={() => void submitAnswer(true)} disabled={busy}>
                   I don&apos;t know
                 </button>
@@ -1143,14 +1259,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
                   {getBandLabel(answer.frequency)} frequency
                 </span>
               </div>
-              <div className={styles.pronunciation}>
-                <VocabularyPronunciation text={answer.word} ipa={answer.ipa} allowPhrase />
-              </div>
-              <p className={styles.sectionLabel}>Meaning</p>
-              <p className={styles.meaning}>{answer.meaning}</p>
-              <p className={styles.translation}>Translation: {answer.translation || "Not available yet."}</p>
-              <p className={styles.sectionLabel}>Example</p>
-              <p className={styles.example}>{answer.example}</p>
+              <PracticeAnswerDetails answer={answer} />
               <p className={styles.returns}>
                 {answer.comesBackText === "hidden from practice" ? "Hidden from practice." : `We’ll bring it back ${answer.comesBackText}.`}
               </p>

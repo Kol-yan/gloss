@@ -34,12 +34,19 @@ export type PracticeFixtureName =
   | "definition-match"
   | "collocation-fill"
   | "meaning-to-word"
+  | "context-recall"
+  | "example-completion"
   | "define-in-own-words"
   | "use-in-sentence"
   | "hint-1"
   | "hint-2"
   | "hint-3"
+  | "no-hints"
+  | "one-hint"
+  | "two-hints"
   | "resume-hints"
+  | "sparse-answer"
+  | "first-ready"
   | "review"
   | "new-word"
   | "reactions-open"
@@ -51,10 +58,10 @@ type FixtureExercise = PracticeSessionExercise & {
   answer: string;
   word: string;
   frequency: PracticeFrequencyBand;
-  ipa: string;
+  ipa: string | null;
   meaning: string;
   example: string;
-  translation: string;
+  translation: string | null;
 };
 type FixtureExerciseSeed = Omit<FixtureExercise,
   "taskType" | "answerMode" | "instruction" | "markedExpression" | "hintLevel" | "hintStepCount" |
@@ -207,6 +214,29 @@ export const practiceFixtureExercises: readonly FixtureExercise[] = fixtureExerc
   };
 });
 
+export function rungFourVariantFixture(name: "context-recall" | "example-completion"): FixtureExercise {
+  if (name === "context-recall") {
+    return {
+      ...practiceFixtureExercises[3],
+      rung: 4,
+      taskType: "context_recall",
+      answerMode: "typed",
+      prompt: "Write the expression that fits this context.",
+      instruction: "Write the expression that fits this context.",
+      options: null,
+    };
+  }
+  return {
+    ...practiceFixtureExercises[2],
+    rung: 4,
+    taskType: "example_completion",
+    answerMode: "typed",
+    prompt: "Complete the sentence with the expression.",
+    instruction: "Complete the sentence with the expression.",
+    options: null,
+  };
+}
+
 export const fixtureReactionLabels: Record<PracticeReaction, string> = {
   already_know: "I already know this",
   too_easy: "Too easy",
@@ -215,9 +245,9 @@ export const fixtureReactionLabels: Record<PracticeReaction, string> = {
 };
 
 export const practiceFixtureHintSteps = [
-  "Look at the word parts and how the expression is built.",
-  "Notice which words commonly appear near this expression.",
-  "This word describes a message that stays clear while using few words.",
+  "Word structure: con- (together) + cise (cut)",
+  "Common phrases: a ___ summary; ___ writing",
+  "Meaning: Using few words while staying clear",
 ] as const;
 
 const ALL_REACTIONS: PracticeReaction[] = ["already_know", "too_easy", "not_relevant", "too_hard"];
@@ -227,10 +257,13 @@ const ok = <T,>(data: T): ApiResult<T> => ({ ok: true, data });
 const failure = (message: string): ApiResult<never> => ({ ok: false, code: "internal", message });
 
 function readiness(ready: number, status: PracticeSessionReadiness["status"]): PracticeSessionReadiness {
-  return { sessionId: fixtureSessionId, ready, total: 8, status, canStart: ready >= 3 };
+  return { sessionId: fixtureSessionId, ready, total: 8, status, canStart: ready >= 1 };
 }
 
-function answerView(exercise: FixtureExercise, correct: boolean, reaction: PracticeReaction | null = null, isNew = false): PracticeSessionAnswerResponse {
+function answerView(
+  exercise: FixtureExercise, correct: boolean, reaction: PracticeReaction | null = null, isNew = false,
+  overrides: Partial<PracticeSessionAnswerResponse["answer"]> = {},
+): PracticeSessionAnswerResponse {
   return {
     answer: {
       exerciseId: exercise.exerciseId,
@@ -251,34 +284,39 @@ function answerView(exercise: FixtureExercise, correct: boolean, reaction: Pract
       allowedReactions: ALL_REACTIONS,
       reaction,
       availableFeedbackActions: ["like_topic"],
+      ...overrides,
     },
   };
 }
 
 export function createFixturePracticeClient(name: PracticeFixtureName): PracticeSessionClient {
-  let readyCount = name === "flow" || name === "waiting" ? 3 : 8;
+  let readyCount = name === "first-ready" ? 1 : name === "flow" || name === "waiting" ? 3 : 8;
   const startIndex = name === "recognise" || name === "meaning-recognition" ? 0
     : name === "meaning" ? 1
       : name === "definition-match" ? 1
         : name === "gap" || name === "cloze" ? 2
           : name === "recall" || name === "meaning-to-word" ? 3
-            : name === "collocation-fill" ? 4
-              : name === "define-in-own-words" ? 5
-                : name === "use-in-sentence" ? 6
-                  : name === "hint-1" || name === "hint-2" || name === "hint-3" ? 2
+              : name === "context-recall" ? 3
+                : name === "example-completion" ? 2
+                : name === "collocation-fill" ? 4
+                  : name === "define-in-own-words" ? 5
+                    : name === "use-in-sentence" ? 6
+                  : name === "hint-1" || name === "hint-2" || name === "hint-3" || name === "no-hints"
+                    || name === "one-hint" || name === "two-hints" ? 2
                     : name === "resume-hints" ? 2
-                    : name === "correct" || name === "wrong" || name === "review" || name === "new-word"
+                    : name === "correct" || name === "wrong" || name === "review" || name === "new-word" || name === "sparse-answer"
                       || name === "reactions-open" || name === "familiarity" || name === "model-feedback" ? 3 : -1;
-  let cursor = startIndex + 1;
-  let answered = name === "correct" || name === "wrong" || name === "review" || name === "new-word"
+  let cursor = name === "context-recall" || name === "example-completion" ? startIndex : startIndex + 1;
+  let answered = name === "correct" || name === "wrong" || name === "review" || name === "new-word" || name === "sparse-answer"
     || name === "reactions-open" || name === "familiarity" || name === "model-feedback" ? 1 : 0;
   let correctCount = name === "correct" || name === "new-word" || name === "model-feedback" ? 1 : 0;
   let lastExercise: FixtureExercise | null = startIndex >= 0 ? practiceFixtureExercises[startIndex] : null;
   let hintLevel = name === "hint-1" ? 1 : name === "hint-2" ? 2
     : name === "hint-3" || name === "resume-hints" ? 3 : 0;
   let lastAnswer: PracticeSessionAnswerResponse | null = name === "correct" || name === "wrong" || name === "review"
-    || name === "new-word" || name === "reactions-open" || name === "familiarity" || name === "model-feedback"
-    ? answerView(practiceFixtureExercises[startIndex], name !== "wrong" && name !== "review", null, name === "new-word")
+    || name === "new-word" || name === "sparse-answer" || name === "reactions-open" || name === "familiarity" || name === "model-feedback"
+    ? answerView(practiceFixtureExercises[startIndex], name !== "wrong" && name !== "review", null, name === "new-word",
+      name === "sparse-answer" ? { ipa: null, translation: null, example: "Call me ___ when you arrive." } : {})
     : null;
   let waitingShown = false;
   let resumedTaskPending = name === "resume-hints";
@@ -286,7 +324,7 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
   return {
     async active() {
       if (name === "error") return failure("Practice could not be prepared.");
-      if (name === "flow" || name === "preparing" || name === "waiting" || name === "resume-hints") {
+      if (name === "flow" || name === "preparing" || name === "waiting" || name === "resume-hints" || name === "first-ready") {
         return ok({ session: readiness(readyCount, readyCount === 8 ? "ready" : "preparing") });
       }
       return ok({ session: null });
@@ -315,6 +353,9 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
         lastExercise = practiceFixtureExercises[2];
       } else {
         lastExercise = practiceFixtureExercises[cursor];
+        if (name === "context-recall" || name === "example-completion") {
+          lastExercise = rungFourVariantFixture(name);
+        }
         cursor += 1;
       }
       const exercise: PracticeSessionExercise = {
@@ -328,7 +369,7 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
         markedExpression: lastExercise.markedExpression,
         options: lastExercise.options,
         hintLevel: resumedTask ? 3 : 0,
-        hintStepCount: 3,
+        hintStepCount: name === "no-hints" ? 0 : name === "one-hint" ? 1 : name === "two-hints" ? 2 : 3,
         familiarityQuestion: lastExercise.familiarityQuestion,
         familiarity: lastExercise.familiarity,
         teachingNote: lastExercise.teachingNote,
@@ -345,8 +386,10 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
     },
     async hint(_sessionId: string, input: PracticeSessionHintRequest): Promise<ApiResult<PracticeSessionHintResponse>> {
       if (!lastExercise || input.exerciseId !== lastExercise.exerciseId) return failure("That hint is no longer available.");
-      hintLevel = Math.min(3, hintLevel + 1);
-      return ok({ exerciseId: input.exerciseId, level: hintLevel, hint: practiceFixtureHintSteps[hintLevel - 1], nextAvailable: hintLevel < 3 });
+      const count = lastExercise.hintStepCount;
+      if (count === 0 || hintLevel >= count) return failure("That hint is no longer available.");
+      hintLevel = Math.min(count, hintLevel + 1);
+      return ok({ exerciseId: input.exerciseId, level: hintLevel, hint: practiceFixtureHintSteps[hintLevel - 1], nextAvailable: hintLevel < count });
     },
     async familiarity(_sessionId: string, input: PracticeSessionFamiliarityRequest): Promise<ApiResult<PracticeSessionFamiliarityResponse>> {
       if (!lastExercise || input.exerciseId !== lastExercise.exerciseId) return failure("That familiarity rating is no longer available.");
