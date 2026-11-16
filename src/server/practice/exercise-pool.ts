@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate } from "../db";
@@ -39,7 +39,10 @@ export interface PracticeWordEnrichment {
   translation: string;
 }
 
-export interface PoolDeps extends ServerDeps { config?: AppConfig }
+export interface PoolDeps extends ServerDeps {
+  config?: AppConfig;
+  excludedSentenceHashes?: ReadonlySet<string>;
+}
 
 type GeneratedExercise = Omit<PoolExercise, "id" | "expressionId">;
 type ExerciseBundle = { exercises: GeneratedExercise[]; wordData: PracticeWordEnrichment };
@@ -93,13 +96,27 @@ const SYSTEM_PROMPT = `Create eight short English practice exercises for one tar
 Rung 1: sentence contains the target expression itself (no gap), asks the learner to choose its meaning; options are four distinct short meanings and answer is the supplied meaning verbatim.
 Rung 2: sentence and prompt describe a situation without the target; prompt asks which expression fits; options are four distinct expressions including the exact target; answer is the exact target.
 Rung 3: sentence has exactly one ___ gap and no other target; prompt asks which expression fills the gap; options are four distinct expressions including the exact target; answer is the exact target.
-For rungs 2 and 3, use distractors with the target's part of speech when possible. For rung 1, keep all meanings similar in length and structure. If a rung 3 blank follows "a" or "an", all four options must fit that article equally well.
+For rungs 2 and 3, use distractors that are clearly wrong in the exact sentence. Do not use synonyms, near-synonyms, or any alternative that could also complete the context. Grammatical shape may match, but meaning must not. For rung 1, keep all meanings similar in length and structure while making only one meaning fit. If a rung 3 blank follows "a" or "an", all four options must fit that article equally well.
 Rung 4: sentence and prompt describe a situation where the learner would use it, without revealing the target; options is null; answer is the exact target.
 Also provide wordData: a short factual origin note and word-structure note without repeating the target expression, part of speech, up to eight natural collocations, up to eight known confusable expressions, and a translation only when known from supplied data; use empty strings or empty arrays when information is unavailable. Never invent etymology or confusables. Hints must not reveal the target. Always put the exact target expression, as supplied, in the answer of rungs 2, 3 and 4. Use unique natural sentences across all eight exercises. Keep every field concise: send an empty string rather than null, never markdown. Return only the requested JSON.`;
 
 function clean(value: string): string { return value.replace(/[<>]/g, "").replace(/\s+/g, " ").trim(); }
 
-function sentenceHash(sentence: string): string {
+function showableExample(value: string): boolean {
+  return Boolean(value.trim()) && !/_{2,}/.test(value);
+}
+
+export function shuffleChoiceOptions<T extends { options: string[] | null; answer: string }>(exercise: T): T {
+  if (!exercise.options || exercise.options.length < 2) return exercise;
+  const options = [...exercise.options];
+  for (let index = options.length - 1; index > 0; index -= 1) {
+    const other = randomInt(index + 1);
+    [options[index], options[other]] = [options[other], options[index]];
+  }
+  return { ...exercise, options };
+}
+
+export function sentenceHash(sentence: string): string {
   return createHash("sha256").update(normalizeForMatch(sentence)).digest("hex");
 }
 
@@ -164,7 +181,7 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
     hint: clean(value.hint as string),
     // The example sentence lives on the practice card, not in the exercise,
     // so a model that leaves it out does not lose the item.
-    example: clean(value.example as string) || clean(value.sentence as string),
+    example: [clean(value.example as string), clean(value.sentence as string)].find(showableExample) ?? "",
     options: Number(rung) === 4 ? null : options,
   };
   exercise.answer = readAnswer(exercise, expression, meaning);
@@ -198,7 +215,7 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
   if (containsPhrase(exercise.hint, expression)) return null;
   if (exercise.sentence.length < 12 || exercise.sentence.length > 320 || exercise.prompt.length < 4 ||
     exercise.prompt.length > 240 || exercise.answer.length > 120 || !exercise.answer ||
-    exercise.hint.length > 200 || exercise.example.length < 12 || exercise.example.length > 320) return null;
+    exercise.hint.length > 200 || exercise.example.length > 320) return null;
   // A rung 1 sentence shows the expression; the card marks it, so emphasis
   // the model added around it is dropped rather than shown as text.
   if (exercise.rung === 1) exercise.sentence = exercise.sentence.replace(/[*_`]+/g, "");
@@ -258,19 +275,23 @@ function rowExercise(row: Record<string, unknown>): PoolExercise {
   };
 }
 
-function claimCached(db: DatabaseSync, learnerId: string, expressionId: string, rung: PoolExercise["rung"], now: Date): PoolExercise | undefined {
+function claimCached(
+  db: DatabaseSync, learnerId: string, expressionId: string, rung: PoolExercise["rung"], now: Date,
+  excludedSentenceHashes: ReadonlySet<string> = new Set(),
+): PoolExercise | undefined {
   return immediate((tx) => {
     const rows = tx.prepare(`SELECT p.*, COUNT(h.id) AS shown_count, MAX(h.used_at) AS last_shown_at FROM practice_exercise_pool p
       LEFT JOIN practice_exercise_history h ON h.learner_id = p.learner_id
         AND h.expression_id = p.expression_id AND h.sentence_hash = p.sentence_hash
       WHERE p.learner_id = ? AND p.expression_id = ? AND p.rung = ?
       GROUP BY p.id`).all(learnerId, expressionId, rung) as Array<Record<string, unknown>>;
-    const picked = pickVariant(rows.map((row) => ({
+    const available = rows.filter((row) => !excludedSentenceHashes.has(String(row.sentence_hash)));
+    const picked = pickVariant(available.map((row) => ({
       id: String(row.id),
       shownCount: Number(row.shown_count),
       lastShownAt: row.last_shown_at === null ? null : String(row.last_shown_at),
     })), now.getTime());
-    const row = picked ? rows.find((candidate) => String(candidate.id) === picked.id) : undefined;
+    const row = picked ? available.find((candidate) => String(candidate.id) === picked.id) : undefined;
     if (!row) return undefined;
     tx.prepare(`INSERT INTO practice_exercise_history (id, learner_id, expression_id, rung, sentence_hash, sentence, used_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(newId(), learnerId, expressionId, Number(row.rung), String(row.sentence_hash), String(row.sentence), now.toISOString());
@@ -284,8 +305,8 @@ export async function takePoolExercise(
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
   const config = deps.config;
-  const cached = claimCached(db, learnerId, expressionId, rung, now);
-  if (cached) return cached;
+  const cached = claimCached(db, learnerId, expressionId, rung, now, deps.excludedSentenceHashes);
+  if (cached) return shuffleChoiceOptions(cached);
   const savedExpression = db.prepare(`SELECT text, meaning FROM expressions WHERE learner_id = ? AND id = ?`).get(learnerId, expressionId) as
     | { text: string; meaning: string }
     | undefined;
@@ -391,10 +412,10 @@ export async function takePoolExercise(
         .run(learnerId, expressionId, learnerId, expressionId, retentionCutoff, MAX_POOL_ROWS);
       tx.prepare("DELETE FROM practice_exercise_generation_leases WHERE learner_id = ? AND expression_id = ? AND generation_id = ?")
         .run(learnerId, expressionId, generationId);
-      return claimCached(tx, learnerId, expressionId, rung, now);
+      return claimCached(tx, learnerId, expressionId, rung, now, deps.excludedSentenceHashes);
     }, db);
     if (!claimed) throw new ConflictError();
-    return claimed;
+    return shuffleChoiceOptions(claimed);
   } catch (error) {
     releaseLease(db, learnerId, expressionId, generationId);
     throw error;

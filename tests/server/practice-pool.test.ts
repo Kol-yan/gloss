@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { setAiEnabled } from "@/server/budget";
+import { PRACTICE_QUALITY_MAX_COST_MICROS } from "@/server/budget/provider-request";
 import { loadConfig } from "@/server/config";
 import { newId } from "@/server/ids";
 import { AiDisabledError, BudgetExhaustedError, NotFoundError, QuotaExceededError } from "@/server/errors";
 import { ModelOutputError } from "@/server/models/errors";
-import { parseBundle, takePoolExercise } from "@/server/practice/exercise-pool";
+import { MOCK_AMBIGUITY_MARKER } from "@/server/models/mock-provider";
+import { parseBundle, shuffleChoiceOptions, takePoolExercise } from "@/server/practice/exercise-pool";
+import { practiceExercisePassesQuality } from "@/server/practice/quality-check";
 import { choosePracticeTask } from "@/server/practice/pedagogy";
 import { normalizeForMatch } from "@/server/practice/text";
 import { starterSet } from "@/server/learning/starter";
@@ -101,6 +104,51 @@ function starterBundle(target: string, meaning: string) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("practice exercise pool", () => {
+  it("shuffles the mock provider's first-position answer across four positions", async () => {
+    const state = setup();
+    const config = { ...state.config, modelMock: true };
+    const positions = [0, 0, 0, 0];
+    try {
+      for (let index = 0; index < 400; index += 1) {
+        const exercise = await takePoolExercise(state.learnerId, state.expressionId, 2, {
+          db: state.db, now: AT, config,
+        });
+        const correctIndex = exercise.options!.findIndex((option) => normalizeForMatch(option) === normalizeForMatch(exercise.answer));
+        expect(correctIndex).toBeGreaterThanOrEqual(0);
+        positions[correctIndex] += 1;
+      }
+      expect(positions.every((count) => count >= 60 && count <= 140)).toBe(true);
+    } finally { state.cleanup(); }
+  });
+
+  it("rejects a mock checker response when two options fit", async () => {
+    const state = setup();
+    const config = { ...state.config, modelMock: true };
+    const exercise = shuffleChoiceOptions({
+      id: newId(),
+      expressionId: state.expressionId,
+      rung: 3 as const,
+      sentence: `The team could ${MOCK_AMBIGUITY_MARKER} the plan today.`,
+      prompt: "Choose the best expression.",
+      options: [TARGET, "make a reservation", "take a shortcut", "keep in touch"],
+      answer: TARGET,
+      hint: "Consider the context.",
+      example: "The team could take a rain check on the plan today.",
+    });
+    try {
+      await expect(practiceExercisePassesQuality({
+        learnerId: state.learnerId,
+        target: TARGET,
+        meaning: MEANING,
+        exercise,
+      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+      const reservation = state.db.prepare("SELECT role, max_cost_micros, status FROM usage_reservations WHERE learner_id = ?")
+        .get(state.learnerId);
+      expect(reservation).toMatchObject({ role: "practice_quality", status: "settled" });
+      expect(Number((reservation as { max_cost_micros: number }).max_cost_micros)).toBeLessThanOrEqual(PRACTICE_QUALITY_MAX_COST_MICROS);
+    } finally { state.cleanup(); }
+  });
+
   it("generates for a Word check word without an expressions row", async () => {
     const state = setup();
     const entry = starterSet().entries[0];

@@ -17,6 +17,8 @@ export const MOCK_FAILURE_MARKERS = {
   output: "mock-provider-bad-output",
 } as const;
 
+export const MOCK_AMBIGUITY_MARKER = "mock-two-options-fit";
+
 export type MockFailure = keyof typeof MOCK_FAILURE_MARKERS;
 
 // Provider detail carried by the failures above. It must never reach a learner.
@@ -54,6 +56,25 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
     console.warn("[gloss] GLOSSY_MODEL_MOCK is on: model providers are simulated");
   }
   if (init.signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+  const requestedDelay = Number(process.env.GLOSSY_MODEL_MOCK_DELAY_MS ?? 0);
+  const delayMs = Number.isFinite(requestedDelay) ? Math.max(0, Math.min(30_000, Math.floor(requestedDelay))) : 0;
+  if (delayMs > 0) {
+    await new Promise<void>((resolve, reject) => {
+      const signal = init.signal;
+      const finish = () => {
+        signal?.removeEventListener("abort", abort);
+        resolve();
+      };
+      const abort = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        reject(new DOMException("The operation was aborted.", "AbortError"));
+      };
+      const timer = setTimeout(finish, delayMs);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+    if (init.signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+  }
 
   const path = new URL(url).pathname;
   if (path.endsWith("/asr/transcribe")) return Response.json({ transcript: MOCK_TRANSCRIPT });
@@ -109,6 +130,8 @@ function answerFor(schema: string, user: string, system: string): unknown {
       return { situation: MOCK_SITUATION };
     case "practice_exercise_pool":
       return practicePool(user);
+    case "practice_exercise_quality":
+      return practiceExerciseQuality(user);
     case "attempt_evaluation":
       return evaluate(user);
     case "practice_output_evaluation":
@@ -118,6 +141,30 @@ function answerFor(schema: string, user: string, system: string): unknown {
     default:
       return null;
   }
+}
+
+function practiceExerciseQuality(user: string) {
+  const content = user.match(/<exercise_json>([\s\S]*?)<\/exercise_json>/)?.[1];
+  let exercise: { options?: string[] | null; answer?: string } = {};
+  try {
+    exercise = content ? JSON.parse(content) as typeof exercise : {};
+  } catch {
+    exercise = {};
+  }
+  const options = Array.isArray(exercise.options) ? exercise.options : [];
+  const answerIndex = options.findIndex((option) => normalize(option) === normalize(String(exercise.answer ?? "")));
+  const ambiguous = user.includes(MOCK_AMBIGUITY_MARKER);
+  return {
+    fittingOptionIndexes: ambiguous && options.length > 1
+      ? [answerIndex < 0 ? 0 : answerIndex, (answerIndex < 0 ? 0 : answerIndex) === 1 ? 0 : 1]
+      : answerIndex < 0 ? [] : [answerIndex],
+    targetUniquelyFits: !ambiguous,
+    natural: true,
+  };
+}
+
+function normalize(value: string): string {
+  return value.trim().toLocaleLowerCase().replace(/\s+/g, " ");
 }
 
 function evaluatePracticeOutput(user: string) {
