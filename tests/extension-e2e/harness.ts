@@ -25,6 +25,7 @@ export type Harness = {
 export type HarnessOptions = {
   extensionPath?: string;
   legacyChecks?: boolean;
+  userDataDir?: string;
   fixtureHtml?: string;
   onApiRequest?: (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
 };
@@ -301,7 +302,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       packagePath = options.extensionPath ?? path.resolve(process.cwd(), "extension");
     }
 
-    const profilePath = path.join(tempRoot, "profile");
+    const profilePath = options.userDataDir ?? path.join(tempRoot, "profile");
     context = await chromium.launchPersistentContext(profilePath, {
       channel: "chromium",
       headless: true,
@@ -310,7 +311,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         `--load-extension=${packagePath}`,
       ],
     });
-    const allowedOrigins = new Set([fixtureOrigin, apiOrigin]);
+    const allowedOrigins = new Set([fixtureOrigin, fixtureOrigin.replace("127.0.0.1", "localhost"), apiOrigin]);
     await context.route("**/*", async (route: Route) => {
       const request = route.request();
       const url = request.url();

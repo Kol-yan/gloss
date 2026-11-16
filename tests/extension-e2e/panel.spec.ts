@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { chromium, expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -176,14 +176,24 @@ function modelRequests(): ApiRequest[] {
 async function startPanelHarness(
   rootMode: "diagnostic" | "production" = "diagnostic",
   fixtureHtml?: string,
+  userDataDir?: string,
 ): Promise<Harness> {
   responder = () => undefined;
   harness = await startHarness({
     extensionPath: rootMode === "diagnostic" ? diagnosticPackage : productionPackage,
     fixtureHtml,
+    userDataDir,
     onApiRequest: async (request) => (await responder(request)) ?? defaultPanelApi(request),
   });
   return harness;
+}
+
+async function hoverFirstSpellingUnderline(page: Page): Promise<void> {
+  const line = page.locator("gloss-ui .line").first();
+  await expect(line).toBeVisible();
+  const box = await line.boundingBox();
+  if (!box) throw new Error("Spelling underline has no viewport box");
+  await page.mouse.move(box.x + Math.max(1, box.width / 2), box.y + 1);
 }
 
 function expectNoExternalRequests(instance: Harness): void {
@@ -401,6 +411,161 @@ test.afterAll(async () => {
 test.afterEach(async () => {
   await harness?.close();
   harness = null;
+});
+
+test("checks spelling with no signed-in session, applies a candidate, and keeps the personal dictionary across restart", async () => {
+  const userDataDir = await mkdtemp(path.join(tmpdir(), "gloss-spelling-profile-"));
+  let first: Harness | null = null;
+  let second: Harness | null = null;
+  try {
+    first = await startPanelHarness("diagnostic", undefined, userDataDir);
+    harness = first;
+    responder = (request) => request.path === "/api/me"
+      ? { status: 401, body: { error: { code: "signed_out" } } }
+      : undefined;
+    const page = first.page;
+    const field = page.locator("#apply");
+    await field.focus();
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("I'm writing somthing _ wrd wrongly wrtten w mstakes");
+
+    await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(4);
+    await hoverFirstSpellingUnderline(page);
+    await expect(page.getByRole("button", { name: "Apply something" })).toBeVisible();
+    await page.screenshot({ path: path.join(screenshotDirectory, "extension-spelling-card-local.png") });
+    await page.getByRole("button", { name: "Add somthing to dictionary" }).click();
+    await expect(page.getByRole("button", { name: "Apply something" })).toHaveCount(0);
+    await expect(page.locator("gloss-ui .line")).toHaveCount(3);
+    await hoverFirstSpellingUnderline(page);
+    await expect(page.getByRole("button", { name: "Apply word" })).toBeVisible();
+    await page.getByRole("button", { name: "Apply word" }).click();
+    await expect(field).toHaveValue("I'm writing somthing _ word wrongly wrtten w mstakes");
+
+    await openPanel(page, "#apply");
+    await expect(page.getByRole("button", { name: "Apply written" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Apply mistakes" })).toBeVisible();
+    await page.screenshot({ path: path.join(screenshotDirectory, "extension-spelling-panel.png") });
+    await page.getByRole("button", { name: "Add wrtten to dictionary" }).click();
+    await expect(page.locator("gloss-ui .toast")).toContainText("Added wrtten to your personal dictionary.");
+    await expect.poll(async () => first?.worker.evaluate(async () => {
+      const api = (globalThis as typeof globalThis & { chrome: { storage: { local: { get(key: string): Promise<Record<string, unknown>> } } } }).chrome;
+      return (await api.storage.local.get("dictionaryWords")).dictionaryWords;
+    })).toEqual(["somthing", "wrtten"]);
+
+    expect(modelRequests()).toEqual([]);
+    expect(first.apiRequests.some((request) => request.path === "/api/proofread" || request.path === "/api/detect")).toBe(false);
+    await first.close();
+    harness = null;
+
+    second = await startPanelHarness("diagnostic", undefined, userDataDir);
+    harness = second;
+    responder = (request) => request.path === "/api/me"
+      ? { status: 401, body: { error: { code: "signed_out" } } }
+      : undefined;
+    const otherSite = second.page;
+    await otherSite.goto(second.fixtureOrigin.replace("127.0.0.1", "localhost"), { waitUntil: "domcontentloaded" });
+    const restartedField = otherSite.locator("#apply");
+    await restartedField.focus();
+    await otherSite.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+    await otherSite.keyboard.press("Backspace");
+    await otherSite.keyboard.type("We talked about somthing and wrtten again.");
+    await otherSite.waitForTimeout(1500);
+    await expect.poll(() => otherSite.locator("gloss-ui .line").count()).toBe(0);
+
+    const options = await second.context.newPage();
+    await options.goto(`chrome-extension://${second.extensionId}/options.html`, { waitUntil: "domcontentloaded" });
+    await expect(options.getByRole("heading", { name: "Personal dictionary" })).toBeVisible();
+    await expect(options.getByText("somthing", { exact: true })).toBeVisible();
+    await expect(options.getByText("wrtten", { exact: true })).toBeVisible();
+    await options.screenshot({ path: path.join(screenshotDirectory, "extension-personal-dictionary-options.png"), fullPage: true });
+    await options.getByRole("button", { name: "Remove wrtten from your personal dictionary" }).click();
+    await expect(options.getByText("wrtten", { exact: true })).toHaveCount(0);
+
+    await restartedField.focus();
+    await otherSite.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+    await otherSite.keyboard.press("Backspace");
+    await otherSite.keyboard.type("We talked about wrtten again.");
+    await expect.poll(() => otherSite.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBeGreaterThan(0);
+    expectNoExternalRequests(second);
+  } finally {
+    await second?.close();
+    if (harness === second) harness = null;
+    await first?.close();
+    if (harness === first) harness = null;
+    await rm(userDataDir, { recursive: true, force: true });
+  }
+});
+
+test("refreshes repeated spelling suggestions in open fields when dictionary words change", async () => {
+  const instance = await startPanelHarness();
+  harness = instance;
+  responder = (request) => request.path === "/api/me"
+    ? { status: 401, body: { error: { code: "signed_out" } } }
+    : undefined;
+  const page = instance.page;
+  const otherSite = await instance.context.newPage();
+  await otherSite.goto(instance.fixtureOrigin.replace("127.0.0.1", "localhost"), { waitUntil: "domcontentloaded" });
+  const selectAndType = async (target: Page, selector: string, text: string) => {
+    await target.locator(selector).focus();
+    await target.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+    await target.keyboard.press("Backspace");
+    await target.keyboard.type(text);
+  };
+
+  await selectAndType(page, "#apply", "I wrote somthing and somthing; wrtten.");
+  await selectAndType(otherSite, "#apply", "I saw somthing again; wrtten.");
+  await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(3);
+  await expect.poll(() => otherSite.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(2);
+
+  await hoverFirstSpellingUnderline(page);
+  await expect(page.getByRole("button", { name: "Add somthing to dictionary" })).toBeVisible();
+  await page.getByRole("button", { name: "Add somthing to dictionary" }).click();
+  await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(1);
+  await expect.poll(() => otherSite.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(1);
+
+  const options = await instance.context.newPage();
+  await options.goto(`chrome-extension://${instance.extensionId}/options.html`, { waitUntil: "domcontentloaded" });
+  await expect(options.getByRole("button", { name: "Remove somthing from your personal dictionary" })).toBeVisible();
+  await options.getByRole("button", { name: "Remove somthing from your personal dictionary" }).click();
+  await page.bringToFront();
+  await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(3);
+  await expect.poll(() => otherSite.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(2);
+
+  await openPanel(page, "#apply");
+  await expect(page.getByRole("button", { name: "Add wrtten to dictionary" })).toBeVisible();
+  await page.getByRole("button", { name: "Add wrtten to dictionary" }).click();
+  await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(2);
+  await expect.poll(() => otherSite.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(1);
+
+  await options.reload({ waitUntil: "domcontentloaded" });
+  await expect(options.getByRole("button", { name: "Remove wrtten from your personal dictionary" })).toBeVisible();
+  await options.getByRole("button", { name: "Remove wrtten from your personal dictionary" }).click();
+  await page.bringToFront();
+  await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(3);
+  await expect.poll(() => otherSite.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(2);
+  expectNoExternalRequests(instance);
+});
+
+test("checks rich text spelling locally with no signed-in session", async () => {
+  const instance = await startPanelHarness();
+  harness = instance;
+  responder = (request) => request.path === "/api/me"
+    ? { status: 401, body: { error: { code: "signed_out" } } }
+    : undefined;
+  const page = instance.page;
+  const rich = page.locator("#rich");
+  await rich.fill("");
+  await rich.pressSequentially("I typed somthing in rich text.");
+
+  await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBeGreaterThan(0);
+  await hoverFirstSpellingUnderline(page);
+  await expect(page.getByRole("button", { name: "Apply something" })).toBeVisible();
+  await page.getByRole("button", { name: "Apply something" }).click();
+  await expect(rich).toHaveText("I typed something in rich text.");
+  expect(modelRequests()).toEqual([]);
+  expect(instance.apiRequests.some((request) => request.path === "/api/proofread" || request.path === "/api/detect")).toBe(false);
+  expectNoExternalRequests(instance);
 });
 
 test("preserves tab and close clicks while a page refreshes the field during mouse gestures", async () => {
@@ -701,6 +866,95 @@ test("closing AI cancels its queued follow-up and a late result stays with its f
   expect(await proofreadTexts()).toEqual(["I goed first.", "You goed other."]);
   expectNoExternalRequests(instance);
   expect(modelRequests().length).toBeLessThanOrEqual(6);
+});
+
+test("loads the packaged extension on Google Translate and types the approved spelling sample", async () => {
+  const userDataDir = await mkdtemp(path.join(tmpdir(), "gloss-translate-profile-"));
+  let context: BrowserContext | null = null;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      channel: "chromium",
+      headless: true,
+      args: [`--disable-extensions-except=${productionPackage}`, `--load-extension=${productionPackage}`],
+    });
+    if (!context.serviceWorkers()[0]) await context.waitForEvent("serviceworker", { timeout: 15_000 });
+    const page = await context.newPage();
+    await page.goto("https://translate.google.com/?sl=en&tl=fr&op=translate", { waitUntil: "domcontentloaded", timeout: 60_000 });
+    const source = page.getByRole("combobox", { name: /source text/i }).first();
+    await expect(source).toBeVisible({ timeout: 30_000 });
+    await source.focus();
+    await expect(source).toBeFocused();
+    await page.waitForTimeout(300);
+    await source.pressSequentially("I", { delay: 35 });
+    await expect(source).toHaveValue("I");
+    await source.pressSequentially("'m writing somthing _ wrd wrongly wrtten w mstakes", { delay: 35 });
+    await expect(source).toHaveValue("I'm writing somthing _ wrd wrongly wrtten w mstakes");
+    await page.waitForTimeout(5000);
+    const targetForWord = async (word: string) => source.evaluate((element: Element, targetWord: string) => {
+      if (!(element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement)) return null;
+      const style = getComputedStyle(element);
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d");
+      if (!context) return null;
+      context.font = style.font;
+      const rect = element.getBoundingClientRect();
+      const width = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const words = element.value.split(" ");
+      let line = "";
+      let row = 0;
+      for (const item of words) {
+        const next = line ? `${line} ${item}` : item;
+        if (line && context.measureText(next).width > width) {
+          row += 1;
+          line = item;
+        } else {
+          line = next;
+        }
+        if (item === targetWord) {
+          const prefix = line.slice(0, line.length - item.length);
+          return {
+            x: rect.left + parseFloat(style.paddingLeft) + context.measureText(prefix).width + context.measureText(item).width / 2,
+            y: rect.top + parseFloat(style.paddingTop) + (row + 1) * parseFloat(style.lineHeight) - 1,
+          };
+        }
+      }
+      return null;
+    }, word);
+    const cdp = await context.newCDPSession(page);
+    try {
+      await cdp.send("Accessibility.enable");
+      const snapshot = async () => {
+        const result = await cdp.send("Accessibility.getFullAXTree") as {
+          nodes: Array<{ role?: { value?: string }; name?: { value?: string } }>;
+        };
+        return result.nodes;
+      };
+      const hoverWord = async (word: string, candidate: string) => {
+        const target = await targetForWord(word);
+        if (!target) throw new Error(`Google Translate source text field could not be measured for ${word}`);
+        await page.mouse.move(target.x, target.y);
+        await expect.poll(async () => {
+          const nodes = await snapshot();
+          return nodes.some((node) => node.role?.value === "button" && node.name?.value === `Apply ${candidate}`);
+        }, { timeout: 15_000 }).toBe(true);
+      };
+      await hoverWord("somthing", "something");
+      await expect.poll(async () => (await snapshot()).some((node) =>
+        node.role?.value === "dialog" && node.name?.value === "Writing suggestion"), { timeout: 15_000 }).toBe(true);
+      const nodes = await snapshot();
+      const buttonNames = nodes.filter((node) => node.role?.value === "button").map((node) => node.name?.value);
+      expect(buttonNames).toEqual(expect.arrayContaining(["Apply something", "Add somthing to dictionary", "Dismiss"]));
+      await page.screenshot({ path: path.join(screenshotDirectory, "extension-spelling-card-google-translate.png") });
+      await hoverWord("wrd", "word");
+      await hoverWord("wrtten", "written");
+      await hoverWord("mstakes", "mistakes");
+    } finally {
+      await cdp.detach().catch(() => undefined);
+    }
+  } finally {
+    await context?.close();
+    await rm(userDataDir, { recursive: true, force: true });
+  }
 });
 
 test("opens the packaged closed-shadow panel without test hooks", async () => {
