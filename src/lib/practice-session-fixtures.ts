@@ -28,7 +28,24 @@ export type PracticeFixtureName =
   | "end"
   | "end-wait"
   | "waiting"
-  | "error";
+  | "error"
+  | "cloze"
+  | "meaning-recognition"
+  | "definition-match"
+  | "collocation-fill"
+  | "meaning-to-word"
+  | "define-in-own-words"
+  | "use-in-sentence"
+  | "hint-1"
+  | "hint-2"
+  | "hint-3"
+  | "resume-hints"
+  | "review"
+  | "new-word"
+  | "reactions-open"
+  | "familiarity"
+  | "model-feedback"
+  | "loading";
 
 type FixtureExercise = PracticeSessionExercise & {
   answer: string;
@@ -37,6 +54,7 @@ type FixtureExercise = PracticeSessionExercise & {
   ipa: string;
   meaning: string;
   example: string;
+  translation: string;
 };
 type FixtureExerciseSeed = Omit<FixtureExercise,
   "taskType" | "answerMode" | "instruction" | "markedExpression" | "hintLevel" | "hintStepCount" |
@@ -49,7 +67,7 @@ const fixtureExerciseSeeds: readonly FixtureExerciseSeed[] = [
     exerciseId: "22222222-2222-4222-8222-222222222220",
     rung: 1,
     sentence: "The slow approval became a bottleneck for the team.",
-    prompt: "What does bottleneck mean here?",
+    prompt: "What does the highlighted expression mean?",
     options: ["A point that slows progress", "An early finish", "A clear decision", "A helpful shortcut"],
     answer: "A point that slows progress",
     word: "bottleneck",
@@ -57,12 +75,13 @@ const fixtureExerciseSeeds: readonly FixtureExerciseSeed[] = [
     ipa: "/ˈbɑtəlˌnɛk/",
     meaning: "A point that slows progress",
     example: "The slow approval became a bottleneck for the team.",
+    translation: "A point that slows progress",
   },
   {
     exerciseId: "22222222-2222-4222-8222-222222222221",
     rung: 2,
     sentence: "Continuing at a regular, even pace.",
-    prompt: "Choose the word for this meaning.",
+    prompt: "Which expression matches this meaning?",
     options: ["brief", "steady", "rare", "uncertain"],
     answer: "steady",
     word: "steady",
@@ -70,12 +89,13 @@ const fixtureExerciseSeeds: readonly FixtureExerciseSeed[] = [
     ipa: "/ˈstɛdi/",
     meaning: "Continuing at a regular, even pace",
     example: "A steady rhythm helped us finish on time.",
+    translation: "Continuing at a regular, even pace",
   },
   {
     exerciseId: "22222222-2222-4222-8222-222222222222",
     rung: 3,
     sentence: "Please keep your summary ___ and clear.",
-    prompt: "Choose the word that fits.",
+    prompt: "Choose the expression that completes the sentence.",
     options: ["distant", "costly", "concise", "uneven"],
     answer: "concise",
     word: "concise",
@@ -83,12 +103,13 @@ const fixtureExerciseSeeds: readonly FixtureExerciseSeed[] = [
     ipa: "/kənˈsaɪs/",
     meaning: "Using few words while staying clear",
     example: "Her concise note made the plan easy to follow.",
+    translation: "Using few words while staying clear",
   },
   {
     exerciseId: "22222222-2222-4222-8222-222222222223",
     rung: 4,
-    sentence: "Change your approach to fit new information.",
-    prompt: "Type the word for this meaning.",
+    sentence: "The weather changed before the hike, so we packed different clothes.",
+    prompt: "Change your approach to fit new information.",
     options: null,
     answer: "adapt",
     word: "adapt",
@@ -96,74 +117,88 @@ const fixtureExerciseSeeds: readonly FixtureExerciseSeed[] = [
     ipa: "/əˈdæpt/",
     meaning: "Change to fit a new situation",
     example: "We had to adapt when the schedule changed.",
+    translation: "Change to fit a new situation",
   },
   {
     exerciseId: "22222222-2222-4222-8222-222222222224",
-    rung: 1,
-    sentence: "The small nuance changed how the message sounded.",
-    prompt: "What does nuance mean here?",
-    options: ["A subtle difference", "A loud warning", "A final result", "A long delay"],
-    answer: "A subtle difference",
-    word: "nuance",
-    frequency: "uncommon",
-    ipa: "/ˈnuːɑːns/",
-    meaning: "A small difference in meaning or feeling",
-    example: "The small nuance changed how the message sounded.",
+    rung: 3,
+    sentence: "The choice should ___ with the needs of the group.",
+    prompt: "Complete the phrase with the expression that fits.",
+    options: null,
+    answer: "align",
+    word: "align with",
+    frequency: "common",
+    ipa: "/əˈlaɪn wɪð/",
+    meaning: "To agree with or fit something",
+    example: "The choice should align with the needs of the group.",
+    translation: "To agree with or fit something",
   },
   {
     exerciseId: "22222222-2222-4222-8222-222222222225",
-    rung: 2,
-    sentence: "The result of an action or process.",
-    prompt: "Choose the word for this meaning.",
-    options: ["outcome", "shortcut", "bottleneck", "signal"],
-    answer: "outcome",
-    word: "outcome",
+    rung: 4,
+    sentence: "A point that slows a process down.",
+    prompt: "Explain this expression in your own words.",
+    options: null,
+    answer: "A bottleneck slows the work down",
+    word: "bottleneck",
     frequency: "common",
-    ipa: "/ˈaʊtˌkʌm/",
-    meaning: "The result of an action or process",
-    example: "The outcome was better than we expected.",
+    ipa: "/ˈbɑtəlˌnɛk/",
+    meaning: "A point that slows progress",
+    example: "The slow approval became a bottleneck for the team.",
+    translation: "A point that slows progress",
   },
   {
     exerciseId: "22222222-2222-4222-8222-222222222226",
-    rung: 3,
-    sentence: "We need a ___ source that gives consistent results.",
-    prompt: "Choose the word that fits.",
-    options: ["reliable", "brief", "uncertain", "distant"],
-    answer: "reliable",
-    word: "reliable",
+    rung: 4,
+    sentence: "Use an expression in a natural sentence.",
+    prompt: "Write a sentence using the expression.",
+    options: null,
+    answer: "The bottleneck delayed the project",
+    word: "bottleneck",
     frequency: "common",
-    ipa: "/rɪˈlaɪəbəl/",
-    meaning: "Able to be trusted to work well",
-    example: "We need a reliable source that gives consistent results.",
+    ipa: "/ˈbɑtəlˌnɛk/",
+    meaning: "A point that slows progress",
+    example: "The slow approval became a bottleneck for the team.",
+    translation: "A point that slows progress",
   },
   {
     exerciseId: "22222222-2222-4222-8222-222222222227",
-    rung: 4,
-    sentence: "Make an idea easier to understand.",
-    prompt: "Type the word for this meaning.",
-    options: null,
-    answer: "clarify",
-    word: "clarify",
+    rung: 1,
+    sentence: "The slow approval became a bottleneck for the team.",
+    prompt: "What does the highlighted expression mean?",
+    options: ["A point that slows progress", "An early finish", "A clear decision", "A helpful shortcut"],
+    answer: "A point that slows progress",
+    word: "bottleneck",
     frequency: "common",
-    ipa: "/ˈklærəˌfaɪ/",
-    meaning: "Make an idea easier to understand",
-    example: "Could you clarify what happens next?",
+    ipa: "/ˈbɑtəlˌnɛk/",
+    meaning: "A point that slows progress",
+    example: "The slow approval became a bottleneck for the team.",
+    translation: "A point that slows progress",
   },
 ];
 
-export const practiceFixtureExercises: readonly FixtureExercise[] = fixtureExerciseSeeds.map((exercise) => {
-  const taskType = exercise.rung === 1 ? "meaning_recognition"
-    : exercise.rung === 2 ? "definition_match"
-      : exercise.rung === 3 ? "cloze" : "meaning_to_word";
+const TASK_TYPES = [
+  "meaning_recognition", "definition_match", "cloze", "meaning_to_word",
+  "collocation_fill", "define_in_own_words", "use_in_sentence", "meaning_recognition",
+] as const;
+
+export const practiceFixtureExercises: readonly FixtureExercise[] = fixtureExerciseSeeds.map((exercise, index) => {
+  const taskType = TASK_TYPES[index];
+  const answerMode = taskType === "meaning_to_word" || taskType === "collocation_fill" ? "typed"
+    : taskType === "define_in_own_words" || taskType === "use_in_sentence" ? "output" : "choice";
+  const start = taskType === "meaning_recognition" ? exercise.sentence.indexOf(exercise.word) : -1;
   return {
     ...exercise,
     taskType,
-    answerMode: exercise.rung === 4 ? "typed" : "choice",
-    instruction: taskType === "meaning_recognition" ? "Choose the meaning of the expression."
+    answerMode,
+    instruction: taskType === "meaning_recognition" ? "Choose the meaning of the highlighted expression."
       : taskType === "definition_match" ? "Choose the expression that matches the meaning."
         : taskType === "cloze" ? "Choose the expression that completes the sentence."
-          : "Write the expression that matches the meaning.",
-    markedExpression: null,
+          : taskType === "collocation_fill" ? "Complete the phrase with the expression that fits."
+            : taskType === "define_in_own_words" ? `Explain “${exercise.word}” in your own words.`
+              : taskType === "use_in_sentence" ? `Write a sentence using “${exercise.word}”.`
+                : "Write the expression that matches the meaning.",
+    markedExpression: start >= 0 ? { start, end: start + exercise.word.length } : null,
     hintLevel: 0,
     hintStepCount: 3,
     familiarityQuestion: false,
@@ -174,10 +209,16 @@ export const practiceFixtureExercises: readonly FixtureExercise[] = fixtureExerc
 
 export const fixtureReactionLabels: Record<PracticeReaction, string> = {
   already_know: "I already know this",
-  too_easy: "This was too easy",
-  not_relevant: "This is not relevant",
-  too_hard: "This was too hard",
+  too_easy: "Too easy",
+  not_relevant: "Not relevant",
+  too_hard: "Too hard",
 };
+
+export const practiceFixtureHintSteps = [
+  "Look at the word parts and how the expression is built.",
+  "Notice which words commonly appear near this expression.",
+  "This word describes a message that stays clear while using few words.",
+] as const;
 
 const ALL_REACTIONS: PracticeReaction[] = ["already_know", "too_easy", "not_relevant", "too_hard"];
 
@@ -189,7 +230,7 @@ function readiness(ready: number, status: PracticeSessionReadiness["status"]): P
   return { sessionId: fixtureSessionId, ready, total: 8, status, canStart: ready >= 3 };
 }
 
-function answerView(exercise: FixtureExercise, correct: boolean, reaction: PracticeReaction | null = null): PracticeSessionAnswerResponse {
+function answerView(exercise: FixtureExercise, correct: boolean, reaction: PracticeReaction | null = null, isNew = false): PracticeSessionAnswerResponse {
   return {
     answer: {
       exerciseId: exercise.exerciseId,
@@ -199,12 +240,12 @@ function answerView(exercise: FixtureExercise, correct: boolean, reaction: Pract
       feedback: null,
       checklist: [],
       word: exercise.word,
-      isNew: false,
+      isNew,
       wordStatus: "learning",
       frequency: exercise.frequency,
       ipa: exercise.ipa,
       meaning: exercise.meaning,
-      translation: null,
+      translation: exercise.translation,
       example: exercise.example,
       comesBackText: correct ? "in 2 days" : "tomorrow",
       allowedReactions: ALL_REACTIONS,
@@ -216,25 +257,36 @@ function answerView(exercise: FixtureExercise, correct: boolean, reaction: Pract
 
 export function createFixturePracticeClient(name: PracticeFixtureName): PracticeSessionClient {
   let readyCount = name === "flow" || name === "waiting" ? 3 : 8;
-  const startIndex = name === "recognise" ? 0
+  const startIndex = name === "recognise" || name === "meaning-recognition" ? 0
     : name === "meaning" ? 1
-    : name === "gap" ? 2
-      : name === "recall" ? 3
-        : name === "correct" || name === "wrong" ? 3
-          : -1;
+      : name === "definition-match" ? 1
+        : name === "gap" || name === "cloze" ? 2
+          : name === "recall" || name === "meaning-to-word" ? 3
+            : name === "collocation-fill" ? 4
+              : name === "define-in-own-words" ? 5
+                : name === "use-in-sentence" ? 6
+                  : name === "hint-1" || name === "hint-2" || name === "hint-3" ? 2
+                    : name === "resume-hints" ? 2
+                    : name === "correct" || name === "wrong" || name === "review" || name === "new-word"
+                      || name === "reactions-open" || name === "familiarity" || name === "model-feedback" ? 3 : -1;
   let cursor = startIndex + 1;
-  let answered = name === "correct" || name === "wrong" ? 1 : 0;
-  let correctCount = name === "correct" ? 1 : 0;
+  let answered = name === "correct" || name === "wrong" || name === "review" || name === "new-word"
+    || name === "reactions-open" || name === "familiarity" || name === "model-feedback" ? 1 : 0;
+  let correctCount = name === "correct" || name === "new-word" || name === "model-feedback" ? 1 : 0;
   let lastExercise: FixtureExercise | null = startIndex >= 0 ? practiceFixtureExercises[startIndex] : null;
-  let lastAnswer: PracticeSessionAnswerResponse | null = name === "correct" || name === "wrong"
-    ? answerView(practiceFixtureExercises[startIndex], name === "correct")
+  let hintLevel = name === "hint-1" ? 1 : name === "hint-2" ? 2
+    : name === "hint-3" || name === "resume-hints" ? 3 : 0;
+  let lastAnswer: PracticeSessionAnswerResponse | null = name === "correct" || name === "wrong" || name === "review"
+    || name === "new-word" || name === "reactions-open" || name === "familiarity" || name === "model-feedback"
+    ? answerView(practiceFixtureExercises[startIndex], name !== "wrong" && name !== "review", null, name === "new-word")
     : null;
   let waitingShown = false;
+  let resumedTaskPending = name === "resume-hints";
 
   return {
     async active() {
       if (name === "error") return failure("Practice could not be prepared.");
-      if (name === "flow" || name === "preparing" || name === "waiting") {
+      if (name === "flow" || name === "preparing" || name === "waiting" || name === "resume-hints") {
         return ok({ session: readiness(readyCount, readyCount === 8 ? "ready" : "preparing") });
       }
       return ok({ session: null });
@@ -257,8 +309,14 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
       }
       if (cursor >= practiceFixtureExercises.length) return ok({ status: "complete", exercise: null });
       if (cursor >= readyCount) return ok({ status: "waiting", exercise: null });
-      lastExercise = practiceFixtureExercises[cursor];
-      cursor += 1;
+      const resumedTask = name === "resume-hints" && resumedTaskPending;
+      if (resumedTask) {
+        resumedTaskPending = false;
+        lastExercise = practiceFixtureExercises[2];
+      } else {
+        lastExercise = practiceFixtureExercises[cursor];
+        cursor += 1;
+      }
       const exercise: PracticeSessionExercise = {
         exerciseId: lastExercise.exerciseId,
         rung: lastExercise.rung,
@@ -269,7 +327,7 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
         instruction: lastExercise.instruction,
         markedExpression: lastExercise.markedExpression,
         options: lastExercise.options,
-        hintLevel: 0,
+        hintLevel: resumedTask ? 3 : 0,
         hintStepCount: 3,
         familiarityQuestion: lastExercise.familiarityQuestion,
         familiarity: lastExercise.familiarity,
@@ -287,7 +345,8 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
     },
     async hint(_sessionId: string, input: PracticeSessionHintRequest): Promise<ApiResult<PracticeSessionHintResponse>> {
       if (!lastExercise || input.exerciseId !== lastExercise.exerciseId) return failure("That hint is no longer available.");
-      return ok({ exerciseId: input.exerciseId, level: 1, hint: `Think about the meaning: ${lastExercise.meaning.toLowerCase()}`, nextAvailable: true });
+      hintLevel = Math.min(3, hintLevel + 1);
+      return ok({ exerciseId: input.exerciseId, level: hintLevel, hint: practiceFixtureHintSteps[hintLevel - 1], nextAvailable: hintLevel < 3 });
     },
     async familiarity(_sessionId: string, input: PracticeSessionFamiliarityRequest): Promise<ApiResult<PracticeSessionFamiliarityResponse>> {
       if (!lastExercise || input.exerciseId !== lastExercise.exerciseId) return failure("That familiarity rating is no longer available.");

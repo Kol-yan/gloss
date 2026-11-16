@@ -27,6 +27,7 @@ function dataDir(): string {
 export function serverEnv(): Record<string, string> {
   return {
     GLOSSY_MODEL_MOCK: "true",
+    GLOSS_PRACTICE_FIXTURES: "true",
     GLOSSY_DATABASE_PATH: path.join(dataDir(), "gloss.db"),
     GLOSSY_PUBLIC_URL: BASE_URL,
     AI_ENABLED: "true",

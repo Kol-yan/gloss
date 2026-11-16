@@ -15,7 +15,9 @@ export const metadata: Metadata = { title: "Practice" };
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 const FIXTURES: PracticeFixtureName[] = [
-  "flow", "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "waiting", "error",
+  "flow", "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "end-wait", "waiting", "error",
+  "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "define-in-own-words", "use-in-sentence",
+  "hint-1", "hint-2", "hint-3", "resume-hints", "review", "new-word", "reactions-open", "familiarity", "model-feedback", "loading",
 ];
 
 function fixtureName(value: string | string[] | undefined): PracticeFixtureName | undefined {
@@ -33,7 +35,8 @@ export default function PracticePage({ searchParams }: { searchParams: SearchPar
 
 async function PracticePageContent({ searchParams }: { searchParams: SearchParams }) {
   const query = await searchParams;
-  const fixture = process.env.NODE_ENV !== "production" ? fixtureName(query.fixture) : undefined;
+  const fixturesEnabled = process.env.NODE_ENV !== "production" || process.env.GLOSS_PRACTICE_FIXTURES === "true";
+  const fixture = fixturesEnabled ? fixtureName(query.fixture) : undefined;
   if (!fixture) {
     await connection();
     let learner;

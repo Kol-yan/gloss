@@ -533,7 +533,7 @@ describe("practice session API", () => {
     d.prepare("UPDATE practice_session_items SET status = 'issued', issued_at = ? WHERE id = ? AND learner_id = ?")
       .run(new Date().toISOString(), issuedId, learner.learner.id);
     const finished = await responseJson(await finishRoute(new Request("http://localhost", { method: "POST" }), params(readiness.sessionId)));
-    expect(finished).toMatchObject({ sessionId: readiness.sessionId, answered: 1, correct: 1, total: 4 });
+    expect(finished).toMatchObject({ sessionId: readiness.sessionId, answered: 1, correct: 1, total: 4, showToolsInvitation: true });
     const finishedAgain = await responseJson(await finishRoute(new Request("http://localhost", { method: "POST" }), params(readiness.sessionId)));
     expect(finishedAgain).toEqual(finished);
     expect(finishPracticeSession(learner.learner.id, readiness.sessionId)).toEqual(finished);
@@ -585,7 +585,7 @@ describe("practice session API", () => {
       post({ exerciseId: firstExercise.exerciseId, answer: "focus", usedHint: true }), params(first.sessionId),
     ));
     expect(firstAnswer.answer.isNew).toBe(true);
-    finishPracticeSession(learner.learner.id, first.sessionId);
+    expect(finishPracticeSession(learner.learner.id, first.sessionId).showToolsInvitation).toBe(true);
     db().prepare("UPDATE word_progress SET next_at = NULL, answers = 2 WHERE learner_id = ? AND expression_id = ?")
       .run(learner.learner.id, expressionId);
 
@@ -622,7 +622,7 @@ describe("practice session API", () => {
     await reactionRoute(post({ exerciseId: secondExercise.exerciseId, reaction: "too_hard" }), params(second.sessionId));
     expect(db().prepare("SELECT reaction, task_type FROM word_practice_events WHERE learner_id = ? AND expression_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
       .get(learner.learner.id, expressionId)).toMatchObject({ reaction: "too_hard", task_type: "define_in_own_words" });
-    finishPracticeSession(learner.learner.id, second.sessionId);
+    expect(finishPracticeSession(learner.learner.id, second.sessionId).showToolsInvitation).toBe(false);
     db().prepare("UPDATE word_progress SET next_at = NULL WHERE learner_id = ? AND expression_id = ?")
       .run(learner.learner.id, expressionId);
 

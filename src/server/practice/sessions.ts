@@ -826,6 +826,19 @@ export function finishPracticeSession(
     const durationSeconds = startedAt ? Math.max(0, Math.floor((now.getTime() - startedAt.getTime()) / 1000)) : 0;
     const durationMinutes = startedAt ? Math.ceil(durationSeconds / 60) : 0;
     const count = Number(answered.count);
+    const earlierCompleted = tx.prepare(
+      `SELECT COUNT(*) AS count
+       FROM practice_sessions AS previous
+       WHERE previous.learner_id = ? AND previous.id != ?
+         AND previous.status = 'finished' AND previous.total > 0
+         AND EXISTS (
+           SELECT 1 FROM practice_session_items AS answered_item
+           WHERE answered_item.learner_id = previous.learner_id
+             AND answered_item.session_id = previous.id
+             AND answered_item.status = 'answered'
+         )`,
+    ).get(learnerId, sessionId) as Row;
+    const showToolsInvitation = Number(earlierCompleted.count) === 0 && count > 0;
     // Close the session first so its own items no longer count as reservations
     // when the read-only preview looks for words that can return.
     tx.prepare(
@@ -848,6 +861,7 @@ export function finishPracticeSession(
       durationMinutes,
       nextRoundAvailable,
       nextRoundText: nextRoundAvailable ? null : nextRoundReturnText(preview.nextAt, now),
+      showToolsInvitation,
     };
     tx.prepare(
       "UPDATE practice_sessions SET summary_json = ? WHERE id = ? AND learner_id = ?",

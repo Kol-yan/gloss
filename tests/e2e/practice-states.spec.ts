@@ -1,0 +1,223 @@
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { chromium, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test as baseTest } from "./fixtures";
+import { BASE_URL } from "./env";
+
+const test = baseTest.extend<{ practicePage: Page }>({
+  practicePage: async ({}, use) => {
+    const userDataDir = await mkdtemp(path.join(os.tmpdir(), "gloss-practice-profile-"));
+    let context: BrowserContext | undefined;
+    try {
+      context = await chromium.launchPersistentContext(userDataDir, {
+        headless: true,
+        viewport: { width: 1280, height: 800 },
+      });
+      const page = context.pages()[0] ?? await context.newPage();
+      // `use` is Playwright's fixture continuation, not a React Hook.
+      // eslint-disable-next-line react-hooks/rules-of-hooks
+      await use(page);
+    } finally {
+      try {
+        await context?.close();
+      } finally {
+        await rm(userDataDir, { recursive: true, force: true });
+      }
+    }
+  },
+});
+
+function appUrl(route: string): string {
+  return new URL(route, BASE_URL).toString();
+}
+
+// Every state the practice screen can show without a model or a live session.
+// The test-only `/practice?fixture=` entry point renders each one from fixtures.
+const FIXTURES = [
+  "cloze",
+  "meaning-recognition",
+  "definition-match",
+  "collocation-fill",
+  "meaning-to-word",
+  "define-in-own-words",
+  "use-in-sentence",
+  "hint-1",
+  "hint-2",
+  "hint-3",
+  "correct",
+  "review",
+  "new-word",
+  "reactions-open",
+  "familiarity",
+  "model-feedback",
+  "loading",
+  "end",
+] as const;
+
+const VIEWPORTS = [
+  { name: "desktop", width: 1280, height: 800 },
+  { name: "phone", width: 390, height: 844 },
+] as const;
+
+const STATE_TEXT: Record<(typeof FIXTURES)[number], string> = {
+  cloze: "Complete the sentence",
+  "meaning-recognition": "Meaning in context",
+  "definition-match": "Match the definition",
+  "collocation-fill": "Complete the phrase",
+  "meaning-to-word": "Recall the expression",
+  "define-in-own-words": "Explain the expression",
+  "use-in-sentence": "Use the expression",
+  "hint-1": "Origin & structure",
+  "hint-2": "Used in phrases",
+  "hint-3": "Meaning",
+  correct: "Correct",
+  review: "Review",
+  "new-word": "New word",
+  "reactions-open": "Too easy",
+  familiarity: "How familiar was this expression before today?",
+  "model-feedback": "Your explanation captures the main idea.",
+  loading: "Opening your next exercise.",
+  end: "6 of 8 answers correct",
+};
+
+// Waits for the document, web fonts and two paint frames, so a screenshot never
+// catches a half-applied layout or a font swap.
+async function waitForSettled(page: Page): Promise<void> {
+  await page.waitForLoadState("domcontentloaded");
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+  });
+  await page.waitForLoadState("networkidle");
+}
+
+test.describe("practice screen states", () => {
+  for (const name of FIXTURES) {
+    test(`${name} state renders at desktop and phone widths`, async ({ practicePage: page }, testInfo) => {
+      // Plan reports point GLOSS_PRACTICE_SHOTS_DIR at their private shots
+      // folder; ordinary E2E runs keep the PNGs in Playwright's output folder.
+      const shotsDir = process.env.GLOSS_PRACTICE_SHOTS_DIR ?? testInfo.outputPath("practice-states");
+      await mkdir(shotsDir, { recursive: true });
+
+      const session = page.getByRole("region", { name: "Practice session" });
+
+      for (const viewport of VIEWPORTS) {
+        await page.setViewportSize({ width: viewport.width, height: viewport.height });
+        await page.goto(appUrl(`/practice?fixture=${name}`));
+
+        await expect(session).toBeVisible();
+        await waitForSettled(page);
+        await expect(session.getByText(STATE_TEXT[name], { exact: name !== "model-feedback" })).toBeVisible();
+        if (name !== "loading" && name !== "end") {
+          await expect(session.getByRole("link", { name: "Exit practice" })).toHaveAttribute("href", "/");
+        }
+        if (name === "meaning-to-word") {
+          await expect(session.getByText("Change your approach to fit new information.", { exact: true })).toBeVisible();
+          await expect(session.getByText("The weather changed before the hike, so we packed different clothes.", { exact: true })).toBeVisible();
+          await expect(session.getByText("adapt", { exact: true })).toHaveCount(0);
+        }
+        if (name === "hint-3") {
+          const hints = session.getByRole("list", { name: "Hints shown" });
+          await expect(hints.getByText("This word describes a message that stays clear while using few words.", { exact: true })).toBeVisible();
+          await expect(hints.getByText("A point that slows progress", { exact: true })).toHaveCount(0);
+        }
+
+        await page.screenshot({
+          path: path.join(shotsDir, `practice-${name}-${viewport.name}-${viewport.width}x${viewport.height}.png`),
+          animations: "disabled",
+        });
+      }
+    });
+  }
+});
+
+test("restores already revealed hints after reloading the same session", async ({ practicePage: page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.addInitScript(() => {
+    window.sessionStorage.setItem("gloss.practice-hints:11111111-1111-4111-8111-111111111111", JSON.stringify({
+      version: 1,
+      exercises: [{
+        exerciseId: "22222222-2222-4222-8222-222222222222",
+        hints: [
+          { level: 1, text: "Look at the word parts and how the expression is built." },
+          { level: 2, text: "Notice which words commonly appear near this expression." },
+          { level: 3, text: "This word describes a message that stays clear while using few words." },
+        ],
+      }],
+    }));
+  });
+
+  await page.goto(appUrl("/practice?fixture=resume-hints"));
+  await waitForSettled(page);
+  const session = page.getByRole("region", { name: "Practice session" });
+  const hints = session.getByRole("list", { name: "Hints shown" });
+  await expect(hints.locator("li")).toHaveCount(3);
+
+  await page.reload();
+  await waitForSettled(page);
+  await expect(hints.locator("li")).toHaveCount(3);
+  await expect(hints.getByText("Look at the word parts and how the expression is built.", { exact: true })).toBeVisible();
+  await expect(hints.getByText("Notice which words commonly appear near this expression.", { exact: true })).toBeVisible();
+  await expect(hints.getByText("This word describes a message that stays clear while using few words.", { exact: true })).toBeVisible();
+  await expect(session.getByRole("button", { name: "Last hint" })).toBeDisabled();
+});
+
+test("Exit practice returns home and leaves the session unfinished", async ({ practicePage: page }) => {
+  await page.goto(appUrl("/practice?fixture=meaning-recognition"));
+  await waitForSettled(page);
+  await page.getByRole("link", { name: "Exit practice" }).click();
+  await expect(page).toHaveURL(/\/$/);
+});
+
+test("practice keyboard shortcuts select, check, continue, hint and submit free answers", async ({ practicePage: page }) => {
+  const session = page.getByRole("region", { name: "Practice session" });
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  await page.goto(appUrl("/practice?fixture=cloze"));
+  await waitForSettled(page);
+  const choices = session.getByRole("radio");
+  for (const [index, key] of ["1", "2", "3", "4"].entries()) {
+    await page.keyboard.press(key);
+    await expect(choices.nth(index)).toBeChecked();
+  }
+  await page.keyboard.press("3");
+  await expect(choices.nth(2)).toBeChecked();
+  await page.keyboard.press("Enter");
+  await expect(session.getByText("Correct", { exact: true })).toBeVisible();
+  await page.keyboard.press("Space");
+  await expect(session.getByText("Recall the expression", { exact: true })).toBeVisible();
+
+  await page.goto(appUrl("/practice?fixture=cloze"));
+  await waitForSettled(page);
+  await page.keyboard.press("h");
+  await expect(session.getByText("Origin & structure", { exact: true })).toBeVisible();
+  await page.keyboard.press("?");
+  await expect(session.getByText("Used in phrases", { exact: true })).toBeVisible();
+  await page.keyboard.press("h");
+  await expect(session.getByText("Meaning", { exact: true })).toBeVisible();
+
+  await page.goto(appUrl("/practice?fixture=correct"));
+  await waitForSettled(page);
+  await page.keyboard.press("ArrowRight");
+  await expect(session.getByText("Complete the phrase", { exact: true })).toBeVisible();
+
+  await page.goto(appUrl("/practice?fixture=define-in-own-words"));
+  await waitForSettled(page);
+  await session.getByLabel("Your answer").fill("A bottleneck slows the work down");
+  await page.keyboard.press("Control+Enter");
+  await expect(session.getByText("Correct", { exact: true })).toBeVisible();
+
+  await page.goto(appUrl("/practice?fixture=define-in-own-words"));
+  await waitForSettled(page);
+  await session.getByLabel("Your answer").fill("A bottleneck slows the work down");
+  await page.keyboard.press("Meta+Enter");
+  await expect(session.getByText("Correct", { exact: true })).toBeVisible();
+
+  await page.goto(appUrl("/practice?fixture=familiarity"));
+  await waitForSettled(page);
+  await page.keyboard.press("2");
+  await expect(session.getByText("Complete the phrase", { exact: true })).toBeVisible();
+});

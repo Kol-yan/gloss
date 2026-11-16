@@ -546,6 +546,7 @@ export const PracticeSessionFinishResponse = z.object({
   // it cannot. Older clients ignore both.
   nextRoundAvailable: z.boolean().optional(),
   nextRoundText: z.string().nullable().optional(),
+  showToolsInvitation: z.boolean().optional(),
 }).strict();
 export type PracticeSessionFinishResponse = z.infer<typeof PracticeSessionFinishResponse>;
 
@@ -573,6 +574,13 @@ export const WritingEvidenceResponse = z.object({ expressionIds: z.array(z.strin
 
 export const WordStatus = z.enum(["learning", "ready", "active", "hidden"]);
 export type WordStatus = z.infer<typeof WordStatus>;
+
+export const WordsQuery = z.object({
+  search: z.string().trim().max(120).default(""),
+  status: WordStatus.optional(),
+  sort: z.enum(["recent", "alpha", "status"]).default("recent"),
+}).strict();
+export type WordsQuery = z.infer<typeof WordsQuery>;
 
 // "activate" moves a known-but-unused word to active use, "learn" works on a
 // new word, "keep" refreshes an active one.
@@ -615,6 +623,8 @@ export const LearningWord = z.object({
   source: LearningWordSource,
   expressionId: z.string().nullable(),
   activeProgress: LearningWordProgress,
+  translation: z.string().max(120).nullable().optional(),
+  example: z.string().max(200).nullable().optional(),
 });
 export type LearningWord = z.infer<typeof LearningWord>;
 
