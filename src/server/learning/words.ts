@@ -12,6 +12,7 @@ import type {
   LearningWord,
   LearningWordSource,
   WordStatus,
+  WordsQuery,
   WordsResponse,
 } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
@@ -33,6 +34,43 @@ interface ProgressRow {
   source: string;
   status: string;
   next_at: string | null;
+  created_at: string;
+}
+
+interface PracticeDetailsRow {
+  expression_id: string;
+  translation: string | null;
+  example: string | null;
+}
+
+type WordListOptions = Pick<WordsQuery, "search" | "sort"> & Pick<WordsQuery, "status">;
+type DatedWord = { word: LearningWord; addedAt: string };
+
+const STATUS_ORDER: Record<WordStatus, number> = {
+  learning: 0,
+  ready: 1,
+  active: 2,
+  hidden: 3,
+};
+
+function alphaCompare(a: LearningWord, b: LearningWord): number {
+  return a.expression.text.localeCompare(b.expression.text, "en", { sensitivity: "base" });
+}
+
+function searchRank(word: LearningWord, query: string): number {
+  const text = word.expression.text.toLocaleLowerCase("en");
+  const meaning = word.expression.meaning.toLocaleLowerCase("en");
+  const translation = (word.translation ?? "").toLocaleLowerCase("en");
+  const example = (word.example ?? "").toLocaleLowerCase("en");
+  if (text === query) return 0;
+  if (text.startsWith(query)) return 1;
+  if (text.includes(query)) return 2;
+  if (meaning.startsWith(query)) return 3;
+  if (meaning.includes(query)) return 4;
+  if (translation.startsWith(query)) return 5;
+  if (translation.includes(query)) return 6;
+  if (example.includes(query)) return 7;
+  return 8;
 }
 
 // A saved expression with `known_unused` starts on the edge; everything else
@@ -51,11 +89,24 @@ function statusForSaved(familiarity: Familiarity): WordStatus {
 function readProgress(db: DatabaseSync, learnerId: string): ProgressRow[] {
   return db
     .prepare(
-      `SELECT expression_id, text, normalized, source, status, next_at
+      `SELECT expression_id, text, normalized, source, status, next_at, created_at
        FROM word_progress WHERE learner_id = ?
        ORDER BY created_at DESC, rowid DESC`,
     )
     .all(learnerId) as unknown as ProgressRow[];
+}
+
+function readPracticeDetails(db: DatabaseSync, learnerId: string): Map<string, PracticeDetailsRow> {
+  const rows = db.prepare(`SELECT wp.expression_id, pwd.translation,
+      (SELECT pool.example FROM practice_exercise_pool AS pool
+       WHERE pool.learner_id = wp.learner_id AND pool.expression_id = wp.expression_id
+         AND TRIM(pool.example) <> ''
+       ORDER BY pool.created_at DESC, pool.id DESC LIMIT 1) AS example
+    FROM word_progress AS wp
+    LEFT JOIN practice_word_data AS pwd
+      ON pwd.learner_id = wp.learner_id AND pwd.expression_id = wp.expression_id
+    WHERE wp.learner_id = ?`).all(learnerId) as unknown as PracticeDetailsRow[];
+  return new Map(rows.map((row) => [row.expression_id, row]));
 }
 
 // The rules only read these four counters, but the type keeps the projection
@@ -146,11 +197,20 @@ function learningWordProgress(acceptedUses: number) {
 
 // One row per saved expression plus every practice word that is not already
 // shown through a saved expression. Hidden words stay hidden from My words.
-export function listWords(learner: Learner, deps: ServerDeps = {}): WordsResponse {
+export function listWords(
+  learner: Learner,
+  deps: ServerDeps = {},
+  options: WordListOptions = { search: "", sort: "recent" },
+): WordsResponse {
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
   const saved = listExpressions(learner, deps).expressions;
   const progress = readProgress(db, learner.id);
+  const practiceDetails = readPracticeDetails(db, learner.id);
+  const createdAtByExpression = new Map(
+    (db.prepare("SELECT id, created_at FROM expressions WHERE learner_id = ?").all(learner.id) as unknown as Array<{ id: string; created_at: string }>)
+      .map((row) => [row.id, row.created_at]),
+  );
   const progressByText = new Map<string, ProgressRow>();
   const wanted = new Set<string>();
   for (const row of progress) {
@@ -160,58 +220,85 @@ export function listWords(learner: Learner, deps: ServerDeps = {}): WordsRespons
   for (const item of saved) wanted.add(normalizeWord(item.expression.text));
   const acceptedUses = acceptedUsesByWord(db, learner.id, wanted, now);
 
-  const words: LearningWord[] = [];
+  const byText = starterSet().byText;
+  const words: DatedWord[] = [];
   const shown = new Set<string>();
   for (const item of saved) {
     const normalized = normalizeWord(item.expression.text);
     if (shown.has(normalized)) continue;
     shown.add(normalized);
     const row = progressByText.get(normalized);
-    // A word the learner hid stays hidden even when it is also a saved
-    // expression without a separate list row.
-    if (row?.status === "hidden") continue;
+    const status = row ? (row.status as WordStatus) : statusForSaved(item.expression.familiarity);
+    if (status === "hidden" && options.status !== "hidden") continue;
+    if (options.status && status !== options.status) continue;
+    const starter = byText.get(normalized);
+    const details = practiceDetails.get(row?.expression_id ?? item.expression.id);
     words.push({
-      expression: item.expression,
-      entries: item.entries,
-      nextPracticeLabel: item.nextPracticeLabel,
-      due: item.due,
-      status: row ? (row.status as WordStatus) : statusForSaved(item.expression.familiarity),
-      source: (row?.source as LearningWordSource | undefined) ?? "saved",
-      expressionId: item.expression.id,
-      activeProgress: learningWordProgress(acceptedUses.get(normalized) ?? 0),
+      word: {
+        expression: item.expression,
+        entries: item.entries,
+        nextPracticeLabel: item.nextPracticeLabel,
+        due: item.due,
+        status,
+        source: (row?.source as LearningWordSource | undefined) ?? "saved",
+        expressionId: item.expression.id,
+        activeProgress: learningWordProgress(acceptedUses.get(normalized) ?? 0),
+        translation: details?.translation || starter?.translation || null,
+        example: details?.example || starter?.example || null,
+      },
+      addedAt: createdAtByExpression.get(item.expression.id) ?? row?.created_at ?? "",
     });
   }
 
-  const byText = starterSet().byText;
   for (const row of progress) {
-    if (shown.has(row.normalized) || row.status === "hidden") continue;
+    if (shown.has(row.normalized)) continue;
     shown.add(row.normalized);
     const nextAt = row.next_at === null ? null : new Date(row.next_at);
     const status = row.status as WordStatus;
+    if (status === "hidden" && options.status !== "hidden") continue;
+    if (options.status && status !== options.status) continue;
+    const starter = byText.get(row.normalized);
+    const details = practiceDetails.get(row.expression_id);
     words.push({
-      expression: {
-        id: row.expression_id,
-        text: row.text,
-        meaning: byText.get(row.normalized)?.definition ?? "A word from your practice.",
-        ipa: null,
-        familiarity: familiarityForStatus(status),
+      word: {
+        expression: {
+          id: row.expression_id,
+          text: row.text,
+          meaning: starter?.definition ?? "A word from your practice.",
+          ipa: null,
+          familiarity: familiarityForStatus(status),
+        },
+        entries: [],
+        nextPracticeLabel: nextAt ? nextPracticeLabel(nextAt, now) : null,
+        due: nextAt === null || nextAt.getTime() <= now.getTime(),
+        status,
+        source: row.source as LearningWordSource,
+        expressionId: null,
+        activeProgress: learningWordProgress(acceptedUses.get(row.normalized) ?? 0),
+        translation: details?.translation || starter?.translation || null,
+        example: details?.example || starter?.example || null,
       },
-      entries: [],
-      nextPracticeLabel: nextAt ? nextPracticeLabel(nextAt, now) : null,
-      due: nextAt === null || nextAt.getTime() <= now.getTime(),
-      status,
-      source: row.source as LearningWordSource,
-      expressionId: null,
-      activeProgress: learningWordProgress(acceptedUses.get(row.normalized) ?? 0),
+      addedAt: row.created_at,
     });
   }
 
-  const statusOrder: Record<WordStatus, number> = { ready: 0, learning: 1, active: 2, hidden: 3 };
-  words.sort(
-    (a, b) =>
-      Number(b.due) - Number(a.due) ||
-      statusOrder[a.status] - statusOrder[b.status] ||
-      a.expression.text.localeCompare(b.expression.text),
-  );
-  return { words };
+  const search = options.search.trim().toLocaleLowerCase("en");
+  const matches = words.filter(({ word }) => {
+    if (!search) return true;
+    return [word.expression.text, word.expression.meaning, word.translation ?? "", word.example ?? ""]
+      .some((value) => value.toLocaleLowerCase("en").includes(search));
+  });
+  matches.sort((a, b) => {
+    if (search) {
+      const rank = searchRank(a.word, search) - searchRank(b.word, search);
+      if (rank !== 0) return rank;
+    }
+    if (options.sort === "alpha") return alphaCompare(a.word, b.word);
+    if (options.sort === "status") {
+      return STATUS_ORDER[a.word.status] - STATUS_ORDER[b.word.status] || alphaCompare(a.word, b.word);
+    }
+    const recent = Date.parse(b.addedAt) - Date.parse(a.addedAt);
+    return (Number.isFinite(recent) ? recent : 0) || alphaCompare(a.word, b.word);
+  });
+  return { words: matches.map(({ word }) => word) };
 }

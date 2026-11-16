@@ -29,7 +29,7 @@ describe("My words section", () => {
     expect(metadata.title).toBe("My words");
   });
 
-  it("shows one explanation and one progress line per word", () => {
+  it("renders calm list rows with one progress line and collapsed explanations", () => {
     const items: LearningWord[] = [0, 1, 2].map((acceptedUses, index) => ({
       expression: {
         id: `word-${index}`,
@@ -49,14 +49,19 @@ describe("My words section", () => {
     }));
     const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items }));
     expect(html.split(ACTIVE_RULE)).toHaveLength(2);
+    expect(html).toContain('for="my-words-search"');
+    expect(html).toContain('for="my-words-sort"');
+    expect(html).toContain('aria-label="Filter words by state"');
     expect(html).toContain("0 of 2");
     expect(html).toContain("1 of 2");
     expect(html).toContain("2 of 2");
-    expect(html).toContain("Used on your own in speech");
+    expect(html.match(/aria-expanded="false"/g)).toHaveLength(3);
+    expect(html).not.toContain("Used on your own in speech");
+    expect(html).not.toContain('rounded-card');
   });
 
   it("keeps the explanation on the empty state", () => {
     const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items: [] }));
-    expect(html.split(ACTIVE_RULE)).toHaveLength(2);
+    expect(html.split(ACTIVE_RULE)).toHaveLength(3);
   });
 });

@@ -16,8 +16,8 @@ installApp();
 
 const NOW = new Date("2026-11-04T09:00:00.000Z");
 
-function get() {
-  return wordsRoute();
+function get(query = "") {
+  return wordsRoute(new Request(`http://localhost/api/words${query}`));
 }
 
 function seedProgress(
@@ -75,6 +75,26 @@ function seedUse(
   ).run(newId(), learnerId, expressionId, kind, new Date(at).toISOString(), documentId);
 }
 
+function seedSavedPracticeDetailsWithDistinctEngineId(learnerId: string, text: string) {
+  const saved = seedExpression(learnerId, { text, meaning: "a stored meaning" });
+  const engineWordId = newId();
+  const createdAt = NOW.toISOString();
+  db().prepare(`INSERT INTO word_progress
+    (expression_id, learner_id, text, normalized, source, status, band, rung, created_at, updated_at)
+    VALUES (?, ?, ?, ?, 'starter', 'learning', 'common', 1, ?, ?)`)
+    .run(engineWordId, learnerId, text, normalizeWord(text), createdAt, createdAt);
+  db().prepare(`INSERT INTO practice_word_data
+    (learner_id, expression_id, translation, source, updated_at)
+    VALUES (?, ?, ?, 'model', ?)`)
+    .run(learnerId, engineWordId, "Saved translation", createdAt);
+  db().prepare(`INSERT INTO practice_exercise_pool
+    (id, learner_id, expression_id, rung, sentence, sentence_hash, prompt, options_json, answer, hint, example, created_at)
+    VALUES (?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?)`)
+    .run(newId(), learnerId, engineWordId, "We used the expression in a saved example.", "distinct-id-hash",
+      "Choose the meaning", text, "Think about the situation", "Saved example sentence.", createdAt);
+  return { saved, engineWordId };
+}
+
 describe("GET /api/words", () => {
   it("combines saved expressions with word check progress", async () => {
     const learner = login("pilot").learner.id;
@@ -95,6 +115,8 @@ describe("GET /api/words", () => {
     expect(saved).toMatchObject({ source: "saved" });
     expect(saved?.expressionId).toBeTruthy();
     expect(saved?.expression.meaning).toBe("to find a solution");
+    expect(saved?.example).toBeTruthy();
+    expect(saved).toHaveProperty("translation");
   });
 
   it("shows each word once, preferring the saved expression", async () => {
@@ -114,6 +136,52 @@ describe("GET /api/words", () => {
     expect(matches[0]).toMatchObject({ source: "word_check" });
     expect(matches[0].expression.meaning).toBe("saved meaning");
     expect(matches[0].expressionId).toBeTruthy();
+  });
+
+  it("returns the learner's saved practice translation and example", async () => {
+    const learner = login("pilot").learner.id;
+    const saved = seedExpression(learner, { text: "custom expression", meaning: "a stored meaning" });
+    const createdAt = NOW.toISOString();
+    db().prepare(`INSERT INTO word_progress
+      (expression_id, learner_id, text, normalized, source, status, band, rung, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'saved', 'learning', 'common', 1, ?, ?)`)
+      .run(saved.expressionId, learner, "custom expression", normalizeWord("custom expression"), createdAt, createdAt);
+    db().prepare(`INSERT INTO practice_word_data
+      (learner_id, expression_id, translation, source, updated_at)
+      VALUES (?, ?, ?, 'model', ?)`)
+      .run(learner, saved.expressionId, "Saved translation", createdAt);
+    db().prepare(`INSERT INTO practice_exercise_pool
+      (id, learner_id, expression_id, rung, sentence, sentence_hash, prompt, options_json, answer, hint, example, created_at)
+      VALUES (?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?)`)
+      .run(newId(), learner, saved.expressionId, "We used the expression in a saved example.", "test-hash",
+        "Choose the meaning", "custom expression", "Think about the situation", "Saved example sentence.", createdAt);
+
+    const body = WordsResponse.parse(await (await get()).json());
+    expect(body.words).toContainEqual(expect.objectContaining({
+      expressionId: saved.expressionId,
+      translation: "Saved translation",
+      example: "Saved example sentence.",
+    }));
+  });
+
+  it("finds a saved translation when the engine word has a different ID", async () => {
+    const learner = login("pilot").learner.id;
+    const { saved, engineWordId } = seedSavedPracticeDetailsWithDistinctEngineId(learner, "translation test phrase");
+
+    expect(engineWordId).not.toBe(saved.expressionId);
+    const body = WordsResponse.parse(await (await get()).json());
+    const word = body.words.find((entry) => entry.expression.text === "translation test phrase");
+    expect(word).toMatchObject({ expressionId: saved.expressionId, translation: "Saved translation" });
+  });
+
+  it("finds a saved example when the engine word has a different ID", async () => {
+    const learner = login("pilot").learner.id;
+    const { saved, engineWordId } = seedSavedPracticeDetailsWithDistinctEngineId(learner, "example test phrase");
+
+    expect(engineWordId).not.toBe(saved.expressionId);
+    const body = WordsResponse.parse(await (await get()).json());
+    const word = body.words.find((entry) => entry.expression.text === "example test phrase");
+    expect(word).toMatchObject({ expressionId: saved.expressionId, example: "Saved example sentence." });
   });
 
   it("never invents active for a saved word the learner already uses", async () => {
@@ -148,6 +216,32 @@ describe("GET /api/words", () => {
     expect(texts).toContain("visible");
     expect(texts).not.toContain("buried");
     expect(texts).not.toContain("tucked away");
+  });
+
+  it("searches by meaning and sorts or filters the learner's words", async () => {
+    const learner = login("pilot").learner.id;
+    seedExpression(learner, { text: "zebra", meaning: "an alpha animal" });
+    seedExpression(learner, { text: "alpha", meaning: "a first option" });
+    seedProgress(learner, { text: "ready item", status: "ready" });
+    seedProgress(learner, { text: "hidden item", status: "hidden" });
+
+    const searched = WordsResponse.parse(await (await get("?search=alpha&sort=alpha")).json());
+    expect(searched.words.map((word) => word.expression.text)).toEqual(["alpha", "zebra"]);
+
+    const byState = WordsResponse.parse(await (await get("?status=ready&sort=status")).json());
+    expect(byState.words.map((word) => word.expression.text)).toEqual(["ready item"]);
+
+    const hidden = WordsResponse.parse(await (await get("?status=hidden")).json());
+    expect(hidden.words.map((word) => word.expression.text)).toEqual(["hidden item"]);
+
+    const alphabetical = WordsResponse.parse(await (await get("?sort=alpha")).json());
+    expect(alphabetical.words.map((word) => word.expression.text)).toEqual(["alpha", "ready item", "zebra"]);
+  });
+
+  it("rejects unknown word-list query values", async () => {
+    login("pilot");
+    expect((await get("?sort=unknown")).status).toBe(400);
+    expect((await get("?status=all")).status).toBe(400);
   });
 
   it("isolates learners and never mutates on read", async () => {

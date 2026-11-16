@@ -251,8 +251,13 @@ export function listExpressions() {
 }
 
 // Saved expressions and practice words together, for My words.
-export function listWords() {
-  return call("/api/words", { method: "GET" }, WordsResponse);
+export function listWords(query: { search?: string; status?: "learning" | "ready" | "active" | "hidden"; sort?: "recent" | "alpha" | "status" } = {}) {
+  const params = new URLSearchParams();
+  if (query.search?.trim()) params.set("search", query.search.trim());
+  if (query.status) params.set("status", query.status);
+  if (query.sort && query.sort !== "recent") params.set("sort", query.sort);
+  const suffix = params.size ? `?${params.toString()}` : "";
+  return call(`/api/words${suffix}`, { method: "GET" }, WordsResponse);
 }
 
 export function learnExpressions(text: string, requestId: string = newRequestId()) {
