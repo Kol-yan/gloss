@@ -159,6 +159,19 @@ describe("precision of spelling suggestions", () => {
     expect(mapLints(text, [word(text, "wrold", "blood", { candidates: ["blood", "flood"] })])).toHaveLength(0);
   });
 
+  it("offers up to three closest spelling candidates and keeps ties in engine order", () => {
+    const text = "A wrd apart.";
+    const [suggestion] = mapLints(text, [word(text, "wrd", "ward", { candidates: ["ward", "wed", "word", "wood"] })]);
+    expect(suggestion.replacement).toBe("ward");
+    expect(suggestion.candidates).toEqual(["ward", "wed", "word"]);
+    expect(suggestion.candidates).toContain("word");
+  });
+
+  it("skips spelling already present in the personal dictionary", () => {
+    const text = "A wrd apart.";
+    expect(mapLints(text, [word(text, "wrd", "word", { candidates: ["word"] })], ["wrd"])).toEqual([]);
+  });
+
   it("uses the first candidate that looks like the word, not just the first one", () => {
     const text = "A wrold apart.";
     const [s] = mapLints(text, [word(text, "wrold", "blood", { candidates: ["blood", "world"] })]);
@@ -196,12 +209,19 @@ describe("Harper integration", () => {
     await linter.dispose();
   }, 60_000);
 
-  it("leaves spelling to the later stages", async () => {
+  it("reports spelling from the local checker", async () => {
     const { binaryInlined } = await import("harper.js/binaryInlined");
     const linter = await createLinter(binaryInlined);
-    const text = normalizeText("I recieved the mail, but unfortunatelly it was late.");
-    expect(await collectLints(linter, text)).toEqual([]);
-    expect(await linter.getLintConfig()).toMatchObject({ SpellCheck: false });
+    const text = normalizeText("I recieved the mail, but somthing was wrtten.");
+    const lints = await collectLints(linter, text);
+    const suggestions = mapLints(text, lints);
+    expect(await linter.getLintConfig()).toMatchObject({ SpellCheck: true });
+    expect(lints.filter((lint) => lint.kind === "Spelling").map((lint) => lint.problem)).toEqual(
+      expect.arrayContaining(["recieved", "somthing", "wrtten"]),
+    );
+    expect(suggestions.filter((suggestion) => suggestion.candidates).map((suggestion) => suggestion.replacement)).toEqual(
+      expect.arrayContaining(["received", "something", "written"]),
+    );
     await linter.dispose();
   }, 60_000);
 
@@ -214,13 +234,14 @@ describe("Harper integration", () => {
     expect(gluedSuggestions).toHaveLength(1);
     expect(gluedSuggestions[0]).toMatchObject({ original: "Enor,ous", replacement: "Enor, ous", start: 0, end: 8 });
 
-    const paragraph = normalizeText("I recieve the mail yesterday,and it was unfortunatelly late. We goed home. Enor,ous help.");
+    const paragraph = normalizeText("I recieve the mail yesterday,and it was late. We goed home. Enor,ous help.");
     const found = mapLints(paragraph, await collectLints(linter, paragraph));
     const pairs = found.map((s) => `${s.original}>${s.replacement}`);
     expect(pairs.some((p) => p.startsWith("goed>"))).toBe(true);
+    expect(pairs).toContain("recieve>receive");
     expect(pairs).toContain("yesterday,and>yesterday, and");
     expect(pairs).toContain("Enor,ous>Enor, ous");
-    expect(pairs.some((p) => p.startsWith("recieve>") || p.startsWith("unfortunatelly>"))).toBe(false);
+    expect(pairs).toContain("recieve>receive");
     expect(pairs.some((p) => p.includes("Enos") || p.includes("opus"))).toBe(false);
     expect(found.every((s) => canApply(paragraph, s))).toBe(true);
     await linter.dispose();

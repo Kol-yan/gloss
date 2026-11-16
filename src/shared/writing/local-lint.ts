@@ -91,6 +91,8 @@ function tidyMessage(message: string): string {
 const GLUE = new Set([",", ";", ":", "!", "?"]);
 const LETTER = /\p{L}/u;
 const WORD_CHAR = /[\p{L}\p{N}_'’]/u;
+const TOKEN_CHAR = /[\p{L}\p{N}_@#./\\:'’\-]/u;
+const CHAT_ABBREVIATIONS = new Set(["thx", "btw", "pls", "idk", "lol", "omg", "imo"]);
 
 function isLetter(ch: string | undefined): boolean {
   return ch !== undefined && LETTER.test(ch);
@@ -136,11 +138,64 @@ export function looksLikeFix(word: string, candidate: string): boolean {
 
 type Candidate = { start: number; end: number; original: string; replacement: string };
 
-// The first spelling candidate that resembles the word, or null when none does.
-function pickSpelling(lint: RawLint, original: string): string | null {
+function preserveCase(original: string, candidate: string): string {
+  if (original.toLocaleUpperCase("en") === original && original.toLocaleLowerCase("en") !== original) {
+    return candidate.toLocaleUpperCase("en");
+  }
+  if (/^\p{Lu}\p{Ll}+$/u.test(original)) {
+    return candidate.length > 0 ? candidate[0].toLocaleUpperCase("en") + candidate.slice(1) : candidate;
+  }
+  return candidate;
+}
+
+// The closest three replacement candidates, in stable best-first order.
+function pickSpelling(lint: RawLint, original: string): string[] {
   const offered = lint.candidates?.length ? lint.candidates : lint.fix?.type === "replace" ? [lint.fix.text] : [];
-  if (offered.length === 0) return lint.fix?.type === "replace" ? lint.fix.text : null;
-  return offered.find((candidate) => looksLikeFix(original, candidate)) ?? null;
+  return [...new Set(offered)]
+    .map((candidate, index) => ({ candidate, index, distance: editDistance(original.toLocaleLowerCase("en"), candidate.toLocaleLowerCase("en")) }))
+    .filter(({ candidate }) => looksLikeFix(original, candidate))
+    .sort((a, b) => a.distance - b.distance || a.index - b.index)
+    .slice(0, 3)
+    .map(({ candidate }) => preserveCase(original, candidate));
+}
+
+function isSentenceInitial(text: string, start: number): boolean {
+  const previous = text.slice(0, start).trimEnd().replace(/["'”’)}\]]+$/u, "").trimEnd();
+  return previous.length === 0 || /[.!?]\s*$/u.test(previous);
+}
+
+function tokenAround(text: string, start: number, end: number): string {
+  let from = start;
+  let to = end;
+  while (from > 0 && TOKEN_CHAR.test(text[from - 1])) from--;
+  while (to < text.length && TOKEN_CHAR.test(text[to])) to++;
+  return text.slice(from, to);
+}
+
+function ignoredByStructure(token: string): boolean {
+  return /\d|[_@#/:\\]/u.test(token)
+    || /\p{L}[.'’\-]\p{L}/u.test(token)
+    || /\p{Ll}\p{Lu}/u.test(token);
+}
+
+function ignoredByDictionary(original: string, words: readonly string[]): boolean {
+  const word = original.normalize("NFC").toLocaleLowerCase("en");
+  return words.some((entry) => typeof entry === "string" && entry.normalize("NFC").trim().toLocaleLowerCase("en") === word);
+}
+
+function ignoreSpelling(text: string, start: number, end: number, original: string, dictionaryWords: readonly string[]): boolean {
+  if (Array.from(original).length <= 2 || ignoredByDictionary(original, dictionaryWords)) return true;
+  if (original.toLocaleUpperCase("en") === original && original.toLocaleLowerCase("en") !== original) return true;
+  if (CHAT_ABBREVIATIONS.has(original.toLocaleLowerCase("en"))) return true;
+  if (ignoredByStructure(tokenAround(text, start, end))) return true;
+
+  const hasUppercase = original[0] !== original[0]?.toLocaleLowerCase("en");
+  if (!hasUppercase) return false;
+  if (!isSentenceInitial(text, start)) return true;
+
+  // A capitalized word followed by a comma at the start of a sentence is a
+  // common form of address; do not guess at the learner's name.
+  return /^\s*,\s*\p{Ll}/u.test(text.slice(end));
 }
 
 // A missing space after a comma between two words is reported on the comma
@@ -169,22 +224,27 @@ function widenGluedSpacing(text: string, c: Candidate): Candidate {
   };
 }
 
-export function mapLints(text: string, lints: RawLint[]): Suggestion[] {
+export function mapLints(text: string, lints: RawLint[], dictionaryWords: readonly string[] = []): Suggestion[] {
   const result: Suggestion[] = [];
   for (const lint of lints) {
-    if (!lint.fix) continue;
+    if (lint.kind !== "Spelling" && !lint.fix) continue;
     const span = resolveSpan(text, lint);
     if (!span) continue;
     const original = text.slice(span.start, span.end);
     let replacement =
-      lint.fix.type === "replace" ? lint.fix.text : lint.fix.type === "remove" ? "" : original + lint.fix.text;
+      lint.fix?.type === "replace" ? lint.fix.text : lint.fix?.type === "remove" ? "" : lint.fix?.type === "insert_after" ? original + lint.fix.text : "";
+    let candidates: string[] | undefined;
     if (lint.kind === "Spelling") {
       // Harper guesses wildly at words glued to punctuation or at unknown
       // strings; a wrong-looking card teaches nothing.
       if (gluedToPunctuation(text, span.start, span.end)) continue;
-      const picked = pickSpelling(lint, original);
-      if (picked === null) continue;
-      replacement = picked;
+      if (ignoreSpelling(text, span.start, span.end, original, dictionaryWords)) continue;
+      candidates = pickSpelling(lint, original);
+      if (candidates.length === 0) continue;
+      const initialCapital = original[0] !== original[0]?.toLocaleLowerCase("en") && isSentenceInitial(text, span.start);
+      if (initialCapital) candidates = candidates.filter((candidate) => editDistance(original.toLocaleLowerCase("en"), candidate.toLocaleLowerCase("en")) <= 1);
+      if (candidates.length === 0) continue;
+      replacement = candidates[0];
     }
     if (replacement === original) continue;
     const c = widenGluedSpacing(text, { ...span, original, replacement });
@@ -196,6 +256,7 @@ export function mapLints(text: string, lints: RawLint[]): Suggestion[] {
       end: c.end,
       original: c.original,
       replacement: c.replacement,
+      ...(candidates ? { candidates } : {}),
       reason: tidyMessage(lint.message),
       meaningChange: touchesMeaning(c.original, c.replacement),
       meaning: null,
