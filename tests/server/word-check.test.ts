@@ -365,16 +365,11 @@ describe("recordWordCheckAnswers", () => {
 
   it("derives the measured level from durable answers and refines it on a later round", () => {
     const { learner, round, db } = setup();
-    // Eight "use" at B2 (level 2 + 1 = 3) and eight "know but don't use" at
-    // B1 (1 + 0 = 1) average to 2.0: B2.
-    const lower = round.entries.slice(8, 16);
-    const upper = round.entries.slice(16);
+    // "use" at B2 scores 3, "use" at B1 scores 2 and "use" at A2 scores 1; the
+    // mean over the mixed round sits just above 2.0: B2.
     const result = recordWordCheckAnswers(
       learner,
-      [
-        ...lower.map((entry) => ({ id: entry.id, answer: "know_unused" as const })),
-        ...upper.map((entry) => ({ id: entry.id, answer: "use" as const })),
-      ],
+      round.entries.map((entry) => ({ id: entry.id, answer: "use" as const })),
       { db, now: NOW },
     );
     expect(result.level).toBe("B2");
@@ -614,3 +609,41 @@ describe("roundLevels", () => {
   });
 });
 
+
+describe("word check order and mix", () => {
+  function pickFor(choice: "elementary" | "intermediate" | "advanced" | "proficient", learnerId: string | null = null) {
+    temp ??= createTempDb();
+    const learner = learnerId ?? insertLearner(temp.db, "pilot", `Newcomer ${choice}`);
+    recordChosenLevel(learner, choice, { db: temp.db });
+    return pickWordCheckEntries(learner, { db: temp.db, now: NOW });
+  }
+
+  it("does not walk the level alphabetically: a round mixes topics and kinds", () => {
+    const byText = starterSet().byText;
+    for (let index = 0; index < 10; index += 1) {
+      const round = pickFor("intermediate");
+      const texts = round.entries.map((entry) => entry.text);
+      expect(texts).not.toEqual([...texts].sort());
+      const entries = texts.map((text) => byText.get(text.toLowerCase())!);
+      expect(new Set(entries.map((entry) => entry.tags[0])).size).toBeGreaterThanOrEqual(5);
+      expect(entries.some((entry) => entry.text.includes(" "))).toBe(true);
+      expect(entries.some((entry) => !entry.text.includes(" "))).toBe(true);
+      expect(new Set(texts.map((text) => text[0])).size).toBeGreaterThanOrEqual(8);
+    }
+  });
+
+  it("serves two different learners different rounds with the same level choice", () => {
+    const first = pickFor("intermediate", null);
+    const second = pickFor("intermediate", null);
+    const firstTexts = new Set(first.entries.map((entry) => entry.text));
+    const shared = second.entries.filter((entry) => firstTexts.has(entry.text)).length;
+    expect(shared).toBeLessThan(WORD_CHECK_SIZE);
+    expect(second.entries.map((entry) => entry.text)).not.toEqual(first.entries.map((entry) => entry.text));
+  });
+
+  it("interleaves the levels in the served order", () => {
+    const round = pickFor("intermediate");
+    const levels = round.entries.slice(0, 6).map((entry) => entry.level);
+    expect(new Set(levels).size).toBeGreaterThan(1);
+  });
+});

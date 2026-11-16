@@ -1,12 +1,11 @@
 // Word check: the onboarding step that finds where the learner's passive
 // vocabulary ends and the edge to active use begins.
 //
-// One round is 24 curated starter entries picked around the learner's level:
-// eight at the level below, eight at the level and eight above, so the answers
-// reveal both the words the learner already uses and the words they have not
-// met. The rounds are persisted per learner, which lets the POST map the ids
-// the page sends back to entry texts, keeps "I use it" words out of later
-// rounds and makes a repeated POST idempotent.
+// One round is 24 curated starter entries picked around the learner's level.
+// Frequent entries come first, with topics and kinds mixed in a stable order
+// seeded by the learner id. Persisted rounds preserve that order on reload,
+// map submitted ids to the served texts and keep answered words out of later
+// rounds.
 //
 // Nothing here calls a model and nothing is shared between learners.
 
@@ -19,7 +18,7 @@ import { starterSet } from "../starter";
 import type { StarterEntry } from "../starter/entries";
 import { entryRung, estimateBand, normalizeWord, wordCheckOutcome } from "../priority/intake";
 import { DEFAULT_LEVEL, WORD_CHECK_ANSWER_WEIGHTS, WORD_CHECK_PER_LEVEL, WORD_CHECK_SIZE } from "../priority/settings";
-import type { CefrLevel as StarterLevel } from "../starter/entries";
+import type { CefrLevel as StarterLevel, FrequencyBand } from "../starter/entries";
 
 // The Word check answers, from the shared contract.
 export type WordCheckAnswer = "use" | "know_unused" | "not_sure" | "new";
@@ -105,23 +104,59 @@ export function roundLevels(level: CefrLevel): { level: CefrLevel; share: number
   ];
 }
 
-interface History {
-  shows: number;
-  lastShown: string | null;
+// Usefulness order for one learner. A more frequent band comes first. Inside a
+// band the entries are dealt out by queue, where a queue is a main topic and a
+// kind (word or expression), so the first entries of a band mix topics and
+// kinds. The queues are visited in an order seeded by the learner id, and the
+// entries inside each queue are seeded too. Same learner, same order; another
+// learner gets another order.
+const BAND_RANK: Record<FrequencyBand, number> = { core: 0, common: 1, uncommon: 2, rare: 3 };
+
+// FNV-1a over the seed and the value. Stable across runs and processes.
+export function seededHash(seed: string, value: string): number {
+  let hash = 0x811c9dc5;
+  for (const char of `${seed}\u0000${value}`) {
+    hash ^= char.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
 }
 
-// Fewest shows first, then the longest not shown, then alphabetical for a
-// stable order.
-function orderCandidates(entries: StarterEntry[], history: Map<string, History>): StarterEntry[] {
-  return [...entries].sort((a, b) => {
-    const first = history.get(normalizeWord(a.text)) ?? { shows: 0, lastShown: null };
-    const second = history.get(normalizeWord(b.text)) ?? { shows: 0, lastShown: null };
-    if (first.shows !== second.shows) return first.shows - second.shows;
-    if (first.lastShown !== second.lastShown) {
-      return (first.lastShown ?? "") < (second.lastShown ?? "") ? -1 : 1;
+function queueKey(entry: StarterEntry): string {
+  return `${entry.tags[0]}|${entry.text.includes(" ") ? "expression" : "word"}`;
+}
+
+export function usefulnessOrder(entries: readonly StarterEntry[], learnerId: string): StarterEntry[] {
+  const turns = new Map<string, number>();
+  const ranked = [...entries]
+    .sort((a, b) => seededHash(learnerId, a.text) - seededHash(learnerId, b.text))
+    .map((entry) => {
+      const slot = `${entry.band}|${queueKey(entry)}`;
+      const turn = turns.get(slot) ?? 0;
+      turns.set(slot, turn + 1);
+      return {
+        entry,
+        band: BAND_RANK[entry.band],
+        turn,
+        queue: seededHash(learnerId, queueKey(entry)),
+        text: seededHash(learnerId, entry.text),
+      };
+    });
+  ranked.sort((a, b) => a.band - b.band || a.turn - b.turn || a.queue - b.queue || a.text - b.text);
+  return ranked.map((item) => item.entry);
+}
+
+// Interleave per-level picks so the served order mixes levels: the most useful
+// pick of each level first, then the second of each, and so on.
+function interleave(picks: StarterEntry[][]): StarterEntry[] {
+  const served: StarterEntry[] = [];
+  const longest = Math.max(0, ...picks.map((list) => list.length));
+  for (let index = 0; index < longest; index += 1) {
+    for (const list of picks) {
+      if (index < list.length) served.push(list[index]);
     }
-    return a.text < b.text ? -1 : 1;
-  });
+  }
+  return served;
 }
 
 // Read today's served round without creating one. The onboarding page uses this
@@ -178,29 +213,19 @@ export function pickWordCheckEntries(
     .all(learnerId) as unknown as { normalized: string }[]) {
     taken.add(row.normalized);
   }
-  const history = readHistory(db, learnerId);
-  const picked: StarterEntry[] = [];
   const pool = starterSet().entries;
-  // An explicit choice from the Level step is the starting point: the round is
-  // built around it. No choice yet reads the stored estimate, which with no
-  // answers is DEFAULT_LEVEL.
-  for (const { level: rung, share } of roundLevels(level ?? DEFAULT_LEVEL)) {
-    const candidates = orderCandidates(
+  const picks = roundLevels(level ?? DEFAULT_LEVEL).map(({ level: rung, share }) => {
+    const chosen = usefulnessOrder(
       pool.filter((entry) => entry.level === rung && !taken.has(normalizeWord(entry.text))),
-      history,
-    );
-    for (const entry of candidates.slice(0, share)) {
-      picked.push(entry);
-      taken.add(normalizeWord(entry.text));
-    }
-  }
-  // A level can run short after a long history; fill from every remaining
-  // entry in the learned order so a round is still 24 entries when the set
-  // allows it.
+      learnerId,
+    ).slice(0, share);
+    for (const entry of chosen) taken.add(normalizeWord(entry.text));
+    return chosen;
+  });
+  const picked = interleave(picks);
   if (picked.length < WORD_CHECK_SIZE) {
-    const rest = orderCandidates(pool.filter((entry) => !taken.has(normalizeWord(entry.text))), history);
-    for (const entry of rest) {
-      if (picked.length >= WORD_CHECK_SIZE) break;
+    const rest = usefulnessOrder(pool.filter((entry) => !taken.has(normalizeWord(entry.text))), learnerId);
+    for (const entry of rest.slice(0, WORD_CHECK_SIZE - picked.length)) {
       picked.push(entry);
       taken.add(normalizeWord(entry.text));
     }
@@ -280,18 +305,6 @@ function readChosenLevel(db: DatabaseSync, learnerId: string): CefrLevel | null 
 function measuredLevelFromEvidence(db: DatabaseSync, learnerId: string): CefrLevel | null {
   const answers = readAnswered(db, learnerId);
   return answers.length ? estimateLevel(answers) : null;
-}
-
-function readHistory(db: DatabaseSync, learnerId: string): Map<string, History> {
-  const rows = db
-    .prepare(
-      `SELECT text, COUNT(*) AS shows, MAX(last_shown_on) AS last_shown
-       FROM word_check_entries WHERE learner_id = ? GROUP BY text`,
-    )
-    .all(learnerId) as unknown as { text: string; shows: number; last_shown: string | null }[];
-  const map = new Map<string, History>();
-  for (const row of rows) map.set(normalizeWord(row.text), { shows: row.shows, lastShown: row.last_shown });
-  return map;
 }
 
 // Store the level chosen on the Level step. It is the starting point for the
