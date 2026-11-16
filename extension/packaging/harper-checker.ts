@@ -9,20 +9,29 @@ const MAX_LOCAL_CHECK_LENGTH = 6_000;
 const MAX_FIELD_ID_LENGTH = 256;
 const MAX_QUEUED_CHECKS = 20;
 
-export type LocalCheckRequest = { type: "local-check"; fieldId: string; text: string };
+export type LocalCheckRequest = { type: "local-check"; fieldId: string; text: string; dictionaryWords?: unknown };
 export type LocalCheckReply =
   | { ok: true; fieldId: string; text: string; suggestions: Suggestion[] }
   | { ok: false; fieldId?: string; error: "invalid" | "busy" | "unavailable" };
 
 type Linter = Awaited<ReturnType<typeof createLinter>>;
-type RunLints = (linter: Linter, text: string) => Promise<Suggestion[]>;
+type RunLints = (linter: Linter, text: string, dictionaryWords: readonly string[]) => Promise<Suggestion[]>;
+
+function checkedDictionaryWords(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value
+    .filter((word): word is string => typeof word === "string" && word.length <= 64)
+    .map((word) => word.trim().normalize("NFC").toLocaleLowerCase("en"))
+    .filter(Boolean))]
+    .slice(0, 5000);
+}
 
 // One initialization promise per extension service-worker runtime. Chrome may
 // stop the worker at any time; importing this module in the next runtime starts
 // a fresh singleton instead of keeping process state outside MV3's lifecycle.
 export function createHarperChecker(
   initialize: () => Promise<Linter> = () => createLinter(binary),
-  runLints: RunLints = async (linter, text) => mapLints(text, await collectLints(linter, text)),
+  runLints: RunLints = async (linter, text, dictionaryWords) => mapLints(text, await collectLints(linter, text), dictionaryWords),
 ) {
   let initializationCount = 0;
   const getLinter = createLazySingleton(() => {
@@ -40,13 +49,14 @@ export function createHarperChecker(
     ) return Promise.resolve({ ok: false, error: "invalid", ...(typeof request?.fieldId === "string" ? { fieldId: request.fieldId } : {}) });
 
     const text = normalizeText(request.text);
+    const dictionaryWords = checkedDictionaryWords(request.dictionaryWords);
     if (!text.trim()) return Promise.resolve({ ok: true, fieldId: request.fieldId, text, suggestions: [] });
     if (pending >= MAX_QUEUED_CHECKS) return Promise.resolve({ ok: false, fieldId: request.fieldId, error: "busy" });
 
     pending += 1;
     const result = queue.then(async () => {
       try {
-        return { ok: true, fieldId: request.fieldId, text, suggestions: await runLints(await getLinter(), text) } as const;
+        return { ok: true, fieldId: request.fieldId, text, suggestions: await runLints(await getLinter(), text, dictionaryWords) } as const;
       } catch {
         // Device checking failed. The caller must report the local channel as
         // unavailable; it must never forward this text to a cloud checker.

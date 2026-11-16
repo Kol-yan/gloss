@@ -19,27 +19,27 @@ const OPINIONATED_RULES = [
   "Excellent",
 ];
 
-// Stage 0 covers grammar and punctuation only. Spelling is left to the sentence
-// detector and the cloud check, so the dictionary rule is switched off.
-const SPELLING_RULES = ["SpellCheck"];
+const REGIONAL_DIALECTS = [Dialect.British, Dialect.Canadian, Dialect.Australian];
+
+async function applyWritingConfig(linter: LocalLinter): Promise<void> {
+  const defaults = await linter.getDefaultLintConfig();
+  const config = { ...defaults };
+  for (const rule of OPINIONATED_RULES) if (rule in defaults) config[rule] = false;
+  if ("SpellCheck" in defaults) config.SpellCheck = true;
+  await linter.setLintConfig(config);
+}
 
 export async function createLinter(binary: ConstructorParameters<typeof LocalLinter>[0]["binary"]): Promise<LocalLinter> {
   const linter = new LocalLinter({ binary, dialect: Dialect.American });
   await linter.setup();
-  const defaults = await linter.getDefaultLintConfig();
-  const off: Record<string, boolean> = {};
-  for (const rule of [...OPINIONATED_RULES, ...SPELLING_RULES]) if (rule in defaults) off[rule] = false;
-  await linter.setLintConfig({ ...defaults, ...off });
+  await applyWritingConfig(linter);
   return linter;
 }
 
-export async function collectLints(linter: LocalLinter, text: string): Promise<RawLint[]> {
-  const groups = await linter.organizedLints(text, { language: "plaintext", dedup: true });
+function readLints(groups: Awaited<ReturnType<LocalLinter["organizedLints"]>>): RawLint[] {
   const result: RawLint[] = [];
   for (const [rule, lints] of Object.entries(groups)) {
     for (const lint of lints) {
-      // Belt and braces: a spelling lint from any other rule is not a Stage 0 concern.
-      if (lint.lint_kind() === "Spelling") continue;
       const span = lint.span();
       const offered = lint.suggestions();
       const first = offered[0];
@@ -65,5 +65,45 @@ export async function collectLints(linter: LocalLinter, text: string): Promise<R
       });
     }
   }
+  return result;
+}
+
+function spellingKey(lint: RawLint): string {
+  return `${lint.start}:${lint.end}:${lint.problem.toLocaleLowerCase("en")}`;
+}
+
+async function collectLintsInAmerican(linter: LocalLinter, text: string): Promise<RawLint[]> {
+  const groups = await linter.organizedLints(text, { language: "plaintext", dedup: true });
+  const american = readLints(groups);
+  const spelling = american.filter((lint) => lint.kind === "Spelling");
+  if (spelling.length === 0) return american;
+
+  const acceptedByRegionalDialect = new Set<string>();
+  try {
+    for (const dialect of REGIONAL_DIALECTS) {
+      await linter.setDialect(dialect);
+      await applyWritingConfig(linter);
+      const regionalGroups = await linter.organizedLints(text, { language: "plaintext", dedup: true });
+      const regionalSpelling = new Set(readLints(regionalGroups)
+        .filter((lint) => lint.kind === "Spelling")
+        .map(spellingKey));
+      for (const lint of spelling) {
+        if (!regionalSpelling.has(spellingKey(lint))) acceptedByRegionalDialect.add(spellingKey(lint));
+      }
+    }
+  } finally {
+    await linter.setDialect(Dialect.American);
+    await applyWritingConfig(linter);
+  }
+
+  return american.filter((lint) => lint.kind !== "Spelling" || !acceptedByRegionalDialect.has(spellingKey(lint)));
+}
+
+const lintQueues = new WeakMap<LocalLinter, Promise<void>>();
+
+export function collectLints(linter: LocalLinter, text: string): Promise<RawLint[]> {
+  const previous = lintQueues.get(linter) ?? Promise.resolve();
+  const result = previous.then(() => collectLintsInAmerican(linter, text));
+  lintQueues.set(linter, result.then(() => undefined, () => undefined));
   return result;
 }

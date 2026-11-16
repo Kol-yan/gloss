@@ -30,6 +30,8 @@ export const Suggestion = z.object({
   end: z.number().int().nonnegative(),
   original: z.string(),
   replacement: z.string(),
+  // Ordered local spelling alternatives; the first is the default replacement.
+  candidates: z.array(z.string()).max(3).optional(),
   reason: z.string(),
   // True when the edit touches numbers, names or negation. Such edits are
   // shown with a warning and are never applied in bulk.

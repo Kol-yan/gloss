@@ -21,7 +21,7 @@ export type ProofreadOutcome =
 export type CheckWithAi = (text: string) => Promise<ProofreadOutcome>;
 
 // In-browser rule checker. Returns suggestions with source "local".
-export type CheckLocal = (text: string) => Promise<Suggestion[]> | Suggestion[];
+export type CheckLocal = (text: string, dictionaryWords?: string[]) => Promise<Suggestion[]> | Suggestion[];
 
 // A span of the normalized text, as UTF-16 indices.
 export type SentenceRange = { start: number; end: number };

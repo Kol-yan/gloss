@@ -102,6 +102,18 @@ describe("editorReducer", () => {
     expect(canUndo(undone)).toBe(false);
   });
 
+  it("applies only a local spelling candidate and rejects a candidate that was not offered", () => {
+    const text = "A wrd apart.";
+    const spelling = suggest(text, "wrd", "word", { candidates: ["word", "ward", "wed"] });
+    const doc = createDoc(text, [spelling]);
+    const rejected = editorReducer(doc, { type: "apply", id: spelling.id, replacement: "world" });
+    expect(rejected).toBe(doc);
+    const applied = editorReducer(doc, { type: "apply", id: spelling.id, replacement: "ward" });
+    expect(applied.text).toBe("A ward apart.");
+    expect(applied.undo[0]?.applied[0]?.replacement).toBe("ward");
+    expect(editorReducer(applied, { type: "undo" }).text).toBe(text);
+  });
+
   it("undoes several applications in reverse order", () => {
     let doc = docWithBoth();
     doc = editorReducer(doc, { type: "apply", id: "s-recieve" });
@@ -157,8 +169,16 @@ describe("editorReducer", () => {
   it("shows a fix reported by both sources once, as the local one", () => {
     const doc = docWithBoth();
     const duplicate = suggest(TEXT, "recieve", "receive", { id: "ai-dup", source: "ai" });
-    const next = editorReducer(doc, { type: "receive", source: "ai", forText: TEXT, suggestions: [duplicate] });
+    let next = editorReducer(doc, { type: "receive", source: "ai", forText: TEXT, suggestions: [duplicate] });
     expect(next.suggestions.filter((s) => s.original === "recieve")).toHaveLength(1);
+    expect(next.suggestions.find((s) => s.original === "recieve")?.source).toBe("local");
+
+    next = editorReducer(next, {
+      type: "receive",
+      source: "local",
+      forText: TEXT,
+      suggestions: [suggest(TEXT, "recieve", "receive")],
+    });
     expect(next.suggestions.find((s) => s.original === "recieve")?.source).toBe("local");
   });
 

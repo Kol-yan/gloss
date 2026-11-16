@@ -60,7 +60,7 @@ export type EditorDoc = {
 export type EditorAction =
   | { type: "edit"; text: string }
   | { type: "replace"; text: string }
-  | { type: "apply"; id: string }
+  | { type: "apply"; id: string; replacement?: string }
   // Applies every safe fix (see planSafeFixes) as one step that one undo reverts.
   | { type: "applySafe" }
   | { type: "dismiss"; id: string }
@@ -183,7 +183,8 @@ function effectiveEdit(s: Suggestion): string {
   return `${s.start + prefix}:${s.end - suffix}:${s.replacement.slice(prefix, s.replacement.length - suffix)}`;
 }
 
-// The same fix reported by both sources is shown once, as the local one.
+// The same fix reported by both sources is shown once, as the local one. Local
+// precedence keeps the spelling suggestion available if a later cloud refresh omits it.
 function dedupe(all: Suggestion[]): Suggestion[] {
   const seen = new Map<string, Suggestion>();
   for (const s of all) {
@@ -260,8 +261,11 @@ function step(doc: EditorDoc, action: EditorAction): EditorDoc {
     }
 
     case "apply": {
-      const target = doc.suggestions.find((s) => s.id === action.id);
-      if (!target) return doc;
+      const found = doc.suggestions.find((s) => s.id === action.id);
+      if (!found) return doc;
+      if (action.replacement !== undefined
+        && (found.source !== "local" || !found.candidates?.includes(action.replacement))) return doc;
+      const target = action.replacement === undefined ? found : { ...found, replacement: action.replacement };
       const next = applyRange(doc.text, target);
       if (next === null) {
         return { ...doc, suggestions: doc.suggestions.filter((s) => s.id !== action.id) };
