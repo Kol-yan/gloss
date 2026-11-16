@@ -287,7 +287,10 @@
       return item;
     }
 
-    item.append(element("p", { class: `kind${suggestion.category === "style" ? " style" : ""}` }, suggestion.category === "style" ? "Style" : "Correction"));
+    const candidates = suggestion.source === "local" && Array.isArray(suggestion.candidates)
+      ? [...new Set(suggestion.candidates)].slice(0, 3)
+      : [];
+    item.append(element("p", { class: `kind${suggestion.category === "style" ? " style" : ""}` }, candidates.length ? "Spelling" : suggestion.category === "style" ? "Style" : "Correction"));
     const change = element("p", { class: "change" });
     if (suggestion.original) change.append(element("del", {}, suggestion.original), document.createTextNode(" → "));
     change.append(element("ins", {}, suggestion.replacement || "(remove)"));
@@ -295,13 +298,30 @@
     if (suggestion.reason) item.append(element("p", { class: "reason" }, suggestion.reason));
     if (suggestion.meaningChange) item.append(element("p", { class: "warning" }, "This change may alter your meaning. Check it before applying."));
     const actions = element("div", { class: "actions" });
-    const apply = element("button", { class: "action", type: "button" }, "Apply");
-    apply.addEventListener("mousedown", (event) => event.preventDefault());
-    apply.addEventListener("click", () => handlers.onApply?.(suggestion.id));
+    const applyButtons = candidates.length
+      ? candidates.map((candidate) => {
+        const button = element("button", { class: "action", type: "button", "aria-label": `Apply ${candidate}` }, candidate);
+        button.addEventListener("mousedown", (event) => event.preventDefault());
+        button.addEventListener("click", () => handlers.onApply?.(suggestion.id, candidate));
+        return button;
+      })
+      : [element("button", { class: "action", type: "button" }, "Apply")];
+    if (!candidates.length) {
+      applyButtons[0].addEventListener("mousedown", (event) => event.preventDefault());
+      applyButtons[0].addEventListener("click", () => handlers.onApply?.(suggestion.id));
+    }
+    if (candidates.length && typeof handlers.onAddToDictionary === "function") {
+      const add = element("button", { class: "action quiet", type: "button", "aria-label": `Add ${suggestion.original} to dictionary` }, "Add to dictionary");
+      add.addEventListener("mousedown", (event) => event.preventDefault());
+      add.addEventListener("click", () => handlers.onAddToDictionary?.(suggestion.id));
+      actions.append(...applyButtons, add);
+    } else {
+      actions.append(...applyButtons);
+    }
     const dismiss = element("button", { class: "action quiet", type: "button" }, "Dismiss");
     dismiss.addEventListener("mousedown", (event) => event.preventDefault());
     dismiss.addEventListener("click", () => handlers.onDismiss?.(suggestion.id));
-    actions.append(apply, dismiss);
+    actions.append(dismiss);
     item.append(actions);
     return item;
   }

@@ -42,7 +42,7 @@
     .card ins { text-decoration: none; font-weight: 700; color: #0b5a43; background: #e3f5ec; border-radius: 4px; padding: 0 3px; }
     .card .reason { color: #51656e; }
     .card .warn { color: #7a4708; background: #fbefd9; border-radius: 8px; padding: 4px 8px; }
-    .card .actions { display: flex; gap: 8px; }
+    .card .actions { display: flex; flex-wrap: wrap; gap: 8px; }
     .line { position: fixed; height: 2px; border-radius: 1px; pointer-events: none; background: #b8402a; }
     .line.style { background: #3b78b5; }
     @media (prefers-color-scheme: dark) {
@@ -215,9 +215,43 @@
     hideCard();
     const keepFocus = (event) => event.preventDefault();
     const style = suggestion.category === "style";
+    const candidates = suggestion.source === "local" && Array.isArray(suggestion.candidates)
+      ? [...new Set(suggestion.candidates)].slice(0, 3)
+      : [];
     const change = el("p", { className: "change" });
     if (suggestion.original) change.append(el("del", { text: suggestion.original }), " → ");
     change.append(el("ins", { text: suggestion.replacement || "(remove)" }));
+    const actions = el("div", { className: "actions" });
+    if (candidates.length) {
+      for (const candidate of candidates) {
+        actions.append(el("button", {
+          type: "button",
+          text: candidate,
+          "aria-label": `Apply ${candidate}`,
+          onMousedown: keepFocus,
+          onClick: () => handlers.apply(candidate),
+        }));
+      }
+      if (typeof handlers.addToDictionary === "function") {
+        actions.append(el("button", {
+          className: "quiet",
+          type: "button",
+          text: "Add to dictionary",
+          "aria-label": `Add ${suggestion.original} to dictionary`,
+          onMousedown: keepFocus,
+          onClick: handlers.addToDictionary,
+        }));
+      }
+    } else {
+      actions.append(el("button", { type: "button", text: "Apply", onMousedown: keepFocus, onClick: handlers.apply }));
+    }
+    actions.append(el("button", {
+      className: "quiet",
+      type: "button",
+      text: "Dismiss",
+      onMousedown: keepFocus,
+      onClick: handlers.dismiss,
+    }));
     card = el("div", {
       className: `panel card${style ? " style" : ""}`,
       role: "dialog",
@@ -225,17 +259,13 @@
       onMouseenter: () => handlers.hover(true),
       onMouseleave: () => handlers.hover(false),
     }, [
-      el("p", { className: "kind", text: style ? "Style" : "Correction" }),
+      el("p", { className: "kind", text: candidates.length ? "Spelling" : style ? "Style" : "Correction" }),
       change,
       ...(suggestion.reason ? [el("p", { className: "reason", text: suggestion.reason })] : []),
       ...(suggestion.meaningChange
         ? [el("p", { className: "warn", text: "This may change what you mean. Check it before applying." })]
         : []),
-      el("div", { className: "actions" }, [
-        // Pressing a button must not move focus out of the field being edited.
-        el("button", { type: "button", text: "Apply", onMousedown: keepFocus, onClick: handlers.apply }),
-        el("button", { className: "quiet", type: "button", text: "Dismiss", onMousedown: keepFocus, onClick: handlers.dismiss }),
-      ]),
+      actions,
     ]);
     root().append(card);
     place(card, anchor);
