@@ -92,7 +92,7 @@ describe("Word check migrations", () => {
 });
 
 describe("pickWordCheckEntries", () => {
-  it("serves 24 distinct starter entries in three bands around the default B1 level", () => {
+  it("serves 24 distinct starter entries across three levels around the default B1 level", () => {
     temp = createTempDb();
     const learner = insertLearner(temp.db);
     expect(measuredLearnerLevel(learner, temp.db)).toBeNull();
@@ -112,7 +112,7 @@ describe("pickWordCheckEntries", () => {
       all[entry.level] = (all[entry.level] ?? 0) + 1;
       return all;
     }, {});
-    expect(counts).toEqual({ A2: 8, B1: 8, B2: 8 });
+    expect(counts).toEqual({ A2: 4, B1: 12, B2: 8 });
   });
 
   it("moves the round with the stored level and clamps at the ends", () => {
@@ -122,7 +122,8 @@ describe("pickWordCheckEntries", () => {
     const top = pickWordCheckEntries(learner, { db: temp.db, now: NOW });
     expect(top.level).toBe("C1");
     expect(new Set(top.entries.map((entry) => entry.level))).toEqual(new Set(["B2", "C1"]));
-    expect(top.entries.filter((entry) => entry.level === "C1")).toHaveLength(16);
+    expect(top.entries.filter((entry) => entry.level === "C1")).toHaveLength(18);
+    expect(top.entries.filter((entry) => entry.level === "B2")).toHaveLength(6);
   });
 
   it("is stable for the same day and never repeats an answered word", () => {
@@ -268,7 +269,7 @@ describe("recordChosenLevel", () => {
     expect(round.level).toBe("C1");
     expect(round.entries).toHaveLength(WORD_CHECK_SIZE);
     expect(new Set(round.entries.map((entry) => entry.level))).toEqual(new Set(["B2", "C1"]));
-    expect(round.entries.filter((entry) => entry.level === "C1")).toHaveLength(16);
+    expect(round.entries.filter((entry) => entry.level === "C1")).toHaveLength(18);
   });
 
   it("keeps a served round frozen while measured level overrides later self-reports", () => {
@@ -366,16 +367,11 @@ describe("recordWordCheckAnswers", () => {
 
   it("derives the measured level from durable answers and refines it on a later round", () => {
     const { learner, round, db } = setup();
-    // Eight "use" at B2 (level 2 + 1 = 3) and eight "know but don't use" at
-    // B1 (1 + 0 = 1) average to 2.0: B2.
-    const lower = round.entries.slice(8, 16);
-    const upper = round.entries.slice(16);
+    // "use" at B2 scores 3, "use" at B1 scores 2 and "use" at A2 scores 1; the
+    // mean over the mixed round sits just above 2.0: B2.
     const result = recordWordCheckAnswers(
       learner,
-      [
-        ...lower.map((entry) => ({ id: entry.id, answer: "know_unused" as const })),
-        ...upper.map((entry) => ({ id: entry.id, answer: "use" as const })),
-      ],
+      round.entries.map((entry) => ({ id: entry.id, answer: "use" as const })),
       { db, now: NOW },
     );
     expect(result.level).toBe("B2");
@@ -601,17 +597,101 @@ describe("estimateLevel", () => {
 });
 
 describe("roundLevels", () => {
-  it("spreads 24 entries over three levels and doubles the end of the range", () => {
-    expect(roundLevels("B1").reduce((sum, item) => sum + item.share, 0)).toBe(24);
-    expect(roundLevels("B1").map((item) => item.level)).toEqual(["A2", "B1", "B2"]);
+  it("spreads 24 entries over the mix for each level, most at or above the level", () => {
+    for (const level of ["A2", "B1", "B2", "C1"] as const) {
+      expect(roundLevels(level).reduce((sum, item) => sum + item.share, 0), level).toBe(24);
+    }
+    expect(roundLevels("B1")).toEqual([
+      { level: "A2", share: 4 },
+      { level: "B1", share: 12 },
+      { level: "B2", share: 8 },
+    ]);
     expect(roundLevels("A2")).toEqual([
       { level: "A2", share: 16 },
       { level: "B1", share: 8 },
     ]);
     expect(roundLevels("C1")).toEqual([
-      { level: "B2", share: 8 },
-      { level: "C1", share: 16 },
+      { level: "B2", share: 6 },
+      { level: "C1", share: 18 },
     ]);
+  });
+
+  it("gives the two top choices no A2 and at most a quarter below the level", () => {
+    for (const level of ["B2", "C1"] as const) {
+      const mix = roundLevels(level);
+      expect(mix.some((item) => item.level === "A2"), level).toBe(false);
+      const below = mix.filter((item) => ["A2", "B1", "B2", "C1"].indexOf(item.level) < ["A2", "B1", "B2", "C1"].indexOf(level));
+      expect(below.reduce((sum, item) => sum + item.share, 0), level).toBeLessThanOrEqual(6);
+    }
+  });
+});
+
+describe("word check order and mix", () => {
+  function pickFor(choice: "elementary" | "intermediate" | "advanced" | "proficient", learnerId: string | null = null) {
+    temp ??= createTempDb();
+    const learner = learnerId ?? insertLearner(temp.db, "pilot", `Newcomer ${choice}`);
+    recordChosenLevel(learner, choice, { db: temp.db });
+    return pickWordCheckEntries(learner, { db: temp.db, now: NOW });
+  }
+
+  it("does not walk the level alphabetically: a round mixes topics and kinds", () => {
+    const byText = starterSet().byText;
+    for (let index = 0; index < 10; index += 1) {
+      const round = pickFor("intermediate");
+      const texts = round.entries.map((entry) => entry.text);
+      expect(texts).not.toEqual([...texts].sort());
+      const entries = texts.map((text) => byText.get(text.toLowerCase())!);
+      expect(new Set(entries.map((entry) => entry.tags[0])).size).toBeGreaterThanOrEqual(5);
+      expect(entries.some((entry) => entry.text.includes(" "))).toBe(true);
+      expect(entries.some((entry) => !entry.text.includes(" "))).toBe(true);
+      expect(new Set(texts.map((text) => text[0])).size).toBeGreaterThanOrEqual(8);
+    }
+  });
+
+  it("serves two different learners different rounds with the same level choice", () => {
+    const first = pickFor("intermediate", null);
+    const second = pickFor("intermediate", null);
+    const firstTexts = new Set(first.entries.map((entry) => entry.text));
+    const shared = second.entries.filter((entry) => firstTexts.has(entry.text)).length;
+    expect(shared).toBeLessThan(WORD_CHECK_SIZE);
+    expect(second.entries.map((entry) => entry.text)).not.toEqual(first.entries.map((entry) => entry.text));
+  });
+
+  it("gives the Advanced and Proficient choices no A2 entry and at most six below", () => {
+    for (const choice of ["advanced", "proficient"] as const) {
+      const round = pickFor(choice);
+      expect(round.entries, choice).toHaveLength(WORD_CHECK_SIZE);
+      expect(round.entries.some((entry) => entry.level === "A2"), choice).toBe(false);
+      // Advanced is B2 (below: B1); Proficient is C1 (below: B2).
+      const belowLevel = choice === "advanced" ? "B1" : "B2";
+      expect(round.entries.filter((entry) => entry.level === belowLevel).length, choice).toBeLessThanOrEqual(6);
+    }
+  });
+
+  it("keeps the quarter for a short round when the levels at and above run out", () => {
+    for (const [choice, level, below] of [["advanced", ["B2", "C1"], "B1"], ["proficient", ["C1"], "B2"]] as const) {
+      temp ??= createTempDb();
+      const learner = insertLearner(temp.db, "pilot", `Exhausted ${choice}`);
+      recordChosenLevel(learner, choice, { db: temp.db });
+      let n = 0;
+      for (const entry of starterSet().entries.filter((e) => (level as readonly string[]).includes(e.level))) {
+        n += 1;
+        temp.db
+          .prepare(
+            "INSERT INTO word_progress (expression_id, learner_id, text, normalized, source, status, band, created_at, updated_at) VALUES (?, ?, ?, ?, 'saved', 'ready', 'uncommon', ?, ?)",
+          )
+          .run(`x${choice}${n}`, learner, entry.text, entry.text.toLowerCase(), NOW.toISOString(), NOW.toISOString());
+      }
+      const round = pickWordCheckEntries(learner, { db: temp.db, now: NOW });
+      const lower = round.entries.filter((entry) => entry.level === below).length;
+      expect(lower * 4, choice).toBeLessThanOrEqual(round.entries.length);
+    }
+  });
+
+  it("interleaves the levels in the served order", () => {
+    const round = pickFor("intermediate");
+    const levels = round.entries.slice(0, 6).map((entry) => entry.level);
+    expect(new Set(levels).size).toBeGreaterThan(1);
   });
 });
 

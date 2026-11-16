@@ -303,21 +303,37 @@ editing while a request is pending cannot attach its answer to the wrong text.
 
 ## Starter set and frequency bands
 
-The app ships a curated starter set of about 400 English entries: single words
+The app ships a curated starter set of 660 English entries: single words
 and common expressions, each with a frequency band, a CEFR level (A2 to C1), a
-definition of at most 12 words, one example sentence and up to three light topic
-tags. The entries live in `src/server/learning/starter/` as original hand-written
-data in four batches of 100. They are not taken from any published vocabulary
-list, and the definitions and examples are our own wording. The dataset is
-validated and ready; delivering the starter entries to a new learner depends on
-the later integration task and no production caller serves them yet.
+definition of at most 12 words, one example sentence, up to three light topic
+tags and hint data: a short structure note, three common phrases and an
+American IPA pronunciation (an origin note only where it is well established).
+Levels: A2 105, B1 125, B2 170, C1 260. There is no separate C2 level; the
+"Proficient or native" choice uses the C1 entries. The entries live in
+`src/server/learning/starter/` as original hand-written data in batches of at
+most 100. They are not taken from any published vocabulary list, and the
+definitions, examples and hint data are our own wording. Translations are not
+part of the starter data.
 
 `loadStarterSet` (`src/server/learning/starter/schema.ts`) validates the set when
 it is first used: required fields, accepted bands, levels and tags, printable
-ASCII, a definition of 2 to 12 words that does not repeat the entry, an example
-sentence that contains the entry (base or inflected form), at most one entry per
-expression, and no two entries with the same stem. A broken edit fails the tests
-and the first request rather than reaching a learner.
+ASCII (the pronunciation field may hold IPA letters), a definition of 2 to 12
+words that does not contain the entry or a form of it, an example sentence that
+contains the entry (base or inflected form), a structure note that does not
+contain the entry, three distinct phrases that each contain the entry in base
+form, American IPA between slashes, at most one entry per expression, no two
+entries with the same stem, and no duplicated or copied-looking definition or
+example. A broken edit fails the tests and the first request rather than
+reaching a learner. `npx tsx scripts/check-starter-set.ts` prints the counts and
+fails on any of these rules.
+
+**Word check order and mix.** A round is 24 entries. `WORD_CHECK_MIX`
+(`priority/settings.ts`) gives how many come from each level for the learner's
+level: for B2 and C1 no A2 entry is served and at most a quarter of the round is
+below the learner's level. Inside a level the entries are ordered by usefulness:
+frequent bands first, then topics and kinds (words and expressions) dealt out in
+turn, with a stable order seeded by the learner id, so two learners get different
+rounds and a reload never changes a served round.
 
 **Frequency source and licence.** The candidates below were considered before
 selecting Google Books Ngram exports for the embedded frequency table:

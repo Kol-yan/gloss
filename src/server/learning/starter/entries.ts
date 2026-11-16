@@ -37,12 +37,17 @@ export interface StarterEntry {
   definition: string;
   example: string;
   tags: StarterTag[];
-  // Optional practice enrichment. Empty catalog fields are learned through
-  // the budgeted practice generator and kept per learner in practice_word_data.
+  // Hint data, required for every entry (schema.ts checks it). Written for
+  // gloss: the structure note and phrases never spell the entry out.
+  // morphology: how the word or phrase is built.
+  // collocations: three common phrases that contain the entry in base form.
+  // pronunciation: American IPA between slashes, stress marks included.
+  morphology: string;
+  collocations: string[];
+  pronunciation: string;
+  // Only where the history is well established; otherwise absent.
   origin?: string;
-  morphology?: string;
   partOfSpeech?: string;
-  collocations?: string[];
   confusables?: string[];
   translation?: string;
 }

@@ -47,6 +47,57 @@ const Example = z
   .refine((value) => /^[A-Z0-9"']/.test(value), "example starts with a capital letter")
   .refine((value) => /[.!?]$/.test(value), "example ends with a sentence mark");
 
+export const COLLOCATIONS_PER_ENTRY = 3;
+export const MIN_MORPHOLOGY_WORDS = 4;
+export const MAX_MORPHOLOGY_WORDS = 20;
+
+// American IPA between slashes. The pattern admits ASCII letters, the IPA
+// letters and marks, a syllable dot and spaces between the words of an
+// expression. A plain spelling such as "/adjust/" has no IPA mark or vowel
+// symbol and is rejected. Written with escapes so this file stays ASCII.
+const IPA_SHAPE = /^\/[a-zA-Zæðŋθɐ-ʯ̃͡ˈˌːˑ. ]+\/$/;
+const IPA_MARK = /[əɪʊʌɑɔæɛɚɝŋʃʒθðˈˌɡ]/;
+const IPA_VOWEL = /[aeiouɑɔæəɛɚɝɪʊʌ]/;
+
+export function isAmericanIpa(value: string): boolean {
+  return IPA_SHAPE.test(value) && IPA_MARK.test(value) && IPA_VOWEL.test(value.slice(1, -1));
+}
+
+const Pronunciation = z
+  .string()
+  .max(120)
+  .refine((value) => value === value.trim(), "leading or trailing whitespace")
+  .refine((value) => !value.includes("  "), "repeated whitespace")
+  .refine(isAmericanIpa, "pronunciation must be American IPA between slashes");
+
+const Morphology = z
+  .string()
+  .max(160)
+  .refine((value) => value === value.trim(), "leading or trailing whitespace")
+  .refine((value) => /^[\x20-\x7e]+$/.test(value), "printable ASCII only")
+  .refine((value) => {
+    const words = countWords(value);
+    return words >= MIN_MORPHOLOGY_WORDS && words <= MAX_MORPHOLOGY_WORDS;
+  }, `structure note must be ${MIN_MORPHOLOGY_WORDS}-${MAX_MORPHOLOGY_WORDS} words`);
+
+const Phrase = z
+  .string()
+  .min(1)
+  .max(100)
+  .refine((value) => value === value.trim(), "leading or trailing whitespace")
+  .refine((value) => !value.includes("  "), "repeated whitespace")
+  .refine((value) => /^[\x20-\x7e]+$/.test(value), "printable ASCII only")
+  .refine((value) => !/[.!?]$/.test(value), "a phrase is not a sentence");
+
+const Origin = z
+  .string()
+  .max(120)
+  .refine((value) => value === value.trim(), "leading or trailing whitespace")
+  .refine((value) => /^[\x20-\x7e]+$/.test(value), "printable ASCII only");
+
+// Dictionary-style marks that a copied sense would carry.
+const DICTIONARY_MARKS = /[;()[\]]/;
+
 export const StarterEntrySchema = z
   .object({
     text: Text,
@@ -55,10 +106,11 @@ export const StarterEntrySchema = z
     definition: Definition,
     example: Example,
     tags: z.array(z.enum(STARTER_TAGS)).min(1).max(3),
-    origin: z.string().trim().min(1).max(120).optional(),
-    morphology: z.string().trim().min(1).max(120).optional(),
+    morphology: Morphology,
+    collocations: z.array(Phrase).length(COLLOCATIONS_PER_ENTRY),
+    pronunciation: Pronunciation,
+    origin: Origin.optional(),
     partOfSpeech: z.string().trim().min(1).max(40).optional(),
-    collocations: z.array(z.string().trim().min(1).max(100)).max(8).optional(),
     confusables: z.array(z.string().trim().min(1).max(100)).max(8).optional(),
     translation: z.string().trim().min(1).max(120).optional(),
   })
@@ -74,12 +126,107 @@ export const StarterEntrySchema = z
     if (entry.definition.toLowerCase().includes(entry.text.toLowerCase())) {
       ctx.addIssue({ code: "custom", path: ["definition"], message: "definition must not repeat the entry" });
     }
+    if (exampleContains(entry.definition, entry.text)) {
+      ctx.addIssue({ code: "custom", path: ["definition"], message: "definition must not contain a form of the entry" });
+    }
+    if (DICTIONARY_MARKS.test(entry.definition)) {
+      ctx.addIssue({ code: "custom", path: ["definition"], message: "definition must be plain prose, no semicolons or brackets" });
+    }
     if (new Set(entry.tags).size !== entry.tags.length) {
       ctx.addIssue({ code: "custom", path: ["tags"], message: "duplicate tag" });
     }
+    // Hint text built from this data must never give the answer away. A
+    // structure note, origin or definition that contains the entry or one of
+    // its forms would show it to the learner.
+    if (exampleContains(entry.morphology, entry.text)) {
+      ctx.addIssue({ code: "custom", path: ["morphology"], message: "structure note must not contain the entry" });
+    }
+    if (entry.origin !== undefined && exampleContains(entry.origin, entry.text)) {
+      ctx.addIssue({ code: "custom", path: ["origin"], message: "origin note must not contain the entry" });
+    }
+    const seen = new Set<string>();
+    entry.collocations.forEach((phrase, index) => {
+      if (!hasBasePhrase(phrase, entry.text)) {
+        ctx.addIssue({ code: "custom", path: ["collocations", index], message: "each phrase must contain the entry in base form" });
+      } else if (exampleContains(removeBasePhrase(phrase, entry.text), entry.text)) {
+        ctx.addIssue({ code: "custom", path: ["collocations", index], message: "phrase must not contain another form of the entry" });
+      }
+      const key = normalizeEntryText(phrase);
+      if (seen.has(key)) ctx.addIssue({ code: "custom", path: ["collocations", index], message: "duplicate phrase" });
+      seen.add(key);
+    });
   });
 
 export const StarterSetSchema = z.array(StarterEntrySchema);
+
+// Tokens of a text, lower case, split on anything that is not a letter, digit
+// or apostrophe. Used to match a base phrase as whole words.
+function tokens(value: string): string[] {
+  return value.toLowerCase().split(/[^a-z0-9']+/).filter(Boolean);
+}
+
+// True when the entry appears exactly in base form as consecutive words.
+export function hasBasePhrase(value: string, text: string): boolean {
+  const haystack = tokens(value);
+  const needle = tokens(text);
+  if (needle.length === 0) return false;
+  for (let start = 0; start + needle.length <= haystack.length; start += 1) {
+    if (needle.every((part, offset) => haystack[start + offset] === part)) return true;
+  }
+  return false;
+}
+
+// The phrase with the entry taken out, so only the words around it are left.
+function removeBasePhrase(value: string, text: string): string {
+  const needle = tokens(text);
+  const words = tokens(value);
+  const kept: string[] = [];
+  for (let index = 0; index < words.length; ) {
+    const matches = needle.length > 0 && needle.every((part, offset) => words[index + offset] === part);
+    if (matches) index += needle.length;
+    else kept.push(words[index++]);
+  }
+  return kept.join(" ");
+}
+
+// Set-level rules: a duplicated definition or example, or a definition that
+// copies six consecutive words of another entry's definition, reads as copied.
+export const COPY_RUN_WORDS = 6;
+
+function wordRuns(value: string, size: number): Set<string> {
+  const words = tokens(value);
+  const runs = new Set<string>();
+  for (let index = 0; index + size <= words.length; index += 1) {
+    runs.add(words.slice(index, index + size).join(" "));
+  }
+  return runs;
+}
+
+export function copyIssues(entries: readonly StarterEntry[]): string[] {
+  const issues: string[] = [];
+  const definitions = new Map<string, string>();
+  const examples = new Map<string, string>();
+  const runOwners = new Map<string, string>();
+  for (const entry of entries) {
+    const definitionKey = tokens(entry.definition).join(" ");
+    const exampleKey = tokens(entry.example).join(" ");
+    const otherDefinition = definitions.get(definitionKey);
+    if (otherDefinition) issues.push(`${entry.text}: definition duplicates ${otherDefinition}`);
+    else definitions.set(definitionKey, entry.text);
+    const otherExample = examples.get(exampleKey);
+    if (otherExample) issues.push(`${entry.text}: example duplicates ${otherExample}`);
+    else examples.set(exampleKey, entry.text);
+    for (const run of wordRuns(entry.definition, COPY_RUN_WORDS)) {
+      const owner = runOwners.get(run);
+      if (owner && owner !== entry.text) {
+        issues.push(`${entry.text}: definition copies wording of ${owner}`);
+        break;
+      }
+      runOwners.set(run, entry.text);
+    }
+  }
+  return issues;
+}
 
 export function countWords(value: string): number {
   const matches = value.match(/[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)*/g);
@@ -208,6 +355,7 @@ export function loadStarterSet(input: unknown): LoadedStarterSet {
     if (other) issues.push(`${entry.text}: shares its stem with ${other}`);
     else roots.set(root, entry.text);
   }
+  issues.push(...copyIssues(parsed.data));
   if (issues.length > 0) throw new StarterSetError(issues);
   return { entries: sorted, byText, stats: starterSetStats(sorted) };
 }
