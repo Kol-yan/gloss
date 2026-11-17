@@ -8,7 +8,8 @@ import {
   practiceTranslationCacheKey,
 } from "@/server/practice/translations";
 
-const NOW = new Date("2026-11-16T18:00:00.000Z");
+// The provider dispatch guard compares the reservation's UTC day with the live clock.
+const NOW = new Date();
 const WORD = "resolve";
 const MEANING = "to find a solution to a problem";
 
