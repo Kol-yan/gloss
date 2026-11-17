@@ -1,26 +1,21 @@
 import { InvalidRequestError } from "../errors";
+import { BodyTooLargeError, readBoundedBody } from "../bounded-body";
 
 // Access endpoints accept only an empty object; credentials belong in the
 // request-scoped header, never a JSON body that might be retained by tooling.
 export async function requireEmptyAccessBody(request: Request): Promise<void> {
   if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") throw new InvalidRequestError();
-  const reader = request.body?.getReader();
-  if (!reader) throw new InvalidRequestError();
-  const parts: Uint8Array[] = [];
-  let length = 0;
+  let text: string;
   try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      length += value.length;
-      if (length > 512) throw new InvalidRequestError();
-      parts.push(value);
-    }
-    const text = Buffer.concat(parts).toString("utf8");
+    text = new TextDecoder().decode(await readBoundedBody(request, 512));
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) throw error;
+    throw new InvalidRequestError();
+  }
+  try {
     const value: unknown = JSON.parse(text);
     if (value === null || Array.isArray(value) || typeof value !== "object" || Object.keys(value).length) throw new InvalidRequestError();
   } catch {
-    await reader.cancel().catch(() => undefined);
     throw new InvalidRequestError();
   }
 }
@@ -29,19 +24,15 @@ export async function parseGuestAccessBody(request: Request): Promise<{ turnstil
   if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") {
     throw new InvalidRequestError();
   }
-  const reader = request.body?.getReader();
-  if (!reader) throw new InvalidRequestError();
-  const parts: Uint8Array[] = [];
-  let length = 0;
+  let text: string;
   try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      length += value.length;
-      if (length > 4096) throw new InvalidRequestError();
-      parts.push(value);
-    }
-    const value: unknown = JSON.parse(Buffer.concat(parts).toString("utf8"));
+    text = new TextDecoder().decode(await readBoundedBody(request, 4096));
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) throw error;
+    throw new InvalidRequestError();
+  }
+  try {
+    const value: unknown = JSON.parse(text);
     if (value === null || Array.isArray(value) || typeof value !== "object") {
       throw new InvalidRequestError();
     }
@@ -55,7 +46,6 @@ export async function parseGuestAccessBody(request: Request): Promise<{ turnstil
     if (token.length < 1 || token.length > 2048) throw new InvalidRequestError();
     return { turnstileToken: token };
   } catch {
-    await reader.cancel().catch(() => undefined);
     throw new InvalidRequestError();
   }
 }

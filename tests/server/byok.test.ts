@@ -85,7 +85,8 @@ describe("public BYOK access", () => {
     cross.headers.set("sec-fetch-site", "cross-site");
     expect((await enrollRoute(cross)).status).toBe(403);
     expect((await enrollRoute(request("/api/access/byok", { key: visitorKey }))).status).toBe(400);
-    expect((await enrollRoute(request("/api/access/byok", { ignored: "x".repeat(1000) }))).status).toBe(400);
+    expect((await enrollRoute(request("/api/access/byok", { ignored: "x" }))).status).toBe(400);
+    expect((await enrollRoute(request("/api/access/byok", { ignored: "x".repeat(1000) }))).status).toBe(413);
     expect(Number(db().prepare("SELECT COUNT(*) AS n FROM learners").get()?.n)).toBe(before);
   });
 

@@ -2,6 +2,7 @@
 // a learner; provider details and stack traces never reach them.
 import { unstable_rethrow } from "next/navigation";
 import type { ApiError, ApiErrorCode } from "@/shared/contracts";
+import { BodyTooLargeError } from "./bounded-body";
 import {
   AiDisabledError,
   BudgetExhaustedError,
@@ -63,11 +64,22 @@ export function jsonError(
   return Response.json(body, { status, headers: NO_STORE });
 }
 
+export function requestBodyTooLargeResponse(): Response {
+  return jsonError("invalid_request", 413, "Request body is too large.");
+}
+
+export function requestBodyErrorResponse(error: unknown): Response {
+  return error instanceof BodyTooLargeError
+    ? requestBodyTooLargeResponse()
+    : jsonError("invalid_request");
+}
+
 // Maps any thrown value to a response. Known errors get their own code;
 // framework control-flow errors are rethrown; everything else is logged (see
 // logUnexpected) and answered with a generic 500 `internal`, never with the
 // error's text.
 export function errorResponse(error: unknown): Response {
+  if (error instanceof BodyTooLargeError) return requestBodyTooLargeResponse();
   if (error instanceof UnauthorizedError) return jsonError("unauthorized");
   if (error instanceof QuotaExceededError) return jsonError("quota_exceeded");
   if (error instanceof RateLimitedError) return jsonError("rate_limited");
