@@ -51,6 +51,7 @@
     .list .sl:is([data-kind="grammar"], [data-kind="punctuation"], [data-kind="style"]) .sl-why { display: block; }
     .list .sl:not(.learning):is(:hover, :focus-within, .open) .sl-icons { display: flex; }
     .list .sl:not(.learning):is(:hover, :focus-within, .open) .sl-more { display: block; }
+    .list .sl.advice:focus-visible { outline: 2px solid #0d7a72; outline-offset: 2px; }
     .action { border: 1px solid #0a665f; border-radius: 999px; padding: 5px 11px; color: #fff; background: #0a665f; font-weight: 650; }
     .action:disabled { cursor: not-allowed; opacity: .6; }
     .empty { margin: 12px 0; color: #51656e; text-align: center; font-size: 13px; }
@@ -74,6 +75,7 @@
       .gl.flags, .meaning, .meta, .status, .empty, .done, .speaker:disabled { color: #9fb1b7; }
       .lnk, .speaker { color: #8fd9cf; }
       button:focus-visible { outline-color: #8fd9cf; }
+      .list .sl.advice:focus-visible { outline-color: #8fd9cf; }
     }
   ` + (globalThis.glossUi?.lineStyle ?? "");
 
@@ -313,6 +315,11 @@
   function asListItem(line, id) {
     line.setAttribute("role", "listitem");
     line.setAttribute("data-id", id);
+    // Advice rows have no visible correction button to reveal their dismiss
+    // action. Make the row a keyboard stop so focus can reveal that action.
+    if (line.classList.contains("advice") && !line.querySelector('[data-focus="action"]')) {
+      line.tabIndex = 0;
+    }
     if (openRow === id || hoveredRow === id) line.classList.add("open");
     return line;
   }

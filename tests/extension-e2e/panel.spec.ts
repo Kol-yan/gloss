@@ -544,6 +544,14 @@ async function captureC(page: Page, name: string): Promise<Buffer> {
   return page.screenshot({ path: path.join(cScreenshotDirectory, `C-${name}.png`) });
 }
 
+async function tabTo(page: Page, target: Locator): Promise<number> {
+  for (let presses = 0; presses < 12; presses += 1) {
+    if (await target.evaluate((element) => element.matches(":focus"))) return presses;
+    await page.keyboard.press("Tab");
+  }
+  return 12;
+}
+
 async function selectTab(page: Page, tab: "Checks" | "AI" | "Learning"): Promise<void> {
   const target = page.getByRole("tab", { name: tab });
   await target.click();
@@ -1511,4 +1519,113 @@ test("uses keyboard and pointer controls for suggestions and Fix all undo", asyn
     await cdp.detach().catch(() => undefined);
   }
   expectNoExternalRequests(instance);
+});
+
+test("dismisses advice without a replacement from the keyboard", async () => {
+  const profile = await mkdtemp(path.join(tmpdir(), "gloss-advice-keyboard-profile-"));
+  let context: BrowserContext | null = null;
+  try {
+    context = await chromium.launchPersistentContext(profile, {
+      channel: "chromium",
+      headless: true,
+      viewport: { width: 1440, height: 960 },
+    });
+    const page = await context.newPage();
+    await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}textarea{box-sizing:border-box;width:260px;height:88px;margin:24px;padding:9px 12px;font:16px/24px monospace}</style><textarea id="advice-field" aria-label="Advice fixture"></textarea>`);
+    await page.addScriptTag({ path: path.join(diagnosticPackage, "content/ui.js") });
+    await page.addScriptTag({ path: path.join(diagnosticPackage, "content/panel.js") });
+    await page.evaluate(() => {
+      const panel = (globalThis as typeof globalThis & {
+        glossPanel: { setEnabled(value: boolean): void; setField(field: Element): void };
+      }).glossPanel;
+      const field = document.querySelector("#advice-field");
+      if (!field) throw new Error("Advice fixture field was not created");
+      panel.setEnabled(true);
+      panel.setField(field);
+    });
+    await page.getByRole("button", { name: "Open gloss writing suggestions" }).click();
+    await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toBeVisible();
+    await page.mouse.move(1, 1);
+
+    const fixtureModel = {
+      tab: "checks",
+      counts: { checks: 2, ai: 0, learning: 0 },
+      suggestions: [
+        { id: "advice-no-replacement", source: "ai", category: "style", original: "awkward wording", reason: "Review this wording." },
+        { id: "advice-no-replacement-second", source: "ai", category: "style", original: "a long phrase", reason: "Try a shorter sentence." },
+      ],
+      flags: [],
+      status: "",
+      statusAction: "",
+      empty: "",
+      canUndo: false,
+      undoFixAll: null,
+      applying: false,
+    };
+    await page.evaluate((model) => {
+      const panel = (globalThis as typeof globalThis & {
+        glossPanel: { render(model: unknown, handlers: { onDismiss(id: string): void }): void };
+      }).glossPanel;
+      panel.render(model, {
+        onDismiss: (id) => document.documentElement.setAttribute("data-gloss-dismissed", id),
+      });
+    }, fixtureModel);
+
+    const firstRow = page.getByRole("listitem").filter({ hasText: "Review this wording." });
+    const secondRow = page.getByRole("listitem").filter({ hasText: "Try a shorter sentence." });
+    const firstDismiss = firstRow.locator('button[data-focus="dismiss"]');
+    const secondDismiss = secondRow.locator('button[data-focus="dismiss"]');
+    await expect(firstRow).toBeVisible();
+    await expect(firstDismiss).toBeHidden();
+
+    expect(await tabTo(page, firstRow)).toBeGreaterThan(0);
+    await expect(firstRow).toBeFocused();
+    await expect(firstDismiss).toBeVisible();
+    const focusStyle = await firstRow.evaluate((row) => ({
+      visible: row.matches(":focus-visible"),
+      outlineStyle: getComputedStyle(row).outlineStyle,
+      outlineWidth: getComputedStyle(row).outlineWidth,
+    }));
+    expect(focusStyle).toEqual({ visible: true, outlineStyle: "solid", outlineWidth: "2px" });
+
+    expect(await tabTo(page, firstDismiss)).toBeGreaterThan(0);
+    await expect(firstDismiss).toBeFocused();
+    await expect(firstDismiss).toHaveAttribute("aria-label", "Dismiss suggestion for awkward wording");
+    await expect(firstDismiss).toHaveAttribute("title", "Dismiss");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => page.locator("html").getAttribute("data-gloss-dismissed"))
+      .toBe("advice-no-replacement");
+
+    expect(await tabTo(page, secondRow)).toBeGreaterThan(0);
+    await expect(secondRow).toBeFocused();
+    expect(await tabTo(page, secondDismiss)).toBeGreaterThan(0);
+    await expect(secondDismiss).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect.poll(() => page.locator("html").getAttribute("data-gloss-dismissed"))
+      .toBe("advice-no-replacement-second");
+
+    await page.keyboard.press("Shift+Tab");
+    await expect(secondRow).toBeFocused();
+    await expect(secondDismiss).toBeVisible();
+    await page.screenshot({ path: path.join(cScreenshotDirectory, "C-rework2-advice-focus-desktop-light.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await tabTo(page, secondRow);
+    await expect(secondRow).toBeFocused();
+    await expect(secondDismiss).toBeVisible();
+    await page.screenshot({ path: path.join(cScreenshotDirectory, "C-rework2-advice-focus-desktop-dark.png") });
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.emulateMedia({ colorScheme: "light" });
+    await tabTo(page, secondRow);
+    await expect(secondRow).toBeFocused();
+    await expect(secondDismiss).toBeVisible();
+    await page.screenshot({ path: path.join(cScreenshotDirectory, "C-rework2-advice-focus-phone-light.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await tabTo(page, secondRow);
+    await expect(secondRow).toBeFocused();
+    await expect(secondDismiss).toBeVisible();
+    await page.screenshot({ path: path.join(cScreenshotDirectory, "C-rework2-advice-focus-phone-dark.png") });
+  } finally {
+    await context?.close();
+    await rm(profile, { recursive: true, force: true });
+  }
 });
