@@ -21,7 +21,7 @@ export {
 } from "./types";
 
 export { pickSessionWords } from "./engine";
-export { recordPracticeResult } from "./engine";
+export { recordPracticeResult, recordUnscoredPracticeAttempt } from "./engine";
 // Not part of the track B interface; used by the onboarding and My words
 // routes that follow in the morning.
 export {

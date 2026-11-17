@@ -21,6 +21,7 @@ import {
   RUNG_MIN,
   SESSION_MAX_SIZE,
   SLOT_CAPACITY,
+  USER_SAVED_WORDS_FIRST,
   WEAK_ACCURACY,
 } from "./settings";
 
@@ -61,24 +62,40 @@ export function priorityScore(word: StoredWord, ctx: PriorityContext): number {
   );
 }
 
-// Short, learner-facing English. No scores, no percentages, no terms the
-// learner has not met.
+// Short, learner-facing English based only on stored intake and progress facts.
 export function reasonFor(word: StoredWord): string {
-  const band = BAND_LABEL[word.band];
-  switch (word.status) {
-    case "ready":
-      return `${band} word - you know it but don't use it yet`;
-    case "active":
-      return word.bland > 0
-        ? `${band} word - you said it is easy; a quick check`
-        : `${band} word - yours now, just keeping it fresh`;
-    case "learning":
-      if (word.realUseCount > 0) return `${band} word - you used it once; let's make it stick`;
-      if (word.consecutiveErrors > 0) return `${band} word - it slipped last time; a short return`;
-      return `${band} word - new for you, start with meaning`;
-    case "hidden":
-      return `${band} word - hidden for now`;
-  }
+  const band = BAND_LABEL[word.band].toLowerCase();
+  const personal = isUserSaved(word)
+    ? `You saved this ${band} word${word.savedFamiliarity === "new"
+      ? " and marked it new"
+      : word.savedFamiliarity === "known_unused"
+        ? " and marked it known but unused"
+        : word.savedFamiliarity === "used"
+          ? " and marked it familiar"
+          : ""}`
+    : word.wordCheckAnswer === "know_unused"
+      ? `You marked this ${band} word as known but unused`
+      : word.wordCheckAnswer === "not_sure"
+        ? `You were unsure about this ${band} word`
+        : word.wordCheckAnswer === "new"
+          ? `You marked this ${band} word as new`
+        : `This ${band} word is in your practice set`;
+  const progress = word.status === "hidden"
+    ? "you hid it from practice for now"
+    : word.status === "active"
+      ? "you have used it yourself, so it is due for a refresher"
+    : word.status === "ready"
+      ? word.wordCheckAnswer === "know_unused" || word.savedFamiliarity === "known_unused"
+        ? "you marked it as familiar but not yet in use"
+        : "your practice has made it ready for independent use"
+      : word.realUseCount > 0
+        ? "you have used it yourself once; build on that"
+        : word.consecutiveErrors > 0
+          ? "it was difficult last time and is due again"
+          : word.answers > 0
+            ? "you are still learning it and it is due again"
+            : "it is new to your practice";
+  return `${personal}; ${progress}.`;
 }
 
 const BAND_LABEL: Record<FrequencyBand, string> = {
@@ -241,7 +258,7 @@ export function toSessionWord(word: StoredWord, slot: SessionSlot): SessionWord 
     status: word.status,
     startRung: startRungFor(word),
     frequency: word.band,
-    why: reasonFor(word),
+    reason: reasonFor(word),
   };
 }
 
@@ -280,7 +297,7 @@ function compareEarlier(a: number, b: number): number {
 function compareWords(a: StoredWord, b: StoredWord, ctx: PriorityContext): number {
   const aSaved = isUserSaved(a);
   const bSaved = isUserSaved(b);
-  if (aSaved !== bSaved) return aSaved ? -1 : 1;
+  if (USER_SAVED_WORDS_FIRST && aSaved !== bSaved) return aSaved ? -1 : 1;
 
   if (aSaved && bSaved) {
     const aUnserved = !hasPracticeHistory(a);

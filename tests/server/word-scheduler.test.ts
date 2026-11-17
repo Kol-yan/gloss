@@ -237,24 +237,32 @@ describe("priority", () => {
 });
 
 describe("learner-facing reasons", () => {
-  it("are short, English and never show a score", () => {
+  it("include the saved, frequency, familiarity and progress signals without scores", () => {
     const samples = [
-      reasonFor(word({ expressionId: "a", status: "ready", band: "common" })),
-      reasonFor(word({ expressionId: "a", status: "learning", band: "core" })),
-      reasonFor(word({ expressionId: "a", status: "active", band: "rare" })),
+      reasonFor(word({ expressionId: "a", status: "ready", band: "common", savedFamiliarity: "known_unused" })),
+      reasonFor(word({ expressionId: "a", source: "word_check", wordCheckAnswer: "not_sure", status: "learning", band: "core" })),
+      reasonFor(word({ expressionId: "a", source: "starter", realUseCount: 2, status: "active", band: "rare" })),
       reasonFor(word({ expressionId: "a", status: "hidden" })),
     ];
     for (const text of samples) {
-      expect(text.length).toBeLessThanOrEqual(60);
-      expect(text).toMatch(/^[A-Z][a-z]+ word - /);
+      expect(text.length).toBeLessThanOrEqual(250);
+      expect(text).toMatch(/^[A-Z]/);
       expect(text).not.toMatch(/\d/);
     }
-    expect(samples[0]).toBe("Common word - you know it but don't use it yet");
+    expect(samples[0]).toContain("You saved this common word");
+    expect(samples[0]).toContain("familiar but not yet in use");
+    expect(samples[1]).toContain("You were unsure about this core word");
+    expect(samples[2]).toContain("you have used it yourself");
   });
 
-  it("says a word was used once and that it slipped after an error", () => {
-    expect(reasonFor(word({ expressionId: "a", realUseCount: 1 }))).toContain("you used it once");
-    expect(reasonFor(word({ expressionId: "a", consecutiveErrors: 1 }))).toContain("it slipped last time");
+  it("explains one own use, an error, and a new word from its current facts", () => {
+    expect(reasonFor(word({ expressionId: "a", source: "starter", realUseCount: 1 }))).toContain("used it yourself once");
+    expect(reasonFor(word({ expressionId: "a", source: "starter", consecutiveErrors: 1 }))).toContain("difficult last time");
+    expect(reasonFor(word({ expressionId: "a", source: "starter" }))).toContain("new to your practice");
+    const selfReportedUse = reasonFor(word({ expressionId: "a", savedFamiliarity: "used", status: "learning" }));
+    expect(selfReportedUse).toContain("marked it familiar");
+    expect(selfReportedUse).toContain("new to your practice");
+    expect(selfReportedUse).not.toContain("used it yourself");
   });
 });
 

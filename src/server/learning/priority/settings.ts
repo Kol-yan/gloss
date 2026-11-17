@@ -46,6 +46,15 @@ export const REPLENISH_LEARNING_BELOW = 8;
 // This is a conditional service target, not an unconditional guarantee.
 export const FIRST_SAVED_WAIT_DAYS = 7;
 
+// A learner's own saved words are the strongest available relevance signal.
+// Verified writing changes their state through the independent-use journal.
+export const USER_SAVED_WORDS_FIRST = true;
+
+// Reasons are returned through APIs as data. The owner decides where they are
+// displayed; this wave changes no learner-facing screen.
+export const PRIORITY_REASON_DELIVERY = "api_data_only" as const;
+export const PRIORITY_REASON_STYLE = "one_short_english_sentence" as const;
+
 // Rung numbers are part of the learner-facing progression contract.
 export const RUNG_MIN = 1;
 export const RUNG_MAX = 6;
