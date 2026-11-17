@@ -4,6 +4,7 @@ import { PracticeSessionReadiness, WordsResponse } from "@/shared/contracts";
 const harness = vi.hoisted(() => ({
   afterTasks: [] as Array<() => Promise<void>>,
   failGeneration: false,
+  generationError: null as Error | null,
   fallbackRung: null as 1 | 2 | 3 | 4 | null,
   qualityChecks: [] as boolean[],
   qualityInputs: [] as Array<{ sentence: string; prompt: string; options: string[] | null; answer: string }>,
@@ -36,6 +37,7 @@ vi.mock("@/server/practice/exercise-pool", async () => {
       if (harness.waitForGeneration && (harness.blockPoolCall === null || harness.blockPoolCall === harness.poolCalls)) {
         await harness.waitForGeneration;
       }
+      if (harness.generationError) throw harness.generationError;
       if (harness.failGeneration) throw new Error("RAW_MODEL_FAILURE_DETAIL");
       const db = getDb();
       const saved = db.prepare("SELECT text, meaning FROM expressions WHERE id = ? AND learner_id = ?")
@@ -81,6 +83,8 @@ import { recordUnscoredPracticeAttempt } from "@/server/learning/priority/engine
 import { containsPhrase } from "@/server/practice/text";
 import { starterSet } from "@/server/learning/starter";
 import { FIRST_SAVED_WAIT_DAYS } from "@/server/learning/priority/settings";
+import { BudgetExhaustedError, QuotaExceededError, RateLimitedError } from "@/server/errors";
+import { ModelHttpError, ModelOutputError, ModelTimeoutError } from "@/server/models/errors";
 import { newId } from "@/server/ids";
 import {
   claimPracticeOutputEvaluation,
@@ -198,6 +202,7 @@ async function prepareOutputExercise() {
 beforeEach(() => {
   harness.afterTasks = [];
   harness.failGeneration = false;
+  harness.generationError = null;
   harness.fallbackRung = null;
   harness.qualityChecks = [];
   harness.qualityInputs = [];
@@ -208,6 +213,30 @@ beforeEach(() => {
 });
 
 describe("practice session API", () => {
+  it.each([
+    ["model request refused", new ModelHttpError(500, 1)],
+    ["unusable model content", new ModelOutputError("invalid_output", null, 1)],
+    ["dropped model connection", new ModelTimeoutError("network", 1)],
+    ["daily model budget used up", new BudgetExhaustedError()],
+    ["daily model quota used up", new QuotaExceededError("detect", 1, 1)],
+    ["model request rate limited", new RateLimitedError()],
+  ])("uses the existing local exercise when %s", async (_scenario, error) => {
+    const learner = login();
+    seedExpression(learner.learner.id, { text: "fallback" });
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    harness.generationError = error;
+
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+
+    expect(practiceSessionReadiness(learner.learner.id, session.sessionId)).toMatchObject({
+      status: "ready", canStart: true, ready: 1, total: 1,
+    });
+    expect(nextPracticeExercise(learner.learner.id, session.sessionId)).toMatchObject({
+      status: "ready", exercise: expect.objectContaining({ exerciseId: expect.any(String) }),
+    });
+    expect(JSON.stringify(practiceSessionReadiness(learner.learner.id, session.sessionId))).not.toMatch(/ModelHttpError|ModelOutputError|RAW_MODEL/);
+  });
+
   it("takes an extension-captured word into its first mock-backed task and My words", async () => {
     const learner = login();
     const captured = await captureRoute(post({ text: "carry out" }));
@@ -1032,6 +1061,8 @@ describe("practice session API", () => {
 
     const replay = await responseJson(await answerRoute(post(submission), params(readiness.sessionId)));
     expect(replay).toEqual(answerBody);
+    const changedReplay = await responseJson(await answerRoute(post({ ...submission, answer: "a later changed answer" }), params(readiness.sessionId)));
+    expect(changedReplay).toEqual(answerBody);
     expect(d.prepare("SELECT COUNT(*) AS n FROM word_practice_events WHERE learner_id = ? AND expression_id = ?")
       .get(learner.learner.id, String(first.expression_id))).toEqual({ n: 1 });
 

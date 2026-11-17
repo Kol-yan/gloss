@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { BrandName } from "@/components/brand";
-import { AccessUnavailable, DemoSpentNotice } from "@/components/invite-required";
+import { DemoSpentNotice, GuestSessionRecovery } from "@/components/invite-required";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,6 +26,7 @@ import {
   type PracticeSessionFinishResponse,
   type PracticeSessionReadiness,
 } from "@/shared/contracts";
+import { PracticeSessionFinishResponse as PracticeSessionFinishResponseSchema } from "@/shared/contracts";
 import {
   createFixturePracticeClient,
   fixtureReactionLabels,
@@ -186,6 +187,89 @@ const FAMILIARITY_CHOICES: { rating: PracticeFamiliarityRating; label: string }[
   { rating: "know_not_using", label: "I know it, but don’t use it" },
   { rating: "actively_using", label: "I use it" },
 ];
+
+type PendingPracticeAnswer = {
+  sessionId: string;
+  exerciseId: string;
+  answer: string;
+  usedHint: boolean;
+  dontKnow: boolean;
+};
+
+function pendingPracticeAnswerKey(sessionId: string): string {
+  return `gloss.practice.pending-answer:${sessionId}`;
+}
+
+function readPendingPracticeAnswer(sessionId: string, exerciseId: string): PendingPracticeAnswer | null {
+  try {
+    const key = pendingPracticeAnswerKey(sessionId);
+    const stored = window.sessionStorage.getItem(key);
+    if (!stored) return null;
+    const value = JSON.parse(stored) as Partial<PendingPracticeAnswer>;
+    if (value.sessionId !== sessionId || value.exerciseId !== exerciseId
+        || typeof value.answer !== "string" || value.answer.length > 5_000
+        || typeof value.usedHint !== "boolean" || typeof value.dontKnow !== "boolean") {
+      window.sessionStorage.removeItem(key);
+      return null;
+    }
+    return value as PendingPracticeAnswer;
+  } catch {
+    return null;
+  }
+}
+
+function writePendingPracticeAnswer(value: PendingPracticeAnswer): void {
+  try {
+    window.sessionStorage.setItem(pendingPracticeAnswerKey(value.sessionId), JSON.stringify(value));
+  } catch {
+    // The current screen still keeps the answer in React state if storage is unavailable.
+  }
+}
+
+function clearPendingPracticeAnswer(sessionId: string): void {
+  try {
+    window.sessionStorage.removeItem(pendingPracticeAnswerKey(sessionId));
+  } catch {
+    // Storage can be unavailable in private browser contexts.
+  }
+}
+
+function completedPracticeSummaryKey(learnerId: string): string {
+  return `gloss.practice.completed-summary:${learnerId}`;
+}
+
+function readCompletedPracticeSummary(learnerId: string): PracticeSessionFinishResponse | null {
+  try {
+    const key = completedPracticeSummaryKey(learnerId);
+    const stored = window.sessionStorage.getItem(key);
+    if (!stored) return null;
+    const result = PracticeSessionFinishResponseSchema.safeParse(JSON.parse(stored));
+    if (!result.success) {
+      window.sessionStorage.removeItem(key);
+      return null;
+    }
+    return result.data;
+  } catch {
+    return null;
+  }
+}
+
+function writeCompletedPracticeSummary(learnerId: string, summary: PracticeSessionFinishResponse): void {
+  try {
+    window.sessionStorage.setItem(completedPracticeSummaryKey(learnerId), JSON.stringify(summary));
+  } catch {
+    // The current result screen still works if browser storage is unavailable.
+  }
+}
+
+function clearCompletedPracticeSummary(learnerId: string | undefined): void {
+  if (!learnerId) return;
+  try {
+    window.sessionStorage.removeItem(completedPracticeSummaryKey(learnerId));
+  } catch {
+    // Browser storage can be unavailable in private contexts.
+  }
+}
 
 function blankReadiness(): PracticeSessionReadiness {
   return { sessionId: fixtureSessionId, ready: 0, total: 8, status: "preparing", canStart: false };
@@ -533,6 +617,7 @@ export function PracticeAnswerDetails({ answer }: { answer: PracticeSessionAnswe
 export interface PracticeSessionProps {
   client?: PracticeSessionClient;
   initialFixture?: PracticeFixtureName;
+  learnerId?: string;
 }
 
 export function PracticeSession(props: PracticeSessionProps) {
@@ -564,7 +649,7 @@ function PracticeSessionAccess() {
   if (!result) return <PracticeSessionLoading label="Checking your access." />;
 
   if (isApiFailure(result)) {
-    if (isUnauthorized(result)) return <AccessUnavailable />;
+    if (isUnauthorized(result)) return <GuestSessionRecovery />;
     return (
       <div className={styles.viewport}>
         <section className={styles.window} aria-label="Practice session">
@@ -585,14 +670,14 @@ function PracticeSessionAccess() {
   return (
     <div className="relative h-full">
       {!result.data.aiEnabled && result.data.accessMode === "hosted" ? (
-        <div className="absolute left-4 right-24 top-2 z-40"><DemoSpentNotice className="mx-auto max-w-xl" /></div>
+        <div className="absolute left-4 right-24 top-2 z-[80]"><DemoSpentNotice className="mx-auto max-w-xl" /></div>
       ) : null}
-      <PracticeSessionBody key={identity} client={livePracticeSessionClient} />
+      <PracticeSessionBody key={identity} client={livePracticeSessionClient} learnerId={result.data.learner.id} />
     </div>
   );
 }
 
-function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
+function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSessionProps) {
   const start = useMemo(() => initialState(initialFixture), [initialFixture]);
   const sessionClient = useMemo(
     () => client ?? (initialFixture ? createFixturePracticeClient(initialFixture) : livePracticeSessionClient),
@@ -615,6 +700,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
   const [reactionsOpen, setReactionsOpen] = useState(start.reactionsOpen ?? false);
   const [savedFeedback, setSavedFeedback] = useState<PracticeFeedbackAction[]>([]);
   const [notice, setNotice] = useState<ReactNode | null>(null);
+  const [sessionLost, setSessionLost] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const mountedRef = useRef(false);
@@ -631,6 +717,12 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
   const setScreen = (next: Screen) => {
     stageRef.current = next;
     setScreenState(next);
+  };
+  const markSessionLost = () => {
+    setSessionLost(true);
+    if (!["exercise", "answer", "familiarity"].includes(stageRef.current.name)) {
+      setScreen({ name: "invite" });
+    }
   };
   const setReadiness = (next: PracticeSessionReadiness) => {
     readinessRef.current = next;
@@ -658,8 +750,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
 
   const setFailure = (failure: ApiFailure, action: RetryAction) => {
     if (isUnauthorized(failure)) {
-      void getMe();
-      setScreen({ name: "invite" });
+      markSessionLost();
       return;
     }
     const copy = friendlyFailure(failure, action);
@@ -675,6 +766,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       return;
     }
     clearPracticeSessionHints(id);
+    if (learnerId) writeCompletedPracticeSummary(learnerId, result.data);
     setSummary(result.data);
     setScreen({ name: "end" });
   };
@@ -692,6 +784,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
     // from the learner's current translation language on every resume.
     clearPracticeSessionHints(id);
     if (result.data.pendingFamiliarity) {
+      if (!initialFixture) clearPendingPracticeAnswer(id);
       setExercise(result.data.pendingFamiliarity.exercise);
       setAnswer(result.data.pendingFamiliarity.answer);
       setScreen({ name: "familiarity" });
@@ -706,6 +799,21 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       setHintBlocks((nextExercise.hintBlocks ?? []).filter(({ level }) => level <= nextExercise.hintLevel));
       setHintLevel(nextExercise.hintLevel);
       setUsedHint(result.data.hintUsed ?? result.data.exercise.hintLevel > 0);
+      if (!initialFixture) {
+        const draft = readPendingPracticeAnswer(id, nextExercise.exerciseId);
+        if (draft) {
+          if (nextExercise.answerMode === "choice") {
+            const choiceIndex = nextExercise.options?.indexOf(draft.answer) ?? -1;
+            if (choiceIndex >= 0) setSelected(choiceIndex);
+          } else {
+            setTypedAnswer(draft.answer);
+          }
+          setUsedHint(draft.usedHint || (result.data.hintUsed ?? nextExercise.hintLevel > 0));
+          setNotice("Your answer is still here; try again in a moment.");
+        } else {
+          clearPendingPracticeAnswer(id);
+        }
+      }
       setReactionsOpen(false);
       setSavedFeedback([]);
       setScreen({ name: "exercise" });
@@ -727,8 +835,9 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
     }
   };
 
-  const startSession = async () => {
+  const startSession = async (startAnotherRound = false) => {
     setNotice(null);
+    if (startAnotherRound) clearCompletedPracticeSummary(learnerId);
     await withLock(async () => {
       activeRunRef.current?.controller.abort();
       const run: ActiveRun = {
@@ -773,6 +882,24 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
         }
         return;
       }
+      if (!startAnotherRound && learnerId) {
+        const completedSummary = readCompletedPracticeSummary(learnerId);
+        if (completedSummary) {
+          setReadiness({
+            sessionId: completedSummary.sessionId,
+            ready: completedSummary.total,
+            total: completedSummary.total,
+            status: "finished",
+            canStart: false,
+            answered: completedSummary.answered,
+          });
+          setSessionId(completedSummary.sessionId);
+          setCompleted(completedSummary.answered);
+          setSummary(completedSummary);
+          setScreen({ name: "end" });
+          return;
+        }
+      }
       const result = await sessionClient.prepare(
         { requestId: newRequestId(), size: 8 },
         { signal: run.controller.signal },
@@ -809,6 +936,15 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
 
     await withLock(async () => {
       setNotice(null);
+      if (!initialFixture) {
+        writePendingPracticeAnswer({
+          sessionId,
+          exerciseId: exercise.exerciseId,
+          answer: value,
+          usedHint,
+          dontKnow,
+        });
+      }
       const result = await sessionClient.answer(sessionId, {
         exerciseId: exercise.exerciseId,
         answer: value,
@@ -817,10 +953,12 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       }, run ? { signal: run.controller.signal } : undefined);
       if (!isCurrentRun(run)) return;
       if (isApiFailure(result)) {
-        if (isUnauthorized(result)) { void getMe(); setScreen({ name: "invite" }); }
-        else setNotice(friendlyFailure(result, "answer").title);
+        if (isUnauthorized(result)) markSessionLost();
+        else if (result.code === "not_found") setNotice(friendlyFailure(result, "answer").title);
+        else setNotice("Your answer is still here; try again in a moment.");
         return;
       }
+      if (!initialFixture) clearPendingPracticeAnswer(sessionId);
       setHintBlocks([]);
       setAnswer(result.data.answer);
       setScreen({ name: "answer" });
@@ -840,7 +978,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       );
       if (!isCurrentRun(run)) return;
       if (isApiFailure(result)) {
-        if (isUnauthorized(result)) { void getMe(); setScreen({ name: "invite" }); }
+        if (isUnauthorized(result)) markSessionLost();
         else setNotice("We couldn't get a hint. Your answer is still yours to choose.");
         setHintPending(false);
         return;
@@ -868,7 +1006,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       );
       if (!isCurrentRun(run)) return;
       if (isApiFailure(result)) {
-        if (isUnauthorized(result)) { void getMe(); setScreen({ name: "invite" }); }
+        if (isUnauthorized(result)) markSessionLost();
         else setNotice("We couldn't save that response. You can keep going.");
         return;
       }
@@ -888,7 +1026,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       );
       if (!isCurrentRun(run)) return;
       if (isApiFailure(result)) {
-        if (isUnauthorized(result)) { void getMe(); setScreen({ name: "invite" }); }
+        if (isUnauthorized(result)) markSessionLost();
         else setNotice("We couldn't save that response. You can keep going.");
         return;
       }
@@ -908,7 +1046,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       );
       if (!isCurrentRun(run)) return;
       if (isApiFailure(result)) {
-        if (isUnauthorized(result)) { void getMe(); setScreen({ name: "invite" }); }
+        if (isUnauthorized(result)) markSessionLost();
         else setNotice("We couldn't save that answer. You can try again.");
         return;
       }
@@ -985,8 +1123,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
       if (!isCurrentRun(run) || controller.signal.aborted) return;
       if (isApiFailure(result)) {
         if (isUnauthorized(result)) {
-          void getMe();
-          setScreen({ name: "invite" });
+          markSessionLost();
           return;
         }
         setNotice("We couldn't refresh preparation. We'll keep checking.");
@@ -1024,6 +1161,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
 
   useEffect(() => {
     const onDocumentKeyDown = (event: KeyboardEvent) => {
+      if (sessionLost) return;
       if (event.repeat) {
         if (event.key === "Enter") event.preventDefault();
         return;
@@ -1081,7 +1219,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
     return () => document.removeEventListener("keydown", onDocumentKeyDown);
   // State dependencies rebind shortcuts to the current answer without changing native control activation.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screen, exercise, typedAnswer, selected, usedHint, sessionId, busy, sessionClient, hintLevel, hintPending]);
+  }, [screen, exercise, typedAnswer, selected, usedHint, sessionId, busy, sessionLost, sessionClient, hintLevel, hintPending]);
 
   const checkForm = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1089,7 +1227,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
   };
 
   if (screen.name === "invite") {
-    return <div className={styles.invite}><AccessUnavailable /></div>;
+    return <div className={styles.invite}><GuestSessionRecovery /></div>;
   }
 
   const total = Math.max(1, readiness.total || 8);
@@ -1117,6 +1255,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
           </div>
         ) : null}
         <section className={styles.window} aria-label="Practice session">
+        {sessionLost ? <GuestSessionRecovery /> : null}
         {screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity" ? (
           <nav className={styles.sessionNavigation} aria-label="Practice session actions">
             <Link className={styles.exitLink} href="/">Exit practice</Link>
@@ -1171,7 +1310,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
                     spellCheck={false}
                     value={typedAnswer}
                     onChange={(event) => setTypedAnswer(event.target.value)}
-                    disabled={busy}
+                    disabled={busy || sessionLost}
                     placeholder="Type your answer"
                   />
                 </div>
@@ -1184,7 +1323,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
                     autoComplete="off"
                     value={typedAnswer}
                     onChange={(event) => setTypedAnswer(event.target.value)}
-                    disabled={busy}
+                    disabled={busy || sessionLost}
                     placeholder={exercise.taskType === "define_in_own_words" ? "Explain the expression in English" : "Write your sentence in English"}
                   />
                   <p className={styles.keyboardHelp}>Press Ctrl+Enter or Cmd+Enter to check.</p>
@@ -1201,7 +1340,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
                         value={option}
                         checked={selected === index}
                         onChange={() => setSelected(index)}
-                        disabled={busy}
+                        disabled={busy || sessionLost}
                       />
                       <span className={styles.optionNumber} aria-hidden="true">{index + 1}</span>
                       <span>{option}</span>
@@ -1220,17 +1359,17 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
                   hintLevel={hintLevel}
                   hintStepCount={exercise.hintStepCount}
                   pending={hintPending}
-                  disabled={busy}
+                  disabled={busy || sessionLost}
                   onRequest={() => void requestHint()}
                 />
-                <button className={styles.quietButton} type="button" onClick={() => void submitAnswer(true)} disabled={busy}>
+                <button className={styles.quietButton} type="button" onClick={() => void submitAnswer(true)} disabled={busy || sessionLost}>
                   I don&apos;t know
                 </button>
               </div>
               <button
                 className={styles.primaryButton}
                 type="submit"
-                disabled={busy || (exercise.answerMode !== "choice" ? !typedAnswer.trim() : selected === null)}
+                disabled={busy || sessionLost || (exercise.answerMode !== "choice" ? !typedAnswer.trim() : selected === null)}
               >
                 {busy ? "Checking…" : exercise.answerMode === "output" ? "Get feedback" : "Check answer"}
               </button>
@@ -1279,7 +1418,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
                       className={styles.quietButton}
                       type="button"
                       onClick={() => void saveFeedback("ai_verdict_disagreed")}
-                      disabled={busy || savedFeedback.includes("ai_verdict_disagreed")}
+                      disabled={busy || sessionLost || savedFeedback.includes("ai_verdict_disagreed")}
                     >
                       {savedFeedback.includes("ai_verdict_disagreed") ? "Disagreement recorded" : "I disagree"}
                     </button>
@@ -1296,14 +1435,14 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
                     title={fixtureReactionLabels[key]}
                     aria-label={fixtureReactionLabels[key]}
                     aria-pressed={answer.reaction === key}
-                    disabled={busy || Boolean(answer.reaction)}
+                    disabled={busy || sessionLost || Boolean(answer.reaction)}
                     onClick={() => void saveReaction(key)}
                   >
                     {fixtureReactionLabels[key]}
                   </button>
                 ))}
                 {answer.allowedReactions.some((reaction) => reaction !== "already_know") ? (
-                  <button className={styles.reaction} type="button" aria-expanded={reactionsOpen} onClick={() => setReactionsOpen((open) => !open)}>
+                  <button className={styles.reaction} type="button" aria-expanded={reactionsOpen} disabled={sessionLost} onClick={() => setReactionsOpen((open) => !open)}>
                     {reactionsOpen ? "Fewer reactions" : "More reactions"}
                   </button>
                 ) : null}
@@ -1312,7 +1451,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
                     className={styles.reaction}
                     type="button"
                     onClick={() => void saveFeedback("like_topic")}
-                    disabled={busy || savedFeedback.includes("like_topic")}
+                    disabled={busy || sessionLost || savedFeedback.includes("like_topic")}
                   >
                     {savedFeedback.includes("like_topic") ? "Topic liked" : "Like topic"}
                   </button>
@@ -1321,7 +1460,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
               {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
             </div>
             <footer className={styles.footerAnswer}>
-              <button className={styles.primaryButton} type="button" onClick={() => void continueAnswer()} disabled={busy}>
+              <button className={styles.primaryButton} type="button" onClick={() => void continueAnswer()} disabled={busy || sessionLost}>
                 {busy ? "Continuing…" : "Continue"}
               </button>
             </footer>
@@ -1337,7 +1476,7 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
               <p className={styles.word}>{answer.word}</p>
               <div className={styles.familiarityOptions} role="group" aria-label="Choose how familiar this expression was">
                 {FAMILIARITY_CHOICES.map(({ rating, label }, index) => (
-                  <button className={styles.familiarityOption} key={rating} type="button" disabled={busy} onClick={() => void submitFamiliarity(rating)}>
+                  <button className={styles.familiarityOption} key={rating} type="button" disabled={busy || sessionLost} onClick={() => void submitFamiliarity(rating)}>
                     <span className={styles.optionNumber}>{index + 1}</span>
                     <span>{label}</span>
                   </button>
@@ -1372,8 +1511,8 @@ function PracticeSessionBody({ client, initialFixture }: PracticeSessionProps) {
               <button
                 className={styles.primaryButton}
                 type="button"
-                onClick={() => void startSession()}
-                disabled={busy || summary.nextRoundAvailable === false || summary.total === 0}
+                onClick={() => void startSession(true)}
+                disabled={busy || sessionLost || summary.nextRoundAvailable === false || summary.total === 0}
               >
                 {busy ? "Preparing…" : "Start another round"}
               </button>

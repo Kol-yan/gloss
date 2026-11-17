@@ -22,13 +22,17 @@ import type { Learner } from "../auth/sessions";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate, type Row } from "../db";
 import type { ServerDeps } from "../deps";
-import { ConflictError, NotFoundError, QuotaExceededError, UnauthorizedError } from "../errors";
+import {
+  AiDisabledError, BudgetExhaustedError, ConflictError, NotFoundError, QuotaExceededError,
+  RateLimitedError, UnauthorizedError,
+} from "../errors";
 import { utcDayBounds } from "../budget";
 import { newId } from "../ids";
 import { starterEntry } from "../learning/starter";
 import type { StarterEntry } from "../learning/starter/entries";
 import { SESSION_SIZE } from "../learning/priority/settings";
 import type { ProviderAccess } from "../models/access";
+import { ModelHttpError, ModelNotConfiguredError, ModelOutputError, ModelTimeoutError, UnknownModelError } from "../models/errors";
 import { checkPracticeAnswer, normalizePracticeAnswer } from "./checking";
 import { sentenceHash, takePoolExercise, type PoolExercise } from "./exercise-pool";
 import { practiceExercisePassesQuality } from "@/server/practice/quality-check";
@@ -370,43 +374,49 @@ export async function continuePracticePreparation(
         const stuck = choosePracticeTask(taskChoice).stuck;
         let stored: StoredExercise | null = null;
         const excludedSentenceHashes = new Set<string>();
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-          const candidate = await takePoolExercise(learnerId, String(claim.expression_id), rung, {
-            db,
-            now,
-            providerAccess,
-            config,
-            excludedSentenceHashes,
-          });
-          if (candidate.rung !== rung) throw new ConflictError();
-          excludedSentenceHashes.add(sentenceHash(candidate.sentence));
-          try {
-            // Validate the rendered task frame before checking it. Some task
-            // kinds replace the pool sentence, prompt, answer, or choices.
-            const prepared = validateAndStoreExercise({
-              exercise: candidate,
-              taskType: requestedTaskType,
-              word: target,
-              meaning,
-              reason: String(claim.why),
-              data: readPracticeWordData(db, learnerId, String(claim.expression_id), target, meaning),
-              familiarityQuestion: taskChoice.familiarityQuestion,
-              stuck,
+        try {
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            const candidate = await takePoolExercise(learnerId, String(claim.expression_id), rung, {
+              db,
+              now,
+              providerAccess,
+              config,
+              excludedSentenceHashes,
             });
-            const passes = await practiceExercisePassesQuality({
-              learnerId,
-              target,
-              meaning,
-              exercise: prepared,
-            }, { db, now, config, providerAccess });
-            if (passes) {
-              stored = prepared;
-              break;
+            if (candidate.rung !== rung) throw new ConflictError();
+            excludedSentenceHashes.add(sentenceHash(candidate.sentence));
+            try {
+              // Validate the rendered task frame before checking it. Some task
+              // kinds replace the pool sentence, prompt, answer, or choices.
+              const prepared = validateAndStoreExercise({
+                exercise: candidate,
+                taskType: requestedTaskType,
+                word: target,
+                meaning,
+                reason: String(claim.why),
+                data: readPracticeWordData(db, learnerId, String(claim.expression_id), target, meaning),
+                familiarityQuestion: taskChoice.familiarityQuestion,
+                stuck,
+              });
+              const passes = await practiceExercisePassesQuality({
+                learnerId,
+                target,
+                meaning,
+                exercise: prepared,
+              }, { db, now, config, providerAccess });
+              if (passes) {
+                stored = prepared;
+                break;
+              }
+            } catch {
+              // A checker failure is treated as an unusable item. The next
+              // candidate is tried within the same strict two-retry bound.
             }
-          } catch {
-            // A checker failure is treated as an unusable item. The next
-            // candidate is tried within the same strict two-retry bound.
           }
+        } catch (error) {
+          if (!isRecoverablePracticeGenerationFailure(error)) throw error;
+          // Existing deterministic content keeps a learner moving when a
+          // provider, rate limit, or budget prevents exercise generation.
         }
         const taskType = stored ? requestedTaskType : fallbackTaskType(requestedTaskType);
         if (!stored) {
@@ -452,6 +462,14 @@ export async function continuePracticePreparation(
     // Background failures are represented by terminal item/session state only.
     failPreparation(db, learnerId, sessionId);
   }
+}
+
+function isRecoverablePracticeGenerationFailure(error: unknown): boolean {
+  return error instanceof ModelHttpError || error instanceof ModelOutputError ||
+    error instanceof ModelTimeoutError || error instanceof ModelNotConfiguredError ||
+    error instanceof UnknownModelError || error instanceof BudgetExhaustedError ||
+    error instanceof RateLimitedError || error instanceof QuotaExceededError ||
+    error instanceof AiDisabledError;
 }
 
 export function nextPracticeExercise(learnerId: string, sessionId: string, deps: ServerDeps = {}) {
@@ -741,12 +759,13 @@ export function submitPracticeAnswer(
     const usedHint = Boolean(item.hint_used) || input.usedHint;
     const dontKnow = input.dontKnow ?? false;
     const answer = normalizePracticeAnswer(input.answer);
-    const digest = practiceAnswerDigest(answer, usedHint, dontKnow);
     if (item.status === "answered") {
-      if (item.answer_hash !== digest) throw new ConflictError();
+      // Once this item has a stored result, retries replay that result. The
+      // first committed answer remains the single source of progress.
       return { answer: answerForCurrentTranslation(tx, learnerId, item, JSON.parse(String(item.answer_json))) };
     }
     if (item.status !== "issued") throw new ConflictError();
+    const digest = practiceAnswerDigest(answer, usedHint, dontKnow);
     if (!dontKnow && exercise.answerMode === "choice" && (!exercise.options || !exercise.options.some((option) =>
       normalizePracticeAnswer(option) === answer))) {
       throw new ConflictError();

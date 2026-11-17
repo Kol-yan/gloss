@@ -177,7 +177,7 @@ test.describe("practice screen states", () => {
   }
 });
 
-test("restores already revealed hints after reloading the same session", async ({ practicePage: page }) => {
+test("does not reuse untrusted browser hints after loading the resumed exercise", async ({ practicePage: page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.addInitScript(() => {
     window.sessionStorage.setItem("gloss.practice-hints:11111111-1111-4111-8111-111111111111", JSON.stringify({
@@ -197,15 +197,15 @@ test("restores already revealed hints after reloading the same session", async (
   await waitForSettled(page);
   const session = page.getByRole("region", { name: "Practice session" });
   const hints = session.getByRole("list", { name: "Hints shown" });
-  await expect(hints.locator("li")).toHaveCount(3);
+  await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
+  await expect(hints.locator("li")).toHaveCount(0);
+  await expect(session).not.toContainText("Word structure: con- (together) + cise (cut)");
 
   await page.reload();
   await waitForSettled(page);
-  await expect(hints.locator("li")).toHaveCount(3);
-  await expect(hints.getByText("con- (together) + cise (cut)", { exact: true })).toBeVisible();
-  await expect(hints.getByText("a ___ summary; ___ writing", { exact: true })).toBeVisible();
-  await expect(hints.getByText("Using few words while staying clear", { exact: true })).toBeVisible();
-  await expect(session.getByRole("button", { name: "Last hint" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
+  await expect(hints.locator("li")).toHaveCount(0);
+  await expect(session).not.toContainText("a ___ summary; ___ writing");
 });
 
 test("Exit practice returns home and leaves the session unfinished", async ({ practicePage: page }) => {
