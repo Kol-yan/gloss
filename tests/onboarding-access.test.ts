@@ -12,29 +12,47 @@ vi.mock("react", async importOriginal => ({
   ...await importOriginal<typeof import("react")>(),
   useEffect: (effect: () => void | (() => void)) => { state.effects.push(effect); },
 }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: state.refresh }) }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/", useRouter: () => ({ refresh: state.refresh }) }));
 vi.mock("@/features/api/use-access", () => ({ useAccess: () => ({ session: state.session }) }));
 vi.mock("@/features/api/client", () => ({ bootstrapGuestAccess: state.bootstrap }));
 import { OnboardingSignIn } from "@/features/onboarding/onboarding";
+import { GuestSessionRecovery, startsNoSession } from "@/components/invite-required";
 
 function mount() {
   state.effects = [];
-  renderToStaticMarkup(createElement(OnboardingSignIn));
-  return state.effects.map(effect => effect());
+  const html = renderToStaticMarkup(createElement(OnboardingSignIn));
+  const cleanups = state.effects.map(effect => effect());
+  return { html, cleanups };
 }
 
-describe("first-visit onboarding with Turnstile", () => {
+describe("onboarding access", () => {
   beforeEach(() => { state.session = null; state.refresh.mockReset(); state.bootstrap.mockReset(); });
-  it("waits for the verified session before refreshing the server onboarding gate", async () => {
+  it("requires an explicit guest-start action instead of creating a new guest during render", () => {
     state.bootstrap.mockResolvedValue({ kind: "turnstile", siteKey: "test-site" });
-    const cleanup = mount();
-    await Promise.resolve();
-    expect(state.refresh).not.toHaveBeenCalled();
-    cleanup.forEach(fn => fn?.());
-    // AccessBootstrap publishes the session after POST /api/access/guest succeeds.
+    const mounted = mount();
+    expect(mounted.html).toContain("Your guest session isn");
+    expect(mounted.html).toContain("Start over as a guest");
+    expect(state.bootstrap).not.toHaveBeenCalled();
+    mounted.cleanups.forEach(fn => fn?.());
+  });
+
+  it("refreshes the server onboarding gate after access publishes a session", () => {
     state.session = { learner: { id: "guest" } };
-    mount();
-    await Promise.resolve();
+    const mounted = mount();
     expect(state.refresh).toHaveBeenCalledOnce();
+    mounted.cleanups.forEach(fn => fn?.());
+  });
+
+  it("waits for an explicit guest start on onboarding and practice routes", () => {
+    expect(startsNoSession("/onboarding")).toBe(true);
+    expect(startsNoSession("/practice")).toBe(true);
+    expect(startsNoSession("/editor")).toBe(false);
+  });
+
+  it("does not bootstrap a replacement guest before the recovery action", () => {
+    const html = renderToStaticMarkup(createElement(GuestSessionRecovery));
+    expect(html).toContain("Your guest session isn");
+    expect(html).toContain("Start over as a guest");
+    expect(state.bootstrap).not.toHaveBeenCalled();
   });
 });

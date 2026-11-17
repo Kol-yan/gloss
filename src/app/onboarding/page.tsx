@@ -26,5 +26,5 @@ async function OnboardingContent() {
   const initialRound = getCurrentWordCheckEntries(learner.id);
   const initialStep = initialRound?.completed ? "map" : initialRound ? "check" : "welcome";
   return <Onboarding key={learner.id} initialRound={initialRound} initialStep={initialStep}
-    initialTranslationLanguage={learner.translationLanguage ?? null} />;
+    initialTranslationLanguage={learner.translationLanguage ?? null} learnerId={learner.id} />;
 }
