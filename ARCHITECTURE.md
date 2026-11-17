@@ -55,12 +55,12 @@ object, and enrollment is rate limited.
 
 Three independent limits protect the operator's API credits:
 
-1. **Per-learner daily quotas** by kind: `proofread`, `detect` and `evaluate` (operations) and `asrSeconds`. Detector and generator operations count separately, and each profile sets both limits (`QUOTA_PROFILES` in `src/server/config.ts`). Writing a practice situation counts toward `evaluate`; dictation clean-up counts toward `proofread`.
+1. **Per-learner daily quotas** by kind: `proofread`, `detect` and `evaluate` count operations; `asrSeconds` counts audio seconds. Each profile sets all four limits (`QUOTA_PROFILES` in `src/server/config.ts`). Proofreading and dictation clean-up count as `proofread`. Detection, Learning suggestions, practice-pool generation, practice quality checks and practice translations count as `detect`. Practice-task construction and answer evaluation count as `evaluate`.
 2. **A daily spend ceiling** for the whole instance (`DAILY_BUDGET_USD`, default $5, UTC).
 3. **A persistent period ceiling** (`PERIOD_BUDGET_USD`, default $25). All hosted ledger history counts, so a restart or UTC day change cannot reset it.
 
-Guests have 30 checks, a separate 30-operation detector allowance, three practice
-sessions and 300 audio seconds per UTC day. Operator funding expires at
+Guests have 30 proofreading operations, 30 `detect` operations, three
+`evaluate` operations and 300 audio seconds per UTC day. Operator funding expires at
 `OWNER_FUNDED_UNTIL` when explicitly configured; there is no default expiry. After a quota, ceiling or
 expiry, the action points to Settings so a visitor can use their own key.
 
@@ -83,8 +83,9 @@ the daily cap and a guest-enrollment burst alert; the token is never logged.
 Notification errors do not change request results. `npm run spend:report` prints charged daily and period
 spend by role plus guest counts.
 
-BYOK reservations have no gloss daily usage quotas and do not count toward the
-operator's dollar ceiling. The global kill switch and request-size limits still apply. They are additionally limited to
+BYOK reservations have no Gloss daily usage quotas and do not count toward the
+operator's daily or period dollar ceilings. The global kill switch,
+request-size and per-call cost bounds still apply. They are additionally limited to
 six reservations per minute and two pending calls per learner. Quota responses
 mark BYOK as `unlimited`; the web UI hides usage counters. Numeric quota fields
 remain parseable by older clients and do not impose a server-side BYOK limit. Each ledger row
@@ -155,7 +156,10 @@ another provider or tier: a job whose tier cannot be served is refused.
 | Sentence detection | fast |
 | Saved-expression opportunities | fast (2048 output tokens, detect quota) |
 | Proofreading | fast |
-| Practice situations | fast |
+| Practice situations (`build_practice`) | fast (evaluate quota) |
+| Practice exercise-pool generation | fast (4096 output tokens, detect quota) |
+| Practice quality checks | fast (2048 output tokens, detect quota) |
+| Practice translations | fast (2048 output tokens, detect quota) |
 | Evaluation of learner answers | smart |
 | Dictation clean-up | fast (`openai/gpt-oss-120b`, 2048 output tokens) |
 | Speech-to-text | Meta Muse Voice Transcribe (`meta/muse-voice-transcribe-1.0` for visitors) |
@@ -265,7 +269,7 @@ suggestions.
 
 ## Two-stage checking in the editor
 
-Stage 0 is the in-browser rule checker with the dictionary spelling rule switched off; it marks grammar and punctuation instantly in Checks. Stage 1 starts when the learner stops typing for about 800 ms. Sentences whose text changed, however short and with or without final punctuation, are sent in batches to `POST /api/detect`, together with the spans Stage 0 already marks. A sentence is identified by the SHA-256 of its normalized text, and the answer is cached under that hash, so unchanged sentences are never sent again and sentences that still have pending proofreading suggestions are skipped. Probabilities of at least 0.5 light the AI tab's count indicator. A detected sentence has no proposed edit and adds no underline of its own.
+Stage 0 is the in-browser rule checker with the dictionary spelling rule switched off; it marks grammar and punctuation instantly in Checks. Stage 1 starts when the learner stops typing for about 800 ms. Changed sentence text is sent in batches to `POST /api/detect`, with its SHA-256 hash and the spans Stage 0 already marks. A sentence is identified by the hash of its normalized text, and the answer is cached under that hash, so unchanged sentences are never sent again and sentences that still have pending proofreading suggestions are skipped. Probabilities of at least 0.5 light the AI tab's count indicator. A detected sentence has no proposed edit and adds no underline of its own.
 
 Stage 2 runs when the learner opens AI. Flagged sentences go to the proofreading generator one at a time and the resulting suggestions are placed back at each sentence's position, while other sentences' suggestions stay as they were. There is no per-flag analysis button. The card says "Analyzing…" until the answer arrives. Closing the phone sheet or leaving AI stops the unsent queue. Applying a cloud fix re-checks only the sentence it changed, after every fix, even when another cloud fix is still waiting in that sentence. Leaving the page or switching learner drops the unsent queue, and every detector request is checked against the signed-in learner just before it is sent. When the detector quota is used up or AI is off, automatic scanning stops for the session and the Check with AI button keeps working. Failed detector calls are not repeated for the same sentence.
 
@@ -327,13 +331,13 @@ example. A broken edit fails the tests and the first request rather than
 reaching a learner. `npx tsx scripts/check-starter-set.ts` prints the counts and
 fails on any of these rules.
 
-**Word check order and mix.** A round is 24 entries. `WORD_CHECK_MIX`
-(`priority/settings.ts`) gives how many come from each level for the learner's
-level: for B2 and C1 no A2 entry is served and at most a quarter of the round is
-below the learner's level. Inside a level the entries are ordered by usefulness:
-frequent bands first, then topics and kinds (words and expressions) dealt out in
-turn, with a stable order seeded by the learner id, so two learners get different
-rounds and a reload never changes a served round.
+**Word check order and mix.** A round has up to 24 entries. `WORD_CHECK_MIX`
+(`priority/settings.ts`) gives the level mix: A2 takes 16 A2 and 8 B1; B1 takes
+4 A2, 12 B1 and 8 B2; B2 takes 6 B1, 12 B2 and 6 C1; C1 takes 6 B2 and 18 C1.
+The round can be shorter when the remaining set cannot fill that mix. Within a
+level the entries are ordered by frequency band, then rotated across first-tag
+and word-or-expression queues; seeded hashes break ties. A persisted round is
+reused during the UTC day.
 
 **Frequency source and licence.** The candidates below were considered before
 selecting Google Books Ngram exports for the embedded frequency table:
@@ -449,15 +453,15 @@ one word. Two consecutive errors step the status down. Reactions can move a
 word to Ready, hide it, or step its rung down. Hinted answers can change the
 practice status but do not earn productive credit or independent-use evidence.
 
-**Word Check choice.** A 24-entry round is mixed by the learner's estimated
-level. Within each level it orders by frequency band, then rotates internal
-queues based on the entry's first tag and whether it is a word or phrase; stable
-hashes break ties. The learner's selected interests are not stored or read by
-this selector. Already answered entries and words the learner already keeps
-are excluded. Word Check self-reports set the starting state: `use` makes no
-practice word, `know_unused` starts Ready, and `not_sure` or `new` starts
-Learning. A `new` answer does not spend a daily practice introduction until the
-word is first selected for a session.
+**Word Check choice.** A round of up to 24 entries uses the learner's current
+level estimate, or the selected starting level before any answers exist. Within
+each level it orders by frequency band, then rotates internal queues based on
+the entry's first tag and whether it is a word or phrase; seeded hashes break
+ties. Selected interests are not stored or read by this selector. Previously
+answered entries and words the learner already keeps are excluded. Word Check
+self-reports set the starting state: `use` creates no practice word,
+`know_unused` starts Ready, and `not_sure` or `new` starts Learning. A `new`
+answer uses a daily introduction place only when first selected for a session.
 
 **First and later sessions.** Starter entries use curated frequency bands;
 other words use the generated frequency table, then the documented estimate
@@ -533,7 +537,9 @@ records the exercise actually served.
 
 Onboarding has six steps: Welcome, Level, Word check, Word map, Your tools and
 All set. Goals and topics are not part of onboarding; personal relevance comes
-from Word check answers and the learner's own writing and saved words.
+from Word check answers and the learner's own writing and saved words. The
+Level step also stores the selected practice-meaning language, or `none`, in
+`learners.translation_language`; Settings can change it later.
 `learners.level` (`A2`, `B1`, `B2`, `C1`; NULL before the first estimate) is
 the single stored level. Two writers feed it, and the rule is:
 
@@ -559,17 +565,13 @@ A round is frozen once served: a level chosen after the first `GET` moves the
 next round, never the current one, so the ids the page already holds keep
 answering the same words.
 
-**Word check API.** `GET /api/onboarding/word-check` serves a round of 24
-curated starter entries built around the stored level (or `B1` when it is
-NULL). The round is eight entries from the level below, eight from the
-learner's level and eight from the level above; at A2 it is sixteen A2 and
-eight B1, at C1 eight B2 and sixteen C1. A level can run short after a long
-history, so the round is filled from any remaining entries and may be smaller
-than 24. Words the learner already answered in any round, and words they
-already keep, are not offered again; ties prefer the fewest showings, then the
-longest unshown, then alphabetical order, so the round is deterministic. The
-round is persisted in `word_check_entries` and reused for the rest of the UTC
-day.
+**Word check API.** `GET /api/onboarding/word-check` serves up to 24 curated
+starter entries using the current estimate, or the selected starting level
+(default `B1`). It uses the mix listed above. Previously answered words and
+words the learner already keeps are skipped. Within each level, frequency bands
+come first; first-tag and word-or-expression queues rotate, with seeded hashes
+breaking ties. The served round is persisted and reused for the UTC day. If the
+remaining pool cannot satisfy the mix, the round may be shorter.
 
 The response is `{ entries, roundSize, answered, completed, level }`. Every
 entry carries `answer`: the answer already recorded for it in this round, or
@@ -586,10 +588,10 @@ fixed:
 
 | Answer | Meaning | Stored |
 |---|---|---|
-| `use` | I use it | Known vocabulary: no My words row and never in a practice session; the round row keeps the answer for the estimate and to avoid re-asking |
+| `use` | I use it | Creates no new practice word; any existing saved word keeps its state. The round row keeps the answer for the estimate and to avoid re-asking. |
 | `know_unused` | I know it, I don't use it | Ready to activate (`word_progress.status = 'ready'`) |
 | `not_sure` | I'm not sure | Learning |
-| `new` | New to me | Learning, and it takes one of the day's three brand-new places |
+| `new` | New to me | Learning; it uses a daily introduction place when first selected for a session |
 
 A word the learner already keeps (a saved expression or a starter word) keeps
 its own state; the answer records the level evidence but never demotes it. The
@@ -636,6 +638,17 @@ static arrow and the final progress bar; resizing resets the illustration and
 finishes the closing morph immediately. The shared brand lockup uses a teal
 tile and a locally served Brygada 1918 font (SIL Open Font License).
 
+## Practice translation language
+
+The Level step stores the learner's chosen meaning language in
+`learners.translation_language`; `none` disables translations. Settings can
+change the choice through `POST /api/settings/translation-language`. During
+practice preparation, a translation is requested only when a language and
+English meaning are available and no cached translation exists. The provider
+receives the target English word, its English meaning, and the language code and
+display name. The translation uses the fast tier, the `detect` quota, and a
+per-call cost bound; successful results are cached for reuse.
+
 ## Word pronunciation
 
 Single-word expression suggestions can carry American English IPA from the same
@@ -657,9 +670,18 @@ hidden task cannot count as independent recall after another task shows the targ
 The optional unpacked extension transfers a selection in an editor URL fragment,
 never a query parameter. The editor consumes and clears that fragment after
 hydration, normalizes plain text, and rejects more than 6,000 UTF-16 units without
-truncation. It makes no automatic cloud call. Captured text stays in page memory,
-survives the initial sign-in, and is cleared when its authenticated learner changes.
-The extension stores only the configured editor origin, never credentials or text.
+truncation. The fragment is not an HTTP request, but the loaded text follows the
+editor's normal flows: when cloud detection is available, changed sentences can
+be sent to `/api/detect` after the pause; if the text matches a saved expression,
+the editor can send it and assisted ranges to `/api/expressions/writing` for
+independent-use evidence. Captured text stays in page memory, survives the
+initial sign-in, and is cleared when its authenticated learner changes. The
+extension stores its configured server origin, the writing-check toggle, host
+names where checks are disabled, and personal spelling words in local browser
+storage. It stores no provider credentials or page text. These settings and
+dictionary words are not included in server request bodies; the configured
+origin selects the server, while eligible text and ranges follow the flows
+described above.
 
 ## Recovery and retention
 

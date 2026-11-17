@@ -6,7 +6,7 @@ gloss is one Next.js container with a SQLite database on a mounted folder. This 
 
 - A Linux host with Docker and Compose, about 1 GB of free memory.
 - HTTPS in front of the container (a reverse proxy or a tunnel). The session cookie is `Secure`, so browsers only keep it over HTTPS (or on `localhost`).
-- A Meta API key (evaluation of practice answers and speech-to-text) and an OpenRouter API key (proofreading and practice exercises). Without a key the features that need it report that they are switched off, and the editor still runs its local checks.
+- A Meta API key (evaluation of practice answers and speech-to-text) and an OpenRouter API key (proofreading, sentence detection, practice exercises and translations). Without a key the features that need it report that they are switched off, and the editor still runs its local checks.
 - Cloudflare Turnstile keys when the instance should offer the free guest demo. Guest enrollment without both keys is refused by default. A separate opt-in is available only for single-user use on the operator's own computer; see the local setup below.
 
 ## 1. Configure
@@ -20,9 +20,9 @@ cp .env.example .env.production
 | Variable | Meaning |
 |---|---|
 | `META_API_KEY` | Meta API key for the smart tier (evaluation of practice answers) and speech-to-text. |
-| `OPENROUTER_API_KEY` | OpenRouter API key for the fast tier (proofreading and practice situations), funded by the operator. Without it those jobs answer that cloud checking is off; Meta is never used instead. |
-| `OPENROUTER_FAST_MODEL` | Optional. OpenRouter model or preset for the fast tier; default `openai/gpt-oss-120b`. The older name `OPENROUTER_PROOFREAD_MODEL` is read when this one is empty. |
-| `OPENROUTER_FAST_PRICE_IN_PER_M`, `OPENROUTER_FAST_PRICE_OUT_PER_M` | Optional. USD per million input and output tokens that bound and settle the fast model's cost. The defaults are twice the highest price listed for gpt-oss-120b; a preset uses them too. Set both for any other model, or it is refused. |
+| `OPENROUTER_API_KEY` | OpenRouter API key for the hosted fast tier (proofreading, sentence detection, practice tasks and translations), funded by the operator. Without it those jobs answer that cloud checking is off; Meta is never used instead. |
+| `OPENROUTER_FAST_MODEL` | Optional hosted fast-tier text model from the local price table, or the supported `openai/gpt-oss-120b:floor` and `openai/gpt-oss-120b:nitro` routes; default `openai/gpt-oss-120b`. Unknown model IDs and unpriced presets are refused. The older name `OPENROUTER_PROOFREAD_MODEL` is read when this one is empty. |
+| `OPENROUTER_FAST_PRICE_IN_PER_M`, `OPENROUTER_FAST_PRICE_OUT_PER_M` | Optional USD-per-million input and output price overrides. Listed-model prices apply when omitted; each override must be at least its local table price. Price values do not enable an unknown model. |
 | `GLOSSY_PUBLIC_URL` | The address people open, for example `https://gloss.li`. Used for invite links and to accept form posts from your own site only. |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile widget keys. Both are required for guest enrollment in production; optional `TURNSTILE_ACTION` and `TURNSTILE_HOSTNAME` narrow the check. |
 | `GLOSS_LOCAL_GUEST_ACCESS` | Leave unset by default. Set `true` only for your own computer when `GLOSSY_PUBLIC_URL` is a loopback address and neither Turnstile key is set. Never enable it when the server can be reached from another computer or through a proxy or tunnel. |
@@ -66,10 +66,16 @@ docker-compose exec gloss node scripts/invite.mjs --label "Team" --uses 5 --prof
 
 It prints `GLOSSY_PUBLIC_URL/join/<token>`. The token is shown once; only its hash is stored.
 
-| Profile | Checks per day | Practice tasks and evaluations per day | Speech per day |
-|---|---|---|---|
-| `pilot` | 20 | 12 | 3 minutes |
-| `judge` | 30 | 30 | 5 minutes |
+| Profile | Proofreading operations per day | Detection and practice-generation operations per day | Practice task and answer operations per day | Speech per day |
+|---|---:|---:|---:|---:|
+| `pilot` | 20 | 100 | 12 | 180 seconds |
+| `judge` | 30 | 30 | 30 | 300 seconds |
+
+The hosted daily profile counts `proofread` and dictation cleanup under
+proofreading; sentence detection, saved-expression suggestions, exercise-pool
+generation, practice quality checks and translations under detection; and
+practice situation construction and answer evaluation under practice task and
+answer operations. Speech usage is measured in audio seconds.
 
 Opening an invite link only shows a page with a **Continue** button; the invite is used when the button is pressed, so link previews do not spend it. A browser that is already signed in keeps its session and receives the higher allowance without spending a second invite use.
 
@@ -83,7 +89,13 @@ docker-compose exec gloss node scripts/ai-switch.mjs off      # or: on, status
 
 The second is `AI_ENABLED` in `.env.production`; change it and run `docker-compose up -d`.
 
-Every cloud call reserves its worst-case cost before it is sent (for the fast tier, from the price variables above), and the total can never pass `DAILY_BUDGET_USD` for the UTC day or `PERIOD_BUDGET_USD` overall. A call whose outcome is unknown (a timeout, for instance) keeps counting at its worst case. When a ceiling is reached, hosted-funded cloud features report it and the editor keeps working with local checks. `ai-switch.mjs status` and `npm run spend:report` show today's and the period's spending. To change a ceiling, edit the variable and run `docker-compose up -d`.
+Every hosted-funded cloud call reserves its worst-case cost before it is sent (for the fast tier, from the price variables above), and the total can never pass `DAILY_BUDGET_USD` for the UTC day or `PERIOD_BUDGET_USD` overall. A call whose outcome is unknown (a timeout, for instance) keeps counting at its worst case. When a ceiling is reached, hosted-funded cloud features report it and the editor keeps working with local checks. `ai-switch.mjs status` and `npm run spend:report` show today's and the period's spending. To change a ceiling, edit the variable and run `docker-compose up -d`.
+
+Visitors who supply an OpenRouter key have no Gloss daily quota or hosted
+daily/period spending ceiling. Their requests still use the global AI switch,
+request-size and per-call cost bounds, and are limited to six reservations per
+minute and two pending calls per learner. The extension does not support
+visitor BYOK. See [model routing and quotas](docs/models.md#every-call-is-paid-for-in-advance).
 
 ## 5. Back up
 
@@ -111,7 +123,7 @@ To restore, stop the container, replace `data/glossy.db` with the backup, delete
 
 ## Without Docker
 
-Node 26 is required. From the repository root on branch `next`, install dependencies once if `node_modules` is missing, then start the local server:
+Node 26 is required. From the repository root, install dependencies once if `node_modules` is missing, then start the local server:
 
 ```bash
 npm ci

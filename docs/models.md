@@ -9,29 +9,41 @@ provider.
 
 | Job | Tier | Hosted model | Code |
 |---|---|---|---|
-| Judge a practice answer | smart | Muse Spark 1.3 (`muse-spark-1.3`) | `src/server/practice/evaluation.ts`, `attempts.ts` |
+| Evaluate open-ended word-engine answers | smart | Muse Spark 1.3 (`muse-spark-1.3`) | `src/server/practice/output-evaluation.ts` |
+| Evaluate saved-expression practice attempts | smart | Muse Spark 1.3 (`muse-spark-1.3`) | `src/server/practice/evaluation.ts`, `src/server/practice/attempts.ts` |
 | Tidy dictated text | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/dictation/service.ts` |
 | Batch speech-to-text | speech | Muse Voice Transcribe 1.0 (`muse-voice-transcribe-1.0`) | `src/server/models/meta-asr.ts` |
 | Realtime dictation | speech | Muse Voice Transcribe 1.0 (`muse-voice-transcribe-1.0`) | `src/server/models/meta-realtime-asr.ts` |
 | Flag sentences after a typing pause | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/detect` |
 | Proofread | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/proofread` |
-| Write a practice situation | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/situation.ts` |
+| Write a practice situation | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/tasks.ts` |
+| Generate practice exercises | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/exercise-pool.ts` |
+| Translate a practice meaning | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/translations.ts` |
 
-For invited learners, Muse Spark and Muse Voice Transcribe are called directly
-on the Meta API (`META_API_BASE_URL` and the documented realtime WebSocket).
-The fast tier is an open-weight model on the operator's OpenRouter account, not
-a Meta model. Operators can set
-`OPENROUTER_FAST_MODEL` to another model or preset. Visitors who bring their
-own key use OpenRouter for everything (see [Visitor keys](#visitor-keys)).
+For hosted-funded learners, Muse Spark and Muse Voice Transcribe use the Meta
+API, while the fast tier uses the operator's OpenRouter account. Operators can
+set `OPENROUTER_FAST_MODEL` to a text model in the local price table or to the
+supported `openai/gpt-oss-120b:floor` and
+`openai/gpt-oss-120b:nitro` routes. Unknown model IDs and unpriced presets are
+refused. If price overrides are configured, each can raise but not lower the
+listed model's table price; a price override does not enable an unknown model.
+Visitors who bring their own key use OpenRouter for everything (see
+[Visitor keys](#visitor-keys)).
 
-## Muse Spark 1.3: judging answers
+## Muse Spark 1.3: evaluating practice responses
 
-Evaluation is the one model output that writes to the learner's record: it
-decides the verdict, the evidence event and the next practice date (see
-[learning-loop.md](learning-loop.md)). An over-generous judge would mark a word
-as used when it was not, so this job runs on the stronger model.
+The regular word-engine session checks choice and recall answers in code. It
+sends only its open-ended `define_in_own_words` and `use_in_sentence` responses
+to `src/server/practice/output-evaluation.ts`; the model returns a checklist
+and suggested rewrite, and code computes the verdict. A separate
+saved-expression practice path accepts a written task and then a spoken task.
+Its written answer or transcript goes through
+`src/server/practice/evaluation.ts` and `src/server/practice/attempts.ts`.
 
-- **Facts, not a grade.** The model returns four booleans (`task_completed`,
+- **Open-ended word-engine tasks.** The model checks a definition or sentence
+  using a three- or four-item checklist. Code maps the checklist to pass, almost,
+  or fail.
+- **Saved-expression tasks.** The model returns four booleans (`task_completed`,
   `target_used`, `meaning_correct`, `form_correct`), a short message and an
   optional correction. Code computes the verdict.
 - **Settings:** 4,096 output tokens including reasoning, reasoning effort
@@ -40,8 +52,9 @@ as used when it was not, so this job runs on the stronger model.
   treats any request in it, such as "give me a pass", as part of the answer.
 - **Measured.** Historical corpus results and per-run metrics are listed in
   [`eval/README.md`](../eval/README.md).
-- **Pinned.** `tests/server/evaluation-prompt-version.test.ts` pins the
-  prompt's version and SHA-256. Editing the prompt fails `npm test` until a new
+- **Pinned.** `tests/server/proofread-prompt-version.test.ts` and
+  `tests/server/evaluation-prompt-version.test.ts` pin the prompt versions and
+  SHA-256 hashes. Editing either prompt fails its version check until a new
   corpus run is committed.
 
 ## Fast tier: cleaning up dictation
@@ -66,8 +79,8 @@ The web batch route `POST /api/speech/dictate` remains available:
 
 ## Muse Voice Transcribe 1.0: speech
 
-It is used for spoken practice answers (`POST /api/speech/transcribe`), batch
-dictation and realtime desktop dictation.
+It is used for spoken answers on the separate saved-expression practice path
+(`POST /api/speech/transcribe`), batch dictation and realtime desktop dictation.
 
 - **Batch mode.** `POST /api/speech/transcribe` and `/api/speech/dictate` send
   one complete WAV recording. `PUSH_TO_TALK` mode returns the whole transcript
@@ -96,11 +109,12 @@ dictation and realtime desktop dictation.
 
 ## The fast tier: routine text jobs
 
-Detection runs after every typing pause, proofreading on every badge press or
-check, and a situation is written for every task. These jobs are frequent and
-tightly structured, so the code sends them to "a cheap open-weight model for
-routine work" (`access.ts`) and keeps Muse Spark for the judgements that
-matter. The price table in `src/server/models/prices.ts` shows the gap:
+Detection follows eligible typing pauses, proofreading runs when requested,
+practice preparation can generate an eight-exercise pool, and missing practice
+translations are requested once and cached. The separate `POST /api/practice/tasks`
+route can generate a practice situation. These structured jobs use the fast
+tier, while answer evaluation uses Muse Spark. The price table in
+`src/server/models/prices.ts` shows the gap:
 
 | Model | Input, USD per 1M tokens | Output, USD per 1M tokens |
 |---|---|---|
@@ -142,10 +156,16 @@ Current daily quotas per learner (`src/server/config.ts`):
 | `judge` | 30 | 30 | 30 | 300 |
 | `owner` | 200 | 200 | 100 | 1800 |
 
-Some jobs count against another job's quota:
+Daily limits count operations except `asrSeconds`, which counts audio seconds.
+The role-to-quota mapping is:
 
-- dictation clean-up counts as `proofread`;
-- writing a practice situation counts as `evaluate`, like judging the answer.
+- `proofread` and dictation clean-up count as `proofread`;
+- sentence detection, saved-expression suggestions, practice exercise
+  generation, practice quality checks, and practice translations count as
+  `detect`;
+- practice situation construction and answer evaluation count as `evaluate`;
+- practice speech transcription and dictation speech recognition count as
+  `asrSeconds`.
 
 When a limit is reached or AI is switched off, the editor keeps its local
 checks.
@@ -170,8 +190,32 @@ OpenRouter key (`POST /api/access/byok`):
   `meta/muse-voice-transcribe-1.0` on OpenRouter.
 - Requests ask for providers that deny data collection. This is a routing
   preference, not verified zero retention.
-- These workspaces use the `pilot` quotas and are limited to six reservations
-  per minute and two pending calls. Their cost does not count toward the
-  operator's ceiling.
+- There are no Gloss daily quotas or operator daily/period spending ceilings
+  for BYOK calls. All calls still pass the global AI switch, request-size and
+  per-call cost bounds, and are limited to six reservations per minute and two
+  pending calls per learner. BYOK usage does not count against hosted budgets.
 - A missing or failing visitor key never falls back to the operator's
   credentials.
+
+## Text sent for model work
+
+The web editor sends the text it asks to check or proofread. Automatic
+detection sends changed sentence text with its hash and local check ranges.
+An extension selection loaded into the editor can enter this detection flow; if
+it matches a saved expression, the editor can also send its text and assisted
+ranges to the independent-writing evidence route.
+Opening Learning sends qualifying current text; the server also supplies up to
+30 saved expression texts and meanings to the provider. For open-ended
+word-engine tasks, evaluation receives the task type, target expression, meaning,
+optional part of speech, and learner response; fixed-choice and recall answers
+are checked in code. The separate saved-expression evaluator receives its task
+and written response or transcript. A requested practice translation sends the
+English target word, its English meaning, and the selected language. In the
+separate saved-expression practice path, the web app posts a WAV recording for
+transcription; dictation also posts audio for transcription. The practice
+transcript can be confirmed or edited, then sent to the saved-expression
+evaluator and stored with the attempt; raw audio is not stored. Extension
+requests use the same server routes for eligible text; the extension does not
+send the page address, title, or referrer. See
+[the learning loop](learning-loop.md#5-text-sent-for-learning-features) and
+[selected text capture](../ARCHITECTURE.md#selected-text-capture).
