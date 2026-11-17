@@ -12,9 +12,13 @@ import {
   isQuota,
   isUnauthorized,
   newRequestId,
+  transcribe,
   type ApiFailure,
   type ApiResult,
 } from "@/features/api/client";
+import type { Evaluation, PracticeTask } from "@/features/practice/types";
+import { VoicePractice } from "@/features/speech/voice-practice";
+import type { Transcribe } from "@/features/speech/types";
 import { useAccess } from "@/features/api/use-access";
 import { useLoad } from "@/features/api/use-load";
 import {
@@ -369,6 +373,24 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
+  if (fixture === "voice-final") {
+    const exercise = {
+      ...practiceFixtureExercises[6],
+      prompt: "Write a sentence using “bottleneck”.",
+      instruction: "Write a sentence using “bottleneck”.",
+    };
+    return {
+      screen: { name: "exercise" },
+      readiness: ready,
+      sessionId: fixtureSessionId,
+      exercise,
+      answer: null,
+      summary: null,
+      completed: 7,
+      selected: null,
+    };
+  }
+
   if (fixture && exerciseIndex[fixture] !== undefined) {
     const completed = exerciseIndex[fixture] ?? 0;
     const hintLevel = fixture === "hint-1" ? 1
@@ -524,6 +546,59 @@ function hasText(value: string | null | undefined): value is string {
 }
 
 const BLANK_EXAMPLE = /_{2,}/;
+
+function voiceEvaluationFromSessionAnswer(answer: PracticeSessionAnswerView, attemptId: string): Evaluation {
+  const verdict = answer.aiVerdict === "pass" ? "used_well"
+    : answer.aiVerdict === "almost" ? "almost"
+      : answer.aiVerdict === "fail" ? "not_yet" : "unavailable";
+  return {
+    attemptId,
+    target: answer.word,
+    ipa: answer.ipa,
+    verdict,
+    message: answer.feedback ?? "We could not check this response just now.",
+    correction: answer.aiVerdict === "pass" ? null : answer.example,
+    targetUsed: answer.aiVerdict === "pass" || answer.aiVerdict === "almost",
+    transcriptEdited: false,
+    nextPracticeLabel: answer.comesBackText,
+    retryAttemptId: null,
+  };
+}
+
+function unavailableVoiceEvaluation(attemptId: string, target: string, failure: ApiFailure | null): Evaluation {
+  const retryable = !failure || (!isQuota(failure) && !isAiOff(failure));
+  return {
+    attemptId,
+    target,
+    verdict: "unavailable",
+    message: failure && isQuota(failure)
+      ? "Today's practice allowance is used up. Your answer wasn't checked."
+      : failure && isAiOff(failure)
+        ? "Checking isn't available today. Your answer wasn't checked."
+        : "We couldn't check this answer. It wasn't counted either way.",
+    correction: null,
+    targetUsed: false,
+    transcriptEdited: false,
+    nextPracticeLabel: null,
+    retryAttemptId: retryable ? attemptId : null,
+  };
+}
+
+function voiceTaskForExercise(exercise: PracticeSessionExercise): PracticeTask {
+  const expression = exercise.prompt.match(/[“\"]([^”\"]+)[”\"]/)?.[1] ?? exercise.prompt;
+  return {
+    id: exercise.exerciseId,
+    expressionId: exercise.exerciseId,
+    kind: "voice",
+    cue: "shown",
+    expression,
+    ipa: null,
+    meaning: "Use the expression in your own sentence.",
+    situation: exercise.prompt,
+    hint: exercise.instruction,
+    attemptId: exercise.exerciseId,
+  };
+}
 
 export function isShowableExample(example: string | null | undefined): example is string {
   return hasText(example) && !BLANK_EXAMPLE.test(example);
@@ -707,6 +782,8 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
   const stageRef = useRef<Screen>(start.screen);
   const readinessRef = useRef<PracticeSessionReadiness>(start.readiness);
   const activeRunRef = useRef<ActiveRun | null>(null);
+  const voiceAnswerRef = useRef<PracticeSessionAnswerView | null>(null);
+  const voiceSubmissionStartedRef = useRef(false);
   const generationRef = useRef(0);
   const firstStartRef = useRef(false);
   const pollTimedOutRef = useRef(false);
@@ -773,6 +850,8 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
 
   const loadNext = async (id: string, run = activeRunRef.current) => {
     setNotice(null);
+    voiceAnswerRef.current = null;
+    voiceSubmissionStartedRef.current = false;
     setScreen({ name: "loading-next" });
     const result = await sessionClient.next(id, run ? { signal: run.controller.signal } : undefined);
     if (!isCurrentRun(run)) return;
@@ -851,6 +930,8 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       setExercise(null);
       setAnswer(null);
       setSummary(null);
+      voiceAnswerRef.current = null;
+      voiceSubmissionStartedRef.current = false;
       setCompleted(0);
       setSelected(null);
       setTypedAnswer("");
@@ -963,6 +1044,49 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       setAnswer(result.data.answer);
       setScreen({ name: "answer" });
     });
+  };
+
+  const transcribeVoice: Transcribe = async (wav, attemptId, signal) => {
+    const result = await transcribe(attemptId, wav, signal);
+    if (result.ok) return { ok: true, text: result.data.text };
+    if (isUnauthorized(result)) markSessionLost();
+    return { ok: false, reason: isQuota(result) ? "limit_reached" : isAiOff(result) ? "service_off" : "failed" };
+  };
+
+  const submitVoiceAnswer = async ({ attemptId, answer: value, hintUsed }: {
+    attemptId: string; answer: string; hintUsed: boolean;
+  }): Promise<Evaluation> => {
+    const target = exercise?.prompt.match(/[“\"]([^”\"]+)[”\"]/)?.[1] ?? "the expression";
+    voiceSubmissionStartedRef.current = true;
+    if (!sessionId || !exercise || attemptId !== exercise.exerciseId) {
+      return unavailableVoiceEvaluation(attemptId, target, null);
+    }
+    const usedAnswerHint = usedHint || hintUsed;
+    if (!initialFixture) {
+      writePendingPracticeAnswer({
+        sessionId,
+        exerciseId: exercise.exerciseId,
+        answer: value,
+        usedHint: usedAnswerHint,
+        dontKnow: false,
+      });
+    }
+    const run = activeRunRef.current;
+    const result = await sessionClient.answer(sessionId, {
+      exerciseId: exercise.exerciseId,
+      answer: value,
+      usedHint: usedAnswerHint,
+    }, run ? { signal: run.controller.signal } : undefined);
+    if (!isCurrentRun(run)) return unavailableVoiceEvaluation(attemptId, target, null);
+    if (isApiFailure(result)) {
+      if (isUnauthorized(result)) markSessionLost();
+      return unavailableVoiceEvaluation(attemptId, target, result);
+    }
+    if (!initialFixture) clearPendingPracticeAnswer(sessionId);
+    setHintBlocks([]);
+    voiceAnswerRef.current = result.data.answer;
+    setAnswer(result.data.answer);
+    return voiceEvaluationFromSessionAnswer(result.data.answer, attemptId);
   };
 
   const requestHint = async () => {
@@ -1243,6 +1367,10 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
     || (exercise.options ?? []).some((option) => option.length > 80)
     || exerciseTextLength > 600
   );
+  const voiceTask = screen.name === "exercise" && exercise && (!initialFixture || initialFixture === "voice-final") &&
+    exercise.taskType === "use_in_sentence" && exercise.answerMode === "output" && completed >= readiness.total - 1
+    ? voiceTaskForExercise(exercise)
+    : null;
 
   return (
     <div className={styles.viewport}>
@@ -1285,6 +1413,17 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         ) : null}
 
         {screen.name === "exercise" && exercise ? (
+          voiceTask ? (
+            <VoicePractice
+              task={voiceTask}
+              transcribe={transcribeVoice}
+              submit={submitVoiceAnswer}
+              onContinue={(evaluation) => {
+                if (voiceAnswerRef.current) setScreen({ name: "answer" });
+                else if (evaluation === null && !voiceSubmissionStartedRef.current) void submitAnswer(true);
+              }}
+            />
+          ) : (
           <form className={`${styles.sessionForm} ${denseExercise ? styles.denseContent : ""}`} onSubmit={checkForm}>
             <div className={styles.sessionBody}>
               <p className={styles.eyebrow}>{TASK_CAPTIONS[exercise.taskType]}</p>
@@ -1380,6 +1519,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                   : "Ctrl+Enter or Cmd+Enter checks"} · ? or H for a hint
             </p>
           </form>
+          )
         ) : null}
 
         {screen.name === "answer" && answer ? (

@@ -38,6 +38,7 @@ export type PracticeFixtureName =
   | "example-completion"
   | "define-in-own-words"
   | "use-in-sentence"
+  | "voice-final"
   | "hint-1"
   | "hint-2"
   | "hint-3"
@@ -302,7 +303,7 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
                 : name === "example-completion" ? 2
                 : name === "collocation-fill" ? 4
                   : name === "define-in-own-words" ? 5
-                    : name === "use-in-sentence" ? 6
+                    : name === "use-in-sentence" || name === "voice-final" ? 6
                   : name === "hint-1" || name === "hint-2" || name === "hint-3" || name === "no-hints"
                     || name === "one-hint" || name === "two-hints" ? 2
                     : name === "resume-hints" ? 2
