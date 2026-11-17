@@ -435,44 +435,64 @@ does not override a curated or corpus band, and keeps the stored band vocabulary
 
 ## Word engine: statuses, priority and the session
 
-`src/server/learning/priority/` ranks the words a learner should practise next
-and updates them when they answer. The pure rules live in `rules.ts` (status and
-ladder transitions) and `scheduler.ts` (priority and the session mix); the
-database code is confined to `engine.ts`, so most tests need no database.
+`src/server/learning/priority/` chooses the next words and updates them after
+answers. `rules.ts` owns state and rung transitions, `scheduler.ts` owns
+ordering and session slots, and `engine.ts` reads and writes learner-owned rows.
 
-A word is a saved expression, a starter entry or a Word check word. Statuses:
-Learning, Ready to activate (known but not used), Active and Hidden. Active is
-reached only after two independent uses on different UTC days, at least three
-days apart. The shared journal reader accepts both `independent_writing` and
-`independent_speaking`; practice answers and self-reports never activate a word.
-One document or recording is counted once, including a repeated request. Evidence is
-collected over every expression whose text matches the word, so writing recorded
-under a saved id and under a starter id of the same text counts once as the one
-word. Two errors
-in a row move a word one step down (Ready to Learning, Active to Ready); the
-error streak then restarts. Historical independent evidence is retained, but
-new evidence is required to reactivate a demoted word. Reactions: Already know
-and Too easy move a word to Ready; Not relevant hides it; Too hard moves it one
-rung down and brings it back tomorrow. Rungs 1-6 are recognition, choice by meaning, gap fill, recall
-from memory, use in a situation and speaking; rung 1 is the entry rung, and a
-correct recognition lifts the word to rung 2. Hinted answers are assisted work:
-they can move the status to Ready but do not lift the rung and are not
-productive credit.
+A word is a saved expression, a starter entry or a Word check word. Its status
+is Learning, Ready to activate, Active or Hidden. Active requires two
+independent uses on different UTC days at least three days apart. The shared
+journal reads `independent_writing` and `independent_speaking`; practice answers
+and self-reports do not count as own use. Repeated reports for one document are
+idempotent, and matching text under a saved-expression id and a starter id is
+one word. Two consecutive errors step the status down. Reactions can move a
+word to Ready, hide it, or step its rung down. Hinted answers can change the
+practice status but do not earn productive credit or independent-use evidence.
 
-The order combines frequency band (curated for starter entries, the documented
-estimate for other words), what the learner did (saved or added, Word check
-answers, "too easy", repeated errors) and progress. Edge words (Ready) come
-first. A session of 8 is 3 activate, 3 learn and 2 keep fresh. At most 3 words
-are started as brand-new per day; the number drops to 1 when six or more
-reviews are due or the recent answer share is below half (over four answers).
-A word takes one of the day's places when it is first shown, so a second
-session the same day does not start more. The daily three brand-new words
-include Word check "new" answers, which spend their place at Word check time.
-The learner sees one short reason such as "Common word - you know it but don't
-use it yet", never a score.
+**Word Check choice.** A 24-entry round is mixed by the learner's estimated
+level. Within each level it orders by frequency band, then rotates internal
+queues based on the entry's first tag and whether it is a word or phrase; stable
+hashes break ties. The learner's selected interests are not stored or read by
+this selector. Already answered entries and words the learner already keeps
+are excluded. Word Check self-reports set the starting state: `use` makes no
+practice word, `know_unused` starts Ready, and `not_sure` or `new` starts
+Learning. A `new` answer does not spend a daily practice introduction until the
+word is first selected for a session.
 
-Word origin and frequency-band source are tracked separately later; today a
-saved word matching a starter entry keeps the starter source.
+**First and later sessions.** Starter entries use curated frequency bands;
+other words use the generated frequency table, then the documented estimate
+for misses. Saved expressions matching a starter entry keep the starter band.
+User-saved words are marked personally relevant and, while
+`USER_SAVED_WORDS_FIRST` is true, are ordered before the general pool; their
+unserved age is tracked separately, with the `FIRST_SAVED_WAIT_DAYS` target
+that applies when the queue and daily limits permit it. Within the saved and
+general groups, the scheduler orders by frequency, due or saved time, repeated
+errors, Word Check uncertainty, then a `Too easy` reaction. The session first
+offers Ready words, then Learning words, then due Active refreshers, within the
+3 activate / 3 learn / 2 keep slot shape. The selector also enforces due times,
+two shows per day and three consecutive sessions at most. It starts up to three
+brand-new words per day, reducing that to one when six reviews are due or
+recent accuracy is below half after four answers.
+
+Familiarity is intake evidence rather than a continuously updated rank. A
+Word Check or saved-expression `known_unused` self-report starts Ready;
+`new` and `used` saves start Learning until independent evidence satisfies the
+activation rule. Later practice progress changes due dates, errors, rung and
+status. `productiveAnswers` affects rung progression but is not a direct
+tie-break in the selector; the exported `priorityScore` is a compatibility
+calculation and does not choose session words.
+
+The server returns one short reason with each offered word. The current
+`PRIORITY_REASON_DELIVERY` setting keeps it in API data for now, with
+`PRIORITY_REASON_STYLE` set to one short English sentence. It combines the
+frequency band, saved or Word Check facts, and current progress. The practice
+session and My words APIs carry this reason as data; no screen currently shows
+it. Every submitted practice answer is journaled with task kind, hint use and
+result. If output evaluation is unavailable, an unscored journal row records
+the attempt without changing progress or schedule; unavailable rows are excluded
+from evaluated-answer streaks, accuracy, task adaptation and word replenishment.
+Legacy answered session items without a journal row are also excluded when their
+stored output evaluation or answer verdict says `unavailable`.
 
 `db/migrations/0010_word_engine.sql` stores per-learner word state
 (`word_progress`) and answers (`word_practice_events`). Statuses, bands and the

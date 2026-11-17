@@ -59,7 +59,8 @@ describe("GET /api/health", () => {
       "0020_speech_evidence.sql",
       "0021_practice_pedagogy.sql",
       "0022_practice_output_claims.sql",
-        "0023_practice_translations.sql",
+      "0023_practice_translations.sql",
+        "0024_capture_sentence.sql",
     ]);
   });
 

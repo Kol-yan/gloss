@@ -4,10 +4,12 @@ import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExt
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { BrandLockup, BrandedText } from "@/components/brand";
+import { GuestSessionRecovery } from "@/components/invite-required";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
+import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/api/use-access";
 import { bootstrapGuestAccess, newRequestId } from "@/features/api/client";
-import { KeyEntryPanel, TURNSTILE_ACCESS_LEDE } from "@/features/api/access-gate";
+import { KeyEntryPanel } from "@/features/api/access-gate";
 import { ONBOARDING_LEVEL_GROUP_LIST, type OnboardingLevelGroup, type WordCheckAnswer, type WordCheckResponse } from "@/shared/contracts";
 import { getPracticeLanguageOptions, normalizeLanguageCode, practiceLanguageLabel } from "@/shared/practice-languages";
 import { onboardingClient, type OnboardingClient } from "./client";
@@ -38,6 +40,10 @@ function subscribeToBrowserLanguage(): () => void {
   return () => {};
 }
 
+function subscribeToHydration(): () => void {
+  return () => {};
+}
+
 /**
  * A saved learner preference wins over the browser language. With no
  * preference, the browser language is normalized and becomes the selection.
@@ -54,40 +60,91 @@ export function resolveTranslationLanguage(
   return normalizeLanguageCode(browserLocale);
 }
 
+type OnboardingLevelDraft = {
+  learnerId: string;
+  level: OnboardingLevelGroup;
+  translationLanguage: string;
+  step: "welcome" | "level";
+};
+
+function onboardingLevelDraftKey(learnerId: string): string {
+  return `gloss.onboarding.level-draft:${learnerId}`;
+}
+
+function readOnboardingLevelDraft(learnerId: string): OnboardingLevelDraft | null {
+  try {
+    const stored = window.sessionStorage.getItem(onboardingLevelDraftKey(learnerId));
+    if (!stored) return null;
+    const value = JSON.parse(stored) as Partial<OnboardingLevelDraft>;
+    const validLevel = ONBOARDING_LEVEL_GROUP_LIST.some(option => option.group === value.level);
+    const validLanguage = typeof value.translationLanguage === "string" &&
+      (value.translationLanguage === NO_TRANSLATION_LANGUAGE || /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(value.translationLanguage));
+    if (value.learnerId !== learnerId || !validLevel || !validLanguage
+        || (value.step !== "welcome" && value.step !== "level")) {
+      window.sessionStorage.removeItem(onboardingLevelDraftKey(learnerId));
+      return null;
+    }
+    return value as OnboardingLevelDraft;
+  } catch {
+    return null;
+  }
+}
+
+function writeOnboardingLevelDraft(draft: OnboardingLevelDraft): void {
+  try {
+    window.sessionStorage.setItem(onboardingLevelDraftKey(draft.learnerId), JSON.stringify(draft));
+  } catch {
+    // The live form stays usable when browser storage is unavailable.
+  }
+}
+
+function clearOnboardingLevelDraft(learnerId: string | undefined): void {
+  if (!learnerId) return;
+  try {
+    window.sessionStorage.removeItem(onboardingLevelDraftKey(learnerId));
+  } catch {
+    // Browser storage can be unavailable in private contexts.
+  }
+}
+
 export function OnboardingSignIn() {
   const router = useRouter();
   const [unavailable, setUnavailable] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const [turnstileConfigured, setTurnstileConfigured] = useState(false);
   const { session } = useAccess();
   useEffect(() => { if (session) router.refresh(); }, [session, router]);
-  useEffect(() => {
-    let active = true;
-    void bootstrapGuestAccess().then((result) => {
-      if (!active) return;
-      if (result.kind === "ready") router.refresh();
-      // Turnstile verification runs in the global AccessBootstrap widget; the
-      // page still offers the own-key form meanwhile so no-invite visitors are
-      // never stuck on loading. The server still requires the token for guest
-      // enrollment.
-      else {
-        setUnavailable(true);
-        setTurnstileConfigured(result.kind === "turnstile");
-      }
-    });
-    return () => { active = false; };
-  }, [router]);
-  return <div className="onboarding-page"><section className="onboarding-window">
+  const startAsGuest = async () => {
+    if (starting) return;
+    setStarting(true);
+    const result = await bootstrapGuestAccess();
+    if (result.kind === "ready") {
+      router.refresh();
+      return;
+    }
+    setUnavailable(true);
+    setTurnstileConfigured(result.kind === "turnstile");
+    setStarting(false);
+  };
+  return <div className="onboarding-page"><section className="onboarding-window" data-hydrated={hydrated ? "true" : undefined}>
     <header className="onb-header"><Link href="/" aria-label="gloss, home"><BrandLockup /></Link></header>
     <div className="onb-content">
       {unavailable
         ? <KeyEntryPanel
             heading="Continue with your own OpenRouter key"
             lede={turnstileConfigured
-              ? TURNSTILE_ACCESS_LEDE
+              ? "Free guest access needs verification in this browser. Add your own OpenRouter key to continue."
               : "Free guest access is unavailable right now. Add your own OpenRouter key to start the word check."}
             onReady={() => router.refresh()}
           />
-        : <h1>Getting your workspace ready…</h1>}
+        : <>
+            <h1>Your guest session isn&apos;t available.</h1>
+            <p className="onb-lede">Start a new guest workspace to continue. Saved work from the earlier session stays private.</p>
+            <Button variant="primary" pending={starting} onClick={() => void startAsGuest()}>
+              {starting ? "Starting as a guest…" : "Start over as a guest"}
+            </Button>
+          </>}
     </div>
   </section></div>;
 }
@@ -105,10 +162,11 @@ function InfoTip({ title, children }: { title: string; children: React.ReactNode
   </span>;
 }
 
-export function Onboarding({ client = onboardingClient, initialRound = null, initialStep = "welcome", initialTranslationLanguage }: {
+export function Onboarding({ client = onboardingClient, initialRound = null, initialStep = "welcome", initialTranslationLanguage, learnerId }: {
   client?: OnboardingClient; initialRound?: WordCheckResponse | null; initialStep?: OnboardingStep;
   // Saved learner preference; the browser language is the fallback.
   initialTranslationLanguage?: string | null;
+  learnerId?: string;
 }) {
   const router = useRouter();
   const [step, setStep] = useState<OnboardingStep>(initialStep);
@@ -140,6 +198,7 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
   const [answer, setAnswer] = useState<WordCheckAnswer | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sessionLost, setSessionLost] = useState(false);
   const lock = useRef(false);
   const mounted = useRef(true);
   const practicePreparationRequestId = useRef<string | null>(null);
@@ -152,6 +211,21 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [step]);
+  useEffect(() => {
+    if (!learnerId) return;
+    if (initialRound) {
+      clearOnboardingLevelDraft(learnerId);
+      return;
+    }
+    const draft = readOnboardingLevelDraft(learnerId);
+    if (!draft) return;
+    const frame = window.requestAnimationFrame(() => {
+      setLevel(draft.level);
+      setChosenTranslationLanguage(draft.translationLanguage);
+      setStep(draft.step);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [initialRound, learnerId]);
   useEffect(() => {
     const addOnboardingHistoryEntry = () => {
       window.history.pushState({ ...(window.history.state ?? {}), onboarding: true }, "", window.location.href);
@@ -186,11 +260,20 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
   const loadCheck = (choice: OnboardingLevelGroup) => run(async () => {
     const chosen = await client.level(choice, translationLanguage);
     if (!mounted.current) return;
-    if (!chosen.ok) { setError(chosen.message); return; }
+    if (!chosen.ok) {
+      if (chosen.code === "unauthorized") setSessionLost(true);
+      else setError(chosen.message);
+      return;
+    }
     const result = await client.round();
     if (!mounted.current) return;
-    if (!result.ok) { setError(result.message); return; }
+    if (!result.ok) {
+      if (result.code === "unauthorized") setSessionLost(true);
+      else setError(result.message);
+      return;
+    }
     setRound(result.data); setAnswer(null);
+    clearOnboardingLevelDraft(learnerId);
     const next = result.data.entries.findIndex(entry => entry.answer === null);
     setIndex(Math.max(0, next));
     if (next < 0) startPracticePreparation();
@@ -208,7 +291,12 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
       setAnswer(value);
       const result = await client.answer([{ id: card.id, answer: value }]);
       if (!mounted.current) return;
-      if (!result.ok) { setError(result.message); setAnswer(value); return; }
+      if (!result.ok) {
+        if (result.code === "unauthorized") setSessionLost(true);
+        else setError(result.message);
+        setAnswer(value);
+        return;
+      }
       const entries = round.entries.map(entry => entry.id === card.id ? { ...entry, answer: value } : entry);
       const next = nextCardIndex(entries, cardIndex, wasAnswered);
       setRound({ ...round, entries, answered: entries.filter(entry => entry.answer !== null).length, completed: next < 0, level: result.data.level });
@@ -220,35 +308,58 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
     });
   };
   const choose = (value: WordCheckAnswer) => {
-    if (busy) return;
+    if (busy || sessionLost) return;
     setAnswer(value);
     submitAnswer(value);
   };
   const onKeyboardChoice = useEffectEvent((event: KeyboardEvent) => {
     const target = event.target as HTMLElement | null;
-    if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || target?.isContentEditable || /TEXTAREA|SELECT/.test(target?.tagName ?? "")) return;
+    if (sessionLost || event.repeat || event.altKey || event.ctrlKey || event.metaKey || target?.isContentEditable || /TEXTAREA|SELECT/.test(target?.tagName ?? "")) return;
     const choice = ANSWERS[Number(event.key) - 1];
     if (choice) { event.preventDefault(); choose(choice.value); }
   });
   useEffect(() => {
-    if (step !== "check" || busy) return;
+    if (step !== "check" || busy || sessionLost) return;
     window.addEventListener("keydown", onKeyboardChoice);
     return () => window.removeEventListener("keydown", onKeyboardChoice);
-  }, [busy, step]);
+  }, [busy, sessionLost, step]);
   const finish = () => run(async () => {
     const result = await client.complete();
     if (!mounted.current) return;
-    if (!result.ok) { setError(result.message); return; }
+    if (!result.ok) {
+      if (result.code === "unauthorized") setSessionLost(true);
+      else setError(result.message);
+      return;
+    }
     router.replace("/practice"); router.refresh();
   });
+  const chooseLevel = (choice: OnboardingLevelGroup) => {
+    setLevel(choice);
+    if (learnerId) writeOnboardingLevelDraft({ learnerId, level: choice, translationLanguage, step: "level" });
+  };
+  const chooseTranslationLanguage = (language: string) => {
+    setChosenTranslationLanguage(language);
+    if (learnerId) writeOnboardingLevelDraft({ learnerId, level, translationLanguage: language, step: "level" });
+  };
+  const chooseUnsureLevel = () => {
+    setLevel("unsure");
+    if (learnerId) writeOnboardingLevelDraft({ learnerId, level: "unsure", translationLanguage, step: "level" });
+    void loadCheck("unsure");
+  };
   const next = () => {
-    if (step === "welcome") go("level");
+    if (step === "welcome") {
+      if (learnerId) writeOnboardingLevelDraft({ learnerId, level, translationLanguage, step: "level" });
+      go("level");
+    }
     else if (step === "level") void loadCheck(level);
     else if (step === "map") go("ready");
     else void finish();
   };
   const back = () => {
-    if (step === "level") go("welcome");
+    if (step === "level") {
+      if (learnerId) writeOnboardingLevelDraft({ learnerId, level, translationLanguage, step: "welcome" });
+      go("welcome");
+    }
     else if (step === "check") {
       setAnswer(null);
       if (index > 0) setIndex(index - 1); else go("level");
@@ -264,17 +375,17 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
         {step === "welcome" && <><h1>Nice to meet you.</h1><p className="onb-lede is-ink">Turn the words you know into words you use.</p><WordLine mode="welcome" /></>}
         {step === "level" && <><h1>What&apos;s your English level?</h1><p className="onb-lede">We&apos;ll pick words for a short check.</p>
           <fieldset className="onb-list"><legend className="sr-only">Your English level</legend>{ONBOARDING_LEVEL_GROUP_LIST.filter(option => option.group !== "unsure").map(option => <label className={`onb-row ${level === option.group ? "is-selected" : ""}`} key={option.group}>
-            <input type="radio" name="level" value={option.group} checked={level === option.group} onChange={() => setLevel(option.group)} disabled={busy} /><span className="onb-radio" /><span className="onb-text">{option.label}</span><span className="onb-code">{option.rangeLabel}</span>
+            <input type="radio" name="level" value={option.group} checked={level === option.group} onChange={() => chooseLevel(option.group)} disabled={busy || sessionLost} /><span className="onb-radio" /><span className="onb-text">{option.label}</span><span className="onb-code">{option.rangeLabel}</span>
           </label>)}</fieldset>
           <div className="onb-field">
             <label className="onb-field-label" htmlFor={translationFieldId}>Your language</label>
             <p className="onb-field-hint">Practice can show word meanings in this language.</p>
-            <select id={translationFieldId} className="onb-select" name="translation-language" value={translationLanguage} onChange={event => setChosenTranslationLanguage(event.target.value)} disabled={busy}>
+            <select id={translationFieldId} className="onb-select" name="translation-language" value={translationLanguage} onChange={event => chooseTranslationLanguage(event.target.value)} disabled={busy || sessionLost}>
               {translationOptions.map(option => <option key={option.code} value={option.code}>{option.label}</option>)}
               <option value={NO_TRANSLATION_LANGUAGE}>No translation</option>
             </select>
           </div>
-          <button className="onb-quiet" type="button" disabled={busy} onClick={() => { setLevel("unsure"); void loadCheck("unsure"); }}>Not sure? The word check will tell.</button>
+          <button className="onb-quiet" type="button" disabled={busy || sessionLost} onClick={chooseUnsureLevel}>Not sure? The word check will tell.</button>
         </>}
         {step === "check" && current && round && <>
           <h1 className="sr-only">Word check</h1><div className="check-progress" role="progressbar" aria-label="Word check progress" aria-valuemin={0} aria-valuemax={round.roundSize} aria-valuenow={round.answered}>
@@ -283,7 +394,7 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
           <div className="check-hero"><span className="check-word">{current.text}</span><VocabularyPronunciation text={current.text} ipa={current.ipa} /></div>
           <p className="check-example">{current.example ?? current.definition}</p>
           <fieldset className="onb-list"><legend className="sr-only">Do you use this word?</legend>{ANSWERS.map((option, i) => <label key={option.value} className={`onb-row ${selectedAnswer === option.value ? "is-selected" : ""}`}>
-            <input type="radio" name="word-answer" value={option.value} checked={selectedAnswer === option.value} onChange={() => choose(option.value)} onClick={() => { if (selectedAnswer === option.value) choose(option.value); }} disabled={busy} /><span className="onb-key" aria-hidden="true">{i + 1}</span><span className="onb-text">{option.label}</span>
+            <input type="radio" name="word-answer" value={option.value} checked={selectedAnswer === option.value} onChange={() => choose(option.value)} onClick={() => { if (selectedAnswer === option.value) choose(option.value); }} disabled={busy || sessionLost} /><span className="onb-key" aria-hidden="true">{i + 1}</span><span className="onb-text">{option.label}</span>
           </label>)}</fieldset>
         </>}
         {(step === "map" || step === "ready") && <>
@@ -296,11 +407,11 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
               : <p className="onb-legend">Your answers give us a starting point. We&apos;ll find more words to practice as you write.</p>}
         </>}
       </div>
-      {error && <p className="onb-error" role="alert"><BrandedText text={error} /></p>}
+      {sessionLost ? <GuestSessionRecovery className="onb-error" /> : error && <p className="onb-error" role="alert"><BrandedText text={error} /></p>}
       <footer className="onb-actions">
         {step === "ready" && <Link className="onb-skip-practice" href="/settings#tools">Here for writing checks? Set up your tools</Link>}
-        {step !== "welcome" && <button className="onb-back" type="button" onClick={back} disabled={busy}>Back</button>}
-        {step !== "check" && <button className="onb-next" type="button" onClick={next} disabled={busy}>{busy ? "Saving…" : step === "welcome" ? "Get started" : step === "ready" ? hasReady ? "Start first practice" : "Open practice" : "Continue"}</button>}
+        {step !== "welcome" && <button className="onb-back" type="button" onClick={back} disabled={busy || sessionLost}>Back</button>}
+        {step !== "check" && <button className="onb-next" type="button" onClick={next} disabled={busy || sessionLost}>{busy ? "Saving…" : step === "welcome" ? "Get started" : step === "ready" ? hasReady ? "Start first practice" : "Open practice" : "Continue"}</button>}
       </footer>
     </section>
   </div>;

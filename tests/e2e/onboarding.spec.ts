@@ -95,7 +95,7 @@ test("unsure uses B1, saved answers resume, and failures stay in place", async (
   await page.unroute("**/api/onboarding/level");
   const chosen = page.waitForRequest(request => request.url().endsWith("/api/onboarding/level") && request.method() === "POST");
   await page.getByRole("button", { name: "Not sure? The word check will tell." }).click();
-  expect((await chosen).postDataJSON()).toEqual({ level: "unsure" });
+  expect((await chosen).postDataJSON()).toEqual({ level: "unsure", translationLanguage: "en" });
   await expect(page.getByRole("progressbar", { name: "Word check progress" })).toBeVisible();
   await page.keyboard.press("2");
   // The keypress answers immediately; there is no Next button on this step.

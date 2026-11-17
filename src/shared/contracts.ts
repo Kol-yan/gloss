@@ -419,6 +419,7 @@ export type PracticeFamiliarityRating = z.infer<typeof PracticeFamiliarityRating
 
 export const PracticeSessionExercise = z.object({
   exerciseId: z.uuid(),
+  reason: z.string().min(1).max(250),
   rung: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
   taskType: PracticeTaskType,
   answerMode: z.enum(["choice", "typed", "output"]),
@@ -487,6 +488,7 @@ export type PracticeSessionFeedbackResponse = z.infer<typeof PracticeSessionFeed
 
 export const PracticeSessionAnswerView = z.object({
   exerciseId: z.uuid(),
+  reason: z.string().min(1).max(250).optional(),
   taskType: PracticeTaskType,
   correct: z.boolean(),
   aiVerdict: z.enum(["pass", "almost", "fail", "unavailable"]).nullable(),
@@ -629,6 +631,7 @@ export type LearningWordProgress = z.infer<typeof LearningWordProgress>;
 // created on its own.
 export const LearningWord = z.object({
   expression: Expression,
+  reason: z.string().min(1).max(250),
   entries: z.array(HistoryEntry),
   nextPracticeLabel: z.string().nullable(),
   due: z.boolean(),

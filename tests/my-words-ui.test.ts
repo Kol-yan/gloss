@@ -31,6 +31,7 @@ describe("My words section", () => {
 
   it("renders calm list rows with one progress line and collapsed explanations", () => {
     const items: LearningWord[] = [0, 1, 2].map((acceptedUses, index) => ({
+      reason: "You saved this common word; it is new to your practice.",
       expression: {
         id: `word-${index}`,
         text: `word ${index}`,

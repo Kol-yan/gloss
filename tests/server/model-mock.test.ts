@@ -3,7 +3,16 @@ import { ConfigError, loadConfig } from "@/server/config";
 import { ModelHttpError, ModelOutputError, ModelTimeoutError } from "@/server/models/errors";
 import { metaChat, type MetaChatInput } from "@/server/models/meta";
 import { metaTranscribe } from "@/server/models/meta-asr";
-import { MOCK_FAILURE_MARKERS, MOCK_SITUATION, MOCK_TRANSCRIPT } from "@/server/models/mock-provider";
+import {
+  MOCK_DEFAULT_DELAY_MS,
+  MOCK_FAILURE_MARKERS,
+  MOCK_MAX_DELAY_MS,
+  MOCK_SITUATION,
+  MOCK_TRANSCRIPT,
+  mockProviderFetch,
+  resolveMockDelayMs,
+  resolveMockFault,
+} from "@/server/models/mock-provider";
 import { makeTestWav, runBudgetedModelCall } from "./helpers/budgeted-model-call";
 
 const mocked = loadConfig({ META_API_KEY: "placeholder", GLOSSY_MODEL_MOCK: "true" });
@@ -20,7 +29,20 @@ beforeEach(() => {
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
+
+const chatRequest = (content: string) => ({
+  method: "POST",
+  body: JSON.stringify({
+    model: "muse-spark-1.3",
+    messages: [{ role: "user", content }],
+    response_format: { type: "json_schema", json_schema: { name: "practice_situation" } },
+  }),
+});
 
 describe("GLOSSY_MODEL_MOCK", () => {
   it("is off unless set to true", () => {
@@ -54,6 +76,77 @@ describe("GLOSSY_MODEL_MOCK", () => {
       else if (marker === MOCK_FAILURE_MARKERS.network) await expect(result).rejects.toBeInstanceOf(ModelTimeoutError);
       else await expect(result).rejects.toBeInstanceOf(ModelOutputError);
     }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("only reads documented whole-run faults and bounds their delay", () => {
+    expect(resolveMockFault(undefined)).toBe("none");
+    expect(resolveMockFault("")).toBe("none");
+    expect(resolveMockFault("unexpected")).toBe("none");
+    for (const fault of ["delay", "http", "rate_limit", "network", "output"] as const) {
+      expect(resolveMockFault(` ${fault.toUpperCase()} `)).toBe(fault);
+    }
+
+    expect(resolveMockDelayMs(undefined)).toBe(0);
+    expect(resolveMockDelayMs("not-a-number")).toBe(0);
+    expect(resolveMockDelayMs("-5")).toBe(0);
+    expect(resolveMockDelayMs("20000", "delay")).toBe(20_000);
+    expect(resolveMockDelayMs(undefined, "delay")).toBe(MOCK_DEFAULT_DELAY_MS);
+    expect(resolveMockDelayMs("999999", "delay")).toBe(MOCK_MAX_DELAY_MS);
+  });
+
+  it("can delay an answer by the configured 20 seconds", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.stubEnv("GLOSSY_MODEL_MOCK_FAULT", "delay");
+    vi.stubEnv("GLOSSY_MODEL_MOCK_DELAY_MS", "20000");
+
+    const answer = mockProviderFetch("https://mock.invalid/v1/chat/completions", chatRequest("The learner will answer."));
+    let settled = false;
+    void answer.then(() => { settled = true; }, () => { settled = true; });
+
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(settled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const response = await answer;
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      choices: [{ message: { content: JSON.stringify({ situation: MOCK_SITUATION }) } }],
+    });
+  });
+
+  it("cancels a delayed answer when the request is aborted", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.stubEnv("GLOSSY_MODEL_MOCK_FAULT", "delay");
+    vi.stubEnv("GLOSSY_MODEL_MOCK_DELAY_MS", "20000");
+
+    const controller = new AbortController();
+    const answer = mockProviderFetch("https://mock.invalid/v1/chat/completions", {
+      ...chatRequest("The learner will answer."),
+      signal: controller.signal,
+    });
+    const rejected = expect(answer).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.abort();
+    await rejected;
+  });
+
+  it.each([
+    ["http", ModelHttpError],
+    ["rate_limit", ModelHttpError],
+    ["network", ModelTimeoutError],
+    ["output", ModelOutputError],
+  ])("applies a whole-run %s fault without a learner marker", async (fault, expected) => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.stubEnv("GLOSSY_MODEL_MOCK_FAULT", fault);
+    const input: MetaChatInput = {
+      ...situationInput,
+      messages: [{ role: "user", content: "An ordinary request with no marker." }],
+    };
+    const result = runBudgetedModelCall(input, mocked, () => metaChat(input, { config: mocked }));
+    await expect(result).rejects.toBeInstanceOf(expected);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

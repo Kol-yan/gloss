@@ -9,6 +9,7 @@ import {
   normalizeWord,
   pickSessionWords,
   recordPracticeResult,
+  recordUnscoredPracticeAttempt,
   recordRealUse,
   recordWordCheckAnswer,
   seedStarterWords,
@@ -16,7 +17,7 @@ import {
 } from "@/server/learning/priority";
 import { recordPracticeReaction } from "@/server/learning/priority/engine";
 import { recordSpeechEvidence, recordWriting } from "@/server/learning/service";
-import { preparePracticeSession } from "@/server/practice/sessions";
+import { finishPracticeSession, preparePracticeSession } from "@/server/practice/sessions";
 import type { Learner } from "@/server/auth/sessions";
 import { createTempDb, insertLearner, type TempDb } from "./helpers/db";
 
@@ -141,8 +142,11 @@ describe("word engine migrations", () => {
         "0021_practice_pedagogy.sql",
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
+        "0024_capture_sentence.sql",
       ]);
-      expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toEqual(before);
+      expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toMatchObject(before as object);
+      expect(db.prepare("SELECT source_sentence FROM expressions WHERE id = 'expression'").get())
+        .toEqual({ source_sentence: null });
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
 
       // The saved expression is picked up on the next session.
@@ -207,6 +211,7 @@ describe("word engine migrations", () => {
         "0021_practice_pedagogy.sql",
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
+        "0024_capture_sentence.sql",
       ]);
       const picked = pickSessionWords("old", 8, { db, now: NOW });
       expect(picked.some((word) => word.expressionId === "expression")).toBe(false);
@@ -306,14 +311,14 @@ describe("pickSessionWords", () => {
     expect(picked.length).toBeGreaterThan(0);
     for (const word of picked) {
       expect(Object.keys(word).sort()).toEqual([
-        "expressionId", "frequency", "slot", "startRung", "status", "text", "why",
+        "expressionId", "frequency", "reason", "slot", "startRung", "status", "text",
       ]);
       expect(["activate", "learn", "keep"]).toContain(word.slot);
       expect(["learning", "ready", "active", "hidden"]).toContain(word.status);
       expect(word.startRung).toBeGreaterThanOrEqual(1);
       expect(word.startRung).toBeLessThanOrEqual(6);
-      expect(word.why.length).toBeLessThanOrEqual(60);
-      expect(word.why).not.toMatch(/\d/);
+      expect(word.reason.length).toBeLessThanOrEqual(250);
+      expect(word.reason).not.toMatch(/\d/);
     }
   });
 
@@ -406,6 +411,82 @@ describe("pickSessionWords", () => {
     pickSessionWords(learner, 1, { db: temp.db, now: NOW });
     expect(temp.db.prepare("SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ? AND source = 'starter'").get(learner))
       .toEqual({ n: 0 });
+  });
+
+  it("does not treat unavailable evaluations as weak accuracy for starter replenishment", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    recordWordCheckAnswer(learner, "carry out", "know_unused", { db: temp.db, now: NOW });
+    const expressionId = String(temp.db.prepare("SELECT expression_id FROM word_progress WHERE learner_id = ?")
+      .get(learner)?.expression_id);
+    for (let index = 0; index < 4; index++) {
+      recordUnscoredPracticeAttempt({
+        learnerId: learner,
+        expressionId,
+        rung: 4,
+        productive: false,
+        correct: false,
+        usedHint: false,
+        taskType: "define_in_own_words",
+        hintLevel: 0,
+        aiVerdict: "unavailable",
+      }, { db: temp.db, now: new Date(NOW.getTime() + index * 24 * 60 * 60 * 1000) });
+    }
+
+    const picked = pickSessionWords(learner, 8, { db: temp.db, now: new Date(NOW.getTime() + 4 * 24 * 60 * 60 * 1000) });
+
+    expect(picked).toHaveLength(4);
+    expect(temp.db.prepare("SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ? AND source = 'starter'")
+      .get(learner)).toEqual({ n: 5 });
+  });
+
+  it("does not count an unavailable item in the latest finished session accuracy", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    addExpression(temp.db, learner, "unavailable-word", "carry out", "known_unused");
+    recordUnscoredPracticeAttempt({
+      learnerId: learner,
+      expressionId: "unavailable-word",
+      rung: 4,
+      productive: false,
+      correct: false,
+      usedHint: false,
+      eventId: "item-outage-session",
+      taskType: "define_in_own_words",
+      hintLevel: 0,
+      aiVerdict: "unavailable",
+    }, { db: temp.db, now: NOW });
+    addSession(temp.db, learner, "outage-session", NOW.toISOString(), "finished", "unavailable-word", "answered", 0);
+
+    pickSessionWords(learner, 8, { db: temp.db, now: NOW });
+
+    expect(temp.db.prepare("SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ? AND source = 'starter'")
+      .get(learner)).toEqual({ n: 5 });
+  });
+
+  it.each([
+    ["output_evaluation_json", { verdict: "unavailable" }],
+    ["answer_json", { aiVerdict: "unavailable", correct: false }],
+  ] as const)("ignores legacy unavailable items stored in %s without journal rows", (field, verdict) => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    recordWordCheckAnswer(learner, "carry out", "know_unused", { db: temp.db, now: NOW });
+    const expressionId = String(temp.db.prepare("SELECT expression_id FROM word_progress WHERE learner_id = ?")
+      .get(learner)?.expression_id);
+    const sessionId = "11111111-1111-4111-8111-111111111111";
+    addSession(temp.db, learner, sessionId, "2026-11-03T09:00:00.000Z", "finished", expressionId, "answered", 0);
+    temp.db.prepare(`UPDATE practice_session_items SET ${field} = ? WHERE id = ? AND learner_id = ?`)
+      .run(JSON.stringify(verdict), `item-${sessionId}`, learner);
+
+    const picked = pickSessionWords(learner, 8, { db: temp.db, now: NOW });
+    const starterRows = temp.db.prepare(
+      "SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ? AND source = 'starter'",
+    ).get(learner);
+    const finish = finishPracticeSession(learner, sessionId, { db: temp.db, now: NOW });
+
+    expect(picked).toHaveLength(4);
+    expect(starterRows).toEqual({ n: 5 });
+    expect(finish).toMatchObject({ answered: 0, correct: 0, total: 1 });
   });
 
   it("keeps multiple matching saved ready words outside the daily starter budget", () => {
@@ -843,6 +924,46 @@ describe("Word check answers", () => {
 });
 
 describe("answers and the productive counter", () => {
+  it("keeps unavailable evaluations out of success streaks and return scheduling", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    addExpression(temp.db, learner, "streak-word", "bottleneck");
+    const day = 24 * 60 * 60 * 1000;
+    for (let index = 0; index < 3; index++) {
+      recordPracticeResult({
+        learnerId: learner,
+        expressionId: "streak-word",
+        rung: 4,
+        productive: true,
+        correct: true,
+        usedHint: false,
+      }, { db: temp.db, now: new Date(NOW.getTime() + index * 10 * day) });
+    }
+    const outageAt = new Date(NOW.getTime() + 29 * day);
+    recordUnscoredPracticeAttempt({
+      learnerId: learner,
+      expressionId: "streak-word",
+      rung: 4,
+      productive: false,
+      correct: false,
+      usedHint: false,
+      taskType: "define_in_own_words",
+      hintLevel: 0,
+      aiVerdict: "unavailable",
+    }, { db: temp.db, now: outageAt });
+    const nextAt = new Date(NOW.getTime() + 30 * day);
+
+    const result = recordPracticeResult({
+      learnerId: learner,
+      expressionId: "streak-word",
+      rung: 4,
+      productive: true,
+      correct: true,
+      usedHint: false,
+    }, { db: temp.db, now: nextAt });
+
+    expect((Date.parse(result.comesBackAt) - nextAt.getTime()) / day).toBe(14);
+  });
   it("practice success does not activate a word and later errors retain reporting credit", () => {
     temp = createTempDb();
     const learner = insertLearner(temp.db);

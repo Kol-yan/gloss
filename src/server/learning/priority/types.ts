@@ -2,7 +2,7 @@
 //
 // A "word" is one ranked unit: a saved expression, a starter entry or a word
 // the learner marked as known in Word check. The engine never shows a score;
-// it shows one short reason ("why") so the practice screen can answer
+// it returns one short reason so a caller can answer
 // "Why this word?" without exposing an ordering.
 //
 // Bands and levels are shared with the curated starter set and are declared
@@ -28,7 +28,7 @@ export interface SessionWord {
   status: WordStatus;
   startRung: 1 | 2 | 3 | 4 | 5 | 6;
   frequency: FrequencyBand;
-  why: string;
+  reason: string;
 }
 
 export type Reaction = "already_know" | "too_easy" | "not_relevant" | "too_hard";
@@ -77,6 +77,8 @@ export interface StoredWord {
   // Derived from this learner's saved expressions; source remains the stable
   // persisted identity/origin used by starter seeding.
   savedByUser?: boolean;
+  // The learner's initial self-report on the saved expression, when present.
+  savedFamiliarity?: "new" | "known_unused" | "used";
   // First saved-expression timestamp; keeps the original priority wait when a
   // saved alias appears after its starter identity.
   savedAt?: string | null;

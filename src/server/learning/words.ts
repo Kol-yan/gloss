@@ -21,10 +21,11 @@ import type { ServerDeps } from "../deps";
 import { listExpressions } from "../practice/expressions";
 import { nextPracticeLabel } from "../practice/labels";
 import { readIndependentUseEvents } from "./journal";
-import { normalizeWord } from "./priority/intake";
+import { estimateBand, normalizeWord } from "./priority/intake";
 import { applyRealUse } from "./priority/rules";
+import { reasonFor } from "./priority/scheduler";
 import { REAL_USES_TO_ACTIVE } from "./priority/settings";
-import type { StoredWord } from "./priority/types";
+import type { StoredWord, WordSource } from "./priority/types";
 import { starterSet } from "./starter";
 import { getCachedPracticeTranslation } from "../practice/translations";
 
@@ -35,6 +36,21 @@ interface ProgressRow {
   last_meaning: string | null;
   source: string;
   status: string;
+  band: string | null;
+  rung: number;
+  productive_answers: number;
+  real_use_count: number;
+  real_use_documents: number;
+  real_use_days: number;
+  real_use_last_at: string | null;
+  word_check_answer: string | null;
+  consecutive_errors: number;
+  answers: number;
+  correct_answers: number;
+  deep_known: number;
+  bland: number;
+  last_practiced_at: string | null;
+  introduced_on: string | null;
   next_at: string | null;
   created_at: string;
 }
@@ -90,7 +106,7 @@ function statusForSaved(familiarity: Familiarity): WordStatus {
 function readProgress(db: DatabaseSync, learnerId: string): ProgressRow[] {
   return db
     .prepare(
-      `SELECT wp.expression_id, wp.text, wp.normalized, wp.source, wp.status, wp.next_at, wp.created_at,
+      `SELECT wp.*,
         (SELECT i.meaning FROM practice_session_items AS i
          JOIN practice_sessions AS s ON s.id = i.session_id AND s.learner_id = i.learner_id
          WHERE i.learner_id = wp.learner_id AND i.expression_id = wp.expression_id
@@ -111,6 +127,18 @@ function readPracticeDetails(db: DatabaseSync, learnerId: string): Map<string, P
     FROM word_progress AS wp
     WHERE wp.learner_id = ?`).all(learnerId) as unknown as PracticeDetailsRow[];
   return new Map(rows.map((row) => [row.expression_id, row]));
+}
+
+function readSavedSentences(db: DatabaseSync, learnerId: string): Map<string, string> {
+  const rows = db.prepare(`SELECT text, source_sentence FROM expressions
+    WHERE learner_id = ? AND source_sentence IS NOT NULL AND TRIM(source_sentence) <> ''
+    ORDER BY created_at, id`).all(learnerId) as unknown as Array<{ text: string; source_sentence: string }>;
+  const sentences = new Map<string, string>();
+  for (const row of rows) {
+    const normalized = normalizeWord(row.text);
+    if (!sentences.has(normalized)) sentences.set(normalized, row.source_sentence);
+  }
+  return sentences;
 }
 
 // The rules only read these four counters, but the type keeps the projection
@@ -199,6 +227,47 @@ function learningWordProgress(acceptedUses: number) {
   };
 }
 
+function wordReason(input: {
+  learnerId: string;
+  text: string;
+  normalized: string;
+  source: string;
+  status: WordStatus;
+  band: string | null;
+  savedFamiliarity?: Familiarity;
+  acceptedUses: number;
+  progress?: ProgressRow;
+}): string {
+  const row = input.progress;
+  return reasonFor({
+    expressionId: row?.expression_id ?? "",
+    learnerId: input.learnerId,
+    text: input.text,
+    normalized: input.normalized,
+    source: input.source as WordSource,
+    savedByUser: input.savedFamiliarity !== undefined,
+    savedFamiliarity: input.savedFamiliarity,
+    status: input.status,
+    band: (input.band as StoredWord["band"] | null) ?? estimateBand(input.text),
+    rung: row?.rung ?? 1,
+    productiveAnswers: row?.productive_answers ?? 0,
+    realUseCount: input.acceptedUses,
+    realUseDocuments: row?.real_use_documents ?? input.acceptedUses,
+    realUseDays: row?.real_use_days ?? input.acceptedUses,
+    realUseLastAt: row?.real_use_last_at ?? null,
+    wordCheckAnswer: (row?.word_check_answer as StoredWord["wordCheckAnswer"]) ?? null,
+    consecutiveErrors: row?.consecutive_errors ?? 0,
+    answers: row?.answers ?? 0,
+    correctAnswers: row?.correct_answers ?? 0,
+    deepKnown: row?.deep_known ?? 0,
+    bland: row?.bland ?? 0,
+    lastPracticedAt: row?.last_practiced_at ?? null,
+    nextAt: row?.next_at ?? null,
+    introducedOn: row?.introduced_on ?? null,
+    createdAt: row?.created_at ?? "",
+  });
+}
+
 // One row per saved expression plus every practice word that is not already
 // shown through a saved expression. Hidden words stay hidden from My words.
 export function listWords(
@@ -211,6 +280,7 @@ export function listWords(
   const saved = listExpressions(learner, deps).expressions;
   const progress = readProgress(db, learner.id);
   const practiceDetails = readPracticeDetails(db, learner.id);
+  const savedSentences = readSavedSentences(db, learner.id);
   const createdAtByExpression = new Map(
     (db.prepare("SELECT id, created_at FROM expressions WHERE learner_id = ?").all(learner.id) as unknown as Array<{ id: string; created_at: string }>)
       .map((row) => [row.id, row.created_at]),
@@ -237,9 +307,13 @@ export function listWords(
     if (options.status && status !== options.status) continue;
     const starter = byText.get(normalized);
     const details = practiceDetails.get(row?.expression_id ?? item.expression.id);
+    const meaning = item.expression.meaning.trim() || starter?.definition || "";
     words.push({
       word: {
-        expression: item.expression,
+        expression: { ...item.expression, meaning },
+        reason: wordReason({ learnerId: learner.id, text: item.expression.text, normalized,
+          source: row?.source ?? "saved", status, band: row?.band ?? starter?.band ?? null,
+          savedFamiliarity: item.expression.familiarity, acceptedUses: acceptedUses.get(normalized) ?? 0, progress: row }),
         entries: item.entries,
         nextPracticeLabel: item.nextPracticeLabel,
         due: item.due,
@@ -249,10 +323,10 @@ export function listWords(
         activeProgress: learningWordProgress(acceptedUses.get(normalized) ?? 0),
         translation: getCachedPracticeTranslation(db, {
           word: row?.text ?? item.expression.text,
-          meaning: item.expression.meaning,
+          meaning,
           language: learner.translationLanguage,
         }),
-        example: details?.example || starter?.example || null,
+        example: savedSentences.get(normalized) || details?.example || starter?.example || null,
       },
       addedAt: createdAtByExpression.get(item.expression.id) ?? row?.created_at ?? "",
     });
@@ -267,16 +341,19 @@ export function listWords(
     if (options.status && status !== options.status) continue;
     const starter = byText.get(row.normalized);
     const details = practiceDetails.get(row.expression_id);
+    const meaning = row.last_meaning ?? starter?.definition ?? "A word from your practice.";
     words.push({
       word: {
         expression: {
           id: row.expression_id,
           text: row.text,
-          meaning: row.last_meaning ?? starter?.definition ?? "A word from your practice.",
+          meaning,
           ipa: null,
           familiarity: familiarityForStatus(status),
         },
         entries: [],
+        reason: wordReason({ learnerId: learner.id, text: row.text, normalized: row.normalized,
+          source: row.source, status, band: row.band, acceptedUses: acceptedUses.get(row.normalized) ?? 0, progress: row }),
         nextPracticeLabel: nextAt ? nextPracticeLabel(nextAt, now) : null,
         due: nextAt === null || nextAt.getTime() <= now.getTime(),
         status,
@@ -285,10 +362,10 @@ export function listWords(
         activeProgress: learningWordProgress(acceptedUses.get(row.normalized) ?? 0),
         translation: getCachedPracticeTranslation(db, {
           word: row.text,
-          meaning: row.last_meaning ?? starter?.definition ?? "A word from your practice.",
+          meaning,
           language: learner.translationLanguage,
         }),
-        example: details?.example || starter?.example || null,
+        example: savedSentences.get(row.normalized) || details?.example || starter?.example || null,
       },
       addedAt: row.created_at,
     });

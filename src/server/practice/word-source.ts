@@ -4,6 +4,7 @@ export {
   previewNextRound,
   recordPracticeReaction,
   recordPracticeResult,
+  recordUnscoredPracticeAttempt,
 } from "../learning/priority/engine";
 export type {
   FrequencyBand,

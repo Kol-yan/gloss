@@ -8,8 +8,13 @@ import {
   practiceTranslationCacheKey,
 } from "@/server/practice/translations";
 
-// The provider dispatch guard compares the reservation's UTC day with the live clock.
-const NOW = new Date();
+const CURRENT_UTC_DAY = new Date();
+const NOW = new Date(Date.UTC(
+  CURRENT_UTC_DAY.getUTCFullYear(),
+  CURRENT_UTC_DAY.getUTCMonth(),
+  CURRENT_UTC_DAY.getUTCDate(),
+  18,
+));
 const WORD = "resolve";
 const MEANING = "to find a solution to a problem";
 

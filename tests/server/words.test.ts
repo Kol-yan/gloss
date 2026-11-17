@@ -121,10 +121,12 @@ describe("GET /api/words", () => {
     expect(texts).toContain(edge.text);
     const edgeWord = body.words.find((word) => word.expression.text === edge.text);
     expect(edgeWord).toMatchObject({ status: "ready", source: "word_check", expressionId: null });
+    expect(edgeWord?.reason).toContain("known but unused");
     const saved = body.words.find((word) => word.expression.text === "resolve");
     expect(saved).toMatchObject({ source: "saved" });
     expect(saved?.expressionId).toBeTruthy();
     expect(saved?.expression.meaning).toBe("to find a solution");
+    expect(saved?.reason).toContain("You saved this");
     expect(saved?.example).toBeTruthy();
     expect(saved).toHaveProperty("translation");
   });

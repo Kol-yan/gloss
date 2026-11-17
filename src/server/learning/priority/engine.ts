@@ -113,17 +113,20 @@ function readWords(db: DatabaseSync, learnerId: string, now: Date): StoredWord[]
 
 interface SavedExpressionFact {
   savedAt: string;
+  familiarity: "new" | "known_unused" | "used";
 }
 
 function savedExpressionFacts(db: DatabaseSync, learnerId: string): Map<string, SavedExpressionFact> {
   const rows = db
-    .prepare("SELECT text, created_at FROM expressions WHERE learner_id = ? ORDER BY created_at, id")
-    .all(learnerId) as unknown as { text: string; created_at: string }[];
+    .prepare("SELECT text, created_at, familiarity FROM expressions WHERE learner_id = ? ORDER BY created_at, id")
+    .all(learnerId) as unknown as { text: string; created_at: string; familiarity: "new" | "known_unused" | "used" }[];
   const facts = new Map<string, SavedExpressionFact>();
   for (const row of rows) {
     const normalized = normalizeWord(row.text);
     const current = facts.get(normalized);
-    if (!current || row.created_at < current.savedAt) facts.set(normalized, { savedAt: row.created_at });
+    if (!current || row.created_at < current.savedAt) {
+      facts.set(normalized, { savedAt: row.created_at, familiarity: row.familiarity });
+    }
   }
   return facts;
 }
@@ -136,15 +139,23 @@ function enrichWords(db: DatabaseSync, learnerId: string, words: StoredWord[], n
   const brokenStreaks = new Set<string>();
   const events = db
     .prepare(
-      `SELECT COALESCE(x.text, p.text) AS text, e.correct, e.used_hint
+      `SELECT COALESCE(x.text, p.text) AS text, e.correct, e.used_hint, e.ai_verdict
        FROM word_practice_events e
        LEFT JOIN expressions x ON x.id = e.expression_id AND x.learner_id = e.learner_id
        LEFT JOIN word_progress p ON p.expression_id = e.expression_id AND p.learner_id = e.learner_id
        WHERE e.learner_id = ?
        ORDER BY e.created_at DESC, e.rowid DESC`,
     )
-    .all(learnerId) as unknown as { text: string | null; correct: number; used_hint: number }[];
+    .all(learnerId) as unknown as {
+      text: string | null;
+      correct: number;
+      used_hint: number;
+      ai_verdict: string | null;
+    }[];
   for (const event of events) {
+    // A provider outage records the attempt but is not evidence of success or
+    // failure, so it must not break the learner's evaluated-answer streak.
+    if (event.ai_verdict === "unavailable") continue;
     if (!event.text) continue;
     const normalized = normalizeWord(event.text);
     if (!wanted.has(normalized) || brokenStreaks.has(normalized)) continue;
@@ -207,6 +218,7 @@ function enrichWords(db: DatabaseSync, learnerId: string, words: StoredWord[], n
       ...word,
       savedByUser: Boolean(savedFact),
       savedAt: savedFact?.savedAt ?? null,
+      savedFamiliarity: savedFact?.familiarity,
       successStreak: successStreaks.get(word.normalized) ?? 0,
       dailyShows: dailyShows.get(word.normalized) ?? 0,
       consecutiveSessions: consecutive.get(word.normalized) ?? 0,
@@ -434,7 +446,8 @@ function readAccuracy(db: DatabaseSync, learnerId: string): number | null {
   const rows = db
     .prepare(
       `SELECT correct FROM word_practice_events
-       WHERE learner_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+       WHERE learner_id = ? AND (ai_verdict IS NULL OR ai_verdict <> 'unavailable')
+       ORDER BY created_at DESC, rowid DESC LIMIT ?`,
     )
     .all(learnerId, ACCURACY_WINDOW) as unknown as { correct: number }[];
   if (rows.length < ACCURACY_MIN_ANSWERS) return null;
@@ -452,8 +465,20 @@ function latestFinishedSessionAccuracy(db: DatabaseSync, learnerId: string): num
   if (!session) return readAccuracy(db, learnerId);
   const score = db
     .prepare(
-      `SELECT COUNT(answer_correct) AS answered, COALESCE(SUM(answer_correct), 0) AS correct
-       FROM practice_session_items WHERE learner_id = ? AND session_id = ?`,
+      `SELECT COUNT(item.answer_correct) AS answered, COALESCE(SUM(item.answer_correct), 0) AS correct
+       FROM practice_session_items AS item
+       WHERE item.learner_id = ? AND item.session_id = ?
+         AND CASE WHEN json_valid(item.output_evaluation_json)
+           THEN json_extract(item.output_evaluation_json, '$.verdict')
+         END IS NOT 'unavailable'
+         AND CASE WHEN json_valid(item.answer_json)
+           THEN json_extract(item.answer_json, '$.aiVerdict')
+         END IS NOT 'unavailable'
+         AND NOT EXISTS (
+           SELECT 1 FROM word_practice_events AS event
+           WHERE event.id = item.id AND event.learner_id = item.learner_id
+             AND event.ai_verdict = 'unavailable'
+         )`,
     )
     .get(learnerId, session.id) as { answered: number; correct: number };
   if (!score.answered) return readAccuracy(db, learnerId);
@@ -775,6 +800,21 @@ export function recordPracticeResult(
   }, db);
 }
 
+// Preserve answered output attempts when evaluation is unavailable. The journal
+// keeps the task, hint and result while progress and scheduling stay unchanged.
+export function recordUnscoredPracticeAttempt(
+  input: PracticeResultInput,
+  deps: { db?: DatabaseSync; now?: Date } = {},
+): void {
+  const db = deps.db ?? getDb();
+  const now = deps.now ?? new Date();
+  const eventId = input.eventId ?? newId();
+  immediate((tx) => {
+    const word = findWord(tx, input.learnerId, input.expressionId, now);
+    insertPracticeEvent(tx, word, input, now, eventId);
+  }, db);
+}
+
 // A reaction annotates the already-recorded answer event and adjusts its
 // schedule. It never replays the answer or changes answer counters.
 export function recordPracticeReaction(
@@ -864,6 +904,17 @@ function persist(
     word.learnerId,
     word.expressionId,
   );
+  insertPracticeEvent(db, word, input, now, eventId);
+  syncExpressionSchedule(db, word.learnerId, word.normalized, result.comesBackAt);
+}
+
+function insertPracticeEvent(
+  db: DatabaseSync,
+  word: StoredWord,
+  input: PracticeResultInput,
+  now: Date,
+  eventId: string,
+): void {
   db.prepare(
     `INSERT INTO word_practice_events
        (id, learner_id, expression_id, rung, productive, correct, used_hint, reaction, created_at,
@@ -884,7 +935,6 @@ function persist(
     input.responseMs ?? null,
     input.aiVerdict ?? null,
   );
-  syncExpressionSchedule(db, word.learnerId, word.normalized, result.comesBackAt);
 }
 
 // Synchronize only verified Learning-tab evidence. Calling this function by

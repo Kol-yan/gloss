@@ -43,6 +43,7 @@ const readiness: PracticeSessionReadiness = {
 
 const exercise: PracticeSessionExercise = {
   exerciseId: EXERCISE_ID,
+  reason: "You saved this common word; it is new to your practice.",
   rung: 2,
   taskType: "definition_match",
   answerMode: "choice",
@@ -63,6 +64,7 @@ const nextResponse: PracticeSessionNextResponse = { status: "ready", exercise };
 const answerResponse: PracticeSessionAnswerResponse = {
   answer: {
     exerciseId: EXERCISE_ID,
+    reason: "You saved this common word; it is new to your practice.",
     taskType: "definition_match",
     correct: true,
     aiVerdict: null,

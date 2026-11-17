@@ -64,7 +64,7 @@ type FixtureExercise = PracticeSessionExercise & {
   translation: string | null;
 };
 type FixtureExerciseSeed = Omit<FixtureExercise,
-  "taskType" | "answerMode" | "instruction" | "markedExpression" | "hintLevel" | "hintStepCount" |
+  "reason" | "taskType" | "answerMode" | "instruction" | "markedExpression" | "hintLevel" | "hintStepCount" |
   "familiarityQuestion" | "familiarity" | "teachingNote">;
 
 export const fixtureSessionId = "11111111-1111-4111-8111-111111111111";
@@ -196,6 +196,7 @@ export const practiceFixtureExercises: readonly FixtureExercise[] = fixtureExerc
   const start = taskType === "meaning_recognition" ? exercise.sentence.indexOf(exercise.word) : -1;
   return {
     ...exercise,
+    reason: "This common word is due for practice.",
     taskType,
     answerMode,
     instruction: taskType === "meaning_recognition" ? "Choose the meaning of the highlighted expression."
@@ -267,6 +268,7 @@ function answerView(
   return {
     answer: {
       exerciseId: exercise.exerciseId,
+      reason: exercise.reason,
       taskType: exercise.taskType,
       correct,
       aiVerdict: null,
@@ -360,6 +362,7 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
       }
       const exercise: PracticeSessionExercise = {
         exerciseId: lastExercise.exerciseId,
+        reason: lastExercise.reason,
         rung: lastExercise.rung,
         taskType: lastExercise.taskType,
         answerMode: lastExercise.answerMode,

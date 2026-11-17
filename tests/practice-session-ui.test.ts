@@ -29,6 +29,7 @@ function answerView(overrides: Partial<PracticeSessionAnswerView> = {}): Practic
   const item = practiceFixtureExercises[3];
   return {
     exerciseId: item.exerciseId,
+    reason: item.reason,
     taskType: item.taskType,
     correct: true,
     aiVerdict: null,

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { Button } from "@/components/ui/button";
 import { bootstrapGuestAccess, createGuestSession } from "@/features/api/client";
 import { useAccess } from "@/features/api/use-access";
 
@@ -30,7 +31,8 @@ const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js?
 // Invite continuations remain in control of their own session upgrade flow,
 // and reading the privacy policy must not start a workspace.
 export function startsNoSession(pathname: string): boolean {
-  return pathname === "/join" || pathname.startsWith("/join/") || pathname === "/privacy";
+  return pathname === "/join" || pathname.startsWith("/join/") || pathname === "/privacy"
+    || pathname === "/onboarding" || pathname === "/practice";
 }
 
 // A single root-layout component starts the demo session in the background.
@@ -137,6 +139,55 @@ function TurnstileWidget({ siteKey, action, onToken }: { siteKey: string; action
   }, [action, siteKey]);
 
   return <div className="fixed bottom-2 right-2 z-[60] max-w-sm rounded-card bg-card p-2"><div ref={container} />{error ? <p role="alert">{error} <button type="button" onClick={() => resetWidget.current()} className="underline">Retry verification</button></p> : null}</div>;
+}
+
+export function GuestSessionRecovery({ className = "" }: { className?: string }) {
+  const [starting, setStarting] = useState(false);
+  const [turnstile, setTurnstile] = useState<{ siteKey: string; action?: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const onToken = useCallback(async (token: string) => {
+    const result = await createGuestSession(token);
+    if (result.ok) {
+      window.location.reload();
+      return true;
+    }
+    setError("Guest access couldn't start. Try again in a moment.");
+    return false;
+  }, []);
+  const startOver = async () => {
+    if (starting) return;
+    setStarting(true);
+    setError(null);
+    try {
+      const result = await bootstrapGuestAccess();
+      if (result.kind === "ready") {
+        window.location.reload();
+        return;
+      }
+      if (result.kind === "turnstile") {
+        setTurnstile({ siteKey: result.siteKey, ...(result.action ? { action: result.action } : {}) });
+        return;
+      }
+      setError("Guest access couldn't start. Try again in a moment.");
+    } catch {
+      setError("Guest access couldn't start. Try again in a moment.");
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  return (
+    <section role="alert" className={`mx-auto mt-4 max-w-lg rounded-tile border border-line bg-card p-4 text-left shadow-card ${className}`}>
+      <p className="text-sm leading-relaxed text-ink-muted">
+        Your guest session isn&apos;t available; start over as a guest to continue while saved work from the earlier session stays private.
+      </p>
+      {error ? <p className="mt-2 text-sm text-caution" role="status">{error}</p> : null}
+      <Button className="mt-3" variant="primary" pending={starting} onClick={() => void startOver()}>
+        {starting ? "Starting as a guest…" : "Start over as a guest"}
+      </Button>
+      {turnstile ? <TurnstileWidget siteKey={turnstile.siteKey} action={turnstile.action} onToken={onToken} /> : null}
+    </section>
+  );
 }
 
 export function AccessUnavailable() {
