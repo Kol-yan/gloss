@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   checks:
-    name: Lint, typecheck, test, build
+    name: Lint, typecheck, test, build, extension E2E
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -34,6 +34,12 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+      # The local server E2E starts the standalone app created by the build.
+      - name: Install Chromium for extension E2E
+        run: npx playwright install chromium --with-deps
+      - name: Extension end-to-end tests
+        run: npm run test:extension:e2e
 
   # Release notes are generated from commit subjects, so every commit that
   # lands through a pull request must follow Conventional Commits.
