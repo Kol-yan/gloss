@@ -4,6 +4,7 @@ import type { LearningWord } from "@/shared/contracts";
 export const SAMPLE_HISTORY: LearningWord[] = [
   {
     expression: { id: "sample-bottleneck", text: "bottleneck", ipa: "/ˈbɑtəlˌnɛk/", meaning: "A stage that slows down the rest of a process.", familiarity: "new" },
+    reason: "You saved this common word; it is new to your practice.",
     nextPracticeLabel: null,
     due: false,
     status: "learning",
@@ -14,6 +15,7 @@ export const SAMPLE_HISTORY: LearningWord[] = [
   },
   {
     expression: { id: "sample-workaround", text: "workaround", ipa: null, meaning: "A temporary way to deal with a problem.", familiarity: "known_unused" },
+    reason: "You saved this common word; you marked it as familiar but not yet in use.",
     nextPracticeLabel: null,
     due: false,
     status: "ready",
@@ -24,6 +26,7 @@ export const SAMPLE_HISTORY: LearningWord[] = [
   },
   {
     expression: { id: "push-back", text: "push back", meaning: "To move something to a later time.", familiarity: "new" },
+    reason: "You saved this common word; you are still learning it and it is due again.",
     nextPracticeLabel: "Today",
     due: true,
     status: "learning",
@@ -38,6 +41,7 @@ export const SAMPLE_HISTORY: LearningWord[] = [
   },
   {
     expression: { id: "sample-deadline", text: "deadline", meaning: "The time by which something must be finished.", familiarity: "new" },
+    reason: "This core word is in your practice set; you have used it yourself, so it is due for a refresher.",
     nextPracticeLabel: "Tomorrow",
     due: false,
     status: "active",
@@ -48,6 +52,7 @@ export const SAMPLE_HISTORY: LearningWord[] = [
   },
   {
     expression: { id: "look-into", text: "look into", meaning: "To check the facts about something.", familiarity: "known_unused" },
+    reason: "You saved this common word; you marked it as familiar but not yet in use.",
     nextPracticeLabel: "In 4 days",
     due: false,
     status: "ready",
@@ -61,6 +66,7 @@ export const SAMPLE_HISTORY: LearningWord[] = [
   },
   {
     expression: { id: "in-the-loop", text: "keep someone in the loop", meaning: "To keep telling someone what is happening.", familiarity: "new" },
+    reason: "You saved this common word; it is new to your practice.",
     nextPracticeLabel: null,
     due: false,
     status: "learning",

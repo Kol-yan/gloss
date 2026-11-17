@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, Expression, ExpressionsResponse } from "@/shared/contracts";
+import { ApiError, Expression, ExpressionsResponse, WordsResponse } from "@/shared/contracts";
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 
 import { POST as captureRoute } from "@/app/api/expressions/capture/route";
 import { GET as listRoute } from "@/app/api/expressions/route";
+import { GET as wordsRoute } from "@/app/api/words/route";
 import { db, fetchMock, installApp, login, postJson, seedExpression } from "./helpers/app";
 
 installApp();
@@ -41,20 +42,94 @@ describe("POST /api/expressions/capture", () => {
     expect(list.expressions).toEqual([
       expect.objectContaining({ expression: expression, entries: [], due: true }),
     ]);
+    const words = WordsResponse.parse(await (await wordsRoute(new Request("http://localhost/api/words"))).json());
+    expect(words.words).toContainEqual(expect.objectContaining({
+      expression: expect.objectContaining({ text: "serendipity", meaning: "" }),
+      reason: expect.any(String),
+    }));
+    expect(words.words.filter((word) => word.expression.text === "serendipity")).toHaveLength(1);
   });
 
   it("keeps one entry per word, ignoring case and spacing, and fills only an empty meaning", async () => {
     const { learner } = login();
-    const first = await captured({ text: "Get the ball  rolling", familiarity: "known_unused" });
+    const sentence = "We should get the ball rolling before the meeting.";
+    const first = await captured({ text: "Get the ball  rolling", familiarity: "known_unused", sentence });
     expect(first.expression).toMatchObject({ text: "Get the ball rolling", familiarity: "known_unused" });
 
-    const again = await captured({ text: "get THE ball rolling", meaning: "  start  something " });
+    const again = await captured({
+      text: "get THE ball rolling",
+      meaning: "  start  something ",
+      sentence: "A different example should not replace the first one.",
+    });
     expect(again).toEqual({ created: false, expression: { ...first.expression, meaning: "start something" } });
 
     const kept = await captured({ text: "get the ball rolling", meaning: "another meaning" });
     expect(kept.expression.meaning).toBe("start something");
     expect(count("expressions", learner.id)).toBe(1);
     expect(count("check_runs", learner.id)).toBe(1);
+    const words = WordsResponse.parse(await (await wordsRoute(new Request("http://localhost/api/words"))).json());
+    expect(words.words.find((word) => word.expression.text === first.expression.text)?.example).toBe(sentence);
+  });
+
+  it("stores a captured source sentence in My words without replacing the learner's meaning", async () => {
+    login();
+    const sentence = "We carry out careful checks before each delivery.";
+    const { expression, created } = await captured({
+      text: "carry out",
+      meaning: "To perform a task.",
+      sentence,
+    });
+    expect(created).toBe(true);
+    expect(expression.meaning).toBe("To perform a task.");
+    const words = WordsResponse.parse(await (await wordsRoute(new Request("http://localhost/api/words"))).json());
+    expect(words.words.find((word) => word.expression.text === "carry out")).toMatchObject({
+      expression: { meaning: "To perform a task." },
+      example: sentence,
+    });
+  });
+
+  it("uses a starter meaning and example in My words when a captured word has no meaning", async () => {
+    login();
+    const sentence = "We carry out careful checks before each delivery.";
+    const { expression, created } = await captured({ text: "carry out", sentence });
+    expect(created).toBe(true);
+    expect(expression.meaning).toBe("");
+
+    const response = await wordsRoute(new Request("http://localhost/api/words"));
+    const body = WordsResponse.parse(await response.json());
+    const word = body.words.find((entry) => entry.expression.text === "carry out");
+    expect(word).toMatchObject({
+      expression: { meaning: expect.any(String) },
+      example: sentence,
+      reason: expect.stringContaining("You saved this"),
+    });
+    expect(word?.expression.meaning.length).toBeGreaterThan(0);
+    expect(word?.example).toBe(sentence);
+    expect(body.words.filter((entry) => entry.expression.text === "carry out")).toHaveLength(1);
+  });
+
+  it("rolls back a failed capture and lets a retry save exactly one entry", async () => {
+    const { learner } = login();
+    const sentence = "We can recover this phrase after the database is available.";
+    db().exec(`CREATE TRIGGER fail_capture BEFORE INSERT ON expressions
+      WHEN NEW.text = 'recoverable phrase'
+      BEGIN SELECT RAISE(ABORT, 'capture failure'); END`);
+
+    const failed = await capture({ text: "recoverable phrase", sentence });
+    expect(failed.status).toBe(500);
+    expect(count("expressions", learner.id)).toBe(0);
+    expect(count("check_runs", learner.id)).toBe(0);
+    expect(count("suggestions", learner.id)).toBe(0);
+
+    db().exec("DROP TRIGGER fail_capture");
+    expect(await captured({ text: "recoverable phrase", sentence })).toMatchObject({
+      created: true,
+      expression: { text: "recoverable phrase" },
+    });
+    expect(await captured({ text: "recoverable phrase", sentence })).toMatchObject({ created: false });
+    expect(count("expressions", learner.id)).toBe(1);
+    const words = WordsResponse.parse(await (await wordsRoute(new Request("http://localhost/api/words"))).json());
+    expect(words.words.find((word) => word.expression.text === "recoverable phrase")?.example).toBe(sentence);
   });
 
   it("finds expressions saved from the editor too", async () => {
@@ -91,6 +166,7 @@ describe("POST /api/expressions/capture", () => {
       { text: "1234 ..." },
       { text: "a".repeat(81) },
       { text: "word", meaning: "m".repeat(201) },
+      { text: "word", sentence: "s".repeat(201) },
       { text: "word", familiarity: "expert" },
       { text: "word", pageUrl: "https://example.com/" },
       { text: 42 },

@@ -16,6 +16,7 @@ import { toExpression } from "@/server/practice/expressions";
 // together with an extension client that imports it.
 const MAX_CAPTURE_LENGTH = 80;
 const MAX_MEANING_LENGTH = 200;
+const MAX_SENTENCE_LENGTH = 200;
 // A few hundred characters of JSON; anything far beyond that is not a capture.
 const MAX_BODY_CHARS = 4_000;
 
@@ -24,6 +25,8 @@ const CaptureExpressionRequest = z.object({
   // Optional short meaning typed by the learner. It fills an empty meaning of
   // an existing expression but never replaces one.
   meaning: z.string().optional(),
+  // The source sentence gives the learner's own context in My words.
+  sentence: z.string().optional(),
   familiarity: Familiarity.optional(),
 }).strict();
 
@@ -53,7 +56,9 @@ export async function POST(request: Request) {
 
     const text = oneLine(input.text);
     const meaning = oneLine(input.meaning ?? "");
-    if (!/\p{L}/u.test(text) || text.length > MAX_CAPTURE_LENGTH || meaning.length > MAX_MEANING_LENGTH) {
+    const sentence = oneLine(input.sentence ?? "");
+    if (!/\p{L}/u.test(text) || text.length > MAX_CAPTURE_LENGTH ||
+      meaning.length > MAX_MEANING_LENGTH || sentence.length > MAX_SENTENCE_LENGTH) {
       return jsonError("invalid_request");
     }
     const textHash = await hashText(text);
@@ -66,10 +71,14 @@ export async function POST(request: Request) {
       const existing = scope.select("expressions", { orderBy: "created_at, id" })
         .find((row) => String(row.text).toLowerCase() === key);
       if (existing) {
-        if (meaning && !String(existing.meaning).trim()) {
-          db.prepare("UPDATE expressions SET meaning = ? WHERE id = ? AND learner_id = ?")
-            .run(meaning, String(existing.id), learner.id);
-          return { expression: toExpression({ ...existing, meaning }), created: false };
+        const existingMeaning = String(existing.meaning).trim();
+        const existingSentence = String(existing.source_sentence ?? "").trim();
+        const nextMeaning = existingMeaning || meaning;
+        const nextSentence = existingSentence || sentence;
+        if (nextMeaning !== existingMeaning || nextSentence !== existingSentence) {
+          db.prepare("UPDATE expressions SET meaning = ?, source_sentence = ? WHERE id = ? AND learner_id = ?")
+            .run(nextMeaning, nextSentence || null, String(existing.id), learner.id);
+          return { expression: toExpression({ ...existing, meaning: nextMeaning }), created: false };
         }
         return { expression: toExpression(existing), created: false };
       }
@@ -94,9 +103,9 @@ export async function POST(request: Request) {
       ).run(suggestionId, runId, learner.id, text.length, text, text, meaning || null, now);
       db.prepare(
         `INSERT INTO expressions
-           (id, learner_id, suggestion_id, text, meaning, familiarity, next_practice_at, created_at, ipa)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL)`,
-      ).run(expressionId, learner.id, suggestionId, text, meaning, familiarity, now);
+           (id, learner_id, suggestion_id, text, meaning, familiarity, next_practice_at, created_at, ipa, source_sentence)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?)`,
+      ).run(expressionId, learner.id, suggestionId, text, meaning, familiarity, now, sentence || null);
 
       return {
         expression: { id: expressionId, text, meaning, ipa: null, familiarity },
