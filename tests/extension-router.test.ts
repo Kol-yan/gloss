@@ -199,7 +199,7 @@ describe("extension API client", () => {
       quotas: { proofread: { used: 3, limit: 20 } },
     })).api.me();
     expect(me).toEqual({
-      ok: true, learnerId: "l1", origin: "http://localhost:3000", name: "Ana", aiEnabled: true,
+      ok: true, learnerId: "l1", origin: "http://localhost:3000", aiEnabled: true,
       byok: false, checks: { used: 3, limit: 20 },
     });
 
@@ -248,7 +248,7 @@ describe("extension message router", () => {
       listWords: vi.fn(async () => ({ ok: true, words: [{ text: "word", meaning: "", ipa: null }] })),
       saveWord: vi.fn(async (text: string) => ({ ok: true, created: true, word: { text, meaning: "" } })),
       decide: vi.fn(async () => ({ ok: true })),
-      me: vi.fn(async (context?: { origin?: string }) => ({ ok: true, learnerId, origin: context?.origin ?? origin, name: "Ana" })),
+      me: vi.fn(async (context?: { origin?: string }) => ({ ok: true, learnerId, origin: context?.origin ?? origin })),
     };
     const router = createRouter({
       api, extensionId: me.id, getSettings: async () => currentSettings,
@@ -318,7 +318,7 @@ describe("extension message router", () => {
     expect(await router.handle({ type: "words" }, { id: "other" })).toEqual({ ok: false, error: "invalid" });
     expect(await router.handle({ type: "words" }, undefined)).toEqual({ ok: false, error: "invalid" });
     for (const message of [
-      null, {}, { type: "nope" }, { type: "check" }, { type: "check", text: "" }, { type: "check", text: "a".repeat(6001) },
+      null, {}, { type: "nope" }, { type: "check" }, { type: "check", fieldId: "field-1", text: "Thsi is it." }, { type: "analyze", text: "" }, { type: "analyze", text: "a".repeat(6001) },
       { type: "decide", id: "s1", decision: "stale", textHash: HASH }, { type: "decide", id: "s1", decision: "accepted", textHash: "x" },
       { type: "save", text: "a".repeat(81) }, { type: "save", text: "word", meaning: "" },
     ]) {
@@ -331,11 +331,11 @@ describe("extension message router", () => {
   it("checks each text once and reuses the answer", async () => {
     const { router, api } = setup();
     const [first, second] = await Promise.all([
-      router.handle({ type: "check", fieldId: "field-1", text: "Thsi is it." }, me),
-      router.handle({ type: "check", fieldId: "field-1", text: "Thsi is it." }, me),
+      router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Thsi is it." }, me),
+      router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Thsi is it." }, me),
     ]);
     expect(first).toEqual(second);
-    expect(await router.handle({ type: "check", fieldId: "field-1", text: "Thsi is it." }, me)).toEqual(first);
+    expect(await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Thsi is it." }, me)).toEqual(first);
     expect(api.check).toHaveBeenCalledOnce();
   });
 
@@ -345,7 +345,7 @@ describe("extension message router", () => {
     const expectedIdentity = { learnerId: "l1", origin: settings.appOrigin };
     const analyzed = await router.handle({ type: "analyze", fieldId: "field-1", text, expectedIdentity }, me);
     expect(analyzed).toMatchObject({ ok: true, identity: expectedIdentity });
-    expect((await router.handle({ type: "check", fieldId: "field-1", text }, me)).ok).toBe(true);
+    expect((await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text }, me)).ok).toBe(true);
     expect((await router.handle({ type: "learning", fieldId: "field-1", text, expectedIdentity }, me)).ok).toBe(true);
     expect((await router.handle({ type: "learning", fieldId: "field-1", text, expectedIdentity }, me)).ok).toBe(true);
     expect(api.check).toHaveBeenCalledOnce();
@@ -356,7 +356,7 @@ describe("extension message router", () => {
     const { router, api } = setup();
     api.me = vi.fn(async (context?: { origin?: string; canDispatch?: () => boolean }) => {
       if (context?.canDispatch && !context.canDispatch()) return { ok: false, error: "unavailable" };
-      return { ok: true, learnerId: "l1", origin: context?.origin ?? settings.appOrigin, name: "Ana" };
+      return { ok: true, learnerId: "l1", origin: context?.origin ?? settings.appOrigin };
     }) as unknown as typeof api.me;
 
     const status = await router.handle({ type: "status" }, me);
@@ -390,13 +390,13 @@ describe("extension message router", () => {
     const identityB = { learnerId: "learner-b", origin: settings.appOrigin };
 
     const statusA = await router.handle({ type: "status" }, me);
-    expect(statusA).toMatchObject({ ok: true, ...identityA, name: "learner-a", aiEnabled: true });
+    expect(statusA).toMatchObject({ ok: true, ...identityA, aiEnabled: true });
     const wordsA = await router.handle({ type: "words", force: true, expectedIdentity: identityA }, me);
     expect(wordsA).toMatchObject({ ok: true, identity: identityA, words: [{ text: "alpha" }] });
 
     setCookieLearner("learner-b");
     const statusB = await router.handle({ type: "status" }, me);
-    expect(statusB).toMatchObject({ ok: true, ...identityB, name: "learner-b", aiEnabled: true });
+    expect(statusB).toMatchObject({ ok: true, ...identityB, aiEnabled: true });
     const wordsB = await router.handle({ type: "words", force: true, expectedIdentity: identityB }, me);
     expect(wordsB).toMatchObject({ ok: true, identity: identityB, words: [{ text: "beta" }] });
 
@@ -478,40 +478,40 @@ describe("extension message router", () => {
   it(`caps automatic checks at ${MAX_CHECKS_PER_MINUTE} a minute`, async () => {
     const { router, api, advance } = setup();
     for (let i = 0; i < MAX_CHECKS_PER_MINUTE; i += 1) {
-      expect((await router.handle({ type: "check", fieldId: "field-1", text: `Text number ${i}.` }, me)).ok).toBe(true);
+      expect((await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: `Text number ${i}.` }, me)).ok).toBe(true);
     }
-    expect(await router.handle({ type: "check", fieldId: "field-1", text: "One more text." }, me)).toEqual({ ok: false, error: "busy", notice: null });
+    expect(await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "One more text." }, me)).toEqual({ ok: false, error: "busy", notice: null });
     advance(60_000);
-    expect((await router.handle({ type: "check", fieldId: "field-1", text: "One more text." }, me)).ok).toBe(true);
+    expect((await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "One more text." }, me)).ok).toBe(true);
     expect(api.check).toHaveBeenCalledTimes(MAX_CHECKS_PER_MINUTE + 1);
   });
 
   it("pauses after quota and session errors and tells the learner once", async () => {
     const { router, api, advance } = setup();
     api.check.mockResolvedValueOnce({ ok: false, error: "quota" } as never);
-    const first = await router.handle({ type: "check", fieldId: "field-1", text: "First text here." }, me);
+    const first = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "First text here." }, me);
     expect(first).toEqual({ ok: false, error: "quota", notice: "Today's writing checks are used up. They start again at midnight UTC." });
-    expect(await router.handle({ type: "check", fieldId: "field-1", text: "Second text here." }, me)).toEqual({ ok: false, error: "quota", notice: null });
+    expect(await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Second text here." }, me)).toEqual({ ok: false, error: "quota", notice: null });
     advance(11 * 3600_000);
-    expect((await router.handle({ type: "check", fieldId: "field-1", text: "Second text here." }, me)).ok).toBe(false);
+    expect((await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Second text here." }, me)).ok).toBe(false);
     advance(3600_000);
-    expect((await router.handle({ type: "check", fieldId: "field-1", text: "Second text here." }, me)).ok).toBe(true);
+    expect((await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Second text here." }, me)).ok).toBe(true);
 
     api.check.mockResolvedValueOnce({ ok: false, error: "signed_out" } as never);
-    expect((await router.handle({ type: "check", fieldId: "field-1", text: "Third text here." }, me)).notice).toBe("Open gloss in this browser to start.");
+    expect((await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Third text here." }, me)).notice).toBe("Open gloss in this browser to start.");
     advance(61_000);
     api.check.mockResolvedValueOnce({ ok: false, error: "signed_out" } as never);
     // Once the pause is over the check is tried again, but the same problem is not announced twice.
-    expect((await router.handle({ type: "check", fieldId: "field-1", text: "Third text here." }, me)).notice).toBeNull();
+    expect((await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Third text here." }, me)).notice).toBeNull();
     expect(api.check).toHaveBeenCalledTimes(4);
   });
 
   it("starts over when settings change", async () => {
     const { router, api } = setup();
     api.check.mockResolvedValueOnce({ ok: false, error: "not_allowed" } as never);
-    await router.handle({ type: "check", fieldId: "field-1", text: "Some text here." }, me);
+    await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Some text here." }, me);
     router.reset();
-    expect((await router.handle({ type: "check", fieldId: "field-1", text: "Some text here." }, me)).ok).toBe(true);
+    expect((await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Some text here." }, me)).ok).toBe(true);
   });
 
   it("caches the word list until a word is saved", async () => {
@@ -533,7 +533,7 @@ describe("extension message router", () => {
 
   it("records decisions and derives page settings from the sender", async () => {
     const { router, api } = setup();
-    const check = await router.handle({ type: "check", fieldId: "field-1", text: "Thsi is it." }, me);
+    const check = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Thsi is it." }, me);
     expect(check).toMatchObject({ ok: true, contextToken: expect.any(String) });
     const decision = {
       type: "decide", id: "s1", decision: "rejected", textHash: HASH,

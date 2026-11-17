@@ -1,6 +1,6 @@
 import { chromium, type BrowserContext, type Page, type Route, type Worker } from "@playwright/test";
 import { build } from "esbuild";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -24,9 +24,9 @@ export type Harness = {
 
 export type HarnessOptions = {
   extensionPath?: string;
-  legacyChecks?: boolean;
   userDataDir?: string;
   fixtureHtml?: string;
+  fixturePages?: Record<string, string>;
   viewport?: { width: number; height: number };
   hasTouch?: boolean;
   onApiRequest?: (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
@@ -180,47 +180,6 @@ function defaultApiResponse(request: ApiRequest): ApiResponse {
   return { status: 404, body: { error: { code: "not_found" } } };
 }
 
-async function makeLegacyTestPackage(sourcePath: string, tempRoot: string): Promise<string> {
-  const target = path.join(tempRoot, "extension-e3-test");
-  await cp(sourcePath, target, { recursive: true });
-  const manifestPath = path.join(target, "manifest.json");
-  const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
-    content_scripts: { js: string[] }[];
-  };
-  const scripts = manifest.content_scripts[0]?.js;
-  if (!scripts) throw new Error("Extension content script entry is missing");
-  const controllerFiles = new Set(["content/writing-controller.js", "content/panel.js"]);
-  const withoutNewController = scripts.filter((script) => !controllerFiles.has(script));
-  const ensureAfter = (script: string, after: string) => {
-    const index = withoutNewController.indexOf(script);
-    if (index !== -1) return;
-    const afterIndex = withoutNewController.indexOf(after);
-    if (afterIndex === -1) throw new Error(`Cannot place ${script} after ${after}`);
-    withoutNewController.splice(afterIndex + 1, 0, script);
-  };
-  ensureAfter("content/checks.js", "content/geometry.js");
-  ensureAfter("content/main.js", "content/checks.js");
-  const starter = "content/e3-test-start.js";
-  const mainIndex = withoutNewController.indexOf("content/main.js");
-  withoutNewController.splice(mainIndex + 1, 0, starter);
-  manifest.content_scripts[0].js = withoutNewController;
-  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-  await writeFile(path.join(target, starter), `(() => {
-    const ext = globalThis.browser ?? globalThis.chrome;
-    globalThis.glossChecks?.setEnabled(true, (message) => ext.runtime.sendMessage(message), {
-      open() {},
-      async saveMeaning() { return false; },
-    });
-    void globalThis.glossHighlight?.start((force) => ext.runtime.sendMessage({ type: "words", force }));
-  })();\n`);
-  for (const file of ["content/ui.js", "content/highlight.js"]) {
-    const filePath = path.join(target, file);
-    const source = await readFile(filePath, "utf8");
-    await writeFile(filePath, source.replaceAll('mode: "closed"', 'mode: "open"'));
-  }
-  return target;
-}
-
 async function buildCodeMirrorFixture(): Promise<string> {
   const result = await build({
     stdin: {
@@ -258,6 +217,11 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       res.end(codemirror);
       return;
     }
+    if (options.fixturePages && Object.hasOwn(options.fixturePages, pathname)) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(options.fixturePages[pathname]);
+      return;
+    }
     if (pathname !== "/" && pathname !== "/fixture.html") {
       res.writeHead(404);
       res.end("not found");
@@ -289,20 +253,13 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
 
   let context: BrowserContext | null = null;
   let packagePath: string | null = null;
-  let ownsPackage = false;
   let isClosed = false;
   try {
     const [fixturePort, apiPort] = await Promise.all([listen(fixtureServer), listen(apiServer)]);
     fixtureOrigin = `http://127.0.0.1:${fixturePort}`;
     apiOrigin = `http://127.0.0.1:${apiPort}`;
 
-    if (options.legacyChecks) {
-      const sourcePath = options.extensionPath ?? path.resolve(process.cwd(), "extension");
-      packagePath = await makeLegacyTestPackage(sourcePath, tempRoot);
-      ownsPackage = true;
-    } else {
-      packagePath = options.extensionPath ?? path.resolve(process.cwd(), "extension");
-    }
+    packagePath = options.extensionPath ?? path.resolve(process.cwd(), "extension");
 
     const profilePath = options.userDataDir ?? path.join(tempRoot, "profile");
     context = await chromium.launchPersistentContext(profilePath, {
@@ -387,7 +344,6 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         await closeServer(fixtureServer);
         await closeServer(apiServer);
         await rm(tempRoot, { recursive: true, force: true });
-        if (!ownsPackage) packagePath = null;
       },
     };
   } catch (error) {

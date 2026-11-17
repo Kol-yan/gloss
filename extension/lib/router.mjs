@@ -137,26 +137,31 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
   }
 
   function pageContext(sender) {
-    if (sender?.frameId !== 0 || !Number.isSafeInteger(sender?.tab?.id) || sender.tab.id < 0) return null;
-    const rawUrl = typeof sender.url === "string" && sender.url ? sender.url : sender.tab?.url;
-    if (typeof rawUrl !== "string" || !rawUrl) return null;
-    let url;
+    if (!Number.isSafeInteger(sender?.frameId) || sender.frameId < 0
+      || !Number.isSafeInteger(sender?.tab?.id) || sender.tab.id < 0) return null;
+    const frameUrl = typeof sender.url === "string" && sender.url ? sender.url : null;
+    const tabUrl = typeof sender.tab?.url === "string" && sender.tab.url ? sender.tab.url : frameUrl;
+    if (!frameUrl || !tabUrl) return null;
+    let frame;
+    let top;
     try {
-      url = new URL(rawUrl);
+      frame = new URL(frameUrl);
+      top = new URL(tabUrl);
     } catch {
       return null;
     }
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (!["http:", "https:"].includes(frame.protocol) || !["http:", "https:"].includes(top.protocol)) return null;
     const document = typeof sender.documentId === "string" && sender.documentId
       ? `document:${sender.documentId}`
-      : `url:${url.href}`;
+      : `frame:${sender.frameId}:url:${frame.href}`;
     return {
       tabId: sender.tab.id,
+      frameId: sender.frameId,
       document,
-      pageUrl: url.href,
-      host: url.hostname,
-      origin: url.origin,
-      key: JSON.stringify([sender.tab.id, document]),
+      pageUrl: frame.href,
+      host: top.hostname,
+      origin: top.origin,
+      key: JSON.stringify([sender.tab.id, sender.frameId, document]),
     };
   }
 
@@ -669,8 +674,6 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     switch (message.type) {
       case "words":
         return loadWords(message.force === true, sender, message.expectedIdentity);
-      case "check":
-        return check(message, sender, "ai", false);
       case "analyze":
         return check(message, sender, "ai", true);
       case "learning":

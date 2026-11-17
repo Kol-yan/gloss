@@ -99,7 +99,7 @@ describe("extension session and context safety", () => {
   ])("does not start identity or check requests when checks are %s", async (_label, value, sender) => {
     const { router, api, setSettings } = setup();
     setSettings(value);
-    await expect(router.handle({ type: "check", text: "A synthetic sentence.", fieldId: "field-1" }, sender))
+    await expect(router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "A synthetic sentence.", fieldId: "field-1" }, sender))
       .resolves.toMatchObject({ ok: false, error: "not_allowed" });
     expect(api.me).not.toHaveBeenCalled();
     expect(api.check).not.toHaveBeenCalled();
@@ -118,7 +118,7 @@ describe("extension session and context safety", () => {
       return { ok: true, origin: targetOrigin, learnerId: "learner-a", name: "Ana" };
     });
 
-    const pending = router.handle({ type: "check", text: "A synthetic sentence.", fieldId: "field-1" }, makeSender());
+    const pending = router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "A synthetic sentence.", fieldId: "field-1" }, makeSender());
     await vi.waitFor(() => expect(api.me).toHaveBeenCalledOnce());
     setSettings(readSettings({ ...currentSettings(), checksEnabled: false }));
     permission.resolve();
@@ -138,7 +138,7 @@ describe("extension session and context safety", () => {
       return { ok: true, textHash: HASH, suggestions: [{ id: "should-not-dispatch" }] };
     });
 
-    const pending = router.handle({ type: "check", text: "A synthetic sentence.", fieldId: "field-1" }, makeSender());
+    const pending = router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "A synthetic sentence.", fieldId: "field-1" }, makeSender());
     await vi.waitFor(() => expect(api.check).toHaveBeenCalledOnce());
     setOrigin("http://localhost:4000");
     permission.resolve();
@@ -176,15 +176,14 @@ describe("extension session and context safety", () => {
       randomId: () => "request-1",
     });
     const router = createRouter({ api, extensionId, getSettings: async () => settings, randomToken: () => "context-1" });
-    const pending = router.handle({ type: "check", text: "A synthetic sentence.", fieldId: "field-1" }, makeSender());
-    await vi.waitFor(() => expect(urls).toHaveLength(1));
+    const pending = router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "A synthetic sentence.", fieldId: "field-1" }, makeSender());
     await vi.waitFor(() => expect(waitForPinnedPermission).toBe(false));
     settings = readSettings({ ...settings, checksEnabled: false });
     router.reset();
     permission.resolve();
 
     await expect(pending).resolves.toMatchObject({ ok: false, error: "stale" });
-    expect(urls).toEqual([`${ORIGIN}/api/me`]);
+    expect(urls).toEqual([]);
   });
 
   it("does not cache a late response from an origin changed without reset", async () => {
@@ -220,7 +219,7 @@ describe("extension session and context safety", () => {
       api, extensionId, getSettings: async () => settings,
       randomToken: (() => { let index = 0; return () => `context-${++index}`; })(),
     });
-    const first = router.handle({ type: "check", text: "Same text.", fieldId: "field-1" }, makeSender());
+    const first = router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-1" }, makeSender());
     await vi.waitFor(() => expect(proofreadCount).toBe(1));
     settings = readSettings({ appOrigin: "http://localhost:4000" });
     learnerId = "learner-b";
@@ -230,7 +229,7 @@ describe("extension session and context safety", () => {
     }), { status: 200 }));
     await expect(first).resolves.toMatchObject({ ok: false });
 
-    const second = await router.handle({ type: "check", text: "Same text.", fieldId: "field-1" }, makeSender());
+    const second = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-b", origin: "http://localhost:4000" }, text: "Same text.", fieldId: "field-1" }, makeSender());
     expect(second).toMatchObject({ ok: true, suggestions: [{ id: "learner-b-suggestion" }] });
     expect(urls.filter((url) => url.endsWith("/api/proofread"))).toEqual([
       `${ORIGIN}/api/proofread`, "http://localhost:4000/api/proofread",
@@ -256,14 +255,14 @@ describe("extension session and context safety", () => {
       return gate.promise;
     });
 
-    const firstCheck = router.handle({ type: "check", text: "Same text.", fieldId: "field-1" }, makeSender());
+    const firstCheck = router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-1" }, makeSender());
     await vi.waitFor(() => expect(checkGates).toHaveLength(1));
     router.reset();
-    const secondCheck = router.handle({ type: "check", text: "Same text.", fieldId: "field-1" }, makeSender());
+    const secondCheck = router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-1" }, makeSender());
     await vi.waitFor(() => expect(checkGates).toHaveLength(2));
     checkGates[0]!.resolve({ ok: true, textHash: HASH, suggestions: [{ id: "old" }] });
     await expect(firstCheck).resolves.toMatchObject({ ok: false, error: "stale" });
-    const thirdCheck = router.handle({ type: "check", text: "Same text.", fieldId: "field-1" }, makeSender());
+    const thirdCheck = router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-1" }, makeSender());
     await vi.waitFor(() => expect(api.check).toHaveBeenCalledTimes(2));
     checkGates[1]!.resolve({ ok: true, textHash: HASH, suggestions: [{ id: "new" }] });
     const [second, third] = await Promise.all([secondCheck, thirdCheck]);
@@ -291,8 +290,8 @@ describe("extension session and context safety", () => {
 
   it("isolates identical text by field and rejects decisions from another document or learner", async () => {
     const { router, api, setLearner } = setup();
-    const first = await router.handle({ type: "check", text: "Same text.", fieldId: "field-a" }, makeSender());
-    const second = await router.handle({ type: "check", text: "Same text.", fieldId: "field-b" }, makeSender());
+    const first = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-a" }, makeSender());
+    const second = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-b" }, makeSender());
     expect(api.check).toHaveBeenCalledTimes(2);
     expect(first.contextToken).not.toBe(second.contextToken);
 
@@ -304,7 +303,8 @@ describe("extension session and context safety", () => {
     expect(api.decide).not.toHaveBeenCalled();
 
     setLearner("learner-b");
-    const third = await router.handle({ type: "check", text: "Same text.", fieldId: "field-a" }, makeSender());
+    await expect(router.handle({ type: "status" }, makeSender())).resolves.toMatchObject({ ok: true, learnerId: "learner-b" });
+    const third = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-b", origin: ORIGIN }, text: "Same text.", fieldId: "field-a" }, makeSender());
     expect(api.check).toHaveBeenCalledTimes(3);
     await expect(router.handle(staleDecision, makeSender())).resolves.toMatchObject({ ok: false });
     expect(api.decide).not.toHaveBeenCalled();
@@ -314,18 +314,18 @@ describe("extension session and context safety", () => {
   it("clears learner A after sign-out and lets learner B use fresh words and checks", async () => {
     const { router, api, setLearner, setSignedOut } = setup();
     const sender = makeSender();
-    const checkA = await router.handle({ type: "check", text: "Same text.", fieldId: "field-1" }, sender);
+    const checkA = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-1" }, sender);
     expect(await router.handle({ type: "words" }, sender)).toMatchObject({ ok: true });
     expect(api.listWords).toHaveBeenCalledOnce();
 
     setSignedOut(true);
     await expect(router.handle({ type: "words" }, sender)).resolves.toMatchObject({ ok: false, error: "signed_out" });
-    expect(await router.handle({ type: "check", text: "Same text.", fieldId: "field-1" }, sender)).toMatchObject({ ok: false, error: "signed_out" });
+    expect(await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-1" }, sender)).toMatchObject({ ok: false, error: "signed_out" });
     expect(api.check).toHaveBeenCalledOnce();
 
     setSignedOut(false);
     setLearner("learner-b");
-    const checkB = await router.handle({ type: "check", text: "Same text.", fieldId: "field-1" }, sender);
+    const checkB = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-b", origin: ORIGIN }, text: "Same text.", fieldId: "field-1" }, sender);
     expect(checkB.ok).toBe(true);
     expect(checkB.suggestions[0]).toMatchObject({ id: "s2-1" });
     expect(checkB.contextToken).not.toBe(checkA.contextToken);
@@ -343,7 +343,7 @@ describe("extension session and context safety", () => {
   it("keeps delayed decisions while cached and sends each suggestion at most once per handle", async () => {
     const { router, api } = setup();
     const sender = makeSender();
-    const checked = await router.handle({ type: "check", text: "Same text.", fieldId: "field-1" }, sender);
+    const checked = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-1" }, sender);
     const decision = (id: string, value: string) => ({
       type: "decide", id, decision: value, textHash: HASH,
       fieldId: "field-1", contextToken: checked.contextToken,
@@ -358,13 +358,14 @@ describe("extension session and context safety", () => {
     expect(api.decide).toHaveBeenCalledTimes(2);
   });
 
-  it("rejects subframe checks and ignores page host fields supplied by a message", async () => {
+  it("allows subframe checks under the top tab site policy and ignores supplied page hosts", async () => {
     const { router, api } = setup();
-    await expect(router.handle({ type: "check", text: "Same text.", fieldId: "field-1" }, makeSender({ frameId: 1 })))
-      .resolves.toMatchObject({ ok: false });
+    const subframe = makeSender({ frameId: 1, url: "https://frame.example/editor" });
+    await expect(router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-1" }, subframe))
+      .resolves.toMatchObject({ ok: true });
     await expect(router.handle({ type: "page", host: "news.example", origin: "https://news.example" }, makeSender()))
       .resolves.toMatchObject({ ok: true, checks: { on: true, offHere: false } });
-    expect(api.check).not.toHaveBeenCalled();
+    expect(api.check).toHaveBeenCalledOnce();
   });
 
 });

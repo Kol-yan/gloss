@@ -1,0 +1,933 @@
+// Geometry regression for writing underlines and the inline suggestion card.
+//
+// The test loads the real packaged extension into Playwright's packaged
+// Chromium, serves every page from a loopback fixture server, and reads the
+// production closed UI shadow root through CDP. Word positions are measured
+// independently: a textarea mirror for plain fields and a DOM Range for rich
+// fields. The underline's top edge must be within 3 px of a typographic
+// baseline measured by a zero-height inline-block aligned to that baseline.
+// A real mouse move over the word must open its card. Applying a suggestion is
+// also a real mouse click.
+//
+// The fixture has no server or model calls: the extension's device-local
+// spelling checker finds the misspelled word, and the harness answers only
+// loopback requests.
+
+import { expect, test, type CDPSession, type Frame, type Page } from "@playwright/test";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { startHarness, type Harness } from "./harness";
+import { GEOMETRY_FIXTURE_HTML } from "./geometry-fixture";
+
+type Rect = { x: number; y: number; width: number; height: number };
+type WordRect = Rect & { baselineY: number };
+type Scope = "main" | "iframe";
+type CdpNode = {
+  nodeName?: string;
+  backendNodeId?: number;
+  attributes?: string[];
+  children?: CdpNode[];
+  shadowRoots?: CdpNode[];
+  contentDocument?: CdpNode;
+};
+type Measurement = {
+  line: Rect;
+  word: WordRect;
+  overlapRatio: number;
+  baselineOffset: number;
+};
+type AxNode = {
+  role?: { value?: string };
+  name?: { value?: string };
+  backendDOMNodeId?: number;
+  ignored?: boolean;
+};
+
+const WORD = "somthing";
+const FIXED = "something";
+const VIEWPORT = { width: 1000, height: 800 };
+const runFile = promisify(execFile);
+
+let packageParent = "";
+let packageDirectory = "";
+let harness: Harness | null = null;
+
+test.describe.configure({ timeout: 120_000 });
+
+test.beforeAll(async () => {
+  packageParent = await mkdtemp(path.join(tmpdir(), "gloss-geometry-package-"));
+  packageDirectory = path.join(packageParent, "extension");
+  await runFile(path.resolve("node_modules/.bin/tsx"), ["extension/packaging/build.ts"], {
+    cwd: process.cwd(),
+    env: {
+      PATH: process.env.PATH ?? "",
+      NODE_ENV: "test",
+      GLOSS_EXTENSION_PACKAGE_OUT: packageDirectory,
+    },
+  });
+  // The isolated test package uses the tabs API to set real Chromium browser
+  // zoom levels. This permission is test-only and never enters the product.
+  const manifestPath = path.join(packageDirectory, "manifest.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { permissions: string[] };
+  manifest.permissions = [...new Set([...manifest.permissions, "tabs"])];
+  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+});
+
+test.beforeEach(async () => {
+  harness = await startHarness({
+    extensionPath: packageDirectory,
+    fixtureHtml: GEOMETRY_FIXTURE_HTML,
+    viewport: VIEWPORT,
+  });
+  await harness.page.goto(harness.fixtureOrigin, { waitUntil: "domcontentloaded" });
+});
+
+test.afterEach(async () => {
+  await harness?.close();
+  harness = null;
+});
+
+test.afterAll(async () => {
+  if (packageParent) await rm(packageParent, { recursive: true, force: true });
+});
+
+function activeHarness(): Harness {
+  if (!harness) throw new Error("The geometry harness is not running");
+  return harness;
+}
+
+async function waitForLines(cdp: CDPSession, scope: Scope = "main", atLeast = 1): Promise<void> {
+  await expect.poll(async () => (await cdpLineBoxes(cdp)).filter((entry) => entry.scope === scope).length, {
+    timeout: 30_000,
+  }).toBeGreaterThanOrEqual(atLeast);
+}
+
+async function accessibilityNodes(cdp: CDPSession): Promise<AxNode[]> {
+  await cdp.send("Accessibility.enable");
+  const result = await cdp.send("Accessibility.getFullAXTree") as { nodes: AxNode[] };
+  return result.nodes.filter((node) => node.ignored !== true);
+}
+
+async function axBox(cdp: CDPSession, node: AxNode): Promise<Rect> {
+  if (!node.backendDOMNodeId) throw new Error("The accessible node has no backend id");
+  const result = await cdp.send("DOM.getBoxModel", { backendNodeId: node.backendDOMNodeId }) as {
+    model?: { border?: number[] };
+  };
+  const quad = result.model?.border;
+  if (!quad || quad.length < 8) throw new Error("The accessible node has no box model");
+  const xs = [quad[0], quad[2], quad[4], quad[6]];
+  const ys = [quad[1], quad[3], quad[5], quad[7]];
+  const left = Math.min(...xs);
+  const top = Math.min(...ys);
+  return { x: left, y: top, width: Math.max(...xs) - left, height: Math.max(...ys) - top };
+}
+
+async function waitForCard(cdp: CDPSession): Promise<void> {
+  await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
+    node.role?.value === "dialog" && node.name?.value === "Writing suggestion"), { timeout: 8_000 }).toBe(true);
+  await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
+    node.role?.value === "button" && node.name?.value === `Replace ${WORD} with ${FIXED}`), { timeout: 8_000 }).toBe(true);
+}
+
+async function frameCardIsOpen(cdp: CDPSession): Promise<boolean> {
+  const result = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpNode };
+  const attr = (node: CdpNode, name: string): string | undefined => {
+    const index = node.attributes?.indexOf(name) ?? -1;
+    return index >= 0 ? node.attributes?.[index + 1] : undefined;
+  };
+  const descendants = (node: CdpNode): CdpNode[] => [
+    ...(node.children ?? []),
+    ...(node.shadowRoots ?? []),
+    ...(node.contentDocument ? [node.contentDocument] : []),
+  ].flatMap((child) => [child, ...descendants(child)]);
+  const nodes = descendants(result.root);
+  return nodes.some((node) => node.nodeName === "DIV"
+    && attr(node, "role") === "dialog"
+    && attr(node, "aria-label") === "Writing suggestion"
+    && descendants(node).some((child) => child.nodeName === "BUTTON"
+      && attr(child, "aria-label") === `Replace ${WORD} with ${FIXED}`));
+}
+
+async function waitForFrameCard(cdp: CDPSession): Promise<void> {
+  await expect.poll(() => frameCardIsOpen(cdp), { timeout: 8_000 }).toBe(true);
+}
+
+async function clickApplyWithMouse(page: Page, cdp: CDPSession): Promise<void> {
+  await waitForCard(cdp);
+  const button = (await accessibilityNodes(cdp)).find((node) =>
+    node.role?.value === "button" && node.name?.value === `Replace ${WORD} with ${FIXED}`);
+  if (!button) throw new Error("The Apply control was not found in the accessibility tree");
+  const box = await axBox(cdp, button);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
+async function settle(target: Page | Frame): Promise<void> {
+  await target.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  await target.waitForTimeout(120);
+}
+
+async function focusField(target: Page | Frame, selector: string): Promise<void> {
+  await target.locator(selector).focus();
+}
+
+async function drawInitialLines(instance: Harness, target: Page | Frame, scope: Scope = "main"): Promise<CDPSession> {
+  const cdp = await instance.context.newCDPSession(instance.page);
+  await waitForLines(cdp, scope);
+  await settle(target);
+  return cdp;
+}
+
+async function oracleWordRects(
+  target: Page | Frame,
+  selector: string,
+  word: string,
+): Promise<{ words: Rect[]; field: Rect | null }> {
+  return target.evaluate(({ selector: fieldSelector, word: needle }) => {
+    const COPIED_STYLES = [
+      "direction", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+      "fontStyle", "fontVariant", "fontWeight", "fontStretch", "fontSize", "fontFamily",
+      "fontFeatureSettings", "fontKerning", "fontVariantLigatures", "lineHeight", "letterSpacing",
+      "wordSpacing", "textTransform", "textIndent", "textAlign", "tabSize", "wordBreak",
+      "overflowWrap", "hyphens",
+    ];
+
+    function clip(rect: DOMRect, field: Element): Rect | null {
+      const box = field.getBoundingClientRect();
+      const left = Math.max(rect.left, box.left + field.clientLeft, 0);
+      const top = Math.max(rect.top, box.top + field.clientTop, 0);
+      const right = Math.min(rect.right, box.left + field.clientLeft + field.clientWidth, window.innerWidth);
+      const bottom = Math.min(rect.bottom, box.top + field.clientTop + field.clientHeight, window.innerHeight);
+      if (right <= left || bottom <= top) return null;
+      return { x: left, y: top, width: right - left, height: bottom - top };
+    }
+
+    const field = document.querySelector(fieldSelector);
+    if (!field) return { words: [], field: null };
+    const fieldBox = field.getBoundingClientRect();
+    const fieldInfo = { x: fieldBox.x, y: fieldBox.y, width: fieldBox.width, height: fieldBox.height };
+
+    if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) {
+      const style = getComputedStyle(field);
+      const mirror = document.createElement("div");
+      mirror.setAttribute("aria-hidden", "true");
+      mirror.style.position = "fixed";
+      mirror.style.left = "0";
+      mirror.style.top = "0";
+      mirror.style.visibility = "hidden";
+      mirror.style.pointerEvents = "none";
+      mirror.style.margin = "0";
+      mirror.style.border = "0";
+      mirror.style.boxSizing = "content-box";
+      for (const name of COPIED_STYLES) {
+        const value = (style as unknown as Record<string, string>)[name] ?? "";
+        (mirror.style as unknown as Record<string, string>)[name] = value;
+      }
+      mirror.style.width = `${field.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight)}px`;
+      if (field instanceof HTMLInputElement) {
+        const inner = field.clientHeight - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom);
+        mirror.style.whiteSpace = "pre";
+        mirror.style.lineHeight = `${Math.max(inner, 0)}px`;
+      } else {
+        mirror.style.whiteSpace = field.wrap === "off" || style.whiteSpace === "pre" ? "pre" : "pre-wrap";
+        mirror.style.overflowWrap = style.overflowWrap === "normal" ? "break-word" : style.overflowWrap;
+        mirror.style.wordBreak = style.wordBreak === "normal" ? "break-word" : style.wordBreak;
+      }
+
+      const words: Rect[] = [];
+      let from = 0;
+      while (from <= field.value.length) {
+        const at = field.value.indexOf(needle, from);
+        if (at < 0) break;
+        const span = document.createElement("span");
+        span.textContent = needle;
+        mirror.replaceChildren(
+          document.createTextNode(field.value.slice(0, at)),
+          span,
+          document.createTextNode(field.value.slice(at + needle.length)),
+        );
+        document.body.append(mirror);
+        const origin = mirror.getBoundingClientRect();
+        for (const rect of span.getClientRects()) {
+          const local = {
+            left: fieldBox.left + field.clientLeft + (rect.left - origin.left) - field.scrollLeft,
+            top: fieldBox.top + field.clientTop + (rect.top - origin.top) - field.scrollTop,
+            width: rect.width,
+            height: rect.height,
+          };
+          const clipped = clip(new DOMRect(local.left, local.top, local.width, local.height), field);
+          if (clipped) words.push(clipped);
+        }
+        mirror.remove();
+        from = at + needle.length;
+      }
+      return { words, field: fieldInfo };
+    }
+
+    const words: Rect[] = [];
+    const walker = document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node.nodeValue ?? "";
+      let from = 0;
+      while (from <= text.length) {
+        const at = text.indexOf(needle, from);
+        if (at < 0) break;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + needle.length);
+        for (const rect of range.getClientRects()) {
+          const clipped = clip(rect, field);
+          if (clipped) words.push(clipped);
+        }
+        from = at + needle.length;
+      }
+    }
+    return { words, field: fieldInfo };
+  }, { selector, word });
+}
+
+async function oracleAllWordRects(target: Page | Frame, selector: string): Promise<WordRect[]> {
+  return target.evaluate((fieldSelector) => {
+    const field = document.querySelector(fieldSelector);
+    if (!field) return [];
+    const visible = (rect: DOMRect): Rect | null => {
+      let left = Math.max(rect.left, 0);
+      let top = Math.max(rect.top, 0);
+      let right = Math.min(rect.right, window.innerWidth);
+      let bottom = Math.min(rect.bottom, window.innerHeight);
+      for (let ancestor = field.parentElement; ancestor; ancestor = ancestor.parentElement) {
+        const style = getComputedStyle(ancestor);
+        if (style.overflowX !== "visible" || style.overflowY !== "visible") {
+          const box = ancestor.getBoundingClientRect();
+          const clipLeft = box.left + ancestor.clientLeft;
+          const clipTop = box.top + ancestor.clientTop;
+          if (style.overflowX !== "visible") {
+            left = Math.max(left, clipLeft);
+            right = Math.min(right, clipLeft + ancestor.clientWidth);
+          }
+          if (style.overflowY !== "visible") {
+            top = Math.max(top, clipTop);
+            bottom = Math.min(bottom, clipTop + ancestor.clientHeight);
+          }
+        }
+      }
+      const box = field.getBoundingClientRect();
+      left = Math.max(left, box.left + field.clientLeft);
+      top = Math.max(top, box.top + field.clientTop);
+      right = Math.min(right, box.left + field.clientLeft + field.clientWidth);
+      bottom = Math.min(bottom, box.top + field.clientTop + field.clientHeight);
+      return right > left && bottom > top
+        ? { x: left, y: top, width: right - left, height: bottom - top }
+        : null;
+    };
+    const rects: WordRect[] = [];
+    if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) {
+      const style = getComputedStyle(field);
+      const mirror = document.createElement("div");
+      mirror.setAttribute("aria-hidden", "true");
+      mirror.style.cssText = "position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;margin:0;border:0;box-sizing:content-box";
+      const copied = [
+        "direction", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+        "fontStyle", "fontVariant", "fontWeight", "fontStretch", "fontSize", "fontFamily",
+        "fontFeatureSettings", "fontKerning", "fontVariantLigatures", "lineHeight", "letterSpacing",
+        "wordSpacing", "textTransform", "textIndent", "textAlign", "tabSize", "wordBreak",
+        "overflowWrap", "hyphens",
+      ];
+      for (const name of copied) {
+        (mirror.style as unknown as Record<string, string>)[name] = (style as unknown as Record<string, string>)[name] ?? "";
+      }
+      mirror.style.width = `${field.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight)}px`;
+      if (field instanceof HTMLInputElement) {
+        const inner = field.clientHeight - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom);
+        mirror.style.whiteSpace = "pre";
+        mirror.style.lineHeight = `${Math.max(inner, 0)}px`;
+      } else {
+        mirror.style.whiteSpace = field.wrap === "off" || style.whiteSpace === "pre" ? "pre" : "pre-wrap";
+        mirror.style.overflowWrap = style.overflowWrap === "normal" ? "break-word" : style.overflowWrap;
+        mirror.style.wordBreak = style.wordBreak === "normal" ? "break-word" : style.wordBreak;
+      }
+      const words: Array<{ span: HTMLSpanElement; baseline: HTMLSpanElement }> = [];
+      let cursor = 0;
+      for (const match of field.value.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’\-][\p{L}\p{M}\p{N}]+)*/gu)) {
+        const at = match.index ?? 0;
+        mirror.append(document.createTextNode(field.value.slice(cursor, at)));
+        const span = document.createElement("span");
+        span.textContent = match[0];
+        const baseline = document.createElement("span");
+        baseline.setAttribute("aria-hidden", "true");
+        baseline.style.cssText = "display:inline-block;width:0;height:0;margin:0;padding:0;border:0;vertical-align:baseline";
+        mirror.append(span, baseline);
+        words.push({ span, baseline });
+        cursor = at + match[0].length;
+      }
+      mirror.append(document.createTextNode(field.value.slice(cursor)));
+      document.body.append(mirror);
+      const origin = mirror.getBoundingClientRect();
+      const box = field.getBoundingClientRect();
+      for (const { span, baseline } of words) {
+        const baselineY = box.top + field.clientTop + (baseline.getBoundingClientRect().top - origin.top) - field.scrollTop;
+        for (const rect of span.getClientRects()) {
+          const mapped = new DOMRect(
+            box.left + field.clientLeft + (rect.left - origin.left) - field.scrollLeft,
+            box.top + field.clientTop + (rect.top - origin.top) - field.scrollTop,
+            rect.width,
+            rect.height,
+          );
+          const clipped = visible(mapped);
+          if (clipped) rects.push({ ...clipped, baselineY });
+        }
+      }
+      mirror.remove();
+      return rects;
+    }
+    const walker = document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node.nodeValue ?? "";
+      for (const match of text.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’\-][\p{L}\p{M}\p{N}]+)*/gu)) {
+        const start = match.index ?? 0;
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + match[0].length);
+        const marker = document.createElement("span");
+        marker.setAttribute("aria-hidden", "true");
+        marker.style.cssText = "display:inline-block;width:0;height:0;margin:0;padding:0;border:0;vertical-align:baseline";
+        const markerRange = document.createRange();
+        markerRange.setStart(node, start + match[0].length);
+        markerRange.collapse(true);
+        markerRange.insertNode(marker);
+        const baselineY = marker.getBoundingClientRect().top;
+        marker.remove();
+        node.parentNode?.normalize();
+        for (const rect of range.getClientRects()) {
+          const clipped = visible(rect);
+          if (clipped) rects.push({ ...clipped, baselineY });
+        }
+      }
+    }
+    return rects;
+  }, selector);
+}
+
+function collectLineNodes(node: CdpNode, scope: Scope, out: Array<{ node: CdpNode; scope: Scope }>): void {
+  if (node.nodeName === "GLOSS-UI") {
+    for (const shadow of node.shadowRoots ?? []) collectLineNodes(shadow, scope, out);
+  }
+  for (const child of node.children ?? []) collectLineNodes(child, scope, out);
+  if (node.contentDocument) collectLineNodes(node.contentDocument, "iframe", out);
+  const attributes = node.attributes ?? [];
+  const index = attributes.indexOf("class");
+  if (node.backendNodeId && index >= 0 && attributes[index + 1]?.split(/\s+/u).includes("line")) {
+    out.push({ node, scope });
+  }
+}
+
+async function cdpLineBoxes(cdp: CDPSession): Promise<Array<{ scope: Scope; rect: Rect }>> {
+  const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpNode };
+  const nodes: Array<{ node: CdpNode; scope: Scope }> = [];
+  collectLineNodes(root, "main", nodes);
+  const boxes: Array<{ scope: Scope; rect: Rect }> = [];
+  for (const { node, scope } of nodes) {
+    if (!node.backendNodeId) continue;
+    try {
+      const resolved = await cdp.send("DOM.resolveNode", { backendNodeId: node.backendNodeId }) as {
+        object?: { objectId?: string };
+      };
+      const objectId = resolved.object?.objectId;
+      if (!objectId) continue;
+      try {
+        const result = await cdp.send("Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: "function () { const r = this.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; }",
+          returnByValue: true,
+        }) as { result?: { value?: Rect } };
+        if (result.result?.value) boxes.push({ scope, rect: result.result.value });
+      } finally {
+        await cdp.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+      }
+    } catch {
+      // A redraw can replace a line while Chromium walks the closed tree.
+    }
+  }
+  return boxes;
+}
+
+function measure(words: WordRect[], boxes: Rect[]): Measurement[] {
+  return boxes.map((line) => {
+    let best = words[0];
+    let bestScore = Number.NEGATIVE_INFINITY;
+    for (const word of words) {
+      const overlap = Math.max(0, Math.min(line.x + line.width, word.x + word.width) - Math.max(line.x, word.x));
+      const ratio = word.width > 0 ? overlap / word.width : 0;
+      const baseline = Math.abs(line.y - word.baselineY);
+      const score = ratio * 1000 - baseline;
+      if (score > bestScore) {
+        bestScore = score;
+        best = word;
+      }
+    }
+    if (!best) throw new Error("The word oracle returned no rectangles");
+    const overlap = Math.max(0, Math.min(line.x + line.width, best.x + best.width) - Math.max(line.x, best.x));
+    return {
+      line,
+      word: best,
+      overlapRatio: best.width > 0 ? overlap / best.width : 0,
+      baselineOffset: Math.abs(line.y - best.baselineY),
+    };
+  });
+}
+
+async function measureField(
+  cdp: CDPSession,
+  target: Page | Frame,
+  selector: string,
+  scope: Scope,
+  scenario: string,
+): Promise<{ measurements: Measurement[]; words: Rect[]; field: Rect | null }> {
+  await waitForLines(cdp, scope);
+  await settle(target);
+  const oracle = await oracleWordRects(target, selector, WORD);
+  const allWords = await oracleAllWordRects(target, selector);
+  const boxes = (await cdpLineBoxes(cdp)).filter((entry) => entry.scope === scope).map((entry) => entry.rect);
+  const measurements = measure(allWords, boxes);
+  console.log(`[geometry] ${JSON.stringify({
+    scenario,
+    scope,
+    field: selector,
+    words: oracle.words,
+    allWordCount: allWords.length,
+    lines: boxes,
+    measurements,
+  })}`);
+  expect(oracle.words.length, `${scenario}: the independent oracle must find the word`).toBeGreaterThan(0);
+  expect(measurements.length, `${scenario}: the extension must draw at least one underline`).toBeGreaterThan(0);
+  return { measurements, words: oracle.words, field: oracle.field };
+}
+
+function expectStable(measurements: Measurement[], scenario: string): void {
+  const failures = measurements.filter((entry) => entry.overlapRatio < 0.9 || entry.baselineOffset > 3);
+  expect(failures, `${scenario}: underline geometry ${JSON.stringify(measurements)}`).toEqual([]);
+}
+
+async function hoverWord(
+  page: Page,
+  target: Page | Frame,
+  words: Rect[],
+  scope: Scope,
+): Promise<void> {
+  const word = words[0];
+  let offset = { x: 0, y: 0 };
+  if (scope === "iframe") {
+    const frameBox = await page.locator("#frame").boundingBox();
+    const frameElement = page.locator("#frame");
+    const border = await frameElement.evaluate((element) => ({ left: element.clientLeft, top: element.clientTop }));
+    if (!frameBox) throw new Error("The iframe has no viewport box");
+    offset = { x: frameBox.x + border.left, y: frameBox.y + border.top };
+  }
+  // The clickable mark sits on the word's baseline, so hover the measured
+  // word edge where its underline is rendered rather than its glyph center.
+  await page.mouse.move(offset.x + word.x + word.width / 2, offset.y + word.y + word.height - 1);
+}
+
+// Set Chromium's per-tab zoom through the extension API in the isolated test
+// package. This exercises browser zoom, not a CSS transform or page scale.
+async function setBrowserZoom(instance: Harness, page: Page, factor: 0.8 | 1 | 1.5): Promise<void> {
+  await page.bringToFront();
+  await instance.worker.evaluate(async (zoom) => {
+    const api = (globalThis as typeof globalThis & {
+      chrome: {
+        tabs: {
+          query(query: { active: boolean }): Promise<Array<{ id?: number }>>;
+          setZoom(tabId: number, zoom: number): Promise<void>;
+        };
+      };
+    }).chrome;
+    const [tab] = await api.tabs.query({ active: true });
+    if (!Number.isInteger(tab?.id)) throw new Error("The active fixture tab is unavailable");
+    await api.tabs.setZoom(tab.id as number, zoom);
+  }, factor);
+  await expect.poll(() => page.evaluate((width) => width / window.innerWidth, VIEWPORT.width), { timeout: 10_000 })
+    .toBeCloseTo(factor, 1);
+}
+
+async function resetBrowserZoom(instance: Harness, page: Page): Promise<void> {
+  await setBrowserZoom(instance, page, 1);
+}
+
+test("textarea scrolled inside itself keeps its underline under the word", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  const field = page.locator("#self-textarea");
+  await focusField(page, "#self-textarea");
+  await field.fill(Array.from({ length: 40 }, (_, index) =>
+    index === 1 ? `I see line ${index}: ${WORD}.` : `I see line ${index}: plain text.`).join("\n"));
+  await field.evaluate((element) => { element.scrollTop = 0; });
+  const cdp = await drawInitialLines(instance, page);
+  try {
+    await field.evaluate((element) => { element.scrollTop = 24; });
+    await field.evaluate((element) => element.dispatchEvent(new Event("scroll", { bubbles: true })));
+    await settle(page);
+    const { measurements, words } = await measureField(cdp, page, "#self-textarea", "main", "textarea self-scroll");
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    expectStable(measurements, "textarea self-scroll");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("contenteditable scrolled inside itself keeps its underline under the word", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  const field = page.locator("#self-rich");
+  await focusField(page, "#self-rich");
+  await field.fill(Array.from({ length: 30 }, (_, index) =>
+    index === 1 ? `I see line ${index}: ${WORD}.` : `I see line ${index}: plain text.`).join("\n"));
+  await field.evaluate((element) => { element.scrollTop = 0; });
+  const cdp = await drawInitialLines(instance, page);
+  try {
+    await field.evaluate((element) => { element.scrollTop = 24; });
+    await field.evaluate((element) => element.dispatchEvent(new Event("scroll", { bubbles: true })));
+    await settle(page);
+    const { measurements, words } = await measureField(cdp, page, "#self-rich", "main", "contenteditable self-scroll");
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    expectStable(measurements, "contenteditable self-scroll");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("scrolling the page keeps underlines under their words", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  await page.evaluate(() => window.scrollTo(0, 600));
+  await focusField(page, "#page-field");
+  const cdp = await drawInitialLines(instance, page);
+  try {
+    await page.evaluate(() => window.scrollTo(0, 720));
+    await settle(page);
+    const { measurements, words } = await measureField(cdp, page, "#page-field", "main", "page scroll");
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    expectStable(measurements, "page scroll");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("a field inside a scrolling container keeps its underline under the word", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  await focusField(page, "#scroller-field");
+  const field = page.locator("#scroller-field");
+  await field.fill(`I typed ${WORD} in a nested field.`);
+  await field.evaluate((element) => { element.scrollTop = 0; });
+  const cdp = await drawInitialLines(instance, page);
+  try {
+    await page.locator("#scroller").evaluate((element) => {
+      element.scrollTop = 24;
+      element.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await settle(page);
+    const { measurements, words } = await measureField(cdp, page, "#scroller-field", "main", "scrolling container");
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    expectStable(measurements, "scrolling container");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("a field inside an iframe keeps its underline under the word", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  await expect.poll(() => page.frames().some((candidate) => candidate.url().includes("frame=1")), {
+    timeout: 10_000,
+  }).toBe(true);
+  const frame = page.frame({ url: /frame=1/u });
+  if (!frame) throw new Error("The loopback iframe did not load");
+  await frame.locator("#frame-field").focus();
+  await expect.poll(() => frame.locator("gloss-writing-panel").count(), {
+    timeout: 10_000,
+    message: "the extension content script must run inside the loopback iframe",
+  }).toBeGreaterThan(0);
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    const { measurements, words } = await measureField(cdp, frame, "#frame-field", "iframe", "iframe field");
+    await hoverWord(page, frame, words, "iframe");
+    await waitForFrameCard(cdp);
+    expectStable(measurements, "iframe field");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+for (const factor of [0.8, 1.5] as const) {
+  test(`browser zoom ${factor * 100}% keeps underlines under their words`, async () => {
+    const instance = activeHarness();
+    const page = instance.page;
+    await focusField(page, "#zoom-field");
+    const cdp = await drawInitialLines(instance, page);
+    try {
+      await setBrowserZoom(instance, page, factor);
+      const zoom = await page.evaluate(() => ({
+        dpr: window.devicePixelRatio,
+        width: window.innerWidth,
+      }));
+      const effective = VIEWPORT.width / zoom.width;
+      expect(Math.abs(effective - factor), `browser zoom must be real: ${JSON.stringify(zoom)}`).toBeLessThan(0.03);
+      await settle(page);
+      try {
+        const { measurements, words } = await measureField(cdp, page, "#zoom-field", "main", `browser zoom ${factor * 100}%`);
+        await hoverWord(page, page, words, "main");
+        await waitForCard(cdp);
+        expectStable(measurements, `browser zoom ${factor * 100}%`);
+      } finally {
+        await cdp.detach().catch(() => undefined);
+      }
+    } finally {
+      await resetBrowserZoom(instance, page);
+    }
+  });
+}
+
+test("window resize keeps underlines under their words", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  await focusField(page, "#resize-field");
+  const cdp = await drawInitialLines(instance, page);
+  try {
+    await page.setViewportSize({ width: 460, height: 700 });
+    await settle(page);
+    const { measurements, words } = await measureField(cdp, page, "#resize-field", "main", "window resize");
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    expectStable(measurements, "window resize");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+    await page.setViewportSize(VIEWPORT);
+  }
+});
+
+test("editing above the word keeps the underline under the word", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  const field = page.locator("#edit-field");
+  await focusField(page, "#edit-field");
+  const cdp = await drawInitialLines(instance, page);
+  try {
+    await field.evaluate((element) => (element as HTMLTextAreaElement).setSelectionRange(0, 0));
+    await page.keyboard.type("Today was long. ");
+    await settle(page);
+    const { measurements, words } = await measureField(cdp, page, "#edit-field", "main", "edit above");
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    expectStable(measurements, "edit above");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("a growing field keeps underlines under their words", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  const field = page.locator("#grow-field");
+  await focusField(page, "#grow-field");
+  const cdp = await drawInitialLines(instance, page);
+  try {
+    const before = await field.evaluate((element) => element.getBoundingClientRect().height);
+    await field.evaluate((element) => {
+      const textarea = element as HTMLTextAreaElement;
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    });
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("More words make the field grow taller.");
+    const after = await field.evaluate((element) => element.getBoundingClientRect().height);
+    expect(after, "the fixture field must actually grow").toBeGreaterThan(before);
+    await settle(page);
+    const { measurements, words } = await measureField(cdp, page, "#grow-field", "main", "growing field");
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    expectStable(measurements, "growing field");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("a banner above the field keeps underlines under their words", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  await focusField(page, "#move-field");
+  const cdp = await drawInitialLines(instance, page);
+  try {
+    const before = await page.locator("#move-field").boundingBox();
+    await page.evaluate(() => {
+      const banner = document.createElement("div");
+      banner.className = "banner";
+      banner.textContent = "A banner appeared above the field";
+      document.getElementById("move-marker")?.after(banner);
+    });
+    await page.waitForTimeout(200);
+    await settle(page);
+    const after = await page.locator("#move-field").boundingBox();
+    expect(after?.y ?? 0, "the layout change must move the field").toBeGreaterThan((before?.y ?? 0) + 40);
+    const { measurements, words } = await measureField(cdp, page, "#move-field", "main", "layout banner");
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    expectStable(measurements, "layout banner");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("mouse Apply changes the right text in a scrolled textarea", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  const field = page.locator("#apply-scroll-textarea");
+  await focusField(page, "#apply-scroll-textarea");
+  await field.evaluate((element) => {
+    element.scrollTop = 300;
+    element.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  await settle(page);
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    const { words } = await measureField(cdp, page, "#apply-scroll-textarea", "main", "apply scrolled textarea");
+    const before = await field.inputValue();
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    await clickApplyWithMouse(page, cdp);
+    await expect(field).toHaveValue(before.replace(WORD, FIXED));
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("mouse Apply changes the right text in a scrolled contenteditable", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  const field = page.locator("#apply-scroll-rich");
+  await focusField(page, "#apply-scroll-rich");
+  await field.evaluate((element) => {
+    element.scrollTop = 260;
+    element.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  await settle(page);
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    const { words } = await measureField(cdp, page, "#apply-scroll-rich", "main", "apply scrolled contenteditable");
+    const before = await field.evaluate((element) => element.textContent ?? "");
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    await clickApplyWithMouse(page, cdp);
+    await expect.poll(() => field.evaluate((element) => element.textContent ?? ""))
+      .toBe(before.replace(WORD, FIXED));
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("mouse Apply changes the right text in a horizontally scrolled input", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  const field = page.locator("#apply-scroll-input");
+  await focusField(page, "#apply-scroll-input");
+  await field.evaluate((element) => {
+    const input = element as HTMLInputElement;
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.scrollLeft = input.scrollWidth;
+    input.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  await expect.poll(() => field.evaluate((element) => (element as HTMLInputElement).scrollLeft))
+    .toBeGreaterThan(0);
+  await settle(page);
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    const { measurements, words } = await measureField(cdp, page, "#apply-scroll-input", "main", "apply scrolled input");
+    const before = await field.inputValue();
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    await clickApplyWithMouse(page, cdp);
+    await expect(field).toHaveValue(before.replace(WORD, FIXED));
+    expectStable(measurements, "apply scrolled input");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("mouse Apply changes the right text after an edit above in a textarea", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  const field = page.locator("#apply-edit-textarea");
+  await focusField(page, "#apply-edit-textarea");
+  const cdp = await drawInitialLines(instance, page);
+  try {
+    await field.evaluate((element) => (element as HTMLTextAreaElement).setSelectionRange(0, 0));
+    await page.keyboard.type("A new first line. ");
+    await settle(page);
+    const { words } = await measureField(cdp, page, "#apply-edit-textarea", "main", "apply edited textarea");
+    const before = await field.inputValue();
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    await clickApplyWithMouse(page, cdp);
+    await expect(field).toHaveValue(before.replace(WORD, FIXED));
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("mouse Apply changes the right text after an edit above in a contenteditable", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  const field = page.locator("#apply-edit-rich");
+  await focusField(page, "#apply-edit-rich");
+  const cdp = await drawInitialLines(instance, page);
+  try {
+    await field.evaluate((element) => {
+      element.focus();
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      range.collapse(true);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    });
+    await page.keyboard.type("A new first line. ");
+    await settle(page);
+    const { words } = await measureField(cdp, page, "#apply-edit-rich", "main", "apply edited contenteditable");
+    const before = await field.evaluate((element) => element.textContent ?? "");
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    await clickApplyWithMouse(page, cdp);
+    await expect.poll(() => field.evaluate((element) => element.textContent ?? ""))
+      .toBe(before.replace(WORD, FIXED));
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("mouse Apply changes the right text after a trusted edit before the word in an input", async () => {
+  const instance = activeHarness();
+  const page = instance.page;
+  const field = page.locator("#apply-edit-input");
+  await focusField(page, "#apply-edit-input");
+  const cdp = await drawInitialLines(instance, page);
+  try {
+    await field.evaluate((element) => (element as HTMLInputElement).setSelectionRange(0, 0));
+    await page.keyboard.type("Earlier note. ");
+    await settle(page);
+    const { measurements, words } = await measureField(cdp, page, "#apply-edit-input", "main", "apply input edit above");
+    const before = await field.inputValue();
+    await hoverWord(page, page, words, "main");
+    await waitForCard(cdp);
+    await clickApplyWithMouse(page, cdp);
+    await expect(field).toHaveValue(before.replace(WORD, FIXED));
+    expectStable(measurements, "apply input edit above");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});

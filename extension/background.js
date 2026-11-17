@@ -168,7 +168,6 @@ async function respond(message, sender) {
   // Opening a tab is the only action here that is not about the server.
   if (message?.type === "open" && sender?.id === ext.runtime.id) {
     if (message.target === "options") await showOptions();
-    else if (message.target === "words") await openApp("/expressions");
     else if (message.target === "app") await openApp("/");
     else if (message.target === "sign-in") await openApp("/onboarding");
     return { ok: true };
@@ -198,7 +197,8 @@ function optionsPage(sender) {
 }
 
 function websiteFrame(sender) {
-  if (sender?.id !== ext.runtime.id || sender?.frameId !== 0 || typeof sender.url !== "string") return false;
+  if (sender?.id !== ext.runtime.id || !Number.isSafeInteger(sender?.frameId) || sender.frameId < 0
+    || !Number.isSafeInteger(sender?.tab?.id) || sender.tab.id < 0 || typeof sender.url !== "string") return false;
   try {
     const url = new URL(sender.url);
     return (url.protocol === "http:" || url.protocol === "https:") && normalizeSite(url.hostname) !== null;
