@@ -24,7 +24,7 @@ Checks your English as you type in text fields on any website, and saves words y
 gloss helps you write English you can stand behind, in the places where you already write.
 
 Check as you type
-Write in any text field on any website: an email, a comment, a form, a chat message. When you pause, gloss looks at what you wrote and underlines what needs attention. Red underlines are mistakes. Blue underlines are style notes. Hover or click an underline to see the fix and a short reason, then choose Apply or Dismiss. Apply edits the text the way typing would, so Ctrl+Z undoes it.
+Write in a supported text field on a website: an email, a comment, a form, or a chat message. gloss checks locally on focus and after edits. Trusted typing can also send changed sentences for detection; flagged sentences are sent for AI proofreading only while the AI tab is open. Red underlines are mistakes. Blue underlines are style notes. Hover or click an underline to see the fix and a short reason, then choose Apply or Dismiss. Apply edits the text the way typing would, so Ctrl+Z undoes it.
 
 Save the words you want to learn
 Select a word or a short phrase on any page, right-click, and choose Add to My words. You can add a meaning in your own words right away. Switch on Highlight My words in the toolbar popup to see your saved words marked on the page you are reading; hover one to see its meaning.
@@ -42,7 +42,7 @@ You stay in control
 - No page address or page title is sent anywhere.
 
 What gloss sends
-The extension talks only to the gloss server (gloss.li by default, or a server you host yourself). It sends the text of the field you are typing in while checks are on for that site, the words you add, and your Apply or Dismiss choices. The server uses AI models to find suggestions. Privacy policy: https://gloss.li/privacy
+The extension talks only to the gloss server (gloss.li by default, or a server you host yourself). Local Checks stay on your device. For cloud features it sends eligible changed sentences after trusted typing, Learning text when you open Learning and meet its typed-input rules, the words you add, and AI suggestion decisions. Page URLs and titles are not sent. Privacy policy: https://gloss.li/privacy
 
 gloss is open source under the AGPL: https://github.com/Kol-yan/gloss
 ```

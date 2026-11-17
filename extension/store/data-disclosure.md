@@ -1,80 +1,82 @@
 # Data usage disclosure
 
-Answers for the **Privacy practices → Data usage** section of the developer
-dashboard, checked against the code of version 0.3.0. "The server" is the gloss
-server the extension is configured for: `https://gloss.li` unless the user
-enters a self-hosted address in the settings.
+Answers for **Privacy practices → Data usage**. The extension connects to the
+gloss server configured in its settings: `https://gloss.li` by default, or a
+self-hosted server the user sets up.
 
-## What the extension does with data, in one table
+## What the extension does with data
 
-| Data | When | Where it goes | Kept |
+| Data | When | Where it goes | Kept by the extension |
 |---|---|---|---|
-| Text of the text field the user is typing in (8 to 6,000 characters, at least two words) | About two seconds after the user stops typing, while checks are on for that site; at most one check per field every eight seconds and six per minute in total (`content/checks.js`, `lib/router.mjs`) | `POST /api/proofread` on the server, which sends it to a third-party AI model provider to get suggestions | Server: a SHA-256 hash of the text, its length, the model and timing, and each suggestion (the short original fragment, the replacement, the reason). The full text is not stored. Extension: the last 40 answers in the service worker's memory, gone when the worker stops |
-| A selected word or phrase (up to 80 characters) and an optional meaning the user types | Only when the user chooses **Add to My words** / **Add a meaning** | `POST /api/expressions/capture` | Server: in the user's My words until the workspace is deleted |
-| The user's Apply or Dismiss choice on a suggestion | When the user clicks it | `POST /api/suggestions/{id}` (suggestion id, decision, text hash; no text) | Server: the decision on that suggestion |
-| The user's word list | When highlighting is switched on or a word is added | Downloaded from `GET /api/expressions` | Extension: service worker memory for two minutes |
-| Account status | When the popup opens, or **Check connection** is clicked in the settings | Downloaded from `GET /api/me` | Not kept |
-| Selected text for **Check with gloss** | Only when the user chooses it | Opens a new tab at `<server>/#text=…`. The text is in the URL fragment, which is not sent to the server; the gloss editor reads it in the page. The browser may keep that URL in history | Browser history, as with any page |
-| Settings: server address, checks on or off, sites where checks are off | When the user changes them | `chrome.storage.local`, this device only | Until changed or the extension is removed |
-| Page host name and origin | When a page loads | Content script → service worker only, to decide whether checks run there. Never sent to the server | Not kept |
+| Text from an eligible writing field | On focus and after an edit pause for local checks; after trusted typing for remote detection; for AI only when the AI tab is open; for Learning only when the Learning tab is open | Local checks go to Harper in the extension service worker. Remote detection, AI, and Learning use `POST /api/detect`, `/api/proofread`, `/api/learning`, or `/api/expressions/writing` on the configured gloss server | Field text and results remain in page and worker memory. The worker's bounded caches are lost when it stops |
+| Selected word or phrase and an optional meaning | Only after the user chooses **Add to My words** or adds a meaning | `POST /api/expressions/capture` on the configured gloss server | Not stored in extension settings |
+| AI suggestion decision | When the user applies or dismisses an AI suggestion | `POST /api/suggestions/{id}` with the decision and suggestion context, not the full field text | Not stored in extension settings |
+| My words list | When highlighting or Learning needs the list | `GET /api/expressions` on the configured gloss server | Service worker memory for up to two minutes; locally saved dictionary words use `chrome.storage.local` |
+| Account and connection status | When a content frame, popup, or settings page requests status | `GET /api/me` on the configured gloss server | Identity is held in service worker memory for the current work |
+| Selected text for **Check with gloss** | Only after the user chooses it | Opens a new tab at `<server>/#text=…`; the fragment is read by the gloss page and is not part of an HTTP request | The browser may retain that URL in history |
+| Settings and local dictionary | When the user changes settings or adds/removes a local word | `chrome.storage.local` on this device | Until changed or the extension is removed |
+| Frame URL and top-level site host | When the extension checks site settings or routes a field operation | Content script to service worker only; these values are not sent to the gloss server | In-memory request context only |
 
-Every request goes from the service worker with `fetch`, `credentials:
-"include"` (the user's gloss session cookie, set by the gloss website),
-`referrerPolicy: "no-referrer"` and `redirect: "error"`. No request carries
-the page address, the page title or other page text. Highlighting reads the
-page in the browser only.
+Device-local checks run after a short pause and use at most 6,000 characters
+near the caret in longer fields. They make no network request. A local checker
+failure stays local and never falls back to a cloud route.
 
-Never read: password fields, inputs with an autocomplete hint other than
-`on`/`off` (names, emails, addresses, card numbers, one-time codes), fields
-whose name, id, label or placeholder suggests a password, token, key, PIN or
-card, read-only and disabled fields, fields marked `data-gloss="off"`,
-`data-gramm="false"` or `data-enable-grammarly="false"`, single-line inputs
-with `spellcheck="false"`, code editors (Ace, Monaco, CodeMirror), iframes,
-and the gloss website's own pages (`content/edits.js`, `lib/settings.mjs`).
+Remote detection sends up to eight eligible changed sentences after trusted
+typing. The AI tab must be open before flagged sentences are sent for
+proofreading. Learning requests require its tab to be open. A Learning evidence
+request can include up to 6,000 characters and assisted-range offsets only when
+the field contains a fully typed token; longer fields use eligible changed
+sentences instead. Initial field text, paste, drop, Apply and Undo do not count
+as typed input. Existing text may appear as context when the separate typed
+input conditions pass.
+
+Requests use the gloss session cookie and set `referrerPolicy: "no-referrer"`.
+They do not include the page URL, title, or unrelated page text. Page host and
+frame URL are used locally to apply the top-level tab's site setting and key
+field state.
+
+The extension never reads password fields, structured fields with autocomplete
+hints other than `on` or `off`, fields whose name, id, label, or placeholder
+looks like a credential or payment field, read-only or disabled fields,
+opted-out fields, single-line inputs with `spellcheck="false"`, or hidden
+keyboard sinks of Ace, Monaco, and CodeMirror. Supported text fields in
+matching HTTP and HTTPS frames use the top-level tab's site setting.
 
 ## Form answers
 
 "What user data do you plan to collect from users now or in the future?"
-Tick:
 
 | Category | Tick | Why |
 |---|---|---|
-| Personally identifiable information | No | The extension asks for no name, email, address or ID. Typed text may happen to contain such details; it is declared under website content and personal communications below. |
-| Health information | No | — |
-| Financial and payment information | No | Card-number and payment fields are skipped. |
-| Authentication information | No | Password, one-time-code and similar fields are never read. The extension uses the gloss session cookie that the gloss website sets, but it does not read, store or send it anywhere other than the gloss server that issued it. |
-| Personal communications | **Yes** | The text field being checked can be an email, a chat message or a comment. Its text is sent to the gloss server for checking. |
-| Location | No | No location or IP address is collected by the extension. |
-| Web history | No | No page address, title or list of visited pages is sent or stored. The list of sites where the user turned checks off stays on the device. |
-| User activity | No | Keystrokes, clicks, mouse movement and scrolling are not recorded or sent. The extension waits for a pause in typing and then sends the field's resulting text (declared above). An Apply or Dismiss click on a gloss suggestion is sent as a decision on that suggestion. |
-| Website content | **Yes** | The text the user types in a field and the words they choose to save. |
+| Personally identifiable information | No | The extension does not request identity details. Text a user writes may contain them and is covered by website content and personal communications below. |
+| Health information | No | The extension does not request health information. |
+| Financial and payment information | No | Payment-like fields are skipped. |
+| Authentication information | No | Password and one-time-code fields are skipped. The extension uses the gloss session cookie only for requests to that gloss server. |
+| Personal communications | **Yes** | Eligible field text may be an email, chat message, or comment and can be sent to the gloss server for requested checks. |
+| Location | No | The extension does not request location. |
+| Web history | No | Page URLs and titles are not sent to the gloss server; site settings stay on the device. |
+| User activity | No | The extension does not record keystrokes, clicks, mouse movement, or scrolling. An AI suggestion choice is sent as a decision for that suggestion. |
+| Website content | **Yes** | Eligible writing field text and words the user explicitly chooses to save. |
 
-Certifications (tick all three):
+Certifications:
 
-- **I do not sell or transfer user data to third parties, outside of the approved use cases.** Text sent for checking is passed to third-party AI model providers only to produce the suggestions the user asked for; it is not sold, shared for advertising or passed to data brokers.
-- **I do not use or transfer user data for purposes that are unrelated to my item's single purpose.** The data is used only to check the user's writing and keep their word list.
+- **I do not sell or transfer user data to third parties, outside of the approved use cases.** Text sent for checking is used to provide the requested gloss suggestions; it is not sold, used for advertising, or sent to data brokers.
+- **I do not use or transfer user data for purposes that are unrelated to my item's single purpose.** The data is used to check writing and maintain the user's word list.
 - **I do not use or transfer user data to determine creditworthiness or for lending purposes.**
 
 Privacy policy URL: `https://gloss.li/privacy`
 
-## What the server keeps, for reference
+## Code map
 
-From the extension's requests, the server stores, per workspace:
+| Claim | Code |
+|---|---|
+| Field eligibility and credential exclusions | `content/field-policy.js`, `content/field-registry.js` |
+| Local-only Harper checks and failure handling | `content/writing-controller.js`, `writing-local-checker.js`, `packaging/harper-checker.ts` |
+| Trusted typing, detection, AI, and Learning request timing | `content/writing-controller.js` |
+| HTTP requests, cookies, timeout, redirect, and referrer policy | `lib/api.mjs` |
+| Frame and top-level site policy, identity fence, and bounded worker caches | `lib/router.mjs`, `lib/settings.mjs`, `background.js` |
+| Word capture and selection URL fragment | `background.js`, `capture.mjs` |
+| On-device settings and dictionary | `lib/settings.mjs`, `background.js` |
 
-- each check: an id, a hash and the length of the checked text, the model and
-  provider, status, latency and cost;
-- each suggestion: the original fragment, the replacement, the reason, its
-  category and the user's decision;
-- My words entries: the word or phrase, the meaning, and practice progress;
-- usage counters for the daily allowance.
-
-The full text of a checked field is not stored. Model requests through
-OpenRouter ask for providers that do not collect data
-(`data_collection: "deny"` in `src/server/models/openrouter.ts`); that is a
-routing request, not an independent guarantee of zero retention. Server logs
-leave out learner text.
-
-Workspaces have no sign-in. A guest workspace lasts as long as its session
-cookie (renewed on use, up to 365 days without use); there is no automatic
-deletion of old workspaces and no self-service delete button yet. The privacy
-policy tells users how to ask for deletion.
+The manifest declares Firefox data-collection metadata for website content and
+personal communications. Firefox remains unsupported.

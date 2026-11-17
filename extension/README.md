@@ -98,8 +98,9 @@ for remote detection and proofreading. Initial field text, paste, drop,
 count as your own-use. Existing or assisted text may still appear as context in
 a sentence changed by qualifying typing or in qualifying Learning evidence;
 the evidence request marks assisted ranges. AI and Learning work only in
-supported top-frame fields; password, read-only, disabled and opted-out fields
-are excluded. The gloss app's own pages use their own checks.
+  supported fields in matching HTTP and HTTPS frames; site settings follow the
+  top-level tab. Password, read-only, disabled and opted-out fields are
+  excluded. The gloss app's own pages use their own checks.
 
 Suggestions appear in the panel and as inline marks. **Apply** uses the field's
 editing command and is accepted only if the field still matches the checked
@@ -114,7 +115,7 @@ stay on your device.
 | `contextMenus` | The **Add to My words** and **Check with gloss** items. |
 | `storage` | Your settings, on this device only. |
 | `http://*/*`, `https://*/*` host permissions | Run content scripts on web pages and send requested cloud features to the configured gloss server, including gloss.li and optional localhost. |
-| Content scripts on `http://*/*` and `https://*/*` | Find supported writing fields and, when enabled, highlight My words. Top frames only. |
+| Content scripts on `http://*/*` and `https://*/*` | Find supported writing fields in matching frames and, when enabled, highlight My words. Site settings follow the top-level tab. |
 
 There is no `tabs`, `history`, `cookies`, `scripting` or `webRequest`
 permission: the popup learns the site from its content script. No file is
@@ -125,19 +126,20 @@ exposed to web pages.
 - **Stored on this device**: the gloss server address, whether writing checks
   are enabled, and the host names where you turned them off. Field text and
   word lists are not stored in extension settings.
-- **Checked on this device**: the local Checks tab sends field text to Harper
-  in the extension's service worker. A local checker error stays local and
-  does not fall back to a cloud request.
-- **Sent to your configured gloss server**: the word you explicitly add;
-  identity and word-list requests; eligible changed sentences for detection and
-  AI proofreading; AI suggestion decisions; and Learning requests. Opening the
-  Learning tab can also send the current field text (up to 6,000 characters) with
-  ranges marking assisted text, but only when the field contains at least one
-  fully typed token. For longer fields, it sends at most eight eligible
-  changed sentences instead of the whole field. Pre-existing, pasted, dropped
-  and **Apply**-inserted text is never counted as your own typed input. It may
-  be included as assisted context when a separately eligible typed token
-  passes the Learning evidence gate. Requests include your gloss session cookie
+- **Checked on this device**: on focus and after edits, the local Checks tab
+  sends a text window to Harper in the extension's service worker after a short
+  pause. It makes no network request. A local checker error stays local and
+  never falls back to a cloud request.
+- **Sent to your configured gloss server**: identity and word-list requests;
+  the word you explicitly add; up to eight eligible changed sentences for
+  detection after trusted typing; flagged changed sentences for AI only while
+  the AI tab is open; Learning requests while Learning is open; and AI
+  suggestion decisions. A Learning evidence request may include up to 6,000
+  characters with assisted-range offsets, only when the field contains a fully
+  typed token. Longer fields use eligible changed sentences instead of the
+  whole field. Initial text, paste, drop, **Apply** and **Undo** do not qualify
+  as typed input. Existing or assisted text may be included as context when
+  separate typed-input rules pass. Requests include your gloss session cookie
   and omit the page URL, title and referrer.
 - **Identity**: cloud requests are bound to the learner and server origin
   returned by gloss. A learner change clears personal word and suggestion
@@ -159,12 +161,13 @@ Firefox supported.
 ## How it works
 
 Only the background worker talks to the server. Content scripts send it typed
-messages; the worker checks the sender, top frame, site setting, request shape
-and observed learner identity before cloud dispatch. Text-bound requests carry
-the expected learner fence, while the server still authenticates the session
-cookie. The bundled Harper checker handles local checks in one serialized
-service-worker instance. Local-check errors are returned to the panel and are
-never retried through a cloud route.
+messages; the worker checks the sender frame, top-level tab URL, site setting,
+request shape and observed learner identity before cloud dispatch. It uses the
+top-level tab host for site policy and keeps the frame URL in local extension
+state. Text-bound requests carry the expected learner fence, while the server
+still authenticates the session cookie. The bundled Harper checker handles
+local checks in one serialized service-worker instance. Local-check errors are
+returned to the panel and are never retried through a cloud route.
 
 | Server route | Used for |
 |---|---|
@@ -189,9 +192,9 @@ Files:
 | `lib/settings.mjs` | Stored settings and per-site checks. |
 | `lib/status.mjs` | Popup and settings status lines. |
 | `content/field-registry.js`, `content/adapters/`, `content/geometry.js` | Supported field discovery, safe text snapshots and suggestion positioning. |
+| `content/field-policy.js` | Credential exclusions and site opt-out rules used by the field registry. |
 | `content/panel.js`, `content/writing-controller.js` | Field button, Checks/AI/Learning panel and per-field writing state. |
 | `content/highlight.js` | My words overlay boxes and hover meanings. |
-| `content/checks.js` | Legacy test fixture only; excluded from the production package and manifest. |
 | `packaging/` | Builds the shared writing API and local Harper background bundle. |
 | `popup.*`, `options.*` | Toolbar popup and settings page. |
 
@@ -224,9 +227,10 @@ npm run extension:package -- --replace-fixed-output
 
 This command clears and rebuilds only the owner-approved fixed output folder.
 The ordinary package command still requires its selected output folder to be
-empty, and the replacement flag refuses every other path. Reload the already-
-finishes. Rebuilding at this fixed path keeps the local extension ID and
-browser settings. The store ZIP remains a separate package.
+empty, and the replacement flag refuses every other path. Reload the extension
+from `chrome://extensions` after the build. Rebuilding at this fixed path keeps
+the local extension ID and browser settings. The store ZIP remains a separate
+package.
 
 ## Store package
 
@@ -242,8 +246,8 @@ Both outputs default outside the repository; set `GLOSS_EXTENSION_PACKAGE_OUT`
 or `GLOSS_EXTENSION_ZIP_OUT` to choose another empty package directory or new
 ZIP path outside a Git worktree. The package includes the local Harper engine,
 its WebAssembly file, the shared content API and required license notices. It
-excludes `content/checks.js`, packaging source, tests, `README.md`, `CHANGELOG`
-and `store/`. The build checks that every file named by the manifest is present
+excludes packaging source, tests, `README.md`, `CHANGELOG` and `store/`. The
+build checks that every file named by the manifest is present
 and keeps the default server at `https://gloss.li`. The store manifest removes only the
 Firefox-specific `browser_specific_settings` block; permissions are unchanged.
 The listing text, permission justifications, data disclosure and shot list
@@ -251,12 +255,10 @@ are in `store/`.
 
 ## Verification status
 
-**Historical manual checks, not current package acceptance.** Earlier unpacked
-Chromium runs tested saving words, hover meanings, underlines, Apply and
-Dismiss in a textarea, text input and contenteditable field. A later run used
-Google Translate and ilovenote.net, and reported Monaco as unsupported. Those
-runs predate the current panel/controller and used deterministic replies or a
-model stand-in; they do not verify the current packaged writing flow.
+**Current local acceptance.** Extension browser tests package the current
+content scripts, use local fixtures and mock server responses, and check field
+geometry, hover cards, mouse Apply, frame behavior and failure handling. Real
+sites still need a separate manual check; see the task report for exact steps.
 
 **Current evidence.** The current controller has temporary-profile Chromium
 fixtures with loopback API mocks, including the production closed-shadow UI.
@@ -270,8 +272,9 @@ or an owner-installed browser.
 - The extension targets Chromium only. Firefox and owner-installed Chrome or
   Edge behavior have not been verified; automated coverage does not exercise
   the real browser context menu.
-- Content scripts run in top frames. Fields inside iframes or closed page-owned
-  shadow roots, Ace, Monaco, CodeMirror and canvas editors are unsupported.
+- Content scripts run in matching HTTP and HTTPS frames. Site settings follow
+  the top-level tab. Fields inside page-owned closed shadow roots, Ace, Monaco,
+  CodeMirror and canvas editors are unsupported.
 - Local checks process at most 6,000 characters. Longer fields are checked in
   a window around a collapsed caret; without a usable caret position they are
   skipped. Detection, AI proofreading and long-field evidence use at most
