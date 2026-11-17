@@ -29,6 +29,7 @@ const appIconFallback = byId<HTMLSpanElement>("app-icon-fallback");
 const appName = byId<HTMLSpanElement>("app-name");
 const status = byId<HTMLParagraphElement>("island-status");
 const mode = byId<HTMLSpanElement>("island-mode");
+const ownUses = byId<HTMLDivElement>("island-own-uses");
 const recordingMeta = byId<HTMLDivElement>("island-recording-meta");
 const elapsed = byId<HTMLSpanElement>("island-elapsed");
 const limit = byId<HTMLSpanElement>("island-limit");
@@ -60,6 +61,18 @@ function setTranscript(state: IslandState) {
     transcript.textContent = displayText;
     transcript.scrollTop = transcript.scrollHeight;
   }
+}
+
+function setOwnUses(state: IslandState) {
+  const lines = state.phase === "inserted"
+    ? (state.countedWords ?? []).slice(0, 2).flatMap(({ word, useCount }) => {
+      const safeWord = word.replace(/\s+/gu, " ").trim();
+      if (!safeWord || !Number.isFinite(useCount)) return [];
+      return [`✓ ${safeWord} · your own use, ${Math.max(1, Math.min(2, Math.floor(useCount)))} of 2`];
+    })
+    : [];
+  ownUses.textContent = lines.join("\n");
+  ownUses.hidden = lines.length === 0;
 }
 
 function render(state: IslandState) {
@@ -114,6 +127,7 @@ function render(state: IslandState) {
   mode.hidden = state.mode !== "afterStop";
   mode.textContent = state.mode === "afterStop" ? "Recognize after stopping" : "";
   setTranscript(state);
+  setOwnUses(state);
 
   stop.hidden = !isRecording;
   cancel.hidden = !["starting", "recording", "processing"].includes(state.phase);
@@ -121,9 +135,10 @@ function render(state: IslandState) {
 
   if (state.phase === "inserted") {
     clearTimeout(insertedTimer);
+    const hasOwnUses = !ownUses.hidden;
     insertedTimer = setTimeout(() => {
       void tauri().core.invoke("dismiss_dictation_island", { recordingId: state.recordingId });
-    }, 1100);
+    }, hasOwnUses ? 2000 : 1100);
   } else {
     clearTimeout(insertedTimer);
   }

@@ -235,6 +235,7 @@ fn start(app: &AppHandle, generation: u64) {
         app_icon: None,
         mode: IslandMode::Stream,
         anchor: None,
+        counted_words: Vec::new(),
     };
     let cancellation = Arc::new(AtomicBool::new(false));
     {
@@ -469,7 +470,7 @@ fn run_batch_recording(
             match response {
                 Ok(result) if result.text.trim().is_empty() => sink.error("Nothing was recognized. Try again."),
                 Ok(result) => {
-                    sink.deliver_final(&result.text);
+                    sink.deliver_final(&result.text, &result.counted_words);
                 }
                 Err(error) => {
                     state::forget_session_if_unauthorized(app, &error);
@@ -714,7 +715,7 @@ impl runtime::StreamSink for AppStreamSink {
         set_activity_for_generation(&self.app, self.generation, Activity::Transcribing, true);
     }
 
-    fn deliver_final(&mut self, text: &str) -> DeliveryOutcome {
+    fn deliver_final(&mut self, text: &str, counted_words: &[api::DictationWordUse]) -> DeliveryOutcome {
         if self.cancellation.load(Ordering::Acquire) {
             return DeliveryOutcome::Suppressed { reason: selection::CopyReason::Cancelled };
         }
@@ -724,6 +725,7 @@ impl runtime::StreamSink for AppStreamSink {
             DeliveryOutcome::Inserted => {
                 self.ui.phase = IslandPhase::Inserted;
                 self.ui.text = text.to_owned();
+                self.ui.counted_words = counted_words.to_vec();
                 self.ui.level = 0.0;
                 self.publish_current();
             }

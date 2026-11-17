@@ -6,6 +6,7 @@ use std::sync::{Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::api::DictationWordUse;
 use crate::platform::{AppPresentation, FocusedApp};
 use crate::state::{AppState, lock};
 
@@ -54,6 +55,8 @@ pub struct IslandState {
     pub app_icon: Option<String>,
     pub mode: IslandMode,
     pub anchor: Option<IslandAnchor>,
+    #[serde(default)]
+    pub counted_words: Vec<DictationWordUse>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,6 +361,7 @@ mod tests {
             app_icon: None,
             mode: IslandMode::Stream,
             anchor: None,
+            counted_words: Vec::new(),
         }
     }
 

@@ -6,7 +6,9 @@ use std::sync::mpsc::{self, SyncSender, TryRecvError, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::api::{ApiError, SpeechStreamControlStatus, SpeechStreamEvent, SpeechStreamEventsResponse};
+use crate::api::{
+    ApiError, DictationWordUse, SpeechStreamControlStatus, SpeechStreamEvent, SpeechStreamEventsResponse,
+};
 use crate::audio::{AudioError, Pcm16Frame, StreamRead, StreamingRecorder};
 use crate::selection::DeliveryOutcome;
 
@@ -44,7 +46,7 @@ pub(crate) trait StreamSink {
     fn audio_level(&mut self, level: f32, elapsed_ms: u64);
     fn partial(&mut self, text: &str);
     fn processing(&mut self);
-    fn deliver_final(&mut self, text: &str) -> DeliveryOutcome;
+    fn deliver_final(&mut self, text: &str, counted_words: &[DictationWordUse]) -> DeliveryOutcome;
     fn error(&mut self, message: &str);
     fn cancelled(&mut self);
 }
@@ -379,7 +381,7 @@ fn handle_events(
         match event {
             SpeechStreamEvent::Ready { .. } => {}
             SpeechStreamEvent::Partial { text, .. } => sink.partial(text),
-            SpeechStreamEvent::Final { text, .. } if stopped || cap_reached => {
+            SpeechStreamEvent::Final { text, counted_words, .. } if stopped || cap_reached => {
                 if cancelled.load(Ordering::Acquire) {
                     sink.cancelled();
                     return Some(RuntimeOutcome::Cancelled);
@@ -388,7 +390,7 @@ fn handle_events(
                     sink.error("Nothing was recognized. Try again.");
                     return Some(RuntimeOutcome::Failed);
                 }
-                return Some(match sink.deliver_final(text) {
+                return Some(match sink.deliver_final(text, counted_words) {
                     DeliveryOutcome::Inserted => RuntimeOutcome::Inserted,
                     DeliveryOutcome::ReadyForCopy { .. } => RuntimeOutcome::ReadyForCopy,
                     DeliveryOutcome::Suppressed { .. } => RuntimeOutcome::Suppressed,
@@ -542,6 +544,7 @@ mod tests {
                         raw_text: "at the limit".into(),
                         cleaned: false,
                         duration_seconds: 1.0,
+                        counted_words: Vec::new(),
                     }],
                     after + 1,
                 ));
@@ -591,7 +594,7 @@ mod tests {
         fn processing(&mut self) {
             self.phase = "processing";
         }
-        fn deliver_final(&mut self, text: &str) -> DeliveryOutcome {
+        fn deliver_final(&mut self, text: &str, _counted_words: &[DictationWordUse]) -> DeliveryOutcome {
             self.delivery_count += 1;
             self.text = text.into();
             self.phase = "ready";
@@ -642,6 +645,7 @@ mod tests {
                         raw_text: "raw".into(),
                         cleaned: true,
                         duration_seconds: 1.0,
+                        counted_words: Vec::new(),
                     },
                     SpeechStreamEvent::Final {
                         id: 6,
@@ -649,6 +653,7 @@ mod tests {
                         raw_text: "duplicate".into(),
                         cleaned: false,
                         duration_seconds: 1.0,
+                        counted_words: Vec::new(),
                     },
                 ],
                 6,
@@ -744,6 +749,7 @@ mod tests {
                     raw_text: "".into(),
                     cleaned: false,
                     duration_seconds: 0.5,
+                    counted_words: Vec::new(),
                 }],
                 1,
             )],
