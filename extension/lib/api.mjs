@@ -87,6 +87,18 @@ export function readWords(body) {
   return words;
 }
 
+function readTodayWords(body) {
+  if (!body || typeof body.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(body.day)
+    || !Array.isArray(body.words) || !Array.isArray(body.ownWords)) return null;
+  const words = body.words.filter((word) => isText(word?.id, 100) && isText(word?.text, 120)
+    && isText(word?.reason, 250) && typeof word?.usedToday === "boolean")
+    .map(({ id, text, reason, usedToday }) => ({ id, text, reason, usedToday }));
+  const ownWords = body.ownWords.filter((word) => isText(word?.id, 100) && isText(word?.text, 120))
+    .map(({ id, text }) => ({ id, text }));
+  if (words.length !== body.words.length || ownWords.length !== body.ownWords.length) return null;
+  return { day: body.day, words, ownWords };
+}
+
 // `resolveOrigin` answers { origin } or { error }, so a missing setting or
 // permission is reported without a request.
 export function createApi({ fetch, resolveOrigin, randomId }) {
@@ -175,6 +187,29 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
     async listWords(context) {
       const result = await call("/api/expressions", { context, learnerBound: true });
       return result.ok ? { ok: true, words: readWords(result.data) } : result;
+    },
+
+    async wordsOfTheDay(context) {
+      const result = await call("/api/words/today", { context, learnerBound: true });
+      if (!result.ok) return result;
+      const today = readTodayWords(result.data);
+      return today ? { ok: true, ...today } : { ok: false, error: "unavailable" };
+    },
+
+    async recordOwnUse(documentId, wordIds, context) {
+      const result = await call("/api/words/today", {
+        method: "POST",
+        body: { documentId, wordIds },
+        context,
+        learnerBound: true,
+      });
+      if (!result.ok) return result;
+      const today = readTodayWords({ ...result.data, ownWords: [] });
+      const recorded = result.data?.recorded;
+      if (!today || !Array.isArray(recorded) || recorded.some((id) => !isText(id, 100))) {
+        return { ok: false, error: "unavailable" };
+      }
+      return { ok: true, day: today.day, words: today.words, recorded };
     },
 
     async saveWord(text, meaning, context) {

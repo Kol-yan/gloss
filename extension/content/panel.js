@@ -62,12 +62,18 @@
     .sl:not(.learning) .meta { margin-top: 0; }
     .speaker { margin-left: 8px; padding: 0; border: 0; background: none; color: #0a665f; font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
     .speaker:disabled { cursor: default; color: #51656e; text-decoration: none; }
+    .today-list { margin: 8px 0 4px; border-top: 1px solid #e1dbd1; }
+    .today-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid #e1dbd1; }
+    .today-word { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+    .today-state { flex: none; color: #51656e; font-size: 12px; }
+    .today-state.used { color: #087a69; font-weight: 600; }
     @media (prefers-color-scheme: dark) {
       .widget, .rail { color: #e9efef; background: #1f282b; border-color: #526462; }
       .action { color: #10201f; background: #3fb8aa; border-color: #3fb8aa; }
       .widget { color: #fffdf8; background: #0d7a72; border-color: #0d7a72; }
       .tab[aria-selected="true"] { color: #8fd9cf; border-bottom-color: #8fd9cf; }
       .tabs, .list .sl { border-color: #35444a; }
+      .today-list, .today-row { border-color: #35444a; }
       .close { color: #9fb1b7; }
       .close:hover { color: #e9efef; }
       .gl { color: #f0a493; }
@@ -267,6 +273,10 @@
     glyph.setAttribute("fill", "#fffdf8");
     mark.append(glyph);
     widget.append(mark);
+    widget.addEventListener("mouseenter", () => handlers.onWidgetHover?.(widget));
+    widget.addEventListener("focus", () => handlers.onWidgetHover?.(widget));
+    widget.addEventListener("mouseleave", () => handlers.onWidgetLeave?.());
+    widget.addEventListener("blur", () => handlers.onWidgetLeave?.());
     widget.addEventListener("click", () => {
       if (!enabled || !activeField) return;
       if (rail) close(true);
@@ -629,6 +639,29 @@
     const visible = Array.isArray(model.suggestions) ? model.suggestions : [];
     const flags = model.tab === "ai" && Array.isArray(model.flags) ? model.flags : [];
     if (model.tab === "learning") {
+      const todayWords = Array.isArray(model.todayWords) ? model.todayWords : [];
+      if (todayWords.length) {
+        const section = element("section", { "aria-label": "Today’s words" });
+        const title = element("div", { class: "gl flags" });
+        title.append(element("h3", {}, "Today’s words"));
+        const list = element("div", { class: "today-list", role: "list", "aria-label": "Today’s words" });
+        for (const word of todayWords) {
+          const used = word.usedToday === true;
+          const row = element("div", {
+            class: "today-row", role: "listitem", title: String(word.reason ?? ""),
+            "aria-label": `${word.text}, ${used ? "used today" : "not yet"}`,
+          });
+          row.append(
+            element("span", { class: "today-word" }, String(word.text ?? "")),
+            element("span", { class: `today-state${used ? " used" : ""}` }, used ? "✓ used today" : "not yet"),
+          );
+          list.append(row);
+        }
+        section.append(title, list);
+        body.append(section);
+      } else if (model.todayStatus === "ready") {
+        body.append(element("p", { class: "status", role: "status" }, "No words to practise today yet."));
+      }
       if (visible.length) {
         const list = element("div", { class: "list", role: "list", "aria-label": "From My words" });
         list.append(...visible.map(findingLine));
@@ -752,6 +785,7 @@
       attachLayoutListeners();
     },
     setField,
+    widgetElement: () => widget,
     render(nextModel, nextHandlers = {}) {
       model = nextModel;
       handlers = nextHandlers;

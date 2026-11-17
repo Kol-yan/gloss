@@ -6,6 +6,7 @@ import { pageChecks } from "./settings.mjs";
 // content scripts run inside web pages, whose CORS rules would apply to them.
 
 const WORDS_TTL_MS = 2 * 60_000;
+const TODAY_WORDS_TTL_MS = 30_000;
 // Each cached result retains one decision context for its lifetime. Keeping
 // these limits equal means old handles disappear exactly when their result is
 // evicted, while delayed Apply remains valid for as long as the result is kept.
@@ -81,6 +82,8 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
   let activeIdentityKey = null;
   let wordsCache = null;
   const wordsPending = new Map();
+  let todayWordsCache = null;
+  const todayWordsPending = new Map();
   const checks = new Map();
   const inflight = new Map();
   const auxiliaryCache = new Map();
@@ -111,6 +114,8 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     activeIdentityKey = null;
     wordsCache = null;
     wordsPending.clear();
+    todayWordsCache = null;
+    todayWordsPending.clear();
     checks.clear();
     inflight.clear();
     auxiliaryCache.clear();
@@ -432,6 +437,108 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     }
   }
 
+  async function loadTodayWords(message, sender) {
+    if (Object.keys(message).some((key) => !["type", "fieldId", "expectedIdentity"].includes(key))) {
+      return { ok: false, error: "invalid" };
+    }
+    if (!isText(message.fieldId, 100)) return { ok: false, error: "invalid" };
+    const expected = message.expectedIdentity === undefined ? null : expectedIdentity(message.expectedIdentity);
+    if (!expected) return { ok: false, error: "invalid" };
+    const startedAt = generation;
+    const initialAccess = await authorizePage(sender, expected.origin, expected);
+    if (generation !== startedAt) return stale();
+    if (!initialAccess.ok) return fail(initialAccess.error);
+    const identity = await currentIdentity(expected, sender, true);
+    if (!identity.ok) return identity;
+    if (!isCurrent(identity)) return stale();
+    const key = identityKey(identity);
+    if (todayWordsCache?.key === key && now() - todayWordsCache.at < TODAY_WORDS_TTL_MS) {
+      const confirmed = await confirmPageIdentity(identity, sender);
+      return confirmed.ok
+        ? { ...todayWordsCache.result, fieldId: message.fieldId }
+        : confirmed;
+    }
+    if (todayWordsPending.has(key)) {
+      const result = await todayWordsPending.get(key);
+      return isCurrent(identity) ? { ...result, fieldId: message.fieldId } : stale();
+    }
+    const request = requestContext(identity, sender, true);
+    let pending;
+    pending = (async () => {
+      let result;
+      try { result = await api.wordsOfTheDay(request); }
+      catch { result = { ok: false, error: "unavailable" }; }
+      if (!isCurrent(identity)) return stale();
+      if (!result?.ok) {
+        if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
+        return fail(result?.error ?? "unavailable", identity);
+      }
+      const confirmed = await confirmPageIdentity(identity, sender);
+      if (!confirmed.ok) return confirmed;
+      const answer = {
+        ok: true,
+        identity: { learnerId: identity.learnerId, origin: identity.origin },
+        day: result.day,
+        words: result.words,
+        ownWords: result.ownWords,
+      };
+      todayWordsCache = { key, at: now(), result: answer };
+      return answer;
+    })();
+    todayWordsPending.set(key, pending);
+    try {
+      const result = await pending;
+      return isCurrent(identity) ? { ...result, fieldId: message.fieldId } : stale();
+    } finally {
+      if (todayWordsPending.get(key) === pending) todayWordsPending.delete(key);
+    }
+  }
+
+  async function recordOwnUse(message, sender) {
+    if (Object.keys(message).some((key) => !["type", "fieldId", "documentId", "wordIds", "expectedIdentity"].includes(key))) {
+      return { ok: false, error: "invalid" };
+    }
+    if (!isText(message.fieldId, 100) || !UUID.test(message.documentId ?? "")
+      || !Array.isArray(message.wordIds) || message.wordIds.length < 1 || message.wordIds.length > 50
+      || message.wordIds.some((id) => !isText(id, 100))) return { ok: false, error: "invalid" };
+    const expected = expectedIdentity(message.expectedIdentity);
+    if (!expected) return { ok: false, error: "invalid" };
+    const wordIds = [...new Set(message.wordIds)];
+    const initialAccess = await authorizePage(sender, expected.origin, expected);
+    if (!initialAccess.ok) return fail(initialAccess.error);
+    const identity = await currentIdentity(expected, sender, true);
+    if (!identity.ok) return identity;
+    const access = await authorizePage(sender, identity.origin, identity);
+    if (!isCurrent(identity)) return stale();
+    if (!access.ok) return fail(access.error, identity);
+    const request = requestContext(identity, sender, true);
+    let result;
+    try { result = await api.recordOwnUse(message.documentId, wordIds, request); }
+    catch { result = { ok: false, error: "unavailable" }; }
+    if (!isCurrent(identity)) return stale();
+    if (!result?.ok) {
+      if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
+      return fail(result?.error ?? "unavailable", identity);
+    }
+    const confirmed = await confirmPageIdentity(identity, sender);
+    if (!confirmed.ok) return confirmed;
+    if (todayWordsCache?.key === identityKey(identity)) {
+      todayWordsCache = {
+        ...todayWordsCache,
+        at: now(),
+        result: { ...todayWordsCache.result, day: result.day, words: result.words },
+      };
+    }
+    return {
+      ok: true,
+      fieldId: message.fieldId,
+      identity: { learnerId: identity.learnerId, origin: identity.origin },
+      day: result.day,
+      recorded: result.recorded,
+      words: result.words,
+    };
+  }
+
   async function check(message, sender, channel = "ai", requireExpectedIdentity = false) {
     if (!isText(message.text, MAX_CHECK_LENGTH) || !isText(message.fieldId, 100)) return { ok: false, error: "invalid" };
     const expected = message.expectedIdentity === undefined ? null : expectedIdentity(message.expectedIdentity);
@@ -674,6 +781,10 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     switch (message.type) {
       case "words":
         return loadWords(message.force === true, sender, message.expectedIdentity);
+      case "today-words":
+        return loadTodayWords(message, sender);
+      case "own-use":
+        return recordOwnUse(message, sender);
       case "analyze":
         return check(message, sender, "ai", true);
       case "learning":
