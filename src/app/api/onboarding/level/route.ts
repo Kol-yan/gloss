@@ -1,6 +1,7 @@
 import { CefrLevel, OnboardingLevelRequest } from "@/shared/contracts";
+import { readBoundedText } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
-import { errorResponse, jsonError, jsonOk } from "@/server/http";
+import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { recordChosenLevel } from "@/server/learning/onboarding/word-check";
 
 // The Level step of onboarding: the learner picks a starting level, either a
@@ -17,13 +18,12 @@ import { recordChosenLevel } from "@/server/learning/onboarding/word-check";
 export async function POST(request: Request) {
   try {
     const learner = await requireLearner();
-    const raw = await request.text();
-    if (raw.length > 1024) return jsonError("invalid_request");
+    const raw = await readBoundedText(request, 1024);
     let input;
     try {
       input = OnboardingLevelRequest.parse(JSON.parse(raw));
-    } catch {
-      return jsonError("invalid_request");
+    } catch (error) {
+      return requestBodyErrorResponse(error);
     }
     const level = recordChosenLevel(learner.id, input.level, {
       translationLanguage: input.translationLanguage,

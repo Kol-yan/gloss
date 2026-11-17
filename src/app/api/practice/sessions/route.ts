@@ -4,8 +4,9 @@ import {
   PracticeSessionPrepareRequest,
   PracticeSessionReadiness,
 } from "@/shared/contracts";
+import { readBoundedJson } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
-import { errorResponse, jsonError, jsonOk } from "@/server/http";
+import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { providerAccessFromRequest } from "@/server/models/access";
 import {
   continuePracticePreparation,
@@ -33,9 +34,9 @@ export async function POST(request: Request) {
     const learner = await requireLearner();
     let input: PracticeSessionPrepareRequest;
     try {
-      input = PracticeSessionPrepareRequest.parse(await request.json());
-    } catch {
-      return jsonError("invalid_request");
+      input = PracticeSessionPrepareRequest.parse(await readBoundedJson(request));
+    } catch (error) {
+      return requestBodyErrorResponse(error);
     }
     const providerAccess = providerAccessFromRequest(request, learner);
     const readiness = PracticeSessionReadiness.parse(preparePracticeSession(learner, input));

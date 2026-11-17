@@ -1,10 +1,11 @@
 import { DetectRequest, DetectResponse, MAX_DETECT_TOTAL_TEXT_LENGTH, type DetectRequest as DetectRequestType } from "@/shared/contracts";
+import { readBoundedText } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
-import { errorResponse, jsonError, jsonOk } from "@/server/http";
+import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { detect } from "@/server/detect/service";
 import { providerAccessFromRequest } from "@/server/models/access";
 
-const MAX_BODY_CHARS = MAX_DETECT_TOTAL_TEXT_LENGTH * 16 + 20_000;
+const MAX_BODY_BYTES = MAX_DETECT_TOTAL_TEXT_LENGTH * 16 + 20_000;
 
 export async function POST(request: Request) {
   try {
@@ -12,11 +13,10 @@ export async function POST(request: Request) {
 
     let input: DetectRequestType;
     try {
-      const raw = await request.text();
-      if (raw.length > MAX_BODY_CHARS) return jsonError("invalid_request");
+      const raw = await readBoundedText(request, MAX_BODY_BYTES);
       input = DetectRequest.parse(JSON.parse(raw));
-    } catch {
-      return jsonError("invalid_request");
+    } catch (error) {
+      return requestBodyErrorResponse(error);
     }
 
     return jsonOk(DetectResponse.parse(await detect(learner, input, {

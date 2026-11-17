@@ -1,6 +1,7 @@
 import { PracticeSessionAnswerRequest, PracticeSessionAnswerResponse } from "@/shared/contracts";
+import { readBoundedJson } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
-import { errorResponse, jsonError, jsonOk } from "@/server/http";
+import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import {
   claimPracticeOutputEvaluation,
   savePracticeOutputEvaluation,
@@ -15,9 +16,9 @@ export async function POST(request: Request, context: { params: Promise<{ sessio
     const { sessionId } = await context.params;
     let input: PracticeSessionAnswerRequest;
     try {
-      input = PracticeSessionAnswerRequest.parse(await request.json());
-    } catch {
-      return jsonError("invalid_request");
+      input = PracticeSessionAnswerRequest.parse(await readBoundedJson(request));
+    } catch (error) {
+      return requestBodyErrorResponse(error);
     }
     const deps = { providerAccess: providerAccessFromRequest(request, learner) };
     let evaluation;

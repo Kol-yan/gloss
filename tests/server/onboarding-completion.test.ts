@@ -76,7 +76,7 @@ describe("POST /api/onboarding/complete", () => {
         body: JSON.stringify({ value: "x".repeat(256) }),
       }),
     );
-    await expectApiError(tooLarge, 400, "invalid_request");
+    await expectApiError(tooLarge, 413, "invalid_request");
     expect(completedAt(learner.id)).toBeNull();
   });
 
