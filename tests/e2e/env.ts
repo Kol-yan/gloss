@@ -27,11 +27,16 @@ function dataDir(): string {
 export function serverEnv(): Record<string, string> {
   return {
     GLOSSY_MODEL_MOCK: "true",
+    GLOSSY_MODEL_MOCK_FAULT: process.env.GLOSS_E2E_MODEL_FAULT ?? "none",
+    GLOSSY_MODEL_MOCK_DELAY_MS: process.env.GLOSS_E2E_MODEL_DELAY_MS ?? "0",
     GLOSS_PRACTICE_FIXTURES: "true",
     GLOSSY_DATABASE_PATH: path.join(dataDir(), "gloss.db"),
     GLOSSY_PUBLIC_URL: BASE_URL,
+    // Test-only opt-in for the loopback URL; production guest access stays guarded.
+    GLOSS_LOCAL_GUEST_ACCESS: "true",
+    GUEST_DAILY_IP_LIMIT: "50",
     AI_ENABLED: "true",
-    DAILY_BUDGET_USD: "5",
+    DAILY_BUDGET_USD: process.env.GLOSS_E2E_DAILY_BUDGET_USD ?? "5",
     // Placeholders in the shape the server expects, so hosted access counts as
     // configured. Nothing is sent with them: the mock answers instead.
     META_API_KEY: "e2e-placeholder",
@@ -39,9 +44,8 @@ export function serverEnv(): Record<string, string> {
     META_API_BASE_URL: "http://127.0.0.1:9/v1",
     META_TEXT_MODEL: "",
     META_ASR_MODEL: "",
-    // Turnstile stays explicitly unconfigured, so guest access is unavailable
-    // and the own-key entry is exercised. Nothing here inherits a developer's
-    // local settings.
+    // Turnstile stays explicitly unconfigured; local guest access is limited
+    // to this loopback test server. Nothing inherits a developer's settings.
     TURNSTILE_SITE_KEY: "",
     TURNSTILE_SECRET_KEY: "",
     TURNSTILE_ACTION: "",

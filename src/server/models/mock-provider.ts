@@ -21,6 +21,34 @@ export const MOCK_AMBIGUITY_MARKER = "mock-two-options-fit";
 
 export type MockFailure = keyof typeof MOCK_FAILURE_MARKERS;
 
+// A whole-run fault for tests that need every simulated call to misbehave, not
+// just the calls whose learner text carries a marker. It is read only here, so
+// it cannot affect a real provider, and it is ignored unless GLOSSY_MODEL_MOCK
+// is on (this module is only reached in that mode).
+export const MOCK_FAULT_SETTING = "GLOSSY_MODEL_MOCK_FAULT";
+export const MOCK_DELAY_SETTING = "GLOSSY_MODEL_MOCK_DELAY_MS";
+// A slow answer near the default 20 s chat deadline still needs a deterministic
+// upper bound, so tests can exercise a real wait safely.
+export const MOCK_DEFAULT_DELAY_MS = 20_000;
+export const MOCK_MAX_DELAY_MS = 30_000;
+
+export const MOCK_FAULTS = ["none", "delay", "http", "rate_limit", "network", "output"] as const;
+export type MockFault = (typeof MOCK_FAULTS)[number];
+
+export function resolveMockFault(value: string | undefined): MockFault {
+  const normalized = (value ?? "").trim().toLowerCase();
+  return (MOCK_FAULTS as readonly string[]).includes(normalized) ? normalized as MockFault : "none";
+}
+
+export function resolveMockDelayMs(value: string | undefined, fault: MockFault = "none"): number {
+  const requested = Number(value ?? "");
+  if (!Number.isFinite(requested) || requested <= 0) {
+    // `fault=delay` without an explicit duration still means a slow answer.
+    return fault === "delay" ? MOCK_DEFAULT_DELAY_MS : 0;
+  }
+  return Math.max(0, Math.min(MOCK_MAX_DELAY_MS, Math.floor(requested)));
+}
+
 // Provider detail carried by the failures above. It must never reach a learner.
 export const MOCK_RAW_ERROR_DETAIL = "Traceback (most recent call last): mock upstream worker crashed";
 
@@ -56,24 +84,30 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
     console.warn("[gloss] GLOSSY_MODEL_MOCK is on: model providers are simulated");
   }
   if (init.signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
-  const requestedDelay = Number(process.env.GLOSSY_MODEL_MOCK_DELAY_MS ?? 0);
-  const delayMs = Number.isFinite(requestedDelay) ? Math.max(0, Math.min(30_000, Math.floor(requestedDelay))) : 0;
+  const fault = resolveMockFault(process.env[MOCK_FAULT_SETTING]);
+  const delayMs = resolveMockDelayMs(process.env[MOCK_DELAY_SETTING], fault);
   if (delayMs > 0) {
-    await new Promise<void>((resolve, reject) => {
-      const signal = init.signal;
-      const finish = () => {
-        signal?.removeEventListener("abort", abort);
-        resolve();
-      };
-      const abort = () => {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", abort);
-        reject(new DOMException("The operation was aborted.", "AbortError"));
-      };
-      const timer = setTimeout(finish, delayMs);
-      signal?.addEventListener("abort", abort, { once: true });
-    });
+    await wait(delayMs, init.signal);
     if (init.signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+  }
+
+  if (fault === "network") throw new TypeError("fetch failed");
+  if (fault === "http") {
+    return Response.json(
+      { error: { code: 500, message: MOCK_RAW_ERROR_DETAIL } },
+      { status: 500, statusText: "Internal Server Error" },
+    );
+  }
+  if (fault === "rate_limit") {
+    return Response.json(
+      { error: { code: 429, message: MOCK_RAW_ERROR_DETAIL } },
+      { status: 429, statusText: "Too Many Requests", headers: { "Retry-After": "1" } },
+    );
+  }
+  if (fault === "output") {
+    return new Response(`<html><body>${MOCK_RAW_ERROR_DETAIL}</body></html>`, {
+      headers: { "Content-Type": "text/html" },
+    });
   }
 
   const path = new URL(url).pathname;
@@ -117,6 +151,22 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
     model: request.model,
     choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: JSON.stringify(answer) } }],
     usage: { prompt_tokens: Math.ceil(init.body.length / 4), completion_tokens: 64 },
+  });
+}
+
+function wait(delayMs: number, signal: AbortSignal | null | undefined): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const finish = () => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    };
+    const abort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      reject(new DOMException("The operation was aborted.", "AbortError"));
+    };
+    const timer = setTimeout(finish, delayMs);
+    signal?.addEventListener("abort", abort, { once: true });
   });
 }
 

@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { ROOT, serverEnv } from "./env";
 
-// Runs after the web server is up. Makes one invite link with the same command
-// an operator uses; every test redeems it once and becomes a new learner.
+// Runs after the web server is up. Makes one isolated invite link for tests
+// that exercise invitation flows.
 export default function globalSetup(): void {
   const link = execFileSync(
     process.execPath,
