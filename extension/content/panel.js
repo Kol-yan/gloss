@@ -369,7 +369,14 @@
       rail.querySelector(`[data-tab="${next}"]`)?.focus();
     });
     const body = element("div", { class: "body", role: "tabpanel", "aria-label": `${LABELS[model.tab]} suggestions`, tabindex: "0" });
-    if (model.status) body.append(element("p", { class: "status", role: "status" }, model.status));
+    if (model.status) {
+      body.append(element("p", { class: "status", role: "status" }, model.status));
+      if (model.statusAction) {
+        const action = element("button", { class: "action", type: "button" }, model.statusAction);
+        action.addEventListener("click", () => handlers.onStatusAction?.());
+        body.append(action);
+      }
+    }
     const visible = Array.isArray(model.suggestions) ? model.suggestions : [];
     const flags = model.tab === "ai" && Array.isArray(model.flags) ? model.flags : [];
     for (const suggestion of visible) body.append(suggestionCard(suggestion));

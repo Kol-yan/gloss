@@ -600,7 +600,9 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
     expect(h.panel.model?.suggestions).toEqual([]);
-    expect(h.panel.model?.flags?.some((flag: Message) => flag.failed)).toBe(true);
+    expect(h.panel.model?.status).toBe("This AI check could not finish; try again or review your gloss server settings.");
+    expect(h.panel.model?.statusAction).toBe("Try AI check again");
+    expect(h.panel.model?.flags).toEqual([]);
   });
 
   it("does not accept an AI suggestion after the field changes to password", async () => {
@@ -649,8 +651,60 @@ describe("active writing controller", () => {
     failed.panel.tab("learning");
     await failed.flush();
     await failed.advance(16);
-    expect(failed.panel.model?.status).toContain("Learning suggestions are unavailable");
+    expect(failed.panel.model?.status).toBe("Your gloss server could not load Learning suggestions; check its address in extension settings.");
+    expect(failed.panel.model?.statusAction).toBe("Open extension settings");
+    failed.panel.handlers.onStatusAction();
+    expect(failed.messages.some((message) => message.type === "open" && message.target === "options")).toBe(true);
     expect(failed.messages.some((message) => message.type === "analyze")).toBe(false);
+  });
+
+  it("gives one next step for signed-out, unreachable, and failed AI states", async () => {
+    const signedOut = harness({ identity: null });
+    signedOut.field("A sentence.");
+    await signedOut.flush();
+    signedOut.panel.openRail();
+    signedOut.panel.tab("ai");
+    await signedOut.flush();
+    await signedOut.advance(16);
+    expect(signedOut.panel.model?.status).toBe("Open gloss in this browser to sign in and use AI checks.");
+    expect(signedOut.panel.model?.statusAction).toBe("Open gloss");
+    expect(signedOut.panel.model?.empty).toBe("");
+    signedOut.panel.handlers.onStatusAction();
+    expect(signedOut.messages.some((message) => message.type === "open" && message.target === "sign-in")).toBe(true);
+
+    const unreachable = harness({ handler: (message) => message.type === "status"
+      ? { ok: false, error: "unreachable" }
+      : undefined });
+    unreachable.field("A sentence.");
+    await unreachable.flush();
+    unreachable.panel.openRail();
+    unreachable.panel.tab("ai");
+    await unreachable.flush();
+    await unreachable.advance(16);
+    expect(unreachable.panel.model?.status).toBe("Check the gloss server address and connection in extension settings.");
+    expect(unreachable.panel.model?.statusAction).toBe("Open extension settings");
+    expect(unreachable.panel.model?.empty).toBe("");
+    unreachable.panel.handlers.onStatusAction();
+    expect(unreachable.messages.some((message) => message.type === "open" && message.target === "options")).toBe(true);
+
+    const refused = harness({ handler: (message) => message.type === "analyze"
+      ? { ok: false, error: "unavailable" }
+      : undefined });
+    const field = refused.field("");
+    await refused.flush();
+    refused.change(field, "A typed sentence.");
+    await refused.advance(800);
+    refused.panel.openRail();
+    refused.panel.tab("ai");
+    await refused.flush();
+    await refused.advance(16);
+    expect(refused.panel.model?.status).toBe("This AI check could not finish; try again or review your gloss server settings.");
+    expect(refused.panel.model?.statusAction).toBe("Try AI check again");
+    expect(refused.panel.model?.flags).toEqual([]);
+    expect(refused.panel.model?.empty).toBe("");
+    refused.panel.handlers.onStatusAction();
+    await refused.flush();
+    expect(refused.messages.filter((message) => message.type === "analyze")).toHaveLength(2);
   });
 
   it("caps local Learning matches at two after typing, a local rerun, and reopening the tab", async () => {

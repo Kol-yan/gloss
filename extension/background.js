@@ -170,6 +170,7 @@ async function respond(message, sender) {
     if (message.target === "options") await showOptions();
     else if (message.target === "words") await openApp("/expressions");
     else if (message.target === "app") await openApp("/");
+    else if (message.target === "sign-in") await openApp("/onboarding");
     return { ok: true };
   }
   return router.handle(message, sender);

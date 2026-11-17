@@ -956,16 +956,44 @@
     const counts = G.railIndicators(all, flags.length, 0);
     const tab = state.activeTab;
     const suggestions = all.filter((suggestion) => G.tabForSuggestion(suggestion) === tab);
+    const failedFlag = tab === "ai" ? flags.find((flag) => flag.failed) : null;
     let status = "";
-    if (state.localStatus === "pending") status = "Checking this field on your device…";
+    let statusAction = "";
+    let statusActionTarget = "";
+    let retryFlag = null;
+    if (tab === "checks" && state.localStatus === "pending") status = "Checking this field on your device…";
     else if (tab === "checks" && state.localStatus === "unavailable") status = "Device-local checks are unavailable right now.";
-    else if (tab === "ai" && state.detector.getStatus() === "scanning") status = "Checking changed sentences…";
-    else if (tab === "ai" && state.detector.getStatus() === "quota") status = "Today's automatic checking allowance is used up.";
-    else if (tab === "ai" && state.detector.getStatus() === "unavailable") status = "AI checks are unavailable. Local checks still work.";
-    else if (tab === "learning" && state.learningStatus === "pending") status = "Looking for matches in changed sentences…";
-    else if (tab === "learning" && state.learningStatus === "failed") status = "Learning suggestions are unavailable right now.";
-    else if (tab !== "checks" && state.personalStatus === "signed_out") status = "Open gloss in this browser to use your workspace and My words.";
-    else if (tab !== "checks" && state.personalStatus === "unavailable") status = "Your workspace could not be checked. Device-local checks still work.";
+    else if (tab !== "checks" && state.personalStatus === "signed_out") {
+      status = "Open gloss in this browser to sign in and use AI checks.";
+      statusAction = "Open gloss";
+      statusActionTarget = "sign-in";
+    } else if (tab !== "checks" && state.personalStatus === "unavailable") {
+      status = "Check the gloss server address and connection in extension settings.";
+      statusAction = "Open extension settings";
+      statusActionTarget = "options";
+    } else if (tab === "ai" && state.detector.getStatus() === "scanning") status = "Checking changed sentences…";
+    else if (tab === "ai" && state.detector.getStatus() === "quota") {
+      status = "Today's AI checks are used up; open gloss to review your account.";
+      statusAction = "Open gloss";
+      statusActionTarget = "app";
+    } else if (tab === "ai" && state.detector.getStatus() === "unavailable") {
+      status = "Your gloss server could not run AI checks; check its address in extension settings.";
+      statusAction = "Open extension settings";
+      statusActionTarget = "options";
+    } else if (tab === "ai" && failedFlag) {
+      status = "This AI check could not finish; try again or review your gloss server settings.";
+      statusAction = "Try AI check again";
+      retryFlag = failedFlag;
+    } else if (tab === "learning" && state.learningStatus === "pending") status = "Looking for matches in changed sentences…";
+    else if (tab === "learning" && state.learningStatus === "failed") {
+      status = "Your gloss server could not load Learning suggestions; check its address in extension settings.";
+      statusAction = "Open extension settings";
+      statusActionTarget = "options";
+    } else if (tab === "learning" && state.learningStatus === "unavailable") {
+      status = "Check the gloss server address and connection in extension settings.";
+      statusAction = "Open extension settings";
+      statusActionTarget = "options";
+    }
     const empty = tab === "checks"
       ? "No local suggestions on this field."
       : tab === "ai"
@@ -975,11 +1003,16 @@
       tab,
       counts,
       suggestions,
-      flags: tab === "ai" ? flags : [],
+      flags: tab === "ai" && !retryFlag ? flags : [],
       status,
-      empty: suggestions.length || (tab === "ai" && flags.length) ? "" : empty,
+      statusAction,
+      empty: statusAction || suggestions.length || (tab === "ai" && flags.length) ? "" : empty,
       canUndo: G.canUndo?.(state.doc) === true,
     }, {
+      onStatusAction: () => {
+        if (retryFlag) void analyze(state, retryFlag, { retry: true });
+        else if (statusActionTarget) void sender({ type: "open", target: statusActionTarget });
+      },
       onOpen: () => {
         void refreshIdentity(state).then((current) => {
           if (current && isAIViewActive(state)) requestAnalysisQueue(state);
