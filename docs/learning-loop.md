@@ -1,136 +1,97 @@
-# From passive to active: the learning loop
+# How the learning loop works
 
-gloss rests on one rule from [ARCHITECTURE.md](../ARCHITECTURE.md): **help is
-not knowledge.** Accepting a suggestion shows that you recognise a better
-wording. It does not show that you can produce it. gloss counts a word as
-yours only when you use it again later, in a new situation, without seeing it
-first.
+gloss records several kinds of evidence. A suggestion or a correct practice
+answer can help a word progress, but neither proves independent use. The code
+that owns these rules is in `src/server/learning/` and
+`src/server/practice/`.
 
-This page walks through that loop and names the code behind each step.
+## 1. Add a word to practice
 
-## 1. A suggestion worth learning
+The web editor and the browser extension can suggest expressions. A learner
+chooses whether to save an expression and reports whether it is new, known but
+unused, or familiar. This report sets the word's starting state; it is not
+evidence of independent use. The onboarding Word Check can also add words:
+`use` leaves a word out of practice, `know_unused` starts it Ready, and `not_sure`
+or `new` starts it Learning.
 
-You write in the editor (`src/features/editor`). Checking runs in three stages:
+Onboarding asks for an English level and a language for practice meanings. The
+Word Check is a 24-entry self-report round, not a standardized CEFR assessment.
+Its level mix is A2 16/B1 8 for A2; A2 4/B1 12/B2 8 for B1; B1 6/B2 12/C1 6
+for B2; and B2 6/C1 18 for C1. Previously answered or saved words are skipped.
+Answers refine the stored level estimate.
 
-| Stage | Where | What it does |
-|---|---|---|
-| 0 | Browser | The Harper rule checker runs in a WebAssembly worker and marks grammar and punctuation as you type. Its suggestions never leave the device. |
-| 1 | `POST /api/detect` | About 800 ms after you stop typing, changed sentences go to the fast-tier detector. A probability of at least 0.5 becomes a badge: *Correction*, *Clarity* or *Word choice*. A badge carries no suggestion. |
-| 2 | `POST /api/proofread` | Pressing a badge (one sentence) or **Check with AI** (the whole text) asks the fast tier for corrections and optional improvements. |
+## 2. Practice and spacing
 
-Proofreading returns two kinds of output (`src/server/proofread`):
+The word engine selects due words using status, frequency, due time, saved-word
+priority, Word Check evidence, errors, and daily limits. A full session has
+nominal slots for up to three Ready words, three Learning words, and two Active
+refreshers; other due words can fill open seats. The exact session can be
+shorter when fewer words are due. A word is shown at most twice per UTC day and
+for no more than three sessions in a row. Up to three new words can be introduced
+in a day, reduced to one when six reviews are due or recent accuracy is below
+half after at least four answers.
 
-- **Corrections**: each wrong sentence comes back fully corrected, and
-  deterministic code diffs it into individual fixes. Fixes that touch numbers,
-  names or negation are flagged and never applied by **Fix all safe errors**.
-- **Expression suggestions**: at most three per check. Each one is a more
-  precise or more natural wording, with a one-line meaning and, for single
-  words, American English IPA.
+The stored learning engine has rungs 1–6. The generated exercise pool contains
+eight exercises, two for each served rung from 1–4: identify a shown word's
+meaning; choose a word for a meaning; fill a sentence gap; then recall the word
+from a situation. Engine rungs 5–6 use the rung-4 recall exercise. When generated
+exercises are unavailable, code can use a constrained fallback task. The main
+word-engine session uses on-screen choices and text fields. A separate
+expression-practice path accepts written and spoken responses; spoken audio is
+transcribed before that path's evaluation.
 
-Only a cloud *expression* suggestion that has a meaning can become practice
-(`offerFromSuggestion` in `src/features/practice/types.ts`).
+A clean, unhinted correct answer raises a non-Active word's rung and follows the
+success intervals of 1, 3, 7, then 14 days. A clean Active refresher is due in
+14 days. Other evaluated, non-hidden outcomes, including hinted answers, are due
+again after one day. When an open-ended answer evaluation is unavailable, the
+attempt is recorded without changing the word's rung or due date. Hidden words
+are not scheduled for practice. A practice answer never makes a word Active.
+These intervals and session limits are product rules, not validated mastery
+thresholds.
 
-## 2. Accepting it is recorded as help
+## 3. Independent use and status
 
-When you apply an expression suggestion, the editor shows **Try using this
-yourself** and asks how well you know it: *New to me*, *I know it but don't use
-it* or *I use it*. Choosing **Start practice** calls `POST /api/expressions`,
-which:
+The statuses are Learning, Ready to activate, Active, and Hidden. A word becomes
+Active after two accepted independent uses on different UTC days, at least three
+days apart. The evidence can come from writing in the web editor or eligible
+writing in the extension's Learning view, and from accepted spoken evidence.
+Repeated evidence from one document is deduplicated. Practice answers,
+Word Check answers, and familiarity reports do not count as independent use.
 
-- stores the expression with its meaning and IPA, and the familiarity you chose;
-- writes an `assisted_use` evidence event (shown as *Used with help*);
-- leaves it due for practice right away.
+My words shows status, practice progress, and independent-use evidence. A word
+can later leave Active after repeated practice errors; the historical independent
+use remains visible.
 
-The familiarity is stored, but nothing reads it yet. It is meant to feed
-ranking (see [Planned](#planned)).
+## 4. Translation language
 
-## 3. Practise with the expression shown
+The Level step lets the learner select a language for practice meanings or
+choose no translation. The choice is stored with the learner and can be changed
+in Settings. When a practice word needs a translation, the server sends its
+English target word, English meaning, and selected language to the text provider.
+The result is cached and can appear as a meaning cue in practice.
 
-`/practice` lists the expressions that are due. `POST /api/practice/tasks`
-creates a task (`src/server/practice/tasks.ts`):
+## 5. Text sent for learning features
 
-- The fast tier writes a one- or two-sentence workplace situation in which the
-  expression fits naturally (`situation.ts`).
-- You answer in writing or by voice.
-- The first task for an expression always shows it, with its meaning.
+The web editor runs Harper checks locally. After a typing pause it can send
+changed sentence text, its hash, and local check ranges for detection. Proofreading
+sends the text the learner asks to check. Opening Learning sends qualifying
+current text for expression suggestions; the server also supplies up to 30
+saved expression texts and meanings to that provider. Independent-writing checks
+send the text and ranges needed to exclude assisted wording. These requests are
+learner-bound. An extension selection arrives in a URL fragment, which the
+editor consumes and clears. The fragment is not an HTTP request, but after it
+loads, the text follows the editor's usual flows: it can be sent for automatic
+detection when cloud detection is available, and it can be sent as evidence of
+independent writing if it matches a saved expression.
 
-For a voice answer, Muse Voice Transcribe turns the recording into text, and
-you confirm or edit the transcript before it is judged. The audio is not
-stored. If you change more than 20% of the words, or add the target expression
-when the recogniser did not hear it, the attempt is flagged *Transcript edited*
-(`isTranscriptEdited` in `text.ts`).
+The extension runs local checks on the device. Its cloud detection and
+proofreading requests send eligible changed sentence text. Opening the
+extension's Learning view can send qualifying typed text and assisted ranges to
+record independent-use evidence, then request expression suggestions for
+eligible typed sentences. The extension API sends the gloss session cookie and
+learner binding; it does not include the page address, page title, or referrer.
+The extension does not store provider keys and does not support visitor BYOK.
 
-## 4. Judged on the expression, not on everything else
-
-`POST /api/practice/attempts/{attemptId}` sends the situation, the expression,
-its meaning and your answer to Muse Spark (`evaluation.ts`). The model does not
-give a grade. It reports four facts:
-
-- `task_completed`: the answer responds to the situation;
-- `target_used`: the expression itself is used in a sentence. A synonym, a
-  paraphrase or quoting the expression does not count;
-- `meaning_correct`: it is used with its real meaning;
-- `form_correct`: tense, preposition, word order and collocation are right.
-
-Code computes the verdict from three of them (`computeVerdict`):
-
-| Verdict | Rule |
-|---|---|
-| *Used well* | used, right meaning, right form |
-| *Almost* | used, right meaning, wrong form |
-| *Not yet* | not used, or used with the wrong meaning |
-| *Couldn't check* | the model call failed. The answer is kept and nothing counts for or against you. |
-
-Mistakes elsewhere in the answer do not change the verdict. Text in the answer
-that addresses the grader is treated as part of the answer, not obeyed. After
-*Almost* or *Not yet* you can try the same task again. Retries add evidence but
-do not move the schedule.
-
-## 5. Recall it from memory
-
-Feedback reveals the expression, so gloss waits before it asks you to recall it:
-
-- A new task **hides** the expression when your last evaluated answer for it is
-  at least 12 hours old (`HIDDEN_CUE_AFTER_MS` in `recall.ts`). The task card
-  shows only the situation, so you have to recall the wording yourself.
-- **Need a hint?** shows the first letter and the meaning
-  (`Starts with "x…": meaning`). Using it is recorded.
-- A hidden situation that leaks the expression is generated once more and then
-  replaced by a generic template, so the target is never given away.
-- At scoring time an answer counts as *From memory* only if it is the task's
-  first attempt and no other answer for the same expression was evaluated in
-  the previous 12 hours. This holds even when two tasks were opened at once.
-
-## 6. Spacing
-
-Only the first attempt of a task schedules the next practice
-(`submitAttempt` in `attempts.ts`):
-
-| Result | Next practice |
-|---|---|
-| *Used well*, from memory, no hint | in 3 days |
-| anything else | in 1 day |
-
-## What you can see
-
-**My words** (`/expressions`) lists each saved word or expression with its evidence,
-newest first: *Used with help*, *Written attempt* or *Spoken attempt* with the
-verdict, and the notes *From memory*, *Hint used* and *Transcript edited*. It
-also shows when the expression is next due.
-
-The evidence is stored in `evidence_events`, next to `expressions`,
-`practice_tasks`, `attempts` and `evaluations` (`db/migrations/0002_practice.sql`).
-Every row carries `learner_id`, and every query filters by the signed-in
-learner.
-
-## Planned
-
-These parts of the product idea are not in the code yet:
-
-- **Ranking what to practise** by word frequency, personal relevance and
-  progress. Today every due expression is listed, newest first. The stored
-  familiarity and the evidence history are the intended inputs.
-- **An explicit "active" status.** Evidence is recorded and shown, but no rule
-  yet declares an expression active.
-- **Longer spacing.** The schedule has two steps (1 day or 3 days). It does not
-  grow after repeated clean recalls.
+For provider routes, storage, and quotas, see [Models](models.md) and
+[Architecture](../ARCHITECTURE.md). For hosted setup, see
+[Self-hosting](../SELF_HOSTING.md).
