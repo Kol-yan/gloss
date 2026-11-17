@@ -449,6 +449,20 @@ one word. Two consecutive errors step the status down. Reactions can move a
 word to Ready, hide it, or step its rung down. Hinted answers can change the
 practice status but do not earn productive credit or independent-use evidence.
 
+**Words of the day.** `GET /api/words/today` returns three words for the current
+UTC day, the engine's reason for each choice, and whether each word has been
+used today. The selected IDs and reasons are persisted once per learner and
+day, including an empty selection, so repeat requests do not reshuffle that
+day's list. Choice settings live together in
+`src/server/learning/priority/settings.ts`; defaults prioritize saved words,
+then Word Check words, then starter words, while frequency, familiarity,
+personal relevance, recent use and progress affect ordering or eligibility.
+These values are implementation defaults, not learner-facing or owner-approved
+weights. Own-use evidence is written to `word_use_events` with only learner,
+word, document and event metadata. The extension detects unassisted typed input
+locally and sends IDs only; pasted text and text inserted by a gloss suggestion
+are excluded. The field contents are never sent to the words-of-the-day route.
+
 **Word Check choice.** A 24-entry round is mixed by the learner's estimated
 level. Within each level it orders by frequency band, then rotates internal
 queues based on the entry's first tag and whether it is a word or phrase; stable

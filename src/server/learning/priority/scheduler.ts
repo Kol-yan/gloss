@@ -64,8 +64,24 @@ export function priorityScore(word: StoredWord, ctx: PriorityContext): number {
 
 // Short, learner-facing English based only on stored intake and progress facts.
 export function reasonFor(word: StoredWord): string {
+  return `${personalReason(word)}; ${progressReason(word)}.`;
+}
+
+// The same personal and frequency facts for a word of the day, with a progress
+// clause about own use rather than practice due times. A word kept from
+// yesterday says so, because it was not used.
+export function dailyReasonFor(word: StoredWord, continuing: boolean): string {
+  const progress = word.status === "ready"
+    ? word.wordCheckAnswer === "know_unused" || word.savedFamiliarity === "known_unused"
+      ? "you know it but have not used it yourself yet"
+      : "your practice made it ready and you have not used it yourself yet"
+    : "you answered it correctly in practice and have not used it yourself yet";
+  return `${personalReason(word)}; ${progress}${continuing ? "; it stays one more day" : ""}.`;
+}
+
+function personalReason(word: StoredWord): string {
   const band = BAND_LABEL[word.band].toLowerCase();
-  const personal = isUserSaved(word)
+  return isUserSaved(word)
     ? `You saved this ${band} word${word.savedFamiliarity === "new"
       ? " and marked it new"
       : word.savedFamiliarity === "known_unused"
@@ -80,7 +96,10 @@ export function reasonFor(word: StoredWord): string {
         : word.wordCheckAnswer === "new"
           ? `You marked this ${band} word as new`
         : `This ${band} word is in your practice set`;
-  const progress = word.status === "hidden"
+}
+
+function progressReason(word: StoredWord): string {
+  return word.status === "hidden"
     ? "you hid it from practice for now"
     : word.status === "active"
       ? "you have used it yourself, so it is due for a refresher"
@@ -95,7 +114,6 @@ export function reasonFor(word: StoredWord): string {
           : word.answers > 0
             ? "you are still learning it and it is due again"
             : "it is new to your practice";
-  return `${personal}; ${progress}.`;
 }
 
 const BAND_LABEL: Record<FrequencyBand, string> = {
@@ -273,7 +291,7 @@ function isDue(word: StoredWord, nowMs: number): boolean {
   return Number.isFinite(dueAt) && dueAt <= nowMs;
 }
 
-function isUserSaved(word: StoredWord): boolean {
+export function isUserSaved(word: StoredWord): boolean {
   return Boolean(word.savedByUser) || word.source === "saved" || word.source === "added";
 }
 

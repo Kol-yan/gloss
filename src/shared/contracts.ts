@@ -582,6 +582,54 @@ export type WritingEvidenceRequest = z.infer<typeof WritingEvidenceRequest>;
 export const WritingEvidenceResponse = z.object({ expressionIds: z.array(z.string()) }).strict();
 
 // ---------------------------------------------------------------------------
+// Words of the day and own use
+//
+// GET /api/words/today returns today's words (UTC day) with whether the
+// learner used each one today and the engine's short reason, plus the learned
+// words the browser extension may count as own use. The extension matches
+// them in the browser; POST /api/words/today then carries only word ids and a
+// document id, never the text of the field.
+
+// The extension counts own use for at most this many learned words, newest
+// first, and one report carries at most this many word ids.
+export const MAX_OWN_USE_WORDS = 50;
+const UtcDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const WordId = z.string().min(1).max(100);
+
+export const TodayWord = z.object({
+  id: WordId,
+  text: z.string().min(1).max(120),
+  reason: z.string().min(1).max(250),
+  usedToday: z.boolean(),
+}).strict();
+export type TodayWord = z.infer<typeof TodayWord>;
+
+export const OwnWord = z.object({ id: WordId, text: z.string().min(1).max(120) }).strict();
+export type OwnWord = z.infer<typeof OwnWord>;
+
+export const TodayWordsResponse = z.object({
+  day: UtcDay,
+  words: z.array(TodayWord).max(10),
+  ownWords: z.array(OwnWord),
+}).strict();
+export type TodayWordsResponse = z.infer<typeof TodayWordsResponse>;
+
+export const OwnUseRequest = z.object({
+  documentId: z.uuid(),
+  wordIds: z.array(WordId).min(1).max(MAX_OWN_USE_WORDS),
+}).strict();
+export type OwnUseRequest = z.infer<typeof OwnUseRequest>;
+
+// `recorded` lists the reported ids that are this learner's visible words;
+// unknown, hidden or foreign ids are ignored without an error.
+export const OwnUseResponse = z.object({
+  day: UtcDay,
+  recorded: z.array(WordId).max(MAX_OWN_USE_WORDS),
+  words: z.array(TodayWord).max(10),
+}).strict();
+export type OwnUseResponse = z.infer<typeof OwnUseResponse>;
+
+// ---------------------------------------------------------------------------
 // Word engine
 //
 // Passive vocabulary becomes active vocabulary. Statuses describe where a word

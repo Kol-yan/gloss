@@ -708,6 +708,16 @@ function selectSessionWords(tx: DatabaseSync, learnerId: string, now: Date, limi
     return picked;
 }
 
+// The words the daily choice ranks, as a session would see them: saved
+// expressions materialised and own-use counters synchronised. It neither
+// replenishes starter words nor reserves anything. Call inside a write
+// transaction, because materialising and synchronising may update rows.
+export function readWordsForDailyChoice(tx: DatabaseSync, learnerId: string, now: Date): StoredWord[] {
+  if (!learnerId) throw new TypeError("A learner id is required");
+  materializeSavedWords(tx, learnerId, now);
+  return syncRealUse(tx, learnerId, readWords(tx, learnerId, now), now);
+}
+
 function findWord(
   db: DatabaseSync,
   learnerId: string,

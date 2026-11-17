@@ -91,7 +91,7 @@ describe("word engine migrations", () => {
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'word_%' ORDER BY name")
       .all()
       .map((row) => String(row.name));
-    expect(tables).toEqual(["word_check_entries", "word_practice_events", "word_progress"]);
+    expect(tables).toEqual(["word_check_entries", "word_practice_events", "word_progress", "word_use_events"]);
     const columns = temp.db
       .prepare("PRAGMA table_info(word_progress)")
       .all()
@@ -143,6 +143,7 @@ describe("word engine migrations", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
       ]);
       expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toMatchObject(before as object);
       expect(db.prepare("SELECT source_sentence FROM expressions WHERE id = 'expression'").get())
@@ -212,6 +213,7 @@ describe("word engine migrations", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
       ]);
       const picked = pickSessionWords("old", 8, { db, now: NOW });
       expect(picked.some((word) => word.expressionId === "expression")).toBe(false);

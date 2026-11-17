@@ -34,6 +34,8 @@ describe("openDatabase", () => {
         "attempts",
         "budget_dispatches",
         "check_runs",
+        "daily_word_days",
+        "daily_words",
         "detect_runs",
         "evaluations",
         "evidence_events",
@@ -61,6 +63,7 @@ describe("openDatabase", () => {
         "suggestions",
         "usage_reservations",
         "word_check_entries",
+        "word_use_events",
         "word_practice_events",
         "word_progress",
       ].sort(),
@@ -94,6 +97,7 @@ describe("openDatabase", () => {
       "0022_practice_output_claims.sql",
       "0023_practice_translations.sql",
       "0024_capture_sentence.sql",
+      "0025_words_of_the_day.sql",
     ]);
     const again = openDatabase(temp.path);
     expect(migrate(again)).toEqual([]);
@@ -117,6 +121,7 @@ describe("openDatabase", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
       ]);
       expect(db.prepare("SELECT * FROM guest_enrollments").get()).toEqual({
         id: "old-guest", ip_hash: "network-hash", created_at: "2026-11-04T12:00:00.000Z", source: "web",
@@ -178,6 +183,7 @@ describe("openDatabase", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
       ]);
       expect(db.prepare("SELECT * FROM evidence_events WHERE id = 'old'").get()).toEqual({ ...before, document_id: null });
       db.exec(`INSERT INTO evidence_events (id, learner_id, expression_id, kind, document_id, created_at)
@@ -243,6 +249,7 @@ describe("openDatabase", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
       ]);
       const learnerColumnsAfter = db.prepare("PRAGMA table_info(learners)").all() as { name: string }[];
       expect(learnerColumnsAfter.slice(0, learnerColumnsBefore.length)).toEqual(learnerColumnsBefore);
@@ -346,6 +353,7 @@ describe("openDatabase", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
       ]);
 
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'run-old'").get() as Record<string, unknown>;
@@ -449,6 +457,7 @@ describe("openDatabase", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
       ]);
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'pre-routing-run'").get() as Record<string, unknown>;
       expect(row).toMatchObject({
