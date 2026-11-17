@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { crc32, inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { buildExtensionPackage } from "../extension/packaging/build";
+import { buildExtensionPackage, packageManifest } from "../extension/packaging/build";
 import {
   checkVersion,
   createZip,
@@ -58,6 +58,18 @@ describe("extension store package", () => {
     expect(store.host_permissions).toEqual(manifest.host_permissions);
     expect(store.content_scripts).toEqual(manifest.content_scripts);
     expect(manifest).toHaveProperty("browser_specific_settings");
+  });
+
+  it("adds a stable local ID key only to the fixed-output build", () => {
+    const storeBuild = packageManifest(manifest, false);
+    const fixedBuild = packageManifest(manifest, false, true);
+    const repeatedFixedBuild = packageManifest(manifest, false, true);
+
+    expect(storeBuild).not.toHaveProperty("key");
+    expect(fixedBuild.key).toBeTruthy();
+    expect(repeatedFixedBuild.key).toBe(fixedBuild.key);
+    expect(fixedBuild.permissions).toEqual(storeBuild.permissions);
+    expect(fixedBuild.host_permissions).toEqual(storeBuild.host_permissions);
   });
 
   it("fits the store's summary limit and version format", () => {

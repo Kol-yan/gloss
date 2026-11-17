@@ -11,6 +11,9 @@ const SOURCE_EXTENSION = path.join(ROOT, "extension");
 const HARPER_DIST = path.join(ROOT, "node_modules/harper.js/dist");
 const PUBLIC_FILES = new Set([".js", ".mjs", ".html", ".css", ".json", ".png", ".svg"]);
 const REPLACE_OUTPUT_DIRECTORY = path.join(path.parse(ROOT).root, "Volumes", "ExtSSD", "Projects", "Gloss", "tmp", "gloss-extension");
+// A public key fixes Chromium's unpacked local ID. It is added only to the
+// owner-approved fixed-output build; the store package keeps its source manifest.
+const FIXED_OUTPUT_EXTENSION_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA57uKGxGh18/lHbuwERAH4GO/vKnbdkOPTdej663X5AeXYFVNtvRiJe3/rdQx3VztvbVzabj1amhOW10Gjfr7B57gJ8jggjBoulG5ZlWx4eioFCiPq27+O7f+foRzWX7y0BE7mJPMnAMc2Qh0F/tqkrB1QF6MBkcpdeTdlqIGJXPV90ZmtFEG4cJXgP87Vw8rOKee/2LdLosKdKDNZksiHtc5O/t0Fb2CpMzyh2QA7HAp25FUBxkoIhiPtQYFs7x9JjzqSciMe/HxLsk6lWrLB+y128XhL2GRwyuwfcdPebrTgIJVqCWSjD9/AtFnpLopnVTD101nWF+AfZ28xToXRQIDAQAB";
 
 export type BuildPackageOptions = { outputDirectory?: string; replaceFixedOutput?: boolean; testHarness?: boolean; testRuntime?: boolean };
 
@@ -97,8 +100,9 @@ async function copyRuntimeFiles(source: string, destination: string): Promise<vo
   }
 }
 
-function packageManifest(source: Record<string, unknown>, testHarness: boolean) {
+export function packageManifest(source: Record<string, unknown>, testHarness: boolean, fixedOutput = false) {
   const manifest = storeManifest(source) as Record<string, unknown>;
+  if (fixedOutput) manifest.key = FIXED_OUTPUT_EXTENSION_KEY;
   const contentScripts = manifest.content_scripts as { js?: string[] }[];
   if (contentScripts?.[0]) {
     const scripts = contentScripts[0].js ?? [];
@@ -117,7 +121,11 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
 
   await copyRuntimeFiles(SOURCE_EXTENSION, outputDirectory);
   const rawManifest = JSON.parse(await readFile(path.join(SOURCE_EXTENSION, "manifest.json"), "utf8")) as Record<string, unknown>;
-  const manifest = packageManifest(rawManifest, Boolean(options.testHarness));
+  const manifest = packageManifest(
+    rawManifest,
+    Boolean(options.testHarness),
+    options.replaceFixedOutput === true,
+  );
   manifest.version = checkVersion(manifest.version);
   await writeFile(path.join(outputDirectory, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 
