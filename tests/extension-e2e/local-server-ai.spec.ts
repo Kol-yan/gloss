@@ -605,7 +605,7 @@ test("persists the local server address and applies a server AI suggestion with 
       const analyzed = fieldPageProofreads()[0];
       expect(analyzed.serviceWorker, "AI analysis must come from the extension service worker").toBe(true);
 
-      await clickAxNode(cdp, "button", (name) => name === "Apply");
+      await clickAxNode(cdp, "button", (name) => name === "Replace recieve with receive");
       if (field.kind === "contenteditable") {
         await expect(page.locator(field.selector)).toHaveText(field.corrected);
       } else {

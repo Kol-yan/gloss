@@ -1,7 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type CDPSession, type Page } from "@playwright/test";
 import { startHarness, type Harness } from "./harness";
 
 type Underline = { left: number; top: number; width: number; height: number };
+type CdpDomNode = { nodeName?: string; backendNodeId?: number; attributes?: string[]; children?: CdpDomNode[]; shadowRoots?: CdpDomNode[] };
 const undoShortcut = process.platform === "darwin" ? "Meta+z" : "Control+z";
 
 let harness: Harness;
@@ -29,13 +30,73 @@ async function fillAndCheck(page: Page, selector: string, text: string): Promise
   await expect.poll(() => proofreadsFor(text), { timeout: 10_000 }).toBeGreaterThan(before);
 }
 
-async function hoverFirstUnderline(page: Page): Promise<void> {
-  const line = page.locator("gloss-ui .line").first();
-  await expect(line).toBeVisible();
-  const box = await line.boundingBox();
-  if (!box) throw new Error("Underline has no viewport box");
-  await page.mouse.move(box.x + Math.max(1, box.width / 2), box.y + 1);
-  await expect(page.getByRole("button", { name: "Apply" })).toBeVisible();
+async function hoverFirstUnderline(
+  page: Page,
+  selector = "#rich",
+  insertionAtEnd = false,
+  buttonName = "Replace goed with good",
+): Promise<void> {
+  await page.locator(selector).scrollIntoViewIfNeeded();
+  const boxes = selector === "#rich"
+    ? await expectedRichUnderline(page)
+    : await expectedGridUnderline(page, selector, insertionAtEnd ? "home" : "goed");
+  const box = boxes[0];
+  if (!box) throw new Error(`Could not map the expected underline for ${selector}`);
+  const expectedLeft = insertionAtEnd ? box.left + box.width : box.left;
+  const cdp = await harness.context.newCDPSession(page);
+  let observed: Underline[] = [];
+  let targetLine: Underline | undefined;
+  try {
+    await expect.poll(async () => {
+      observed = await underlineBoxes(cdp);
+      targetLine = observed.find((line) => (selector === "#unicode" || Math.abs(line.left - expectedLeft) <= 2)
+        && Math.abs(line.top - box.top) <= 2);
+      return Boolean(targetLine);
+    }, { timeout: 5_000 }).toBe(true);
+  } catch (error) {
+    throw new Error(`No rendered underline for ${selector} at ${expectedLeft}, ${box.top}; observed ${JSON.stringify(observed)}`, { cause: error });
+  } finally {
+    await cdp.detach();
+  }
+  if (!targetLine) throw new Error(`No target underline was found for ${selector}`);
+  const x = targetLine.left + (insertionAtEnd ? 0 : targetLine.width / 2);
+  await page.mouse.move(x, targetLine.top + targetLine.height / 2);
+  await expect(page.getByRole("button", { name: buttonName })).toBeVisible();
+}
+
+async function underlineBoxes(cdp: CDPSession): Promise<Underline[]> {
+  const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpDomNode };
+  const nodes = [root];
+  let host: CdpDomNode | undefined;
+  while (nodes.length) {
+    const node = nodes.pop();
+    if (!node) continue;
+    if (node.nodeName === "GLOSS-UI") { host = node; break; }
+    nodes.push(...(node.children ?? []), ...(node.shadowRoots ?? []));
+  }
+  if (!host) return [];
+  nodes.splice(0, nodes.length, ...(host.shadowRoots ?? []));
+  const boxes: Underline[] = [];
+  while (nodes.length) {
+    const node = nodes.pop();
+    if (!node) continue;
+    const attributes = node.attributes ?? [];
+    const classIndex = attributes.indexOf("class");
+    if (node.backendNodeId && classIndex >= 0 && attributes[classIndex + 1]?.split(/\s+/u).includes("line")) {
+      try {
+        const result = await cdp.send("DOM.getBoxModel", { backendNodeId: node.backendNodeId }) as {
+          model: { border: number[] };
+        };
+        const xs = result.model.border.filter((_, index) => index % 2 === 0);
+        const ys = result.model.border.filter((_, index) => index % 2 === 1);
+        const left = Math.min(...xs);
+        const top = Math.min(...ys);
+        boxes.push({ left, top, width: Math.max(...xs) - left, height: Math.max(...ys) - top });
+      } catch { /* A mark can be replaced while the checker updates it. */ }
+    }
+    nodes.push(...(node.children ?? []), ...(node.shadowRoots ?? []));
+  }
+  return boxes;
 }
 
 // The plain-field oracle uses the fixture's fixed-width text grid. It measures
@@ -266,8 +327,9 @@ test("applies one suggestion, supports zero-width insertion, Unicode offsets, an
     await fillAndCheck(page, item.selector, item.text);
     const beforeAccepted = harness.apiRequests.filter((request) => request.path.startsWith("/api/suggestions/")
       && (request.body as { decision?: string } | null)?.decision === "accepted").length;
-    await hoverFirstUnderline(page);
-    await page.getByRole("button", { name: "Apply" }).click();
+    const actionName = item.selector === "#insert" ? "Insert ," : "Replace goed with good";
+    await hoverFirstUnderline(page, item.selector, item.selector === "#insert", actionName);
+    await page.getByRole("button", { name: actionName }).click();
     await expect(page.locator(item.selector)).toHaveValue(item.expected);
     await expect.poll(() => harness.apiRequests.filter((request) => request.path.startsWith("/api/suggestions/")
       && (request.body as { decision?: string } | null)?.decision === "accepted").length).toBeGreaterThan(beforeAccepted);
@@ -288,7 +350,7 @@ test("snapshots rich text across inline nodes and preserves native Apply/Undo", 
   await expect.poll(() => proofreadsFor("I goed home."), { timeout: 10_000 }).toBeGreaterThan(0);
   await expectGeometry(page, await expectedRichUnderline(page), "contenteditable DOM Range");
   await hoverFirstUnderline(page);
-  await page.getByRole("button", { name: "Apply" }).click();
+  await page.getByRole("button", { name: "Replace goed with good" }).click();
   await expect(rich).toHaveText("I good home.");
   await expect.poll(() => harness.apiRequests.some((request) => request.path.startsWith("/api/suggestions/")
     && (request.body as { decision?: string } | null)?.decision === "accepted")).toBe(true);
@@ -323,7 +385,7 @@ test("rejects a delayed controlled-editor rollback without an accepted decision"
     }, { once: true });
   });
   await hoverFirstUnderline(page);
-  await page.getByRole("button", { name: "Apply" }).click();
+  await page.getByRole("button", { name: "Replace goed with good" }).click();
   await expect(rich).toHaveText("I goed home.");
   await page.waitForTimeout(220);
   expect(harness.apiRequests.some((request) => request.path.startsWith("/api/suggestions/")

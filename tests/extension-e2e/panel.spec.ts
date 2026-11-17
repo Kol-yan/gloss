@@ -1,13 +1,14 @@
-import { chromium, expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { chromium, expect, test, type BrowserContext, type CDPSession, type Locator, type Page } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { startHarness, type ApiRequest, type ApiResponse, type Harness } from "./harness";
+import { startHarness, type ApiRequest, type ApiResponse, type Harness, type HarnessOptions } from "./harness";
 
 type Responder = (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
 type SuggestionResponse = { textHash: string; suggestions: Array<Record<string, unknown>> };
+type CdpDomNode = { nodeName?: string; backendNodeId?: number; attributes?: string[]; children?: CdpDomNode[]; shadowRoots?: CdpDomNode[] };
 type FocusRefreshWindow = Window & { __closeControlClicks: number; __panelFocusRefreshes: number; __panelFocusTestArmed: boolean };
 
 const FOCUS_REFRESH_FIXTURE = `<!doctype html>
@@ -51,6 +52,7 @@ let packageParent = "";
 let productionPackage = "";
 let diagnosticPackage = "";
 let screenshotDirectory = "";
+let cScreenshotDirectory = "";
 let harness: Harness | null = null;
 let responder: Responder = () => undefined;
 
@@ -137,16 +139,20 @@ async function runExtensionPackage(): Promise<{ parent: string; production: stri
       if (!source.includes('mode: "closed"')) throw new Error(`Closed shadow root not found in ${relative}`);
       let diagnosticSource = source.replaceAll('mode: "closed"', 'mode: "open"');
       if (relative === "content/panel.js") {
-        diagnosticSource = diagnosticSource.replace(
-          "return Boolean(host && node === host);",
-          "return Boolean(host && (node === host || shadow?.contains(node)));",
-        );
+        if (!diagnosticSource.includes("shadow?.contains(node)")) {
+          diagnosticSource = diagnosticSource.replace(
+            "return Boolean(host && node === host);",
+            "return Boolean(host && (node === host || shadow?.contains(node)));",
+          );
+        }
         if (!diagnosticSource.includes("shadow?.contains(node)")) throw new Error("Panel test copy could not preserve host event ownership");
       } else {
-        diagnosticSource = diagnosticSource.replace(
-          "isOwnNode: (node) => node === host,",
-          "isOwnNode: (node) => node === host || shadow?.contains(node),",
-        );
+        if (!diagnosticSource.includes("isOwnNode: (node) => node === host || shadow?.contains(node),")) {
+          diagnosticSource = diagnosticSource.replace(
+            "isOwnNode: (node) => node === host,",
+            "isOwnNode: (node) => node === host || shadow?.contains(node),",
+          );
+        }
         if (!diagnosticSource.includes("isOwnNode: (node) => node === host || shadow?.contains(node),")) {
           throw new Error("UI test copy could not preserve host event ownership");
         }
@@ -177,12 +183,14 @@ async function startPanelHarness(
   rootMode: "diagnostic" | "production" = "diagnostic",
   fixtureHtml?: string,
   userDataDir?: string,
+  browserOptions: Pick<HarnessOptions, "viewport" | "hasTouch"> = {},
 ): Promise<Harness> {
   responder = () => undefined;
   harness = await startHarness({
     extensionPath: rootMode === "diagnostic" ? diagnosticPackage : productionPackage,
     fixtureHtml,
     userDataDir,
+    ...browserOptions,
     onApiRequest: async (request) => (await responder(request)) ?? defaultPanelApi(request),
   });
   return harness;
@@ -194,6 +202,17 @@ async function hoverFirstSpellingUnderline(page: Page): Promise<void> {
   const box = await line.boundingBox();
   if (!box) throw new Error("Spelling underline has no viewport box");
   await page.mouse.move(box.x + Math.max(1, box.width / 2), box.y + 1);
+}
+
+async function revealPanelFinding(page: Page, buttonName: string): Promise<void> {
+  const button = page.getByRole("button", { name: buttonName });
+  const original = buttonName.startsWith("Add ")
+    ? buttonName.slice("Add ".length).replace(/ to dictionary$/u, "")
+    : buttonName.slice(buttonName.lastIndexOf("for ") + "for ".length);
+  const row = page.getByRole("listitem").filter({ hasText: original }).first();
+  await expect(row).toBeVisible();
+  await row.hover();
+  await expect(button).toBeVisible();
 }
 
 function expectNoExternalRequests(instance: Harness): void {
@@ -297,6 +316,234 @@ async function stableMouseTarget(page: Page, locator: Locator): Promise<{ x: num
   throw new Error("Control never reached a stable mouse target");
 }
 
+type AxNode = {
+  role?: { value?: string };
+  name?: { value?: string };
+  backendDOMNodeId?: number;
+  ignored?: boolean;
+  properties?: Array<{ name?: string; value?: { value?: unknown } }>;
+};
+type ViewBox = { x: number; y: number; width: number; height: number };
+
+async function accessibilityNodes(cdp: CDPSession): Promise<AxNode[]> {
+  await cdp.send("Accessibility.enable");
+  const result = await cdp.send("Accessibility.getFullAXTree") as { nodes: AxNode[] };
+  return result.nodes.filter((node) => node.ignored !== true);
+}
+
+async function axBox(
+  cdp: CDPSession,
+  role: string,
+  matchesName: (name: string) => boolean,
+): Promise<ViewBox> {
+  let lastError = "Accessible target was not found";
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const node = (await accessibilityNodes(cdp)).find((candidate) => candidate.role?.value === role
+      && matchesName(candidate.name?.value ?? ""));
+    if (!node) {
+      lastError = `Accessible ${role} target was not found`;
+    } else {
+      try {
+        return await boxForAxNode(cdp, node);
+      } catch (error) {
+        lastError = String(error);
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error(`Could not measure accessible ${role} target: ${lastError}`);
+}
+
+async function boxForAxNode(cdp: CDPSession, node: AxNode): Promise<ViewBox> {
+  if (!node.backendDOMNodeId) throw new Error(`Accessible ${node.role?.value ?? "node"} has no backend DOM id`);
+  const result = await cdp.send("DOM.getBoxModel", { backendNodeId: node.backendDOMNodeId }) as { model: { border: number[] } };
+  const xs = result.model.border.filter((_, index) => index % 2 === 0);
+  const ys = result.model.border.filter((_, index) => index % 2 === 1);
+  const left = Math.min(...xs);
+  const top = Math.min(...ys);
+  return { x: left, y: top, width: Math.max(...xs) - left, height: Math.max(...ys) - top };
+}
+
+async function axBoxes(
+  cdp: CDPSession,
+  role: string,
+  matchesName: (name: string) => boolean,
+): Promise<ViewBox[]> {
+  let lastTarget = "";
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const nodes = (await accessibilityNodes(cdp)).filter((candidate) => candidate.role?.value === role
+      && matchesName(candidate.name?.value ?? ""));
+    const boxes: ViewBox[] = [];
+    let retry = false;
+    for (const node of nodes) {
+      try {
+        boxes.push(await boxForAxNode(cdp, node));
+      } catch {
+        lastTarget = `${role} ${node.name?.value ?? "(unnamed)"} backend ${node.backendDOMNodeId ?? "missing"}`;
+        retry = true;
+        break;
+      }
+    }
+    if (!retry) return boxes;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  throw new Error(`Could not measure accessible bounds for ${lastTarget}`);
+}
+
+async function axBoxesByAttribute(
+  cdp: CDPSession,
+  role: string,
+  attribute: string,
+  value: string,
+): Promise<ViewBox[]> {
+  let last: ViewBox[] = [];
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const nodes = (await accessibilityNodes(cdp)).filter((node) => node.role?.value === role && node.backendDOMNodeId);
+    const boxes: ViewBox[] = [];
+    let retry = false;
+    for (const node of nodes) {
+      try {
+        const described = await cdp.send("DOM.describeNode", { backendNodeId: node.backendDOMNodeId }) as {
+          node?: { attributes?: string[] };
+        };
+        const attributes = described.node?.attributes ?? [];
+        const index = attributes.indexOf(attribute);
+        if (index >= 0 && attributes[index + 1] === value) boxes.push(await boxForAxNode(cdp, node));
+      } catch {
+        retry = true;
+        break;
+      }
+    }
+    if (!retry) return boxes;
+    last = boxes;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return last;
+}
+
+async function mouseClickAx(
+  page: Page,
+  cdp: CDPSession,
+  role: string,
+  matchesName: (name: string) => boolean,
+): Promise<void> {
+  const box = await axBox(cdp, role, matchesName);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
+async function focusAx(cdp: CDPSession, role: string, matchesName: (name: string) => boolean): Promise<void> {
+  const node = (await accessibilityNodes(cdp)).find((candidate) => candidate.role?.value === role
+    && matchesName(candidate.name?.value ?? "") && candidate.backendDOMNodeId);
+  if (!node?.backendDOMNodeId) throw new Error(`Could not find ${role} control to focus`);
+  await cdp.send("DOM.focus", { backendNodeId: node.backendDOMNodeId });
+}
+
+async function firstUnderlineBox(cdp: CDPSession): Promise<ViewBox> {
+  const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpDomNode };
+  const nodes = [root];
+  let host: CdpDomNode | undefined;
+  while (nodes.length) {
+    const node = nodes.pop();
+    if (!node) continue;
+    if (node.nodeName === "GLOSS-UI") { host = node; break; }
+    nodes.push(...(node.children ?? []), ...(node.shadowRoots ?? []));
+  }
+  if (!host) throw new Error("The extension underline host was not found in Chromium's DOM tree");
+  nodes.splice(0, nodes.length, ...(host.shadowRoots ?? []));
+  const boxes: ViewBox[] = [];
+  while (nodes.length) {
+    const node = nodes.pop();
+    if (!node) continue;
+    const attributes = node.attributes ?? [];
+    const index = attributes.indexOf("class");
+    if (node.backendNodeId && index >= 0 && attributes[index + 1]?.split(/\s+/u).includes("line")) {
+      try { boxes.push(await boxForAxNode(cdp, { backendDOMNodeId: node.backendNodeId })); }
+      catch { /* A line can be replaced while the checker updates it. */ }
+    }
+    nodes.push(...(node.children ?? []), ...(node.shadowRoots ?? []));
+  }
+  const first = boxes.sort((a, b) => a.y - b.y || a.x - b.x)[0];
+  if (!first) throw new Error("No extension underline was found in the closed UI shadow root");
+  return first;
+}
+
+async function moveMouseToAx(
+  page: Page,
+  cdp: CDPSession,
+  role: string,
+  matchesName: (name: string) => boolean,
+): Promise<ViewBox> {
+  const box = await axBox(cdp, role, matchesName);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  return box;
+}
+
+async function clickPanelTabByMouse(page: Page, cdp: CDPSession, tab: "Checks" | "AI" | "Learning"): Promise<void> {
+  await mouseClickAx(page, cdp, "tab", (name) => name === tab || name.startsWith(`${tab} `));
+  await expect.poll(async () => {
+    const node = (await accessibilityNodes(cdp)).find((candidate) => candidate.role?.value === "tab"
+      && (candidate.name?.value === tab || candidate.name?.value?.startsWith(`${tab} `))
+      && candidate.backendDOMNodeId);
+    if (!node?.backendDOMNodeId) return false;
+    const described = await cdp.send("DOM.describeNode", { backendNodeId: node.backendDOMNodeId }) as {
+      node?: { attributes?: string[] };
+    };
+    const attributes = described.node?.attributes ?? [];
+    const index = attributes.indexOf("aria-selected");
+    return index >= 0 && attributes[index + 1] === "true";
+  }, { timeout: 5_000 }).toBe(true);
+}
+
+async function expectAx(
+  cdp: CDPSession,
+  role: string,
+  matchesName: (name: string) => boolean,
+  count = true,
+): Promise<void> {
+  await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) => node.role?.value === role
+    && matchesName(node.name?.value ?? "")), { timeout: 10_000 }).toBe(count);
+}
+
+async function expectFocusedAx(
+  cdp: CDPSession,
+  role: string,
+  matchesName: (name: string) => boolean,
+): Promise<void> {
+  await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) => node.role?.value === role
+    && matchesName(node.name?.value ?? "")
+    && node.properties?.some((property) => property.name === "focused" && property.value?.value === true)),
+  { timeout: 10_000 }).toBe(true);
+}
+
+async function openCardAtText(page: Page, selector: string, text: string): Promise<void> {
+  const field = page.locator(selector);
+  await field.focus();
+  await field.evaluate((element, target) => {
+    if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) throw new Error("Expected a text field");
+    const at = element.value.indexOf(target);
+    if (at < 0) throw new Error(`Text not found in field: ${target}`);
+    element.setSelectionRange(at + 1, at + 1);
+  }, text);
+  await page.keyboard.press("Alt+Enter");
+}
+
+async function openPanelWithMouse(page: Page, selector: string): Promise<void> {
+  await page.locator(selector).focus();
+  const field = await page.locator(selector).boundingBox();
+  const viewport = page.viewportSize();
+  if (!field || !viewport) throw new Error("The field or viewport has no bounds");
+  const margin = 8;
+  const left = Math.max(margin, Math.min(field.x + field.width - 34, viewport.width - 42));
+  let top = field.height < 38 ? field.y + field.height + 4 : field.y + field.height - 34;
+  if (top + 34 > viewport.height - margin) top = field.y - 38;
+  top = Math.max(margin, Math.min(top, viewport.height - 42));
+  await page.mouse.click(left + 17, top + 17);
+}
+
+async function captureC(page: Page, name: string): Promise<Buffer> {
+  return page.screenshot({ path: path.join(cScreenshotDirectory, `C-${name}.png`) });
+}
+
 async function selectTab(page: Page, tab: "Checks" | "AI" | "Learning"): Promise<void> {
   const target = page.getByRole("tab", { name: tab });
   await target.click();
@@ -342,11 +589,11 @@ async function expectAssistedEvidenceAfterApplyUndo(waitForApplyCommit: boolean)
 
   await openPanel(page, "#apply");
   await selectTab(page, "AI");
-  await expect(page.getByRole("button", { name: "Apply" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Replace goed with good" })).toBeVisible();
   const firstValue = await field.inputValue();
-  await page.getByRole("button", { name: "Apply" }).click();
+  await page.getByRole("button", { name: "Replace goed with good" }).click();
   await expect(field).toHaveValue(firstValue.replace("goed", "good"));
-  if (waitForApplyCommit) await expect(page.getByRole("button", { name: "Apply" })).toHaveCount(0);
+  if (waitForApplyCommit) await expect(page.getByRole("button", { name: "Replace goed with good" })).toHaveCount(0);
   await field.press(UNDO_SHORTCUT);
   await expect(field).toHaveValue(firstValue);
   await typeAtEnd(page, "#apply", " I also used goed and trulytyped.");
@@ -402,6 +649,10 @@ test.beforeAll(async () => {
     ? path.resolve(process.env.GLOSS_E5_SCREENSHOT_DIR)
     : await mkdtemp(path.join(tmpdir(), "gloss-e5-panel-screenshots-"));
   await mkdir(screenshotDirectory, { recursive: true });
+  cScreenshotDirectory = process.env.GLOSS_WAVE11_C_SCREENSHOTS_DIR?.trim()
+    ? path.resolve(process.env.GLOSS_WAVE11_C_SCREENSHOTS_DIR)
+    : screenshotDirectory;
+  await mkdir(cScreenshotDirectory, { recursive: true });
 });
 
 test.afterAll(async () => {
@@ -432,20 +683,21 @@ test("checks spelling with no signed-in session, applies a candidate, and keeps 
 
     await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(4);
     await hoverFirstSpellingUnderline(page);
-    await expect(page.getByRole("button", { name: "Apply something" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" })).toBeVisible();
     await page.screenshot({ path: path.join(screenshotDirectory, "extension-spelling-card-local.png") });
     await page.getByRole("button", { name: "Add somthing to dictionary" }).click();
-    await expect(page.getByRole("button", { name: "Apply something" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Replace somthing with something" })).toHaveCount(0);
     await expect(page.locator("gloss-ui .line")).toHaveCount(3);
     await hoverFirstSpellingUnderline(page);
-    await expect(page.getByRole("button", { name: "Apply word" })).toBeVisible();
-    await page.getByRole("button", { name: "Apply word" }).click();
+    await expect(page.getByRole("button", { name: "Replace wrd with word" })).toBeVisible();
+    await page.getByRole("button", { name: "Replace wrd with word" }).click();
     await expect(field).toHaveValue("I'm writing somthing _ word wrongly wrtten w mstakes");
 
     await openPanel(page, "#apply");
-    await expect(page.getByRole("button", { name: "Apply written" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Apply mistakes" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Replace wrtten with written" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Replace mstakes with mistakes" })).toBeVisible();
     await page.screenshot({ path: path.join(screenshotDirectory, "extension-spelling-panel.png") });
+    await revealPanelFinding(page, "Add wrtten to dictionary");
     await page.getByRole("button", { name: "Add wrtten to dictionary" }).click();
     await expect(page.locator("gloss-ui .toast")).toContainText("Added wrtten to your personal dictionary.");
     await expect.poll(async () => first?.worker.evaluate(async () => {
@@ -533,7 +785,7 @@ test("refreshes repeated spelling suggestions in open fields when dictionary wor
   await expect.poll(() => otherSite.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(2);
 
   await openPanel(page, "#apply");
-  await expect(page.getByRole("button", { name: "Add wrtten to dictionary" })).toBeVisible();
+  await revealPanelFinding(page, "Add wrtten to dictionary");
   await page.getByRole("button", { name: "Add wrtten to dictionary" }).click();
   await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(2);
   await expect.poll(() => otherSite.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(1);
@@ -560,8 +812,8 @@ test("checks rich text spelling locally with no signed-in session", async () => 
 
   await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBeGreaterThan(0);
   await hoverFirstSpellingUnderline(page);
-  await expect(page.getByRole("button", { name: "Apply something" })).toBeVisible();
-  await page.getByRole("button", { name: "Apply something" }).click();
+  await expect(page.getByRole("button", { name: "Replace somthing with something" })).toBeVisible();
+  await page.getByRole("button", { name: "Replace somthing with something" }).click();
   await expect(rich).toHaveText("I typed something in rich text.");
   expect(modelRequests()).toEqual([]);
   expect(instance.apiRequests.some((request) => request.path === "/api/proofread" || request.path === "/api/detect")).toBe(false);
@@ -655,7 +907,7 @@ test("caps total Learning cards at two and keeps remote suggestions ahead of loc
   await selectTab(page, "Learning");
 
   const learningPanel = page.getByRole("tabpanel", { name: "Learning suggestions" });
-  const cards = learningPanel.locator("article.item");
+  const cards = learningPanel.getByRole("listitem");
   await expect.poll(() => countRequests("/api/learning"), { timeout: 10_000 }).toBeGreaterThan(0);
   await expect.poll(() => cards.count(), { timeout: 10_000 }).toBe(2);
   await expect(learningPanel.getByText(/remote guidance/)).toBeVisible();
@@ -717,6 +969,11 @@ test("keeps a ready document local, opens AI on demand, preserves keyboard navig
     const aiTab = page.getByRole("tab", { name: "AI" });
     await aiTab.focus();
     held.resolve(proofreadResult("I goed.", "large document"));
+    const aiFinding = page.getByRole("listitem").filter({ hasText: "I goed." }).first();
+    await expect(aiFinding).toBeVisible();
+    const aiFindingBox = await aiFinding.boundingBox();
+    if (!aiFindingBox) throw new Error("The AI finding has no viewport box");
+    await page.mouse.move(aiFindingBox.x + aiFindingBox.width / 2, aiFindingBox.y + aiFindingBox.height / 2);
     await expect(page.getByRole("dialog").getByText("Correction for large document.")).toBeVisible();
     await page.waitForTimeout(120);
     const tabFocusAfterModelRender = await focusedPanelTab(page);
@@ -808,20 +1065,21 @@ test("isolates Dismiss and native Apply/Undo across two fields", async () => {
 
   await openPanel(page, "#apply");
   await selectTab(page, "AI");
-  await expect(page.getByRole("button", { name: "Dismiss" })).toBeVisible();
-  await page.getByRole("button", { name: "Dismiss" }).click();
+  await revealPanelFinding(page, "Dismiss suggestion for goed");
+  await page.getByRole("button", { name: "Dismiss suggestion for goed" }).click();
   await expect(page.getByRole("dialog").getByText("Correction for writing.")).toHaveCount(0);
 
   await typeAtEnd(page, "#insert", "goed second.");
   await expect.poll(() => detectCountFor("You goed second."), { timeout: 10_000 }).toBeGreaterThan(0);
   await selectTab(page, "AI");
+  await page.getByRole("button", { name: "Replace goed with good" }).focus();
   await expect(page.getByRole("dialog").getByText("Correction for writing.")).toBeVisible();
   const second = page.locator("#insert");
-  await expect(page.getByRole("button", { name: "Apply" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Replace goed with good" })).toBeVisible();
   const secondBefore = await second.inputValue();
-  await page.getByRole("button", { name: "Apply" }).click();
+  await page.getByRole("button", { name: "Replace goed with good" }).click();
   await expect(second).toHaveValue(secondBefore.replace("goed", "good"));
-  await expect(page.getByRole("button", { name: "Apply" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Replace goed with good" })).toHaveCount(0);
   await second.press(UNDO_SHORTCUT);
   await expect(second).toHaveValue(secondBefore);
   expect(await page.locator("#apply").inputValue()).toBe("I goed first.");
@@ -856,11 +1114,16 @@ test("closing AI cancels its queued follow-up and a late result stays with its f
   await expect.poll(() => detectCountFor("You goed other."), { timeout: 10_000 }).toBeGreaterThan(0);
   await openPanel(page, "#insert");
   await selectTab(page, "AI");
+  await expect.poll(() => proofreadTexts(), { timeout: 10_000 }).toEqual(["I goed first.", "You goed other."]);
+  const secondCorrection = page.getByRole("button", { name: "Replace goed with fine" });
+  await expect(secondCorrection).toBeVisible();
+  await secondCorrection.focus();
   await expect(page.getByRole("dialog").getByText("Correction for the other field.")).toBeVisible();
   expect(await proofreadTexts()).toEqual(["I goed first.", "You goed other."]);
 
   firstReply.resolve(proofreadResult("I goed first.", "first field"));
   await page.waitForTimeout(300);
+  await secondCorrection.focus();
   await expect(page.getByRole("dialog").getByText("Correction for the other field.")).toBeVisible();
   await expect(page.getByRole("dialog").getByText("Correction for first field.")).toHaveCount(0);
   expect(await proofreadTexts()).toEqual(["I goed first.", "You goed other."]);
@@ -935,7 +1198,8 @@ test("loads the packaged extension on Google Translate and types the approved sp
         await page.mouse.move(target.x, target.y);
         await expect.poll(async () => {
           const nodes = await snapshot();
-          return nodes.some((node) => node.role?.value === "button" && node.name?.value === `Apply ${candidate}`);
+          return nodes.some((node) => node.role?.value === "button"
+            && node.name?.value === `Replace ${word} with ${candidate}`);
         }, { timeout: 15_000 }).toBe(true);
       };
       await hoverWord("somthing", "something");
@@ -943,7 +1207,9 @@ test("loads the packaged extension on Google Translate and types the approved sp
         node.role?.value === "dialog" && node.name?.value === "Writing suggestion"), { timeout: 15_000 }).toBe(true);
       const nodes = await snapshot();
       const buttonNames = nodes.filter((node) => node.role?.value === "button").map((node) => node.name?.value);
-      expect(buttonNames).toEqual(expect.arrayContaining(["Apply something", "Add somthing to dictionary", "Dismiss"]));
+      expect(buttonNames).toEqual(expect.arrayContaining([
+        "Replace somthing with something", "Add somthing to dictionary", "Dismiss suggestion for somthing",
+      ]));
       await page.screenshot({ path: path.join(screenshotDirectory, "extension-spelling-card-google-translate.png") });
       await hoverWord("wrd", "word");
       await hoverWord("wrtten", "written");
@@ -996,5 +1262,253 @@ test("opens the packaged closed-shadow panel without test hooks", async () => {
   expect(countRequests("/api/detect")).toBe(0);
   expect(countRequests("/api/learning")).toBe(0);
   expect(countRequests("/api/expressions/writing")).toBe(0);
+  expectNoExternalRequests(instance);
+});
+
+test("captures the compact card and panel in both themes and at desktop and phone widths", async () => {
+  const instance = await startPanelHarness("production", undefined, undefined, {
+    viewport: { width: 1440, height: 960 },
+  });
+  harness = instance;
+  const page = instance.page;
+  await page.addStyleTag({ content: "#apply:focus { outline: none !important; }" });
+  responder = (request) => {
+    if (request.path !== "/api/learning") return undefined;
+    const text = textOf(request.body);
+    const start = text.indexOf("goed");
+    return { body: { suggestions: start < 0 ? [] : [{
+      id: "c-learning-rewrite",
+      category: "expression",
+      start,
+      end: start + 4,
+      original: "goed",
+      replacement: "went home",
+      reason: "A contextual phrase.",
+      meaningChange: false,
+      meaning: "A fixture suggestion.",
+    }] } };
+  };
+  const field = page.locator("#apply");
+  await field.focus();
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("I'm writing somthing _ wrd wrongly wrtten w mstakes. I goed home.");
+  await expect.poll(() => detectCountFor("I goed home."), { timeout: 10_000 }).toBeGreaterThan(0);
+
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    await openPanelWithMouse(page, "#apply");
+    await expect.poll(async () => (await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling")).length)
+      .toBe(4);
+    await page.keyboard.press("Escape");
+    await expectAx(cdp, "dialog", (name) => name === "Writing suggestions", false);
+
+    for (const viewport of [
+      { label: "desktop", width: 1440, height: 960 },
+      { label: "phone", width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      for (const theme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.waitForTimeout(80);
+
+        const underline = await firstUnderlineBox(cdp);
+        await page.mouse.move(underline.x + underline.width / 2, underline.y + underline.height / 2);
+        await expectAx(cdp, "dialog", (name) => name === "Writing suggestion");
+        await expect(page.getByRole("dialog").getByText(/Did you mean/)).toHaveCount(0);
+        await expect(page.getByRole("dialog").getByText("Spelling", { exact: true })).toHaveCount(0);
+        await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+        await expectAx(cdp, "button", (name) => name === "Add somthing to dictionary");
+        await expectAx(cdp, "button", (name) => name === "Dismiss suggestion for somthing");
+        await page.mouse.move(viewport.width - 4, viewport.height - 4);
+        await captureC(page, `card-${viewport.label}-${theme}-rest`);
+        await moveMouseToAx(page, cdp, "button", (name) => name === "Replace somthing with something");
+        await page.waitForTimeout(40);
+        await captureC(page, `card-${viewport.label}-${theme}-hover`);
+        await page.keyboard.press("Escape");
+        await expectAx(cdp, "dialog", (name) => name === "Writing suggestion", false);
+
+        await openPanelWithMouse(page, "#apply");
+        await expectAx(cdp, "dialog", (name) => name === "Writing suggestions");
+        let spellingRows = await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling");
+        expect(spellingRows).toHaveLength(4);
+        await expectAx(cdp, "StaticText", (name) => name.startsWith("Use the irregular form"));
+        await page.waitForTimeout(300);
+        spellingRows = await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling");
+        expect(spellingRows).toHaveLength(4);
+        const top = Math.min(...spellingRows.map((box) => box.y));
+        const bottom = Math.max(...spellingRows.map((box) => box.y + box.height));
+        expect(bottom - top, `${viewport.label} spelling rows should stay within 200 px`).toBeLessThanOrEqual(200);
+        await page.mouse.move(viewport.width - 4, viewport.height - 4);
+        await expectAx(cdp, "button", (name) => name === "Add somthing to dictionary", false);
+        await expectAx(cdp, "button", (name) => name === "Replace somthing with soothing", false);
+        await captureC(page, `panel-${viewport.label}-${theme}-rest`);
+        const currentRows = await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling");
+        expect(currentRows).toHaveLength(4);
+        await page.mouse.move(currentRows[0].x + currentRows[0].width / 2, currentRows[0].y + currentRows[0].height / 2);
+        await expectAx(cdp, "button", (name) => name === "Add somthing to dictionary");
+        await expectAx(cdp, "button", (name) => name === "Replace somthing with soothing");
+        await page.waitForTimeout(40);
+        await captureC(page, `panel-${viewport.label}-${theme}-hover`);
+
+        await clickPanelTabByMouse(page, cdp, "AI");
+        await expect.poll(() => countRequests("/api/proofread"), { timeout: 10_000 }).toBeGreaterThan(0);
+        await expectAx(cdp, "button", (name) => name === "Replace goed with good");
+        await page.mouse.move(viewport.width - 4, viewport.height - 4);
+        await expectAx(cdp, "button", (name) => name === "Dismiss suggestion for goed", false);
+        await captureC(page, `panel-ai-${viewport.label}-${theme}-rest`);
+        await moveMouseToAx(page, cdp, "button", (name) => name === "Replace goed with good");
+        await expectAx(cdp, "button", (name) => name === "Dismiss suggestion for goed");
+        await page.waitForTimeout(40);
+        await captureC(page, `panel-ai-${viewport.label}-${theme}-hover`);
+
+        await clickPanelTabByMouse(page, cdp, "Learning");
+        await expect.poll(() => countRequests("/api/learning"), { timeout: 10_000 }).toBeGreaterThan(0);
+        await expectAx(cdp, "StaticText", (name) => name === "went home");
+        await page.mouse.move(viewport.width - 4, viewport.height - 4);
+        await captureC(page, `panel-learning-${viewport.label}-${theme}-rest`);
+        const [learningBox] = await axBoxesByAttribute(cdp, "listitem", "data-id", "c-learning-rewrite");
+        expect(learningBox).toBeDefined();
+        await page.mouse.move(learningBox.x + learningBox.width / 2, learningBox.y + learningBox.height / 2);
+        await captureC(page, `panel-learning-${viewport.label}-${theme}-hover`);
+
+        await clickPanelTabByMouse(page, cdp, "Checks");
+        await expectAx(cdp, "button", (name) => name === "Fix all 4 spelling suggestions");
+        await mouseClickAx(page, cdp, "button", (name) => name === "Fix all 4 spelling suggestions");
+        await expect(field).toHaveValue("I'm writing something _ word wrongly written w mistakes. I goed home.");
+        await expectAx(cdp, "button", (name) => name === "Undo Fix all");
+        await expect.poll(async () => (await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling")).length)
+          .toBe(0);
+        await page.mouse.move(viewport.width - 4, viewport.height - 4);
+        await captureC(page, `panel-${viewport.label}-${theme}-fix-all-undo`);
+        await mouseClickAx(page, cdp, "button", (name) => name === "Undo Fix all");
+        await expect(field).toHaveValue("I'm writing somthing _ wrd wrongly wrtten w mstakes. I goed home.");
+        await expect.poll(async () => (await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling")).length)
+          .toBe(4);
+        await focusAx(cdp, "button", (name) => name === "Close writing suggestions");
+        await page.keyboard.press("Escape");
+        await expectAx(cdp, "dialog", (name) => name === "Writing suggestions", false);
+      }
+    }
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+  expectNoExternalRequests(instance);
+});
+
+test("reveals the active Checks row after a real touch tap", async () => {
+  const instance = await startPanelHarness("production", undefined, undefined, {
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+  });
+  harness = instance;
+  const page = instance.page;
+  await page.emulateMedia({ colorScheme: "light" });
+  await setInitialText(page, "#apply", "somthing wrd wrtten mstakes");
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    await openPanelWithMouse(page, "#apply");
+    await expectAx(cdp, "dialog", (name) => name === "Writing suggestions");
+    await expect.poll(async () => (await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling")).length)
+      .toBe(4);
+    const spellingRows = await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling");
+    expect(spellingRows).toHaveLength(4);
+    const first = spellingRows[0];
+    await page.touchscreen.tap(first.x + 4, first.y + first.height / 2);
+    await expectAx(cdp, "button", (name) => name === "Add somthing to dictionary");
+    await expectAx(cdp, "button", (name) => name === "Dismiss suggestion for somthing");
+    await expectAx(cdp, "button", (name) => name === "Replace somthing with soothing");
+    await page.mouse.move(386, 840);
+    await captureC(page, "panel-phone-light-tapped");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+  expectNoExternalRequests(instance);
+});
+
+test("uses keyboard and pointer controls for suggestions and Fix all undo", async () => {
+  const instance = await startPanelHarness("diagnostic", undefined, undefined, { viewport: { width: 1440, height: 960 } });
+  harness = instance;
+  const page = instance.page;
+  const field = page.locator("#apply");
+  await setInitialText(page, "#apply", "");
+  await typeAtEnd(page, "#apply", "somthing wrd wrtten mstakes");
+
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    await openPanelWithMouse(page, "#apply");
+    await expect.poll(async () => (await accessibilityNodes(cdp)).filter((node) => node.role?.value === "listitem").length)
+      .toBe(4);
+    await page.keyboard.press("Escape");
+
+    await openCardAtText(page, "#apply", "somthing");
+    await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+    await expectFocusedAx(cdp, "button", (name) => name === "Replace somthing with something");
+    await expect(page.locator("gloss-writing-panel .widget")).toBeHidden();
+    await page.keyboard.press("Tab");
+    await expectFocusedAx(cdp, "button", (name) => name === "Add somthing to dictionary");
+    await page.keyboard.press("Space");
+    await expect.poll(async () => instance.worker.evaluate(async () => {
+      const api = (globalThis as typeof globalThis & { chrome: { storage: { local: { get(key: string): Promise<Record<string, unknown>> } } } }).chrome;
+      return (await api.storage.local.get("dictionaryWords")).dictionaryWords;
+    })).toEqual(["somthing"]);
+
+    await page.keyboard.press("Escape");
+    await expectAx(cdp, "dialog", (name) => name === "Writing suggestion", false);
+    await expect(page.locator("gloss-writing-panel .widget")).toBeVisible();
+    await openCardAtText(page, "#apply", "wrd");
+    const wrdCandidates = (await accessibilityNodes(cdp))
+      .filter((node) => node.role?.value === "button")
+      .map((node) => node.name?.value ?? "")
+      .filter((name) => name.startsWith("Replace wrd with "));
+    const alternative = wrdCandidates.find((name) => name !== "Replace wrd with word");
+    expect(alternative, "the spelling row offers an alternate candidate").toBeDefined();
+    if (!alternative) throw new Error("No alternate spelling candidate was exposed");
+    const alternateWord = alternative.slice("Replace wrd with ".length);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await expectFocusedAx(cdp, "button", (name) => name === alternative);
+    await page.keyboard.press("Enter");
+    await expect(field).toHaveValue(`somthing ${alternateWord} wrtten mstakes`);
+    await page.waitForTimeout(400);
+
+    await openCardAtText(page, "#apply", "wrtten");
+    await expectAx(cdp, "dialog", (name) => name === "Writing suggestion");
+    await page.keyboard.press("Space");
+    await expect(field).toHaveValue(`somthing ${alternateWord} written mstakes`);
+    await page.waitForTimeout(400);
+
+    await openCardAtText(page, "#apply", "mstakes");
+    await page.getByRole("button", { name: "Dismiss suggestion for mstakes" }).click();
+    await expectAx(cdp, "dialog", (name) => name === "Writing suggestion", false);
+    await expect(field).toHaveValue(`somthing ${alternateWord} written mstakes`);
+
+    const fixAllField = page.locator("#insert");
+    await setInitialText(page, "#insert", "");
+    await typeAtEnd(page, "#insert", "wrd wrtten mstakes");
+    await openPanelWithMouse(page, "#insert");
+    await expect.poll(async () => (await accessibilityNodes(cdp)).filter((node) => node.role?.value === "listitem").length)
+      .toBe(3);
+    await expectAx(cdp, "button", (name) => name === "Fix all 3 spelling suggestions");
+    await page.getByRole("button", { name: "Fix all 3 spelling suggestions" }).click();
+    await expect(fixAllField).toHaveValue("word written mistakes");
+    await expectAx(cdp, "button", (name) => name === "Fix all 3 spelling suggestions", false);
+    await expectAx(cdp, "button", (name) => name === "Undo Fix all");
+    await expect(page.getByRole("button", { name: "Undo Fix all" })).toBeVisible();
+    await page.getByRole("button", { name: "Undo Fix all" }).click();
+    await expect(fixAllField).toHaveValue("wrd wrtten mstakes");
+    await expect.poll(async () => (await accessibilityNodes(cdp)).filter((node) => node.role?.value === "listitem").length)
+      .toBe(3);
+
+    await page.getByRole("button", { name: "Fix all 3 spelling suggestions" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(fixAllField).toHaveValue("word written mistakes");
+    await page.getByRole("button", { name: "Undo Fix all" }).focus();
+    await page.keyboard.press("Space");
+    await expect(fixAllField).toHaveValue("wrd wrtten mstakes");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
   expectNoExternalRequests(instance);
 });

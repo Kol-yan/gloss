@@ -27,6 +27,8 @@ export type HarnessOptions = {
   legacyChecks?: boolean;
   userDataDir?: string;
   fixtureHtml?: string;
+  viewport?: { width: number; height: number };
+  hasTouch?: boolean;
   onApiRequest?: (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
 };
 
@@ -306,6 +308,8 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     context = await chromium.launchPersistentContext(profilePath, {
       channel: "chromium",
       headless: true,
+      ...(options.viewport ? { viewport: options.viewport } : {}),
+      ...(options.hasTouch ? { hasTouch: true } : {}),
       args: [
         `--disable-extensions-except=${packagePath}`,
         `--load-extension=${packagePath}`,
