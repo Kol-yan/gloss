@@ -53,6 +53,12 @@ a Firefox build needs a separate background-script manifest and verification.
 3. Choose **Check connection** under the same panel. It should say
    "Connected to gloss" with the number of checks left today.
 
+The server address defaults to `https://gloss.li`, including for local
+installations. To use a self-hosted server, save its origin in the extension
+settings and open that server once in the same browser so it can start your
+session. If AI or Learning cannot reach or use the server, the tab shows one
+short next step; device-local checks remain available.
+
 Pages that were open before the extension was installed or updated need a
 reload before highlighting and checks work there.
 
@@ -219,8 +225,8 @@ npm run extension:package -- --replace-fixed-output
 This command clears and rebuilds only the owner-approved fixed output folder.
 The ordinary package command still requires its selected output folder to be
 empty, and the replacement flag refuses every other path. Reload the already-
-loaded unpacked extension from `chrome://extensions` after the command
-finishes.
+finishes. Rebuilding at this fixed path keeps the local extension ID and
+browser settings. The store ZIP remains a separate package.
 
 ## Store package
 

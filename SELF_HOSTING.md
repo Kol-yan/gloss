@@ -128,11 +128,17 @@ Do not enable this setting if another computer can reach the server, or if a pro
 
 When either Turnstile key is configured, the local exception is disabled. Browser guest enrollment requires both keys and a successful Turnstile check. The desktop app cannot show the widget, so desktop guest enrollment is refused while either key is configured; use an invite or visitor key instead.
 
-To run without any provider keys, start the documented local mock server instead:
+To exercise AI routes locally without contacting a model provider, start the
+mock server with a format-only OpenRouter placeholder:
 
 ```bash
-GLOSSY_MODEL_MOCK=true npm run start:local
+GLOSS_LOCAL_GUEST_ACCESS=true AI_ENABLED=true GLOSSY_MODEL_MOCK=true OPENROUTER_API_KEY="$(node -e 'console.log("sk-or-v1-" + "x".repeat(16))')" npm run start:local
 ```
+
+The placeholder only passes the server's key-format check. With
+`GLOSSY_MODEL_MOCK=true`, model requests receive simulated answers and are not
+sent to OpenRouter. The mock does not bypass the AI switch, authentication or
+budget checks. Do not use the placeholder when the mock is off.
 
 For a private local run with real model keys and no Turnstile keys, the opt-in above also enables guest sign-in from the desktop app. It does not verify the TCP peer, and a forwarded header cannot make the server detect a tunnel. The operator must keep the setting off whenever the server is remotely reachable.
 
