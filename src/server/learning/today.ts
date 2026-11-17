@@ -3,9 +3,8 @@
 // The day is the UTC day, the same day the own-use spacing rule, quotas and
 // practice caps use. The first request of a day stores the list the engine
 // chose; later requests that day return the same list with fresh "used today"
-// flags. Own use arrives from the browser extension as word ids and a
-// document id: the browser matched the learner's own typing, the server never
-// sees the text.
+// flags. Own use from typing or speech arrives as word ids and a document id;
+// the server never stores the source text.
 
 import type { DatabaseSync } from "node:sqlite";
 import {

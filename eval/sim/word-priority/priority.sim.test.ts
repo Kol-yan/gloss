@@ -49,7 +49,7 @@ import { recordChosenLevel, pickWordCheckEntries, recordWordCheckAnswers, learne
   type WordCheckAnswer } from "@/server/learning/onboarding/word-check";
 import { pickSessionWords, recordPracticeResult, recordRealUse } from "@/server/learning/priority/engine";
 import { speechDocumentId } from "@/server/dictation/evidence";
-import { recordSpeechEvidence, recordWriting } from "@/server/learning/service";
+import { recordDictationWordUses, recordSpeechEvidence, recordWriting } from "@/server/learning/service";
 import { priorityScore, pickWords } from "@/server/learning/priority/scheduler";
 import { FIRST_SAVED_WAIT_DAYS, PRIORITY_REASON_DELIVERY, PRIORITY_REASON_STYLE, USER_SAVED_WORDS_FIRST } from "@/server/learning/priority/settings";
 import type { StoredWord } from "@/server/learning/priority/types";
@@ -222,7 +222,8 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
         if (utterance.session !== session) continue;
         const documentId = speechDocumentId(createHash("sha256")
           .update(`eval/sim/word-priority:${utterance.label}`).digest("hex"));
-        const input = { rawText: utterance.rawText, documentId };
+        const input = { rawText: utterance.rawText, finalText: utterance.rawText, documentId };
+        recordDictationWordUses(learner, input, { db, now });
         const first = recordSpeechEvidence(learner, input, { db, now });
         spoken.push({ session, label: utterance.label, documentId, expressionIds: first.expressionIds, replay: false });
         if (utterance.repeat) {

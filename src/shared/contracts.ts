@@ -220,11 +220,18 @@ export type TranscribeResponse = z.infer<typeof TranscribeResponse>;
 // as above). `text` is ready to insert where the learner writes: punctuation
 // fixed and fillers removed, the learner's words unchanged. When the clean-up
 // step is unavailable, `cleaned` is false and `text` equals `rawText`.
+export const DictationWordUse = z.object({
+  word: z.string().min(1).max(120),
+  useCount: z.number().int().nonnegative(),
+});
+export type DictationWordUse = z.infer<typeof DictationWordUse>;
+
 export const DictationResponse = z.object({
   text: z.string(),
   rawText: z.string(),
   cleaned: z.boolean(),
   durationSeconds: z.number().nonnegative(),
+  countedWords: z.array(DictationWordUse).default([]),
 });
 export type DictationResponse = z.infer<typeof DictationResponse>;
 
@@ -283,6 +290,7 @@ export const SpeechStreamEvent = z.discriminatedUnion("type", [
     rawText: z.string(),
     cleaned: z.boolean(),
     durationSeconds: z.number().nonnegative(),
+    countedWords: z.array(DictationWordUse).default([]),
   }),
   z.object({
     id: z.number().int().positive(),

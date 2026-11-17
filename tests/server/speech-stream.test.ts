@@ -783,7 +783,11 @@ describe("realtime speech stream bridge", () => {
 
     const first = await (await poll(sessionId)).json();
     const finalEvent = first.events.at(-1);
-    expect(finalEvent).toMatchObject({ type: "Final", rawText: "we need to move the meeting" });
+    expect(finalEvent).toMatchObject({
+      type: "Final",
+      rawText: "we need to move the meeting",
+      countedWords: [{ word: "move the meeting", useCount: 1 }],
+    });
     // The response is ready and the journal work is still only queued.
     expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 0 });
     expect(tasks).toHaveLength(1);
@@ -873,7 +877,7 @@ describe("realtime speech stream bridge", () => {
     await stop(firstSession.sessionId, 0);
     await waitFor(() => sockets[0]!.readyState === 3);
     const spanish = await (await poll(firstSession.sessionId)).json();
-    expect(spanish.events.at(-1).type).toBe("Final");
+    expect(spanish.events.at(-1)).toMatchObject({ type: "Final", countedWords: [] });
     await tasks.shift()!();
     expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 0 });
 
@@ -886,9 +890,68 @@ describe("realtime speech stream bridge", () => {
     await stop(secondSession.sessionId, 0);
     await waitFor(() => sockets[1]!.readyState === 3);
     const cleanedOnly = await (await poll(secondSession.sessionId)).json();
-    expect(cleanedOnly.events.at(-1)).toMatchObject({ type: "Final", rawText: "we move the meeting to friday" });
+    expect(cleanedOnly.events.at(-1)).toMatchObject({
+      type: "Final",
+      rawText: "we move the meeting to friday",
+      countedWords: [],
+    });
     await tasks.shift()!();
     expect(db().prepare("SELECT COUNT(*) AS n FROM evidence_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 0 });
+  });
+
+  it("counts only learned words in both texts, once per UTC day, and none for other languages", async () => {
+    const tasks: AfterResponseTask[] = [];
+    installAfterResponseForTests((task) => tasks.push(task));
+    const { learner } = login("owner");
+    const meeting = seedExpression(learner.id, { text: "meeting" }).expressionId;
+    const deadline = seedExpression(learner.id, { text: "deadline" }).expressionId;
+    const addedOnly = seedExpression(learner.id, { text: "follow-up" }).expressionId;
+    const transcript = "we need to move the meeting and the deadline";
+    plan.finalText = transcript;
+    cleanFinal.mockResolvedValue("We need to move the meeting with a follow-up.");
+
+    const firstStart = await start(startInput({ maxDurationSeconds: 1800 }));
+    const firstSession = await firstStart.json();
+    mono = 1_000;
+    await sendAudio(firstSession.sessionId, 0, new Uint8Array(1024));
+    await stop(firstSession.sessionId, 0);
+    await waitFor(() => sockets[0]!.readyState === 3);
+    const first = await (await poll(firstSession.sessionId)).json();
+    expect(first.events.at(-1)).toMatchObject({
+      type: "Final",
+      rawText: transcript,
+      text: "We need to move the meeting with a follow-up.",
+      countedWords: [{ word: "meeting", useCount: 1 }],
+    });
+    expect(db().prepare("SELECT word_id, kind FROM word_use_events WHERE learner_id = ?").all(learner.id)).toEqual([
+      { word_id: meeting, kind: "independent_speaking" },
+    ]);
+    await tasks.shift()!();
+
+    const secondStart = await start(startInput({ maxDurationSeconds: 1800 }));
+    const secondSession = await secondStart.json();
+    mono = 2_000;
+    await sendAudio(secondSession.sessionId, 0, new Uint8Array(1024));
+    await stop(secondSession.sessionId, 0);
+    await waitFor(() => sockets[1]!.readyState === 3);
+    const second = await (await poll(secondSession.sessionId)).json();
+    expect(second.events.at(-1)).toMatchObject({ type: "Final", countedWords: [] });
+    expect(db().prepare("SELECT COUNT(*) AS n FROM word_use_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 1 });
+    await tasks.shift()!();
+
+    plan.finalText = "hola necesito mover la reunion";
+    cleanFinal.mockResolvedValue("Hola, necesito mover la reunion.");
+    const thirdStart = await start(startInput({ maxDurationSeconds: 1800 }));
+    const thirdSession = await thirdStart.json();
+    mono = 3_000;
+    await sendAudio(thirdSession.sessionId, 0, new Uint8Array(1024));
+    await stop(thirdSession.sessionId, 0);
+    await waitFor(() => sockets[2]!.readyState === 3);
+    const third = await (await poll(thirdSession.sessionId)).json();
+    expect(third.events.at(-1)).toMatchObject({ type: "Final", countedWords: [] });
+    expect(db().prepare("SELECT COUNT(*) AS n FROM word_use_events WHERE learner_id = ?").get(learner.id)).toEqual({ n: 1 });
+    expect(db().prepare("SELECT COUNT(*) AS n FROM word_use_events WHERE word_id IN (?, ?)").get(deadline, addedOnly)).toEqual({ n: 0 });
+    await tasks.shift()!();
   });
 
   it("skips journaling when the stream is cancelled before the deferred write", async () => {

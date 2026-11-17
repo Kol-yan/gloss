@@ -62,6 +62,7 @@ describe("GET /api/health", () => {
       "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
         "0025_words_of_the_day.sql",
+        "0026_spoken_word_use.sql",
     ]);
   });
 

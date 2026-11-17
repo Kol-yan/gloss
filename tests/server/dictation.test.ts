@@ -9,7 +9,7 @@ import { loadConfig } from "@/server/config";
 import { buildCleanupMessages, cleanDictationFinal, DICTATION_JSON_SCHEMA, parseCleanup } from "@/server/dictation/service";
 import { DICTATION_CLEANUP_ROLE, PROOFREAD_ROLE } from "@/server/models/roles";
 import { estimateMaxCostMicros, textPrice } from "@/server/models/prices";
-import { chatReply, db, ENV, fetchMock, installApp, login, makeWav, sentBody, session } from "./helpers/app";
+import { chatReply, db, ENV, fetchMock, installApp, login, makeWav, seedExpression, sentBody, session } from "./helpers/app";
 import { TEST_BYOK_KEY } from "./helpers/budgeted-model-call";
 
 installApp();
@@ -44,6 +44,7 @@ const spoken = "um so we need to to move the meeting to friday you know";
 describe("POST /api/speech/dictate", () => {
   it("transcribes with Meta, tidies the text on the fast tier and stores no text", async () => {
     const { learner } = login();
+    seedExpression(learner.id, { text: "meeting" });
     fetchMock.mockResolvedValueOnce(asrReply(spoken));
     fetchMock.mockResolvedValueOnce(chatReply({ text: "So we need to move the meeting to Friday you know." }));
 
@@ -55,6 +56,7 @@ describe("POST /api/speech/dictate", () => {
       rawText: spoken,
       cleaned: true,
       durationSeconds: 2,
+      countedWords: [{ word: "meeting", useCount: 1 }],
     });
     expect(fetchMock.mock.calls[0][0]).toBe("https://meta.test/v1/asr/transcribe");
     const chat = sentBody(1);
@@ -67,6 +69,8 @@ describe("POST /api/speech/dictate", () => {
       { kind: "proofread", status: "settled" },
     ]);
     expect(JSON.stringify(db().prepare("SELECT * FROM usage_reservations").all())).not.toContain("meeting");
+    expect(JSON.stringify(db().prepare("SELECT * FROM word_use_events").all())).not.toContain(spoken);
+    expect(JSON.stringify(db().prepare("SELECT * FROM evidence_events").all())).not.toContain(spoken);
   });
 
   it("returns the raw transcript when the clean-up adds a word that was not spoken", async () => {
@@ -96,7 +100,7 @@ describe("POST /api/speech/dictate", () => {
 
     const body = DictationResponse.parse(await (await upload(makeWav({ seconds: 1 }))).json());
 
-    expect(body).toEqual({ text: "", rawText: "", cleaned: false, durationSeconds: 1 });
+    expect(body).toEqual({ text: "", rawText: "", cleaned: false, durationSeconds: 1, countedWords: [] });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

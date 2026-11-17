@@ -34,7 +34,7 @@ export interface DictationDeps extends ServerDeps {
 // The public response plus the raw evidence the route may journal after the
 // response has been sent. `evidence` never leaves the server.
 export interface DictationResult extends DictationResponse {
-  evidence: { rawText: string; documentId: string } | null;
+  evidence: { rawText: string; finalText: string; documentId: string } | null;
 }
 
 export const DICTATION_CLEANUP_VERSION = "dictation-cleanup-v2";
@@ -266,7 +266,7 @@ export async function dictate(
   const durationSeconds = info.seconds;
   if (!rawText) {
     console.info(`[gloss] dictation timings transcribe=${transcribeMs}ms cleanup=skipped`);
-    return { text: "", rawText: "", cleaned: false, durationSeconds, evidence: null };
+    return { text: "", rawText: "", cleaned: false, durationSeconds, countedWords: [], evidence: null };
   }
 
   const cleanupStarted = performance.now();
@@ -276,8 +276,8 @@ export async function dictate(
   const cleanupMs = Math.round(performance.now() - cleanupStarted);
   console.info(`[gloss] dictation timings transcribe=${transcribeMs}ms cleanup=${cleanupMs}ms cleaned=${text !== null}`);
   return text === null
-    ? { text: rawText, rawText, cleaned: false, durationSeconds, evidence: { rawText, documentId } }
-    : { text, rawText, cleaned: true, durationSeconds, evidence: { rawText, documentId } };
+    ? { text: rawText, rawText, cleaned: false, durationSeconds, countedWords: [], evidence: { rawText, finalText: rawText, documentId } }
+    : { text, rawText, cleaned: true, durationSeconds, countedWords: [], evidence: { rawText, finalText: text, documentId } };
 }
 
 // The transcript alone is useful, so a failed clean-up returns null and the

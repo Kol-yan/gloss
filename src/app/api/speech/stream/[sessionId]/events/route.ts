@@ -3,12 +3,13 @@ import { requireLearner } from "@/server/auth/request";
 import { jsonError, jsonOk } from "@/server/http";
 import {
   pollSpeechStreamEvents,
+  peekSpeechEvidence,
   requestHasAllowedOrigin,
   sessionFingerprintFromRequest,
   speechStreamErrorResponse,
   takeSpeechEvidence,
 } from "@/server/dictation/stream";
-import { recordSpeechEvidence } from "@/server/learning/service";
+import { recordDictationWordUses, recordSpeechEvidence } from "@/server/learning/service";
 
 export async function GET(
   request: Request,
@@ -31,17 +32,29 @@ export async function GET(
       waitMs,
       request.signal,
     );
-    // The desktop client stops polling as soon as it sees Final, so this
-    // response (not a later acknowledgement) is the delivery point. Journal
-    // only after it has been sent; a replay finds nothing left to take.
-    if (result.events.some((event) => event.type === "Final") && !request.signal.aborted) {
+    // The desktop client stops polling as soon as it sees Final. Add counted
+    // words before returning; keep expression-specific evidence deferred so a
+    // cancellation can still revoke that journal write.
+    const finalEvent = result.events.find((event) => event.type === "Final");
+    if (finalEvent?.type === "Final" && !request.signal.aborted) {
+      const evidence = peekSpeechEvidence(sessionId, learner, fingerprint);
+      if (evidence) {
+        try {
+          finalEvent.countedWords = recordDictationWordUses(learner, {
+            ...evidence,
+            finalText: finalEvent.text,
+          });
+        } catch {
+          finalEvent.countedWords = [];
+        }
+      }
       scheduleAfterResponse(async () => {
         try {
           if (request.signal.aborted) return;
           const current = await requireLearner();
           if (current.id !== learner.id) return;
           const evidence = takeSpeechEvidence(sessionId, current, fingerprint);
-          if (evidence) recordSpeechEvidence(current, evidence);
+          if (evidence) recordSpeechEvidence(current, { ...evidence, finalText: finalEvent.text });
         } catch {
           // Evidence must never affect the delivered transcript.
         }

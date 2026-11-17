@@ -16,7 +16,8 @@ import {
   wordEngineCounts,
 } from "@/server/learning/priority";
 import { recordPracticeReaction } from "@/server/learning/priority/engine";
-import { recordSpeechEvidence, recordWriting } from "@/server/learning/service";
+import { recordDictationWordUses, recordSpeechEvidence, recordWriting } from "@/server/learning/service";
+import { recordOwnUse, wordsOfTheDay } from "@/server/learning/today";
 import { finishPracticeSession, preparePracticeSession } from "@/server/practice/sessions";
 import type { Learner } from "@/server/auth/sessions";
 import { createTempDb, insertLearner, type TempDb } from "./helpers/db";
@@ -85,6 +86,51 @@ function addSession(
 }
 
 describe("word engine migrations", () => {
+  it("preserves existing word-use rows and allows spoken evidence", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "glossy-word-spoken-migration-"));
+    const before = path.join(dir, "before");
+    mkdirSync(before);
+    const source = defaultMigrationsDir();
+    for (const file of readdirSync(source).filter((name) => /^00(?:0[1-9]|1[0-9]|2[0-5])_.*\.sql$/.test(name))) {
+      copyFileSync(path.join(source, file), path.join(before, file));
+    }
+    const db = new DatabaseSync(path.join(dir, "existing.db"));
+    db.exec("PRAGMA foreign_keys = ON");
+    try {
+      migrate(db, before);
+      const learnerId = insertLearner(db, "pilot", "Existing");
+      addExpression(db, learnerId, "expression", "bottleneck");
+      const learner = learnerRow(learnerId);
+      const words = wordsOfTheDay(learner, { db, now: new Date("2026-11-01T09:00:00.000Z") });
+      const wordId = words.ownWords.find((word) => word.text === "bottleneck")?.id;
+      expect(wordId).toBeTruthy();
+      recordOwnUse(learner, { documentId: crypto.randomUUID(), wordIds: [wordId!] }, {
+        db,
+        now: new Date("2026-11-01T09:00:00.000Z"),
+      });
+
+      expect(migrate(db, source)).toEqual(["0026_spoken_word_use.sql"]);
+      expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ?").all(learnerId)).toEqual([
+        { kind: "independent_writing" },
+      ]);
+      expect(recordDictationWordUses(learner, {
+        rawText: "We found the bottleneck in our plan.",
+        finalText: "We found the bottleneck in our plan.",
+        documentId: "speech:migration",
+      }, { db, now: new Date("2026-11-10T09:00:00.000Z") })).toEqual([
+        { word: "bottleneck", useCount: 2 },
+      ]);
+      expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ? ORDER BY kind").all(learnerId)).toEqual([
+        { kind: "independent_speaking" },
+        { kind: "independent_writing" },
+      ]);
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("adds the word tables to a fresh database", () => {
     temp = createTempDb();
     const tables = temp.db
@@ -144,6 +190,7 @@ describe("word engine migrations", () => {
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
         "0025_words_of_the_day.sql",
+        "0026_spoken_word_use.sql",
       ]);
       expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toMatchObject(before as object);
       expect(db.prepare("SELECT source_sentence FROM expressions WHERE id = 'expression'").get())
@@ -214,6 +261,7 @@ describe("word engine migrations", () => {
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
         "0025_words_of_the_day.sql",
+        "0026_spoken_word_use.sql",
       ]);
       const picked = pickSessionWords("old", 8, { db, now: NOW });
       expect(picked.some((word) => word.expressionId === "expression")).toBe(false);
@@ -787,11 +835,13 @@ describe("real use", () => {
       { text: "The bottleneck slows us down.", documentId: "writing-one", assistedRanges: [] },
       { db: temp.db, now: new Date("2026-11-01T09:00:00.000Z") },
     );
-    recordSpeechEvidence(
-      learnerRow(learner),
-      { rawText: "The bottleneck in our work means we need more time.", documentId: "speech:one" },
-      { db: temp.db, now: NOW },
-    );
+    const speech = {
+      rawText: "The bottleneck in our work means we need more time.",
+      finalText: "The bottleneck in our work means we need more time.",
+      documentId: "speech:one",
+    };
+    recordDictationWordUses(learnerRow(learner), speech, { db: temp.db, now: NOW });
+    recordSpeechEvidence(learnerRow(learner), speech, { db: temp.db, now: NOW });
     pickSessionWords(learner, 8, { db: temp.db, now: NOW });
     expect(
       temp.db
@@ -807,18 +857,21 @@ describe("real use", () => {
     recordWriting(
       learnerRow(learner),
       { text: "The bottleneck slows us down.", documentId: "shared-document", assistedRanges: [] },
-      { db: temp.db, now: NOW },
+      { db: temp.db, now: new Date("2026-10-01T09:00:00.000Z") },
     );
-    recordSpeechEvidence(
-      learnerRow(learner),
-      { rawText: "The bottleneck in our work means we need more time.", documentId: "speech:one" },
-      { db: temp.db, now: NOW },
-    );
+    const speech = {
+      rawText: "The bottleneck in our work means we need more time.",
+      finalText: "The bottleneck in our work means we need more time.",
+      documentId: "speech:one",
+    };
+    recordDictationWordUses(learnerRow(learner), speech, { db: temp.db, now: NOW });
+    recordSpeechEvidence(learnerRow(learner), speech, { db: temp.db, now: NOW });
     pickSessionWords(learner, 8, { db: temp.db, now: NOW });
-    // Two documents on one UTC day: both are kept, but only one use day.
+    // Separate writing and speech document ids survive the migration into
+    // the same own-use journal across spaced UTC days.
     expect(temp.db.prepare(
       "SELECT status, real_use_count, real_use_documents, real_use_days FROM word_progress WHERE expression_id = 'expr'",
-    ).get()).toEqual({ status: "ready", real_use_count: 1, real_use_documents: 2, real_use_days: 1 });
+    ).get()).toEqual({ status: "active", real_use_count: 2, real_use_documents: 2, real_use_days: 2 });
   });
 
   it("keeps two same-day writing documents Ready until spaced evidence arrives", () => {

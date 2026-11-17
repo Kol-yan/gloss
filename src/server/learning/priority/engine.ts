@@ -298,7 +298,7 @@ function realUseFacts(db: DatabaseSync, learnerId: string, words: readonly Store
   return facts;
 }
 
-// Bring stored real-use counters in line with distinct, independent writing
+// Bring stored real-use counters in line with distinct, independent use
 // documents. Only newly observed, sufficiently spaced documents can advance
 // the activation state; old evidence is not replayed after a demotion.
 function syncRealUse(

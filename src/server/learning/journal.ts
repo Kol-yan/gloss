@@ -1,6 +1,6 @@
 // The independent-use journal: the words a learner actually produced in their
 // own writing or speech. Saved-expression evidence lives in `evidence_events`;
-// own use of any learned word reported by the browser extension lives in
+// own use of any learned word reported by typing or dictation lives in
 // `word_use_events`. Neither stores the source text, only the word, the event
 // kind, a document identity and the time. The document identity makes a
 // repeated report idempotent.
