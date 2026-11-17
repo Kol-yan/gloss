@@ -102,6 +102,78 @@
   // Where keyboard focus goes back to once an action started from the panel
   // has finished and moved focus into the field on the way.
   let pendingFocus = null;
+  let layoutListenersAttached = false;
+  let documentListenersAttached = false;
+  const panelTimers = new Set();
+  const panelFrames = new Set();
+
+  function schedulePanelTimer(callback, delay) {
+    const timer = window.setTimeout(() => {
+      panelTimers.delete(timer);
+      callback();
+    }, delay);
+    panelTimers.add(timer);
+    return timer;
+  }
+
+  function schedulePanelFrame(callback) {
+    const frame = window.requestAnimationFrame(() => {
+      panelFrames.delete(frame);
+      callback();
+    });
+    panelFrames.add(frame);
+    return frame;
+  }
+
+  function clearPanelWork() {
+    for (const timer of panelTimers) window.clearTimeout(timer);
+    for (const frame of panelFrames) window.cancelAnimationFrame(frame);
+    panelTimers.clear();
+    panelFrames.clear();
+    panelPointerId = null;
+    panelPointerClickSeen = false;
+    panelRenderPending = false;
+  }
+
+  function attachLayoutListeners() {
+    if (!enabled || layoutListenersAttached) return;
+    layoutListenersAttached = true;
+    if (!resizeObserver && typeof ResizeObserver === "function") resizeObserver = new ResizeObserver(() => position());
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    window.addEventListener("orientationchange", position);
+    speech?.addEventListener?.("voiceschanged", refreshVoiceControls);
+  }
+
+  function detachLayoutListeners() {
+    if (!layoutListenersAttached) return;
+    layoutListenersAttached = false;
+    window.removeEventListener("resize", position);
+    window.removeEventListener("scroll", position, true);
+    window.removeEventListener("orientationchange", position);
+    speech?.removeEventListener?.("voiceschanged", refreshVoiceControls);
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+  }
+
+  function attachDocumentListeners() {
+    if (documentListenersAttached) return;
+    documentListenersAttached = true;
+    document.addEventListener("pointerup", onDocumentPointerUp, true);
+    document.addEventListener("pointerdown", onDocumentPointerDown, true);
+    document.addEventListener("pointercancel", onDocumentPointerCancel, true);
+    document.addEventListener("keydown", onDocumentKeyDown, true);
+  }
+
+  function detachDocumentListeners() {
+    if (!documentListenersAttached) return;
+    documentListenersAttached = false;
+    document.removeEventListener("pointerup", onDocumentPointerUp, true);
+    document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+    document.removeEventListener("pointercancel", onDocumentPointerCancel, true);
+    document.removeEventListener("keydown", onDocumentKeyDown, true);
+    clearPanelWork();
+  }
 
   function root() {
     if (host?.isConnected) return shadow;
@@ -113,17 +185,14 @@
       style.textContent = STYLE;
       shadow.append(style);
       resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => position()) : null;
-      window.addEventListener("resize", position);
-      window.addEventListener("scroll", position, true);
-      window.addEventListener("orientationchange", position);
       try {
         speech = window.speechSynthesis ?? null;
-        speech?.addEventListener?.("voiceschanged", refreshVoiceControls);
       } catch {
         speech = null;
       }
     }
     document.documentElement.append(host);
+    attachLayoutListeners();
     return shadow;
   }
 
@@ -622,24 +691,26 @@
     if (panelPointerId === null) return;
     const pointerId = panelPointerId;
     panelPointerClickSeen = true;
-    setTimeout(() => finishPanelPointer(pointerId), 0);
+    schedulePanelTimer(() => finishPanelPointer(pointerId), 0);
   }
 
-  document.addEventListener("pointerup", (event) => {
+  function onDocumentPointerUp(event) {
     if (panelPointerId !== event.pointerId) return;
     const pointerId = event.pointerId;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
+    schedulePanelFrame(() => schedulePanelFrame(() => {
       if (panelPointerId === pointerId && !panelPointerClickSeen) finishPanelPointer(pointerId);
     }));
-  }, true);
-  document.addEventListener("pointerdown", (event) => {
-    if (!(event.composedPath?.() ?? []).some((node) => node === host)) pendingFocus = null;
-  }, true);
-  document.addEventListener("pointercancel", (event) => {
-    if (panelPointerId === event.pointerId) setTimeout(() => finishPanelPointer(event.pointerId), 0);
-  }, true);
+  }
 
-  document.addEventListener("keydown", (event) => {
+  function onDocumentPointerDown(event) {
+    if (!(event.composedPath?.() ?? []).some((node) => node === host)) pendingFocus = null;
+  }
+
+  function onDocumentPointerCancel(event) {
+    if (panelPointerId === event.pointerId) schedulePanelTimer(() => finishPanelPointer(event.pointerId), 0);
+  }
+
+  function onDocumentKeyDown(event) {
     const inside = (event.composedPath?.() ?? []).some((node) => node === host || node?.getRootNode?.() === shadow);
     // Typing elsewhere means the learner has moved on; do not pull focus back.
     if (!inside) pendingFocus = null;
@@ -647,7 +718,7 @@
       event.stopPropagation();
       close(true);
     }
-  }, true);
+  }
 
   function isOwnNode(node) {
     return Boolean(host && (node === host || shadow?.contains(node)));
@@ -659,9 +730,26 @@
     setEnabled(value) {
       enabled = value === true;
       if (!enabled) {
+        detachDocumentListeners();
+        detachLayoutListeners();
         close(false);
         setField(null);
+      } else {
+        attachDocumentListeners();
+        attachLayoutListeners();
       }
+    },
+    suspend() {
+      detachDocumentListeners();
+      detachLayoutListeners();
+      close(false);
+      setField(null);
+      host?.remove();
+    },
+    resume() {
+      if (!enabled) return;
+      attachDocumentListeners();
+      attachLayoutListeners();
     },
     setField,
     render(nextModel, nextHandlers = {}) {

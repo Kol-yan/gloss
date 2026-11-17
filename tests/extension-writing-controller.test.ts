@@ -64,8 +64,11 @@ function harness(options: {
   const timers: TimerRecord[] = [];
   const messages: Message[] = [];
   const listeners = new Map<string, ((event: any) => void)[]>();
+  const windowListeners = new Map<string, ((event: any) => void)[]>();
   const observers: FakeMutationObserver[] = [];
+  const resizeObservers: Array<{ targets: Set<unknown>; disconnected: boolean }> = [];
   const lines: unknown[][] = [];
+  const toasts: Message[] = [];
   const panel = {
     field: null as FakeElement | null,
     open: false,
@@ -82,6 +85,7 @@ function harness(options: {
   };
   const document = {
     activeElement: null as FakeElement | null,
+    hidden: false,
     documentElement: new FakeElement("HTML"),
     addEventListener(type: string, listener: (event: any) => void) {
       listeners.set(type, [...(listeners.get(type) ?? []), listener]);
@@ -98,23 +102,46 @@ function harness(options: {
   class FakeMutationObserver {
     constructor(private readonly callback: (records: any[]) => void) { observers.push(this); }
     options: Record<string, unknown> | null = null;
-    observe(_target: unknown, optionsValue: Record<string, unknown>) { this.options = optionsValue; }
-    disconnect() { /* The observer remains available for assertions. */ }
+    connected = false;
+    observe(_target: unknown, optionsValue: Record<string, unknown>) { this.options = optionsValue; this.connected = true; }
+    disconnect() { this.connected = false; }
     trigger(records: any[]) { this.callback(records); }
   }
+  class FakeResizeObserver {
+    readonly targets = new Set<unknown>();
+    disconnected = false;
+    constructor() { resizeObservers.push(this); }
+    observe(target: unknown) { this.targets.add(target); this.disconnected = false; }
+    unobserve(target: unknown) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); this.disconnected = true; }
+  }
+  const addWindowListener = (type: string, listener: (event: any) => void) => {
+    windowListeners.set(type, [...(windowListeners.get(type) ?? []), listener]);
+  };
+  const removeWindowListener = (type: string, listener: (event: any) => void) => {
+    windowListeners.set(type, (windowListeners.get(type) ?? []).filter((item) => item !== listener));
+  };
   const context: Record<string, any> = {
     Element: FakeElement,
     HTMLInputElement: FakeInput,
     HTMLTextAreaElement: class extends FakeElement {},
     document,
-    window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1200, innerHeight: 900 },
+    window: {
+      addEventListener: addWindowListener, removeEventListener: removeWindowListener,
+      setTimeout: setTimer,
+      clearTimeout(id: number) { const timer = timers.find((item) => item.id === id); if (timer) timer.cancelled = true; },
+      requestAnimationFrame(callback: () => unknown) { return setTimer(callback, 16); },
+      cancelAnimationFrame(id: number) { const timer = timers.find((item) => item.id === id); if (timer) timer.cancelled = true; },
+      innerWidth: 1200, innerHeight: 900,
+    },
     Date: class extends Date { static now() { return now; } },
     crypto: options.randomUUID === false ? {} : { randomUUID: () => `00000000-0000-4000-8000-${String(++fieldId).padStart(12, "0")}` },
     setTimeout: setTimer,
     clearTimeout(id: number) { const timer = timers.find((item) => item.id === id); if (timer) timer.cancelled = true; },
     requestAnimationFrame(callback: () => unknown) { return setTimer(callback, 16); },
+    cancelAnimationFrame(id: number) { const timer = timers.find((item) => item.id === id); if (timer) timer.cancelled = true; },
     getComputedStyle(element: FakeElement) { return { display: element.style.display ?? "block", visibility: element.style.visibility ?? "visible" }; },
-    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    ResizeObserver: FakeResizeObserver,
     MutationObserver: FakeMutationObserver,
     glossUi: {
       isOwnNode: () => false,
@@ -122,6 +149,8 @@ function harness(options: {
       setNotice() {},
       showCard() {},
       hideCard() {},
+      showToast(data: Message) { toasts.push(data); setTimer(() => undefined, 5_000); },
+      hideToast() {},
     },
     glossPanel: panel,
   };
@@ -283,6 +312,10 @@ function harness(options: {
     const event = { target, isTrusted: false, composedPath: () => [target], preventDefault() {}, ...detail };
     for (const listener of [...(listeners.get(type) ?? [])]) listener(event);
   }
+  function fireDocument(type: string) {
+    const event = { target: document, composedPath: () => [], preventDefault() {} };
+    for (const listener of [...(listeners.get(type) ?? [])]) listener(event);
+  }
   function focus(target: FakeInput) {
     document.activeElement = target;
     fire("focusin", target);
@@ -297,7 +330,8 @@ function harness(options: {
   function mutate(records: any[]) { observers.at(-1)?.trigger(records); }
 
   return {
-    controller, context, document, field, focus, change, fire, advance, flush, send, messages, panel, lines, observers, detectors,
+    controller, context, document, field, focus, change, fire, fireDocument, advance, flush, send, messages, panel, lines, toasts, observers, resizeObservers, detectors, timers, listeners, windowListeners,
+    time: () => now,
     setIdentity(value: Identity) { currentIdentity = value; },
     setHandler(value: Handler) { handler = value; },
     fieldApi,
@@ -837,5 +871,121 @@ describe("active writing controller", () => {
     attached.isConnected = false;
     h.mutate([{ type: "childList", target: h.document.documentElement, addedNodes: [], removedNodes: [parent] }]);
     expect(h.panel.field).toBeNull();
+  });
+
+  it("clears a removed field's timer and resize observation", async () => {
+    const h = harness();
+    const input = h.field("A sentence stays local.");
+    await h.flush();
+    const localTimer = h.timers.find((timer) => !timer.cancelled && timer.at === 1_800_000_000_280);
+    const resizeObserver = h.resizeObservers[0];
+    expect(localTimer).toBeDefined();
+    expect(resizeObserver?.targets.has(input)).toBe(true);
+
+    input.isConnected = false;
+    h.mutate([{ type: "childList", target: h.document.documentElement, addedNodes: [], removedNodes: [input] }]);
+    await h.advance(16);
+    expect(localTimer?.cancelled).toBe(true);
+    expect(resizeObserver?.targets.has(input)).toBe(false);
+    expect(h.panel.field).toBeNull();
+  });
+
+  it("suspends field work while hidden and resumes on visibility", async () => {
+    const h = harness();
+    const input = h.field("A sentence stays local.");
+    await h.flush();
+    expect(h.listeners.get("input")).toHaveLength(1);
+
+    h.document.hidden = true;
+    h.fireDocument("visibilitychange");
+    expect(h.listeners.get("input")).toHaveLength(0);
+    expect(h.listeners.get("focusin")).toHaveLength(0);
+    expect(h.listeners.get("visibilitychange")).toHaveLength(1);
+    expect(h.windowListeners.get("scroll") ?? []).toHaveLength(0);
+    expect(h.observers.every((observer) => !observer.connected)).toBe(true);
+    expect(h.resizeObservers.every((observer) => observer.targets.size === 0)).toBe(true);
+    expect(h.timers.every((timer) => timer.cancelled)).toBe(true);
+    expect(h.panel.field).toBeNull();
+
+    h.document.hidden = false;
+    h.fireDocument("visibilitychange");
+    expect(h.listeners.get("input")).toHaveLength(1);
+    expect(h.panel.field).toBe(input);
+  });
+
+  it.each(["hidden", "removed"] as const)("does not schedule another Undo settle wait when the field is %s", async (stopMode) => {
+    const text = "I typed somthing and definately.";
+    const firstStart = text.indexOf("somthing");
+    const secondStart = text.indexOf("definately");
+    const h = harness({
+      localSuggestions: () => [
+        { id: "fix-somthing", category: "error", start: firstStart, end: firstStart + 8, original: "somthing", replacement: "something", reason: "Test correction.", meaningChange: false },
+        { id: "fix-definately", category: "error", start: secondStart, end: secondStart + 10, original: "definately", replacement: "definitely", reason: "Test correction.", meaningChange: false },
+      ],
+    });
+    const input = h.field(text);
+    await h.advance(280);
+    h.panel.openRail();
+    await h.advance(16);
+    h.panel.handlers.onFixAll(["fix-somthing", "fix-definately"]);
+    await h.flush();
+    expect(input.value).toBe("I typed something and definitely.");
+
+    const beforeUndo = h.time();
+    h.panel.handlers.onUndoFixAll();
+    await h.flush();
+    expect(h.timers.filter((timer) => !timer.cancelled && timer.at === beforeUndo + 20)).toHaveLength(1);
+
+    if (stopMode === "hidden") {
+      h.document.hidden = true;
+      h.fireDocument("visibilitychange");
+    } else {
+      input.isConnected = false;
+      h.mutate([{ type: "childList", target: h.document.documentElement, addedNodes: [], removedNodes: [input] }]);
+      await h.advance(16);
+    }
+    const timerCountAtStop = h.timers.length;
+    await h.flush();
+
+    expect(h.timers).toHaveLength(timerCountAtStop);
+    expect(h.timers.every((timer) => timer.cancelled)).toBe(true);
+  });
+
+  it.each(["hidden", "removed"] as const)("does not show a toast or start a timer for a dictionary reply after the field is %s", async (stopMode) => {
+    const pending = new Deferred<Message>();
+    const h = harness({
+      handler: (message) => message.type === "dictionary.add" ? pending.promise : undefined,
+      localSuggestions: (text) => {
+        const start = text.indexOf("somthing");
+        return [{
+          id: "fix-somthing", category: "error", start, end: start + 8,
+          original: "somthing", replacement: "something", candidates: ["something"],
+          reason: "Test correction.", meaningChange: false,
+        }];
+      },
+    });
+    const input = h.field("I typed somthing.");
+    await h.advance(280);
+    h.panel.openRail();
+    await h.advance(16);
+    h.panel.handlers.onAddToDictionary("fix-somthing");
+    await h.flush();
+    expect(h.messages.some((message) => message.type === "dictionary.add")).toBe(true);
+
+    if (stopMode === "hidden") {
+      h.document.hidden = true;
+      h.fireDocument("visibilitychange");
+    } else {
+      input.isConnected = false;
+      h.mutate([{ type: "childList", target: h.document.documentElement, addedNodes: [], removedNodes: [input] }]);
+      await h.advance(16);
+    }
+    const timerCountAtStop = h.timers.length;
+    pending.resolve({ ok: true });
+    await h.flush();
+
+    expect(h.toasts).toHaveLength(0);
+    expect(h.timers).toHaveLength(timerCountAtStop);
+    expect(h.timers.every((timer) => timer.cancelled)).toBe(true);
   });
 });

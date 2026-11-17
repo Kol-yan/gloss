@@ -8,7 +8,14 @@ import { startHarness, type ApiRequest, type ApiResponse, type Harness, type Har
 
 type Responder = (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
 type SuggestionResponse = { textHash: string; suggestions: Array<Record<string, unknown>> };
-type CdpDomNode = { nodeName?: string; backendNodeId?: number; attributes?: string[]; children?: CdpDomNode[]; shadowRoots?: CdpDomNode[] };
+type CdpDomNode = {
+  nodeName?: string;
+  backendNodeId?: number;
+  attributes?: string[];
+  children?: CdpDomNode[];
+  shadowRoots?: CdpDomNode[];
+  contentDocument?: CdpDomNode;
+};
 type FocusRefreshWindow = Window & { __closeControlClicks: number; __panelFocusRefreshes: number; __panelFocusTestArmed: boolean };
 
 const FOCUS_REFRESH_FIXTURE = `<!doctype html>
@@ -133,7 +140,7 @@ async function runExtensionPackage(): Promise<{ parent: string; production: stri
       },
     });
     await cp(production, diagnostic, { recursive: true });
-    for (const relative of ["content/panel.js", "content/ui.js"]) {
+    for (const relative of ["content/panel.js", "content/ui.js", "content/highlight.js"]) {
       const file = path.join(diagnostic, relative);
       const source = await readFile(file, "utf8");
       if (!source.includes('mode: "closed"')) throw new Error(`Closed shadow root not found in ${relative}`);
@@ -146,7 +153,7 @@ async function runExtensionPackage(): Promise<{ parent: string; production: stri
           );
         }
         if (!diagnosticSource.includes("shadow?.contains(node)")) throw new Error("Panel test copy could not preserve host event ownership");
-      } else {
+      } else if (relative === "content/ui.js") {
         if (!diagnosticSource.includes("isOwnNode: (node) => node === host || shadow?.contains(node),")) {
           diagnosticSource = diagnosticSource.replace(
             "isOwnNode: (node) => node === host,",
@@ -156,9 +163,26 @@ async function runExtensionPackage(): Promise<{ parent: string; production: stri
         if (!diagnosticSource.includes("isOwnNode: (node) => node === host || shadow?.contains(node),")) {
           throw new Error("UI test copy could not preserve host event ownership");
         }
+      } else if (source === diagnosticSource) {
+        throw new Error("Highlight test copy could not open its diagnostic-only shadow root");
       }
       await writeFile(file, diagnosticSource);
     }
+    const diagnosticManifestPath = path.join(diagnostic, "manifest.json");
+    const diagnosticManifest = JSON.parse(await readFile(diagnosticManifestPath, "utf8")) as {
+      content_scripts?: Array<{ js?: string[] }>;
+    };
+    const contentScript = diagnosticManifest.content_scripts?.[0];
+    if (!contentScript?.js) throw new Error("The diagnostic extension has no content script declaration");
+    contentScript.js.push("content/e4-visibility-bridge.js");
+    await writeFile(diagnosticManifestPath, `${JSON.stringify(diagnosticManifest, null, 2)}\n`);
+    await writeFile(path.join(diagnostic, "content/e4-visibility-bridge.js"), `(() => {
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || event.data?.source !== "gloss-g-visibility-test") return;
+    Object.defineProperty(document, "hidden", { configurable: true, value: event.data.hidden === true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+})();\n`);
   } catch (error) {
     await rm(parent, { recursive: true, force: true });
     throw error;
@@ -183,7 +207,7 @@ async function startPanelHarness(
   rootMode: "diagnostic" | "production" = "diagnostic",
   fixtureHtml?: string,
   userDataDir?: string,
-  browserOptions: Pick<HarnessOptions, "viewport" | "hasTouch"> = {},
+  browserOptions: Pick<HarnessOptions, "viewport" | "hasTouch" | "fixturePages"> = {},
 ): Promise<Harness> {
   responder = () => undefined;
   harness = await startHarness({
@@ -446,7 +470,7 @@ async function firstUnderlineBox(cdp: CDPSession): Promise<ViewBox> {
     const node = nodes.pop();
     if (!node) continue;
     if (node.nodeName === "GLOSS-UI") { host = node; break; }
-    nodes.push(...(node.children ?? []), ...(node.shadowRoots ?? []));
+    nodes.push(...(node.children ?? []), ...(node.shadowRoots ?? []), ...(node.contentDocument ? [node.contentDocument] : []));
   }
   if (!host) throw new Error("The extension underline host was not found in Chromium's DOM tree");
   nodes.splice(0, nodes.length, ...(host.shadowRoots ?? []));
@@ -460,11 +484,29 @@ async function firstUnderlineBox(cdp: CDPSession): Promise<ViewBox> {
       try { boxes.push(await boxForAxNode(cdp, { backendDOMNodeId: node.backendNodeId })); }
       catch { /* A line can be replaced while the checker updates it. */ }
     }
-    nodes.push(...(node.children ?? []), ...(node.shadowRoots ?? []));
+    nodes.push(...(node.children ?? []), ...(node.shadowRoots ?? []), ...(node.contentDocument ? [node.contentDocument] : []));
   }
   const first = boxes.sort((a, b) => a.y - b.y || a.x - b.x)[0];
   if (!first) throw new Error("No extension underline was found in the closed UI shadow root");
   return first;
+}
+
+async function iframeSuggestionCardIsOpen(cdp: CDPSession): Promise<boolean> {
+  const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpDomNode };
+  const attr = (node: CdpDomNode, name: string): string | undefined => {
+    const index = node.attributes?.indexOf(name) ?? -1;
+    return index >= 0 ? node.attributes?.[index + 1] : undefined;
+  };
+  const descendants = (node: CdpDomNode): CdpDomNode[] => [
+    ...(node.children ?? []),
+    ...(node.shadowRoots ?? []),
+    ...(node.contentDocument ? [node.contentDocument] : []),
+  ].flatMap((child) => [child, ...descendants(child)]);
+  return descendants(root).some((node) => node.nodeName === "DIV"
+    && attr(node, "role") === "dialog"
+    && attr(node, "aria-label") === "Writing suggestion"
+    && descendants(node).some((child) => child.nodeName === "BUTTON"
+      && attr(child, "aria-label") === "Replace somthing with something"));
 }
 
 async function moveMouseToAx(
@@ -1139,95 +1181,199 @@ test("closing AI cancels its queued follow-up and a late result stays with its f
   expect(modelRequests().length).toBeLessThanOrEqual(6);
 });
 
-test("loads the packaged extension on Google Translate and types the approved spelling sample", async () => {
-  const userDataDir = await mkdtemp(path.join(tmpdir(), "gloss-translate-profile-"));
-  let context: BrowserContext | null = null;
+test("shows the packaged suggestion card inside a local iframe", async () => {
+  const instance = await startPanelHarness("production", `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:24px;font:16px Arial}iframe{display:block;width:min(680px,calc(100vw - 48px));height:150px;border:1px solid #667}</style></head><body><iframe id="writing-frame" title="Writing field" src="/iframe.html"></iframe></body></html>`, undefined, {
+    viewport: { width: 1280, height: 800 },
+    fixturePages: { "/iframe.html": `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:0;padding:12px}textarea{box-sizing:border-box;width:100%;height:64px;padding:8px;font:16px/24px "Courier New",monospace}</style></head><body><textarea aria-label="Writing field">I somthing home.</textarea></body></html>` },
+  });
+  harness = instance;
+  const page = instance.page;
+  const cdp = await instance.context.newCDPSession(page);
+  const field = page.frameLocator("#writing-frame").getByRole("textbox", { name: "Writing field" });
+  const moveToWord = async () => {
+    await field.focus();
+    await expect.poll(async () => {
+      try { await firstUnderlineBox(cdp); return true; }
+      catch { return false; }
+    }, { timeout: 10_000 }).toBe(true);
+    const underline = await firstUnderlineBox(cdp);
+    await page.mouse.move(underline.x + underline.width / 2, underline.y + underline.height / 2);
+    await expect.poll(() => iframeSuggestionCardIsOpen(cdp), { timeout: 8_000 }).toBe(true);
+  };
+
   try {
-    context = await chromium.launchPersistentContext(userDataDir, {
-      channel: "chromium",
-      headless: true,
-      args: [`--disable-extensions-except=${productionPackage}`, `--load-extension=${productionPackage}`],
-    });
-    if (!context.serviceWorkers()[0]) await context.waitForEvent("serviceworker", { timeout: 15_000 });
-    const page = await context.newPage();
-    await page.goto("https://translate.google.com/?sl=en&tl=fr&op=translate", { waitUntil: "domcontentloaded", timeout: 60_000 });
-    const source = page.getByRole("combobox", { name: /source text/i }).first();
-    await expect(source).toBeVisible({ timeout: 30_000 });
-    await source.focus();
-    await expect(source).toBeFocused();
-    await page.waitForTimeout(300);
-    await source.pressSequentially("I", { delay: 35 });
-    await expect(source).toHaveValue("I");
-    await source.pressSequentially("'m writing somthing _ wrd wrongly wrtten w mstakes", { delay: 35 });
-    await expect(source).toHaveValue("I'm writing somthing _ wrd wrongly wrtten w mstakes");
-    await page.waitForTimeout(5000);
-    const targetForWord = async (word: string) => source.evaluate((element: Element, targetWord: string) => {
-      if (!(element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement)) return null;
-      const style = getComputedStyle(element);
-      const canvas = document.createElement("canvas");
-      const context = canvas.getContext("2d");
-      if (!context) return null;
-      context.font = style.font;
-      const rect = element.getBoundingClientRect();
-      const width = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      const words = element.value.split(" ");
-      let line = "";
-      let row = 0;
-      for (const item of words) {
-        const next = line ? `${line} ${item}` : item;
-        if (line && context.measureText(next).width > width) {
-          row += 1;
-          line = item;
-        } else {
-          line = next;
-        }
-        if (item === targetWord) {
-          const prefix = line.slice(0, line.length - item.length);
-          return {
-            x: rect.left + parseFloat(style.paddingLeft) + context.measureText(prefix).width + context.measureText(item).width / 2,
-            y: rect.top + parseFloat(style.paddingTop) + (row + 1) * parseFloat(style.lineHeight) - 1,
-          };
-        }
-      }
-      return null;
-    }, word);
-    const cdp = await context.newCDPSession(page);
-    try {
-      await cdp.send("Accessibility.enable");
-      const snapshot = async () => {
-        const result = await cdp.send("Accessibility.getFullAXTree") as {
-          nodes: Array<{ role?: { value?: string }; name?: { value?: string } }>;
-        };
-        return result.nodes;
-      };
-      const hoverWord = async (word: string, candidate: string) => {
-        const target = await targetForWord(word);
-        if (!target) throw new Error(`Google Translate source text field could not be measured for ${word}`);
-        await page.mouse.move(target.x, target.y);
-        await expect.poll(async () => {
-          const nodes = await snapshot();
-          return nodes.some((node) => node.role?.value === "button"
-            && node.name?.value === `Replace ${word} with ${candidate}`);
-        }, { timeout: 15_000 }).toBe(true);
-      };
-      await hoverWord("somthing", "something");
-      await expect.poll(async () => (await snapshot()).some((node) =>
-        node.role?.value === "dialog" && node.name?.value === "Writing suggestion"), { timeout: 15_000 }).toBe(true);
-      const nodes = await snapshot();
-      const buttonNames = nodes.filter((node) => node.role?.value === "button").map((node) => node.name?.value);
-      expect(buttonNames).toEqual(expect.arrayContaining([
-        "Replace somthing with something", "Add somthing to dictionary", "Dismiss suggestion for somthing",
-      ]));
-      await page.screenshot({ path: path.join(screenshotDirectory, "extension-spelling-card-google-translate.png") });
-      await hoverWord("wrd", "word");
-      await hoverWord("wrtten", "written");
-      await hoverWord("mstakes", "mistakes");
-    } finally {
-      await cdp.detach().catch(() => undefined);
+    await expect(field).toHaveValue("I somthing home.");
+    await moveToWord();
+    const screenshotDir = process.env.GLOSS_G_SCREENSHOT_DIR?.trim();
+    if (screenshotDir) {
+      await mkdir(screenshotDir, { recursive: true });
+      await page.screenshot({ path: path.join(screenshotDir, "G-iframe-card-desktop.png") });
     }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await moveToWord();
+    if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, "G-iframe-card-phone.png") });
+    expectNoExternalRequests(instance);
+    expect(instance.deniedRequests).toEqual([]);
   } finally {
-    await context?.close();
-    await rm(userDataDir, { recursive: true, force: true });
+    await cdp.detach().catch(() => undefined);
+  }
+});
+
+test("leaves canvas editors unmarked and shows one unsupported-editor sentence", async () => {
+  const instance = await startPanelHarness("diagnostic", `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body><canvas id="canvas-editor" aria-label="Canvas writing editor" tabindex="0" width="640" height="180"></canvas></body></html>`);
+  harness = instance;
+  const page = instance.page;
+  await page.locator("#canvas-editor").focus();
+  const notice = page.locator("gloss-ui .notice");
+  await expect(notice).toHaveText("This kind of editor is not supported yet");
+  await expect(page.locator("gloss-ui .line")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Open gloss writing suggestions" })).toHaveCount(0);
+
+  const screenshotDir = process.env.GLOSS_G_SCREENSHOT_DIR?.trim();
+  if (screenshotDir) {
+    await mkdir(screenshotDir, { recursive: true });
+    await page.screenshot({ path: path.join(screenshotDir, "G-canvas-unsupported-desktop.png") });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(notice).toHaveText("This kind of editor is not supported yet");
+  if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, "G-canvas-unsupported-phone.png") });
+
+  expect(instance.apiRequests.filter((request) => MODEL_PATHS.has(request.path))).toEqual([]);
+  expectNoExternalRequests(instance);
+  expect(instance.deniedRequests).toEqual([]);
+});
+
+test("keeps My words highlights quiet on a static page and suspends while hidden", async () => {
+  const instance = await startPanelHarness("diagnostic", "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"></head><body><p>trulytyped appears on this static page.</p></body></html>");
+  harness = instance;
+  const page = instance.page;
+  const enabled = await instance.worker.evaluate(async () => {
+    const chromeApi = (globalThis as typeof globalThis & {
+      chrome: {
+        tabs: {
+          query(query: { active: boolean; currentWindow: boolean }): Promise<Array<{ id?: number }>>;
+          sendMessage(tabId: number, message: Record<string, unknown>, options: { frameId: number }): Promise<unknown>;
+        };
+      };
+    }).chrome;
+    const [tab] = await chromeApi.tabs.query({ active: true, currentWindow: true });
+    return tab?.id === undefined ? null : chromeApi.tabs.sendMessage(tab.id, { type: "highlight", on: true }, { frameId: 0 });
+  });
+  expect(enabled).toMatchObject({ ok: true, highlight: { on: true } });
+  const layer = page.locator("gloss-marks .layer");
+  await expect.poll(() => layer.locator(".box").count(), { timeout: 10_000 }).toBeGreaterThan(0);
+
+  const screenshotDir = process.env.GLOSS_G_SCREENSHOT_DIR?.trim();
+  if (screenshotDir) {
+    await mkdir(screenshotDir, { recursive: true });
+    await page.screenshot({ path: path.join(screenshotDir, "G-highlight-on-desktop.png") });
+  }
+  const quietMutations = await layer.evaluate((element) => new Promise<number>((resolve) => {
+    let count = 0;
+    const observer = new MutationObserver((records) => { count += records.length; });
+    observer.observe(element, { attributes: true, childList: true, characterData: true, subtree: true });
+    setTimeout(() => { observer.disconnect(); resolve(count); }, 800);
+  }));
+  expect(quietMutations).toBe(0);
+
+  const setHiddenForExtension = (hidden: boolean) => page.evaluate((isHidden) => {
+    window.postMessage({ source: "gloss-g-visibility-test", hidden: isHidden }, "*");
+  }, hidden);
+  await setHiddenForExtension(true);
+  await expect(layer.locator(".box")).toHaveCount(0);
+  await setHiddenForExtension(false);
+  await expect.poll(() => layer.locator(".box").count(), { timeout: 5_000 }).toBeGreaterThan(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => layer.locator(".box").count(), { timeout: 5_000 }).toBeGreaterThan(0);
+  if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, "G-highlight-on-phone.png") });
+  expectNoExternalRequests(instance);
+  expect(instance.deniedRequests).toEqual([]);
+});
+
+test("keeps local checks working after more than twenty fields are visited", async () => {
+  const fields = Array.from({ length: 28 }, (_item, index) => `<textarea id="field-${index}">I goed home.</textarea>`).join("");
+  const instance = await startPanelHarness("diagnostic", `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>textarea{display:block;width:420px;height:48px;margin:8px}</style></head><body>${fields}</body></html>`);
+  harness = instance;
+  const page = instance.page;
+  for (let index = 0; index < 28; index += 1) await page.locator(`#field-${index}`).focus();
+  await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 10_000 }).toBeGreaterThan(0);
+  await openPanel(page, "#field-27");
+  await expect(page.getByRole("dialog", { name: "Writing suggestions" }).getByRole("listitem").first()).toBeVisible();
+  expectNoExternalRequests(instance);
+  expect(instance.apiRequests.filter((request) => MODEL_PATHS.has(request.path))).toEqual([]);
+});
+
+test("shows local checks and one plain message for server authentication and limit failures", async () => {
+  const fixture = `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body><textarea id="compose">I goed home.</textarea></body></html>`;
+  for (const failure of [
+    { status: 401, code: "unauthorized", expected: "Open gloss in this browser to sign in and use AI checks." },
+    { status: 429, code: "rate_limited", expected: "Check the gloss server address and connection in extension settings." },
+  ]) {
+    const instance = await startPanelHarness("diagnostic", fixture);
+    harness = instance;
+    responder = (request) => request.path === "/api/me"
+      ? { status: failure.status, body: { error: { code: failure.code, message: "RAW PROVIDER DETAIL" } } }
+      : undefined;
+    const page = instance.page;
+    await page.locator("#compose").focus();
+    await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 10_000 }).toBeGreaterThan(0);
+    await openPanel(page, "#compose");
+    await page.getByRole("tab", { name: "AI" }).click();
+    await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toContainText(failure.expected);
+    expect(await page.locator("body").innerText()).not.toContain("RAW PROVIDER DETAIL");
+    expectNoExternalRequests(instance);
+    expect(instance.apiRequests.filter((request) => request.path === "/api/proofread")).toEqual([]);
+  }
+});
+
+test("keeps local checks available after the detection request times out", async () => {
+  const instance = await startPanelHarness("diagnostic", `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body><textarea id="compose"></textarea></body></html>`);
+  harness = instance;
+  const page = instance.page;
+  const field = page.locator("#compose");
+  await openPanel(page, "#compose");
+  responder = (request) => request.path === "/api/detect" ? new Promise<ApiResponse>(() => {}) : undefined;
+  await field.focus();
+  await page.keyboard.type("I goed home.");
+  await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 10_000 }).toBeGreaterThan(0);
+  await page.getByRole("tab", { name: "AI" }).click();
+  await expect.poll(() => instance.apiRequests.filter((request) => request.path === "/api/detect").length,
+    { timeout: 10_000 }).toBeGreaterThan(0);
+  await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toContainText("Checking changed sentences…");
+  // Wait beyond the production API client's 45-second deadline so this checks
+  // the timeout result, not the empty state shown while the request is pending.
+  await page.waitForTimeout(46_000);
+  await expect(page.getByRole("dialog", { name: "Writing suggestions" }))
+    .toContainText("AI flags appear only for sentences changed by typing in this session.", { timeout: 5_000 });
+  await expect(field).toHaveValue("I goed home.");
+  await expect(page.locator("gloss-ui .line")).toHaveCount(1);
+  expect(await page.locator("body").innerText()).not.toContain("RAW PROVIDER DETAIL");
+  expectNoExternalRequests(instance);
+  expect(instance.apiRequests.filter((request) => request.path === "/api/proofread")).toEqual([]);
+});
+
+test("shows one plain message when the packaged local checker cannot load", async () => {
+  const missingEngineParent = await mkdtemp(path.join(tmpdir(), "gloss-g-missing-checker-"));
+  const extensionPath = path.join(missingEngineParent, "extension");
+  await cp(diagnosticPackage, extensionPath, { recursive: true });
+  await rm(path.join(extensionPath, "harper_wasm_bg.wasm"));
+  let instance: Harness | null = null;
+  try {
+    instance = await startHarness({ extensionPath });
+    harness = instance;
+    const page = instance.page;
+    await page.locator("#apply").focus();
+    await openPanel(page, "#apply");
+    await expect(page.getByRole("dialog", { name: "Writing suggestions" }))
+      .toContainText("Device-local checks are unavailable right now.", { timeout: 10_000 });
+    expect(await page.locator("body").innerText()).not.toContain("WebAssembly");
+    expect(await page.locator("body").innerText()).not.toContain("RAW");
+    expectNoExternalRequests(instance);
+    expect(instance.apiRequests.filter((request) => MODEL_PATHS.has(request.path))).toEqual([]);
+  } finally {
+    await instance?.close();
+    harness = null;
+    await rm(missingEngineParent, { recursive: true, force: true });
   }
 });
 

@@ -26,6 +26,7 @@
   // How long the panel offers one Undo for a whole "Fix all".
   const FIX_ALL_UNDO_MS = 10_000;
   const fields = new Map();
+  const managedTimers = new Map();
   let enabled = false;
   let listening = false;
   let sender = async () => EMPTY();
@@ -42,6 +43,28 @@
   let applyCard = null;
   let resizeObserver = null;
   let mutationObserver = null;
+  let visibilityListening = false;
+
+  function scheduleManaged(callback, delay, onCancel) {
+    const timer = window.setTimeout(() => {
+      managedTimers.delete(timer);
+      callback();
+    }, delay);
+    managedTimers.set(timer, onCancel ?? null);
+    return timer;
+  }
+
+  function clearManagedTimeout(timer) {
+    if (!timer) return;
+    window.clearTimeout(timer);
+    const onCancel = managedTimers.get(timer);
+    managedTimers.delete(timer);
+    onCancel?.();
+  }
+
+  function clearManagedTimers() {
+    for (const timer of [...managedTimers.keys()]) clearManagedTimeout(timer);
+  }
 
   const asElement = (event) => {
     const path = event?.composedPath?.() ?? [];
@@ -215,7 +238,7 @@
   }
 
   function fieldStillValid(state) {
-    if (!enabled || !state || state.removed || state.fieldId === null || !state.element?.isConnected) return false;
+    if (!enabled || document.hidden || !state || state.removed || state.fieldId === null || !state.element?.isConnected) return false;
     try {
       if (state.element.closest?.("[hidden], [aria-hidden='true']")) return false;
       for (let element = state.element; element; element = element.parentElement) {
@@ -279,6 +302,7 @@
       learningStatus: "idle",
       detector: null,
       localTimer: 0,
+      settledTimers: new Set(),
       composing: null,
       pendingInput: null,
       pendingApply: null,
@@ -316,7 +340,8 @@
     if (!state || state.removed) return;
     state.removed = true;
     invalidatePanelWork(state);
-    clearTimeout(state.localTimer);
+    clearManagedTimeout(state.localTimer);
+    for (const timer of [...state.settledTimers]) clearManagedTimeout(timer);
     stopDetector(state);
     try { state.detectorUnsubscribe?.(); } catch { /* Nothing to detach. */ }
     state.detector = null;
@@ -471,8 +496,8 @@
   }
 
   function scheduleLocal(state) {
-    clearTimeout(state.localTimer);
-    state.localTimer = setTimeout(() => {
+    clearManagedTimeout(state.localTimer);
+    state.localTimer = scheduleManaged(() => {
       state.localTimer = 0;
       void runLocal(state);
     }, LOCAL_PAUSE_MS);
@@ -1071,7 +1096,7 @@
   }
 
   function requestRender() {
-    if (renderFrame) return;
+    if (!enabled || document.hidden || renderFrame) return;
     renderFrame = requestAnimationFrame(render);
   }
 
@@ -1312,7 +1337,7 @@
 
   function clearFixAllUndo(state) {
     if (!state?.fixAllUndo) return;
-    clearTimeout(state.fixAllUndo.timer);
+    clearManagedTimeout(state.fixAllUndo.timer);
     state.fixAllUndo = null;
   }
 
@@ -1351,7 +1376,7 @@
     }
     if (chained && texts.length > 1 && fieldStillValid(state) && state.text === texts.at(-1)) {
       const batch = { texts, count: texts.length - 1, timer: 0 };
-      batch.timer = setTimeout(() => {
+      batch.timer = scheduleManaged(() => {
         if (state.fixAllUndo !== batch) return;
         state.fixAllUndo = null;
         requestRender();
@@ -1361,10 +1386,23 @@
     requestRender();
   }
 
+  function waitForSettledTimer(state, delay) {
+    return new Promise((resolve) => {
+      let timer = 0;
+      const finish = (elapsed) => {
+        state.settledTimers.delete(timer);
+        resolve(elapsed);
+      };
+      timer = scheduleManaged(() => finish(true), delay, () => finish(false));
+      state.settledTimers.add(timer);
+    });
+  }
+
   async function settledText(state, expected) {
     let text = null;
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      const elapsed = await waitForSettledTimer(state, 20);
+      if (!elapsed || !fieldStillValid(state)) return null;
       text = readCurrent(state)?.text ?? null;
       if (text === expected) return text;
     }
@@ -1398,7 +1436,7 @@
     } finally {
       state.fixingAll = false;
     }
-    requestRender();
+    if (fieldStillValid(state)) requestRender();
   }
 
   async function restoreOriginals(state, texts) {
@@ -1438,7 +1476,8 @@
     } catch {
       answer = EMPTY();
     }
-    if (!fieldStillValid(state) || !answer?.ok) {
+    if (!fieldStillValid(state)) return;
+    if (!answer?.ok) {
       ui.showToast({ tone: "error", text: "This word could not be added to your personal dictionary." }, { open() {}, async saveMeaning() { return false; } });
       return;
     }
@@ -1493,7 +1532,7 @@
 
   function onFocusOut(event) {
     if (panel.isOwnNode(asElement(event)) || ui.isOwnNode(asElement(event))) return;
-    setTimeout(() => {
+    scheduleManaged(() => {
       if (!enabled || panel.isOwnNode(document.activeElement) || ui.isOwnNode(document.activeElement)) return;
       let next = null;
       try { next = F.resolve(document.activeElement); } catch { next = null; }
@@ -1563,7 +1602,7 @@
     if (!state?.composing) return;
     const composition = state.composing;
     if (event.isTrusted !== true) composition.trusted = false;
-    setTimeout(() => {
+    scheduleManaged(() => {
       if (!fieldStillValid(state) || state.composing !== composition) return;
       const snapshot = readCurrent(state);
       if (!snapshot) return;
@@ -1649,6 +1688,50 @@
     resizeObserver = null;
   }
 
+  function suspendPage() {
+    generation += 1;
+    statusRequest += 1;
+    identityGeneration += 1;
+    identity = null;
+    stopListeners();
+    for (const state of [...fields.values()]) untrack(state);
+    fields.clear();
+    active = null;
+    pointer = null;
+    clearManagedTimers();
+    if (renderFrame) cancelAnimationFrame(renderFrame);
+    if (pointerFrame) cancelAnimationFrame(pointerFrame);
+    renderFrame = 0;
+    pointerFrame = 0;
+    closeCard();
+    panel.setField(null);
+    panel.setEnabled(false);
+    panel.suspend?.();
+    ui.hideToast?.();
+    ui.hideTip?.();
+    ui.setNotice(null);
+    ui.hideCard();
+  }
+
+  function resumePage() {
+    if (!enabled || document.hidden || listening) return;
+    panel.resume?.();
+    panel.setEnabled(true);
+    startListeners();
+    const state = stateFor(document.activeElement);
+    if (state) activate(state);
+    else {
+      const unsupported = F.unsupportedEditorIn(document.activeElement);
+      ui.setNotice(unsupported ? "writing" : null);
+    }
+  }
+
+  function onVisibilityChange() {
+    if (!enabled) return;
+    if (document.hidden) suspendPage();
+    else resumePage();
+  }
+
   function setEnabled(value, send, handlers) {
     void handlers;
     sender = typeof send === "function" ? send : async () => EMPTY();
@@ -1658,26 +1741,14 @@
     generation += 1;
     statusRequest += 1;
     if (!enabled) {
-      stopListeners();
-      for (const state of [...fields.values()]) untrack(state);
-      fields.clear();
-      active = null;
-      identity = null;
-      identityGeneration += 1;
-      closeCard();
-      panel.setEnabled(false);
-      ui.setNotice(null);
-      ui.hideCard();
+      if (visibilityListening) document.removeEventListener("visibilitychange", onVisibilityChange);
+      visibilityListening = false;
+      suspendPage();
       return;
     }
-    panel.setEnabled(true);
-    startListeners();
-    const state = stateFor(document.activeElement);
-    if (state) activate(state);
-    else {
-      const unsupported = F.unsupportedEditorIn(document.activeElement);
-      ui.setNotice(unsupported ? "writing" : null);
-    }
+    if (!visibilityListening) document.addEventListener("visibilitychange", onVisibilityChange);
+    visibilityListening = true;
+    resumePage();
   }
 
   function unsupportedEditorOnPage() {

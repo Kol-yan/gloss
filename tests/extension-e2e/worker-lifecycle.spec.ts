@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type CDPSession, type Page } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,8 +8,29 @@ import { startHarness, type Harness } from "./harness";
 
 const BRIDGE = "content/e4-local-check-bridge.js";
 const SOURCE = "gloss-e4-local-check";
-const TEST_PAGE = "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><p>Local worker lifecycle fixture.</p></body></html>";
+const TEST_FIELDS = Array.from({ length: 28 }, (_item, index) => `<textarea id="field-${index}">He are late.</textarea>`).join("");
+const TEST_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>textarea{display:block;width:420px;height:48px;margin:8px}</style></head><body>${TEST_FIELDS}</body></html>`;
 const runFile = promisify(execFile);
+
+type DomNode = { nodeName?: string; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[]; contentDocument?: DomNode };
+
+async function writingPanelButtonIsVisible(cdp: CDPSession): Promise<boolean> {
+  const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: DomNode };
+  const attr = (node: DomNode, name: string): string | undefined => {
+    const index = node.attributes?.indexOf(name) ?? -1;
+    return index >= 0 ? node.attributes?.[index + 1] : undefined;
+  };
+  const nodes = [root];
+  while (nodes.length) {
+    const node = nodes.pop();
+    if (!node) continue;
+    if (node.nodeName === "BUTTON" && attr(node, "aria-label") === "Open gloss writing suggestions") {
+      return !node.attributes?.includes("hidden");
+    }
+    nodes.push(...(node.children ?? []), ...(node.shadowRoots ?? []), ...(node.contentDocument ? [node.contentDocument] : []));
+  }
+  return false;
+}
 
 async function sendLocalCheck(page: Page, fieldId: string, text: string) {
   return page.evaluate(({ source, fieldId, text }) => new Promise<unknown>((resolve, reject) => {
@@ -88,6 +109,7 @@ test.describe("packaged MV3 local checker lifecycle", () => {
     const browser = harness.context.browser();
     if (!browser) throw new Error("Persistent Chromium browser is unavailable");
     const cdp = await browser.newBrowserCDPSession();
+    const pageCdp = await harness.context.newCDPSession(harness.page);
     try {
       const beforeRestart = await cdp.send("Target.getTargets");
       const serviceWorkers = beforeRestart.targetInfos.filter((target) =>
@@ -105,7 +127,17 @@ test.describe("packaged MV3 local checker lifecycle", () => {
       expect(restartedWorkers).toHaveLength(1);
       expect(harness.apiRequests.filter((request) => request.path !== "/probe")).toEqual([]);
       expect(harness.deniedRequests).toEqual([]);
+
+      for (let index = 0; index < 28; index += 1) await harness.page.locator(`#field-${index}`).focus();
+      await expect.poll(() => writingPanelButtonIsVisible(pageCdp), { timeout: 8_000 }).toBe(true);
+      const pageLocalCheck = await sendLocalCheck(harness.page, "many-fields-after-restart", "He are late.");
+      expect(pageLocalCheck).toMatchObject({ ok: true, initializationCount: 1 });
+      expect((pageLocalCheck as { suggestions: unknown[] }).suggestions.length).toBeGreaterThan(0);
+      expect(harness.apiRequests.filter((request) => ["/api/detect", "/api/proofread", "/api/learning", "/api/expressions/writing"].includes(request.path)))
+        .toEqual([]);
+      expect(harness.deniedRequests).toEqual([]);
     } finally {
+      await pageCdp.detach().catch(() => undefined);
       await cdp.detach().catch(() => undefined);
     }
   });

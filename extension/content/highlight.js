@@ -38,6 +38,7 @@
   let pointer = null;
   let shown = null;
   let operationGeneration = 0;
+  let suspended = true;
 
   function skipElement(element) {
     if (isSkippedTag(element.tagName) || element.isContentEditable || element.getAttribute("contenteditable")?.toLowerCase() === "false"
@@ -219,7 +220,7 @@
 
   function draw() {
     drawFrame = 0;
-    if (!on || !layer) return;
+    if (!on || suspended || document.hidden || !layer) return;
     ensureLayer();
     const width = window.innerWidth;
     const height = window.innerHeight;
@@ -238,12 +239,12 @@
   }
 
   function scheduleDraw() {
-    if (on && !drawFrame) drawFrame = requestAnimationFrame(draw);
+    if (on && !suspended && !document.hidden && !drawFrame) drawFrame = requestAnimationFrame(draw);
   }
 
   function updateTip() {
     frame = 0;
-    if (!pointer) return;
+    if (suspended || document.hidden || !pointer) return;
     const hit = hitTest(pointer.x, pointer.y);
     if (hit?.item === shown) return;
     shown = hit?.item ?? null;
@@ -252,6 +253,7 @@
   }
 
   function onPointerMove(event) {
+    if (!on || suspended || document.hidden) return;
     pointer = { x: event.clientX, y: event.clientY };
     if (!frame) frame = requestAnimationFrame(updateTip);
   }
@@ -269,17 +271,69 @@
     layer?.replaceChildren();
   }
 
+  function disconnectRuntime() {
+    suspended = true;
+    observer?.disconnect();
+    observer = null;
+    document.removeEventListener("mousemove", onPointerMove, true);
+    window.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", onScroll);
+    clearTimeout(settleTimer);
+    settleTimer = 0;
+    cancelAnimationFrame(drawFrame);
+    cancelAnimationFrame(frame);
+    drawFrame = 0;
+    frame = 0;
+    pointer = null;
+    shown = null;
+    clearMarks();
+    layer?.replaceChildren();
+    ui.hideTip();
+  }
+
+  function connectRuntime() {
+    if (!on || document.hidden) return;
+    if (!suspended) {
+      if (matcher && document.body) rebuild();
+      return;
+    }
+    suspended = false;
+    ensureLayer();
+    observer = new MutationObserver(observe);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "contenteditable", "hidden", "style"],
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    document.addEventListener("mousemove", onPointerMove, { capture: true, passive: true });
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("resize", onScroll, { passive: true });
+    if (matcher && document.body) rebuild();
+  }
+
+  function onVisibilityChange() {
+    if (!on) return;
+    if (document.hidden) disconnectRuntime();
+    else connectRuntime();
+  }
+
   function stop() {
     operationGeneration++;
     on = false;
     matcher = null;
     observer?.disconnect();
     observer = null;
+    document.removeEventListener("visibilitychange", onVisibilityChange);
     document.removeEventListener("mousemove", onPointerMove, true);
     window.removeEventListener("scroll", onScroll, true);
     window.removeEventListener("resize", onScroll);
     cancelAnimationFrame(drawFrame);
+    cancelAnimationFrame(frame);
     drawFrame = 0;
+    frame = 0;
+    suspended = true;
     reset();
     host?.remove();
     host = null;
@@ -314,20 +368,10 @@
     matcher = buildWordMatcher(result.words);
     if (!on) {
       on = true;
-      ensureLayer();
-      observer = new MutationObserver(observe);
-      observer.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["class", "contenteditable", "hidden", "style"],
-        childList: true,
-        subtree: true,
-        characterData: true,
-      });
-      document.addEventListener("mousemove", onPointerMove, { capture: true, passive: true });
-      window.addEventListener("scroll", onScroll, { capture: true, passive: true });
-      window.addEventListener("resize", onScroll, { passive: true });
+      document.addEventListener("visibilitychange", onVisibilityChange);
     }
-    if (matcher && document.body) rebuild();
+    if (document.hidden) disconnectRuntime();
+    else connectRuntime();
     return state();
   }
 
