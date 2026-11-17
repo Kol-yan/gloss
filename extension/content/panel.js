@@ -5,6 +5,11 @@
   const LABELS = { checks: "Checks", ai: "AI", learning: "Learning" };
   const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
   const BRAND_MARK_PATH = "M35.5841 69.1198V48.6398H32.0001C28.501 48.64 24.875 48.17 21.12 47.232C17.451 46.208 13.995 44.714 10.752 42.752C7.595 40.704 4.992 38.144 2.944 35.072C0.981412 31.9144 0 28.2024 0 23.9358C0 19.4984 0.938745 15.7864 2.81608 12.7998C4.69341 9.72776 7.16808 7.2531 10.2401 5.37576C13.3974 3.49843 16.8534 2.13309 20.6081 1.27976C24.4481 0.42643 28.2454 0 32.0001 0H60.5441V4.47976H51.8401L50.9441 5.37576V64.3838L35.5841 69.1198ZM27.7761 87.0398C23.9361 87.0398 20.6507 86.3571 17.9201 84.9918C15.1894 83.5411 13.0987 81.7064 11.6481 79.4878C10.2827 77.2691 9.60008 74.9224 9.60008 72.4478C9.60008 69.5464 10.4534 67.2851 12.1601 65.6638C13.8667 63.9571 15.8721 63.1038 18.1761 63.1038C20.4801 63.1038 22.4001 63.9144 23.9361 65.5358C25.5574 67.0718 26.3681 68.9918 26.3681 71.2958C26.3681 73.5998 25.5574 75.5624 23.9361 77.1838C22.3147 78.7198 20.3947 79.4878 18.1761 79.4878C17.1521 79.4878 16.2561 79.1891 15.4881 78.5918C14.7201 77.9944 14.1227 77.3118 13.6961 76.5438C13.2694 75.6904 12.9707 74.9224 12.8001 74.2398H16.6401C16.9814 75.2638 17.4934 76.4158 18.1761 77.6958C18.9441 78.8904 19.9681 79.9571 21.2481 80.8958C22.5281 81.7491 24.1494 82.1758 26.1121 82.1758C28.5014 82.1758 30.6774 81.1944 32.6401 79.2318C34.6027 77.2691 35.5841 73.8984 35.5841 69.1198L50.9441 64.3838C50.944 68.821 50.219 72.533 48.768 75.52C47.403 78.421 45.568 80.725 43.264 82.432C40.96 84.138 38.443 85.333 35.712 86.016C33.067 86.698 30.421 87.04 27.776 87.04Z";
+  // Order in which kinds of findings are listed; each kind gets one caption.
+  const KIND_ORDER = ["spelling", "grammar", "punctuation", "correction", "style"];
+  // "Fix all N" appears once a kind has at least this many findings that can
+  // be applied without reading them one by one.
+  const FIX_ALL_MIN = 2;
   const STYLE = `
     :host { all: initial; }
     * { box-sizing: border-box; }
@@ -12,60 +17,71 @@
       position: fixed; z-index: 2147483647; color: #203139;
       background: #fffdf9; border: 1px solid #d6cec1; border-radius: 14px;
       box-shadow: 0 18px 40px -22px rgb(32 49 57 / .45), 0 2px 8px rgb(32 49 57 / .12);
-      font: 14px/1.45 system-ui, sans-serif;
+      font: 14px/1.4 system-ui, sans-serif;
     }
     .widget { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 10px; cursor: pointer; color: #fffdf8; background: #0d7a72; border-color: #0d7a72; }
+    .widget[hidden] { display: none; }
     .widget svg { display: block; width: 16px; height: 23px; }
-    .rail { display: flex; flex-direction: column; width: min(380px, calc(100vw - 16px)); max-height: calc(100vh - 24px); overflow: hidden; pointer-events: auto; }
-    .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px 8px; }
-    .title { font-size: 15px; font-weight: 750; }
+    .rail { display: flex; flex-direction: column; width: min(342px, calc(100vw - 16px)); max-height: calc(100vh - 24px); overflow: hidden; pointer-events: auto; }
+    .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px 0; }
+    .title { font-size: 14px; font-weight: 600; }
     button { font: inherit; color: inherit; cursor: pointer; }
     button:focus-visible { outline: 3px solid #0d7a72; outline-offset: 2px; }
-    .close { border: 0; background: transparent; border-radius: 8px; padding: 2px 8px; font-size: 20px; line-height: 1.2; }
-    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid #d6cec1; }
-    .tab { min-height: 42px; border: 0; border-bottom: 2px solid transparent; background: transparent; font-weight: 650; }
-    .tab[aria-selected="true"] { color: #0a665f; border-bottom-color: #0a665f; }
-    .count { margin-left: 4px; font-size: 11px; font-weight: 500; }
-    .body { overflow: auto; overscroll-behavior: contain; padding: 12px 14px 16px; }
+    .close { position: relative; display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #51656e; }
+    .close::after { content: ""; position: absolute; inset: -6px; }
+    .close:hover { color: #203139; }
+    .close svg { display: block; width: 18px; height: 18px; }
+    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 8px; border-bottom: 1px solid #d6cec1; }
+    .tab { padding: 7px 0; border: 0; border-bottom: 2px solid transparent; background: transparent; font-size: 13px; font-weight: 400; }
+    .tab[aria-selected="true"] { color: #0a665f; border-bottom-color: #0a665f; font-weight: 600; }
+    .count { margin-left: 4px; }
+    .body { overflow: auto; overscroll-behavior: contain; padding: 0 14px 6px; }
     .status { margin: 0 0 10px; color: #51656e; font-size: 12px; }
-    .item { border-bottom: 1px solid #e1dbd1; padding: 10px 0; }
-    .item:first-child { padding-top: 0; }
-    .kind { margin: 0 0 4px; color: #a03a26; font-size: 11px; font-weight: 750; letter-spacing: .02em; text-transform: uppercase; }
-    .kind.style { color: #2b5a8a; }
-    .change { overflow-wrap: anywhere; font-size: 14px; }
-    del { color: #a03a26; text-decoration-thickness: 2px; }
-    ins { color: #0b5a43; background: #e3f5ec; border-radius: 4px; padding: 0 3px; text-decoration: none; font-weight: 700; }
-    .reason, .meaning, .meta { margin: 5px 0 0; color: #51656e; font-size: 12px; overflow-wrap: anywhere; }
-    .warning { margin: 6px 0 0; padding: 5px 8px; border-radius: 8px; color: #7a4708; background: #fbefd9; font-size: 12px; }
-    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
+    .body > .status:first-child { margin-top: 12px; }
+    .body > .action { margin-bottom: 12px; }
+    .gl { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0 2px; color: #a03a26; font-size: 12px; font-weight: 600; }
+    .gl.style { color: #2b5a8a; }
+    .gl.flags { color: #51656e; }
+    .gl h3 { margin: 0; font: inherit; }
+    .lnk { flex: none; padding: 0; border: 0; background: none; color: #0a665f; font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+    .done { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; color: #51656e; font-size: 12px; }
+    .list .sl { padding: 9px 0; border-bottom: 1px solid #e1dbd1; }
+    .list .sl:last-child { border-bottom: 0; }
+    .list .sl:not(.learning) .sl-icons, .list .sl:not(.learning) .sl-more { display: none; }
+    .list .sl:is([data-kind="grammar"], [data-kind="punctuation"], [data-kind="style"]) .sl-why { display: block; }
+    .list .sl:not(.learning):is(:hover, :focus-within, .open) .sl-icons { display: flex; }
+    .list .sl:not(.learning):is(:hover, :focus-within, .open) .sl-more { display: block; }
     .action { border: 1px solid #0a665f; border-radius: 999px; padding: 5px 11px; color: #fff; background: #0a665f; font-weight: 650; }
-    .action.quiet { color: #0a665f; background: transparent; border-color: #d6cec1; }
     .action:disabled { cursor: not-allowed; opacity: .6; }
     .empty { margin: 12px 0; color: #51656e; text-align: center; font-size: 13px; }
-    .word { font-size: 15px; }
-    .word strong { font-weight: 750; }
-    .speaker { margin-left: 8px; border: 1px solid #d6cec1; border-radius: 999px; padding: 2px 8px; background: transparent; font-size: 12px; }
-    .speaker:disabled { cursor: not-allowed; opacity: .65; }
+    .learning { display: block; }
+    .word { margin: 0; font-size: 15px; }
+    .word strong { font-weight: 600; }
+    .meaning, .meta { flex-basis: 100%; margin: 4px 0 0; color: #51656e; font-size: 12px; overflow-wrap: anywhere; }
+    .sl:not(.learning) .meta { margin-top: 0; }
+    .speaker { margin-left: 8px; padding: 0; border: 0; background: none; color: #0a665f; font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+    .speaker:disabled { cursor: default; color: #51656e; text-decoration: none; }
     @media (prefers-color-scheme: dark) {
       .widget, .rail { color: #e9efef; background: #1f282b; border-color: #526462; }
       .action { color: #10201f; background: #3fb8aa; border-color: #3fb8aa; }
       .widget { color: #fffdf8; background: #0d7a72; border-color: #0d7a72; }
       .tab[aria-selected="true"] { color: #8fd9cf; border-bottom-color: #8fd9cf; }
-      .tabs, .item { border-color: #35444a; }
-      .kind { color: #f0a493; }
-      .kind.style { color: #9cc3ec; }
-      del { color: #f0a493; }
-      ins { color: #b6ead2; background: #173a2e; }
-      .reason, .meaning, .meta, .status, .empty { color: #9fb1b7; }
-      .warning { color: #f5d29b; background: #3b2a10; }
-      .action.quiet, .speaker { color: #8fd9cf; background: transparent; border-color: #526462; }
+      .tabs, .list .sl { border-color: #35444a; }
+      .close { color: #9fb1b7; }
+      .close:hover { color: #e9efef; }
+      .gl { color: #f0a493; }
+      .gl.style { color: #9cc3ec; }
+      .gl.flags, .meaning, .meta, .status, .empty, .done, .speaker:disabled { color: #9fb1b7; }
+      .lnk, .speaker { color: #8fd9cf; }
+      button:focus-visible { outline-color: #8fd9cf; }
     }
-  `;
+  ` + (globalThis.glossUi?.lineStyle ?? "");
 
   let host = null;
   let shadow = null;
   let widget = null;
   let rail = null;
+  let widgetSuppressed = false;
   let activeField = null;
   let model = null;
   let handlers = {};
@@ -76,6 +92,14 @@
   let panelPointerId = null;
   let panelPointerClickSeen = false;
   let panelRenderPending = false;
+  // The finding whose details were opened by a tap; kept across redraws.
+  let openRow = null;
+  // A late local or cloud reply can redraw the line under the pointer. Keep
+  // that row's details open until the pointer moves to another row or leaves.
+  let hoveredRow = null;
+  // Where keyboard focus goes back to once an action started from the panel
+  // has finished and moved focus into the field on the way.
+  let pendingFocus = null;
 
   function root() {
     if (host?.isConnected) return shadow;
@@ -161,6 +185,7 @@
       type: "button", class: "widget", title: "Open gloss writing suggestions",
       "aria-label": "Open gloss writing suggestions", "aria-expanded": "false",
     });
+    widget.hidden = widgetSuppressed || Boolean(rail);
     const mark = document.createElementNS(SVG_NAMESPACE, "svg");
     mark.setAttribute("class", "brand-mark");
     mark.setAttribute("viewBox", "0 0 60.5441 87.04");
@@ -197,6 +222,11 @@
     position();
   }
 
+  function setWidgetSuppressed(value) {
+    widgetSuppressed = value === true;
+    if (widget) widget.hidden = widgetSuppressed || Boolean(rail);
+  }
+
   function position() {
     if (!host?.isConnected || !activeField?.isConnected) return;
     if (widget?.isConnected) {
@@ -230,9 +260,12 @@
     if (!rail) {
       rail = element("section", { class: "rail", role: "dialog", "aria-label": "Writing suggestions" });
       rail.addEventListener("pointerdown", beginPanelPointer, true);
+      rail.addEventListener("pointermove", rememberHoveredRow);
+      rail.addEventListener("pointerleave", () => { hoveredRow = null; });
       rail.addEventListener("click", finishPanelClick, true);
       tree.append(rail);
     }
+    if (widget) widget.hidden = true;
     widget?.setAttribute("aria-expanded", "true");
     render();
     position();
@@ -242,7 +275,11 @@
   function close(restoreFocus = false) {
     rail?.remove();
     rail = null;
+    openRow = null;
+    hoveredRow = null;
+    pendingFocus = null;
     widget?.setAttribute("aria-expanded", "false");
+    if (widget) widget.hidden = widgetSuppressed;
     stopSpeech();
     handlers.onClose?.();
     if (restoreFocus && activeField?.isConnected) {
@@ -265,80 +302,212 @@
     return button;
   }
 
-  function suggestionCard(suggestion) {
-    const item = element("article", { class: "item" });
-    if (suggestion.origin === "learning") {
-      const word = element("p", { class: "word" });
-      word.append("You used one of your words: ", element("strong", {}, suggestion.replacement || suggestion.original));
-      item.append(word);
-      const ipa = typeof suggestion.ipa === "string" && suggestion.ipa.length > 0 && suggestion.ipa.length <= 100
-        ? suggestion.ipa : "IPA unavailable";
-      const meta = element("p", { class: "meta" }, ipa);
-      const lexicalWord = /^(?:\p{Script=Latin}[\p{Script=Latin}\u0300-\u036f]*)(?:['’\-\u2010\u2011]\p{Script=Latin}[\p{Script=Latin}\u0300-\u036f]*)*$/u.test(suggestion.replacement || "");
-      const voice = localVoice();
-      const listen = element("button", {
-        class: "speaker", type: "button", disabled: !voice || !lexicalWord,
-        "aria-label": voice && lexicalWord ? `Pronounce ${suggestion.replacement}` : "No local English voice is available",
-      }, "Listen");
-      listen.addEventListener("click", () => pronounce(suggestion.replacement, listen));
-      meta.append(listen);
-      item.append(meta);
-      if (suggestion.meaning) item.append(element("p", { class: "meaning" }, suggestion.meaning));
-      return item;
-    }
-
-    const candidates = suggestion.source === "local" && Array.isArray(suggestion.candidates)
-      ? [...new Set(suggestion.candidates)].slice(0, 3)
-      : [];
-    item.append(element("p", { class: `kind${suggestion.category === "style" ? " style" : ""}` }, candidates.length ? "Spelling" : suggestion.category === "style" ? "Style" : "Correction"));
-    const change = element("p", { class: "change" });
-    if (suggestion.original) change.append(element("del", {}, suggestion.original), document.createTextNode(" → "));
-    change.append(element("ins", {}, suggestion.replacement || "(remove)"));
-    item.append(change);
-    if (suggestion.reason) item.append(element("p", { class: "reason" }, suggestion.reason));
-    if (suggestion.meaningChange) item.append(element("p", { class: "warning" }, "This change may alter your meaning. Check it before applying."));
-    const actions = element("div", { class: "actions" });
-    const applyButtons = candidates.length
-      ? candidates.map((candidate) => {
-        const button = element("button", { class: "action", type: "button", "aria-label": `Apply ${candidate}` }, candidate);
-        button.addEventListener("mousedown", (event) => event.preventDefault());
-        button.addEventListener("click", () => handlers.onApply?.(suggestion.id, candidate));
-        return button;
-      })
-      : [element("button", { class: "action", type: "button" }, "Apply")];
-    if (!candidates.length) {
-      applyButtons[0].addEventListener("mousedown", (event) => event.preventDefault());
-      applyButtons[0].addEventListener("click", () => handlers.onApply?.(suggestion.id));
-    }
-    if (candidates.length && typeof handlers.onAddToDictionary === "function") {
-      const add = element("button", { class: "action quiet", type: "button", "aria-label": `Add ${suggestion.original} to dictionary` }, "Add to dictionary");
-      add.addEventListener("mousedown", (event) => event.preventDefault());
-      add.addEventListener("click", () => handlers.onAddToDictionary?.(suggestion.id));
-      actions.append(...applyButtons, add);
-    } else {
-      actions.append(...applyButtons);
-    }
-    const dismiss = element("button", { class: "action quiet", type: "button" }, "Dismiss");
-    dismiss.addEventListener("mousedown", (event) => event.preventDefault());
-    dismiss.addEventListener("click", () => handlers.onDismiss?.(suggestion.id));
-    actions.append(dismiss);
-    item.append(actions);
-    return item;
+  function lineHandlers(id) {
+    return {
+      apply: (replacement) => handlers.onApply?.(id, replacement),
+      dismiss: () => handlers.onDismiss?.(id),
+      ...(typeof handlers.onAddToDictionary === "function" ? { addToDictionary: () => handlers.onAddToDictionary?.(id) } : {}),
+    };
   }
 
-  function flagCard(flag) {
-    const item = element("article", { class: "item" });
-    item.append(element("p", { class: "kind" }, flag.categories.map((category) => ({ correction: "Correction", clarity: "Clarity", word_choice: "Word choice" }[category])).join(" · ")));
-    item.append(element("p", { class: "change" }, flag.text));
-    const actions = element("div", { class: "actions" });
-    const analyze = element("button", { class: "action", type: "button" }, flag.busy ? "Analyzing…" : flag.failed ? "Retry analysis" : "Analyze sentence");
-    analyze.disabled = Boolean(flag.busy);
-    analyze.addEventListener("click", () => handlers.onAnalyze?.(flag));
-    const dismiss = element("button", { class: "action quiet", type: "button" }, "Dismiss");
-    dismiss.addEventListener("click", () => handlers.onDismissFlag?.(flag.id));
-    actions.append(analyze, dismiss);
-    item.append(actions);
-    return item;
+  function asListItem(line, id) {
+    line.setAttribute("role", "listitem");
+    line.setAttribute("data-id", id);
+    if (openRow === id || hoveredRow === id) line.classList.add("open");
+    return line;
+  }
+
+  function pronunciation(suggestion) {
+    const ipa = typeof suggestion.ipa === "string" && suggestion.ipa.length > 0 && suggestion.ipa.length <= 100
+      ? suggestion.ipa : "IPA unavailable";
+    const meta = element("p", { class: "meta" }, ipa);
+    const lexicalWord = /^(?:\p{Script=Latin}[\p{Script=Latin}\u0300-\u036f]*)(?:['’\-\u2010\u2011]\p{Script=Latin}[\p{Script=Latin}\u0300-\u036f]*)*$/u.test(suggestion.replacement || "");
+    const voice = localVoice();
+    const listen = element("button", {
+      class: "speaker", type: "button", disabled: !voice || !lexicalWord, "data-focus": "listen",
+      "aria-label": voice && lexicalWord ? `Pronounce ${suggestion.replacement}` : "No local English voice is available",
+    }, "Listen");
+    listen.addEventListener("click", () => pronounce(suggestion.replacement, listen));
+    meta.append(listen);
+    return meta;
+  }
+
+  // Learning items are never applied from here: a saved phrase that would
+  // replace words stands in the same line as a correction, without a control.
+  function learningLine(suggestion) {
+    const ui = globalThis.glossUi;
+    const phrase = suggestion.replacement || suggestion.original;
+    let line;
+    if (suggestion.original && suggestion.replacement && suggestion.original !== suggestion.replacement && ui?.suggestionLine) {
+      line = ui.suggestionLine(suggestion, {});
+    } else {
+      line = element("div", { class: "sl" });
+      const word = element("p", { class: "word" });
+      word.append("You used one of your words: ", element("strong", {}, phrase));
+      line.append(word);
+    }
+    line.classList.add("learning");
+    line.append(pronunciation(suggestion));
+    if (suggestion.meaning) line.append(element("p", { class: "meaning" }, suggestion.meaning));
+    return asListItem(line, suggestion.id);
+  }
+
+  function findingLine(suggestion) {
+    if (suggestion.origin === "learning") return learningLine(suggestion);
+    return asListItem(globalThis.glossUi.suggestionLine(suggestion, lineHandlers(suggestion.id)), suggestion.id);
+  }
+
+  function flagLine(flag) {
+    const ui = globalThis.glossUi;
+    const label = flag.busy ? "Analyzing…" : flag.failed ? "Retry analysis" : "Analyze sentence";
+    const short = ui.shorten(flag.text);
+    const reason = flag.categories
+      .map((category) => ({ correction: "Correction", clarity: "Clarity", word_choice: "Word choice" }[category]))
+      .filter(Boolean)
+      .join(" · ");
+    const line = ui.adviceLine(flag.text, {
+      action: {
+        label,
+        name: `${label.replace("…", "")}: ${short}`,
+        disabled: Boolean(flag.busy),
+        run: () => handlers.onAnalyze?.(flag),
+      },
+      dismiss: () => handlers.onDismissFlag?.(flag.id),
+      dismissName: `Dismiss flag for ${short}`,
+      reason,
+    });
+    return asListItem(line, `flag:${flag.id}`);
+  }
+
+  function caption(kind, label, fixable) {
+    const row = element("div", { class: `gl ${kind}` });
+    row.append(element("h3", {}, label));
+    if (fixable.length >= FIX_ALL_MIN) {
+      const fixAll = element("button", {
+        class: "lnk", type: "button", "data-focus": `fixall:${kind}`,
+        "aria-label": `Fix all ${fixable.length} ${label.toLowerCase()} suggestions`,
+      }, `Fix all ${fixable.length}`);
+      fixAll.addEventListener("mousedown", (event) => event.preventDefault());
+      fixAll.addEventListener("click", () => handlers.onFixAll?.(fixable.map((suggestion) => suggestion.id)));
+      row.append(fixAll);
+    }
+    return row;
+  }
+
+  function group(kind, label, lines, fixable = []) {
+    const section = element("section", { class: "group", "aria-label": label });
+    const list = element("div", { class: "list", role: "list", "aria-label": `${label} suggestions` });
+    list.append(...lines);
+    section.append(caption(kind, label, fixable), list);
+    return section;
+  }
+
+  // Findings grouped by kind, in text order inside each group.
+  function groupedFindings(suggestions, withFixAll) {
+    const ui = globalThis.glossUi;
+    const byKind = new Map();
+    for (const suggestion of suggestions) {
+      const kind = ui.kindOf(suggestion);
+      if (!byKind.has(kind)) byKind.set(kind, []);
+      byKind.get(kind).push(suggestion);
+    }
+    return KIND_ORDER.filter((kind) => byKind.has(kind)).map((kind) => {
+      const items = byKind.get(kind);
+      const fixable = withFixAll
+        ? items.filter((suggestion) => suggestion.source === "local" && suggestion.origin !== "learning"
+          && suggestion.category !== "expression" && typeof suggestion.replacement === "string" && !suggestion.meaningChange)
+        : [];
+      return group(kind, ui.kindLabel(kind), items.map(findingLine), fixable);
+    });
+  }
+
+  function undoLine(undo) {
+    const line = element("p", { class: "done", role: "status" }, `Fixed ${undo.count}.`);
+    const button = element("button", { class: "lnk", type: "button", "data-focus": "undo", "aria-label": "Undo Fix all" }, "Undo");
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => handlers.onUndoFixAll?.());
+    line.append(button);
+    return line;
+  }
+
+  function focusDescriptor(node) {
+    if (!node || node === rail || !rail?.contains(node)) return null;
+    const row = node.closest?.("[data-id]");
+    const rows = [...rail.querySelectorAll("[data-id]")];
+    return {
+      tab: node.getAttribute?.("role") === "tab" ? node.getAttribute("data-tab") : null,
+      panel: node.getAttribute?.("role") === "tabpanel",
+      id: row?.getAttribute("data-id") ?? null,
+      focus: node.getAttribute?.("data-focus") ?? null,
+      index: row ? rows.indexOf(row) : -1,
+    };
+  }
+
+  function escapeValue(value) {
+    return typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(value) : String(value).replace(/["\\]/g, "\\$&");
+  }
+
+  function focusFirstControl(row) {
+    const target = row?.querySelector(".sl-fix, button:not(:disabled)");
+    if (!target) return false;
+    target.focus();
+    return true;
+  }
+
+  // Puts focus back on the same control after a redraw, or on the line that
+  // took the place of a line that was applied or dismissed.
+  function refocus(descriptor) {
+    if (!descriptor || !rail) return false;
+    if (descriptor.tab) {
+      const tab = rail.querySelector(`[data-tab="${escapeValue(descriptor.tab)}"]`);
+      tab?.focus();
+      return Boolean(tab);
+    }
+    if (descriptor.panel) {
+      rail.querySelector('[role="tabpanel"]')?.focus();
+      return true;
+    }
+    if (descriptor.id) {
+      const row = rail.querySelector(`[data-id="${escapeValue(descriptor.id)}"]`);
+      if (row) {
+        const same = descriptor.focus ? row.querySelector(`[data-focus="${escapeValue(descriptor.focus)}"]`) : null;
+        if (same && !same.disabled) { same.focus(); return true; }
+        return focusFirstControl(row);
+      }
+    } else if (descriptor.focus) {
+      const same = rail.querySelector(`[data-focus="${escapeValue(descriptor.focus)}"]`);
+      if (same && !same.disabled) { same.focus(); return true; }
+    }
+    const rows = [...rail.querySelectorAll("[data-id]")];
+    const index = descriptor.index >= 0 ? Math.min(descriptor.index, rows.length - 1) : 0;
+    if (rows.length && focusFirstControl(rows[index])) return true;
+    const undo = rail.querySelector('[data-focus="undo"]');
+    if (undo) { undo.focus(); return true; }
+    rail.querySelector('[role="tabpanel"]')?.focus();
+    return true;
+  }
+
+  // A control used from the keyboard may move focus into the field while its
+  // action runs; remember where focus should return once that line is gone.
+  function rememberKeyboardAction(event) {
+    if (event.detail !== 0) return;
+    const descriptor = focusDescriptor(event.target?.closest?.("button"));
+    if (descriptor) pendingFocus = { ...descriptor, until: Date.now() + 5000 };
+  }
+
+  function revealOnTap(event) {
+    if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+    const row = event.target?.closest?.(".list .sl[data-id]");
+    if (!row || event.target.closest("button")) return;
+    const id = row.getAttribute("data-id");
+    openRow = openRow === id ? null : id;
+    for (const line of rail.querySelectorAll(".list .sl.open")) line.classList.remove("open");
+    if (openRow) row.classList.add("open");
+  }
+
+  function rememberHoveredRow(event) {
+    const row = event.target?.closest?.(".list .sl[data-id]");
+    hoveredRow = row?.getAttribute("data-id") ?? null;
   }
 
   function render() {
@@ -347,13 +516,14 @@
       panelRenderPending = true;
       return;
     }
-    const focusedTab = shadow?.activeElement;
-    const focusedTabName = focusedTab?.getAttribute?.("role") === "tab"
-      ? focusedTab.getAttribute("data-tab") : null;
+    const ui = globalThis.glossUi;
+    const focused = focusDescriptor(shadow?.activeElement);
     rail.replaceChildren();
     const header = element("header", { class: "header" });
     header.append(element("span", { class: "title" }, "Writing suggestions"));
-    const closeButton = element("button", { class: "close", type: "button", "aria-label": "Close writing suggestions" }, "×");
+    const closeButton = element("button", { class: "close", type: "button", "aria-label": "Close writing suggestions", title: "Close" });
+    if (ui?.icon) closeButton.append(ui.icon("dismiss"));
+    else closeButton.textContent = "×";
     closeButton.addEventListener("click", () => close(true));
     header.append(closeButton);
     const tabs = element("div", { class: "tabs", role: "tablist", "aria-label": "Suggestion types" });
@@ -369,6 +539,8 @@
       rail.querySelector(`[data-tab="${next}"]`)?.focus();
     });
     const body = element("div", { class: "body", role: "tabpanel", "aria-label": `${LABELS[model.tab]} suggestions`, tabindex: "0" });
+    body.addEventListener("click", rememberKeyboardAction, true);
+    body.addEventListener("pointerdown", revealOnTap);
     if (model.status) {
       body.append(element("p", { class: "status", role: "status" }, model.status));
       if (model.statusAction) {
@@ -377,14 +549,44 @@
         body.append(action);
       }
     }
+    if (model.tab === "checks" && model.undoFixAll?.count > 0) body.append(undoLine(model.undoFixAll));
     const visible = Array.isArray(model.suggestions) ? model.suggestions : [];
     const flags = model.tab === "ai" && Array.isArray(model.flags) ? model.flags : [];
-    for (const suggestion of visible) body.append(suggestionCard(suggestion));
-    for (const flag of flags) body.append(flagCard(flag));
+    if (model.tab === "learning") {
+      if (visible.length) {
+        const list = element("div", { class: "list", role: "list", "aria-label": "From My words" });
+        list.append(...visible.map(findingLine));
+        body.append(list);
+      }
+    } else if (ui?.suggestionLine) {
+      body.append(...groupedFindings(visible, model.tab === "checks"));
+    }
+    if (flags.length && ui?.adviceLine) {
+      const list = element("div", { class: "list", role: "list" });
+      list.append(...flags.map(flagLine));
+      const section = element("section", { class: "group", "aria-label": "Sentences to check" });
+      const title = element("div", { class: "gl flags" });
+      title.append(element("h3", {}, "Sentences to check"));
+      section.append(title, list);
+      body.append(section);
+    }
     if (!visible.length && !flags.length && model.empty) body.append(element("p", { class: "empty" }, model.empty));
     rail.append(header, tabs, body);
-    if (focusedTabName && TABS.includes(focusedTabName)) {
-      rail.querySelector(`[data-tab="${focusedTabName}"]`)?.focus();
+    if (focused) {
+      pendingFocus = null;
+      refocus(focused);
+    } else if (pendingFocus && !model.applying) {
+      if (Date.now() > pendingFocus.until) pendingFocus = null;
+      else if (!pendingFocus.id || !rail.querySelector(`[data-id="${escapeValue(pendingFocus.id)}"]`)) {
+        if (!pendingFocus.id && pendingFocus.focus && rail.querySelector(`[data-focus="${escapeValue(pendingFocus.focus)}"]`)) {
+          // The action left its own control in place (nothing changed); stay in the field.
+          pendingFocus = null;
+        } else {
+          const target = pendingFocus;
+          pendingFocus = null;
+          refocus(target);
+        }
+      }
     }
     position();
   }
@@ -423,23 +625,30 @@
       if (panelPointerId === pointerId && !panelPointerClickSeen) finishPanelPointer(pointerId);
     }));
   }, true);
+  document.addEventListener("pointerdown", (event) => {
+    if (!(event.composedPath?.() ?? []).some((node) => node === host)) pendingFocus = null;
+  }, true);
   document.addEventListener("pointercancel", (event) => {
     if (panelPointerId === event.pointerId) setTimeout(() => finishPanelPointer(event.pointerId), 0);
   }, true);
 
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && rail && (event.composedPath?.() ?? []).some((node) => node === host || node?.getRootNode?.() === shadow)) {
+    const inside = (event.composedPath?.() ?? []).some((node) => node === host || node?.getRootNode?.() === shadow);
+    // Typing elsewhere means the learner has moved on; do not pull focus back.
+    if (!inside) pendingFocus = null;
+    if (event.key === "Escape" && rail && inside) {
       event.stopPropagation();
       close(true);
     }
   }, true);
 
   function isOwnNode(node) {
-    return Boolean(host && node === host);
+    return Boolean(host && (node === host || shadow?.contains(node)));
   }
 
   globalThis.glossPanel = Object.freeze({
     isOwnNode,
+    setWidgetSuppressed,
     setEnabled(value) {
       enabled = value === true;
       if (!enabled) {

@@ -2,6 +2,58 @@
 // styles cannot restyle it and page scripts cannot reach into it. Text from
 // the server or the learner is only ever set with textContent.
 (() => {
+  // One finding as one line, shared by the card under a word and the panel
+  // list: the words as written struck through, then the correction as the
+  // only prominent control. Other suggestions, the reason and two quiet icons
+  // are details: the card always shows them; the panel shows them for the line
+  // under the pointer, with keyboard focus, or after a tap.
+  const LINE_STYLE = `
+    .sl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+    .sl p { margin: 0; }
+    .sl-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 0; min-width: 0; }
+    .sl del { color: #a03a26; text-decoration: line-through; }
+    .sl .space { font-style: italic; }
+    .sl-fix {
+      max-width: 100%; font: inherit; font-weight: 600; line-height: inherit; text-align: start; overflow-wrap: anywhere;
+      color: #0b5a43; background: #e3f5ec; border: 0; border-radius: 6px; padding: 2px 8px; cursor: pointer;
+    }
+    .sl-fix:hover { background: #d6efe8; }
+    .sl-to { color: #0b5a43; font-weight: 600; }
+    .sl-text { color: #203139; font-size: 14px; }
+    .sl-icons { display: flex; align-items: center; gap: 8px; flex: none; }
+    .sl-ic {
+      position: relative; display: grid; place-items: center; width: 18px; height: 18px; flex: none;
+      padding: 0; border: 0; border-radius: 4px; background: none; color: #51656e; cursor: pointer;
+    }
+    .sl-ic::after { content: ""; position: absolute; inset: -5px; }
+    .sl-ic:hover { color: #203139; }
+    .sl-ic svg { display: block; width: 18px; height: 18px; }
+    .sl-more, .sl-why, .sl-warn { flex-basis: 100%; font-size: 12px; color: #51656e; }
+    .sl-why { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sl-alt, .sl-link {
+      font: inherit; line-height: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer;
+      text-decoration: underline; text-underline-offset: 2px;
+    }
+    .sl-alt:hover { color: #203139; }
+    .sl-link { flex: none; color: #0a665f; font-size: 12px; font-weight: 600; text-underline-offset: 3px; }
+    .sl-link:disabled { cursor: default; color: #51656e; text-decoration: none; }
+    .sl-warn { color: #7a4708; background: #fbefd9; border-radius: 6px; padding: 2px 8px; }
+    .sl button:focus-visible { outline: 2px solid #0d7a72; outline-offset: 2px; }
+    @media (prefers-color-scheme: dark) {
+      .sl del { color: #f0a493; }
+      .sl-fix { color: #b6ead2; background: #173a2e; }
+      .sl-fix:hover { background: #1e4a3b; }
+      .sl-to { color: #b6ead2; }
+      .sl-text { color: #e9efef; }
+      .sl-ic, .sl-more, .sl-why { color: #9fb1b7; }
+      .sl-ic:hover, .sl-alt:hover { color: #e9efef; }
+      .sl-link { color: #8fd9cf; }
+      .sl-link:disabled { color: #9fb1b7; }
+      .sl-warn { color: #f5d29b; background: #3b2a10; }
+      .sl button:focus-visible { outline-color: #8fd9cf; }
+    }
+  `;
+
   const STYLE = `
     :host { all: initial; }
     * { box-sizing: border-box; }
@@ -34,29 +86,18 @@
     .tip { pointer-events: none; max-width: min(300px, calc(100vw - 16px)); padding: 8px 12px; }
     .tip .word { font-weight: 700; }
     .tip .label { color: #51656e; font-size: 12px; margin-top: 2px; }
-    .card { width: min(340px, calc(100vw - 16px)); padding: 12px 14px; display: grid; gap: 8px; }
-    .card .kind { font-size: 12px; font-weight: 700; letter-spacing: 0.02em; color: #a03a26; }
-    .card.style .kind { color: #2b5a8a; }
-    .card .change { font-size: 15px; overflow-wrap: anywhere; }
-    .card del { color: #a03a26; text-decoration-thickness: 2px; }
-    .card ins { text-decoration: none; font-weight: 700; color: #0b5a43; background: #e3f5ec; border-radius: 4px; padding: 0 3px; }
-    .card .reason { color: #51656e; }
-    .card .warn { color: #7a4708; background: #fbefd9; border-radius: 8px; padding: 4px 8px; }
-    .card .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .card { width: min(326px, calc(100vw - 16px)); padding: 10px 12px; font-family: system-ui, sans-serif; line-height: 1.4; }
+    .card .sl { row-gap: 4px; }
     .line { position: fixed; height: 2px; border-radius: 1px; pointer-events: none; background: #b8402a; }
     .line.style { background: #3b78b5; }
     @media (prefers-color-scheme: dark) {
       .panel { color: #e9efef; background: #1f282b; border-color: #35444a; }
       button { background: #3fb8aa; border-color: #3fb8aa; color: #10201f; }
       button.quiet { background: transparent; color: #8fd9cf; border-color: #526462; }
-      button.close, .tip .label, .card .reason { color: #9fb1b7; }
+      button.close, .tip .label { color: #9fb1b7; }
       .toast input { background: #14191b; border-color: #7f9298; }
-      .card .kind, .card del { color: #f0a493; }
-      .card.style .kind { color: #9cc3ec; }
-      .card ins { color: #b6ead2; background: #173a2e; }
-      .card .warn { color: #f5d29b; background: #3b2a10; }
     }
-  `;
+  ` + LINE_STYLE;
 
   let host = null;
   let shadow = null;
@@ -67,7 +108,7 @@
     if (host?.isConnected) return shadow;
     if (!host) {
       host = document.createElement("gloss-ui");
-      host.setAttribute("style", "all: initial !important; display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; pointer-events: none !important; width: 0 !important; height: 0 !important; overflow: visible !important; z-index: 2147483647 !important;");
+      host.setAttribute("style", "all: initial !important; display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; pointer-events: none !important; width: 0 !important; height: 0 !important; overflow: visible !important; z-index: 2147483646 !important;");
       shadow = host.attachShadow({ mode: "closed" });
       const style = document.createElement("style");
       style.textContent = STYLE;
@@ -206,74 +247,227 @@
     tip = null;
   }
 
+  // --- Suggestion line ---------------------------------------------------
+
+  const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+  const ICONS = {
+    dictionary: { width: "1.8", paths: ["M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z", "M5 17a3 3 0 0 1 3-3h11", "M12 7v4M10 9h4"] },
+    dismiss: { width: "2", paths: ["M6 6l12 12M18 6L6 18"] },
+  };
+  const KIND_LABELS = {
+    spelling: "Spelling",
+    grammar: "Grammar",
+    punctuation: "Punctuation",
+    style: "Style",
+    correction: "Corrections",
+    learning: "From My words",
+  };
+  // Longer struck fragments are shortened in the middle so the correction
+  // stays next to them; the full text stays in the tooltip.
+  const MAX_FRAGMENT = 40;
+
+  function icon(name) {
+    const spec = ICONS[name];
+    const svg = document.createElementNS(SVG_NAMESPACE, "svg");
+    for (const [key, value] of Object.entries({
+      viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": spec.width,
+      "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false",
+    })) svg.setAttribute(key, value);
+    for (const d of spec.paths) {
+      const path = document.createElementNS(SVG_NAMESPACE, "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    return svg;
+  }
+
+  function shorten(text, max = MAX_FRAGMENT) {
+    const chars = [...String(text ?? "")];
+    if (chars.length <= max) return chars.join("");
+    const keep = Math.floor((max - 1) / 2);
+    return `${chars.slice(0, keep).join("").trimEnd()}…${chars.slice(-keep).join("").trimStart()}`;
+  }
+
+  // What a fragment reads as inside a sentence; a space alone would be invisible.
+  function spoken(text) {
+    if (!text) return "";
+    return text.trim() ? text : text.length === 1 ? "a space" : "spaces";
+  }
+
+  // The kind a finding is listed under. Device-local spelling findings carry
+  // ranked candidates; other local errors that only change punctuation or
+  // spacing read as punctuation; AI findings keep their own two categories.
+  function kindOf(suggestion) {
+    if (suggestion.origin === "learning") return "learning";
+    if (suggestion.source === "local" && Array.isArray(suggestion.candidates) && suggestion.candidates.length) return "spelling";
+    if (suggestion.category === "style") return "style";
+    if (suggestion.source !== "local") return "correction";
+    const bare = (text) => String(text ?? "").replace(/[^\p{L}\p{N}]/gu, "");
+    return bare(suggestion.original) === bare(suggestion.replacement) ? "punctuation" : "grammar";
+  }
+
+  function alternativesOf(suggestion) {
+    if (suggestion.source !== "local" || !Array.isArray(suggestion.candidates)) return [];
+    return [...new Set(suggestion.candidates)].filter((candidate) => candidate !== suggestion.replacement).slice(0, 2);
+  }
+
+  function replaceLabel(original, replacement) {
+    if (!original) return `Insert ${spoken(replacement)}`;
+    if (!replacement) return `Remove ${spoken(original)}`;
+    return `Replace ${spoken(original)} with ${spoken(replacement)}`;
+  }
+
+  function fragment(tag, text, className = "") {
+    const node = el(tag, className ? { className } : {});
+    if (text && !text.trim()) {
+      node.append(el("span", { className: "space", text: text.length === 1 ? "space" : "spaces" }));
+    } else {
+      node.textContent = shorten(text);
+    }
+    if ([...text].length > MAX_FRAGMENT) node.setAttribute("title", text);
+    return node;
+  }
+
+  function quietButton(className, props, onClick, children = []) {
+    return el("button", {
+      className,
+      type: "button",
+      ...props,
+      onMousedown: (event) => event.preventDefault(),
+      onClick,
+    }, children);
+  }
+
+  function mutedReason(text) {
+    const reason = String(text ?? "");
+    const node = el("p", { className: "sl-why", text: reason });
+    if (reason) node.title = reason;
+    return node;
+  }
+
+  // `handlers`: apply(replacement?) for the correction and the other
+  // suggestions, dismiss(), and addToDictionary() for spelling findings.
+  // Controls carry `data-focus` so a list that redraws can keep focus.
+  function suggestionLine(suggestion, handlers = {}) {
+    const original = String(suggestion.original ?? "");
+    const hasReplacement = typeof suggestion.replacement === "string";
+    const replacement = hasReplacement ? suggestion.replacement : "";
+    const kind = kindOf(suggestion);
+    if (!hasReplacement) {
+      const line = adviceLine(String(suggestion.reason || "Review this text."), {
+        dismiss: handlers.dismiss,
+        dismissName: `Dismiss suggestion for ${original ? spoken(original) : "this text"}`,
+      });
+      line.setAttribute("data-kind", kind);
+      return line;
+    }
+    const main = el("div", { className: "sl-main" });
+    if (original) main.append(fragment("del", original));
+    if (typeof handlers.apply === "function") {
+      main.append(quietButton("sl-fix", { "aria-label": replaceLabel(original, replacement), "data-focus": "fix" },
+        () => handlers.apply(), [replacement ? fragment("span", replacement) : el("span", { text: "Remove" })]));
+    } else {
+      main.append(fragment("span", replacement, "sl-to"));
+    }
+    const line = el("div", { className: "sl", "data-kind": kind }, [main]);
+    const icons = el("span", { className: "sl-icons" });
+    if (kind === "spelling" && typeof handlers.addToDictionary === "function") {
+      icons.append(quietButton("sl-ic", {
+        "aria-label": `Add ${original} to dictionary`, title: "Add to dictionary", "data-focus": "add",
+      }, () => handlers.addToDictionary(), [icon("dictionary")]));
+    }
+    if (typeof handlers.dismiss === "function") {
+      icons.append(quietButton("sl-ic", {
+        "aria-label": `Dismiss suggestion for ${original ? spoken(original) : `inserting ${spoken(replacement)}`}`,
+        title: "Dismiss", "data-focus": "dismiss",
+      }, () => handlers.dismiss(), [icon("dismiss")]));
+    }
+    if (icons.childElementCount) line.append(icons);
+    const alternatives = typeof handlers.apply === "function" ? alternativesOf(suggestion) : [];
+    if (alternatives.length) {
+      const more = el("p", { className: "sl-more" }, ["or "]);
+      alternatives.forEach((candidate, index) => {
+        if (index) more.append(", ");
+        more.append(quietButton("sl-alt", {
+          "aria-label": replaceLabel(original, candidate), "data-focus": `alt:${candidate}`, text: candidate,
+        }, () => handlers.apply(candidate)));
+      });
+      line.append(more);
+    } else if (kind !== "spelling" && kind !== "learning" && suggestion.reason) {
+      line.append(mutedReason(suggestion.reason));
+    }
+    if (suggestion.meaningChange) {
+      line.append(el("p", { className: "sl-warn", text: "This may change what you mean. Check it before applying." }));
+    }
+    return line;
+  }
+
+  // A finding without a replacement: one line of advice, an optional quiet
+  // action and the dismiss icon. `action`: { label, name, run, disabled }.
+  function adviceLine(text, { action = null, dismiss = null, dismissName = "Dismiss", reason = "" } = {}) {
+    const main = el("div", { className: "sl-main" }, [el("span", { className: "sl-text", text: String(text ?? "") })]);
+    const line = el("div", { className: "sl advice" }, [main]);
+    if (action) {
+      const button = quietButton("sl-link", { "aria-label": action.name, "data-focus": "action", text: action.label }, action.run);
+      button.disabled = Boolean(action.disabled);
+      main.append(button);
+    }
+    if (typeof dismiss === "function") {
+      line.append(el("span", { className: "sl-icons" }, [quietButton("sl-ic", {
+        "aria-label": dismissName, title: "Dismiss", "data-focus": "dismiss",
+      }, dismiss, [icon("dismiss")])]));
+    }
+    if (reason) line.append(mutedReason(reason));
+    return line;
+  }
+
   // --- Suggestion card ---------------------------------------------------
 
   let card = null;
+  let cardHandlers = null;
 
-  // `handlers`: apply(), dismiss(), hover(inside) for keeping the card open.
-  function showCard(anchor, suggestion, handlers) {
+  // `handlers`: apply(replacement?), dismiss(), addToDictionary(), hover(inside)
+  // for keeping the card open, and returnFocus() for when the card closes
+  // while it holds keyboard focus.
+  function showCard(anchor, suggestion, handlers, { focus = false } = {}) {
     hideCard();
-    const keepFocus = (event) => event.preventDefault();
-    const style = suggestion.category === "style";
-    const candidates = suggestion.source === "local" && Array.isArray(suggestion.candidates)
-      ? [...new Set(suggestion.candidates)].slice(0, 3)
-      : [];
-    const change = el("p", { className: "change" });
-    if (suggestion.original) change.append(el("del", { text: suggestion.original }), " → ");
-    change.append(el("ins", { text: suggestion.replacement || "(remove)" }));
-    const actions = el("div", { className: "actions" });
-    if (candidates.length) {
-      for (const candidate of candidates) {
-        actions.append(el("button", {
-          type: "button",
-          text: candidate,
-          "aria-label": `Apply ${candidate}`,
-          onMousedown: keepFocus,
-          onClick: () => handlers.apply(candidate),
-        }));
-      }
-      if (typeof handlers.addToDictionary === "function") {
-        actions.append(el("button", {
-          className: "quiet",
-          type: "button",
-          text: "Add to dictionary",
-          "aria-label": `Add ${suggestion.original} to dictionary`,
-          onMousedown: keepFocus,
-          onClick: handlers.addToDictionary,
-        }));
-      }
-    } else {
-      actions.append(el("button", { type: "button", text: "Apply", onMousedown: keepFocus, onClick: handlers.apply }));
-    }
-    actions.append(el("button", {
-      className: "quiet",
-      type: "button",
-      text: "Dismiss",
-      onMousedown: keepFocus,
-      onClick: handlers.dismiss,
-    }));
+    cardHandlers = handlers;
+    const line = suggestionLine(suggestion, {
+      apply: (replacement) => handlers.apply(replacement),
+      dismiss: () => handlers.dismiss(),
+      ...(typeof handlers.addToDictionary === "function" ? { addToDictionary: () => handlers.addToDictionary() } : {}),
+    });
     card = el("div", {
-      className: `panel card${style ? " style" : ""}`,
+      className: "panel card",
       role: "dialog",
       "aria-label": "Writing suggestion",
-      onMouseenter: () => handlers.hover(true),
-      onMouseleave: () => handlers.hover(false),
-    }, [
-      el("p", { className: "kind", text: candidates.length ? "Spelling" : style ? "Style" : "Correction" }),
-      change,
-      ...(suggestion.reason ? [el("p", { className: "reason", text: suggestion.reason })] : []),
-      ...(suggestion.meaningChange
-        ? [el("p", { className: "warn", text: "This may change what you mean. Check it before applying." })]
-        : []),
-      actions,
-    ]);
+      onMouseenter: () => handlers.hover?.(true),
+      onMouseleave: () => handlers.hover?.(false),
+      onKeydown: (event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (typeof handlers.close === "function") handlers.close();
+        else hideCard();
+      },
+    }, [line]);
     root().append(card);
     place(card, anchor);
+    if (focus) focusCard();
+  }
+
+  function focusCard() {
+    card?.querySelector(".sl-fix, button")?.focus();
   }
 
   function hideCard() {
+    const hadFocus = Boolean(card && shadow && card.contains(shadow.activeElement));
+    const handlers = cardHandlers;
     card?.remove();
     card = null;
+    cardHandlers = null;
+    // Focus would otherwise fall to the page body.
+    if (hadFocus) handlers?.returnFocus?.();
   }
 
   // --- Underlines and measuring -----------------------------------------
@@ -355,9 +549,12 @@
   }
 
   globalThis.glossUi = Object.freeze({
+    adviceLine,
+    focusCard,
     hideCard,
+    icon,
     hideTip,
-    isOwnNode: (node) => node === host,
+    isOwnNode: (node) => node === host || shadow?.contains(node),
     mirrorElement,
     setLines,
     showCard,
@@ -365,5 +562,10 @@
     showTip,
     showToast,
     cardContains: (node) => Boolean(card && node && card.contains(node)),
+    kindLabel: (kind) => KIND_LABELS[kind] ?? "",
+    kindOf,
+    lineStyle: LINE_STYLE,
+    shorten,
+    suggestionLine,
   });
 })();

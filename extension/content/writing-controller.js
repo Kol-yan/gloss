@@ -23,6 +23,8 @@
   const DETECT_PAUSE_MS = 800;
   const MAX_REMOTE_SENTENCES = 8;
   const MAX_LEARNING_SUGGESTIONS = 2;
+  // How long the panel offers one Undo for a whole "Fix all".
+  const FIX_ALL_UNDO_MS = 10_000;
   const fields = new Map();
   let enabled = false;
   let listening = false;
@@ -281,6 +283,8 @@
       pendingInput: null,
       pendingApply: null,
       applying: false,
+      fixingAll: false,
+      fixAllUndo: null,
       marks: [],
       activeTab: "checks",
       removed: false,
@@ -320,6 +324,7 @@
     resizeObserver?.unobserve(state.element);
     ui.setLines(state, []);
     if (applyCard?.state === state) closeCard();
+    clearFixAllUndo(state);
     fields.delete(state.element);
     if (active === state) {
       active = null;
@@ -999,6 +1004,7 @@
       : tab === "ai"
         ? "AI flags appear only for sentences changed by typing in this session."
         : "Type a word or phrase in this field to find matches from My words.";
+    if (state.fixAllUndo && state.fixAllUndo.texts.at(-1) !== state.text) clearFixAllUndo(state);
     panel.render({
       tab,
       counts,
@@ -1008,6 +1014,8 @@
       statusAction,
       empty: statusAction || suggestions.length || (tab === "ai" && flags.length) ? "" : empty,
       canUndo: G.canUndo?.(state.doc) === true,
+      undoFixAll: state.fixAllUndo ? { count: state.fixAllUndo.count } : null,
+      applying: Boolean(state.applying || state.fixingAll),
     }, {
       onStatusAction: () => {
         if (retryFlag) void analyze(state, retryFlag, { retry: true });
@@ -1034,9 +1042,13 @@
           });
         }
       },
-      onApply: (id, replacement) => void applySuggestion(state, id, replacement),
+      onApply: (id, replacement) => {
+        if (!state.fixingAll) void applySuggestion(state, id, replacement);
+      },
       onDismiss: (id) => dismissSuggestion(state, id),
       onAddToDictionary: (id) => void addToDictionary(state, id),
+      onFixAll: (ids) => void fixAll(state, ids),
+      onUndoFixAll: () => void undoFixAll(state),
       onAnalyze: (flag) => void analyze(state, flag, {
         retry: state.analysisStatus.get(analysisKey(flag)) === "failed",
       }),
@@ -1094,18 +1106,50 @@
   function closeCard() {
     applyCard = null;
     ui.hideCard();
+    panel.setWidgetSuppressed?.(false);
   }
 
-  function openCard(state, suggestion, rect) {
+  function openCard(state, suggestion, rect, { focus = false } = {}) {
     if (!fieldStillValid(state) || suggestion.origin === "learning") return;
-    if (applyCard?.suggestion.id === suggestion.id && applyCard.state === state) return;
+    if (applyCard?.suggestion.id === suggestion.id && applyCard.state === state) {
+      if (focus) ui.focusCard?.();
+      return;
+    }
     applyCard = { state, suggestion };
+    panel.setWidgetSuppressed?.(true);
     ui.showCard(rect, suggestion, {
-      apply: (replacement) => void applySuggestion(state, suggestion.id, replacement),
+      apply: (replacement) => {
+        if (!state.fixingAll) void applySuggestion(state, suggestion.id, replacement);
+      },
       dismiss: () => dismissSuggestion(state, suggestion.id),
       addToDictionary: () => void addToDictionary(state, suggestion.id),
       hover: () => undefined,
-    });
+      close: () => closeCard(),
+      // A card closed from the keyboard hands focus back to its field.
+      returnFocus: () => {
+        if (!fieldStillValid(state)) return;
+        try { state.element.focus({ preventScroll: true }); } catch { /* The page may refuse focus. */ }
+      },
+    }, { focus });
+  }
+
+  // Alt+Enter in a field opens the card for the finding at the caret and moves
+  // focus into it, so every control of the card can be used from the keyboard.
+  function openCardAtCaret(event) {
+    const target = asElement(event);
+    if (!target || panel.isOwnNode(target) || ui.isOwnNode(target)) return;
+    const state = stateFor(target);
+    if (!state) return;
+    const snapshot = readCurrent(state);
+    if (!snapshot) return;
+    const offset = F.selectionOffset(state.field, snapshot);
+    if (!Number.isInteger(offset)) return;
+    const mark = state.marks.find((item) => item.suggestion.start <= offset && offset <= item.suggestion.end
+      && item.rects?.length);
+    if (!mark) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openCard(state, mark.suggestion, mark.rects[0], { focus: true });
   }
 
   function onPointerMove(event) {
@@ -1263,6 +1307,125 @@
     scheduleLocal(state);
     requestRender();
     if (state.activeTab === "learning") void loadLearning(state);
+    return true;
+  }
+
+  function clearFixAllUndo(state) {
+    if (!state?.fixAllUndo) return;
+    clearTimeout(state.fixAllUndo.timer);
+    state.fixAllUndo = null;
+  }
+
+  // Applies the first suggestion of every listed device-local finding, right to
+  // left so the findings still to come keep their offsets. Each fix takes the
+  // same path as a single Apply, so the field's own undo takes them back one by
+  // one; the panel also offers one Undo for the whole batch for a short while.
+  // Findings that touch numbers, names or negation always need their own click.
+  async function fixAll(state, ids) {
+    if (!fieldStillValid(state) || state.applying || state.fixingAll || !Array.isArray(ids)) return;
+    const wanted = new Set(ids);
+    const targets = state.doc.suggestions
+      .filter((item) => wanted.has(item.id) && item.source === "local" && item.origin !== "learning"
+        && item.category !== "expression" && !item.meaningChange && typeof item.replacement === "string")
+      .map(({ id, start, original }) => ({ id, start, original }))
+      .sort((a, b) => b.start - a.start);
+    if (!targets.length) return;
+    clearFixAllUndo(state);
+    state.fixingAll = true;
+    const texts = [state.text];
+    let chained = true;
+    try {
+      for (const target of targets) {
+        if (!fieldStillValid(state)) return;
+        // A device-local re-check may have replaced the finding with an equal one.
+        const current = state.doc.suggestions.find((item) => item.id === target.id)
+          ?? state.doc.suggestions.find((item) => item.source === "local" && item.origin !== "learning"
+            && item.start === target.start && item.original === target.original && !item.meaningChange);
+        if (!current) continue;
+        if (state.text !== texts.at(-1)) chained = false;
+        if (await applySuggestion(state, current.id) === true) texts.push(state.text);
+        else chained = false;
+      }
+    } finally {
+      state.fixingAll = false;
+    }
+    if (chained && texts.length > 1 && fieldStillValid(state) && state.text === texts.at(-1)) {
+      const batch = { texts, count: texts.length - 1, timer: 0 };
+      batch.timer = setTimeout(() => {
+        if (state.fixAllUndo !== batch) return;
+        state.fixAllUndo = null;
+        requestRender();
+      }, FIX_ALL_UNDO_MS);
+      state.fixAllUndo = batch;
+    }
+    requestRender();
+  }
+
+  async function settledText(state, expected) {
+    let text = null;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      text = readCurrent(state)?.text ?? null;
+      if (text === expected) return text;
+    }
+    return text;
+  }
+
+  // Takes the last Fix all back with the field's own undo, one step per fix,
+  // and stops as soon as a step does not land on the text before that fix.
+  // A field without an undo of its own gets the original words written back.
+  async function undoFixAll(state) {
+    const batch = state.fixAllUndo;
+    if (!batch || !fieldStillValid(state) || state.applying || state.fixingAll) return;
+    clearFixAllUndo(state);
+    const { texts } = batch;
+    if (state.text !== texts.at(-1)) {
+      requestRender();
+      return;
+    }
+    state.fixingAll = true;
+    try {
+      try { state.element.focus({ preventScroll: true }); } catch { /* Undo is still attempted. */ }
+      let step = texts.length - 1;
+      while (step > 0 && fieldStillValid(state)) {
+        let undone = false;
+        try { undone = document.execCommand("undo") === true; } catch { undone = false; }
+        const landed = await settledText(state, texts[step - 1]);
+        if (!undone || landed !== texts[step - 1]) break;
+        step -= 1;
+      }
+      if (step === texts.length - 1 && readCurrent(state)?.text === texts.at(-1)) await restoreOriginals(state, texts);
+    } finally {
+      state.fixingAll = false;
+    }
+    requestRender();
+  }
+
+  async function restoreOriginals(state, texts) {
+    for (let step = texts.length - 1; step > 0; step -= 1) {
+      const snapshot = readCurrent(state);
+      if (!snapshot || snapshot.text !== texts[step]) return;
+      const change = diff(texts[step - 1], texts[step]);
+      if (!change) continue;
+      let result = null;
+      state.applying = true;
+      try {
+        result = await F.apply(state.field, snapshot, {
+          start: change.start,
+          end: change.newEnd,
+          original: texts[step].slice(change.start, change.newEnd),
+          replacement: texts[step - 1].slice(change.start, change.oldEnd),
+        });
+      } catch {
+        result = null;
+      } finally {
+        state.applying = false;
+      }
+      if (!fieldStillValid(state)) return;
+      const after = readCurrent(state);
+      if (after) rememberEdit(state, after, false);
+      if (!result?.ok) return;
+    }
   }
 
   async function addToDictionary(state, id) {
@@ -1331,7 +1494,7 @@
   function onFocusOut(event) {
     if (panel.isOwnNode(asElement(event)) || ui.isOwnNode(asElement(event))) return;
     setTimeout(() => {
-      if (!enabled || panel.isOwnNode(document.activeElement)) return;
+      if (!enabled || panel.isOwnNode(document.activeElement) || ui.isOwnNode(document.activeElement)) return;
       let next = null;
       try { next = F.resolve(document.activeElement); } catch { next = null; }
       if (next) {
@@ -1413,6 +1576,8 @@
   function onKeyDown(event) {
     const target = asElement(event);
     if (event.key === "Escape" && applyCard && !panel.isOwnNode(target) && !ui.isOwnNode(target)) closeCard();
+    if (event.key === "Enter" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+      && !event.isComposing) openCardAtCaret(event);
   }
 
   function onScroll() {
