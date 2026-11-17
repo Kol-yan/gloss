@@ -10,6 +10,7 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "check:docs": "node scripts/check-docs.mjs",
     "test:e2e": "playwright test --config tests/e2e/playwright.config.ts",
     "invite": "tsx scripts/invite.ts",
     "ai": "tsx scripts/ai-switch.ts",
