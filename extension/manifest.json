@@ -35,9 +35,10 @@
         "http://*/*",
         "https://*/*"
       ],
+      "all_frames": true,
       "js": [
         "content/words.js",
-        "content/edits.js",
+        "content/field-policy.js",
         "content/ui.js",
         "content/highlight.js",
         "content/field-registry.js",

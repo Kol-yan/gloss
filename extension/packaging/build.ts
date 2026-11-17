@@ -90,7 +90,6 @@ async function copyRuntimeFiles(source: string, destination: string): Promise<vo
     if (entry.isFile() && !PUBLIC_FILES.has(path.extname(entry.name).toLowerCase())) continue;
     const from = path.join(source, entry.name);
     const to = path.join(destination, entry.name);
-    if (entry.isFile() && path.relative(SOURCE_EXTENSION, from) === path.join("content", "checks.js")) continue;
     if (entry.isDirectory()) {
       await mkdir(to, { recursive: true });
       await copyRuntimeFiles(from, to);

@@ -61,7 +61,7 @@ function createFields() {
     HTMLTextAreaElement: FakeTextarea,
     document,
   };
-  for (const file of ["edits.js", "field-registry.js", "adapters/plain.js", "adapters/contenteditable.js"]) {
+  for (const file of ["field-policy.js", "field-registry.js", "adapters/plain.js", "adapters/contenteditable.js"]) {
     runInNewContext(readFileSync(`extension/content/${file}`, "utf8"), context);
   }
   return context.glossFields as Fields;

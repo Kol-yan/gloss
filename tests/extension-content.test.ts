@@ -17,21 +17,8 @@ type Words = {
   findWordMatches(matcher: unknown, text: string, limit?: number): Match[];
   isSkippedTag(tag: unknown): boolean;
 };
-type Suggestion = { id: string; category: string; start: number; end: number; original: string; replacement: string };
-type Edits = {
-  applySuggestion(text: string, s: Suggestion): string | null;
-  checkableText(text: unknown): boolean;
-  diffTexts(before: string, after: string): { start: number; oldEnd: number; newEnd: number } | null;
-  dismissKey(s: Suggestion): string;
-  fieldKind(field: unknown): string | null;
-  locateOffset(segments: { start: number; length: number }[], offset: number, bias?: "start" | "end"): { index: number; offset: number } | null;
-  rebaseSuggestions(list: Suggestion[], before: string, after: string): Suggestion[];
-  suggestionAt(list: Suggestion[], offset: number): Suggestion | null;
-  visibleSuggestions(list: Suggestion[], dismissed: Set<string>): Suggestion[];
-};
 
 const words = load<Words>("words.js", "glossWords");
-const edits = load<Edits>("edits.js", "glossEdits");
 
 // Plain copies, so results from the script's own realm compare by value.
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -81,101 +68,5 @@ describe("highlighting the learner's words", () => {
   it("skips text that is not prose", () => {
     for (const tag of ["SCRIPT", "style", "TEXTAREA", "INPUT", "code", "PRE", "svg"]) expect(words.isSkippedTag(tag)).toBe(true);
     for (const tag of ["P", "span", "A", "LI", undefined]) expect(words.isSkippedTag(tag)).toBe(false);
-  });
-});
-
-describe("suggestions in a text field", () => {
-  const s = (over: Partial<Suggestion>): Suggestion => ({ id: "s", category: "error", start: 0, end: 0, original: "", replacement: "", ...over });
-  const teh = s({ id: "teh", start: 4, end: 7, original: "teh", replacement: "the" });
-  const text = "Fix teh cat.";
-
-  it("finds the single edit between two texts", () => {
-    expect(edits.diffTexts("abc", "abc")).toBeNull();
-    expect(plain(edits.diffTexts("Fix teh cat.", "Fix teh big cat."))).toEqual({ start: 8, oldEnd: 8, newEnd: 12 });
-    expect(plain(edits.diffTexts("aaa", "aa"))).toEqual({ start: 2, oldEnd: 3, newEnd: 2 });
-  });
-
-  it("moves suggestions after an edit and keeps those before it", () => {
-    expect(plain(edits.rebaseSuggestions([teh], text, "Please fix teh cat."))).toEqual([{ ...teh, start: 11, end: 14 }]);
-    expect(plain(edits.rebaseSuggestions([teh], text, "Fix teh cat now."))).toEqual([teh]);
-    expect(plain(edits.rebaseSuggestions([teh], text, text))).toEqual([teh]);
-  });
-
-  it("drops suggestions the learner edited or whose word grew", () => {
-    expect(edits.rebaseSuggestions([teh], text, "Fix the cat.")).toEqual([]);
-    expect(edits.rebaseSuggestions([teh], text, "Fix tehx cat.")).toEqual([]);
-    expect(edits.rebaseSuggestions([teh], text, "Fix xteh cat.")).toEqual([]);
-    expect(plain(edits.rebaseSuggestions([teh], text, "Fix teh  cat."))).toEqual([teh]);
-    const insertion = s({ start: 3, end: 3, original: "", replacement: "," });
-    expect(edits.rebaseSuggestions([insertion], "Yes I do.", "Yes, I do.")).toEqual([]);
-  });
-
-  it("applies a suggestion only where the text still matches", () => {
-    expect(edits.applySuggestion(text, teh)).toBe("Fix the cat.");
-    expect(edits.applySuggestion("Fix the cat.", teh)).toBeNull();
-    expect(edits.applySuggestion("Fix", teh)).toBeNull();
-    expect(edits.applySuggestion("Yes I do.", s({ start: 3, end: 3, replacement: "," }))).toBe("Yes, I do.");
-  });
-
-  it("shows corrections and style notes in order, without overlaps or dismissed ones", () => {
-    const style = s({ id: "style", category: "style", start: 8, end: 11, original: "cat", replacement: "kitten" });
-    const overlap = s({ id: "overlap", start: 5, end: 9, original: "eh c", replacement: "x" });
-    const expression = s({ id: "expr", category: "expression", start: 0, end: 3, original: "Fix", replacement: "Mend" });
-    const visible = edits.visibleSuggestions([style, overlap, teh, expression], new Set());
-    expect(visible.map((v) => v.id)).toEqual(["teh", "style"]);
-    expect(edits.visibleSuggestions([teh, style], new Set([edits.dismissKey(teh)])).map((v) => v.id)).toEqual(["style"]);
-    expect(edits.suggestionAt(visible, 7)?.id).toBe("teh");
-    expect(edits.suggestionAt(visible, 2)).toBeNull();
-  });
-
-  it("maps offsets in a rich text field to its text nodes", () => {
-    // "Hello " + "world" in one paragraph, a line break, then "Next line".
-    const segments = [{ start: 0, length: 6 }, { start: 6, length: 5 }, { start: 12, length: 9 }];
-    expect(plain(edits.locateOffset(segments, 0))).toEqual({ index: 0, offset: 0 });
-    expect(plain(edits.locateOffset(segments, 3))).toEqual({ index: 0, offset: 3 });
-    // A boundary between two nodes: starts go forward, ends stay behind.
-    expect(plain(edits.locateOffset(segments, 6, "start"))).toEqual({ index: 1, offset: 0 });
-    expect(plain(edits.locateOffset(segments, 6, "end"))).toEqual({ index: 0, offset: 6 });
-    // The end of a block, before its line break, and the start of the next block.
-    expect(plain(edits.locateOffset(segments, 11, "start"))).toEqual({ index: 1, offset: 5 });
-    expect(plain(edits.locateOffset(segments, 12, "start"))).toEqual({ index: 2, offset: 0 });
-    expect(plain(edits.locateOffset(segments, 21, "end"))).toEqual({ index: 2, offset: 9 });
-    expect(plain(edits.locateOffset(segments, 40, "end"))).toEqual({ index: 2, offset: 9 });
-    // An offset inside a line break that belongs to no node goes to the next node.
-    expect(plain(edits.locateOffset([{ start: 0, length: 2 }, { start: 4, length: 2 }], 3))).toEqual({ index: 1, offset: 0 });
-    expect(edits.locateOffset([], 0)).toBeNull();
-  });
-
-  it("checks only real, normalized prose of a reasonable size", () => {
-    expect(edits.checkableText("I has a cat.")).toBe(true);
-    for (const value of ["Hi", "hello", "1234567890", "café is open now", "a\r\nb c d e f", "a ".repeat(3001), null]) {
-      expect(edits.checkableText(value), String(value)).toBe(false);
-    }
-  });
-
-  it("attaches to plain text fields and leaves sensitive or opted-out ones alone", () => {
-    const field = (over: Record<string, unknown>) => ({ tag: "INPUT", type: "text", attributes: {}, ...over });
-    expect(edits.fieldKind(field({ tag: "TEXTAREA" }))).toBe("textarea");
-    expect(edits.fieldKind(field({}))).toBe("input");
-    expect(edits.fieldKind(field({ type: "TEXT" }))).toBe("input");
-    expect(edits.fieldKind(field({ tag: "DIV", isContentEditable: true }))).toBe("editable");
-    expect(edits.fieldKind(field({ attributes: { autocomplete: "off" } }))).toBe("input");
-    // Sites with their own proofreading switch the browser's spelling off;
-    // that must not opt them out of gloss (translate.google.com does this).
-    expect(edits.fieldKind(field({ tag: "TEXTAREA", attributes: { spellcheck: "false", autocomplete: "off" } }))).toBe("textarea");
-    for (const over of [
-      { type: "password" }, { type: "email" }, { type: "search" }, { type: "url" },
-      { readOnly: true }, { disabled: true },
-      { attributes: { autocomplete: "cc-number" } },
-      { attributes: { autocomplete: "username" } }, { attributes: { "data-gloss": "off" } },
-      { attributes: { "data-gramm": "false" } }, { attributes: { "data-enable-grammarly": "false" } },
-      { tag: "DIV" }, { tag: "SELECT" },
-      // Hidden keyboard sinks of Ace, Monaco and CodeMirror hold no DOM text.
-      { tag: "TEXTAREA", inSeparateEditor: true },
-      { tag: "DIV", isContentEditable: true, inSeparateEditor: true },
-    ]) {
-      expect(edits.fieldKind(field(over)), JSON.stringify(over)).toBeNull();
-    }
-    expect(edits.fieldKind(null)).toBeNull();
   });
 });

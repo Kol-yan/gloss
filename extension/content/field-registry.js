@@ -6,6 +6,7 @@
   const handles = new WeakMap();
   const versions = new WeakMap();
   const EDITORS = [
+    ["canvas", "Canvas"],
     [".ace_editor", "Ace"],
     [".monaco-editor", "Monaco"],
     [".cm-editor", "CodeMirror"],
@@ -56,7 +57,7 @@
 
   function kindFor(element) {
     const inSeparateEditor = unsupportedEditorIn(element) !== null;
-    const kind = globalThis.glossEdits?.fieldKind({
+    const kind = globalThis.glossFieldPolicy?.fieldKind({
       tag: element.tagName,
       type: element.getAttribute("type") ?? "text",
       readOnly: element.readOnly === true,

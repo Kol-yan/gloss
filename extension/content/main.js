@@ -1,7 +1,7 @@
-// Wires the content scripts to the background and the toolbar popup. Runs in
-// every http(s) page's top frame. Nothing here reads or sends page text
-// except a field the learner is typing in while writing checks are on, and
-// highlighting reads the page only after the learner switches it on.
+// Wires each matching http(s) frame to the background and toolbar popup.
+// Site-level settings follow the visible top-level tab; field text is read
+// only for writing checks in that frame, and Highlight reads page text only
+// after the learner switches it on.
 (() => {
   if (globalThis.glossStarted) return;
   globalThis.glossStarted = true;
@@ -9,9 +9,8 @@
   const ext = globalThis.browser ?? globalThis.chrome;
   const ui = globalThis.glossUi;
   const highlight = globalThis.glossHighlight;
-  // The legacy checker remains available to adapter regressions but is never
-  // started here: a missing local package must not turn typing into full-text
-  // cloud checks.
+  // A missing writing controller disables checks instead of falling back to
+  // a broader cloud request.
   const checks = globalThis.glossWritingChecks ?? {
     setEnabled() {}, refreshLocalChecks() {}, isEnabled: () => false, unsupportedEditorOnPage: () => null,
   };

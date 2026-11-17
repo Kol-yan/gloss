@@ -46,7 +46,7 @@ describe("extension store package", () => {
     for (const path of ["README.md", "CHANGELOG.md", "store/listing.md", "store/demo.html", "tests/a.js", "lib/a.test.mjs", ".DS_Store", "icons/.keep"]) {
       expect(isPackaged(path), path).toBe(false);
     }
-    for (const path of ["background.js", "capture.mjs", "content/checks.js", "lib/api.mjs", "icons/icon-128.png", "popup.html"]) {
+    for (const path of ["background.js", "capture.mjs", "content/field-policy.js", "lib/api.mjs", "icons/icon-128.png", "popup.html"]) {
       expect(isPackaged(path), path).toBe(true);
     }
   });
@@ -91,6 +91,7 @@ describe("extension store package", () => {
     const files = referencedFiles(manifest);
     expect(files).toContain("background.js");
     expect(files).toContain("content/main.js");
+    expect(files).toContain("content/field-policy.js");
     expect(files).toContain("options.html");
     expect(files).toContain("icons/icon-128.png");
     for (const file of files) expect(isPackaged(file), file).toBe(true);

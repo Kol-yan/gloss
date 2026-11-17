@@ -164,7 +164,6 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
         ok: true,
         learnerId,
         origin: context?.origin ?? result.origin,
-        name: isText(result.data.learner?.displayName) ? result.data.learner.displayName : "",
         aiEnabled: result.data.aiEnabled === true,
         byok: result.data.accessMode === "byok",
         checks: quota && Number.isFinite(quota.used) && Number.isFinite(quota.limit)
