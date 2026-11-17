@@ -40,7 +40,7 @@ describe("mapLints", () => {
     const suggestions = mapLints(text, [
       raw({ start: 7, end: 15, problem: "recieved" }),
       raw({ rule: "AnA", kind: "Miscellaneous", start: 33, end: 34, problem: "a", message: "Incorrect indefinite article.", fix: { type: "replace", text: "an" } }),
-    ]);
+    ], ["apple", "orange"]);
     expect(suggestions).toHaveLength(2);
     for (const s of suggestions) {
       expect(s.source).toBe("local");
@@ -52,8 +52,8 @@ describe("mapLints", () => {
   });
 
   it("skips lints without a fix and spans that do not fit", () => {
-    expect(mapLints(text, [raw({ start: 7, end: 15, problem: "recieved", fix: null })])).toHaveLength(0);
-    expect(mapLints(text, [raw({ start: 1, end: 4, problem: "recieved" })])).toHaveLength(0);
+    expect(mapLints(text, [raw({ start: 7, end: 15, problem: "recieved", fix: null })], ["apple", "orange"])).toHaveLength(0);
+    expect(mapLints("Apple grows.", [raw({ start: 1, end: 4, problem: "recieved" })])).toHaveLength(0);
   });
 
   it("handles remove and insert-after fixes", () => {
@@ -153,17 +153,20 @@ describe("precision of spelling suggestions", () => {
     expect(editDistance("", "ab")).toBe(2);
   });
 
-  it("drops spelling suggestions whose candidates all look unrelated", () => {
+  it("uses a strong local candidate when the engine candidates look unrelated", () => {
     const text = "A wrold apart.";
     expect(looksLikeFix("wrold", "blood")).toBe(false);
-    expect(mapLints(text, [word(text, "wrold", "blood", { candidates: ["blood", "flood"] })])).toHaveLength(0);
+    const [suggestion] = mapLints(text, [word(text, "wrold", "blood", { candidates: ["blood", "flood"] })]);
+    expect(suggestion.replacement).toBe("world");
+    expect(suggestion.candidates).not.toContain("blood");
+    expect(suggestion.candidates).not.toContain("flood");
   });
 
   it("offers up to three closest spelling candidates and keeps ties in engine order", () => {
     const text = "A wrd apart.";
     const [suggestion] = mapLints(text, [word(text, "wrd", "ward", { candidates: ["ward", "wed", "word", "wood"] })]);
-    expect(suggestion.replacement).toBe("ward");
-    expect(suggestion.candidates).toEqual(["ward", "wed", "word"]);
+    expect(suggestion.replacement).toBe("word");
+    expect(suggestion.candidates).toEqual(["word", "ward", "wed"]);
     expect(suggestion.candidates).toContain("word");
   });
 
