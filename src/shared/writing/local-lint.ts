@@ -2,6 +2,7 @@
 // runs on the main thread and in tests; the worker does the actual linting and
 // posts plain RawLint objects back.
 import { touchesMeaning } from "./text";
+import { SPELLING_FREQUENCY_DATA } from "./spelling-frequency-words";
 import type { Suggestion, SuggestionCategory } from "@/shared/contracts";
 
 export type RawFix =
@@ -92,7 +93,10 @@ const GLUE = new Set([",", ";", ":", "!", "?"]);
 const LETTER = /\p{L}/u;
 const WORD_CHAR = /[\p{L}\p{N}_'’]/u;
 const TOKEN_CHAR = /[\p{L}\p{N}_@#./\\:'’\-]/u;
-const CHAT_ABBREVIATIONS = new Set(["thx", "btw", "pls", "idk", "lol", "omg", "imo"]);
+const CHAT_ABBREVIATIONS = new Set([
+  "msg", "pls", "thx", "u", "w", "idk", "btw", "imo", "fyi", "tbh", "brb", "asap", "np", "ty",
+  "lol", "omg",
+]);
 
 function isLetter(ch: string | undefined): boolean {
   return ch !== undefined && LETTER.test(ch);
@@ -148,15 +152,251 @@ function preserveCase(original: string, candidate: string): string {
   return candidate;
 }
 
-// The closest three replacement candidates, in stable best-first order.
-function pickSpelling(lint: RawLint, original: string): string[] {
+const COMMON_CONTRACTION_FIXES: Readonly<Record<string, string>> = {
+  dont: "don't",
+  cant: "can't",
+  wont: "won't",
+  isnt: "isn't",
+  arent: "aren't",
+  wasnt: "wasn't",
+  werent: "weren't",
+  didnt: "didn't",
+  doesnt: "doesn't",
+  couldnt: "couldn't",
+  wouldnt: "wouldn't",
+  shouldnt: "shouldn't",
+  havent: "haven't",
+  hasnt: "hasn't",
+  hadnt: "hadn't",
+  thats: "that's",
+  whats: "what's",
+  hes: "he's",
+  shes: "she's",
+  youre: "you're",
+};
+
+function contractionFix(word: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(COMMON_CONTRACTION_FIXES, word) ? COMMON_CONTRACTION_FIXES[word] : undefined;
+}
+
+type FrequencyRank = 0 | 1 | 2 | 3;
+type EditKind = "missing-apostrophe" | "double-letter" | "swapped-neighbors" | "dropped-vowel" | "dropped-consonant" | "wrong-vowel" | "neighboring-key" | "sounds-like" | "other";
+
+const FREQUENCY_RANK = new Map<string, FrequencyRank>();
+for (const line of SPELLING_FREQUENCY_DATA.split("\n")) {
+  const splitAt = line.indexOf(" ");
+  const rank = line.charAt(0);
+  if (splitAt < 0 || (rank !== "0" && rank !== "1" && rank !== "2" && rank !== "3")) continue;
+  const band = Number(rank) as FrequencyRank;
+  for (const word of line.slice(splitAt + 1).split(" ")) if (word) FREQUENCY_RANK.set(word, band);
+}
+
+type CandidateIndex = {
+  deletions: Map<string, string[]>;
+  consonants: Map<string, string[]>;
+  phonetics: Map<string, string[]>;
+};
+
+let candidateIndex: CandidateIndex | undefined;
+
+function addIndexedValue(index: Map<string, string[]>, key: string, word: string): void {
+  if (!key) return;
+  const words = index.get(key);
+  if (words) words.push(word);
+  else index.set(key, [word]);
+}
+
+function deletionForms(word: string, maxDepth: number): Set<string> {
+  const all = new Set([word]);
+  let previous = [word];
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    const next = new Set<string>();
+    for (const form of previous) {
+      for (let i = 0; i < form.length; i += 1) {
+        const shorter = form.slice(0, i) + form.slice(i + 1);
+        if (all.has(shorter)) continue;
+        all.add(shorter);
+        next.add(shorter);
+      }
+    }
+    previous = [...next];
+  }
+  return all;
+}
+
+function consonantSkeleton(word: string): string {
+  return word.replace(/[aeiouy]/gu, "");
+}
+
+function phoneticKey(value: string): string {
+  return value.toLocaleLowerCase("en")
+    .replace(/[^a-z]/gu, "")
+    .replace(/^duz$/gu, "does")
+    .replace(/wh/gu, "w")
+    .replace(/sch/gu, "sk")
+    .replace(/ph/gu, "f")
+    .replace(/augh/gu, "af")
+    .replace(/ough$/gu, "uf")
+    .replace(/ight/gu, "ite")
+    .replace(/ck/gu, "k")
+    .replace(/qu/gu, "kw")
+    .replace(/c(?=[eiy])/gu, "s")
+    .replace(/c/gu, "k")
+    .replace(/z/gu, "s")
+    .replace(/ay/gu, "e")
+    .replace(/ai/gu, "e")
+    .replace(/oo/gu, "u")
+    .replace(/ou/gu, "u")
+    .replace(/u(?=n)/gu, "o")
+    .replace(/u(?=s)/gu, "i")
+    .replace(/u(?=v$)/gu, "o")
+    .replace(/e$/gu, "")
+    .replace(/y/gu, "i")
+    .replace(/(.)\1+/gu, "$1");
+}
+
+function getCandidateIndex(): CandidateIndex {
+  if (candidateIndex) return candidateIndex;
+  const index: CandidateIndex = { deletions: new Map(), consonants: new Map(), phonetics: new Map() };
+  for (const word of FREQUENCY_RANK.keys()) {
+    if (word.length < 3) continue;
+    const maxDepth = (FREQUENCY_RANK.get(word) ?? 2) <= 1 ? 2 : 1;
+    for (const form of deletionForms(word, maxDepth)) addIndexedValue(index.deletions, form, word);
+    addIndexedValue(index.consonants, consonantSkeleton(word), word);
+    addIndexedValue(index.phonetics, phoneticKey(word), word);
+  }
+  candidateIndex = index;
+  return index;
+}
+
+function oneInsertion(shorter: string, longer: string): string | null {
+  if (longer.length !== shorter.length + 1) return null;
+  for (let i = 0; i < longer.length; i += 1) {
+    if (shorter === longer.slice(0, i) + longer.slice(i + 1)) return longer[i];
+  }
+  return null;
+}
+
+function oneDeletion(longer: string, shorter: string): string | null {
+  if (longer.length !== shorter.length + 1) return null;
+  for (let i = 0; i < longer.length; i += 1) {
+    if (shorter === longer.slice(0, i) + longer.slice(i + 1)) return longer[i];
+  }
+  return null;
+}
+
+const KEY_ROWS = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+
+function neighboringKeys(a: string, b: string): boolean {
+  const offsets = [0, 0.25, 0.75];
+  for (let rowA = 0; rowA < KEY_ROWS.length; rowA += 1) {
+    const indexA = KEY_ROWS[rowA].indexOf(a);
+    if (indexA < 0) continue;
+    for (let rowB = 0; rowB < KEY_ROWS.length; rowB += 1) {
+      const indexB = KEY_ROWS[rowB].indexOf(b);
+      if (indexB < 0 || Math.abs(rowA - rowB) > 1) continue;
+      if (Math.abs(indexA + offsets[rowA] - indexB - offsets[rowB]) <= 1.25) return true;
+    }
+  }
+  return false;
+}
+
+function oneTransposition(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  const changed: number[] = [];
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) changed.push(i);
+  return changed.length === 2 && changed[1] === changed[0] + 1 && a[changed[0]] === b[changed[1]] && a[changed[1]] === b[changed[0]];
+}
+
+function editKind(original: string, candidate: string): EditKind {
+  if (candidate.replace(/[’']/gu, "") === original.replace(/[’']/gu, "") && candidate.includes("'") !== original.includes("'")) return "missing-apostrophe";
+  if (oneTransposition(original, candidate)) return "swapped-neighbors";
+
+  const inserted = oneInsertion(original, candidate);
+  if (inserted !== null) {
+    const at = candidate.indexOf(inserted);
+    if (candidate[at - 1] === inserted || candidate[at + 1] === inserted) return "double-letter";
+    return /[aeiouy]/u.test(inserted) ? "dropped-vowel" : "dropped-consonant";
+  }
+
+  const deleted = oneDeletion(original, candidate);
+  if (deleted !== null) {
+    const at = original.indexOf(deleted);
+    if (original[at - 1] === deleted || original[at + 1] === deleted) return "double-letter";
+  }
+
+  if (original.length === candidate.length) {
+    const changed = [] as Array<[string, string]>;
+    for (let i = 0; i < original.length; i += 1) if (original[i] !== candidate[i]) changed.push([original[i], candidate[i]]);
+    if (changed.length === 1) {
+      const [from, to] = changed[0];
+      if (/[aeiouy]/u.test(from) && /[aeiouy]/u.test(to)) return "wrong-vowel";
+      if (neighboringKeys(from, to)) return "neighboring-key";
+    }
+  }
+
+  if (phoneticKey(original) === phoneticKey(candidate)) return "sounds-like";
+  return "other";
+}
+
+const KIND_PENALTY: Record<EditKind, number> = {
+  "missing-apostrophe": -50,
+  "double-letter": -3,
+  "swapped-neighbors": -3,
+  "dropped-vowel": -3,
+  "dropped-consonant": -3,
+  "wrong-vowel": -2,
+  "neighboring-key": -1,
+  "sounds-like": -4,
+  other: 2,
+};
+
+function glossaryCandidates(original: string): string[] {
+  const word = original.toLocaleLowerCase("en");
+  const index = getCandidateIndex();
+  const found = new Set<string>();
+  for (const form of deletionForms(word, 2)) for (const candidate of index.deletions.get(form) ?? []) found.add(candidate);
+  const skeleton = consonantSkeleton(word);
+  for (const candidate of index.consonants.get(skeleton) ?? []) found.add(candidate);
+  const sound = phoneticKey(word);
+  for (const candidate of index.phonetics.get(sound) ?? []) found.add(candidate);
+  const contraction = contractionFix(word);
+  if (contraction) found.add(contraction);
+
+  return [...found].filter((candidate) => candidate !== word && (
+    editDistance(word, candidate) <= 2 ||
+    (editDistance(word, candidate) <= 4 && sound === phoneticKey(candidate)) ||
+    (skeleton.length > 0 && skeleton === consonantSkeleton(candidate) && Math.abs(word.length - candidate.length) <= 2) ||
+    contraction === candidate
+  ));
+}
+
+function rankCandidates(original: string, offered: readonly string[]): string[] {
+  const all = new Set(offered);
+  return [...all]
+    .map((candidate, index) => {
+      const lower = candidate.toLocaleLowerCase("en");
+      const distance = editDistance(original.toLocaleLowerCase("en"), lower);
+      const band = FREQUENCY_RANK.get(lower) ?? 3;
+      const kind = editKind(original.toLocaleLowerCase("en"), lower);
+      const phoneticBonus = phoneticKey(original) === phoneticKey(lower) ? -1000 : 0;
+      return { candidate, index, score: phoneticBonus + distance * 100 + band * 10 + KIND_PENALTY[kind] };
+    })
+    .filter(({ candidate }) => {
+      const lower = candidate.toLocaleLowerCase("en");
+      const sound = phoneticKey(original) === phoneticKey(lower);
+      const oneWord = /^\p{L}+(?:['’]\p{L}+)?$/u.test(candidate);
+      return oneWord && lower !== original.toLocaleLowerCase("en") && (looksLikeFix(original, candidate) || (sound && editDistance(original.toLocaleLowerCase("en"), lower) <= 4));
+    })
+    .sort((a, b) => a.score - b.score || a.index - b.index)
+    .map(({ candidate }) => preserveCase(original, candidate))
+    .filter((candidate, index, candidates) => candidates.findIndex((item) => item.toLocaleLowerCase("en") === candidate.toLocaleLowerCase("en")) === index)
+    .slice(0, 3);
+}
+
+function rankSpellingCandidates(lint: RawLint, original: string): string[] {
   const offered = lint.candidates?.length ? lint.candidates : lint.fix?.type === "replace" ? [lint.fix.text] : [];
-  return [...new Set(offered)]
-    .map((candidate, index) => ({ candidate, index, distance: editDistance(original.toLocaleLowerCase("en"), candidate.toLocaleLowerCase("en")) }))
-    .filter(({ candidate }) => looksLikeFix(original, candidate))
-    .sort((a, b) => a.distance - b.distance || a.index - b.index)
-    .slice(0, 3)
-    .map(({ candidate }) => preserveCase(original, candidate));
+  return rankCandidates(original, [...offered, ...glossaryCandidates(original)]);
 }
 
 function isSentenceInitial(text: string, start: number): boolean {
@@ -176,6 +416,47 @@ function ignoredByStructure(token: string): boolean {
   return /\d|[_@#/:\\]/u.test(token)
     || /\p{L}[.'’\-]\p{L}/u.test(token)
     || /\p{Ll}\p{Lu}/u.test(token);
+}
+
+type TextRange = { start: number; end: number };
+
+function codeRanges(text: string): TextRange[] {
+  if (!/[`~=;{}<>]/u.test(text) && !/^\s*(?:const|let|var|function|class|interface|type|import|export|return|new|async|await|def|from)\b/mu.test(text)) return [];
+  // Harper can spellcheck Markdown code contents, but those tokens are identifiers or examples.
+  const ranges: TextRange[] = [];
+  const lines = text.split("\n");
+  let offset = 0;
+  let fence: { marker: string; length: number } | undefined;
+
+  for (const line of lines) {
+    const lineEnd = offset + line.length;
+    const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/u);
+    if (fence) {
+      ranges.push({ start: offset, end: lineEnd + (lineEnd < text.length ? 1 : 0) });
+      const closing = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/u)?.[1];
+      if (closing && closing[0] === fence.marker && closing.length >= fence.length) fence = undefined;
+    } else if (fenceMatch) {
+      const marker = fenceMatch[1];
+      ranges.push({ start: offset, end: lineEnd + (lineEnd < text.length ? 1 : 0) });
+      fence = { marker: marker[0], length: marker.length };
+    } else if (/^\s*(?:const|let|var|function|class|interface|type|import|export|return|new|async|await|def|from)\b/u.test(line)
+      || /(?:=>|===?|!==?|[{}]|\bconsole\s*\.|;\s*(?:$|[}]))/u.test(line)
+      || /\b[\p{L}_$][\p{L}\p{N}_$]*\s*=\s*[\p{L}_$"'\d([{]/u.test(line)) {
+      ranges.push({ start: offset, end: lineEnd + (lineEnd < text.length ? 1 : 0) });
+    } else {
+      for (const match of line.matchAll(/(`+)(?!`)(.*?)\1(?!`)/gu)) {
+        const start = offset + (match.index ?? 0);
+        ranges.push({ start, end: start + match[0].length });
+      }
+    }
+    offset = lineEnd + 1;
+  }
+
+  return ranges;
+}
+
+function isCodeAt(ranges: readonly TextRange[], start: number, end: number): boolean {
+  return ranges.some((range) => start < range.end && end > range.start);
 }
 
 function ignoredByDictionary(original: string, words: readonly string[]): boolean {
@@ -226,20 +507,24 @@ function widenGluedSpacing(text: string, c: Candidate): Candidate {
 
 export function mapLints(text: string, lints: RawLint[], dictionaryWords: readonly string[] = []): Suggestion[] {
   const result: Suggestion[] = [];
+  const code = codeRanges(text);
   for (const lint of lints) {
     if (lint.kind !== "Spelling" && !lint.fix) continue;
     const span = resolveSpan(text, lint);
     if (!span) continue;
     const original = text.slice(span.start, span.end);
+    const spellingLike = lint.kind === "Spelling" || lint.rule === "SplitWords";
+    if (spellingLike && !lint.fix && !lint.candidates?.length) continue;
+    if (CHAT_ABBREVIATIONS.has(original.toLocaleLowerCase("en"))) continue;
     let replacement =
       lint.fix?.type === "replace" ? lint.fix.text : lint.fix?.type === "remove" ? "" : lint.fix?.type === "insert_after" ? original + lint.fix.text : "";
     let candidates: string[] | undefined;
-    if (lint.kind === "Spelling") {
+    if (spellingLike) {
       // Harper guesses wildly at words glued to punctuation or at unknown
       // strings; a wrong-looking card teaches nothing.
-      if (gluedToPunctuation(text, span.start, span.end)) continue;
+      if (isCodeAt(code, span.start, span.end) || gluedToPunctuation(text, span.start, span.end)) continue;
       if (ignoreSpelling(text, span.start, span.end, original, dictionaryWords)) continue;
-      candidates = pickSpelling(lint, original);
+      candidates = rankSpellingCandidates(lint, original);
       if (candidates.length === 0) continue;
       const initialCapital = original[0] !== original[0]?.toLocaleLowerCase("en") && isSentenceInitial(text, span.start);
       if (initialCapital) candidates = candidates.filter((candidate) => editDistance(original.toLocaleLowerCase("en"), candidate.toLocaleLowerCase("en")) <= 1);
@@ -262,5 +547,11 @@ export function mapLints(text: string, lints: RawLint[], dictionaryWords: readon
       meaning: null,
     });
   }
-  return result.sort((a, b) => a.start - b.start || a.end - b.end);
+
+  const unique = new Map<string, Suggestion>();
+  for (const suggestion of result) {
+    const key = `${suggestion.start}:${suggestion.end}:${suggestion.original.toLocaleLowerCase("en")}:${suggestion.replacement.toLocaleLowerCase("en")}`;
+    if (!unique.has(key)) unique.set(key, suggestion);
+  }
+  return [...unique.values()].sort((a, b) => a.start - b.start || a.end - b.end);
 }
