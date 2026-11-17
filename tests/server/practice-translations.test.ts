@@ -8,7 +8,13 @@ import {
   practiceTranslationCacheKey,
 } from "@/server/practice/translations";
 
-const NOW = new Date("2026-11-16T18:00:00.000Z");
+const CURRENT_UTC_DAY = new Date();
+const NOW = new Date(Date.UTC(
+  CURRENT_UTC_DAY.getUTCFullYear(),
+  CURRENT_UTC_DAY.getUTCMonth(),
+  CURRENT_UTC_DAY.getUTCDate(),
+  18,
+));
 const WORD = "resolve";
 const MEANING = "to find a solution to a problem";
 
