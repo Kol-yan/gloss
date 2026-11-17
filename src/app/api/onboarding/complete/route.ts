@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { after } from "next/server";
+import { readBoundedText } from "@/server/bounded-body";
 import { providerAccessFromRequest } from "@/server/models/access";
 import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk } from "@/server/http";
@@ -22,9 +23,7 @@ function onboardingPracticeRequestId(learnerId: string): string {
 export async function POST(request: Request) {
   try {
     const learner = await requireLearner();
-    const raw = await request.text();
-    if (new TextEncoder().encode(raw).byteLength > MAX_BODY_BYTES) return jsonError("invalid_request");
-
+    const raw = await readBoundedText(request, MAX_BODY_BYTES);
     let body: unknown;
     try {
       body = JSON.parse(raw);

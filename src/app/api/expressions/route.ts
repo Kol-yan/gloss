@@ -3,8 +3,9 @@ import {
   CreateExpressionResponse,
   ExpressionsResponse,
 } from "@/shared/contracts";
+import { readBoundedJson } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
-import { errorResponse, jsonError, jsonOk } from "@/server/http";
+import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { createExpression, listExpressions } from "@/server/practice/expressions";
 
 export async function GET() {
@@ -22,9 +23,9 @@ export async function POST(request: Request) {
 
     let input: CreateExpressionRequest;
     try {
-      input = CreateExpressionRequest.parse(await request.json());
-    } catch {
-      return jsonError("invalid_request");
+      input = CreateExpressionRequest.parse(await readBoundedJson(request));
+    } catch (error) {
+      return requestBodyErrorResponse(error);
     }
 
     return jsonOk(CreateExpressionResponse.parse(createExpression(learner, input)));

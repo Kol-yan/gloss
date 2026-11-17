@@ -203,6 +203,17 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
     await copyFile(path.join(ROOT, licensePath), target);
     notice.push(`- ${dependency} ${packageJson.version ?? "unknown version"} (${packageJson.license ?? "license not declared"})`);
   }
+  await copyFile(
+    path.join(SOURCE_EXTENSION, "licenses/google-books-ngram-notice.txt"),
+    path.join(outputDirectory, "licenses/google-books-ngram-notice.txt"),
+  );
+  notice.push(
+    "",
+    "Bundled frequency data:",
+    "- Google Books Ngram Viewer, English 1-grams v20200217 (CC BY 3.0 Unported): compact core/common spelling list for 3-12 character words plus 16 corpus targets; the full frequency table is not bundled.",
+    "  Source: https://storage.googleapis.com/books/ngrams/books/datasetsv3.html",
+    "  Changes: see google-books-ngram-notice.txt.",
+  );
   await writeFile(path.join(outputDirectory, "licenses/README.txt"), `${notice.join("\n")}\n`);
 
   for (const file of referencedFiles(manifest)) {

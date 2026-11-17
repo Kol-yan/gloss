@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { Expression, Familiarity } from "@/shared/contracts";
+import { readBoundedText } from "@/server/bounded-body";
 import { hashText, normalizeText } from "@/lib/text";
 import { requireLearner } from "@/server/auth/request";
 import { getDb, immediate, learnerScope } from "@/server/db";
-import { errorResponse, jsonError, jsonOk } from "@/server/http";
+import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { newId } from "@/server/ids";
 import { toExpression } from "@/server/practice/expressions";
 
@@ -18,7 +19,7 @@ const MAX_CAPTURE_LENGTH = 80;
 const MAX_MEANING_LENGTH = 200;
 const MAX_SENTENCE_LENGTH = 200;
 // A few hundred characters of JSON; anything far beyond that is not a capture.
-const MAX_BODY_CHARS = 4_000;
+const MAX_BODY_BYTES = 4_000;
 
 const CaptureExpressionRequest = z.object({
   text: z.string(),
@@ -47,11 +48,10 @@ export async function POST(request: Request) {
 
     let input: z.infer<typeof CaptureExpressionRequest>;
     try {
-      const raw = await request.text();
-      if (raw.length > MAX_BODY_CHARS) return jsonError("invalid_request");
+      const raw = await readBoundedText(request, MAX_BODY_BYTES);
       input = CaptureExpressionRequest.parse(JSON.parse(raw));
-    } catch {
-      return jsonError("invalid_request");
+    } catch (error) {
+      return requestBodyErrorResponse(error);
     }
 
     const text = oneLine(input.text);

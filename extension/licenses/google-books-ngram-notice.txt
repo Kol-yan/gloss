@@ -1,0 +1,21 @@
+Google Books Ngram frequency data
+
+Source: Google Books Ngram Viewer, English 1-gram export, version 20200217:
+https://storage.googleapis.com/books/ngrams/books/datasetsv3.html
+
+Source license: Creative Commons Attribution 3.0 Unported (CC BY 3.0):
+https://creativecommons.org/licenses/by/3.0/
+
+Changes made: the source exports are not included. The repository's web and
+server frequency table sums counts across all years for untagged lowercase
+ASCII spellings and excludes part-of-speech-tagged, capitalized, and non-letter
+forms. It assigns these words to the existing core, common, uncommon, and rare
+bands using thresholds calibrated against curated starter entries. Multi-word
+entries use the rarest component band. The browser extension bundles a compact
+spelling-frequency list derived from that table: core and common spellings from
+3 through 12 characters, plus 16 listed corpus targets. The full frequency
+table is not bundled in the extension.
+
+The Ngram attribution covers the derived frequency data. The curated starter
+vocabulary and the supplemental target selection have separate editorial
+origins that the repository history does not establish.

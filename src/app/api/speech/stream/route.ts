@@ -1,8 +1,8 @@
 import { SpeechStreamStartRequest } from "@/shared/contracts";
 import { requireLearner } from "@/server/auth/request";
-import { BodyTooLargeError, readBoundedBody } from "@/server/bounded-body";
+import { readBoundedBody } from "@/server/bounded-body";
 import { InvalidRequestError } from "@/server/errors";
-import { jsonError, jsonOk } from "@/server/http";
+import { jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import {
   requestHasAllowedOrigin,
   sessionFingerprintFromRequest,
@@ -22,8 +22,7 @@ export async function POST(request: Request): Promise<Response> {
       const body = await readBoundedBody(request, MAX_START_BODY_BYTES);
       input = JSON.parse(new TextDecoder().decode(body));
     } catch (error) {
-      if (error instanceof BodyTooLargeError) return jsonError("invalid_request", 413);
-      return jsonError("invalid_request");
+      return requestBodyErrorResponse(error);
     }
     const parsed = SpeechStreamStartRequest.safeParse(input);
     if (!parsed.success) throw new InvalidRequestError();

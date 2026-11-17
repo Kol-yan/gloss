@@ -1,6 +1,7 @@
 import { SuggestionDecisionRequest, SuggestionDecisionResponse } from "@/shared/contracts";
+import { readBoundedJson } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
-import { errorResponse, jsonError, jsonOk } from "@/server/http";
+import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { decideSuggestion } from "@/server/proofread/decisions";
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
@@ -10,9 +11,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
     let body: SuggestionDecisionRequest;
     try {
-      body = SuggestionDecisionRequest.parse(await request.json());
-    } catch {
-      return jsonError("invalid_request");
+      body = SuggestionDecisionRequest.parse(await readBoundedJson(request));
+    } catch (error) {
+      return requestBodyErrorResponse(error);
     }
 
     // The client's textHash is not checked: the decision is recorded as given

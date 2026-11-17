@@ -125,4 +125,27 @@ describe("extension store package", () => {
       await rm(parent, { recursive: true, force: true });
     }
   });
+
+  it("keeps Google Books Ngram attribution in packaged notices", async () => {
+    const parent = await mkdtemp(path.join(tmpdir(), "gloss-package-notices-"));
+    const output = path.join(parent, "extension-package");
+    try {
+      await buildExtensionPackage({ outputDirectory: output });
+      const listing = await readFile(path.join(output, "licenses/README.txt"), "utf8");
+      const dataNotice = await readFile(path.join(output, "licenses/google-books-ngram-notice.txt"), "utf8");
+
+      expect(listing).toContain("Google Books Ngram Viewer, English 1-grams v20200217");
+      expect(listing).toContain("CC BY 3.0 Unported");
+      expect(listing).toContain("compact core/common spelling list for 3-12 character words plus 16 corpus targets");
+      expect(listing).toContain("the full frequency table is not bundled");
+      expect(listing).toContain("https://storage.googleapis.com/books/ngrams/books/datasetsv3.html");
+      expect(dataNotice).toContain("Google Books Ngram Viewer, English 1-gram export, version 20200217");
+      expect(dataNotice).toContain("Creative Commons Attribution 3.0 Unported (CC BY 3.0)");
+      expect(dataNotice).toContain("sums counts across all years");
+      expect(dataNotice).toContain("part-of-speech-tagged, capitalized, and non-letter");
+      expect(dataNotice).toContain("3 through 12 characters, plus 16 listed corpus targets");
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
 });

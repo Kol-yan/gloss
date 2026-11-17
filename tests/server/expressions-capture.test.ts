@@ -179,7 +179,8 @@ describe("POST /api/expressions/capture", () => {
       method: "POST",
       body: JSON.stringify({ text: "word", meaning: " ".repeat(5_000) }),
     }));
-    expect(huge.status).toBe(400);
+    expect(huge.status).toBe(413);
+    expect(ApiError.parse(await huge.json()).error.message).toBe("Request body is too large.");
     expect(count("expressions", learner.id)).toBe(0);
   });
 

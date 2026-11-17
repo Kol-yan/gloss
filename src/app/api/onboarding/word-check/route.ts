@@ -1,6 +1,7 @@
 import { WordCheckAnswersRequest, WordCheckAnswersResponse, WordCheckResponse } from "@/shared/contracts";
+import { readBoundedText } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
-import { errorResponse, jsonError, jsonOk } from "@/server/http";
+import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { pickWordCheckEntries, recordWordCheckAnswers } from "@/server/learning/onboarding/word-check";
 
 // The Word check step of onboarding. GET serves the 24 starter entries around
@@ -29,13 +30,12 @@ const MAX_BODY_BYTES = 4096;
 export async function POST(request: Request) {
   try {
     const learner = await requireLearner();
-    const raw = await request.text();
-    if (raw.length > MAX_BODY_BYTES) return jsonError("invalid_request");
+    const raw = await readBoundedText(request, MAX_BODY_BYTES);
     let input;
     try {
       input = WordCheckAnswersRequest.parse(JSON.parse(raw));
-    } catch {
-      return jsonError("invalid_request");
+    } catch (error) {
+      return requestBodyErrorResponse(error);
     }
     const result = recordWordCheckAnswers(learner.id, input.answers);
     return jsonOk(WordCheckAnswersResponse.parse(result));
