@@ -16,9 +16,9 @@
         "label": "settings",
         "title": "gloss",
         "url": "settings.html",
-        "width": 460,
+        "width": 920,
         "height": 680,
-        "minWidth": 420,
+        "minWidth": 640,
         "minHeight": 520,
         "center": true,
         "visible": false

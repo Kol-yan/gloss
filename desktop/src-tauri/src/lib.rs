@@ -195,6 +195,8 @@ pub fn run() {
             commands::request_accessibility,
             commands::open_microphone_settings,
             commands::open_editor,
+            commands::ai_settings_request,
+            commands::open_key_page,
             commands::panel_state,
             commands::panel_preview,
             commands::panel_apply,
