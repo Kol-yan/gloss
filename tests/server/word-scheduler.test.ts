@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   dailyLearnAllowance,
+  dailyReasonFor,
   isBrandNew,
   pickWords,
   priorityScore,
@@ -237,32 +238,61 @@ describe("priority", () => {
 });
 
 describe("learner-facing reasons", () => {
-  it("include the saved, frequency, familiarity and progress signals without scores", () => {
-    const samples = [
-      reasonFor(word({ expressionId: "a", status: "ready", band: "common", savedFamiliarity: "known_unused" })),
-      reasonFor(word({ expressionId: "a", source: "word_check", wordCheckAnswer: "not_sure", status: "learning", band: "core" })),
-      reasonFor(word({ expressionId: "a", source: "starter", realUseCount: 2, status: "active", band: "rare" })),
-      reasonFor(word({ expressionId: "a", status: "hidden" })),
-    ];
-    for (const text of samples) {
-      expect(text.length).toBeLessThanOrEqual(250);
-      expect(text).toMatch(/^[A-Z]/);
-      expect(text).not.toMatch(/\d/);
-    }
-    expect(samples[0]).toContain("You saved this common word");
-    expect(samples[0]).toContain("familiar but not yet in use");
-    expect(samples[1]).toContain("You were unsure about this core word");
-    expect(samples[2]).toContain("you have used it yourself");
+  it("uses one short sentence from the learner's current facts", () => {
+    expect(reasonFor(word({ expressionId: "a", status: "ready", savedFamiliarity: "known_unused" })))
+      .toBe("You know this word but have not used it on your own yet.");
+    expect(reasonFor(word({ expressionId: "a", wordCheckAnswer: "not_sure" })))
+      .toBe("You were unsure about this word.");
+    expect(reasonFor(word({ expressionId: "a", status: "active", realUseCount: 2 })))
+      .toBe("You have used this word on your own, so a quick review is due.");
+    expect(reasonFor(word({ expressionId: "a", realUseCount: 1 })))
+      .toBe("You have used this word on your own once, so keep using it.");
+    expect(reasonFor(word({ expressionId: "a", consecutiveErrors: 1 })))
+      .toBe("This word was tricky last time, so you can try it again.");
+    expect(reasonFor(word({ expressionId: "a", answers: 1 })))
+      .toBe("You are still learning this word, so a quick review is due.");
+    expect(reasonFor(word({ expressionId: "a", savedFamiliarity: "new" })))
+      .toBe("This word is new to you.");
+    expect(reasonFor(word({ expressionId: "a", savedFamiliarity: "used" })))
+      .toBe("You said you already use this word.");
+    expect(reasonFor(word({ expressionId: "a", status: "hidden" }))).toBe("You hid this word for now.");
+    expect(dailyReasonFor(word({ expressionId: "a", status: "active" }), true))
+      .toBe("You have used this word on your own, so a quick review is due, and it stays on today's list.");
   });
 
-  it("explains one own use, an error, and a new word from its current facts", () => {
-    expect(reasonFor(word({ expressionId: "a", source: "starter", realUseCount: 1 }))).toContain("used it yourself once");
-    expect(reasonFor(word({ expressionId: "a", source: "starter", consecutiveErrors: 1 }))).toContain("difficult last time");
-    expect(reasonFor(word({ expressionId: "a", source: "starter" }))).toContain("new to your practice");
-    const selfReportedUse = reasonFor(word({ expressionId: "a", savedFamiliarity: "used", status: "learning" }));
-    expect(selfReportedUse).toContain("marked it familiar");
-    expect(selfReportedUse).toContain("new to your practice");
-    expect(selfReportedUse).not.toContain("used it yourself");
+  it("keeps a forty-word offer sample to one plain sentence per word", () => {
+    const sampleWords = [
+      "reluctant", "come across", "give up", "make sense", "bring in", "look for", "take care", "go through",
+      "run into", "set up", "take part", "find out", "work out", "check in", "point out", "bring up",
+      "carry on", "move forward", "look after", "make up", "come back", "pick up", "turn down", "find a way",
+      "pay attention", "get along", "keep up", "put off", "run out", "back up", "call off", "leave out",
+      "take over", "break down", "show up", "look into", "come up", "go on", "hold on", "watch out",
+    ];
+    const variants: Partial<StoredWord>[] = [
+      { source: "saved", savedFamiliarity: "new" },
+      { status: "ready", source: "saved", savedFamiliarity: "known_unused" },
+      { source: "word_check", wordCheckAnswer: "not_sure" },
+      { source: "word_check", wordCheckAnswer: "new" },
+      { status: "active", source: "starter", realUseCount: 2 },
+      { status: "ready", source: "starter" },
+      { realUseCount: 1 },
+      { consecutiveErrors: 1 },
+      { answers: 1 },
+      { source: "saved", savedFamiliarity: "used" },
+    ];
+    const samples = sampleWords.map((expressionId, index) =>
+      reasonFor(word({ expressionId, ...variants[index % variants.length] })),
+    );
+
+    expect(samples).toHaveLength(40);
+    for (const text of [...samples, dailyReasonFor(word({ expressionId: "kept" }), true)]) {
+      expect(text.length).toBeLessThanOrEqual(120);
+      expect(text).toMatch(/^[A-Z]/);
+      expect(text).toMatch(/^[^.!?]+[.!?]$/);
+      expect(text.match(/[.!?]/g)).toHaveLength(1);
+      expect(text).not.toMatch(/\b(?:core|familiar\w*)\b/i);
+      expect(text).not.toMatch(/\d/);
+    }
   });
 });
 

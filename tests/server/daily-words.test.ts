@@ -47,7 +47,7 @@ describe("words of the day", () => {
     });
 
     expect(picks.map((pick) => pick.word.expressionId)).toEqual(["saved-core", "saved-common", "checked"]);
-    expect(picks.every((pick) => /common|core/i.test(pick.reason))).toBe(true);
+    expect(picks.every((pick) => pick.reason.endsWith(".") && !/\b(?:common|core|familiar)\b/i.test(pick.reason))).toBe(true);
     expect(relevanceGroup(savedCore)).toBeLessThan(relevanceGroup(checked));
     expect(relevanceGroup(checked)).toBeLessThan(relevanceGroup(starter));
     expect(exclusionFor(newWord, undefined, undefined, 20_000)).toBe("not_understood_yet");

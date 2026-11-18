@@ -204,7 +204,7 @@ describe("POST /api/expressions/capture", () => {
     expect(word).toMatchObject({
       expression: { meaning: expect.any(String) },
       example: sentence,
-      reason: expect.stringContaining("You saved this"),
+      reason: "This word is new to you.",
     });
     expect(word?.expression.meaning.length).toBeGreaterThan(0);
     expect(word?.example).toBe(sentence);
