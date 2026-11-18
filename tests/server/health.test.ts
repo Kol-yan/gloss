@@ -65,6 +65,7 @@ describe("GET /api/health", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
+        "0029_provider_keys.sql",
     ]);
   });
 

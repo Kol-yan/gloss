@@ -44,6 +44,7 @@ describe("openDatabase", () => {
         "invites",
         "invite_redemptions",
         "learner_model_preferences",
+        "learner_provider_keys",
         "learners",
         "learning_events",
         "learning_word_identity",
@@ -105,6 +106,7 @@ describe("openDatabase", () => {
       "0026_spoken_word_use.sql",
       "0027_learning_event_journal.sql",
       "0028_model_preferences.sql",
+      "0029_provider_keys.sql",
     ]);
     const again = openDatabase(temp.path);
     expect(migrate(again)).toEqual([]);
@@ -132,6 +134,7 @@ describe("openDatabase", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
+        "0029_provider_keys.sql",
       ]);
       expect(db.prepare("SELECT * FROM guest_enrollments").get()).toEqual({
         id: "old-guest", ip_hash: "network-hash", created_at: "2026-11-04T12:00:00.000Z", source: "web",
@@ -197,6 +200,7 @@ describe("openDatabase", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
+        "0029_provider_keys.sql",
       ]);
       const preserved = db.prepare("SELECT * FROM evidence_events WHERE id = 'old'").get() as Record<string, unknown>;
       expect(preserved).toMatchObject({ ...before as object, document_id: null });
@@ -270,6 +274,7 @@ describe("openDatabase", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
+        "0029_provider_keys.sql",
       ]);
       const learnerColumnsAfter = db.prepare("PRAGMA table_info(learners)").all() as { name: string }[];
       expect(learnerColumnsAfter.slice(0, learnerColumnsBefore.length)).toEqual(learnerColumnsBefore);
@@ -391,6 +396,7 @@ describe("openDatabase", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
+        "0029_provider_keys.sql",
       ]);
 
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'run-old'").get() as Record<string, unknown>;
@@ -498,6 +504,7 @@ describe("openDatabase", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
+        "0029_provider_keys.sql",
       ]);
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'pre-routing-run'").get() as Record<string, unknown>;
       expect(row).toMatchObject({

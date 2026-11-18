@@ -190,6 +190,26 @@ models eligible for Writing even when a role override selects the Practice
 task. The original speech path remains available; no speech provider is added
 by this change.
 
+### Settings screen routes and the key store
+
+The Mac settings window reads and writes through `/api/ai-settings`: `GET` lists
+providers (grouped, with `recommended`, a short phrase and a tooltip) and, per
+task, the models of providers whose keys are added with the chosen model and
+the backup; `PUT /choice` saves a task's main model and backup in one write;
+`PUT /keys/<provider>` tests a key and stores it only when the test passes;
+`POST /keys/<provider>/test` tests the stored key again; `DELETE /keys/<provider>`
+removes it and its models from the lists; `GET /usage` sums this month's usage
+per provider and reports `price unknown` where the counter has no price. The
+window reaches these routes only through the app's own command, which forwards
+paths under `/api/ai-settings`.
+
+Keys live in `learner_provider_keys`, sealed with AES-256-GCM and bound to the
+person and the provider. The secret is `GLOSSY_KEY_SECRET`, or a random file
+beside the database that only its owner can read. A key is read back only by
+server code, never appears in a response, log or export, and a test call sends
+it only to the models list of its own provider's address. A custom
+OpenAI-compatible address must be a public https address.
+
 ## Usage and cost accounting
 
 `src/server/usage/index.ts` is the pure provider-usage boundary. It maps
