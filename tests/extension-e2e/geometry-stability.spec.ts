@@ -23,7 +23,7 @@ import { startHarness, type Harness } from "./harness";
 import { GEOMETRY_FIXTURE_HTML } from "./geometry-fixture";
 
 type Rect = { x: number; y: number; width: number; height: number };
-type WordRect = Rect & { baselineY: number };
+type WordRect = Rect & { baselineY: number; text: string };
 type Scope = "main" | "iframe";
 type CdpNode = {
   nodeName?: string;
@@ -350,7 +350,7 @@ async function oracleAllWordRects(target: Page | Frame, selector: string): Promi
         mirror.style.overflowWrap = style.overflowWrap === "normal" ? "break-word" : style.overflowWrap;
         mirror.style.wordBreak = style.wordBreak === "normal" ? "break-word" : style.wordBreak;
       }
-      const words: Array<{ span: HTMLSpanElement; baseline: HTMLSpanElement }> = [];
+      const words: Array<{ span: HTMLSpanElement; baseline: HTMLSpanElement; text: string }> = [];
       let cursor = 0;
       for (const match of field.value.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’\-][\p{L}\p{M}\p{N}]+)*/gu)) {
         const at = match.index ?? 0;
@@ -361,14 +361,14 @@ async function oracleAllWordRects(target: Page | Frame, selector: string): Promi
         baseline.setAttribute("aria-hidden", "true");
         baseline.style.cssText = "display:inline-block;width:0;height:0;margin:0;padding:0;border:0;vertical-align:baseline";
         mirror.append(span, baseline);
-        words.push({ span, baseline });
+        words.push({ span, baseline, text: match[0] });
         cursor = at + match[0].length;
       }
       mirror.append(document.createTextNode(field.value.slice(cursor)));
       document.body.append(mirror);
       const origin = mirror.getBoundingClientRect();
       const box = field.getBoundingClientRect();
-      for (const { span, baseline } of words) {
+      for (const { span, baseline, text } of words) {
         const baselineY = box.top + field.clientTop + (baseline.getBoundingClientRect().top - origin.top) - field.scrollTop;
         for (const rect of span.getClientRects()) {
           const mapped = new DOMRect(
@@ -378,7 +378,7 @@ async function oracleAllWordRects(target: Page | Frame, selector: string): Promi
             rect.height,
           );
           const clipped = visible(mapped);
-          if (clipped) rects.push({ ...clipped, baselineY });
+          if (clipped) rects.push({ ...clipped, baselineY, text });
         }
       }
       mirror.remove();
@@ -404,7 +404,7 @@ async function oracleAllWordRects(target: Page | Frame, selector: string): Promi
         node.parentNode?.normalize();
         for (const rect of range.getClientRects()) {
           const clipped = visible(rect);
-          if (clipped) rects.push({ ...clipped, baselineY });
+          if (clipped) rects.push({ ...clipped, baselineY, text: match[0] });
         }
       }
     }
@@ -455,7 +455,11 @@ async function cdpLineBoxes(cdp: CDPSession): Promise<Array<{ scope: Scope; rect
   return boxes;
 }
 
-function measure(words: WordRect[], boxes: Rect[]): Measurement[] {
+// Every underline belongs to one hint, and a hint owns the range of its own
+// word. Only the rectangles of that word are candidates, so an underline that
+// drifted onto a neighboring word cannot be matched to that word and pass.
+function measure(allWords: WordRect[], boxes: Rect[], hint: string = WORD): Measurement[] {
+  const words = allWords.filter((word) => word.text === hint);
   return boxes.map((line) => {
     let best = words[0];
     let bestScore = Number.NEGATIVE_INFINITY;
@@ -469,7 +473,7 @@ function measure(words: WordRect[], boxes: Rect[]): Measurement[] {
         best = word;
       }
     }
-    if (!best) throw new Error("The word oracle returned no rectangles");
+    if (!best) throw new Error(`The word oracle returned no rectangles for the hint "${hint}"`);
     const overlap = Math.max(0, Math.min(line.x + line.width, best.x + best.width) - Math.max(line.x, best.x));
     return {
       line,
@@ -556,6 +560,15 @@ async function setBrowserZoom(instance: Harness, page: Page, factor: 0.8 | 1 | 1
 async function resetBrowserZoom(instance: Harness, page: Page): Promise<void> {
   await setBrowserZoom(instance, page, 1);
 }
+
+test("matches an underline only with the range of its own hint", () => {
+  const word = (x: number, text: string): WordRect => ({ x, y: 10, width: 60, height: 16, baselineY: 24, text });
+  const words = [word(100, WORD), word(300, "other")];
+  const underline = (x: number): Rect => ({ x, y: 24, width: 60, height: 2 });
+  expect(() => expectStable(measure(words, [underline(100)]), "own range")).not.toThrow();
+  // An underline drawn under a neighboring word must fail, not match that word.
+  expect(() => expectStable(measure(words, [underline(300)]), "neighbor range")).toThrow();
+});
 
 test("textarea scrolled inside itself keeps its underline under the word", async () => {
   const instance = activeHarness();

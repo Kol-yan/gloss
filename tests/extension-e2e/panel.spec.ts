@@ -1426,25 +1426,38 @@ test("keeps local checks working after more than twenty fields are visited", asy
 
 test("shows local checks and one plain message for server authentication and limit failures", async () => {
   const fixture = `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body><textarea id="compose">I goed home.</textarea></body></html>`;
+  const opened: Harness[] = [];
+  const closedHarnesses = new Set<Harness>();
   for (const failure of [
     { status: 401, code: "unauthorized", expected: "Open gloss in this browser to sign in and use AI checks." },
     { status: 429, code: "rate_limited", expected: "Check the gloss server address and connection in extension settings." },
   ]) {
     const instance = await startPanelHarness("diagnostic", fixture);
     harness = instance;
-    responder = (request) => request.path === "/api/me"
-      ? { status: failure.status, body: { error: { code: failure.code, message: "RAW PROVIDER DETAIL" } } }
-      : undefined;
-    const page = instance.page;
-    await page.locator("#compose").focus();
-    await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 10_000 }).toBeGreaterThan(0);
-    await openPanel(page, "#compose");
-    await page.getByRole("tab", { name: "AI" }).click();
-    await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toContainText(failure.expected);
-    expect(await page.locator("body").innerText()).not.toContain("RAW PROVIDER DETAIL");
-    expectNoExternalRequests(instance);
-    expect(instance.apiRequests.filter((request) => request.path === "/api/proofread")).toEqual([]);
+    const close = instance.close.bind(instance);
+    instance.close = async () => { closedHarnesses.add(instance); await close(); };
+    opened.push(instance);
+    try {
+      responder = (request) => request.path === "/api/me"
+        ? { status: failure.status, body: { error: { code: failure.code, message: "RAW PROVIDER DETAIL" } } }
+        : undefined;
+      const page = instance.page;
+      await page.locator("#compose").focus();
+      await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 10_000 }).toBeGreaterThan(0);
+      await openPanel(page, "#compose");
+      await page.getByRole("tab", { name: "AI" }).click();
+      await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toContainText(failure.expected);
+      expect(await page.locator("body").innerText()).not.toContain("RAW PROVIDER DETAIL");
+      expectNoExternalRequests(instance);
+      expect(instance.apiRequests.filter((request) => request.path === "/api/proofread")).toEqual([]);
+    } finally {
+      await instance.close();
+      harness = null;
+    }
   }
+  // Every iteration closes its own harness in `finally`; none waits for afterEach.
+  expect(opened.length).toBe(2);
+  expect(opened.filter((instance) => !closedHarnesses.has(instance))).toEqual([]);
 });
 
 test("keeps local checks available after the detection request times out", async () => {
