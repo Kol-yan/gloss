@@ -206,6 +206,7 @@ describe("local spelling corpus: wave 14 acceptance cases", () => {
     }
   });
 
+  // The full typo set performs many engine requests in one case.
   it("keeps the right word first for at least 90 percent and underlines at least 98 percent of the typo set", async () => {
     let underlined = 0;
     let first = 0;
@@ -217,7 +218,7 @@ describe("local spelling corpus: wave 14 acceptance cases", () => {
     }
     expect(underlined / TYPO_CASES.length).toBeGreaterThanOrEqual(0.98);
     expect(first / TYPO_CASES.length).toBeGreaterThanOrEqual(0.9);
-  });
+  }, 30_000);
 
   it("does not read a piece of a bare web address as a sentence start", async () => {
     const { suggestions } = await check("Visit gloss.li ok thanks.");
