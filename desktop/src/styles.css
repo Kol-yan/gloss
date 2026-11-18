@@ -1717,6 +1717,42 @@ button.icon:hover:not(:disabled) {
   padding: 12px 22px 4px;
 }
 
+/* First launch: the keys step replaces the sidebar and pages. */
+.settings.onboarding .side {
+  display: none;
+}
+
+.settings.onboarding .shell {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.settings .ai-page .onb {
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: 24px 8px 0;
+}
+
+.settings .ai-page .steps {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 22px;
+}
+
+.settings .ai-page .steps i {
+  height: 4px;
+  flex: 1;
+  border-radius: 2px;
+  background: var(--line-soft);
+}
+
+.settings .ai-page .steps i.on {
+  background: var(--accent);
+}
+
+.settings .ai-page .onb-foot {
+  margin-top: 22px;
+}
+
 @media (max-width: 760px) {
   .settings .shell {
     grid-template-columns: 1fr;

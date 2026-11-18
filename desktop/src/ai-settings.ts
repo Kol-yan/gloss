@@ -2,9 +2,10 @@
 // window. General and Shortcuts are plain sections handled by settings.ts.
 import { aiApi } from "./ai-api";
 import {
-  moreProviders, renderAddKey, renderModels, renderMore, renderProviders, renderUsage, type AddKeyState,
+  moreProviders, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
+  type AddKeyState,
 } from "./ai-view";
-import { errorMessage } from "./bridge";
+import { errorMessage, invoke, listen } from "./bridge";
 import type { AiSettingsView, AiTask, AiUsageView } from "../../src/shared/ai-settings";
 
 type Page = "general" | "shortcuts" | "models" | "providers" | "usage";
@@ -22,10 +23,55 @@ let usage: AiUsageView | null = null;
 let menu: string | null = null;
 const notes: Record<string, string> = {};
 let modelNote: string | null = null;
-let dialog: { kind: "add"; state: AddKeyState } | { kind: "more"; group: "Dictation" | "Text" } | null = null;
+let dialog: { kind: "add"; state: AddKeyState } | { kind: "more"; group: "Dictation" | "Text" } | { kind: "more-all" } | null = null;
 let loadError: string | null = null;
 
+// The keys step of the first launch. It shows once: leaving it by either
+// button, or finding a key already added, records that it has been seen.
+const STEP_SEEN = "gloss.keys-step-seen";
+let onboarding = false;
+
+function stepSeen(): boolean {
+  try { return localStorage.getItem(STEP_SEEN) === "1"; } catch { return true; }
+}
+
+function markStepSeen() {
+  try { localStorage.setItem(STEP_SEEN, "1"); } catch { /* the step may then show once more */ }
+}
+
+function leaveStep() {
+  markStepSeen();
+  onboarding = false;
+  dialog = null;
+  document.body.classList.remove("onboarding");
+  show("general");
+}
+
+// The guest workspace is created at the same moment as the first launch, so
+// the first answers may fail; ask again a few times before giving up.
+let linked = false;
+async function startStep() {
+  if (stepSeen()) return;
+  for (let attempt = 0; attempt < 8 && !onboarding && !linked; attempt++) {
+    try {
+      view = await aiApi.load();
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      continue;
+    }
+    if (view.providers.some((provider) => provider.keyAdded)) { markStepSeen(); return; }
+    // A link that named a page came first: that page stays.
+    if (linked) { render(); return; }
+    onboarding = true;
+    document.body.classList.add("onboarding");
+    for (const section of plainPages) section.hidden = true;
+    render();
+    return;
+  }
+}
+
 function show(next: Page) {
+  if (onboarding) return;
   page = next;
   menu = null;
   for (const button of navButtons) {
@@ -61,9 +107,12 @@ async function refreshUsage() {
 }
 
 function render() {
-  if (!root || root.hidden) return;
+  if (!root) return;
+  if (onboarding) root.hidden = false;
+  if (root.hidden) return;
   let html = "";
-  if (loadError) html = `<p class="error" role="alert">${loadError}</p>`;
+  if (onboarding && view) html = renderOnboarding(view, { menu, notes });
+  else if (loadError) html = `<p class="error" role="alert">${loadError}</p>`;
   else if (page === "usage") html = usage ? renderUsage(usage) : "";
   else if (!view) html = "";
   else if (page === "models") html = renderModels(view, task, modelNote);
@@ -71,6 +120,7 @@ function render() {
   if (dialog && view) {
     const current = dialog;
     if (current.kind === "more") html += renderMore(view, current.group);
+    else if (current.kind === "more-all") html += renderOnboardingMore(view);
     else {
       const provider = view.providers.find((item) => item.id === current.state.provider);
       if (provider) html += renderAddKey(provider, current.state);
@@ -182,6 +232,9 @@ function onClick(event: Event) {
       if (view && moreProviders(view, group).length) { dialog = { kind: "more", group }; render(); }
       break;
     }
+    case "more-all": if (view) { dialog = { kind: "more-all" }; render(); } break;
+    case "onb-back":
+    case "onb-continue": leaveStep(); break;
     case "close": dialog = null; render(); break;
     case "open-key-page": void aiApi.openKeyPage(pageAttr ?? ""); break;
     case "test-model": {
@@ -225,3 +278,20 @@ for (const button of navButtons) {
   });
 }
 show("general");
+void startStep();
+
+// A `gloss://settings/<page>` link, for example the extension's Open Settings,
+// opens this window on that page. Asked once at start for a link that came
+// before the window had loaded, and heard for the ones that come later.
+function openLinkedPage(name: string | null) {
+  if (!name || !PAGES.includes(name as Page)) return;
+  linked = true;
+  markStepSeen();
+  if (onboarding) leaveStep();
+  show(name as Page);
+}
+void invoke<string | null>("take_pending_settings_page").then(openLinkedPage).catch(() => {});
+void listen<string>("settings-page", (name) => {
+  openLinkedPage(name);
+  void invoke("take_pending_settings_page").catch(() => {});
+}).catch(() => {});

@@ -81,7 +81,7 @@ export function renderModels(view: AiSettingsView, task: AiTask, testNote: strin
 
 // ------------------------------------------------------------- Providers
 
-function providerRow(provider: AiProviderView, menuOpen: boolean, note: string | null): string {
+export function providerRow(provider: AiProviderView, menuOpen: boolean, note: string | null): string {
   const label = provider.recommended ? recommended(provider.phrase) : `<span class="tag">${esc(provider.phrase)}</span>`;
   const right = provider.keyAdded
     ? `<div class="ok">${note ? esc(note) : "<i></i>Key added"}</div>
@@ -160,6 +160,49 @@ export function renderMore(view: AiSettingsView, group: "Dictation" | "Text"): s
     <div class="pophead pad"><h3 id="pop-title">More ${group.toLowerCase()} providers</h3>
       <button type="button" class="x" aria-label="Close" data-action="close">✕</button></div>
     <div class="list">${plain.map(li).join("")}${custom.length ? `<div class="grp">Custom</div>${custom.map(li).join("")}` : ""}</div></div></div>`;
+}
+
+// A provider row of the first-launch step: the recommended providers of a
+// group, plus any provider whose key is already added.
+export function onboardingProviders(view: AiSettingsView, group: "Dictation" | "Text"): AiProviderView[] {
+  return view.providers.filter((provider) => provider.group === group && (provider.recommended || provider.keyAdded));
+}
+
+// Every provider the first-launch step does not list, for its More link.
+export function onboardingMore(view: AiSettingsView): AiProviderView[] {
+  const listed = new Set((["Text", "Dictation"] as const).flatMap((group) => onboardingProviders(view, group).map((p) => p.id)));
+  return view.providers.filter((provider) => !listed.has(provider.id) && !provider.keyAdded);
+}
+
+export function renderOnboardingMore(view: AiSettingsView): string {
+  const rows = onboardingMore(view);
+  const li = (provider: AiProviderView) =>
+    `<button type="button" class="li" data-action="add-key" data-provider="${esc(provider.id)}">${logo(provider.id)}<span class="mname">${esc(provider.name)}</span><span class="d">${esc(provider.phrase)}</span><span class="chev">›</span></button>`;
+  const plain = rows.filter((provider) => provider.id !== "custom");
+  const custom = rows.filter((provider) => provider.id === "custom");
+  return `<div class="scrim"><div class="pop wide" role="dialog" aria-modal="true" aria-labelledby="pop-title">
+    <div class="pophead pad"><h3 id="pop-title">More providers</h3>
+      <button type="button" class="x" aria-label="Close" data-action="close">✕</button></div>
+    <div class="list">${plain.map(li).join("")}${custom.length ? `<div class="grp">Custom</div>${custom.map(li).join("")}` : ""}</div></div></div>`;
+}
+
+// The "Add your API keys" step of the first launch. It is the same provider
+// rows as the Providers page, limited to the recommended ones.
+export function renderOnboarding(view: AiSettingsView, state: ProvidersState): string {
+  const groups = (["Text", "Dictation"] as const).map((group) => {
+    const rows = onboardingProviders(view, group);
+    if (!rows.length) return "";
+    return `<div class="eyebrow">${group}</div><div class="card">${rows.map((provider) =>
+      providerRow(provider, state.menu === provider.id, state.notes[provider.id] ?? null)).join("")}</div>`;
+  }).join("");
+  const more = onboardingMore(view).length > 0;
+  return `<div class="onb"><div class="steps" aria-hidden="true"><i class="on"></i><i class="on"></i><i></i></div>
+    <h2 class="title">Add your API keys</h2><p class="sub">Keys stay on this Mac. You can change them later in Settings.</p>
+    ${groups}
+    <div class="popfoot onb-foot">${more
+      ? `<button type="button" class="link" data-action="more-all">More providers <span class="chev">›</span></button>` : "<span></span>"}
+      <span class="popbtns"><button type="button" class="btn ghost" data-action="onb-back">Back</button>
+      <button type="button" class="btn pri" data-action="onb-continue">Continue</button></span></div></div>`;
 }
 
 // ------------------------------------------------------------------- Usage
