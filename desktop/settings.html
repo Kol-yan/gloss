@@ -7,7 +7,16 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body class="settings">
-    <main>
+    <div class="shell">
+      <nav class="side" aria-label="Settings">
+        <button type="button" class="nav" data-nav="general"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>General</button>
+        <button type="button" class="nav" data-nav="shortcuts"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>Shortcuts</button>
+        <button type="button" class="nav" data-nav="models"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>Models</button>
+        <button type="button" class="nav" data-nav="providers"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M17 6l3 3M15 8l2 2"/></svg>Providers</button>
+        <button type="button" class="nav" data-nav="usage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Usage</button>
+      </nav>
+      <div class="content">
+    <main data-page="general">
       <header class="brand">
         <img class="brand-tile" src="/brand/icon.svg" alt="" width="44" height="44" />
         <div>
@@ -16,6 +25,65 @@
         </div>
       </header>
 
+      <section class="tile" aria-labelledby="auto-heading">
+        <div class="switch-row">
+          <div class="permission-text">
+            <h2 id="auto-heading">Check as I type</h2>
+            <span class="hint">A small gloss badge appears beside the field with the number of fixes.</span>
+          </div>
+          <label class="switch">
+            <input id="check-as-you-type" type="checkbox" role="switch" checked />
+            <span class="track" aria-hidden="true"></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="tile permissions" aria-labelledby="permissions-heading">
+        <h2 id="permissions-heading" class="eyebrow">Permissions</h2>
+        <div class="permission-row">
+          <div class="permission-text">
+            <span class="permission-name">Microphone</span>
+            <span class="hint">For dictation.</span>
+          </div>
+          <button id="microphone" type="button" class="link-button">Open settings</button>
+        </div>
+        <div class="permission-row">
+          <div class="permission-text">
+            <span class="permission-name">Accessibility</span>
+            <span class="hint">To read the text you select and paste it back.</span>
+          </div>
+          <button id="accessibility" type="button" class="link-button">Open settings</button>
+        </div>
+      </section>
+
+      <p id="status" class="status" aria-live="polite"></p>
+
+      <details id="advanced" class="advanced">
+        <summary>Advanced</summary>
+        <div class="advanced-body">
+          <form id="server-form" class="stack">
+            <label for="server">Server address</label>
+            <div class="row">
+              <input id="server" type="text" inputmode="url" autocomplete="off" spellcheck="false" />
+              <button type="submit" class="secondary">Save</button>
+            </div>
+            <p id="server-error" class="error" role="alert"></p>
+          </form>
+          <div class="row end">
+            <button id="open-editor" type="button" class="link-button">Open the gloss editor</button>
+          </div>
+          <p class="hint subtle">
+            This app uses a free guest workspace. Daily checks renew automatically.
+          </p>
+        </div>
+      </details>
+
+      <footer class="footer">
+        <span id="version"></span>
+      </footer>
+    </main>
+    <main data-page="shortcuts" hidden>
+      <h2 class="title">Shortcuts</h2>
       <section class="tile" aria-labelledby="dictation-heading">
         <h2 id="dictation-heading">Dictation</h2>
         <p class="hint">Hold the key and speak. Let go to finish, or tap quickly to keep recording hands-free.</p>
@@ -49,65 +117,13 @@
         <p class="hint">gloss shows fixes in a small window, then puts the corrected text back in place. Click the shortcut to change it.</p>
       </section>
 
-      <section class="tile" aria-labelledby="auto-heading">
-        <div class="switch-row">
-          <div class="permission-text">
-            <h2 id="auto-heading">Check as I type</h2>
-            <span class="hint">A small gloss badge appears beside the field with the number of fixes.</span>
-          </div>
-          <label class="switch">
-            <input id="check-as-you-type" type="checkbox" role="switch" checked />
-            <span class="track" aria-hidden="true"></span>
-          </label>
-        </div>
-      </section>
-
-      <section class="tile permissions" aria-labelledby="permissions-heading">
-        <h2 id="permissions-heading" class="eyebrow">Permissions</h2>
-        <div class="permission-row">
-          <div class="permission-text">
-            <span class="permission-name">Microphone</span>
-            <span class="hint">For dictation.</span>
-          </div>
-          <button id="microphone" type="button" class="link-button">Open settings</button>
-        </div>
-        <div class="permission-row">
-          <div class="permission-text">
-            <span class="permission-name">Accessibility</span>
-            <span class="hint">To read the text you select and paste it back.</span>
-          </div>
-          <button id="accessibility" type="button" class="link-button">Open settings</button>
-        </div>
-      </section>
-
       <button id="reset-shortcuts" type="button" class="link-button">Reset to defaults</button>
       <p id="shortcut-error" class="error" role="alert"></p>
-      <p id="status" class="status" aria-live="polite"></p>
-
-      <details id="advanced" class="advanced">
-        <summary>Advanced</summary>
-        <div class="advanced-body">
-          <form id="server-form" class="stack">
-            <label for="server">Server address</label>
-            <div class="row">
-              <input id="server" type="text" inputmode="url" autocomplete="off" spellcheck="false" />
-              <button type="submit" class="secondary">Save</button>
-            </div>
-            <p id="server-error" class="error" role="alert"></p>
-          </form>
-          <div class="row end">
-            <button id="open-editor" type="button" class="link-button">Open the gloss editor</button>
-          </div>
-          <p class="hint subtle">
-            This app uses a free guest workspace. Daily checks renew automatically.
-          </p>
-        </div>
-      </details>
-
-      <footer class="footer">
-        <span id="version"></span>
-      </footer>
     </main>
+    <div id="ai-root" class="ai-page" hidden></div>
+      </div>
+    </div>
     <script type="module" src="/src/settings.ts"></script>
+    <script type="module" src="/src/ai-settings.ts"></script>
   </body>
 </html>

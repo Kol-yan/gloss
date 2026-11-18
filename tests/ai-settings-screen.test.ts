@@ -1,0 +1,269 @@
+// The settings screen as the server really builds it: every response is drawn
+// by the desktop renderers and read as a person would read it.
+import { randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { describe, expect, it, vi } from "vitest";
+import { createByokSession } from "@/server/auth/byok";
+import {
+  handleAddKey, handleGetSettings, handleRemoveKey, handleSaveChoice, type HandlerOptions,
+} from "@/server/models/screen-handlers";
+import { isNonPublicAddress, validateCustomAddress } from "@/server/models/key-test";
+import { SCREEN_PROVIDERS } from "@/server/models/screen-providers";
+import type { AiSettingsView } from "@/shared/ai-settings";
+import { renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS } from "../desktop/src/ai-view";
+import { createTempDb } from "./server/helpers/db";
+
+const KEY = `fake-key-${"z".repeat(14)}`;
+const secret = randomBytes(32);
+const MODELS_BODY = JSON.stringify({ data: [{ id: "alpha-1" }, { id: "beta-2" }, { id: "bad id!" }] });
+
+function put(body: unknown): Request {
+  return new Request("http://localhost/api", { method: "PUT", body: JSON.stringify(body) });
+}
+
+// What a person can read: tooltips are dropped on purpose.
+function visibleText(html: string): string {
+  return html
+    .replace(/<span class="tb"[^>]*>[\s\S]*?<\/span>/g, "")
+    .replace(/ aria-label="[^"]*"/g, "")
+    .replace(/ title="[^"]*"/g, "")
+    .replace(/<[^>]+>/g, " ");
+}
+
+export const FORBIDDEN_WORDS = /\b(free|paid|card|connect|disconnect)\b/i;
+
+function screens(view: AiSettingsView): string[] {
+  const all: string[] = [
+    ...TASKS.map((task) => renderModels(view, task.id)),
+    renderProviders(view, { menu: view.providers.find((p) => p.keyAdded)?.id ?? null, notes: {} }),
+    renderMore(view, "Text"), renderMore(view, "Dictation"),
+    renderUsage({ month: "2026-11", rows: [{ provider: "groq", providerName: "Groq", costMicros: null, requests: 2, priceUnknown: true }] }),
+  ];
+  for (const provider of view.providers) all.push(renderAddKey(provider, { provider: provider.id, error: null, busy: false }));
+  return all;
+}
+
+async function realViews() {
+  const temp = createTempDb();
+  const learner = createByokSession({ db: temp.db }).learner;
+  const options: HandlerOptions = {
+    db: temp.db, secret,
+    fetcher: async () => new Response(MODELS_BODY, { status: 200 }),
+    resolver: async () => ["93.184.216.34"],
+  };
+  const empty = await (handleGetSettings(learner, options)).json() as AiSettingsView;
+  for (const provider of SCREEN_PROVIDERS) {
+    await handleAddKey(put({ key: KEY }), learner, provider.id, options);
+  }
+  await handleAddKey(put({ key: KEY, name: "Mine", address: "https://llm.example.com/v1" }), learner, "custom", options);
+  const full = await (handleGetSettings(learner, options)).json() as AiSettingsView;
+  temp.cleanup();
+  return { empty, full };
+}
+
+describe("the real settings screen", () => {
+  it("never shows free, paid, card, Connect or Disconnect outside a tooltip, with no key and with every key", async () => {
+    const { empty, full } = await realViews();
+    for (const view of [empty, full]) {
+      for (const html of screens(view)) expect(visibleText(html)).not.toMatch(FORBIDDEN_WORDS);
+    }
+    // Every visible string of the real view is checked, not only the markup.
+    for (const view of [empty, full]) {
+      for (const provider of view.providers) {
+        for (const text of [provider.name, provider.phrase]) expect(text).not.toMatch(FORBIDDEN_WORDS);
+      }
+      for (const task of Object.values(view.tasks)) {
+        for (const model of task.models) for (const text of [model.name, model.phrase, model.providerName]) {
+          expect(text).not.toMatch(FORBIDDEN_WORDS);
+        }
+      }
+    }
+    // The same words stay available in a tooltip.
+    expect(renderProviders(full, { menu: null, notes: {} })).toContain("Free plan without a card");
+  });
+
+  it("the check fails when a forbidden word reaches a visible string", async () => {
+    const { full } = await realViews();
+    const mutated: AiSettingsView = structuredClone(full);
+    mutated.providers[0]!.phrase = "free";
+    expect(screens(mutated).some((html) => FORBIDDEN_WORDS.test(visibleText(html)))).toBe(true);
+    const model = structuredClone(full);
+    model.tasks.writing.models[0]!.name = "Connect";
+    expect(screens(model).some((html) => FORBIDDEN_WORDS.test(visibleText(html)))).toBe(true);
+  });
+
+  it("lists the providers and models of the approved picture", async () => {
+    const { empty, full } = await realViews();
+    const names = (group: string, more: boolean) => empty.providers
+      .filter((p) => p.group === group && p.more === more).map((p) => p.name);
+    expect(names("Dictation", false)).toEqual(["Soniox", "Vercel AI Gateway", "Groq"]);
+    expect(names("Text", false)).toEqual(["Groq", "OpenRouter"]);
+    expect(names("Text", true)).toEqual(["OpenAI", "Google Gemini", "Cerebras", "Mistral AI", "DeepSeek", "Meta", "OpenAI-compatible"]);
+    expect(names("Dictation", true)).toEqual(["Meta"]);
+    expect(empty.providers.find((p) => p.name === "Soniox")).toMatchObject({ recommended: true, phrase: "Fast and cheap" });
+    expect(full.providers.find((p) => p.id === "groq" && p.group === "Text")).toMatchObject({ recommended: true });
+    // Every key is added here, so Vercel sits between Soniox and Groq as in the provider list.
+    expect(full.tasks.dictation.models.slice(0, 6).map((m) => m.name)).toEqual([
+      "Soniox Real-time", "Soniox Async", "MAI-Transcribe 2 Streaming", "MAI-Transcribe 2",
+      "Whisper Large v3 Turbo", "Whisper Large v3",
+    ]);
+    expect(full.tasks.dictation.models.find((m) => m.provider === "vercel")).toMatchObject({
+      model: "microsoft/mai-transcribe-2-streaming", mode: "Live",
+    });
+    expect(full.tasks.dictation.models[0]).toMatchObject({ recommended: true, mode: "Live" });
+    expect(full.tasks.writing.models.map((m) => m.name).slice(0, 3)).toEqual(["GPT-OSS 120B", "GPT-OSS 20B", "Qwen 3.8 27B"]);
+    expect(full.tasks.writing.models.find((m) => m.name === "Qwen 3.8 27B")).toMatchObject({ preview: true });
+  });
+});
+
+describe("custom address", () => {
+  it("refuses hosts that hide a local or private target", () => {
+    for (const address of [
+      "https://localhost./v1", "https://service.local./v1", "https://a.localhost/v1", "https://[::1]/v1",
+      "https://127.1/v1", "https://0x7f.0.0.1/v1", "https://2130706433/v1", "https://10.0.0.5/v1",
+      "https://host.internal./v1", "https://example.com:8443/v1", "https://example.com/v1?x=1",
+    ]) expect(validateCustomAddress(address), address).toBeNull();
+    expect(validateCustomAddress("https://llm.example.com./v1/")).toBe("https://llm.example.com/v1");
+  });
+
+  it("classifies private, loopback and link-local addresses", () => {
+    for (const address of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.5"]) {
+      expect(isNonPublicAddress(address), address).toBe(true);
+    }
+    expect(isNonPublicAddress("93.184.216.34")).toBe(false);
+    expect(isNonPublicAddress("2606:4700::1111")).toBe(false);
+  });
+
+  it("sends nothing when the name resolves to a private address", async () => {
+    const temp = createTempDb();
+    const learner = createByokSession({ db: temp.db }).learner;
+    const calls: string[] = [];
+    try {
+      for (const resolved of [["10.0.0.5"], ["93.184.216.34", "127.0.0.1"], []]) {
+        const result = await (await handleAddKey(put({ key: KEY, name: "Mine", address: "https://10.0.0.5.nip.io/v1" }), learner, "custom", {
+          db: temp.db, secret, resolver: async () => resolved,
+          fetcher: async (url) => { calls.push(url); return new Response("{}"); },
+        })).json() as { ok: boolean };
+        expect(result.ok).toBe(false);
+      }
+      expect(calls).toEqual([]);
+    } finally { temp.cleanup(); }
+  });
+
+  it("makes the models of an added custom address selectable and saves the choice with a backup", async () => {
+    const temp = createTempDb();
+    const learner = createByokSession({ db: temp.db }).learner;
+    const options: HandlerOptions = {
+      db: temp.db, secret, resolver: async () => ["93.184.216.34"],
+      fetcher: async () => new Response(MODELS_BODY, { status: 200 }),
+    };
+    try {
+      const added = await (await handleAddKey(put({ key: KEY, name: "Mine", address: "https://llm.example.com/v1" }), learner, "custom", options)).json();
+      expect(added).toEqual({ ok: true });
+      const view = await (handleGetSettings(learner, options)).json() as AiSettingsView;
+      for (const task of ["writing", "practice"] as const) {
+        expect(view.tasks[task].models.map((m) => `${m.provider}:${m.model}`)).toEqual(["custom:alpha-1", "custom:beta-2"]);
+        expect(view.tasks[task].models[0]!.providerName).toBe("Mine");
+        const saved = await handleSaveChoice(put({
+          task, primary: { provider: "custom", model: "beta-2" }, backup: { provider: "custom", model: "alpha-1" },
+        }), learner, options);
+        expect(saved.status).toBe(200);
+        const after = await saved.json() as AiSettingsView;
+        expect(after.tasks[task]).toMatchObject({
+          selected: { provider: "custom", model: "beta-2" }, backup: { provider: "custom", model: "alpha-1" },
+        });
+      }
+      expect(view.tasks.dictation.models).toEqual([]);
+    } finally { temp.cleanup(); }
+  });
+
+  it("sends each fixed provider's key only to its own address", async () => {
+    const temp = createTempDb();
+    const learner = createByokSession({ db: temp.db }).learner;
+    const seen = new Map<string, string>();
+    try {
+      for (const provider of SCREEN_PROVIDERS) {
+        await handleAddKey(put({ key: KEY }), learner, provider.id, {
+          db: temp.db, secret,
+          fetcher: async (url, init) => { seen.set(provider.id, `${url}|${new Headers(init.headers).get("authorization")}`); return new Response("{}"); },
+        });
+      }
+      for (const provider of SCREEN_PROVIDERS) {
+        expect(seen.get(provider.id)!.startsWith(provider.address)).toBe(true);
+      }
+      const hosts = new Set([...seen.values()].map((v) => new URL(v.split("|")[0]!).host));
+      expect(hosts.size).toBe(new Set(SCREEN_PROVIDERS.map((p) => new URL(p.address).host)).size);
+    } finally { temp.cleanup(); }
+  });
+});
+
+describe("wave 24 rework: new providers and custom transport", () => {
+  it("lets every listed provider be chosen with a backup in each task of its group, then removed", async () => {
+    const temp = createTempDb();
+    try {
+      const learner = createByokSession({ db: temp.db }).learner;
+      const options: HandlerOptions = { db: temp.db, secret, fetcher: async () => new Response(MODELS_BODY) };
+      // Groq serves every task, so it is the backup for each provider under test.
+      await handleAddKey(put({ key: KEY }), learner, "groq", options);
+      // The engine catalog verifies Gemini for Practice only.
+      const onlyTasks: Record<string, string[]> = { "gemini-compatible": ["practice"] };
+      const groups = new Map<string, Set<string>>();
+      for (const p of SCREEN_PROVIDERS) groups.set(p.id, new Set([...(groups.get(p.id) ?? []), p.group]));
+      for (const [id, inGroups] of groups) {
+        if (id === "groq") continue;
+        const added = await (await handleAddKey(put({ key: KEY }), learner, id, options)).json();
+        expect(added, id).toMatchObject({ ok: true });
+        const tasks = onlyTasks[id] ??
+          [...(inGroups.has("Dictation") ? ["dictation"] : []), ...(inGroups.has("Text") ? ["writing", "practice"] : [])];
+        for (const task of tasks) {
+          const view = await handleGetSettings(learner, options).json() as AiSettingsView;
+          const rows = view.tasks[task as keyof AiSettingsView["tasks"]].models;
+          const primary = rows.find((m) => m.provider === id);
+          const backup = rows.find((m) => m.provider === "groq");
+          expect(primary, `${id} ${task}`).toBeDefined();
+          const saved = await handleSaveChoice(put({
+            task, primary: { provider: id, model: primary!.model }, backup: { provider: "groq", model: backup!.model },
+          }), learner, options);
+          expect(saved.status, `${id} ${task}`).toBe(200);
+          const back = (await handleGetSettings(learner, options).json() as AiSettingsView).tasks[task as keyof AiSettingsView["tasks"]];
+          expect(back.selected).toEqual({ provider: id, model: primary!.model });
+          expect(back.backup).toEqual({ provider: "groq", model: backup!.model });
+        }
+        handleRemoveKey(learner, id, options);
+        const after = await handleGetSettings(learner, options).json() as AiSettingsView;
+        expect(Object.values(after.tasks).flatMap((t) => t.models).some((m) => m.provider === id), id).toBe(false);
+      }
+    } finally { temp.cleanup(); }
+  });
+
+  it("offers no model ID its provider has retired", async () => {
+    const { SCREEN_MODELS } = await import("@/server/models/screen-providers");
+    const retired = new Set(["deepseek:deepseek-chat", "deepseek:deepseek-reasoner"]);
+    expect(SCREEN_MODELS.filter((m) => retired.has(`${m.provider}:${m.model}`))).toEqual([]);
+  });
+
+  it("the default custom transport hands back addresses in the shape Node asks for", async () => {
+    vi.resetModules();
+    let lookup: ((h: string, o: object, cb: (...a: unknown[]) => void) => void) | undefined;
+    vi.doMock("node:https", () => ({
+      request: (_u: unknown, opts: { lookup: typeof lookup }, cb: (r: unknown) => void) => {
+        lookup = opts.lookup;
+        const res = new EventEmitter() as EventEmitter & { statusCode: number };
+        res.statusCode = 200;
+        const req = new EventEmitter() as EventEmitter & { end: () => void };
+        req.end = () => { cb(res); res.emit("data", Buffer.from('{"data":[{"id":"m1"}]}')); res.emit("end"); };
+        return req;
+      },
+    }));
+    const mod = await import("@/server/models/key-test");
+    const out = await mod.testProviderKeyDetailed("custom", "sk-or-v1-" + "x".repeat(8), {
+      address: "https://models.example.com/v1", resolver: async () => ["93.184.216.35"],
+    });
+    expect(out).toEqual({ ok: true, models: ["m1"] });
+    const all = await new Promise<unknown>((res) => lookup!("models.example.com", { all: true }, (_e, a) => res(a)));
+    expect(all).toEqual([{ address: "93.184.216.35", family: 4 }]);
+    const one = await new Promise<unknown[]>((res) => lookup!("models.example.com", {}, (_e, a, f) => res([a, f])));
+    expect(one).toEqual(["93.184.216.35", 4]);
+    vi.doUnmock("node:https");
+  });
+});

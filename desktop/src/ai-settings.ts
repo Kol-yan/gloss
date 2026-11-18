@@ -1,0 +1,227 @@
+// The sidebar and the AI pages (Models, Providers, Usage) of the settings
+// window. General and Shortcuts are plain sections handled by settings.ts.
+import { aiApi } from "./ai-api";
+import {
+  moreProviders, renderAddKey, renderModels, renderMore, renderProviders, renderUsage, type AddKeyState,
+} from "./ai-view";
+import { errorMessage } from "./bridge";
+import type { AiSettingsView, AiTask, AiUsageView } from "../../src/shared/ai-settings";
+
+type Page = "general" | "shortcuts" | "models" | "providers" | "usage";
+const PAGES: readonly Page[] = ["general", "shortcuts", "models", "providers", "usage"];
+const LOAD_FAILED = "Could not load your settings. Check that the server is running.";
+
+const root = document.getElementById("ai-root") as HTMLElement | null;
+const navButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-nav]"));
+const plainPages = Array.from(document.querySelectorAll<HTMLElement>("[data-page]"));
+
+let page: Page = "general";
+let task: AiTask = "dictation";
+let view: AiSettingsView | null = null;
+let usage: AiUsageView | null = null;
+let menu: string | null = null;
+const notes: Record<string, string> = {};
+let modelNote: string | null = null;
+let dialog: { kind: "add"; state: AddKeyState } | { kind: "more"; group: "Dictation" | "Text" } | null = null;
+let loadError: string | null = null;
+
+function show(next: Page) {
+  page = next;
+  menu = null;
+  for (const button of navButtons) {
+    const on = button.dataset.nav === next;
+    button.classList.toggle("on", on);
+    if (on) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
+  }
+  for (const section of plainPages) section.hidden = section.dataset.page !== next;
+  if (root) root.hidden = next === "general" || next === "shortcuts";
+  if (next === "usage") void refreshUsage();
+  if (next === "models" || next === "providers") void refresh();
+  render();
+}
+
+async function refresh() {
+  try {
+    view = await aiApi.load();
+    loadError = null;
+  } catch {
+    loadError = LOAD_FAILED;
+  }
+  render();
+}
+
+async function refreshUsage() {
+  try {
+    usage = await aiApi.usage();
+    loadError = null;
+  } catch {
+    loadError = LOAD_FAILED;
+  }
+  render();
+}
+
+function render() {
+  if (!root || root.hidden) return;
+  let html = "";
+  if (loadError) html = `<p class="error" role="alert">${loadError}</p>`;
+  else if (page === "usage") html = usage ? renderUsage(usage) : "";
+  else if (!view) html = "";
+  else if (page === "models") html = renderModels(view, task, modelNote);
+  else html = renderProviders(view, { menu, notes });
+  if (dialog && view) {
+    const current = dialog;
+    if (current.kind === "more") html += renderMore(view, current.group);
+    else {
+      const provider = view.providers.find((item) => item.id === current.state.provider);
+      if (provider) html += renderAddKey(provider, current.state);
+    }
+  }
+  root.innerHTML = html;
+  const first = root.querySelector<HTMLElement>(dialog?.kind === "add" ? "#ai-name, #ai-key" : ".scrim button");
+  if (dialog) first?.focus();
+}
+
+function choiceFrom(value: string | undefined): { provider: string; model: string } | null {
+  if (!value) return null;
+  const [provider, model] = value.split("|");
+  return provider && model ? { provider, model } : null;
+}
+
+async function choose(primary: { provider: string; model: string }, backup: { provider: string; model: string } | null) {
+  if (!view) return;
+  modelNote = null;
+  try {
+    view = await aiApi.choose(task, primary, backup);
+  } catch (failure) {
+    modelNote = errorMessage(failure);
+  }
+  render();
+}
+
+async function submitKey(form: HTMLFormElement) {
+  if (dialog?.kind !== "add" || !view) return;
+  const state = dialog.state;
+  const data = new FormData(form);
+  const fields = {
+    key: String(data.get("key") ?? ""),
+    ...(state.provider === "custom" ? { name: String(data.get("name") ?? ""), address: String(data.get("address") ?? "") } : {}),
+  };
+  state.busy = true;
+  state.error = null;
+  render();
+  let result;
+  try {
+    result = await aiApi.addKey(state.provider, fields);
+  } catch (failure) {
+    result = { ok: false as const, message: errorMessage(failure) };
+  }
+  if (result.ok) {
+    dialog = null;
+    await refresh();
+    return;
+  }
+  state.busy = false;
+  state.error = result.message;
+  render();
+  // Keep what was typed in the name and address, never the key.
+  const name = root?.querySelector<HTMLInputElement>("#ai-name");
+  const address = root?.querySelector<HTMLInputElement>("#ai-address");
+  if (name) name.value = String(fields.name ?? "");
+  if (address) address.value = String(fields.address ?? "");
+}
+
+async function testKey(provider: string) {
+  notes[provider] = "Testing…";
+  render();
+  try {
+    const result = await aiApi.testKey(provider);
+    notes[provider] = result.ok ? "Key works" : result.message;
+  } catch (failure) {
+    notes[provider] = errorMessage(failure);
+  }
+  render();
+  setTimeout(() => { delete notes[provider]; render(); }, 4000);
+}
+
+// Clicks the page itself already handled; the page redraws itself while handling
+// them, so the event's target may no longer be inside it.
+const handled = new WeakSet<Event>();
+
+function onClick(event: Event) {
+  handled.add(event);
+  const target = (event.target as HTMLElement).closest<HTMLElement>("[data-action]");
+  if (!target) {
+    if (menu) { menu = null; render(); }
+    return;
+  }
+  const { action, provider, page: pageAttr } = target.dataset;
+  switch (action) {
+    case "task": task = target.dataset.task as AiTask; modelNote = null; render(); break;
+    case "go": show(pageAttr as Page); break;
+    case "choose": {
+      const primary = choiceFrom(target.dataset.choice);
+      const backup = view?.tasks[task].backup ?? null;
+      if (primary) void choose(primary, backup && backup.provider === primary.provider && backup.model === primary.model ? null : backup);
+      break;
+    }
+    case "menu": menu = menu === provider ? null : provider ?? null; render(); break;
+    case "add-key":
+    case "replace-key":
+      menu = null;
+      dialog = { kind: "add", state: { provider: provider ?? "", error: null, busy: false } };
+      render();
+      break;
+    case "test-key": menu = null; void testKey(provider ?? ""); break;
+    case "remove-key":
+      menu = null;
+      void aiApi.removeKey(provider ?? "").then((next) => { view = next; render(); },
+        (failure) => { loadError = errorMessage(failure); render(); });
+      break;
+    case "more": {
+      const group = target.dataset.group === "Dictation" ? "Dictation" : "Text";
+      if (view && moreProviders(view, group).length) { dialog = { kind: "more", group }; render(); }
+      break;
+    }
+    case "close": dialog = null; render(); break;
+    case "open-key-page": void aiApi.openKeyPage(pageAttr ?? ""); break;
+    case "test-model": {
+      const owner = target.dataset.provider ?? "";
+      void aiApi.testKey(owner).then((result) => { modelNote = result.ok ? "Key works" : result.message; render(); },
+        (failure) => { modelNote = errorMessage(failure); render(); });
+      break;
+    }
+    default: break;
+  }
+}
+
+if (root) {
+  root.addEventListener("click", onClick);
+  root.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitKey(event.target as HTMLFormElement);
+  });
+  root.addEventListener("change", (event) => {
+    const select = event.target as HTMLSelectElement;
+    if (select.dataset.action !== "backup" || !view) return;
+    const primary = view.tasks[task].selected;
+    if (primary) void choose(primary, choiceFrom(select.value));
+  });
+  root.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && dialog) { dialog = null; render(); return; }
+    const row = (event.target as HTMLElement).closest<HTMLElement>("[data-action=choose]");
+    if (row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); row.click(); }
+  });
+}
+
+// A click anywhere outside the page closes an open key menu.
+document.addEventListener("click", (event) => {
+  if (menu && !handled.has(event)) { menu = null; render(); }
+});
+
+for (const button of navButtons) {
+  button.addEventListener("click", () => {
+    const next = button.dataset.nav as Page;
+    if (PAGES.includes(next)) show(next);
+  });
+}
+show("general");

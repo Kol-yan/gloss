@@ -1,0 +1,177 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import type { AiSettingsView, AiUsageView } from "@/shared/ai-settings";
+import {
+  formatSpent, renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS,
+} from "../desktop/src/ai-view";
+
+const view: AiSettingsView = {
+  providers: [
+    { id: "meta", name: "Meta", group: "Dictation", recommended: false, phrase: "Live speech to text",
+      tooltip: "Meta's speech and text models.", keyAdded: true, more: false, keyPage: "dev.meta.ai" },
+    { id: "groq", name: "Groq", group: "Text", recommended: true, phrase: "Fast text inference",
+      tooltip: "Free plan without a card. Daily limits apply.", keyAdded: true, more: false, keyPage: "console.groq.com/keys" },
+    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, phrase: "Routes to many providers",
+      tooltip: "One key reaches many models.", keyAdded: false, more: false, keyPage: "openrouter.ai/settings/keys" },
+    { id: "gemini-compatible", name: "Google Gemini", group: "Text", recommended: false, phrase: "",
+      tooltip: "Gemini.", keyAdded: false, more: true, keyPage: "aistudio.google.com/apikey" },
+    { id: "custom", name: "OpenAI-compatible", group: "Text", recommended: false, phrase: "Your own address",
+      tooltip: "Your own address.", keyAdded: false, more: true, keyPage: "" },
+  ],
+  tasks: {
+    dictation: {
+      models: [{ provider: "meta", providerName: "Meta", model: "muse-voice-transcribe-1.0", name: "Muse Voice Transcribe",
+        recommended: false, phrase: "", tooltip: "", preview: false, mode: "Live" }],
+      selected: { provider: "meta", model: "muse-voice-transcribe-1.0" }, backup: null,
+    },
+    writing: {
+      models: [
+        { provider: "groq", providerName: "Groq", model: "openai/gpt-oss-120b", name: "GPT-OSS 120B", recommended: true,
+          phrase: "500 tokens per second", tooltip: "", preview: false, mode: null },
+        { provider: "groq", providerName: "Groq", model: "openai/gpt-oss-20b", name: "GPT-OSS 20B", recommended: false,
+          phrase: "", tooltip: "", preview: false, mode: null },
+      ],
+      selected: { provider: "groq", model: "openai/gpt-oss-120b" }, backup: null,
+    },
+    practice: { models: [], selected: null, backup: null },
+  },
+};
+const usage: AiUsageView = {
+  month: "2026-11",
+  rows: [
+    { provider: "groq", providerName: "Groq", costMicros: 0, requests: 1240, priceUnknown: false },
+    { provider: "openrouter", providerName: "OpenRouter", costMicros: null, requests: 3, priceUnknown: true },
+  ],
+};
+
+function everyScreen(): string[] {
+  return [
+    ...TASKS.map((task) => renderModels(view, task.id)),
+    renderProviders(view, { menu: "groq", notes: {} }),
+    renderAddKey(view.providers[1]!, { provider: "groq", error: "That key did not work.", busy: false }),
+    renderAddKey(view.providers[4]!, { provider: "custom", error: null, busy: false }),
+    renderMore(view, "Text"),
+    renderUsage(usage),
+  ];
+}
+
+// What a person can read on the screen: tooltips are dropped on purpose.
+function visibleText(html: string): string {
+  return html
+    .replace(/<span class="tb"[^>]*>[\s\S]*?<\/span>/g, "")
+    .replace(/ aria-label="[^"]*"/g, "")
+    .replace(/<[^>]+>/g, " ");
+}
+
+describe("AI pages of the settings window", () => {
+  it("never show free, paid or card outside a tooltip, nor Connect or Disconnect", () => {
+    for (const html of everyScreen()) {
+      const text = visibleText(html);
+      expect(text).not.toMatch(/\b(free|paid|card)\b/i);
+      expect(text).not.toMatch(/\b(connect|disconnect)\b/i);
+    }
+    // The same words stay available in a tooltip.
+    expect(renderProviders(view, { menu: null, notes: {} })).toContain("Free plan without a card");
+    for (const file of ["ai-view.ts", "ai-settings.ts", "ai-api.ts", "ai-icons.ts"]) {
+      // The stylesheet class "card" is not a word on the screen.
+      const source = readFileSync(`desktop/src/${file}`, "utf8").replace(/class="card"/g, "");
+      expect(source).not.toMatch(/\b(free|paid|card|connect|disconnect)\b/i);
+    }
+  });
+
+  it("asks for one API key and never for a field that guesses the provider", () => {
+    const own = renderAddKey(view.providers[1]!, { provider: "groq", error: null, busy: false });
+    expect(own.match(/<input/g)).toHaveLength(1);
+    expect(own).toContain("API key");
+    expect(own).toContain("Get a key on console.groq.com ↗");
+    expect(own).toContain(">Cancel<");
+    expect(own).toContain(">Add<");
+    const custom = renderAddKey(view.providers[4]!, { provider: "custom", error: null, busy: false });
+    expect(custom.match(/<input/g)).toHaveLength(3);
+    expect(custom).toMatch(/for="ai-name"[^>]*>Name</);
+    expect(custom).toMatch(/for="ai-address"[^>]*>Address</);
+  });
+
+  it("builds Models like the picture: tabs, a disabled local switch, radio rows, mode, footer", () => {
+    const dictation = renderModels(view, "dictation");
+    expect(TASKS.map((task) => task.label)).toEqual(["Dictation", "Writing", "Practice"]);
+    expect(dictation).toContain("API keys");
+    expect(dictation).toMatch(/Local models/);
+    expect(dictation).toContain('aria-disabled="true"');
+    expect(dictation).toContain("Mode");
+    expect(dictation).toContain("Live");
+    expect(dictation).toContain("Test it");
+    expect(dictation).toContain("Meta · <span class=\"mono\">muse-voice-transcribe-1.0</span>");
+    expect(dictation).toContain("+ Add provider");
+    expect(dictation).toContain("Backup");
+    expect(dictation).toContain("Used only when the main model’s quota or credits run out.");
+    const writing = renderModels(view, "writing");
+    expect(writing).not.toContain(">Mode<");
+    expect(writing).not.toContain("Test it");
+    expect(writing).toContain("Recommended");
+    expect(writing.match(/role="radio"/g)).toHaveLength(2);
+    expect(writing.match(/aria-checked="true"/g)).toHaveLength(1);
+    // The backup list leaves out the main model.
+    expect(writing).toContain("Groq · GPT-OSS 20B</option>");
+    expect(writing).not.toContain("Groq · GPT-OSS 120B</option>");
+    expect(renderModels(view, "practice")).toContain("Model");
+  });
+
+  it("builds Providers with groups, badges, key states, a key menu and the More link", () => {
+    const html = renderProviders(view, { menu: "groq", notes: {} });
+    expect(html).toContain(">Dictation<");
+    expect(html).toContain(">Text<");
+    expect(html).toContain("Recommended");
+    expect(html.match(/Key added/g)).toHaveLength(2);
+    expect(html).toContain(">Add key<");
+    expect(html).toContain(">Test<");
+    expect(html).toContain(">Replace key<");
+    expect(html).toContain(">Remove<");
+    expect(html).toContain("More text providers");
+    expect(html).not.toContain("More dictation providers");
+    expect(html).toContain("Add your API keys. Their models appear in Models.");
+    const more = renderMore(view, "Text");
+    expect(more).toContain("More text providers");
+    expect(more).toContain("Google Gemini");
+    expect(more).toContain(">Custom<");
+    expect(more).toContain("OpenAI-compatible");
+  });
+
+  it("shows price unknown where the counter has no price", () => {
+    const html = renderUsage(usage);
+    expect(html).toContain("$0.00");
+    expect(html).toContain("price unknown");
+    expect(html).toContain("1,240");
+    expect(formatSpent(380_000)).toBe("$0.38");
+    expect(formatSpent(1_000)).toBe("<$0.01");
+  });
+
+  it("emits no inline styles, which the app's content policy blocks, and escapes text", () => {
+    for (const html of everyScreen()) expect(html).not.toMatch(/\sstyle=/);
+    const hostile = structuredClone(view);
+    hostile.providers[1]!.name = "<img src=x onerror=alert(1)>";
+    expect(renderProviders(hostile, { menu: null, notes: {} })).not.toContain("<img src=x");
+  });
+
+  it("shows every provider as a monogram tile defined in the stylesheet", () => {
+    const css = readFileSync("desktop/src/styles.css", "utf8");
+    for (const provider of view.providers) expect(css).toContain(`.logo.p-${provider.id}`);
+    expect(readFileSync("desktop/src/ai-icons.ts", "utf8")).not.toMatch(/<svg|<img|data:image/);
+  });
+
+  it("keeps today's settings in General and Shortcuts under a five-item sidebar", () => {
+    const html = readFileSync("desktop/settings.html", "utf8");
+    const labels = [...html.matchAll(/data-nav="(\w+)">[\s\S]*?<\/svg>([^<]+)</g)].map((match) => match[2]);
+    expect(labels).toEqual(["General", "Shortcuts", "Models", "Providers", "Usage"]);
+    const [, general = "", rest = ""] = html.split(/<main data-page="general">|<main data-page="shortcuts" hidden>/);
+    const shortcuts = rest.split('<div id="ai-root"')[0]!;
+    for (const id of ["check-as-you-type", "accessibility", "microphone", "status", "advanced", "server-form", "open-editor", "version"]) {
+      expect(general).toContain(`id="${id}"`);
+    }
+    for (const id of ["dictation-shortcut", "dictation-key", "dictation-max-duration", "check-key", "reset-shortcuts", "shortcut-error", "key-live"]) {
+      expect(shortcuts).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('src="/src/settings.ts"');
+    expect(html).toContain('src="/src/ai-settings.ts"');
+  });
+});
