@@ -52,7 +52,7 @@ describe("GET and POST /api/words/today", () => {
     const response = await GET();
     expect(response.status).toBe(200);
     const today = TodayWordsResponse.parse(await response.json());
-    expect(today.day).toBe("2026-11-17");
+    expect(today.day).toBe(new Date().toISOString().slice(0, 10));
     expect(today.words).toHaveLength(3);
     expect(new Set(today.words.map((word) => word.id))).toEqual(new Set(savedIds));
     expect(today.words.every((word) => !word.usedToday && word.reason.length > 0)).toBe(true);
