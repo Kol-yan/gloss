@@ -109,7 +109,7 @@ describe("word engine migrations", () => {
         now: new Date("2026-11-01T09:00:00.000Z"),
       });
 
-      expect(migrate(db, source)).toEqual(["0026_spoken_word_use.sql"]);
+      expect(migrate(db, source)).toEqual(["0026_spoken_word_use.sql", "0027_learning_event_journal.sql"]);
       expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ?").all(learnerId)).toEqual([
         { kind: "independent_writing" },
       ]);
@@ -191,6 +191,7 @@ describe("word engine migrations", () => {
         "0024_capture_sentence.sql",
         "0025_words_of_the_day.sql",
         "0026_spoken_word_use.sql",
+        "0027_learning_event_journal.sql",
       ]);
       expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toMatchObject(before as object);
       expect(db.prepare("SELECT source_sentence FROM expressions WHERE id = 'expression'").get())
@@ -262,6 +263,7 @@ describe("word engine migrations", () => {
         "0024_capture_sentence.sql",
         "0025_words_of_the_day.sql",
         "0026_spoken_word_use.sql",
+        "0027_learning_event_journal.sql",
       ]);
       const picked = pickSessionWords("old", 8, { db, now: NOW });
       expect(picked.some((word) => word.expressionId === "expression")).toBe(false);
