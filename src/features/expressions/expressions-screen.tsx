@@ -25,6 +25,23 @@ const KIND_LABEL: Record<HistoryEntryKind, string> = {
 // Active is reached only through independent use over time. The sentence keeps the rule readable without a score.
 export const ACTIVE_RULE = "A word becomes active after you use it on your own twice, at least three days apart.";
 
+function normalizedWords(value: string): string {
+  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/gu, " ");
+}
+
+export function isMyWordsExample(example: string | null | undefined, expression: string): example is string {
+  const text = example?.trim() ?? "";
+  const target = normalizedWords(expression);
+  return Boolean(text && target && !/_{2,}/.test(text) && /[.!?]["')\]]?\s*$/.test(text) &&
+    ` ${normalizedWords(text)} `.includes(` ${target} `));
+}
+
+export function MyWordsExample({ example, expression }: { example?: string | null; expression: string }) {
+  return isMyWordsExample(example, expression)
+    ? <span className="italic">{example}</span>
+    : "Not available yet.";
+}
+
 type StateFilter = WordStatus | "all";
 type SortOrder = WordsQuery["sort"];
 
@@ -202,7 +219,7 @@ export function ExpressionsScreen({
                     <TranslationDetail translation={item.translation} />
                     <div className="min-w-0 sm:col-span-2">
                       <Detail label="Example">
-                        {item.example ? <span className="italic">{item.example}</span> : "Not available yet."}
+                        <MyWordsExample example={item.example} expression={expression.text} />
                       </Detail>
                     </div>
                     {item.nextPracticeLabel ? (

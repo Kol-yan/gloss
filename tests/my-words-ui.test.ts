@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AppHeader } from "@/components/app-header";
-import { ACTIVE_RULE, ExpressionsScreen, TranslationDetail } from "@/features/expressions/expressions-screen";
+import { ACTIVE_RULE, ExpressionsScreen, MyWordsExample, TranslationDetail, isMyWordsExample } from "@/features/expressions/expressions-screen";
 import type { LearningWord } from "@/shared/contracts";
 import WordsPage, { metadata } from "@/app/words/page";
 
@@ -72,5 +72,22 @@ describe("My words section", () => {
     const html = renderToStaticMarkup(createElement(TranslationDetail, { translation: "encontrar una soluci\u00f3n" }));
     expect(html).toContain("Translation");
     expect(html).toContain("encontrar una soluci\u00f3n");
+  });
+
+  it("shows only complete example sentences that contain each saved word across 100 entries", () => {
+    const entries = Array.from({ length: 100 }, (_, index) => ({
+      expression: `lexeme${index}`,
+      example: `The lexeme${index} appears in this complete sentence.`,
+    }));
+    for (const entry of entries) {
+      expect(isMyWordsExample(entry.example, entry.expression)).toBe(true);
+      const html = renderToStaticMarkup(createElement(MyWordsExample, entry));
+      expect(html).toContain(entry.expression);
+      expect(html).toMatch(/[.!?]["')\]]?<\/span>$/);
+    }
+    expect(isMyWordsExample("This example has no target word.", "lexeme" )).toBe(false);
+    expect(isMyWordsExample("The lexeme fits here", "lexeme")).toBe(false);
+    expect(renderToStaticMarkup(createElement(MyWordsExample, { example: "The target is absent.", expression: "lexeme" })))
+      .toBe("Not available yet.");
   });
 });

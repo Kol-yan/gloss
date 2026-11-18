@@ -884,7 +884,7 @@ export function submitPracticeAnswer(
         aiVerdict: "unavailable",
       }, { db: tx, now });
     }
-    const answerExample = safePracticeExample(aiEvaluation?.suggestedRewrite, exercise.example);
+    const answerExample = safePracticeExample(aiEvaluation?.suggestedRewrite, exercise.example, String(item.word_text));
     const answerView = PracticeSessionAnswerView.parse({
       exerciseId: input.exerciseId,
       reason: String(item.why),
@@ -1188,10 +1188,11 @@ function fallbackExercise(expressionId: string, target: string, meaning: string,
   };
 }
 
-function safePracticeExample(candidate: string | null | undefined, fallback: string | null | undefined): string {
+function safePracticeExample(candidate: string | null | undefined, fallback: string | null | undefined, target: string): string {
   for (const value of [candidate, fallback]) {
-    const example = value?.trim() ?? "";
-    if (example && !/_{2,}/.test(example)) return example;
+    let example = value?.trim() ?? "";
+    if ((example.match(/___/g) ?? []).length === 1) example = example.replace("___", target);
+    if (example && example.length <= 320 && !/_{2,}/.test(example) && containsPhrase(example, target) && /[.!?][\"')\]]?\s*$/.test(example)) return example;
   }
   return "";
 }
@@ -1440,7 +1441,7 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
     instruction,
     markedExpression: raw.markedExpression ?? null,
     hintSteps,
-    example: safePracticeExample(raw.example, raw.sentence),
+    example: safePracticeExample(raw.example, raw.sentence, expression),
     teachingNote: raw.teachingNote ?? null,
     answerMode: taskAnswerMode(taskType),
     options: taskAnswerMode(taskType) === "choice" ? raw.options ?? null : null,
