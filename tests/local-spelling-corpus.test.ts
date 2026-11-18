@@ -189,3 +189,43 @@ describe("local spelling corpus: correct words", () => {
     expect(overlapping.map((suggestion) => `${suggestion.original}>${suggestion.replacement}`)).toEqual([]);
   });
 });
+
+describe("local spelling corpus: wave 14 acceptance cases", () => {
+  it("offers the right word for a misspelling the grammar engine reads as a word choice", async () => {
+    const { suggestions } = await check("We waited untill noon.");
+    const offered = suggestions.find((suggestion) => suggestion.original === "untill");
+    expect(offered, "untill must stay underlined").toBeDefined();
+    expect(offered?.replacement).toBe("until");
+    expect(offered?.candidates).not.toContain("distill");
+  });
+
+  it("never offers a word that looks nothing like the one written", async () => {
+    const { suggestions } = await check("We waited untill noon.");
+    for (const suggestion of suggestions) {
+      expect(suggestion.replacement).not.toBe("distill");
+    }
+  });
+
+  it("keeps the right word first for at least 90 percent and underlines at least 98 percent of the typo set", async () => {
+    let underlined = 0;
+    let first = 0;
+    for (const { typo, correction } of TYPO_CASES) {
+      const { suggestions } = await check(`We talked about ${typo} again.`);
+      const offered = suggestions.find((suggestion) => suggestion.original.toLowerCase() === typo);
+      if (offered) underlined += 1;
+      if (offered?.candidates?.[0] === correction) first += 1;
+    }
+    expect(underlined / TYPO_CASES.length).toBeGreaterThanOrEqual(0.98);
+    expect(first / TYPO_CASES.length).toBeGreaterThanOrEqual(0.9);
+  });
+
+  it("does not read a piece of a bare web address as a sentence start", async () => {
+    const { suggestions } = await check("Visit gloss.li ok thanks.");
+    expect(suggestions.filter((suggestion) => suggestion.original === "li")).toEqual([]);
+  });
+
+  it("does not glue a one-letter word onto the next word", async () => {
+    const { suggestions } = await check("See you w Anna tomorrow.");
+    expect(suggestions.filter((suggestion) => suggestion.replacement.replace(/\s/g, "") === "wAnna")).toEqual([]);
+  });
+});

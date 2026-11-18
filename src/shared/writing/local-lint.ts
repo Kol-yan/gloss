@@ -505,6 +505,29 @@ function widenGluedSpacing(text: string, c: Candidate): Candidate {
   };
 }
 
+// Rules that put a single word where another single word stands. The grammar
+// engine may offer a word that has nothing to do with the written one ("untill"
+// -> "distill"); such a lint is treated like a spelling one, so only candidates
+// that look like the written word are offered, and the finding is dropped when
+// none does.
+function isUnrelatedWordChoice(lint: RawLint, original: string, replacement: string): boolean {
+  return lint.kind === "WordChoice"
+    && /^\p{L}+$/u.test(original)
+    && /^\p{L}+$/u.test(replacement)
+    && !looksLikeFix(original, replacement);
+}
+
+// Lints about layout rather than meaning that fire on pieces of a web address
+// ("gloss.li" read as a sentence start) or that glue a one-letter word onto the
+// next one ("w Anna" -> "wAnna").
+function structuralNoise(text: string, span: TextRange, original: string, lint: RawLint): boolean {
+  if (lint.rule === "MergeWords") {
+    return original.split(/\s+/u).some((part) => part.length <= 1 || CHAT_ABBREVIATIONS.has(part.toLocaleLowerCase("en")));
+  }
+  if (lint.kind === "Capitalization") return /\p{L}[.\-]\p{L}/u.test(tokenAround(text, span.start, span.end));
+  return false;
+}
+
 export function mapLints(text: string, lints: RawLint[], dictionaryWords: readonly string[] = []): Suggestion[] {
   const result: Suggestion[] = [];
   const code = codeRanges(text);
@@ -516,10 +539,12 @@ export function mapLints(text: string, lints: RawLint[], dictionaryWords: readon
     const spellingLike = lint.kind === "Spelling" || lint.rule === "SplitWords";
     if (spellingLike && !lint.fix && !lint.candidates?.length) continue;
     if (CHAT_ABBREVIATIONS.has(original.toLocaleLowerCase("en"))) continue;
+    if (!spellingLike && structuralNoise(text, span, original, lint)) continue;
     let replacement =
       lint.fix?.type === "replace" ? lint.fix.text : lint.fix?.type === "remove" ? "" : lint.fix?.type === "insert_after" ? original + lint.fix.text : "";
     let candidates: string[] | undefined;
-    if (spellingLike) {
+    const unrelatedWordChoice = !spellingLike && isUnrelatedWordChoice(lint, original, replacement);
+    if (spellingLike || unrelatedWordChoice) {
       // Harper guesses wildly at words glued to punctuation or at unknown
       // strings; a wrong-looking card teaches nothing.
       if (isCodeAt(code, span.start, span.end) || gluedToPunctuation(text, span.start, span.end)) continue;
@@ -542,7 +567,7 @@ export function mapLints(text: string, lints: RawLint[], dictionaryWords: readon
       original: c.original,
       replacement: c.replacement,
       ...(candidates ? { candidates } : {}),
-      reason: tidyMessage(lint.message),
+      reason: unrelatedWordChoice ? `Did you mean to spell \u201c${c.original}\u201d this way?` : tidyMessage(lint.message),
       meaningChange: touchesMeaning(c.original, c.replacement),
       meaning: null,
     });
