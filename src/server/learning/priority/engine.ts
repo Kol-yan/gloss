@@ -80,6 +80,7 @@ interface WordRow {
 }
 
 function toStored(row: WordRow): StoredWord {
+  const savedStarter = row.source === "saved" ? starterIndex().get(row.normalized) : undefined;
   return {
     expressionId: row.expression_id,
     learnerId: row.learner_id,
@@ -87,7 +88,9 @@ function toStored(row: WordRow): StoredWord {
     normalized: row.normalized,
     source: row.source as WordSource,
     status: row.status as WordStatus,
-    band: (row.band as FrequencyBand | null) ?? estimateBand(row.text),
+    band: row.source === "saved"
+      ? estimateBand(row.text, savedStarter?.tags)
+      : (row.band as FrequencyBand | null) ?? estimateBand(row.text),
     rung: row.rung,
     productiveAnswers: row.productive_answers,
     realUseCount: row.real_use_count,
@@ -415,10 +418,10 @@ function materializeSavedWords(db: DatabaseSync, learnerId: string, now: Date): 
     const matched = starter.get(normalized);
     // A saved word the learner marked "known but unused" starts on the edge.
     const status: WordStatus = expression.familiarity === "known_unused" ? "ready" : "learning";
-    // The saved expression created this new identity. Its curated band is a
-    // separate fact; an existing starter row keeps its stable source on conflict.
+    // A saved expression uses its corpus frequency even when its text matches
+    // a starter entry; a starter-origin row keeps its curated band.
     const source: WordSource = "saved";
-    const band = matched?.band ?? estimateBand(expression.text, matched?.tags);
+    const band = estimateBand(expression.text, matched?.tags);
     insert.run(
       expression.id,
       learnerId,
@@ -794,7 +797,7 @@ function findWord(
   }
   const status: WordStatus = saved.familiarity === "known_unused" ? "ready" : "learning";
   const matched = starterIndex().get(normalized);
-  const band = matched?.band ?? estimateBand(saved.text);
+  const band = estimateBand(saved.text, matched?.tags);
   const iso = now.toISOString();
   db.prepare(
     `INSERT INTO word_progress

@@ -60,8 +60,8 @@ export function normalizeWord(text: string): string {
 }
 
 // The provisional band estimate from ARCHITECTURE.md: one linear pass, no
-// corpus, no network. It is only used for words absent from the generated
-// frequency table, and a curated band still wins at every call site.
+// corpus, no network. It is used when the generated frequency table has no
+// entry, and curated bands still win for starter-origin rows.
 export function estimateBandFromRule(normalized: string, tags: readonly string[]): FrequencyBand {
   if (OWN_LIST.has(normalized)) return "core";
   if (OWN_EXPRESSIONS.has(normalized)) return "core";

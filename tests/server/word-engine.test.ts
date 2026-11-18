@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { defaultMigrationsDir, migrate } from "@/server/db";
 import { pickWordCheckEntries, recordWordCheckAnswers } from "@/server/learning/onboarding/word-check";
 import { starterSet } from "@/server/learning/starter";
+import { estimateBand } from "@/server/learning/priority/intake";
 import {
   normalizeWord,
   pickSessionWords,
@@ -1100,6 +1101,22 @@ describe("answers and the productive counter", () => {
   });
 });
 
+describe("saved expression frequency refresh", () => {
+  it("uses the current base-form band when an existing saved row has a stale band", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    addExpression(temp.db, learner, "reluctant", "reluctant", "known_unused", NOW.toISOString());
+    temp.db.prepare(
+      `INSERT INTO word_progress
+         (expression_id, learner_id, text, normalized, source, status, band, rung, created_at, updated_at)
+       VALUES ('reluctant', ?, 'reluctant', 'reluctant', 'saved', 'ready', 'rare', 2, ?, ?)`,
+    ).run(learner, NOW.toISOString(), NOW.toISOString());
+
+    const picked = pickSessionWords(learner, 8, { db: temp.db, now: NOW });
+    expect(picked).toContainEqual(expect.objectContaining({ text: "reluctant", frequency: "uncommon" }));
+  });
+});
+
 describe("saved expressions that match a starter entry", () => {
   it("keeps curated band with saved provenance when the saved row materializes first", () => {
     temp = createTempDb();
@@ -1143,6 +1160,20 @@ describe("saved expressions that match a starter entry", () => {
         { db: temp!.db, now: NOW },
       ),
     ).not.toThrow();
+  });
+
+  it("uses corpus frequency for a saved copy when its starter band differs", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    addExpression(temp.db, learner, "saved-a-bit", "a bit", "new", NOW.toISOString());
+
+    pickSessionWords(learner, 8, { db: temp.db, now: NOW });
+
+    expect(starterSet().byText.get("a bit")?.band).toBe("core");
+    expect(estimateBand("a bit")).toBe("common");
+    expect(temp.db.prepare(
+      "SELECT source, band FROM word_progress WHERE learner_id = ? AND normalized = 'a bit'",
+    ).get(learner)).toEqual({ source: "saved", band: "common" });
   });
 
   it("keeps a starter identity stable after a session reference exists and a saved alias appears", () => {
