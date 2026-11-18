@@ -15,7 +15,8 @@ import { starterSet } from "../starter";
 import type { StarterEntry } from "../starter/entries";
 import { learnerLevel } from "../onboarding/word-check";
 import { entryRung, estimateBand, normalizeWord, wordCheckOutcome, type WordCheckAnswer } from "./intake";
-import { readIndependentUseEvents } from "../journal";
+import { readIndependentUseEvents, readPracticeAnswerHistory } from "../journal";
+import { appendLearningEvent, appendWordProgressSeed } from "../events";
 import { recordAnswer, applyRealUse, productiveAfterAnswer, applyReaction, comebackAfter } from "./rules";
 import { dailyLearnAllowance, isBrandNew, pickWords } from "./scheduler";
 import {
@@ -29,6 +30,8 @@ import {
   RUNG_MIN,
   REPLENISH_LEARNING_BELOW,
   REPLENISH_PER_DAY,
+  STARTER_INTAKE_MAX_BELOW_LEVEL_SHARE,
+  STARTER_INTAKE_MAX_LEVELS_BELOW,
   SESSION_MAX_SIZE,
   WEAK_ACCURACY,
   WEAK_MIN_ANSWERS,
@@ -77,6 +80,7 @@ interface WordRow {
 }
 
 function toStored(row: WordRow): StoredWord {
+  const savedStarter = row.source === "saved" ? starterIndex().get(row.normalized) : undefined;
   return {
     expressionId: row.expression_id,
     learnerId: row.learner_id,
@@ -84,7 +88,9 @@ function toStored(row: WordRow): StoredWord {
     normalized: row.normalized,
     source: row.source as WordSource,
     status: row.status as WordStatus,
-    band: (row.band as FrequencyBand | null) ?? estimateBand(row.text),
+    band: row.source === "saved"
+      ? estimateBand(row.text, savedStarter?.tags)
+      : (row.band as FrequencyBand | null) ?? estimateBand(row.text),
     rung: row.rung,
     productiveAnswers: row.productive_answers,
     realUseCount: row.real_use_count,
@@ -137,29 +143,15 @@ function enrichWords(db: DatabaseSync, learnerId: string, words: StoredWord[], n
   const wanted = new Set(words.map((word) => word.normalized));
   const successStreaks = new Map<string, number>();
   const brokenStreaks = new Set<string>();
-  const events = db
-    .prepare(
-      `SELECT COALESCE(x.text, p.text) AS text, e.correct, e.used_hint, e.ai_verdict
-       FROM word_practice_events e
-       LEFT JOIN expressions x ON x.id = e.expression_id AND x.learner_id = e.learner_id
-       LEFT JOIN word_progress p ON p.expression_id = e.expression_id AND p.learner_id = e.learner_id
-       WHERE e.learner_id = ?
-       ORDER BY e.created_at DESC, e.rowid DESC`,
-    )
-    .all(learnerId) as unknown as {
-      text: string | null;
-      correct: number;
-      used_hint: number;
-      ai_verdict: string | null;
-    }[];
+  const events = readPracticeAnswerHistory(db, learnerId).reverse();
   for (const event of events) {
     // A provider outage records the attempt but is not evidence of success or
     // failure, so it must not break the learner's evaluated-answer streak.
-    if (event.ai_verdict === "unavailable") continue;
-    if (!event.text) continue;
-    const normalized = normalizeWord(event.text);
+    if (event.aiVerdict === "unavailable") continue;
+    if (!event.normalizedText) continue;
+    const normalized = event.normalizedText;
     if (!wanted.has(normalized) || brokenStreaks.has(normalized)) continue;
-    if (event.correct === 1 && event.used_hint === 0) {
+    if (event.correct === 1 && event.usedHint === 0) {
       successStreaks.set(normalized, (successStreaks.get(normalized) ?? 0) + 1);
     } else {
       brokenStreaks.add(normalized);
@@ -298,7 +290,7 @@ function realUseFacts(db: DatabaseSync, learnerId: string, words: readonly Store
   return facts;
 }
 
-// Bring stored real-use counters in line with distinct, independent writing
+// Bring stored real-use counters in line with distinct, independent use
 // documents. Only newly observed, sufficiently spaced documents can advance
 // the activation state; old evidence is not replayed after a demotion.
 function syncRealUse(
@@ -371,6 +363,13 @@ function syncRealUse(
         learnerId,
         word.expressionId,
       );
+      appendLearningEvent(db, learnerId, {
+        kind: "real_use_sync",
+        occurredAt: now.toISOString(),
+        wordId: word.expressionId,
+        payload: { syncAt: now.toISOString() },
+        replayable: true,
+      });
       syncExpressionSchedule(db, learnerId, word.normalized, nextAt);
     }
     return {
@@ -419,10 +418,10 @@ function materializeSavedWords(db: DatabaseSync, learnerId: string, now: Date): 
     const matched = starter.get(normalized);
     // A saved word the learner marked "known but unused" starts on the edge.
     const status: WordStatus = expression.familiarity === "known_unused" ? "ready" : "learning";
-    // The saved expression created this new identity. Its curated band is a
-    // separate fact; an existing starter row keeps its stable source on conflict.
+    // A saved expression uses its corpus frequency even when its text matches
+    // a starter entry; a starter-origin row keeps its curated band.
     const source: WordSource = "saved";
-    const band = matched?.band ?? estimateBand(expression.text, matched?.tags);
+    const band = estimateBand(expression.text, matched?.tags);
     insert.run(
       expression.id,
       learnerId,
@@ -443,13 +442,9 @@ function materializeSavedWords(db: DatabaseSync, learnerId: string, now: Date): 
 }
 
 function readAccuracy(db: DatabaseSync, learnerId: string): number | null {
-  const rows = db
-    .prepare(
-      `SELECT correct FROM word_practice_events
-       WHERE learner_id = ? AND (ai_verdict IS NULL OR ai_verdict <> 'unavailable')
-       ORDER BY created_at DESC, rowid DESC LIMIT ?`,
-    )
-    .all(learnerId, ACCURACY_WINDOW) as unknown as { correct: number }[];
+  const rows = readPracticeAnswerHistory(db, learnerId).reverse()
+    .filter((row) => row.aiVerdict !== "unavailable")
+    .slice(0, ACCURACY_WINDOW);
   if (rows.length < ACCURACY_MIN_ANSWERS) return null;
   return rows.filter((row) => row.correct === 1).length / rows.length;
 }
@@ -517,9 +512,13 @@ function starterFillCandidates(
     .all(learnerId) as unknown as { text: string }[];
   for (const row of answeredWordCheck) existing.add(normalizeWord(row.text));
 
-  return starterSet().entries.filter(
-    (entry) => levelRank(entry.level) <= levelRank(level) && !existing.has(normalizeWord(entry.text)),
-  );
+  const learnerRank = levelRank(level);
+  return starterSet().entries.filter((entry) => {
+    const entryRank = levelRank(entry.level);
+    return entryRank <= learnerRank
+      && learnerRank - entryRank <= STARTER_INTAKE_MAX_LEVELS_BELOW
+      && !existing.has(normalizeWord(entry.text));
+  });
 }
 
 function insertStarterWords(
@@ -534,8 +533,44 @@ function insertStarterWords(
   if (remaining === 0) return 0;
 
   const candidates = starterFillCandidates(db, learnerId, level);
-  const count = Math.min(remaining, requested, candidates.length);
-  if (count === 0) return 0;
+  const targetCount = Math.min(remaining, requested, candidates.length);
+  if (targetCount === 0) return 0;
+
+  const learnerRank = levelRank(level);
+  const atLevel = candidates.filter((entry) => levelRank(entry.level) === learnerRank);
+  const oneBandBelow = candidates.filter((entry) => levelRank(entry.level) < learnerRank);
+  const existingStarterLevels = db
+    .prepare("SELECT level FROM word_progress WHERE learner_id = ? AND source = 'starter'")
+    .all(learnerId) as { level: string | null }[];
+  const existingBelow = existingStarterLevels.filter(
+    (row) => levelRank(row.level ?? "A2") < learnerRank,
+  ).length;
+  const maximumBelowAfterIntake = Math.floor(
+    (existingStarterLevels.length + targetCount) * STARTER_INTAKE_MAX_BELOW_LEVEL_SHARE,
+  );
+  let belowCount = Math.min(
+    oneBandBelow.length,
+    targetCount,
+    Math.max(0, maximumBelowAfterIntake - existingBelow),
+  );
+  let atLevelCount = Math.min(atLevel.length, targetCount - belowCount);
+
+  // If the eligible pool cannot fill the target, keep the share bound against
+  // the actual batch instead of the requested size.
+  while (
+    belowCount > 0
+    && existingBelow + belowCount
+      > (existingStarterLevels.length + atLevelCount + belowCount) * STARTER_INTAKE_MAX_BELOW_LEVEL_SHARE
+  ) {
+    belowCount -= 1;
+    atLevelCount = Math.min(atLevel.length, targetCount - belowCount);
+  }
+  const selected = [
+    ...atLevel.slice(0, atLevelCount),
+    ...oneBandBelow.slice(0, belowCount),
+  ];
+  if (selected.length === 0) return 0;
+
   const insert = db.prepare(
     `INSERT INTO word_progress
        (expression_id, learner_id, text, normalized, source, status, band, rung, level, created_at, updated_at)
@@ -543,7 +578,7 @@ function insertStarterWords(
      ON CONFLICT (learner_id, normalized) DO NOTHING`,
   );
   let inserted = 0;
-  for (const entry of candidates.slice(0, count)) {
+  for (const entry of selected) {
     const result = insert.run(
       newId(), learnerId, entry.text, normalizeWord(entry.text), entry.band,
       entryRung("learning"), entry.level, now.toISOString(), now.toISOString(),
@@ -703,9 +738,28 @@ function selectSessionWords(tx: DatabaseSync, learnerId: string, now: Date, limi
        WHERE learner_id = ? AND expression_id = ? AND introduced_on IS NULL`,
     );
     for (const word of picked) {
-      if (word.slot === "learn" && brandNew.has(word.expressionId)) mark.run(today, learnerId, word.expressionId);
+      if (word.slot === "learn" && brandNew.has(word.expressionId)) {
+        mark.run(today, learnerId, word.expressionId);
+        appendLearningEvent(tx, learnerId, {
+          kind: "word_introduced",
+          occurredAt: now.toISOString(),
+          wordId: word.expressionId,
+          replayable: true,
+          payload: { introducedOn: today },
+        });
+      }
     }
     return picked;
+}
+
+// The words the daily choice ranks, as a session would see them: saved
+// expressions materialised and own-use counters synchronised. It neither
+// replenishes starter words nor reserves anything. Call inside a write
+// transaction, because materialising and synchronising may update rows.
+export function readWordsForDailyChoice(tx: DatabaseSync, learnerId: string, now: Date): StoredWord[] {
+  if (!learnerId) throw new TypeError("A learner id is required");
+  materializeSavedWords(tx, learnerId, now);
+  return syncRealUse(tx, learnerId, readWords(tx, learnerId, now), now);
 }
 
 function findWord(
@@ -743,7 +797,7 @@ function findWord(
   }
   const status: WordStatus = saved.familiarity === "known_unused" ? "ready" : "learning";
   const matched = starterIndex().get(normalized);
-  const band = matched?.band ?? estimateBand(saved.text);
+  const band = estimateBand(saved.text, matched?.tags);
   const iso = now.toISOString();
   db.prepare(
     `INSERT INTO word_progress
@@ -845,9 +899,9 @@ export function recordPracticeReaction(
       reaction: input.reaction,
     }, outcome, now);
     const updatedEvent = tx.prepare(
-      `UPDATE word_practice_events SET reaction = ?
+      `UPDATE word_practice_events SET reaction = ?, reaction_created_at = ?
        WHERE id = ? AND learner_id = ? AND expression_id = ? AND reaction IS NULL`,
-    ).run(input.reaction, input.eventId, input.learnerId, word.expressionId);
+    ).run(input.reaction, now.toISOString(), input.eventId, input.learnerId, word.expressionId);
     if (Number(updatedEvent.changes) !== 1) throw new ConflictError();
     tx.prepare(
       `UPDATE word_progress SET status = ?, rung = ?, bland = ?, next_at = ?, updated_at = ?
@@ -978,51 +1032,55 @@ export function recordWordCheckAnswer(
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
   const outcome = wordCheckOutcome(answer);
-  if (!outcome.add) return { added: false, status: outcome.status };
-
   const normalized = normalizeWord(text);
   const iso = now.toISOString();
-  const previous = db
-    .prepare("SELECT deep_known FROM word_progress WHERE learner_id = ? AND normalized = ?")
-    .get(learnerId, normalized) as unknown as { deep_known: number } | undefined;
-  // A second "not sure" is a deep first meeting, not a second state.
-  const repeatedHalfKnown = answer === "not_sure" && (previous?.deep_known ?? 0) >= 1;
-  // The first "not sure" is a half-known word; a repeated one or "new" is a
-  // deep first meeting that takes a brand-new place.
-  const isDeep = answer === "new" || repeatedHalfKnown;
-  db.prepare(
-    `INSERT INTO word_progress
-       (expression_id, learner_id, text, normalized, source, status, band, rung,
-        deep_known, introduced_on, word_check_answer, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (learner_id, normalized) DO UPDATE SET
-       -- A later "not sure" upgrades a half-known word; "confirmed" is kept.
-       deep_known = excluded.deep_known,
-       word_check_answer = excluded.word_check_answer,
-       status = CASE
-         WHEN word_progress.status = 'active' THEN 'active'
-         WHEN word_progress.status = 'ready' AND excluded.status = 'learning' THEN 'ready'
-         ELSE excluded.status END,
-       updated_at = excluded.updated_at`,
-  ).run(
-    newId(),
-    learnerId,
-    text.trim(),
-    normalized,
-    outcome.source,
-    outcome.status,
-    estimateBand(text),
-    entryRung(outcome.status),
-    answer === "not_sure" ? 1 : isDeep ? 1 : 0,
-    null,
-    answer,
-    iso,
-    iso,
-  );
-  const row = db
-    .prepare("SELECT status FROM word_progress WHERE learner_id = ? AND normalized = ?")
-    .get(learnerId, normalized) as unknown as { status: string };
-  return { added: true, status: row.status as WordStatus };
+  return immediate((tx) => {
+    const previous = tx.prepare("SELECT deep_known FROM word_progress WHERE learner_id = ? AND normalized = ?")
+      .get(learnerId, normalized) as unknown as { deep_known: number } | undefined;
+    if (!outcome.add) {
+      appendLearningEvent(tx, learnerId, {
+        kind: "word_check_answer",
+        occurredAt: iso,
+        payload: { entryId: newId(), level: starterSet().byText.get(normalized)?.level ?? null, answer, applied: false },
+        replayable: true,
+      });
+      return { added: false, status: outcome.status };
+    }
+
+    // A second "not sure" is a deep first meeting, not a second state.
+    const repeatedHalfKnown = answer === "not_sure" && (previous?.deep_known ?? 0) >= 1;
+    const isDeep = answer === "new" || repeatedHalfKnown;
+    tx.prepare(
+      `INSERT INTO word_progress
+         (expression_id, learner_id, text, normalized, source, status, band, rung,
+          deep_known, introduced_on, word_check_answer, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (learner_id, normalized) DO UPDATE SET
+         -- A later "not sure" upgrades a half-known word; "confirmed" is kept.
+         deep_known = excluded.deep_known,
+         word_check_answer = excluded.word_check_answer,
+         status = CASE
+           WHEN word_progress.status = 'active' THEN 'active'
+           WHEN word_progress.status = 'ready' AND excluded.status = 'learning' THEN 'ready'
+           ELSE excluded.status END,
+         updated_at = excluded.updated_at`,
+    ).run(
+      newId(), learnerId, text.trim(), normalized, outcome.source, outcome.status,
+      estimateBand(text), entryRung(outcome.status), answer === "not_sure" ? 1 : isDeep ? 1 : 0,
+      null, answer, iso, iso,
+    );
+    const row = tx.prepare("SELECT expression_id, status FROM word_progress WHERE learner_id = ? AND normalized = ?")
+      .get(learnerId, normalized) as unknown as { expression_id: string; status: string };
+    appendLearningEvent(tx, learnerId, {
+      kind: "word_check_answer",
+      occurredAt: iso,
+      wordId: row.expression_id,
+      payload: { entryId: newId(), level: starterSet().byText.get(normalized)?.level ?? null, answer, applied: true },
+      replayable: true,
+    });
+    if (previous) appendWordProgressSeed(tx, learnerId, row.expression_id, iso);
+    return { added: true, status: row.status as WordStatus };
+  }, db);
 }
 
 // Which words need attention today, for a simple Today screen.

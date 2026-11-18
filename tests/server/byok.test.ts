@@ -208,14 +208,13 @@ describe("public BYOK access", () => {
       expect(url).toMatch(/^https:\/\/openrouter\.ai\/api\/v1\//);
       expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${visitorKey}`);
     }
-    // Visitors get the fast model for proofreading and situations, Muse Spark for evaluation.
-    const options = { max_tokens: 4096, usage: { include: true } };
+    // Saved task choices select models; BYOK does not require a local provider price cap.
+    const options = { max_tokens: 4096 };
     const fastProvider = {
       require_parameters: true,
       allow_fallbacks: true,
       data_collection: "deny",
       sort: "throughput",
-      max_price: { prompt: 0.16, completion: 0.65 },
     };
     const smartProvider = { require_parameters: true, data_collection: "deny" };
     expect(sentBody(0)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { effort: "low" },
@@ -225,6 +224,7 @@ describe("public BYOK access", () => {
     expect(sentBody(2)).toMatchObject({ model: "meta/muse-spark-1.3", reasoning_effort: "low",
       ...options, provider: smartProvider });
     expect(sentBody(2)).not.toHaveProperty("reasoning");
+    for (const index of [0, 1, 2]) expect(sentBody(index)).not.toHaveProperty("usage");
     const speechInit = fetchMock.mock.calls[3][1];
     expect(new Headers(speechInit.headers).get("content-type")).toBe("application/json");
     const speechBody = JSON.parse(speechInit.body);
@@ -293,15 +293,15 @@ describe("public BYOK access", () => {
 });
 
 describe("visitor accounting and rate limits", () => {
-  it("limits six calls per minute without applying daily quotas", () => {
+  it("does not apply a per-minute model reservation limit to BYOK", () => {
     const now = new Date("2026-11-03T01:00:00Z");
     const { learner } = createByokSession({ now });
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 8; i++) {
       const row = reserve({ learnerId: learner.id, kind: "proofread", requestId: requestId(), units: 1, maxCostMicros: 10 }, { now });
       settle(row.id, 5, { now });
     }
-    expect(() => reserve({ learnerId: learner.id, kind: "proofread", requestId: requestId(), units: 1, maxCostMicros: 10 }, { now })).toThrow(RateLimitedError);
-    expect(() => reserve({ learnerId: learner.id, kind: "asrSeconds", requestId: requestId(), units: 181, maxCostMicros: 10 }, { now })).toThrow(RateLimitedError);
+    expect(() => reserve({ learnerId: learner.id, kind: "proofread", requestId: requestId(), units: 1, maxCostMicros: 10 }, { now })).not.toThrow();
+    expect(() => reserve({ learnerId: learner.id, kind: "asrSeconds", requestId: requestId(), units: 181, maxCostMicros: 10 }, { now })).not.toThrow();
     expect(() => db().prepare("UPDATE learners SET funding_source = 'hosted' WHERE id = ?").run(learner.id)).toThrow();
     expect(() => reserve({ learnerId: learner.id, kind: "proofread", requestId: requestId(), units: 1, maxCostMicros: 10 },
       { now: new Date(now.getTime() + 60_001) })).not.toThrow();

@@ -76,4 +76,18 @@ describe("extension shared writing API", () => {
     expect(api?.matchExpressions?.("These bottlenecks slow us.", expressions)).toEqual(matches);
     expect(unassistedMatches("bottlenecks slow", expressions, [{ start: 0, end: 12 }])).toEqual([]);
   });
+
+  it("matches a learned word when the learner writes its common -ly form", () => {
+    const learned = [{ text: "reluctant" }] as Parameters<typeof matchExpressions>[1];
+    const text = "She acted reluctantly.";
+    expect(unassistedMatches(text, learned, []).map((match) => text.slice(match.start, match.end)))
+      .toEqual(["reluctantly"]);
+    expect(matchExpressions("She acted unreluctantly.", learned)).toHaveLength(0);
+    expect(matchExpressions("She could hardly see.", [{ text: "hard" }] as Parameters<typeof matchExpressions>[1]))
+      .toHaveLength(0);
+    expect(matchExpressions("We barely noticed.", [{ text: "bare" }] as Parameters<typeof matchExpressions>[1]))
+      .toHaveLength(0);
+    expect(matchExpressions("I arrived early.", [{ text: "ear" }] as Parameters<typeof matchExpressions>[1]))
+      .toHaveLength(0);
+  });
 });

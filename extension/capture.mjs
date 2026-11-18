@@ -3,6 +3,8 @@
 export const PRODUCTION_ORIGIN = "https://gloss.li";
 export const DEFAULT_ORIGIN = PRODUCTION_ORIGIN;
 export const MAX_SELECTION_LENGTH = 6000;
+// Keep this aligned with the capture route's shorter source-sentence limit.
+export const MAX_CAPTURE_SENTENCE_LENGTH = 200;
 // The longest word or phrase "Add to gloss" saves; the server enforces the same.
 export const MAX_WORD_LENGTH = 80;
 export const MENU_ID = "gloss-check-selection";
@@ -40,6 +42,14 @@ export function originPermission(origin) {
 export function normalizeSelection(value) {
   if (typeof value !== "string" || !value.trim()) return null;
   return value.normalize("NFC").replace(/\r\n?/g, "\n");
+}
+
+// Preserve a complete source sentence or omit it; never cut learner text.
+export function prepareCaptureSentence(value) {
+  const text = normalizeSelection(value);
+  if (text === null) return null;
+  const sentence = text.replace(/\s+/gu, " ").trim();
+  return sentence && sentence.length <= MAX_CAPTURE_SENTENCE_LENGTH ? sentence : null;
 }
 
 // Punctuation that a selection often picks up around a word ("serendipity,"

@@ -198,6 +198,9 @@ describe("POST /api/proofread", () => {
     expect((reservationFor(id) as { max_cost_micros: number; actual_cost_micros: number }).actual_cost_micros).toBe(
       (reservationFor(id) as { max_cost_micros: number }).max_cost_micros,
     );
+    expect(Number(run.settled_cost_micros)).toBe(
+      Number((reservationFor(id) as { max_cost_micros: number }).max_cost_micros),
+    );
   });
 
   it("applying every error suggestion of the check yields the model's corrected text", async () => {
@@ -325,7 +328,7 @@ describe("POST /api/proofread", () => {
     expect(sent.model).toBe("openai/gpt-oss-120b");
     expect(sent.max_tokens).toBeGreaterThanOrEqual(2048);
     expect(sent.reasoning).toEqual({ effort: "low" });
-    expect(sent.usage).toEqual({ include: true });
+    expect(sent).not.toHaveProperty("usage");
     expect(sent.provider.require_parameters).toBe(true);
     expect(sent.response_format.type).toBe("json_schema");
     expect(sent.response_format.json_schema.strict).toBe(true);
@@ -391,6 +394,25 @@ describe("POST /api/proofread", () => {
       settled_cost_micros: 123,
     });
     expect(reservationFor(id)).toMatchObject({ status: "settled", actual_cost_micros: 123 });
+  });
+
+  it("keeps the reservation bound when the provider reports zero cost", async () => {
+    login();
+    const before = getBudgetStatus().spentMicros;
+    const id = requestId();
+    fetchMock.mockResolvedValueOnce(modelReply([], [], {
+      prompt_tokens: 1000,
+      completion_tokens: 200,
+      cost: 0,
+    }));
+
+    const response = await post({ requestId: id, text: "A zero cost report is not a settlement." });
+    expect(response.status).toBe(200);
+    const reservation = reservationFor(id) as { max_cost_micros: number; actual_cost_micros: number };
+    const run = runFor(id) as { settled_cost_micros: number };
+    expect(reservation.actual_cost_micros).toBe(reservation.max_cost_micros);
+    expect(run.settled_cost_micros).toBe(reservation.max_cost_micros);
+    expect(getBudgetStatus().spentMicros).toBe(before + reservation.max_cost_micros);
   });
 
   it("reserves a cost upper bound before the call and retains the full bound without a reported cost", async () => {

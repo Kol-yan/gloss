@@ -23,6 +23,7 @@ import { starterSet } from "../starter";
 import type { StarterEntry } from "../starter/entries";
 import { entryRung, estimateBand, normalizeWord, wordCheckOutcome } from "../priority/intake";
 import { DEFAULT_LEVEL, WORD_CHECK_ANSWER_WEIGHTS, WORD_CHECK_MIX, WORD_CHECK_SIZE } from "../priority/settings";
+import { appendLearningEvent } from "../events";
 import type { CefrLevel as StarterLevel, FrequencyBand } from "../starter/entries";
 
 // The Word check answers, from the shared contract.
@@ -344,7 +345,7 @@ function measuredLevelFromEvidence(db: DatabaseSync, learnerId: string): CefrLev
 export function recordChosenLevel(
   learnerId: string,
   level: OnboardingLevelInput,
-  deps: { db?: DatabaseSync; translationLanguage?: string } = {},
+  deps: { db?: DatabaseSync; now?: Date; translationLanguage?: string } = {},
 ): CefrLevel {
   const db = deps.db ?? getDb();
   const parsed = OnboardingLevelInput.safeParse(level);
@@ -353,11 +354,18 @@ export function recordChosenLevel(
   const translationLanguage = deps.translationLanguage === undefined
     ? undefined
     : normalizeTranslationLanguage(deps.translationLanguage);
-  const result = translationLanguage === undefined
-    ? db.prepare("UPDATE learners SET level = ? WHERE id = ?").run(canonical, learnerId)
-    : db.prepare("UPDATE learners SET level = ?, translation_language = ? WHERE id = ?")
-      .run(canonical, translationLanguage, learnerId);
-  if (result.changes === 0) throw new InvalidRequestError();
+  immediate((tx) => {
+    const result = translationLanguage === undefined
+      ? tx.prepare("UPDATE learners SET level = ? WHERE id = ?").run(canonical, learnerId)
+      : tx.prepare("UPDATE learners SET level = ?, translation_language = ? WHERE id = ?")
+        .run(canonical, translationLanguage, learnerId);
+    if (result.changes === 0) throw new InvalidRequestError();
+    appendLearningEvent(tx, learnerId, {
+      kind: "level_selected",
+      occurredAt: (deps.now ?? new Date()).toISOString(),
+      payload: { level: canonical },
+    });
+  }, db);
   return canonical;
 }
 
@@ -455,6 +463,7 @@ function readAnswered(db: DatabaseSync, learnerId: string): { level: CefrLevel; 
 interface ServedRow {
   id: string;
   text: string;
+  level: string;
   word_check_answer: string | null;
 }
 
@@ -474,7 +483,7 @@ export function recordWordCheckAnswers(
 
   const served = new Map<string, ServedRow>();
   for (const row of db
-    .prepare("SELECT id, text, word_check_answer FROM word_check_entries WHERE learner_id = ?")
+    .prepare("SELECT id, text, level, word_check_answer FROM word_check_entries WHERE learner_id = ?")
     .all(learnerId) as unknown as ServedRow[]) {
     served.set(row.id, row);
   }
@@ -491,21 +500,35 @@ export function recordWordCheckAnswers(
     for (const item of answers) {
       const entry = served.get(item.id);
       if (!entry) throw new InvalidRequestError();
+      let applied = false;
+      const existingWord = tx.prepare("SELECT expression_id FROM word_progress WHERE learner_id = ? AND normalized = ?")
+        .get(learnerId, normalizeWord(entry.text)) as { expression_id: string } | undefined;
       if (entry.word_check_answer === null) {
         // The first answer decides the practice state.
-        writeAnswer(tx, learnerId, entry.text, item.answer, iso);
+        applied = writeAnswer(tx, learnerId, entry.text, item.answer, iso);
       } else if (item.answer !== entry.word_check_answer) {
         // A correction from revisiting the card. The round row and the level
         // estimate always follow the latest answer; the word row follows it
         // only while the word is still untouched Word check intake (see
         // applyCorrection). Anything practiced, saved or added keeps its state.
-        applyCorrection(tx, learnerId, entry.text, item.answer, iso);
+        applied = applyCorrection(tx, learnerId, entry.text, item.answer, iso);
       }
       tx.prepare("UPDATE word_check_entries SET word_check_answer = ? WHERE learner_id = ? AND id = ?").run(
         item.answer,
         learnerId,
         item.id,
       );
+      if (item.answer !== entry.word_check_answer) {
+        const currentWord = tx.prepare("SELECT expression_id FROM word_progress WHERE learner_id = ? AND normalized = ?")
+          .get(learnerId, normalizeWord(entry.text)) as { expression_id: string } | undefined;
+        appendLearningEvent(tx, learnerId, {
+          kind: "word_check_answer",
+          occurredAt: iso,
+          wordId: currentWord?.expression_id ?? existingWord?.expression_id ?? null,
+          payload: { entryId: item.id, level: entry.level, answer: item.answer, applied },
+          replayable: true,
+        });
+      }
       // The counts describe this request's answers.
       const outcome = wordCheckOutcome(item.answer);
       counts[outcome.add ? (outcome.status === "ready" ? "ready" : "learning") : "active"] += 1;
@@ -531,7 +554,7 @@ function applyCorrection(
   text: string,
   answer: WordCheckAnswer,
   iso: string,
-): void {
+): boolean {
   const outcome = wordCheckOutcome(answer);
   const normalized = normalizeWord(text);
   const row = db
@@ -554,10 +577,10 @@ function applyCorrection(
   // adds practice state is created now and the map stops misleading the
   // learner. Otherwise there is nothing to add.
   if (!row) {
-    if (outcome.add) writeAnswer(db, learnerId, text, answer, iso);
-    return;
+    if (outcome.add) return writeAnswer(db, learnerId, text, answer, iso);
+    return false;
   }
-  if (row.source !== "word_check") return;
+  if (row.source !== "word_check") return false;
   // A word_check row can share its normalized text with a saved expression the
   // learner kept separately: the source column does not change when that
   // happens, so a correction to "use" must not delete the saved-linked
@@ -567,7 +590,7 @@ function applyCorrection(
     .prepare("SELECT text FROM expressions WHERE learner_id = ?")
     .all(learnerId) as unknown as { text: string }[];
   for (const saved of savedAlias) {
-    if (normalizeWord(saved.text) === normalized) return;
+    if (normalizeWord(saved.text) === normalized) return false;
   }
   if (
     row.answers !== 0 ||
@@ -575,16 +598,16 @@ function applyCorrection(
     row.real_use_count !== 0 ||
     row.last_practiced_at !== null
   ) {
-    return;
+    return false;
   }
   const inSession = db
     .prepare("SELECT 1 FROM practice_session_items WHERE learner_id = ? AND expression_id = ?")
     .get(learnerId, row.expression_id);
-  if (inSession) return;
+  if (inSession) return false;
   const practiced = db
     .prepare("SELECT 1 FROM word_practice_events WHERE learner_id = ? AND expression_id = ?")
     .get(learnerId, row.expression_id);
-  if (practiced) return;
+  if (practiced) return false;
 
   // Still untouched intake: rebuild it from the corrected answer. "I use it"
   // removes the fresh row so the word leaves My words and practice; any other
@@ -592,6 +615,7 @@ function applyCorrection(
   // correction instead of the first tap.
   db.prepare("DELETE FROM word_progress WHERE learner_id = ? AND normalized = ?").run(learnerId, normalized);
   if (outcome.add) writeAnswer(db, learnerId, text, answer, iso);
+  return true;
 }
 
 // One Word check answer.
@@ -611,13 +635,16 @@ function writeAnswer(
   text: string,
   answer: WordCheckAnswer,
   iso: string,
-): void {
+): boolean {
   const outcome = wordCheckOutcome(answer);
   const normalized = normalizeWord(text);
   const entry = starterSet().byText.get(normalized);
   const level = entry?.level ?? null;
 
-  if (!outcome.add) return;
+  if (!outcome.add) return false;
+
+  const exists = db.prepare("SELECT 1 FROM word_progress WHERE learner_id = ? AND normalized = ?")
+    .get(learnerId, normalized);
 
   // "New to me" is a deep first meeting. "Not sure" is not: the word is met.
   // A repeated POST of the same answer changes nothing (see the conflict
@@ -647,4 +674,5 @@ function writeAnswer(
     iso,
     iso,
   );
+  return !exists;
 }

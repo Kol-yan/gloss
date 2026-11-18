@@ -4,6 +4,7 @@ import {
   MENU_ID,
   normalizeSelection,
   originPermission,
+  prepareCaptureSentence,
   parseAppOrigin,
   prepareWord,
 } from "./capture.mjs";
@@ -123,7 +124,20 @@ async function addSelection(info, tab) {
     await notify(tab, selectionToast(prepared.reason));
     return;
   }
-  const result = await api.saveWord(prepared.text);
+  const frameId = Number.isInteger(info.frameId) && info.frameId >= 0 ? info.frameId : 0;
+  let sentence = null;
+  if (tab && Number.isInteger(tab.id) && tab.id >= 0) {
+    try {
+      const answer = await ext.tabs.sendMessage(tab.id, {
+        type: "capture-sentence",
+        selectionText: info.selectionText,
+      }, { frameId });
+      sentence = prepareCaptureSentence(answer?.sentence);
+    } catch {
+      // Pages without a readable selection still save the explicitly selected word.
+    }
+  }
+  const result = await api.saveWord(prepared.text, undefined, undefined, sentence);
   if (result.ok) router.forgetWords();
   await notify(tab, saveToast(result, prepared.text));
 }
@@ -170,6 +184,11 @@ async function respond(message, sender) {
     if (message.target === "options") await showOptions();
     else if (message.target === "app") await openApp("/");
     else if (message.target === "sign-in") await openApp("/onboarding");
+    return { ok: true };
+  }
+  if (TEST_RUNTIME && message?.type === "test-add-selection") {
+    if (sender?.id !== ext.runtime.id || !sender.tab) return { ok: false, error: "invalid" };
+    await addSelection({ selectionText: message.selectionText, frameId: sender.frameId }, sender.tab);
     return { ok: true };
   }
   return router.handle(message, sender);

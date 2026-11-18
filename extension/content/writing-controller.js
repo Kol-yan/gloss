@@ -19,10 +19,13 @@
 
   const MAX_LOCAL_LENGTH = 6000;
   const MAX_SENTENCE_LENGTH = 6000;
+  const OWN_USE_BATCH_SIZE = 50;
   const LOCAL_PAUSE_MS = 280;
   const DETECT_PAUSE_MS = 800;
   const MAX_REMOTE_SENTENCES = 8;
   const MAX_LEARNING_SUGGESTIONS = 2;
+  // How much text on each side of a finding Fix all re-checks before it applies the finding.
+  const FIX_ALL_FRAGMENT_CHARS = 200;
   // How long the panel offers one Undo for a whole "Fix all".
   const FIX_ALL_UNDO_MS = 10_000;
   const fields = new Map();
@@ -35,6 +38,10 @@
   let documentSerial = 0;
   let generation = 0;
   let identityGeneration = 0;
+  let todayWords = null;
+  let todayWordsKey = null;
+  const reminderPending = new Set();
+  let reminderClaim = Promise.resolve();
   let statusRequest = 0;
   let identity = null;
   let pointer = null;
@@ -295,6 +302,11 @@
       remoteLearningCount: 0,
       learningGeneration: 0,
       evidenceTried: new Set(),
+      ownUseReported: new Set(),
+      ownUseDetected: new Set(),
+      ownUseMarks: new Map(),
+      ownUseMarkTimers: new Map(),
+      dailyReminderPending: false,
       expressions: [],
       personalKey: identityKey(identity),
       personalStatus: identity ? "ready" : "unknown",
@@ -348,8 +360,12 @@
     state.detectorUnsubscribe = null;
     resizeObserver?.unobserve(state.element);
     ui.setLines(state, []);
+    ui.setOwnUseMarks?.(state, []);
     if (applyCard?.state === state) closeCard();
     clearFixAllUndo(state);
+    for (const timer of state.ownUseMarkTimers.values()) clearManagedTimeout(timer);
+    state.ownUseMarkTimers.clear();
+    state.ownUseMarks.clear();
     fields.delete(state.element);
     if (active === state) {
       active = null;
@@ -437,6 +453,151 @@
       && returned.learnerId === expected.learnerId && returned.origin === expected.origin);
   }
 
+  function todayFor(expected) {
+    return expected && todayWordsKey === identityKey(expected) ? todayWords : null;
+  }
+
+  function ownUseMatches(state) {
+    const current = todayFor(identity);
+    if (!current || !state.text || !state.doc) return [];
+    const typed = unassistedTypedRanges(state);
+    return G.unassistedMatches(state.text, current.ownWords, state.doc.assisted ?? [])
+      .filter((match) => rangeFullyIncluded(match.start, match.end, typed));
+  }
+
+  function registerOwnUseMarks(state, matches) {
+    const now = Date.now();
+    for (const match of matches) {
+      const id = match.expression.id;
+      if (!id || state.ownUseDetected.has(id)) continue;
+      state.ownUseDetected.add(id);
+      const until = now + 2000;
+      state.ownUseMarks.set(id, { until });
+      const timer = scheduleManaged(() => {
+        state.ownUseMarkTimers.delete(id);
+        if (state.ownUseMarks.get(id)?.until === until) state.ownUseMarks.delete(id);
+        requestRender();
+      }, 2000);
+      state.ownUseMarkTimers.set(id, timer);
+    }
+  }
+
+  async function reportOwnUse(state, matches) {
+    if (!matches.length || !identity || !fieldStillValid(state)) return;
+    const ids = [...new Set(matches.map((match) => match.expression.id))]
+      .filter((id) => id && !state.ownUseReported.has(id));
+    if (!ids.length) return;
+    const expected = { learnerId: identity.learnerId, origin: identity.origin };
+    const expectedKey = identityKey(expected);
+    const identityEpoch = identityGeneration;
+    for (let start = 0; start < ids.length; start += OWN_USE_BATCH_SIZE) {
+      const batch = ids.slice(start, start + OWN_USE_BATCH_SIZE);
+      for (const id of batch) state.ownUseReported.add(id);
+      let answer;
+      try {
+        answer = await sender({
+          type: "own-use", fieldId: state.fieldId, documentId: state.documentId,
+          wordIds: batch, expectedIdentity: expected,
+        });
+      } catch {
+        answer = EMPTY();
+      }
+      if (!fieldStillValid(state) || identityGeneration !== identityEpoch || identityKey(identity) !== expectedKey
+        || !responseIdentityMatches(answer, expected)) {
+        for (const id of batch) state.ownUseReported.delete(id);
+        return;
+      }
+      if (answer?.ok && Array.isArray(answer.words)) {
+        const current = todayFor(expected);
+        if (current) todayWords = { ...current, day: answer.day, words: answer.words };
+        requestRender();
+      } else {
+        for (const id of batch) state.ownUseReported.delete(id);
+        return;
+      }
+    }
+  }
+
+  function storageLocal() {
+    return globalThis.browser?.storage?.local ?? globalThis.chrome?.storage?.local ?? null;
+  }
+
+  function maybeShowDailyReminder(state) {
+    const current = todayFor(identity);
+    const expected = identity ? { learnerId: identity.learnerId, origin: identity.origin } : null;
+    const largeWritingField = state.field?.kind === "textarea" || state.field?.kind === "editable";
+    if (!largeWritingField || !state.dailyReminderPending || !current?.words.length || !expected
+      || !fieldStillValid(state) || active !== state || panel.isOpen()) return;
+    const anchor = panel.widgetElement?.();
+    if (!anchor?.isConnected || anchor.hidden) return;
+    const marker = `${expected.learnerId}:${current.day}`;
+    if (reminderPending.has(marker)) return;
+    state.dailyReminderPending = false;
+    reminderPending.add(marker);
+    reminderClaim = reminderClaim.then(async () => {
+      try {
+        const storage = storageLocal();
+        const key = `wordsOfDayReminder:${expected.learnerId}`;
+        let seen = false;
+        try {
+          const saved = await storage?.get?.(key);
+          seen = saved?.[key] === current.day;
+        } catch {
+          seen = false;
+        }
+        if (!seen && identityKey(identity) === identityKey(expected) && fieldStillValid(state)
+          && active === state && todayFor(expected)?.day === current.day
+          && ui.showTodayReminder?.(anchor, current.words)) {
+          try { await storage?.set?.({ [key]: current.day }); } catch { /* In-page suppression still prevents another reminder this visit. */ }
+        }
+      } finally {
+        reminderPending.delete(marker);
+      }
+    });
+  }
+
+  async function refreshTodayWords(state, expected) {
+    const expectedKey = identityKey(expected);
+    if (!stateStillBound(state, expectedKey)) return;
+    const requestedGeneration = identityGeneration;
+    let answer;
+    try {
+      answer = await sender({ type: "today-words", fieldId: state.fieldId, expectedIdentity: expected });
+    } catch {
+      answer = EMPTY();
+    }
+    if (!stateStillBound(state, expectedKey) || identityGeneration !== requestedGeneration
+      || !answer?.ok || !responseIdentityMatches(answer, expected)
+      || typeof answer.day !== "string" || !Array.isArray(answer.words) || !Array.isArray(answer.ownWords)) return;
+    todayWords = { day: answer.day, words: answer.words, ownWords: answer.ownWords };
+    todayWordsKey = expectedKey;
+    for (const field of fields.values()) {
+      if (!fieldStillValid(field)) continue;
+      const matches = ownUseMatches(field);
+      registerOwnUseMarks(field, matches);
+      void reportOwnUse(field, matches);
+      maybeShowDailyReminder(field);
+    }
+    requestRender();
+  }
+
+  function measureOwnUseMarks(state) {
+    const current = todayFor(identity);
+    if (!current) return [];
+    const matches = ownUseMatches(state);
+    registerOwnUseMarks(state, matches);
+    const byId = new Map(matches.map((match) => [match.expression.id, match]));
+    const marks = [];
+    for (const [id, activeMark] of state.ownUseMarks) {
+      if (activeMark.until <= Date.now()) continue;
+      const match = byId.get(id);
+      if (!match) continue;
+      const rects = Geometry.measure(state.field, state.snapshot, { start: match.start, end: match.end });
+      for (const rect of rects) marks.push({ rect, today: current.words.some((word) => word.id === id) });
+    }
+    return marks;
+  }
+
   function stateStillBound(state, key) {
     return fieldStillValid(state) && identityKey(identity) === key && state.personalKey === key;
   }
@@ -472,6 +633,12 @@
       state.learningTried.clear();
       state.remoteLearningCount = 0;
       state.evidenceTried.clear();
+      state.ownUseReported.clear();
+      state.ownUseDetected.clear();
+      for (const timer of state.ownUseMarkTimers.values()) clearManagedTimeout(timer);
+      state.ownUseMarkTimers.clear();
+      state.ownUseMarks.clear();
+      state.dailyReminderPending = false;
       state.documentId = uniqueId("document", ++documentSerial);
       state.doc = G.createDoc("");
     } else {
@@ -481,6 +648,13 @@
     state.snapshot = snapshot;
     state.pendingInput = null;
     refreshLearningMatches(state);
+    const typedInsertion = trusted && change.newEnd > change.start;
+    const largeWritingField = state.field?.kind === "textarea" || state.field?.kind === "editable";
+    if (typedInsertion && largeWritingField) state.dailyReminderPending = true;
+    const ownMatches = ownUseMatches(state);
+    registerOwnUseMarks(state, ownMatches);
+    void reportOwnUse(state, ownMatches);
+    maybeShowDailyReminder(state);
     if (state.cloudRanges.length) scheduleDetect(state);
     else stopDetector(state);
     requestRender();
@@ -641,6 +815,10 @@
   function clearPersonalState(nextIdentity) {
     identityGeneration += 1;
     identity = nextIdentity;
+    todayWords = null;
+    todayWordsKey = null;
+    ui.hideDailyTip?.();
+    ui.hideTodayReminder?.();
     const key = identityKey(nextIdentity);
     for (const state of fields.values()) {
       const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
@@ -653,6 +831,13 @@
       state.learningTried.clear();
       state.remoteLearningCount = 0;
       state.evidenceTried.clear();
+      state.ownUseReported.clear();
+      state.ownUseDetected.clear();
+      for (const timer of state.ownUseMarkTimers.values()) clearManagedTimeout(timer);
+      state.ownUseMarkTimers.clear();
+      state.ownUseMarks.clear();
+      ui.setOwnUseMarks?.(state, []);
+      state.dailyReminderPending = false;
       state.expressions = [];
       state.personalKey = key;
       state.personalStatus = nextIdentity ? "ready" : "signed_out";
@@ -692,6 +877,7 @@
     const expected = { learnerId: observed.learnerId, origin: observed.origin };
     const expectedKey = identityKey(expected);
     const expectedGeneration = identityGeneration;
+    void refreshTodayWords(state, expected);
     try {
       const words = await sender({ type: "words", force: true, expectedIdentity: expected });
       if (request !== statusRequest || enabledGeneration !== generation || expectedGeneration !== identityGeneration
@@ -1035,6 +1221,8 @@
       counts,
       suggestions,
       flags: tab === "ai" && !retryFlag ? flags : [],
+      todayWords: todayFor(identity)?.words ?? [],
+      todayStatus: todayFor(identity) ? "ready" : "unavailable",
       status,
       statusAction,
       empty: statusAction || suggestions.length || (tab === "ai" && flags.length) ? "" : empty,
@@ -1051,9 +1239,15 @@
           if (current && isAIViewActive(state)) requestAnalysisQueue(state);
         });
       },
+      onWidgetHover: (anchor) => {
+        const current = todayFor(identity);
+        if (current) ui.showTodayWords?.(anchor, current.words);
+      },
+      onWidgetLeave: () => ui.hideDailyTip?.(),
       onClose: () => {
         invalidatePanelWork(state);
         if (applyCard?.state === state) closeCard();
+        maybeShowDailyReminder(state);
       },
       onTab: (next) => {
         const previous = state.activeTab;
@@ -1109,6 +1303,7 @@
       }
       state.marks = enabled ? measureState(state) : [];
       ui.setLines(state, state.marks.flatMap((mark) => mark.rects.map((rect) => ({ rect, category: mark.suggestion.category }))));
+      ui.setOwnUseMarks?.(state, enabled ? measureOwnUseMarks(state) : []);
     }
     if (applyCard && !applyCard.state.marks.some((mark) => mark.suggestion.id === applyCard.suggestion.id)) closeCard();
     if (active && panel.isOpen()) updatePanel(active);
@@ -1346,6 +1541,54 @@
   // same path as a single Apply, so the field's own undo takes them back one by
   // one; the panel also offers one Undo for the whole batch for a short while.
   // Findings that touch numbers, names or negation always need their own click.
+  // Checks the sentence around a finding as it would read after the first
+  // suggestion is applied. True when that check reports something the text does
+  // not report now, or cannot be completed: the batch then leaves the finding
+  // alone. Only the device-local checker is asked; nothing leaves the device.
+  // The grammar engine stays silent on "He doesn't likes pizza.", so a
+  // replacement that turns the auxiliary into does/doesn't while the verb after
+  // it still carries the third-person -s is never applied in a batch.
+  function leavesDoublyMarkedVerb(text, suggestion) {
+    if (!/(?:^|\s)(?:does|doesn['\u2019]t)$/iu.test(suggestion.replacement.trim())
+      && !/^(?:does|doesn['\u2019]t)$/iu.test(suggestion.replacement.trim())) return false;
+    const next = /^\s*(?:not\s+)?([A-Za-z]+)/u.exec(text.slice(suggestion.end));
+    return Boolean(next) && /[a-z]{2,}(?:[^aeious]s|es|ies)$/iu.test(next[1]) && !/(?:ss|us|is)$/iu.test(next[1]);
+  }
+
+  async function replacementRaisesNewFinding(state, suggestion) {
+    const text = state.text;
+    let from = suggestion.start;
+    let to = suggestion.end;
+    while (from > 0 && from > suggestion.start - FIX_ALL_FRAGMENT_CHARS && !/[.!?\n]/u.test(text[from - 1])) from -= 1;
+    while (to < text.length && to < suggestion.end + FIX_ALL_FRAGMENT_CHARS && !/[.!?\n]/u.test(text[to])) to += 1;
+    const changed = text.slice(from, suggestion.start) + suggestion.replacement + text.slice(suggestion.end, to);
+    const fragment = G.normalizeText(changed);
+    if (!fragment.trim()) return false;
+    const fieldId = state.fieldId;
+    let answer;
+    try {
+      answer = await sender({ type: "local-check", fieldId, text: fragment });
+    } catch {
+      return true;
+    }
+    if (!fieldStillValid(state) || state.fieldId !== fieldId) return true;
+    if (!answer?.ok || answer.fieldId !== fieldId || answer.text !== fragment || !Array.isArray(answer.suggestions)) return true;
+    if (leavesDoublyMarkedVerb(text, suggestion)) return true;
+    // The replaced words plus one word on each side.
+    const changedStart = suggestion.start - from;
+    let windowStart = changedStart;
+    while (windowStart > 0 && /\s/u.test(fragment[windowStart - 1])) windowStart -= 1;
+    while (windowStart > 0 && !/\s/u.test(fragment[windowStart - 1])) windowStart -= 1;
+    let windowEnd = changedStart + suggestion.replacement.length;
+    while (windowEnd < fragment.length && /\s/u.test(fragment[windowEnd])) windowEnd += 1;
+    while (windowEnd < fragment.length && !/\s/u.test(fragment[windowEnd])) windowEnd += 1;
+    const known = new Set(state.doc.suggestions
+      .filter((item) => item.source === "local" && item.id !== suggestion.id)
+      .map((item) => item.original));
+    return answer.suggestions.some((item) => Number.isInteger(item.start) && Number.isInteger(item.end)
+      && item.start < windowEnd && item.end > windowStart && !known.has(item.original));
+  }
+
   async function fixAll(state, ids) {
     if (!fieldStillValid(state) || state.applying || state.fixingAll || !Array.isArray(ids)) return;
     const wanted = new Set(ids);
@@ -1367,6 +1610,12 @@
           ?? state.doc.suggestions.find((item) => item.source === "local" && item.origin !== "learning"
             && item.start === target.start && item.original === target.original && !item.meaningChange);
         if (!current) continue;
+        if (state.text !== texts.at(-1)) chained = false;
+        // A replacement that makes the grammar checker flag the same fragment
+        // again (a contraction turned into a wrong pair with the verb next to
+        // it) stays an ordinary item for the person to look at.
+        if (await replacementRaisesNewFinding(state, current)) continue;
+        if (!fieldStillValid(state)) return;
         if (state.text !== texts.at(-1)) chained = false;
         if (await applySuggestion(state, current.id) === true) texts.push(state.text);
         else chained = false;

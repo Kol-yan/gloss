@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { normalizeText, splitSentences } from "@/lib/text";
 import { matchExpressions, unassistedMatches } from "@/lib/expression-matches";
-import { MAX_LEARNING_EXPRESSIONS, type Expression, type LearningRequest, type LearningResponse, type WritingEvidenceRequest } from "@/shared/contracts";
+import { MAX_LEARNING_EXPRESSIONS, type DictationWordUse, type Expression, type LearningRequest, type LearningResponse, type WritingEvidenceRequest } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
 import { getQuotaUsage } from "../budget";
 import { getDb, immediate, learnerScope } from "../db";
@@ -13,7 +13,9 @@ import { toExpression } from "../practice/expressions";
 import { resolveEdits } from "../proofread/edits";
 import { runCheckJob, type ProofreadDeps } from "../proofread/service";
 import { isEnglishSpeech } from "../dictation/evidence";
-import { insertIndependentUse } from "./journal";
+import { insertIndependentUse, readIndependentUseEvents } from "./journal";
+import { readWordsForDailyChoice } from "./priority/engine";
+import { normalizeWord } from "./priority/intake";
 
 // Matching a whole document against every saved expression is pure CPU work,
 // so it stays outside the write transaction. These bounds keep the work
@@ -115,24 +117,113 @@ export function recordWriting(learner: Learner, input: WritingEvidenceRequest, d
   }, db);
 }
 
-// Dictation is independent use of the learner's own words. Only the raw
-// transcript counts: words the clean-up model added were never said. The
-// caller supplies a document identity so a replayed request cannot count the
-// same dictation twice. The journal stores the word, kind and time only.
+function utcDayStart(now: Date): Date {
+  return new Date(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`);
+}
+
+function matchedWordIds(text: string, words: readonly { expressionId: string; text: string }[]): string[] {
+  const expressions: Expression[] = words.map((word) => ({
+    id: word.expressionId,
+    text: word.text,
+    meaning: "",
+    ipa: null,
+    familiarity: "new",
+  }));
+  return [...new Set(matchExpressions(text, expressions).map((match) => match.expression.id))];
+}
+
+// Store only the learned word, event kind and time; never persist transcript text.
+export function recordDictationWordUses(
+  learner: Learner,
+  input: { rawText: string; finalText: string; documentId: string },
+  deps: ServerDeps = {},
+): DictationWordUse[] {
+  const rawText = normalizeText(input.rawText);
+  const finalText = normalizeText(input.finalText);
+  if (!rawText.trim() || !finalText.trim() || input.documentId.length < 1 || input.documentId.length > 100 ||
+    !isEnglishSpeech(rawText)) return [];
+
+  const db = deps.db ?? getDb();
+  const now = deps.now ?? new Date();
+  const candidateWords = immediate((tx) => readWordsForDailyChoice(tx, learner.id, now)
+    .filter((word) => word.status !== "hidden"), db);
+  if (!candidateWords.length) return [];
+
+  const inRaw = matchedWordIds(rawText, candidateWords);
+  if (!inRaw.length) return [];
+  const inFinal = new Set(matchedWordIds(finalText, candidateWords));
+  const matchedIds = inRaw.filter((id) => inFinal.has(id));
+  if (!matchedIds.length) return [];
+
+  const dayStart = utcDayStart(now);
+  return immediate((tx) => {
+    const placeholders = matchedIds.map(() => "?").join(", ");
+    const visible = tx.prepare(
+      `SELECT expression_id, text FROM word_progress
+       WHERE learner_id = ? AND status <> 'hidden' AND expression_id IN (${placeholders})`,
+    ).all(learner.id, ...matchedIds) as unknown as { expression_id: string; text: string }[];
+    const currentById = new Map(visible.map((row) => [row.expression_id, row]));
+    const usedToday = new Set(readIndependentUseEvents(tx, learner.id, { since: dayStart, until: now })
+      .map((event) => event.normalizedText));
+    const insert = tx.prepare(
+      `INSERT OR IGNORE INTO word_use_events
+       (id, learner_id, word_id, kind, document_id, created_at)
+       VALUES (?, ?, ?, 'independent_speaking', ?, ?)`,
+    );
+    const recorded: string[] = [];
+    for (const id of matchedIds) {
+      const word = currentById.get(id);
+      if (!word || usedToday.has(normalizeWord(word.text))) continue;
+      const result = insert.run(newId(), learner.id, id, input.documentId, now.toISOString());
+      if (result.changes === 1) recorded.push(id);
+    }
+    if (!recorded.length) return [];
+
+    // Keep the word engine in sync for future scheduling; the returned count
+    // is the number of distinct UTC days with the learner's own use, not an
+    // activation decision that may also depend on the engine's spacing rule.
+    readWordsForDailyChoice(tx, learner.id, now);
+    const useDaysByWord = new Map<string, Set<string>>();
+    for (const event of readIndependentUseEvents(tx, learner.id, { until: now })) {
+      const timestamp = Date.parse(event.createdAt);
+      if (!Number.isFinite(timestamp)) continue;
+      const days = useDaysByWord.get(event.normalizedText) ?? new Set<string>();
+      days.add(new Date(timestamp).toISOString().slice(0, 10));
+      useDaysByWord.set(event.normalizedText, days);
+    }
+    return recorded.flatMap((id) => {
+      const before = currentById.get(id);
+      if (!before) return [];
+      return [{ word: before.text, useCount: useDaysByWord.get(normalizeWord(before.text))?.size ?? 1 }];
+    });
+  }, db);
+}
+
+// Keep expression history aligned with the word journal: only a newly counted
+// speech use for this document can add an expression-level history entry.
 export function recordSpeechEvidence(
   learner: Learner,
-  input: { rawText: string; documentId: string },
+  input: { rawText: string; finalText: string; documentId: string },
   deps: ServerDeps = {},
 ): { expressionIds: string[] } {
   const rawText = normalizeText(input.rawText);
-  if (!rawText.trim() || !input.documentId || !isEnglishSpeech(rawText)) return { expressionIds: [] };
+  const finalText = normalizeText(input.finalText);
+  if (!rawText.trim() || !finalText.trim() || !input.documentId || !isEnglishSpeech(rawText)) return { expressionIds: [] };
   const db = deps.db ?? getDb();
   // Match outside the write transaction, exactly as recordWriting does.
   const expressions = activeExpressions(learner, { db }, MAX_WRITING_EXPRESSIONS);
   if (!expressions.length) return { expressionIds: [] };
-  const expressionIds = [...new Set(
-    unassistedMatches(rawText, expressions, []).map((match) => match.expression.id),
-  )];
+  const inRaw = new Set(unassistedMatches(rawText, expressions, []).map((match) => match.expression.id));
+  const expressionById = new Map(expressions.map((expression) => [expression.id, expression]));
+  const countedWords = new Set(readIndependentUseEvents(db, learner.id, { until: deps.now ?? new Date() })
+    .filter((event) => event.kind === "independent_speaking" && event.documentId === input.documentId)
+    .map((event) => event.normalizedText));
+  const expressionIds = [...new Set(unassistedMatches(finalText, expressions, [])
+    .map((match) => match.expression.id)
+    .filter((id) => {
+      const expression = expressionById.get(id);
+      return inRaw.has(id) && Boolean(expression && countedWords.has(normalizeWord(expression.text)));
+    }))];
   if (!expressionIds.length) return { expressionIds: [] };
   return immediate((tx) => {
     insertIndependentUse(tx, {

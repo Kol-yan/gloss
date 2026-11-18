@@ -5,7 +5,7 @@ vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersM
 import { POST as dictateRoute } from "@/app/api/speech/dictate/route";
 import { installAfterResponseForTests, type AfterResponseTask } from "@/server/after-response";
 import { isEnglishSpeech } from "@/server/dictation/evidence";
-import { recordSpeechEvidence } from "@/server/learning/service";
+import { recordDictationWordUses, recordSpeechEvidence } from "@/server/learning/service";
 import { MOCK_TRANSCRIPT } from "@/server/models/mock-provider";
 import { chatReply, db, fetchMock, installApp, login, makeWav, seedExpression } from "./helpers/app";
 
@@ -83,8 +83,11 @@ describe("recorded dictated evidence", () => {
   it("records the raw words once per dictation and never stores the transcript", () => {
     const { learner } = login();
     const { expressionId } = seedExpression(learner.id, { text: "move the meeting" });
-    const input = { rawText: "um so we need to move the meeting to friday", documentId: "speech:one" };
+    const rawText = "um so we need to move the meeting to friday";
+    const input = { rawText, finalText: rawText, documentId: "speech:one" };
+    expect(recordDictationWordUses(learner, input)).toEqual([{ word: "move the meeting", useCount: 1 }]);
     expect(recordSpeechEvidence(learner, input)).toEqual({ expressionIds: [expressionId] });
+    expect(recordDictationWordUses(learner, input)).toEqual([]);
     expect(recordSpeechEvidence(learner, input)).toEqual({ expressionIds: [expressionId] });
     expect(evidenceRows(learner.id)).toEqual([
       { expression_id: expressionId, kind: "independent_speaking", document_id: "speech:one" },
@@ -99,6 +102,7 @@ describe("recorded dictated evidence", () => {
     // are ever examined.
     expect(recordSpeechEvidence(learner, {
       rawText: "we move the meeting to friday",
+      finalText: "So we need to move the meeting to next Friday.",
       documentId: "speech:clean-only",
     })).toEqual({ expressionIds: [] });
     expect(evidenceRows(learner.id)).toEqual([]);
@@ -109,6 +113,7 @@ describe("recorded dictated evidence", () => {
     seedExpression(learner.id, { text: "move the meeting" });
     expect(recordSpeechEvidence(learner, {
       rawText: "Hola, necesito mover la reunion para el viernes.",
+      finalText: "Hola, necesito mover la reunion para el viernes.",
       documentId: "speech:spanish",
     })).toEqual({ expressionIds: [] });
     expect(evidenceRows(learner.id)).toEqual([]);

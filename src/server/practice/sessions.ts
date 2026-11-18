@@ -38,7 +38,12 @@ import { sentenceHash, takePoolExercise, type PoolExercise } from "./exercise-po
 import { practiceExercisePassesQuality } from "@/server/practice/quality-check";
 import { ensurePracticeTranslation, getCachedPracticeTranslation, learnerTranslationLanguage } from "@/server/practice/translations";
 import { buildPracticeHintSteps, buildStuckPracticeNote } from "./hints";
-import { choosePracticeTask, taskAnswerMode, taskInstruction, type PracticeFamiliarity, type PracticeTaskType } from "./pedagogy";
+import {
+  arrangeLesson, OWN_SENTENCE_TASK_TYPE, ownSentenceCapacity, planLesson, readLessonWordsOfTheDay,
+} from "./composition";
+import {
+  choosePracticeTask, taskAnswerMode, taskInstruction, type PracticeFamiliarity, type PracticeTaskType, type TaskChoice,
+} from "./pedagogy";
 import { unavailablePracticeOutput, type PracticeOutputEvaluation } from "./output-evaluation";
 import { HIDDEN_CUE_AFTER_MS } from "./recall";
 import { containsPhrase } from "./text";
@@ -48,6 +53,7 @@ import {
   recordPracticeReaction as recordEnginePracticeReaction,
   recordUnscoredPracticeAttempt,
   recordPracticeResult,
+  type SessionWord,
 } from "./word-source";
 
 const START_READY_COUNT = 1;
@@ -193,7 +199,17 @@ export function preparePracticeSession(
 
     // Selection reserves new-word places, so replay lookup must happen first
     // and both operations must share this write transaction.
-    const selected = pickSessionWords(learner.id, size, { db: tx, now: nowDate }).slice(0, size);
+    const picked = pickSessionWords(learner.id, size, { db: tx, now: nowDate }).slice(0, size);
+    // Words of the day that still need the learner's own sentence today join
+    // the engine's choice; the rest of the lesson stays the engine's.
+    // The rule shapes the full lesson only; a shorter round requested through
+    // the API keeps the engine's composition.
+    const daily = size === SESSION_SIZE
+      ? readLessonWordsOfTheDay(tx, learner, nowDate, config, deps.providerAccess)
+      : { applies: false, words: [] };
+    const plan = daily.applies ? planLesson(picked, daily.words, size) : { words: picked, ownSentence: [] };
+    const dailyReasons = new Map(daily.words.map((word) => [word.expressionId, word.reason]));
+    const selected = plan.words;
     const snapshots = selected.flatMap((word) => {
       const expression = tx.prepare(
         "SELECT id, meaning, ipa FROM expressions WHERE id = ? AND learner_id = ?",
@@ -220,29 +236,9 @@ export function preparePracticeSession(
       const task = choosePracticeTask({ ...choice, initialRung, variationIndex: ordinal + variationOffset });
       return { word, meaning, ipa, ordinal, choice, task };
     });
-    const hasAnyFamiliarityRatings = Boolean(tx.prepare("SELECT 1 FROM practice_word_familiarity WHERE learner_id = ? LIMIT 1")
-      .get(learner.id));
-    const outputCandidates = taskRows.filter(({ word, choice, task }) => {
-      if (!config.aiEnabled || word.status === "active" || choice.familiarityQuestion || task.stuck || choice.reaction === "too_hard") return false;
-      if (hasAnyFamiliarityRatings) return choice.familiarity === "know_not_using";
-      return choice.repetitions >= 3 && choice.correctAnswers >= 3 && choice.consecutiveErrors <= 1 &&
-        choice.familiarity !== "unknown" && choice.familiarity !== "actively_using";
-    }).slice(-Math.max(1, Math.floor(taskRows.length * 0.15)));
-    const outputTasks = outputCandidates.map(({ word }) => {
-      const previous = tx.prepare(`SELECT task_type FROM word_practice_events
-        WHERE learner_id = ? AND expression_id = ? AND task_type IN ('define_in_own_words', 'use_in_sentence')
-          AND (ai_verdict IS NULL OR ai_verdict <> 'unavailable')
-        ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(learner.id, word.expressionId) as { task_type: string } | undefined;
-      const taskType: PracticeTaskType = previous?.task_type === "define_in_own_words"
-        ? "use_in_sentence"
-        : "define_in_own_words";
-      return { expressionId: word.expressionId, taskType };
-    });
-    const outputByExpression = new Map(outputTasks.map((task) => [task.expressionId, task.taskType]));
-    const orderedTaskRows = [
-      ...taskRows.filter(({ word }) => !outputByExpression.has(word.expressionId)),
-      ...taskRows.filter(({ word }) => outputByExpression.has(word.expressionId)),
-    ];
+    const lesson = daily.applies
+      ? dailyLessonOrder(taskRows, plan.ownSentence)
+      : engineLessonOrder(tx, learner.id, taskRows, config);
     const total = taskRows.length;
     const status = total === 0 ? "empty" : "preparing";
     tx.prepare(
@@ -250,10 +246,10 @@ export function preparePracticeSession(
          total, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     ).run(sessionId, learner.id, input.requestId, status, size, total, now);
-    orderedTaskRows.forEach(({ word, meaning, ipa, task }, ordinal) => {
-      const taskType = outputByExpression.get(word.expressionId) ?? task.taskType;
+    lesson.forEach(({ row: { word, meaning, ipa }, taskType }, ordinal) => {
       const storedTaskType = taskTypeForStorage(taskType);
       const plannedExercise = isVariantTaskType(taskType) ? JSON.stringify({ plannedTaskType: taskType }) : null;
+      const why = taskType === OWN_SENTENCE_TASK_TYPE ? dailyReasons.get(word.expressionId) ?? word.reason : word.reason;
       tx.prepare(
         `INSERT INTO practice_session_items
            (id, learner_id, session_id, ordinal, expression_id, word_text, meaning, ipa,
@@ -261,13 +257,79 @@ export function preparePracticeSession(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
       ).run(
         newId(), learner.id, sessionId, ordinal, word.expressionId, word.text, meaning, ipa,
-        word.slot, word.status, word.startRung, word.frequency, word.reason, storedTaskType, plannedExercise,
+        word.slot, word.status, word.startRung, word.frequency, why, storedTaskType, plannedExercise,
       );
     });
     return sessionId;
   }, db);
 
   return practiceSessionReadiness(learner.id, result, { ...deps, db });
+}
+
+interface PlannedTaskRow {
+  word: SessionWord;
+  meaning: string;
+  ipa: string | null;
+  choice: ReturnType<typeof readTaskChoice>;
+  task: TaskChoice;
+}
+
+interface PlannedLessonTask {
+  row: PlannedTaskRow;
+  taskType: PracticeTaskType;
+}
+
+// A lesson shaped by the words of the day: one own-sentence task per given
+// word, never two in a row, the last task among them, and the engine's quick
+// task for every other word. The session-level free-answer share below does
+// not apply: the own-sentence tasks are the lesson's free answers.
+function dailyLessonOrder(taskRows: PlannedTaskRow[], ownSentence: readonly string[]): PlannedLessonTask[] {
+  const rowsById = new Map(taskRows.map((row) => [row.word.expressionId, row]));
+  const ownRows = ownSentence.flatMap((id) => rowsById.get(id) ?? [])
+    .slice(0, ownSentenceCapacity(taskRows.length));
+  const ownIds = new Set(ownRows.map((row) => row.word.expressionId));
+  const quickRows = taskRows.filter((row) => !ownIds.has(row.word.expressionId));
+  return arrangeLesson(quickRows, ownRows).map(({ item, ownSentence: own }) => ({
+    row: item,
+    taskType: own ? OWN_SENTENCE_TASK_TYPE : item.task.taskType,
+  }));
+}
+
+// The composition without words of the day: the engine's tasks in its order,
+// with at most 15% free-answer tasks for suitable words, placed last.
+function engineLessonOrder(
+  tx: DatabaseSync,
+  learnerId: string,
+  taskRows: PlannedTaskRow[],
+  config: AppConfig,
+): PlannedLessonTask[] {
+  const hasAnyFamiliarityRatings = Boolean(tx.prepare("SELECT 1 FROM practice_word_familiarity WHERE learner_id = ? LIMIT 1")
+    .get(learnerId));
+  const outputCandidates = taskRows.filter(({ word, choice, task }) => {
+    if (!config.aiEnabled || word.status === "active" || choice.familiarityQuestion || task.stuck || choice.reaction === "too_hard") return false;
+    if (hasAnyFamiliarityRatings) return choice.familiarity === "know_not_using";
+    return choice.repetitions >= 3 && choice.correctAnswers >= 3 && choice.consecutiveErrors <= 1 &&
+      choice.familiarity !== "unknown" && choice.familiarity !== "actively_using";
+  }).slice(-Math.max(1, Math.floor(taskRows.length * 0.15)));
+  const outputTasks = outputCandidates.map(({ word }) => {
+    const previous = tx.prepare(`SELECT task_type FROM word_practice_events
+      WHERE learner_id = ? AND expression_id = ? AND task_type IN ('define_in_own_words', 'use_in_sentence')
+        AND (ai_verdict IS NULL OR ai_verdict <> 'unavailable')
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(learnerId, word.expressionId) as { task_type: string } | undefined;
+    const taskType: PracticeTaskType = previous?.task_type === "define_in_own_words"
+      ? "use_in_sentence"
+      : "define_in_own_words";
+    return { expressionId: word.expressionId, taskType };
+  });
+  const outputByExpression = new Map(outputTasks.map((task) => [task.expressionId, task.taskType]));
+  const orderedTaskRows = [
+    ...taskRows.filter(({ word }) => !outputByExpression.has(word.expressionId)),
+    ...taskRows.filter(({ word }) => outputByExpression.has(word.expressionId)),
+  ];
+  return orderedTaskRows.map((row) => ({
+    row,
+    taskType: outputByExpression.get(row.word.expressionId) ?? row.task.taskType,
+  }));
 }
 
 export function practiceSessionReadiness(

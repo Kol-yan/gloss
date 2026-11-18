@@ -62,48 +62,35 @@ export function priorityScore(word: StoredWord, ctx: PriorityContext): number {
   );
 }
 
-// Short, learner-facing English based only on stored intake and progress facts.
+// One plain sentence using the learner's saved facts and progress.
 export function reasonFor(word: StoredWord): string {
-  const band = BAND_LABEL[word.band].toLowerCase();
-  const personal = isUserSaved(word)
-    ? `You saved this ${band} word${word.savedFamiliarity === "new"
-      ? " and marked it new"
-      : word.savedFamiliarity === "known_unused"
-        ? " and marked it known but unused"
-        : word.savedFamiliarity === "used"
-          ? " and marked it familiar"
-          : ""}`
-    : word.wordCheckAnswer === "know_unused"
-      ? `You marked this ${band} word as known but unused`
-      : word.wordCheckAnswer === "not_sure"
-        ? `You were unsure about this ${band} word`
-        : word.wordCheckAnswer === "new"
-          ? `You marked this ${band} word as new`
-        : `This ${band} word is in your practice set`;
-  const progress = word.status === "hidden"
-    ? "you hid it from practice for now"
-    : word.status === "active"
-      ? "you have used it yourself, so it is due for a refresher"
-    : word.status === "ready"
-      ? word.wordCheckAnswer === "know_unused" || word.savedFamiliarity === "known_unused"
-        ? "you marked it as familiar but not yet in use"
-        : "your practice has made it ready for independent use"
-      : word.realUseCount > 0
-        ? "you have used it yourself once; build on that"
-        : word.consecutiveErrors > 0
-          ? "it was difficult last time and is due again"
-          : word.answers > 0
-            ? "you are still learning it and it is due again"
-            : "it is new to your practice";
-  return `${personal}; ${progress}.`;
+  if (word.status === "hidden") return "You hid this word for now.";
+  if (word.status === "active") return "You have used this word on your own, so a quick review is due.";
+  if (word.status === "ready") {
+    return isKnownButUnused(word)
+      ? "You know this word but have not used it on your own yet."
+      : "You are ready to use this word on your own.";
+  }
+  if (word.realUseCount > 0) return "You have used this word on your own once, so keep using it.";
+  if (word.consecutiveErrors > 0) return "This word was tricky last time, so you can try it again.";
+  if (word.answers > 0) return "You are still learning this word, so a quick review is due.";
+  if (word.wordCheckAnswer === "not_sure") return "You were unsure about this word.";
+  if (word.wordCheckAnswer === "new" || word.savedFamiliarity === "new") return "This word is new to you.";
+  if (word.savedFamiliarity === "known_unused") return "You know this word but want to use it more.";
+  if (word.savedFamiliarity === "used") return "You said you already use this word.";
+  return isUserSaved(word) ? "You saved this word to learn." : "You added this word to your list.";
 }
 
-const BAND_LABEL: Record<FrequencyBand, string> = {
-  core: "Core",
-  common: "Common",
-  uncommon: "Uncommon",
-  rare: "Rare",
-};
+// A word kept from yesterday says it remains on today's list without repeating
+// the reason already given for the word.
+export function dailyReasonFor(word: StoredWord, continuing: boolean): string {
+  const reason = reasonFor(word);
+  return continuing ? `${reason.slice(0, -1)}, and it stays on today's list.` : reason;
+}
+
+function isKnownButUnused(word: StoredWord): boolean {
+  return word.wordCheckAnswer === "know_unused" || word.savedFamiliarity === "known_unused";
+}
 
 export function slotFor(word: StoredWord): SessionSlot {
   if (word.status === "active") return "keep";
@@ -273,7 +260,7 @@ function isDue(word: StoredWord, nowMs: number): boolean {
   return Number.isFinite(dueAt) && dueAt <= nowMs;
 }
 
-function isUserSaved(word: StoredWord): boolean {
+export function isUserSaved(word: StoredWord): boolean {
   return Boolean(word.savedByUser) || word.source === "saved" || word.source === "added";
 }
 

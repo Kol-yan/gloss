@@ -1,5 +1,9 @@
 export type IslandPhase = "starting" | "recording" | "processing" | "ready" | "error" | "cancelled" | "inserted";
 export type IslandMode = "stream" | "afterStop";
+export interface DictationWordUse {
+  word: string;
+  useCount: number;
+}
 
 export interface IslandAnchor {
   appPid: number;
@@ -20,6 +24,7 @@ export interface IslandState {
   appIcon: string | null;
   mode: IslandMode;
   anchor: IslandAnchor | null;
+  countedWords?: DictationWordUse[];
 }
 
 const PHASE_RANK: Record<IslandPhase, number> = {

@@ -1,12 +1,15 @@
-// Model prices used for the cost upper bound (reserve) and the actual cost
-// (settle). A model without an entry here is never called: with no price
-// there is no bound, and without a bound the budget cannot be protected.
+// Prices used to bound hosted calls. BYOK can call a verified catalog model
+// without a local price entry; its provider-reported cost stays separate.
 //
 // Sources (checked November 2026); re-check before changing a model:
 // - Meta: https://dev.meta.ai/docs/pricing-rate-limits
 // - OpenRouter: https://openrouter.ai/api/v1/models/openai/gpt-oss-120b/endpoints
-// Reasoning is included in output tokens.
 import { UnknownModelError, type TokenUsage } from "./errors";
+import {
+  asrCostWithSafetyMicros,
+  multiplyMicroDollarsUp,
+  usdPerMillionTokenCostMicros,
+} from "../usage";
 
 export interface TextPrice {
   kind: "text";
@@ -59,10 +62,11 @@ export function asrPrice(model: string): AsrPrice {
   return price;
 }
 
-// USD per million tokens equals micro-dollars per token, so no unit
-// conversion is needed. Results round up to a whole micro-dollar.
 function costAtPrice(price: TextPrice, inputTokens: number, outputTokens: number): number {
-  return Math.ceil(inputTokens * price.inputUsdPerMTok + outputTokens * price.outputUsdPerMTok);
+  return usdPerMillionTokenCostMicros([
+    { tokens: inputTokens, usdPerMillionTokens: price.inputUsdPerMTok },
+    { tokens: outputTokens, usdPerMillionTokens: price.outputUsdPerMTok },
+  ]);
 }
 
 // `price` overrides the table for routes whose price comes from configuration.
@@ -85,22 +89,22 @@ export function estimateMaxCostMicros(
     throw new RangeError("inputChars and maxTokens must be non-negative safe integers");
   }
   const inputTokens = Math.ceil(inputChars * 3 + 600);
-  return Math.ceil(textCostMicros(model, inputTokens, maxTokens, price) * 1.25);
+  return multiplyMicroDollarsUp(textCostMicros(model, inputTokens, maxTokens, price), 5, 4);
 }
 
-// What to record when a call is closed: the cost the provider reported, else
-// reported tokens times the price, else (no usage at all) the full upper bound.
+// Only a positive provider-reported amount lowers the reservation. Computed
+// estimates stay on the usage record and never become a settled charge.
 export function settledTextCostMicros(
   _price: TextPrice,
   usage: TokenUsage | null,
   maxCostMicros: number,
 ): number {
-  const reported = usage?.costMicros;
+  const reported = usage?.reportedCostMicros;
   return typeof reported === "number" && Number.isSafeInteger(reported) && reported > 0
     ? reported
     : maxCostMicros;
 }
 
-export function asrCostMicros(model: string, seconds: number): number {
-  return Math.ceil((seconds / 60) * asrPrice(model).usdPerMinute * 1_000_000 * 1.25);
+export function asrCostMicros(model: string, seconds: number, price: AsrPrice = asrPrice(model)): number {
+  return asrCostWithSafetyMicros(seconds, price.usdPerMinute);
 }

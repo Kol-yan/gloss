@@ -74,6 +74,13 @@ function alphaCompare(a: LearningWord, b: LearningWord): number {
   return a.expression.text.localeCompare(b.expression.text, "en", { sensitivity: "base" });
 }
 
+// Captured starter words already have a meaning in My words even when the
+// saved-expression row itself has no learner-provided meaning.
+export function hasDisplayedMeaning(text: string, meaning: string): boolean {
+  if (meaning.trim()) return true;
+  return Boolean(starterSet().byText.get(normalizeWord(text))?.definition.trim());
+}
+
 function searchRank(word: LearningWord, query: string): number {
   const text = word.expression.text.toLocaleLowerCase("en");
   const meaning = word.expression.meaning.toLocaleLowerCase("en");

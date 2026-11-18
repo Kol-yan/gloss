@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "@/server/config";
 import { metaChat, type MetaChatInput } from "@/server/models/meta";
-import { PRACTICE_TRANSLATION_MAX_COST_MICROS, sendProviderRequest } from "@/server/budget/provider-request";
-import { createBudgetedModelFixture, makeTestWav } from "./helpers/budgeted-model-call";
+import {
+  PRACTICE_TRANSLATION_MAX_COST_MICROS,
+  WORD_MEANING_MAX_COST_MICROS,
+  sendProviderRequest,
+} from "@/server/budget/provider-request";
+import { createBudgetedModelFixture, makeTestWav, TEST_BYOK_KEY } from "./helpers/budgeted-model-call";
 
 const config = loadConfig({ META_API_KEY: "meta-test-key" });
+const openRouterConfig = loadConfig({
+  META_API_KEY: "meta-test-key",
+  OPENROUTER_API_KEY: TEST_BYOK_KEY,
+});
 const input: MetaChatInput = {
   model: "muse-spark-1.3",
   messages: [{ role: "user", content: "A bounded prompt." }],
@@ -32,6 +40,91 @@ describe("mandatory provider budget transport", () => {
       timeoutMs: 1000, config,
     })).rejects.toMatchObject({ name: "ProviderRequestBlockedError" });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves the accepted OpenRouter usage include request shape", async () => {
+    fetchMock.mockResolvedValue(chatResponse());
+    const openRouterInput = { ...input, model: "openai/gpt-oss-120b" };
+    const fixture = createBudgetedModelFixture(openRouterInput, openRouterConfig, {
+      provider: "openrouter",
+      apiKey: TEST_BYOK_KEY,
+    });
+    const payload = {
+        model: openRouterInput.model,
+      messages: openRouterInput.messages,
+      max_tokens: openRouterInput.maxTokens,
+      reasoning_effort: "low",
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: "reply", strict: true, schema: openRouterInput.jsonSchema.schema },
+      },
+      usage: { include: true },
+      provider: {
+        require_parameters: true,
+        data_collection: "deny",
+        max_price: { prompt: 0.7, completion: 1.9 },
+      },
+    };
+
+    try {
+      await expect(fixture.run(() => sendProviderRequest(
+        "https://openrouter.ai/api/v1/chat/completions",
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${fixture.providerCall.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        },
+        { timeoutMs: 1000, config: openRouterConfig },
+      ))).resolves.toMatchObject({ bodyText: expect.stringContaining('"choices"') });
+      expect(fetchMock).toHaveBeenCalledOnce();
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("still rejects malformed OpenRouter usage request shapes", async () => {
+    const openRouterInput = { ...input, model: "openai/gpt-oss-120b" };
+    const fixture = createBudgetedModelFixture(openRouterInput, openRouterConfig, {
+      provider: "openrouter",
+      apiKey: TEST_BYOK_KEY,
+    });
+    const payload = {
+      model: openRouterInput.model,
+      messages: openRouterInput.messages,
+      max_tokens: openRouterInput.maxTokens,
+      reasoning_effort: "low",
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: "reply", strict: true, schema: openRouterInput.jsonSchema.schema },
+      },
+      usage: { include: "yes" },
+      provider: {
+        require_parameters: true,
+        data_collection: "deny",
+        max_price: { prompt: 0.7, completion: 1.9 },
+      },
+    };
+
+    try {
+      await expect(fixture.run(() => sendProviderRequest(
+        "https://openrouter.ai/api/v1/chat/completions",
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${fixture.providerCall.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        },
+        { timeoutMs: 1000, config: openRouterConfig },
+      ))).rejects.toMatchObject({ name: "ProviderRequestBlockedError" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      fixture.cleanup();
+    }
   });
 
   it("consumes one dispatch claim under concurrent reuse of the same reservation", async () => {
@@ -93,6 +186,26 @@ describe("mandatory provider budget transport", () => {
     });
     try {
       await expect(fixture.run(() => metaChat(translationInput, { config })))
+        .rejects.toMatchObject({ name: "ProviderRequestBlockedError" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("enforces the saved word meaning role cost ceiling at dispatch", async () => {
+    const meaningInput: MetaChatInput = {
+      model: "muse-spark-1.3",
+      messages: [{ role: "user", content: "Define this saved word." }],
+      jsonSchema: { name: "saved_word_meaning", schema: { type: "object" } },
+      maxTokens: 2048,
+    };
+    const fixture = createBudgetedModelFixture(meaningInput, config, {
+      role: "word_meaning",
+      maxCostMicros: WORD_MEANING_MAX_COST_MICROS + 1,
+    });
+    try {
+      await expect(fixture.run(() => metaChat(meaningInput, { config })))
         .rejects.toMatchObject({ name: "ProviderRequestBlockedError" });
       expect(fetchMock).not.toHaveBeenCalled();
     } finally {

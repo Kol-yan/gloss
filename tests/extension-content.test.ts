@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 
 // Content scripts are classic scripts that publish one global each; load
 // them the way the browser does, in a context of their own.
-function load<T>(file: string, name: string): T {
-  const context: Record<string, unknown> = {};
+function load<T>(file: string, name: string, globals: Record<string, unknown> = {}): T {
+  const context: Record<string, unknown> = { ...globals };
   runInNewContext(readFileSync(`extension/content/${file}`, "utf8"), context);
   return context[name] as T;
 }
@@ -16,6 +16,8 @@ type Words = {
   buildWordMatcher(words: unknown): { size: number } | null;
   findWordMatches(matcher: unknown, text: string, limit?: number): Match[];
   isSkippedTag(tag: unknown): boolean;
+  sentenceAroundSelection(text: string, start: number, end: number): string | null;
+  sentenceForSelection(text: string): string | null;
 };
 
 const words = load<Words>("words.js", "glossWords");
@@ -68,5 +70,32 @@ describe("highlighting the learner's words", () => {
   it("skips text that is not prose", () => {
     for (const tag of ["SCRIPT", "style", "TEXTAREA", "INPUT", "code", "PRE", "svg"]) expect(words.isSkippedTag(tag)).toBe(true);
     for (const tag of ["P", "span", "A", "LI", undefined]) expect(words.isSkippedTag(tag)).toBe(false);
+  });
+
+  it("returns only the complete sentence that contains the selection", () => {
+    const text = "This earlier sentence stays here. The word serendipity appears in this sentence!";
+    const start = text.indexOf("serendipity");
+    expect(words.sentenceAroundSelection(text, start, start + "serendipity".length))
+      .toBe("The word serendipity appears in this sentence!");
+  });
+
+  it("accepts a 200-character sentence and omits a longer sentence without clipping", () => {
+    const exact = `${"x".repeat(80)} word ${"y".repeat(113)}.`;
+    const start = exact.indexOf("word");
+    expect(exact.length).toBe(200);
+    expect(words.sentenceAroundSelection(exact, start, start + 4)).toBe(exact);
+
+    const tooLong = `${"x".repeat(80)} word ${"y".repeat(114)}.`;
+    const tooLongStart = tooLong.indexOf("word");
+    expect(tooLong.length).toBe(201);
+    expect(words.sentenceAroundSelection(tooLong, tooLongStart, tooLongStart + 4)).toBeNull();
+    expect(words.sentenceAroundSelection("One. Two.", 3, 6)).toBeNull();
+  });
+
+  it("does not fail a word save when selection access throws", () => {
+    const denied = load<Pick<Words, "sentenceForSelection">>("words.js", "glossWords", {
+      window: { getSelection: () => { throw new Error("Selection access is unavailable"); } },
+    });
+    expect(denied.sentenceForSelection("word")).toBeNull();
   });
 });

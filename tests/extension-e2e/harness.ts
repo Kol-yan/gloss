@@ -29,6 +29,7 @@ export type HarnessOptions = {
   fixturePages?: Record<string, string>;
   viewport?: { width: number; height: number };
   hasTouch?: boolean;
+  clockTime?: string;
   onApiRequest?: (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
 };
 
@@ -326,6 +327,10 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     }
 
     const page = await context.newPage();
+    if (options.clockTime) {
+      const time = new Date(options.clockTime);
+      await page.clock.install({ time });
+    }
     await page.goto(fixtureOrigin, { waitUntil: "domcontentloaded" });
     return {
       context,

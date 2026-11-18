@@ -48,8 +48,9 @@ import type { CefrLevel, StarterEntry, StarterTag } from "@/server/learning/star
 import { recordChosenLevel, pickWordCheckEntries, recordWordCheckAnswers, learnerLevel, levelRank,
   type WordCheckAnswer } from "@/server/learning/onboarding/word-check";
 import { pickSessionWords, recordPracticeResult, recordRealUse } from "@/server/learning/priority/engine";
+import { exportLearningJournal, rebuildLearningProgress } from "@/server/learning/events";
 import { speechDocumentId } from "@/server/dictation/evidence";
-import { recordSpeechEvidence, recordWriting } from "@/server/learning/service";
+import { recordDictationWordUses, recordSpeechEvidence, recordWriting } from "@/server/learning/service";
 import { priorityScore, pickWords } from "@/server/learning/priority/scheduler";
 import { FIRST_SAVED_WAIT_DAYS, PRIORITY_REASON_DELIVERY, PRIORITY_REASON_STYLE, USER_SAVED_WORDS_FIRST } from "@/server/learning/priority/settings";
 import type { StoredWord } from "@/server/learning/priority/types";
@@ -101,7 +102,8 @@ type AnswerRow = {
   statusAfter: string; rungAfter: number; productiveAfter: number; nextAtAfter: string | null; reason: string;
 };
 type Session = { session: number; time: string; total: number; correct: number; groups: Record<string, number>;
-  slots: Record<string, number>; early: number; overlapPrevious: number; words: string[]; after: Record<string, number> };
+  slots: Record<string, number>; early: number; overlapPrevious: number; words: string[]; priorityWords: string[];
+  after: Record<string, number> };
 type Run = { scenario: string; persona: Persona; seed: number; onboarding: unknown; initial: WordRow[];
   sessions: Session[]; answers: AnswerRow[]; words: (WordRow & { shows: number; firstSession: number | null;
     firstActiveSession: number | null; firstActiveAnswers: number | null; eligible: boolean; exclusion: string | null })[];
@@ -128,11 +130,11 @@ function count(values: string[]) {
   for (const value of values) counts[value] = (counts[value] ?? 0) + 1;
   return counts;
 }
-function newLearner(db: DatabaseSync, persona: Persona): Learner {
+function newLearner(db: DatabaseSync, persona: Persona, quotaProfile: "pilot" | "owner" = "pilot"): Learner {
   const id = newId();
-  db.prepare("INSERT INTO learners (id, display_name, quota_profile, created_at) VALUES (?, ?, 'pilot', ?)")
-    .run(id, persona.id, START.toISOString());
-  return { id, displayName: persona.id, quotaProfile: "pilot" };
+  db.prepare("INSERT INTO learners (id, display_name, quota_profile, created_at) VALUES (?, ?, ?, ?)")
+    .run(id, persona.id, quotaProfile, START.toISOString());
+  return { id, displayName: persona.id, quotaProfile };
 }
 function addSaved(db: DatabaseSync, learnerId: string, text: string, familiar: boolean) {
   const runId = newId(), suggestionId = newId(), expressionId = newId();
@@ -160,9 +162,9 @@ function initialAnswer(entry: StarterEntry, persona: Persona, random: () => numb
   if (draw < weights[0] + weights[1] + weights[2]) return "not_sure";
   return "new";
 }
-function setup(db: DatabaseSync, persona: Persona, seed = SEED) {
-  const learner = newLearner(db, persona);
-  recordChosenLevel(learner.id, persona.level, { db });
+function setup(db: DatabaseSync, persona: Persona, seed = SEED, quotaProfile: "pilot" | "owner" = "pilot") {
+  const learner = newLearner(db, persona, quotaProfile);
+  recordChosenLevel(learner.id, persona.level, { db, now: START });
   const round = pickWordCheckEntries(learner.id, { db, now: START });
   const random = rng(seed ^ 0xABCDEF);
   const answers = round.entries.map(entry => ({ id: entry.id, text: entry.text,
@@ -182,7 +184,7 @@ function longestConsecutiveSessionStreak(sessions: Session[], words: readonly { 
   let longest = 0;
   for (const word of words) {
     let streak = 0, previous = -2;
-    for (const session of sessions.filter(item => item.words.includes(word.text))) {
+    for (const session of sessions.filter(item => item.priorityWords.includes(word.text))) {
       streak = session.session === previous + 1 ? streak + 1 : 1;
       longest = Math.max(longest, streak);
       previous = session.session;
@@ -197,13 +199,17 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
   harness.id = 0;
   const db = openDatabase(":memory:");
   try {
-    const { learner, onboarding } = setup(db, persona, seed);
-    if (profileOverride) recordChosenLevel(learner.id, profileOverride.level, { db });
+    // The 30-session same-day stress control is meant to exercise the
+    // scheduler beyond the hosted pilot evaluation cap. Keep production
+    // quotas intact while using the existing owner fixture for mock checks.
+    const { learner, onboarding } = setup(db, persona, seed, sameDay ? "owner" : "pilot");
+    if (profileOverride) recordChosenLevel(learner.id, profileOverride.level, { db, now: START });
     const runOnboarding = { ...onboarding, chosenLevel: profileOverride?.level ?? persona.level,
       measuredLevel: learnerLevel(learner.id, db) };
     const initial = rows(db);
     const answers: AnswerRow[] = [], sessions: Session[] = [];
     const spoken: SpeechOutcome[] = [];
+    const simulationSentences: string[] = (speech?.utterances ?? []).map((utterance) => utterance.rawText);
     const firstActive = new Map<string, { session: number; answers: number }>();
     const random = rng(seed);
     let previous = new Set<string>();
@@ -222,7 +228,8 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
         if (utterance.session !== session) continue;
         const documentId = speechDocumentId(createHash("sha256")
           .update(`eval/sim/word-priority:${utterance.label}`).digest("hex"));
-        const input = { rawText: utterance.rawText, documentId };
+        const input = { rawText: utterance.rawText, finalText: utterance.rawText, documentId };
+        recordDictationWordUses(learner, input, { db, now });
         const first = recordSpeechEvidence(learner, input, { db, now });
         spoken.push({ session, label: utterance.label, documentId, expressionIds: first.expressionIds, replay: false });
         if (utterance.repeat) {
@@ -239,6 +246,7 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
         .all(prepared.sessionId) as { id: string; expression_id: string; word_text: string; meaning: string;
           slot: string; why: string; exercise_json: string }[];
       const groupList: string[] = [], slotList: string[] = [];
+      const priorityWords: string[] = [];
       let correctCount = 0, early = 0;
       for (const item of selected) {
         const word = before.get(item.expression_id)!;
@@ -254,6 +262,10 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
           exercise.exercise!.hintLevel < exercise.exercise!.hintStepCount;
         if (hint) getPracticeHint(learner.id, prepared.sessionId, item.id, { db, now });
         const generated = JSON.parse(item.exercise_json) as { answer: string; options: string[] | null };
+        const generatedContent = JSON.parse(item.exercise_json) as { sentence?: string; prompt?: string; example?: string };
+        for (const text of [generatedContent.sentence, generatedContent.prompt, generatedContent.example]) {
+          if (text) simulationSentences.push(text);
+        }
         const taskType = exercise.exercise!.taskType;
         const outputTask = exercise.exercise!.answerMode === "output";
         const wrongOption = generated.options?.find(option =>
@@ -263,6 +275,7 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
             ? correct ? `A ${word.text} is a useful expression for this situation.` : "I am not sure yet."
             : correct ? `I used ${word.text} in my work today.` : "I will try again tomorrow."
           : correct ? generated.answer : wrongOption ?? "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
+        simulationSentences.push(answer);
         const outputEvaluation = outputTask
           ? await evaluatePracticeOutput({
             learnerId: learner.id,
@@ -283,8 +296,12 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
         const brandNew = word.status === "learning" && word.answers === 0 && word.productive_answers === 0 &&
           word.real_use_count === 0 && word.word_check_answer !== "know_unused";
         const group = brandNew ? "new" : word.status === "ready" ? "edge" : "review";
-        const isEarly = word.next_at !== null && word.next_at > now.toISOString();
-        expect(isEarly).toBe(false);
+        const isDailyWord = Boolean(db.prepare("SELECT 1 FROM daily_words WHERE learner_id = ? AND day = ? AND word_id = ?")
+          .get(learner.id, now.toISOString().slice(0, 10), word.expression_id));
+        if (!isDailyWord) priorityWords.push(word.text);
+        const isEarly = word.next_at !== null && word.next_at > now.toISOString() && !isDailyWord;
+        expect(isEarly, `session=${session} word=${word.text} nextAt=${word.next_at} now=${now.toISOString()}`)
+          .toBe(false);
         if (isEarly) early++;
         groupList.push(group); slotList.push(item.slot); correctCount += Number(correct);
         const curated = starterEntry(word.text);
@@ -308,7 +325,7 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
       const chosen = new Set(selected.map(item => item.word_text));
       sessions.push({ session, time: now.toISOString(), total: selected.length, correct: correctCount,
         groups: count(groupList), slots: count(slotList), early, overlapPrevious: [...chosen].filter(word => previous.has(word)).length,
-        words: [...chosen], after: count(rows(db).map(word => word.status)) });
+        words: [...chosen], priorityWords, after: count(rows(db).map(word => word.status)) });
       previous = chosen;
     }
     const eligible = rows(db).map(word => {
@@ -359,9 +376,11 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
         waitDays: first && savedAt ? (Date.parse(first.time) - Date.parse(savedAt)) / DAY : null };
     });
     const dailyShows = new Map<string, number>();
-    for (const answer of answers) {
-      const key = `${answer.word}|${answer.time.slice(0, 10)}`;
-      dailyShows.set(key, (dailyShows.get(key) ?? 0) + 1);
+    for (const session of sessions) {
+      for (const word of session.priorityWords) {
+        const key = `${word}|${session.time.slice(0, 10)}`;
+        dailyShows.set(key, (dailyShows.get(key) ?? 0) + 1);
+      }
     }
     const repeatedWordDays = [...dailyShows.entries()].filter(([, shows]) => shows > 1)
       .map(([key, shows]) => ({ key, shows }));
@@ -371,6 +390,22 @@ async function run(persona: Persona, scenario = "baseline", mode: "quality" | "f
       events: journal.filter(event => event.expressionId === word.expression_id)
         .map(({ kind, documentId, createdAt }) => ({ kind, documentId, createdAt })),
     }));
+    if (scenario === "baseline" && persona.id === "engineer") {
+      const projectState = () => db.prepare(`SELECT expression_id, source, status, band, rung, productive_answers,
+        real_use_count, real_use_documents, real_use_days, real_use_last_at, consecutive_errors, answers,
+        correct_answers, deep_known, bland, introduced_on, last_practiced_at, next_at, word_check_answer,
+        level, created_at, updated_at FROM word_progress WHERE learner_id = ? ORDER BY expression_id`)
+        .all(learner.id);
+      const beforeReplay = projectState();
+      rebuildLearningProgress(db, learner.id);
+      expect(projectState()).toEqual(beforeReplay);
+    }
+    if (scenario === "dictation") {
+      const exportJson = JSON.stringify(exportLearningJournal(db, learner.id));
+      for (const sentence of simulationSentences) expect(exportJson).not.toContain(sentence);
+      expect(exportJson).not.toContain(mockOpenRouterKey);
+      expect(exportJson).not.toMatch(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b/);
+    }
     return { scenario, persona, seed, onboarding: runOnboarding, initial, sessions, answers, speech: spoken,
       journal, words: [...eligible, ...excluded], summary: {
       eligible: eligible.length, initialEligible: initial.length, finalEligible: eligible.length,

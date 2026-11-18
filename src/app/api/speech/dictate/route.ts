@@ -3,7 +3,7 @@ import { scheduleAfterResponse } from "@/server/after-response";
 import { requireLearner } from "@/server/auth/request";
 import { BodyTooLargeError, readBoundedBody } from "@/server/bounded-body";
 import { dictate } from "@/server/dictation/service";
-import { recordSpeechEvidence } from "@/server/learning/service";
+import { recordDictationWordUses, recordSpeechEvidence } from "@/server/learning/service";
 import { errorResponse, jsonError, jsonOk } from "@/server/http";
 import { providerAccessFromRequest } from "@/server/models/access";
 import { MAX_WAV_BYTES } from "@/server/practice/wav";
@@ -45,11 +45,15 @@ export async function POST(request: Request) {
     // invalid response can never leave evidence behind.
     const response = DictationResponse.parse(result);
     const evidence = result.evidence;
-    // Journal only after the learner has their text. The callback re-reads the
-    // authenticated learner, requires the same identity, skips an aborted
-    // request, and swallows every failure: evidence work cannot delay or break
-    // dictation.
+    // Counted words are needed in this response, so their compact word-only
+    // records are written synchronously. Expression-specific evidence stays
+    // deferred and cannot delay or break dictation.
     if (evidence && !request.signal.aborted) {
+      try {
+        response.countedWords = recordDictationWordUses(learner, evidence);
+      } catch {
+        response.countedWords = [];
+      }
       scheduleAfterResponse(async () => {
         try {
           if (request.signal.aborted) return;

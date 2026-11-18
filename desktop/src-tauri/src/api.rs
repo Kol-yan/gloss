@@ -81,6 +81,15 @@ pub struct DictationResponse {
     /// Punctuated, fillers removed, the learner's words unchanged; equal to
     /// the raw transcript when the clean-up step was unavailable.
     pub text: String,
+    #[serde(default)]
+    pub counted_words: Vec<DictationWordUse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationWordUse {
+    pub word: String,
+    pub use_count: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +160,8 @@ pub enum SpeechStreamEvent {
         cleaned: bool,
         #[serde(rename = "durationSeconds")]
         duration_seconds: f64,
+        #[serde(default, rename = "countedWords")]
+        counted_words: Vec<DictationWordUse>,
     },
     Error {
         id: u64,
@@ -1316,7 +1327,7 @@ mod tests {
                                 "GET /api/speech/stream/{stream_id}/events?after=2&waitMs=20000 "
                             ))
                         );
-                        r#"{"events":[{"id":3,"type":"Partial","text":"hello world"},{"id":4,"type":"Final","text":"Hello, world.","rawText":"hello world","cleaned":true,"durationSeconds":1.2}],"nextEventId":4}"#.into()
+                        r#"{"events":[{"id":3,"type":"Partial","text":"hello world"},{"id":4,"type":"Final","text":"Hello, world.","rawText":"hello world","cleaned":true,"durationSeconds":1.2,"countedWords":[{"word":"thorough","useCount":1}]}],"nextEventId":4}"#.into()
                     }
                     _ => {
                         assert!(request.line.starts_with(&format!("POST /api/speech/stream/{stream_id}/cancel ")));
@@ -1362,11 +1373,12 @@ mod tests {
                 matches!(second.events[0], SpeechStreamEvent::Partial { id: 3, ref text } if text == "hello world")
             );
             match &second.events[1] {
-                SpeechStreamEvent::Final { id: 4, text, raw_text, cleaned, duration_seconds } => {
+                SpeechStreamEvent::Final { id: 4, text, raw_text, cleaned, duration_seconds, counted_words } => {
                     assert_eq!(text, "Hello, world.");
                     assert_eq!(raw_text, "hello world");
                     assert!(*cleaned);
                     assert_eq!(*duration_seconds, 1.2);
+                    assert_eq!(counted_words, &[DictationWordUse { word: "thorough".into(), use_count: 1 }]);
                 }
                 other => panic!("unexpected final event {other:?}"),
             }

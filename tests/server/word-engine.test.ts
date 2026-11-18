@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { defaultMigrationsDir, migrate } from "@/server/db";
 import { pickWordCheckEntries, recordWordCheckAnswers } from "@/server/learning/onboarding/word-check";
+import { starterSet } from "@/server/learning/starter";
+import { estimateBand } from "@/server/learning/priority/intake";
 import {
   normalizeWord,
   pickSessionWords,
@@ -16,7 +18,8 @@ import {
   wordEngineCounts,
 } from "@/server/learning/priority";
 import { recordPracticeReaction } from "@/server/learning/priority/engine";
-import { recordSpeechEvidence, recordWriting } from "@/server/learning/service";
+import { recordDictationWordUses, recordSpeechEvidence, recordWriting } from "@/server/learning/service";
+import { recordOwnUse, wordsOfTheDay } from "@/server/learning/today";
 import { finishPracticeSession, preparePracticeSession } from "@/server/practice/sessions";
 import type { Learner } from "@/server/auth/sessions";
 import { createTempDb, insertLearner, type TempDb } from "./helpers/db";
@@ -85,13 +88,58 @@ function addSession(
 }
 
 describe("word engine migrations", () => {
+  it("preserves existing word-use rows and allows spoken evidence", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "glossy-word-spoken-migration-"));
+    const before = path.join(dir, "before");
+    mkdirSync(before);
+    const source = defaultMigrationsDir();
+    for (const file of readdirSync(source).filter((name) => /^00(?:0[1-9]|1[0-9]|2[0-5])_.*\.sql$/.test(name))) {
+      copyFileSync(path.join(source, file), path.join(before, file));
+    }
+    const db = new DatabaseSync(path.join(dir, "existing.db"));
+    db.exec("PRAGMA foreign_keys = ON");
+    try {
+      migrate(db, before);
+      const learnerId = insertLearner(db, "pilot", "Existing");
+      addExpression(db, learnerId, "expression", "bottleneck");
+      const learner = learnerRow(learnerId);
+      const words = wordsOfTheDay(learner, { db, now: new Date("2026-11-01T09:00:00.000Z") });
+      const wordId = words.ownWords.find((word) => word.text === "bottleneck")?.id;
+      expect(wordId).toBeTruthy();
+      recordOwnUse(learner, { documentId: crypto.randomUUID(), wordIds: [wordId!] }, {
+        db,
+        now: new Date("2026-11-01T09:00:00.000Z"),
+      });
+
+      expect(migrate(db, source)).toEqual(["0026_spoken_word_use.sql", "0027_learning_event_journal.sql", "0028_model_preferences.sql"]);
+      expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ?").all(learnerId)).toEqual([
+        { kind: "independent_writing" },
+      ]);
+      expect(recordDictationWordUses(learner, {
+        rawText: "We found the bottleneck in our plan.",
+        finalText: "We found the bottleneck in our plan.",
+        documentId: "speech:migration",
+      }, { db, now: new Date("2026-11-10T09:00:00.000Z") })).toEqual([
+        { word: "bottleneck", useCount: 2 },
+      ]);
+      expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ? ORDER BY kind").all(learnerId)).toEqual([
+        { kind: "independent_speaking" },
+        { kind: "independent_writing" },
+      ]);
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("adds the word tables to a fresh database", () => {
     temp = createTempDb();
     const tables = temp.db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'word_%' ORDER BY name")
       .all()
       .map((row) => String(row.name));
-    expect(tables).toEqual(["word_check_entries", "word_practice_events", "word_progress"]);
+    expect(tables).toEqual(["word_check_entries", "word_practice_events", "word_progress", "word_use_events"]);
     const columns = temp.db
       .prepare("PRAGMA table_info(word_progress)")
       .all()
@@ -143,6 +191,10 @@ describe("word engine migrations", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
+        "0026_spoken_word_use.sql",
+        "0027_learning_event_journal.sql",
+        "0028_model_preferences.sql",
       ]);
       expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toMatchObject(before as object);
       expect(db.prepare("SELECT source_sentence FROM expressions WHERE id = 'expression'").get())
@@ -212,6 +264,10 @@ describe("word engine migrations", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
+        "0026_spoken_word_use.sql",
+        "0027_learning_event_journal.sql",
+        "0028_model_preferences.sql",
       ]);
       const picked = pickSessionWords("old", 8, { db, now: NOW });
       expect(picked.some((word) => word.expressionId === "expression")).toBe(false);
@@ -397,6 +453,41 @@ describe("pickSessionWords", () => {
     pickSessionWords(full, 1, { db: temp.db, now: NOW });
     expect(temp.db.prepare("SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ? AND source = 'starter'").get(full))
       .toEqual({ n: 0 });
+  });
+
+  it("does not offer A2 starters to Advanced when B1 candidates remain", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db, "pilot", "Advanced learner");
+    temp.db.prepare("UPDATE learners SET level = 'B2' WHERE id = ?").run(learner);
+
+    const insertExisting = temp.db.prepare(
+      `INSERT INTO word_progress
+         (expression_id, learner_id, text, normalized, source, status, band, rung, level, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'starter', 'ready', ?, 2, ?, ?, ?)`,
+    );
+    const older = "2026-10-01T00:00:00.000Z";
+    starterSet().entries.filter((entry) => entry.level === "B2").forEach((entry, index) => {
+      insertExisting.run(
+        `advanced-existing-${index}`,
+        learner,
+        entry.text,
+        normalizeWord(entry.text),
+        entry.band,
+        entry.level,
+        older,
+        older,
+      );
+    });
+
+    pickSessionWords(learner, 1, { db: temp.db, now: NOW });
+    const added = temp.db.prepare(
+      `SELECT level FROM word_progress
+       WHERE learner_id = ? AND source = 'starter' AND created_at >= '2026-11-04T00:00:00.000Z'`,
+    ).all(learner) as { level: string }[];
+
+    expect(added).toHaveLength(5);
+    expect(new Set(added.map((row) => row.level))).toEqual(new Set(["B1"]));
+    expect(added.map((row) => row.level)).not.toContain("A2");
   });
 
   it("pauses replenishment after a weak finished session", () => {
@@ -785,11 +876,13 @@ describe("real use", () => {
       { text: "The bottleneck slows us down.", documentId: "writing-one", assistedRanges: [] },
       { db: temp.db, now: new Date("2026-11-01T09:00:00.000Z") },
     );
-    recordSpeechEvidence(
-      learnerRow(learner),
-      { rawText: "The bottleneck in our work means we need more time.", documentId: "speech:one" },
-      { db: temp.db, now: NOW },
-    );
+    const speech = {
+      rawText: "The bottleneck in our work means we need more time.",
+      finalText: "The bottleneck in our work means we need more time.",
+      documentId: "speech:one",
+    };
+    recordDictationWordUses(learnerRow(learner), speech, { db: temp.db, now: NOW });
+    recordSpeechEvidence(learnerRow(learner), speech, { db: temp.db, now: NOW });
     pickSessionWords(learner, 8, { db: temp.db, now: NOW });
     expect(
       temp.db
@@ -805,18 +898,21 @@ describe("real use", () => {
     recordWriting(
       learnerRow(learner),
       { text: "The bottleneck slows us down.", documentId: "shared-document", assistedRanges: [] },
-      { db: temp.db, now: NOW },
+      { db: temp.db, now: new Date("2026-10-01T09:00:00.000Z") },
     );
-    recordSpeechEvidence(
-      learnerRow(learner),
-      { rawText: "The bottleneck in our work means we need more time.", documentId: "speech:one" },
-      { db: temp.db, now: NOW },
-    );
+    const speech = {
+      rawText: "The bottleneck in our work means we need more time.",
+      finalText: "The bottleneck in our work means we need more time.",
+      documentId: "speech:one",
+    };
+    recordDictationWordUses(learnerRow(learner), speech, { db: temp.db, now: NOW });
+    recordSpeechEvidence(learnerRow(learner), speech, { db: temp.db, now: NOW });
     pickSessionWords(learner, 8, { db: temp.db, now: NOW });
-    // Two documents on one UTC day: both are kept, but only one use day.
+    // Separate writing and speech document ids survive the migration into
+    // the same own-use journal across spaced UTC days.
     expect(temp.db.prepare(
       "SELECT status, real_use_count, real_use_documents, real_use_days FROM word_progress WHERE expression_id = 'expr'",
-    ).get()).toEqual({ status: "ready", real_use_count: 1, real_use_documents: 2, real_use_days: 1 });
+    ).get()).toEqual({ status: "active", real_use_count: 2, real_use_documents: 2, real_use_days: 2 });
   });
 
   it("keeps two same-day writing documents Ready until spaced evidence arrives", () => {
@@ -1007,6 +1103,22 @@ describe("answers and the productive counter", () => {
   });
 });
 
+describe("saved expression frequency refresh", () => {
+  it("uses the current base-form band when an existing saved row has a stale band", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    addExpression(temp.db, learner, "reluctant", "reluctant", "known_unused", NOW.toISOString());
+    temp.db.prepare(
+      `INSERT INTO word_progress
+         (expression_id, learner_id, text, normalized, source, status, band, rung, created_at, updated_at)
+       VALUES ('reluctant', ?, 'reluctant', 'reluctant', 'saved', 'ready', 'rare', 2, ?, ?)`,
+    ).run(learner, NOW.toISOString(), NOW.toISOString());
+
+    const picked = pickSessionWords(learner, 8, { db: temp.db, now: NOW });
+    expect(picked).toContainEqual(expect.objectContaining({ text: "reluctant", frequency: "uncommon" }));
+  });
+});
+
 describe("saved expressions that match a starter entry", () => {
   it("keeps curated band with saved provenance when the saved row materializes first", () => {
     temp = createTempDb();
@@ -1050,6 +1162,20 @@ describe("saved expressions that match a starter entry", () => {
         { db: temp!.db, now: NOW },
       ),
     ).not.toThrow();
+  });
+
+  it("uses corpus frequency for a saved copy when its starter band differs", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    addExpression(temp.db, learner, "saved-a-bit", "a bit", "new", NOW.toISOString());
+
+    pickSessionWords(learner, 8, { db: temp.db, now: NOW });
+
+    expect(starterSet().byText.get("a bit")?.band).toBe("core");
+    expect(estimateBand("a bit")).toBe("common");
+    expect(temp.db.prepare(
+      "SELECT source, band FROM word_progress WHERE learner_id = ? AND normalized = 'a bit'",
+    ).get(learner)).toEqual({ source: "saved", band: "common" });
   });
 
   it("keeps a starter identity stable after a session reference exists and a saved alias appears", () => {

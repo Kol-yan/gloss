@@ -76,10 +76,13 @@ import { POST as hintRoute } from "@/app/api/practice/sessions/[sessionId]/hint/
 import { POST as familiarityRoute } from "@/app/api/practice/sessions/[sessionId]/familiarity/route";
 import { POST as reactionRoute } from "@/app/api/practice/sessions/[sessionId]/reactions/route";
 import { POST as feedbackRoute } from "@/app/api/practice/sessions/[sessionId]/feedback/route";
+import { POST as transcribeRoute } from "@/app/api/speech/transcribe/route";
 import { GET as wordsRoute } from "@/app/api/words/route";
-import { chatReply, fetchMock, login, installApp, db, seedExpression } from "./helpers/app";
+import { chatReply, fetchMock, login, installApp, db, makeWav, seedExpression } from "./helpers/app";
 import { normalizeWord } from "@/server/learning/priority/intake";
-import { recordUnscoredPracticeAttempt } from "@/server/learning/priority/engine";
+import { pickSessionWords, recordUnscoredPracticeAttempt } from "@/server/learning/priority/engine";
+import { recordOwnUse, wordsOfTheDay } from "@/server/learning/today";
+import { getConfig } from "@/server/config";
 import { containsPhrase } from "@/server/practice/text";
 import { starterSet } from "@/server/learning/starter";
 import { FIRST_SAVED_WAIT_DAYS } from "@/server/learning/priority/settings";
@@ -149,6 +152,14 @@ function seedEngineWord(
     (expression_id, learner_id, text, normalized, source, status, band, rung, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, 'core', ?, ?, ?)`)
     .run(expressionId, learnerId, text, normalizeWord(text), source, status, rung, now, now);
+}
+
+// Today's list is already chosen and empty, as for a learner with no eligible
+// word that morning: the lesson keeps the engine's composition.
+function withoutWordsOfTheDay(learnerId: string) {
+  const now = new Date();
+  db().prepare("INSERT INTO daily_word_days (learner_id, day, created_at) VALUES (?, ?, ?)")
+    .run(learnerId, now.toISOString().slice(0, 10), now.toISOString());
 }
 
 // Each journal row keeps its task_type in step with its rung, as the answer route writes it.
@@ -249,7 +260,7 @@ describe("practice session API", () => {
     const session = preparePracticeSession(learner.learner, { requestId: newId(), size: 1 }, { now });
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" }, { now });
     const exercise = nextPracticeExercise(learner.learner.id, session.sessionId, { now }).exercise;
-    expect(exercise).toMatchObject({ reason: expect.stringContaining("You saved this") });
+    expect(exercise).toMatchObject({ reason: "This word is new to you." });
     const taskAt = (db().prepare("SELECT created_at FROM practice_sessions WHERE learner_id = ? AND id = ?")
       .get(learner.learner.id, session.sessionId) as { created_at: string }).created_at;
     expect(Date.parse(taskAt) - Date.parse(savedAt)).toBeGreaterThanOrEqual(0);
@@ -368,6 +379,7 @@ describe("practice session API", () => {
       return expressionId;
     });
 
+    withoutWordsOfTheDay(learner.learner.id);
     const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8 });
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
     const rows = db().prepare(`SELECT expression_id, task_type, exercise_json FROM practice_session_items
@@ -429,6 +441,7 @@ describe("practice session API", () => {
       return expressionId;
     });
 
+    withoutWordsOfTheDay(learner.learner.id);
     const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8 });
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
     const rows = db().prepare(`SELECT expression_id, task_type, exercise_json FROM practice_session_items
@@ -1324,5 +1337,260 @@ describe("practice session API", () => {
     expect(nextPracticeExercise(learner.learner.id, prepared.sessionId)).toEqual({
       status: "waiting", exercise: null, pendingFamiliarity: null,
     });
+  });
+});
+
+describe("lesson around the words of the day", () => {
+  type LessonRow = { id: string; word: string; kind: string; answerMode: string };
+
+  // Three saved words the learner knows but does not use become today's words.
+  // Three fresh saved words and two active words complete the eight places.
+  function seedLearnerDay() {
+    const learner = login();
+    const ids = Array.from({ length: 8 }, (_, index) => {
+      const text = `day-word-${index + 1}`;
+      const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `meaning of day word ${index + 1}` });
+      if (index < 3) {
+        db().prepare("UPDATE expressions SET familiarity = 'known_unused' WHERE id = ? AND learner_id = ?")
+          .run(expressionId, learner.learner.id);
+      } else if (index >= 6) {
+        seedEngineWord(learner.learner.id, expressionId, text, "active", 4);
+        const insertEvidence = db().prepare(`INSERT INTO evidence_events
+          (id, learner_id, expression_id, kind, created_at, document_id)
+          VALUES (?, ?, ?, 'independent_writing', ?, ?)`);
+        for (const daysAgo of [7, 4]) {
+          insertEvidence.run(newId(), learner.learner.id, expressionId,
+            new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000).toISOString(), newId());
+        }
+      }
+      return expressionId;
+    });
+    return { learner, ids };
+  }
+
+  function dailyIds(learner: ReturnType<typeof login>) {
+    return wordsOfTheDay(learner.learner).words.map((word) => word.id);
+  }
+
+  async function prepareLesson(learner: ReturnType<typeof login>, now?: Date, config = getConfig()) {
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID() }, { now, config });
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" }, { config });
+    const rows = (db().prepare(`SELECT expression_id, word_text, task_type, exercise_json FROM practice_session_items
+      WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
+      .all(learner.learner.id, session.sessionId) as Array<{
+        expression_id: string; word_text: string; task_type: string; exercise_json: string | null;
+      }>).map((row): LessonRow => ({
+        id: row.expression_id,
+        word: row.word_text,
+        kind: effectiveTaskType(row),
+        answerMode: String((JSON.parse(String(row.exercise_json)) as { answerMode?: string }).answerMode),
+      }));
+    return { sessionId: session.sessionId, rows };
+  }
+
+  const ownSentencePositions = (rows: LessonRow[]) =>
+    rows.flatMap((row, index) => row.kind === "use_in_sentence" ? [index + 1] : []);
+
+  function expectLessonShape(rows: LessonRow[], ownCount: number) {
+    expect(rows).toHaveLength(8);
+    const positions = ownSentencePositions(rows);
+    expect(positions).toHaveLength(ownCount);
+    for (let index = 1; index < positions.length; index += 1) {
+      expect(positions[index] - positions[index - 1]).toBeGreaterThan(1);
+    }
+    if (ownCount > 0) {
+      expect(positions.at(-1)).toBe(8);
+      expect(rows.at(-1)).toMatchObject({ kind: "use_in_sentence", answerMode: "output" });
+    }
+    // Every other task is a quick one: choose, fill in, recall or a word combination.
+    expect(rows.filter((row) => row.kind !== "use_in_sentence").every((row) => row.answerMode !== "output")).toBe(true);
+  }
+
+  function printLesson(title: string, rows: LessonRow[], daily: string[], used: string[]) {
+    if (!process.env.PRINT_LESSON_SAMPLES) return;
+    const mark = (row: LessonRow) => used.includes(row.id) ? " (word of the day, used today)"
+      : daily.includes(row.id) ? " (word of the day)" : "";
+    console.log([`Lesson sample: ${title}`, ...rows.map((row, index) =>
+      `  ${index + 1}. ${row.kind.padEnd(20)} ${row.word}${mark(row)}`)].join("\n"));
+  }
+
+  function useToday(learner: ReturnType<typeof login>, wordIds: string[]) {
+    recordOwnUse(learner.learner, { wordIds, documentId: `own-text-${crypto.randomUUID()}` });
+  }
+
+  it("gives each of three unused words of the day an own-sentence task at places 3, 6 and 8", async () => {
+    const { learner, ids } = seedLearnerDay();
+    const daily = dailyIds(learner);
+    expect(new Set(daily)).toEqual(new Set(ids.slice(0, 3)));
+
+    const { rows } = await prepareLesson(learner);
+    printLesson("three unused words of the day", rows, daily, []);
+    expectLessonShape(rows, 3);
+    expect(ownSentencePositions(rows)).toEqual([3, 6, 8]);
+    expect(new Set(rows.filter((row) => row.kind === "use_in_sentence").map((row) => row.id))).toEqual(new Set(daily));
+  });
+
+  it("gives two own-sentence tasks when one word of the day was already used today", async () => {
+    const { learner } = seedLearnerDay();
+    const daily = dailyIds(learner);
+    useToday(learner, [daily[0]]);
+    expect(wordsOfTheDay(learner.learner).words.filter((word) => word.usedToday).map((word) => word.id)).toEqual([daily[0]]);
+
+    const { rows } = await prepareLesson(learner);
+    printLesson("one word of the day used today", rows, daily, [daily[0]]);
+    expectLessonShape(rows, 2);
+    expect(ownSentencePositions(rows)).toEqual([4, 8]);
+    expect(rows.filter((row) => row.kind === "use_in_sentence").map((row) => row.id).sort())
+      .toEqual(daily.slice(1).sort());
+  });
+
+  it("keeps every task quick when all words of the day were used today", async () => {
+    const { learner } = seedLearnerDay();
+    const daily = dailyIds(learner);
+    useToday(learner, daily);
+
+    const { rows } = await prepareLesson(learner);
+    printLesson("all words of the day used today", rows, daily, daily);
+    expectLessonShape(rows, 0);
+    expect(rows.every((row) => row.answerMode !== "output")).toBe(true);
+  });
+
+  it("keeps the engine's lesson when there are no words of the day", async () => {
+    const { learner } = seedLearnerDay();
+    withoutWordsOfTheDay(learner.learner.id);
+    expect(dailyIds(learner)).toEqual([]);
+    const now = new Date();
+    db().exec("SAVEPOINT engine_choice");
+    const engineOrder = pickSessionWords(learner.learner.id, 8, { db: db(), now }).map((word) => word.expressionId);
+    db().exec("ROLLBACK TO engine_choice");
+    db().exec("RELEASE engine_choice");
+
+    const { rows } = await prepareLesson(learner, now);
+    expect(rows.map((row) => row.id)).toEqual(engineOrder);
+    expect(ownSentencePositions(rows)).toEqual([]);
+  });
+
+  it("keeps the engine's lesson when the smart evaluation model is unavailable", async () => {
+    const { learner } = seedLearnerDay();
+    const config = getConfig();
+    const unavailableConfig = {
+      ...config,
+      meta: { ...config.meta, apiKey: undefined },
+      dailyBudgetMicros: 1_000_000_000,
+      periodBudgetMicros: 1_000_000_000,
+    };
+    const today = wordsOfTheDay(learner.learner);
+    expect(today.words).toHaveLength(3);
+    const now = new Date();
+    const rowsFor = (sessionId: string) => db().prepare(`SELECT expression_id AS id, task_type AS kind
+      FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
+      .all(learner.learner.id, sessionId);
+
+    // Build the old composition with the daily list removed inside a savepoint,
+    // then compare it byte-for-byte to the day-enabled route with smart missing.
+    db().exec("SAVEPOINT baseline_without_daily");
+    db().prepare("DELETE FROM daily_words WHERE learner_id = ? AND day = ?").run(learner.learner.id, today.day);
+    db().prepare("DELETE FROM daily_word_days WHERE learner_id = ? AND day = ?").run(learner.learner.id, today.day);
+    const baseline = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID() }, { now, config: unavailableConfig });
+    const baselineRows = rowsFor(baseline.sessionId);
+    db().exec("ROLLBACK TO baseline_without_daily");
+    db().exec("RELEASE baseline_without_daily");
+
+    const withoutSmart = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID() }, { now, config: unavailableConfig });
+    expect(rowsFor(withoutSmart.sessionId)).toEqual(baselineRows);
+  });
+
+  it("accepts a spoken sentence as the last answer and never makes the word active", async () => {
+    const { learner } = seedLearnerDay();
+    const daily = dailyIds(learner);
+    const { sessionId, rows } = await prepareLesson(learner);
+    expectLessonShape(rows, 3);
+    const lastWord = rows[7];
+    const state = () => db().prepare(`SELECT status, real_use_count, real_use_days FROM word_progress
+      WHERE learner_id = ? AND expression_id = ?`).get(learner.learner.id, lastWord.id);
+    const ownUses = () => db().prepare("SELECT COUNT(*) AS n FROM word_use_events WHERE learner_id = ?")
+      .get(learner.learner.id);
+    const before = { state: state(), ownUses: ownUses() };
+    expect(before.state).toMatchObject({ status: "ready", real_use_count: 0 });
+
+    // The quick tasks and the first two sentences are skipped with "I don't know".
+    for (let index = 0; index < 7; index += 1) {
+      const exercise = nextPracticeExercise(learner.learner.id, sessionId).exercise!;
+      const response = await answerRoute(post({ exerciseId: exercise.exerciseId, answer: "", usedHint: false, dontKnow: true }),
+        params(sessionId));
+      expect(response.status).toBe(200);
+    }
+    const last = nextPracticeExercise(learner.learner.id, sessionId).exercise!;
+    expect(last).toMatchObject({ taskType: "use_in_sentence", answerMode: "output" });
+    fetchMock.mockClear();
+    const spoken = `i used ${lastWord.word} when we talked about the plan`;
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ transcript: spoken, audioDurationMs: 1000 }), { status: 200 }));
+    const form = new FormData();
+    form.append("attemptId", last.exerciseId);
+    form.append("audio", new Blob([makeWav({ seconds: 1 }) as Uint8Array<ArrayBuffer>], { type: "audio/wav" }), "answer.wav");
+    const encoded = new Response(form);
+    const contentType = encoded.headers.get("content-type") ?? "";
+    const audioBody = new Uint8Array(await encoded.arrayBuffer());
+    const transcribed = await transcribeRoute(new Request("http://localhost/api/speech/transcribe", {
+      method: "POST",
+      body: audioBody,
+      headers: { "content-type": contentType, "content-length": String(audioBody.byteLength) },
+    }));
+    expect(transcribed.status).toBe(200);
+    const transcript = await responseJson<{ attemptId: string; text: string; durationSeconds: number }>(transcribed);
+    expect(transcript).toEqual({ attemptId: last.exerciseId, text: spoken, durationSeconds: 1 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockResolvedValueOnce(chatReply({
+      checks: [
+        { check: "Word used in correct sense", passed: true },
+        { check: "Part of speech correct", passed: true },
+        { check: "Grammar acceptable", passed: true },
+        { check: "Collocations and prepositions natural", passed: true },
+      ],
+      feedback: "The word fits the sentence.",
+      suggestedRewrite: `I used ${lastWord.word} when we talked about the plan.`,
+    }));
+    const body = await responseJson<{ answer: { correct: boolean; aiVerdict: string } }>(
+      await answerRoute(post({ exerciseId: last.exerciseId, answer: transcript.text, usedHint: false }), params(sessionId)),
+    );
+    expect(body.answer).toMatchObject({ correct: true, aiVerdict: "pass" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(db().prepare(`SELECT submitted_answer FROM practice_session_items
+      WHERE learner_id = ? AND session_id = ? AND id = ?`)
+      .get(learner.learner.id, sessionId, last.exerciseId)).toEqual({ submitted_answer: spoken });
+
+    expect(state()).toEqual(before.state);
+    expect(ownUses()).toEqual(before.ownUses);
+    expect(wordsOfTheDay(learner.learner).words.filter((word) => word.usedToday)).toEqual([]);
+    expect(daily).toContain(lastWord.id);
+  });
+
+  it("offers unused words of the day again after the learner answered the lesson", async () => {
+    const { learner } = seedLearnerDay();
+    const daily = dailyIds(learner);
+    const first = await prepareLesson(learner);
+    for (let index = 0; index < 8; index += 1) {
+      const exercise = nextPracticeExercise(learner.learner.id, first.sessionId).exercise!;
+      await answerRoute(post({ exerciseId: exercise.exerciseId, answer: "", usedHint: false, dontKnow: true }),
+        params(first.sessionId));
+    }
+    finishPracticeSession(learner.learner.id, first.sessionId);
+    // Keep the second round full with fresh engine words so this isolates
+    // whether the first lesson answer excluded still-unused daily words.
+    for (let index = 0; index < 8; index += 1) {
+      const text = `second-round-${index + 1}`;
+      const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `meaning of ${text}` });
+      seedEngineWord(learner.learner.id, expressionId, text, "ready", 4);
+    }
+
+    const second = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID() });
+    const secondRows = db().prepare(`SELECT expression_id AS id, task_type AS kind
+      FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
+      .all(learner.learner.id, second.sessionId) as Array<{ id: string; kind: string }>;
+    const secondOwnSentence = secondRows.filter((row) => row.kind === "use_in_sentence");
+    expect(secondRows).toHaveLength(8);
+    expect(secondOwnSentence).toHaveLength(3);
+    expect(new Set(secondOwnSentence.map((row) => row.id))).toEqual(new Set(daily));
   });
 });

@@ -6,10 +6,10 @@ vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersM
 import { POST as dictateRoute } from "@/app/api/speech/dictate/route";
 import { createByokSession } from "@/server/auth/byok";
 import { loadConfig } from "@/server/config";
-import { buildCleanupMessages, cleanDictationFinal, DICTATION_JSON_SCHEMA, parseCleanup } from "@/server/dictation/service";
+import { cleanDictationFinal, parseCleanup } from "@/server/dictation/service";
 import { DICTATION_CLEANUP_ROLE, PROOFREAD_ROLE } from "@/server/models/roles";
-import { estimateMaxCostMicros, textPrice } from "@/server/models/prices";
-import { chatReply, db, ENV, fetchMock, installApp, login, makeWav, sentBody, session } from "./helpers/app";
+import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
+import { chatReply, db, ENV, fetchMock, installApp, login, makeWav, seedExpression, sentBody, session } from "./helpers/app";
 import { TEST_BYOK_KEY } from "./helpers/budgeted-model-call";
 
 installApp();
@@ -44,6 +44,7 @@ const spoken = "um so we need to to move the meeting to friday you know";
 describe("POST /api/speech/dictate", () => {
   it("transcribes with Meta, tidies the text on the fast tier and stores no text", async () => {
     const { learner } = login();
+    seedExpression(learner.id, { text: "meeting" });
     fetchMock.mockResolvedValueOnce(asrReply(spoken));
     fetchMock.mockResolvedValueOnce(chatReply({ text: "So we need to move the meeting to Friday you know." }));
 
@@ -55,6 +56,7 @@ describe("POST /api/speech/dictate", () => {
       rawText: spoken,
       cleaned: true,
       durationSeconds: 2,
+      countedWords: [{ word: "meeting", useCount: 1 }],
     });
     expect(fetchMock.mock.calls[0][0]).toBe("https://meta.test/v1/asr/transcribe");
     const chat = sentBody(1);
@@ -67,6 +69,8 @@ describe("POST /api/speech/dictate", () => {
       { kind: "proofread", status: "settled" },
     ]);
     expect(JSON.stringify(db().prepare("SELECT * FROM usage_reservations").all())).not.toContain("meeting");
+    expect(JSON.stringify(db().prepare("SELECT * FROM word_use_events").all())).not.toContain(spoken);
+    expect(JSON.stringify(db().prepare("SELECT * FROM evidence_events").all())).not.toContain(spoken);
   });
 
   it("returns the raw transcript when the clean-up adds a word that was not spoken", async () => {
@@ -96,7 +100,7 @@ describe("POST /api/speech/dictate", () => {
 
     const body = DictationResponse.parse(await (await upload(makeWav({ seconds: 1 }))).json());
 
-    expect(body).toEqual({ text: "", rawText: "", cleaned: false, durationSeconds: 1 });
+    expect(body).toEqual({ text: "", rawText: "", cleaned: false, durationSeconds: 1, countedWords: [] });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -113,7 +117,7 @@ describe("POST /api/speech/dictate", () => {
 describe("dictation clean-up role", () => {
   it("stays on the fast tier with a bounded output budget", () => {
     expect(DICTATION_CLEANUP_ROLE.tier).toBe("fast");
-    expect(DICTATION_CLEANUP_ROLE.model).toBe("openai/gpt-oss-120b");
+    expect(DICTATION_CLEANUP_ROLE).not.toHaveProperty("model");
     expect(DICTATION_CLEANUP_ROLE.maxTokens).toBeGreaterThanOrEqual(2048);
     expect(DICTATION_CLEANUP_ROLE.maxTokens).toBeLessThanOrEqual(PROOFREAD_ROLE.maxTokens);
   });
@@ -181,9 +185,10 @@ describe("parseCleanup", () => {
 });
 
 describe("final dictation cleanup routing", () => {
-  it("does not reserve or call a configured Spark fast route for hosted cleanup", async () => {
+  it("runs cleanup on the selected Writing model for hosted access", async () => {
     const { learner } = login();
-    const config = loadConfig({ ...ENV, OPENROUTER_FAST_MODEL: "meta/muse-spark-1.3" });
+    const config = loadConfig({ ...ENV, OPENROUTER_FAST_MODEL: "openai/gpt-oss-120b" });
+    fetchMock.mockResolvedValueOnce(chatReply({ text: "We do not ship today." }));
 
     const cleaned = await cleanDictationFinal(
       learner.id,
@@ -192,38 +197,60 @@ describe("final dictation cleanup routing", () => {
       { config, db: db(), now: new Date() },
     );
 
-    expect(cleaned).toBeNull();
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(db().prepare("SELECT * FROM usage_reservations WHERE learner_id = ?").all(learner.id)).toEqual([]);
+    expect(cleaned).toBe("We do not ship today.");
+    expect(sentBody().model).toBe("openai/gpt-oss-120b");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(db().prepare("SELECT role, status FROM usage_reservations WHERE learner_id = ?").get(learner.id))
+      .toEqual({ role: "dictation_cleanup", status: "settled" });
   });
 
-  it("uses gpt-oss and reserves its full output bound for BYOK even when hosted fast is overridden", async () => {
+  it("skips hosted cleanup when the configured model is Practice-only Spark", async () => {
+    const { learner } = login();
+    const config = loadConfig({ ...ENV, OPENROUTER_FAST_MODEL: "meta/muse-spark-1.3" });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const cleaned = await cleanDictationFinal(
+        learner.id,
+        "We do not ship today",
+        { provider: "meta" },
+        { config, db: db(), now: new Date() },
+      );
+      expect(cleaned).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(db().prepare("SELECT role, status FROM usage_reservations WHERE learner_id = ?").get(learner.id))
+        .toEqual({ role: "dictation_cleanup", status: "settled" });
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it("uses the selected Writing model for BYOK cleanup with no required price", async () => {
     const { learner } = createByokSession({ db: db() });
     const config = loadConfig({ ...ENV, OPENROUTER_FAST_MODEL: "meta/muse-spark-1.3" });
     const transcript = "um hello";
+    const preferences = defaultModelPreferences();
+    preferences.tasks.writing.primary = { provider: "groq", model: "openai/gpt-oss-20b" };
+    saveModelPreferences(learner.id, preferences, { db: db() });
     fetchMock.mockResolvedValueOnce(chatReply({ text: "Hello." }));
 
     const cleaned = await cleanDictationFinal(
       learner.id,
       transcript,
-      { provider: "openrouter", apiKey: TEST_BYOK_KEY },
+      {
+        provider: "openrouter",
+        apiKey: TEST_BYOK_KEY,
+        connections: { openrouter: TEST_BYOK_KEY, groq: "groq-test-credential-123456789" },
+        learnerId: learner.id,
+      },
       { config, db: db(), now: new Date() },
     );
 
     expect(cleaned).toBe("Hello.");
-    expect(sentBody().model).toBe("openai/gpt-oss-120b");
+    expect(sentBody().model).toBe("openai/gpt-oss-20b");
     expect(sentBody().max_tokens).toBe(2048);
-    const messages = buildCleanupMessages(transcript);
-    const inputChars = messages.reduce((total, message) => total + message.content.length, 0) +
-      JSON.stringify(DICTATION_JSON_SCHEMA).length;
-    const maxCost = estimateMaxCostMicros(
-      DICTATION_CLEANUP_ROLE.model,
-      inputChars,
-      DICTATION_CLEANUP_ROLE.maxTokens,
-      textPrice(DICTATION_CLEANUP_ROLE.model),
-    );
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.groq.com/openai/v1/chat/completions");
     expect(
       db().prepare("SELECT role, max_cost_micros, status FROM usage_reservations WHERE learner_id = ?").get(learner.id),
-    ).toEqual({ role: "dictation_cleanup", max_cost_micros: maxCost, status: "settled" });
+    ).toEqual({ role: "dictation_cleanup", max_cost_micros: 0, status: "settled" });
   });
 });

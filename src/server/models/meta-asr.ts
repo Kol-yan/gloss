@@ -5,7 +5,6 @@
 import { getConfig, type AppConfig } from "../config";
 import { sendProviderRequest } from "../budget/provider-request";
 import { ModelNotConfiguredError, ModelOutputError } from "./errors";
-import { asrPrice } from "./prices";
 
 export const ASR_TIMEOUT_MS = 30_000;
 
@@ -27,6 +26,8 @@ export interface MetaTranscribeResult {
 export interface MetaTranscribeOptions {
   config?: AppConfig;
   timeoutMs?: number;
+  apiKey?: string;
+  baseUrl?: string;
 }
 
 export async function metaTranscribe(
@@ -34,11 +35,9 @@ export async function metaTranscribe(
   options: MetaTranscribeOptions = {},
 ): Promise<MetaTranscribeResult> {
   const config = options.config ?? getConfig();
-  const { apiKey, baseUrl } = config.meta;
+  const apiKey = options.apiKey ?? config.meta.apiKey;
+  const baseUrl = options.baseUrl ?? config.meta.baseUrl;
   if (!apiKey) throw new ModelNotConfiguredError();
-  // No price, no call.
-  asrPrice(input.model);
-
   // PUSH_TO_TALK returns the whole transcript in `transcript`. The language
   // bias is a hint for English; it does not force the language.
   const settings = {

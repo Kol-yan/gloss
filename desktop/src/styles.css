@@ -769,6 +769,21 @@ button.icon:hover:not(:disabled) {
   white-space: nowrap;
 }
 
+.island-own-uses {
+  max-height: 2.5rem;
+  overflow: hidden;
+  color: var(--success);
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.island-own-uses:not([hidden]) {
+  display: block;
+}
+
 .dictation-island[data-phase="error"] .island-status {
   color: var(--error);
 }
@@ -860,6 +875,11 @@ button.icon:hover:not(:disabled) {
 
   .island-transcript {
     scroll-behavior: auto;
+  }
+
+  .island-own-uses {
+    animation: none;
+    transition: none;
   }
 }
 

@@ -83,19 +83,20 @@ the daily cap and a guest-enrollment burst alert; the token is never logged.
 Notification errors do not change request results. `npm run spend:report` prints charged daily and period
 spend by role plus guest counts.
 
-BYOK reservations have no Gloss daily usage quotas and do not count toward the
+BYOK reservations have no gloss daily usage quotas and do not count toward the
 operator's daily or period dollar ceilings. The global kill switch,
-request-size and per-call cost bounds still apply. They are additionally limited to
-six reservations per minute and two pending calls per learner. Quota responses
-mark BYOK as `unlimited`; the web UI hides usage counters. Numeric quota fields
-remain parseable by older clients and do not impose a server-side BYOK limit. Each ledger row
-records its immutable funding source, so hosted and visitor costs stay separate.
+request-size limits, role deadlines and one-fallback limit still apply. Calls
+are capped at two active requests per provider connection; there is no BYOK
+per-minute reservation cap. Quota responses mark BYOK as `unlimited`; the web
+UI hides the old usage counters. Numeric quota fields remain parseable by older
+clients and do not impose a server-side BYOK limit. Each ledger row records its
+immutable funding source, so hosted and visitor costs stay separate.
 
-The visitor's OpenRouter key is stored in their browser and sent transiently in
-`X-Gloss-Provider-Key` for model requests. It is never stored in the database,
-returned by an API, or written to application logs. Forgetting it preserves the
-workspace and disables model calls until a key is entered again. A missing key
-never falls back to the operator's credentials. Unexpected exceptions are logged
+Provider keys remain in the browser and are sent in transient request headers
+for the matching provider connection. They are never stored in the database,
+returned by an API, or written to application logs. Forgetting a key preserves
+the workspace and disables calls that need that connection. A missing key never
+falls back to the operator's credentials. Unexpected exceptions are logged
 without their message or stack, which could contain sensitive data.
 
 ## Data model (stage 1)
@@ -127,6 +128,8 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" 
 | `POST /api/detect` | Classify changed sentences for correction, clarity and word choice |
 | `POST /api/proofread` | Cloud proofreading of the current text |
 | `POST /api/learning` | On-request opportunities to use saved expressions |
+| `GET /api/learning/journal` | Download the authenticated learner's learning journal as JSON |
+| `POST /api/learning/journal` | Merge a bounded JSON journal file into the authenticated learner's journal |
 | `POST /api/expressions/writing` | Record deterministic, unassisted real-writing matches |
 | `POST /api/onboarding/level` | Store the CEFR level chosen on the Level step |
 | `GET /api/onboarding/word-check` | The Word check round with its served answers and the stored level |
@@ -139,17 +142,23 @@ Request and response schemas are in `src/shared/contracts.ts`. Errors use `{ err
 
 ## Models
 
-Text jobs run on one of two tiers. A role (a kind of job) fixes its tier, an
-explicit `max_tokens` and a price used for the cost upper bound. Chat roles reserve 4096 output tokens, including reasoning; detection,
-learning proposals and dictation cleanup reserve 2048. The input reservation uses a
-conservative UTF-8 byte bound rather than an average English token ratio. A
-model without a known price is never called. There is no automatic fallback to
-another provider or tier: a job whose tier cannot be served is refused.
+Text calls use one OpenAI-compatible adapter for the existing Meta and
+OpenRouter paths and enabled compatible providers. A role fixes its output
+token cap, input cap and time limit. Hosted calls still require a locally known
+price and retain their cost reservation. BYOK calls do not require a pinned
+model or recorded price; their provider cost is reported when available and is
+otherwise labelled unknown. BYOK task preferences live per learner and contain
+primary and optional fallback model choices for Dictation, Writing and Practice.
+Roles map to a default task and one role may override that mapping. Provider and
+model facts come from the verified catalog. Gemini uses the shared
+OpenAI-compatible adapter at Google's documented endpoint; its usage format and
+prices remain unknown until verified.
 
-| Tier | Hosted-funded | Visitor (BYOK, OpenRouter) | Reasoning |
-|---|---|---|---|
-| fast | OpenRouter with the operator's `OPENROUTER_API_KEY`; model or preset from `OPENROUTER_FAST_MODEL`, default `openai/gpt-oss-120b` | `openai/gpt-oss-120b` | low |
-| smart | Meta Muse Spark directly | `meta/muse-spark-1.3` | the role's setting |
+| Task | Hosted-funded | BYOK selection |
+|---|---|---|
+| Dictation | Existing Meta/OpenRouter speech path | Per-learner primary and optional fallback choice; speech adapters remain on the existing path |
+| Writing | Operator's configured fast route | Per-learner primary and optional fallback choice |
+| Practice | Meta's configured smart route | Per-learner primary and optional fallback choice |
 
 | Role | Tier |
 |---|---|
@@ -161,17 +170,66 @@ another provider or tier: a job whose tier cannot be served is refused.
 | Practice quality checks | fast (2048 output tokens, detect quota) |
 | Practice translations | fast (2048 output tokens, detect quota) |
 | Evaluation of learner answers | smart |
-| Dictation clean-up | fast (`openai/gpt-oss-120b`, 2048 output tokens) |
+| Dictation clean-up | Writing task (2048 output tokens) |
 | Speech-to-text | Meta Muse Voice Transcribe (`meta/muse-voice-transcribe-1.0` for visitors) |
 
 The fast tier asks OpenRouter for strict `json_schema` output, low reasoning,
-an explicit `max_tokens`, supported parameters and usage accounting. Hosted-funded
-routes must use a known model from the price table. Opaque presets and unknown
-model IDs are refused because they cannot demonstrate a worst-case bound.
-Configured prices cannot lower the table's bound. OpenRouter routing uses maximum
-provider prices; a missing hosted key refuses the role without a fallback.
-A positive reported `usage.cost` settles the reservation; missing or zero cost
-retains the full reservation, including its safety margin.
+an explicit `max_tokens` and supported parameters. OpenRouter includes usage
+automatically; its deprecated `usage.include` parameter has no effect. Hosted-funded
+routes must use a known model from the reservation price table. Opaque presets and
+unknown model IDs are refused because they cannot demonstrate a worst-case bound.
+Configured prices cannot lower the table's bound. BYOK uses fixed provider
+addresses from the catalog; a key is sent only to its own connection. A fallback
+is attempted at most once and only for a documented credits or quota answer.
+Generic throttling answers do not trigger fallback: a 429 is eligible only when
+the provider's documented response distinguishes exhausted quota (Gemini
+`quota_exceeded`, or Groq's zero remaining daily-request header). Ordinary
+errors, timeouts, Meta billing setup errors and OpenRouter's
+`weight_exceeds_budget` answer do not trigger fallback. Writing roles remain on
+models eligible for Writing even when a role override selects the Practice
+task. The original speech path remains available; no speech provider is added
+by this change.
+
+## Usage and cost accounting
+
+`src/server/usage/index.ts` is the pure provider-usage boundary. It maps
+OpenAI-compatible, OpenRouter and mock responses; Messages-style responses; and
+Gemini `usageMetadata` into disjoint input and output parts. For OpenAI-compatible
+responses, cached and cache-write tokens are subsets of `prompt_tokens`, and
+reasoning tokens are a subset of `completion_tokens`. Messages-style `input_tokens`,
+cache reads and cache writes are separate buckets; thinking tokens split the
+inclusive `output_tokens`. Gemini cached content is a subset of `promptTokenCount`,
+tool-use prompt tokens are additional input, and thoughts are additional output.
+The mock provider uses estimated prompt counts and a fixed completion count.
+
+Prices for per-response estimates live in `src/server/usage/prices.ts`. Each rate
+has a unit, source URL, checked date and `known`, `estimated` or `unknown` status.
+Rates are integer micro-dollars per million tokens; audio rates are micro-dollars
+per second. An undocumented rate is `null` with status `unknown`, never zero. A
+computed cost is unknown when a used bucket has no rate. OpenRouter list prices are
+estimates because routing can select a different upstream provider. Meta's
+published fresh-input, cache-read and output rates are known; its cache-write rate
+is unknown and reasoning uses the output rate as an estimate.
+
+Cost is the sum of each disjoint token bucket times its rate, rounded upward once
+to a whole micro-dollar. Audio rates include their billing rule. Meta Muse Voice
+Transcribe rounds reported duration down to whole seconds before applying its
+50 micro-USD/second rate ($0.18 per hour); the request reservation still rounds
+duration up and applies the existing safety margin. Exact decimal conversion is
+used for provider-reported USD amounts. If a response
+has both a reported and a computed amount, the normalized record keeps both and
+uses the reported amount as `costMicros`. It stores signed difference as
+`reportedCostMicros - computedCostMicros`; the ratio divides by computed cost, and
+`costMismatch` is true only when the absolute ratio is greater than 1% (strictly).
+If computed cost is zero, any nonzero reported amount is a mismatch and the ratio
+is null.
+
+The budget ledger keeps its existing fail-safe: only a positive provider-reported
+cost lowers the reservation; missing or zero reports retain the full reservation.
+The computed amount and mismatch flag stay in the normalized usage record for
+comparison. Reservation limits, safety margins and ledger semantics are defined
+by `src/server/models/prices.ts` and `src/server/budget/` and are independent of
+the per-response estimate table.
 
 Successful proofreading rows also retain OpenRouter's returned serving provider
 and the settled cost in micro-dollars. The audit log records provider, model,
@@ -184,11 +242,16 @@ For end-to-end tests only, `GLOSSY_MODEL_MOCK=true` replaces the network call in
 (`src/server/models/mock-provider.ts`). Routing, reservations, parsing and error
 handling still run. It is off by default.
 
-BYOK uses OpenRouter with the visitor's key for both tiers and batch
-transcription. Speech requests use JSON `input_audio` with base64 WAV data. The
-adapters request providers that deny data collection; this routing preference
-is not a claim of independently verified zero retention. There is no fallback
-to operator-funded access when a visitor request fails.
+BYOK task preferences choose the provider and model for each task, using only
+that learner's transient provider connections. Active-call caps are scoped to
+the learner's provider key; the database stores only a one-way connection
+fingerprint, never the key. The existing OpenRouter batch
+transcription route sends JSON `input_audio` with base64 WAV data; Meta keeps
+its existing batch and realtime speech paths. Speech adapters remain limited
+to those existing routes. The adapters request providers that deny data
+collection; this routing preference is not a claim of independently verified
+zero retention. A failed visitor request never falls back to operator-funded
+access.
 
 ## Realtime dictation
 
@@ -453,6 +516,20 @@ one word. Two consecutive errors step the status down. Reactions can move a
 word to Ready, hide it, or step its rung down. Hinted answers can change the
 practice status but do not earn productive credit or independent-use evidence.
 
+**Words of the day.** `GET /api/words/today` returns three words for the current
+UTC day, the engine's reason for each choice, and whether each word has been
+used today. The selected IDs and reasons are persisted once per learner and
+day, including an empty selection, so repeat requests do not reshuffle that
+day's list. Choice settings live together in
+`src/server/learning/priority/settings.ts`; defaults prioritize saved words,
+then Word Check words, then starter words, while frequency, familiarity,
+personal relevance, recent use and progress affect ordering or eligibility.
+These values are implementation defaults, not learner-facing or owner-approved
+weights. Own-use evidence is written to `word_use_events` with only learner,
+word, document and event metadata. The extension detects unassisted typed input
+locally and sends IDs only; pasted text and text inserted by a gloss suggestion
+are excluded. The field contents are never sent to the words-of-the-day route.
+
 **Word Check choice.** A round of up to 24 entries uses the learner's current
 level estimate, or the selected starting level before any answers exist. Within
 each level it orders by frequency band, then rotates internal queues based on
@@ -532,6 +609,47 @@ and the session item atomically. A later reaction annotates that answer event
 without adding another answer or productive credit. The current exercise pool
 serves rungs 1-4; words at engine rungs 5-6 receive rung-4 recall, and the event
 records the exercise actually served.
+
+## Learning event journal and file transfer
+
+`db/migrations/0027_learning_event_journal.sql` gives each installation a
+random 128-bit device ID in `settings` and assigns it a monotonically increasing
+sequence. A journal event is identified by `device_id:device_seq`; the unique
+constraint is the device and sequence pair. Events are replayed by UTC event
+time, device ID, then device sequence so imports can arrive in any order. The
+migration backfills existing event sources in a stable order and records a
+replayable state seed for each existing progress row. `learning_word_identity`
+keeps each learner's word ID, display text and normalized key outside the
+transferable journal so a removed `word_progress` cache row can be restored,
+including for starter words without a saved expression.
+
+SQL triggers journal own-use evidence, practice answers and reactions, hidden
+words, saved-word add/edit metadata, daily words and familiarity changes. A
+reaction records whether it was part of the answer or added later, preserving
+the original practice transition during replay. Level selection, Word Check
+answers, real-use checkpoints and first scheduler introductions are recorded
+in their application transactions. Event payloads contain IDs and learning
+metadata only: they do not contain word text, example sentences, dictated or
+typed text, or provider keys.
+
+`src/server/learning/events.ts` validates event envelopes and payloads, reduces
+replayable events with the existing `rules.ts` transitions, and rebuilds
+`word_progress` as a cache, inserting missing rows from the journal and local
+word identity table without adding another seed event. Imports merge by event
+ID, reject conflicting duplicates, advance the local sequence if an imported
+event belongs to this device, then rebuild progress when new events were added.
+`src/server/learning/journal.ts` combines local source rows with imported
+own-use and practice-answer events that have no local projection, so ordinary
+engine reads keep their activation counts and success streaks. The authenticated
+`GET /api/learning/journal` route downloads JSON; `POST` accepts at most 8 MiB.
+Exports and local CLI file reads/writes use the same 8 MiB bound, and journals
+are limited to 50,000 events. `npm run learning:journal -- export|import
+--learner <id> --file <path>` provides the local developer command. This is file
+transfer only; there is no automatic sync or export screen.
+
+The 30-session priority simulation compares the rebuilt progress fields with
+`word_progress`; the journal reducer also has order, duplicate and interleaved
+device coverage. `word_progress` remains the runtime state cache in this wave.
 
 ## Onboarding: level and Word check
 

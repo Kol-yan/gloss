@@ -21,6 +21,7 @@ const IRREGULAR = [
   ["give", "gives", "giving", "gave", "given"],
 ] as const;
 const FIXED = new Set(["a", "an", "the", "to", "of", "off", "on", "in", "at", "by", "for", "with", "as", "and", "or", "is", "was", "has", "this", "it"]);
+const NON_COMPOSITIONAL_LY_ADVERBS = new Set(["early", "hardly", "barely"]);
 
 function tokens(text: string) {
   return [...text.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}]+)*/gu)];
@@ -49,6 +50,15 @@ function forms(word: string): Set<string> {
     result.add(stem);
     result.add(stem + "e");
     if (/(.)\1$/.test(stem)) result.add(stem.slice(0, -1));
+  }
+  // A learned adjective can also appear as its common -ly adverb, such as
+  // "reluctant" in "reluctantly". Keep matching on whole tokens.
+  if (/ly$/.test(word) && word.length > 4 && !NON_COMPOSITIONAL_LY_ADVERBS.has(word)) {
+    const adverbBase = word.slice(0, -2);
+    result.add(adverbBase);
+    if (adverbBase.endsWith("i")) result.add(adverbBase.slice(0, -1) + "y");
+    result.add(adverbBase + "le");
+    if (adverbBase.endsWith("u")) result.add(adverbBase + "e");
   }
   const stem = word;
   result.add(stem + "s");

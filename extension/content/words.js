@@ -9,6 +9,7 @@
   const MAX_WORDS = 5000;
   const MAX_WORD_LENGTH = 80;
   const MAX_TOKENS = 12;
+  const MAX_CAPTURE_SENTENCE_LENGTH = 200;
 
   // Text inside these elements is not prose a learner reads: scripts, styles,
   // form controls, code and embedded documents.
@@ -89,5 +90,142 @@
     return matches;
   }
 
-  globalThis.glossWords = Object.freeze({ buildWordMatcher, findWordMatches, isSkippedTag });
+  function normalizeCaptureText(text) {
+    return typeof text === "string" ? text.normalize("NFC").replace(/\s+/gu, " ") : "";
+  }
+
+  function sentenceAroundSelection(text, start, end) {
+    if (typeof text !== "string" || !Number.isInteger(start) || !Number.isInteger(end)
+      || start < 0 || end <= start || end > text.length || typeof Intl.Segmenter !== "function") return null;
+    try {
+      for (const segment of new Intl.Segmenter("en", { granularity: "sentence" }).segment(text)) {
+        const segmentEnd = segment.index + segment.segment.length;
+        if (start < segment.index || end > segmentEnd) continue;
+        const sentence = segment.segment.trim();
+        return sentence && sentence.length <= MAX_CAPTURE_SENTENCE_LENGTH ? sentence : null;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  const SENTENCE_BLOCK_TAGS = new Set([
+    "P", "LI", "BLOCKQUOTE", "DD", "DT", "H1", "H2", "H3", "H4", "H5", "H6", "DIV", "SECTION", "ARTICLE",
+  ]);
+
+  function sentenceBlock(node) {
+    let element = node?.nodeType === 1 ? node : node?.parentElement;
+    while (element && element !== document.body && element !== document.documentElement) {
+      if (SENTENCE_BLOCK_TAGS.has(element.tagName)) return element;
+      element = element.parentElement;
+    }
+    return null;
+  }
+
+  function editableHost(node) {
+    let element = node?.nodeType === 1 ? node : node?.parentElement;
+    while (element) {
+      if (element.hasAttribute?.("contenteditable")) return element.isContentEditable ? element : false;
+      element = element.parentElement;
+    }
+    return null;
+  }
+
+  function hiddenElement(element) {
+    if (element.hidden || element.getAttribute("aria-hidden") === "true") return true;
+    try {
+      const style = globalThis.getComputedStyle?.(element);
+      return style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse";
+    } catch {
+      return true;
+    }
+  }
+
+  function selectionTextAndOffsets(block, range) {
+    if (hiddenElement(block)) return null;
+    let text = "";
+    let start = null;
+    let end = null;
+
+    function visit(node) {
+      if (node.nodeType === 3) {
+        if (node === range.startContainer) start = text.length + range.startOffset;
+        if (node === range.endContainer) end = text.length + range.endOffset;
+        text += node.nodeValue ?? "";
+        return;
+      }
+      if (node.nodeType !== 1) return;
+
+      const element = node;
+      if (element !== block && hiddenElement(element)) return;
+      if (element.tagName === "BR") {
+        text += "\n";
+        return;
+      }
+
+      for (let index = 0; index <= element.childNodes.length; index += 1) {
+        if (element === range.startContainer && index === range.startOffset) start = text.length;
+        if (element === range.endContainer && index === range.endOffset) end = text.length;
+        if (index < element.childNodes.length) visit(element.childNodes[index]);
+      }
+    }
+
+    visit(block);
+    if (start === null || end === null || end <= start) return null;
+    return { text, start, end };
+  }
+
+  function sentenceForSelection(expectedText) {
+    try {
+      const expected = normalizeCaptureText(expectedText);
+      if (!expected.trim()) return null;
+
+      const active = document.activeElement;
+      if (active?.tagName === "INPUT" || active?.tagName === "TEXTAREA") {
+        if (active.tagName === "INPUT" && !["text", "search", "email", "url", "tel"].includes(active.type)) return null;
+        const start = active.selectionStart;
+        const end = active.selectionEnd;
+        if (typeof start !== "number" || typeof end !== "number"
+          || normalizeCaptureText(active.value.slice(start, end)) !== expected) return null;
+        return sentenceAroundSelection(active.value, start, end);
+      }
+
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
+      const range = selection.getRangeAt(0);
+      if (normalizeCaptureText(selection.toString()) !== expected) return null;
+      const startBlock = sentenceBlock(range.startContainer);
+      const endBlock = sentenceBlock(range.endContainer);
+      if (!startBlock || startBlock !== endBlock) return null;
+      const startHost = editableHost(range.startContainer);
+      const endHost = editableHost(range.endContainer);
+      if (startHost === false || endHost === false || startHost !== endHost) return null;
+
+      const selectedText = selectionTextAndOffsets(startBlock, range);
+      if (!selectedText || normalizeCaptureText(selectedText.text.slice(selectedText.start, selectedText.end)) !== expected) return null;
+      const text = normalizeCaptureText(selectedText.text);
+      const start = normalizeCaptureText(selectedText.text.slice(0, selectedText.start)).length;
+      const end = normalizeCaptureText(selectedText.text.slice(0, selectedText.end)).length;
+      if (text.slice(start, end) !== expected) return null;
+      return sentenceAroundSelection(text, start, end);
+    } catch {
+      return null;
+    }
+  }
+
+  const extension = globalThis.browser ?? globalThis.chrome;
+  extension?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
+    if (sender?.id !== extension.runtime.id || message?.type !== "capture-sentence") return false;
+    sendResponse({ sentence: sentenceForSelection(message.selectionText) });
+    return false;
+  });
+
+  globalThis.glossWords = Object.freeze({
+    buildWordMatcher,
+    findWordMatches,
+    isSkippedTag,
+    sentenceAroundSelection,
+    sentenceForSelection,
+  });
 })();

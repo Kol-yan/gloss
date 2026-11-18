@@ -20,7 +20,6 @@ import {
   AiDisabledError,
   BudgetExhaustedError,
   QuotaExceededError,
-  RateLimitedError,
   UnauthorizedError,
 } from "../errors";
 import { newId } from "../ids";
@@ -114,8 +113,6 @@ export function reserve(input: ReserveInput, deps: BudgetDeps = {}): ReserveResu
       const used = unitsUsed(db, input.learnerId, input.kind, start, end);
       if (safeAdd(used, input.units) > limit) throw new QuotaExceededError(input.kind, used, limit);
     }
-    if (!hosted) enforceVisitorRate(db, input.learnerId, now);
-
     // Owner funding expiry and all-time period cap apply to hosted only.
     // BYOK callers pay their own provider and bypass dollar ceilings.
     const periodCeiling = readPeriodCeiling(config);
@@ -181,17 +178,6 @@ export function reserve(input: ReserveInput, deps: BudgetDeps = {}): ReserveResu
     });
   }
   return result;
-}
-
-// Visitors pay their own provider, but still share this server's capacity.
-function enforceVisitorRate(db: DatabaseSync, learnerId: string, now: Date): void {
-  const minute = new Date(now.getTime() - 60_000).toISOString();
-  const counts = db.prepare(
-    `SELECT SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) AS recent,
-            SUM(CASE WHEN status = 'reserved' THEN 1 ELSE 0 END) AS active
-     FROM usage_reservations WHERE learner_id = ?`,
-  ).get(minute, learnerId);
-  if (Number(counts?.recent ?? 0) >= 6 || Number(counts?.active ?? 0) >= 2) throw new RateLimitedError();
 }
 
 // A reservation still 'reserved' after two minutes belongs to a call whose
@@ -263,7 +249,9 @@ export function recordProviderReportedCost(
     );
     // An invoice outside the validated bound invalidates the price assumption.
     // Keep the real charge and stop further calls until the operator investigates.
-    if (costMicros > Number(row.max_cost_micros)) setAiEnabled(false, { db: tx });
+    if (row.funding_source === "hosted" && costMicros > Number(row.max_cost_micros)) {
+      setAiEnabled(false, { db: tx });
+    }
     return toReservation(findReservation(tx, reservationId));
   }, db);
   const config = deps.config ?? getConfig();

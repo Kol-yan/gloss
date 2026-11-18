@@ -34,6 +34,8 @@ describe("openDatabase", () => {
         "attempts",
         "budget_dispatches",
         "check_runs",
+        "daily_word_days",
+        "daily_words",
         "detect_runs",
         "evaluations",
         "evidence_events",
@@ -41,7 +43,11 @@ describe("openDatabase", () => {
         "guest_enrollments",
         "invites",
         "invite_redemptions",
+        "learner_model_preferences",
         "learners",
+        "learning_events",
+        "learning_word_identity",
+        "model_usage_daily",
         "practice_task_requests",
         "practice_tasks",
         "practice_word_progress",
@@ -61,6 +67,7 @@ describe("openDatabase", () => {
         "suggestions",
         "usage_reservations",
         "word_check_entries",
+        "word_use_events",
         "word_practice_events",
         "word_progress",
       ].sort(),
@@ -94,6 +101,10 @@ describe("openDatabase", () => {
       "0022_practice_output_claims.sql",
       "0023_practice_translations.sql",
       "0024_capture_sentence.sql",
+      "0025_words_of_the_day.sql",
+      "0026_spoken_word_use.sql",
+      "0027_learning_event_journal.sql",
+      "0028_model_preferences.sql",
     ]);
     const again = openDatabase(temp.path);
     expect(migrate(again)).toEqual([]);
@@ -117,6 +128,10 @@ describe("openDatabase", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
+        "0026_spoken_word_use.sql",
+        "0027_learning_event_journal.sql",
+        "0028_model_preferences.sql",
       ]);
       expect(db.prepare("SELECT * FROM guest_enrollments").get()).toEqual({
         id: "old-guest", ip_hash: "network-hash", created_at: "2026-11-04T12:00:00.000Z", source: "web",
@@ -178,8 +193,16 @@ describe("openDatabase", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
+        "0026_spoken_word_use.sql",
+        "0027_learning_event_journal.sql",
+        "0028_model_preferences.sql",
       ]);
-      expect(db.prepare("SELECT * FROM evidence_events WHERE id = 'old'").get()).toEqual({ ...before, document_id: null });
+      const preserved = db.prepare("SELECT * FROM evidence_events WHERE id = 'old'").get() as Record<string, unknown>;
+      expect(preserved).toMatchObject({ ...before as object, document_id: null });
+      expect(preserved.learning_event_id).toBe(`${preserved.device_id}:${preserved.device_seq}`);
+      expect(preserved.device_id).toMatch(/^[0-9a-f]{32}$/);
+      expect(Number(preserved.device_seq)).toBeGreaterThan(0);
       db.exec(`INSERT INTO evidence_events (id, learner_id, expression_id, kind, document_id, created_at)
         VALUES ('independent', 'writer', 'expression', 'independent_writing', 'document', '2026-11-03')`);
       expect(() => db.exec(`INSERT INTO evidence_events (id, learner_id, expression_id, kind, document_id, verdict, created_at)
@@ -243,6 +266,10 @@ describe("openDatabase", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
+        "0026_spoken_word_use.sql",
+        "0027_learning_event_journal.sql",
+        "0028_model_preferences.sql",
       ]);
       const learnerColumnsAfter = db.prepare("PRAGMA table_info(learners)").all() as { name: string }[];
       expect(learnerColumnsAfter.slice(0, learnerColumnsBefore.length)).toEqual(learnerColumnsBefore);
@@ -271,7 +298,21 @@ describe("openDatabase", () => {
       expect(db.prepare("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
       expect(db.prepare("PRAGMA legacy_alter_table").get()).toEqual({ legacy_alter_table: 0 });
       expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all())
-        .toEqual([{ name: "learners_funding_immutable" }, { name: "reservations_funding_immutable" }]);
+        .toEqual([
+          { name: "daily_words_learning_journal_insert" },
+          { name: "evidence_events_learning_journal_insert" },
+          { name: "expressions_learning_journal_add" },
+          { name: "expressions_learning_journal_edit" },
+          { name: "learners_funding_immutable" },
+          { name: "practice_word_familiarity_learning_journal_insert" },
+          { name: "reservations_funding_immutable" },
+          { name: "word_practice_events_learning_journal_insert" },
+          { name: "word_practice_events_learning_journal_reaction" },
+          { name: "word_progress_learning_identity_insert" },
+          { name: "word_progress_learning_identity_update" },
+          { name: "word_progress_learning_journal_seed" },
+          { name: "word_use_events_learning_journal_insert" },
+        ]);
 
       db.prepare("INSERT INTO learners (id, display_name, quota_profile, created_at) VALUES ('guest', 'Guest', 'guest', ?)")
         .run(now);
@@ -346,6 +387,10 @@ describe("openDatabase", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
+        "0026_spoken_word_use.sql",
+        "0027_learning_event_journal.sql",
+        "0028_model_preferences.sql",
       ]);
 
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'run-old'").get() as Record<string, unknown>;
@@ -449,6 +494,10 @@ describe("openDatabase", () => {
         "0022_practice_output_claims.sql",
         "0023_practice_translations.sql",
         "0024_capture_sentence.sql",
+        "0025_words_of_the_day.sql",
+        "0026_spoken_word_use.sql",
+        "0027_learning_event_journal.sql",
+        "0028_model_preferences.sql",
       ]);
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'pre-routing-run'").get() as Record<string, unknown>;
       expect(row).toMatchObject({
@@ -558,6 +607,7 @@ describe("immediate", () => {
   it("commits on success and rolls back on error", () => {
     temp = createTempDb();
     const db = temp.db;
+    db.exec("DELETE FROM settings");
     immediate((tx) => tx.exec("INSERT INTO settings (key, value) VALUES ('a', '1')"), db);
     expect(() =>
       immediate((tx) => {
@@ -572,6 +622,7 @@ describe("immediate", () => {
   it("joins an open transaction instead of nesting", () => {
     temp = createTempDb();
     const db = temp.db;
+    db.exec("DELETE FROM settings");
     expect(() =>
       immediate(() => {
         immediate((tx) => tx.exec("INSERT INTO settings (key, value) VALUES ('x', '1')"), db);
@@ -584,6 +635,7 @@ describe("immediate", () => {
   it("refuses an async callback and rolls back", () => {
     temp = createTempDb();
     const db = temp.db;
+    db.exec("DELETE FROM settings");
     expect(() =>
       immediate(async (tx) => {
         tx.exec("INSERT INTO settings (key, value) VALUES ('y', '1')");

@@ -499,12 +499,26 @@ export function takeSpeechEvidence(
   learner: Learner,
   fingerprint: string,
 ): { rawText: string; documentId: string } | null {
+  const evidence = peekSpeechEvidence(sessionId, learner, fingerprint);
+  if (!evidence) return null;
+  const state = getRegistry().byId.get(sessionId);
+  if (!state || state.learnerId !== learner.id || state.sessionFingerprint !== fingerprint || state.status !== "final") return null;
+  state.evidenceText = null;
+  return evidence;
+}
+
+// Read the final transcript for synchronous response decoration without
+// consuming the deferred evidence slot. Cancellation can still revoke the
+// journal write until the after-response callback takes it.
+export function peekSpeechEvidence(
+  sessionId: string,
+  learner: Learner,
+  fingerprint: string,
+): { rawText: string; documentId: string } | null {
   const state = getRegistry().byId.get(sessionId);
   if (!state || state.learnerId !== learner.id || state.sessionFingerprint !== fingerprint) return null;
   if (state.status !== "final" || !state.evidenceText) return null;
-  const rawText = state.evidenceText;
-  state.evidenceText = null;
-  return { rawText, documentId: `speech:${state.recordingId}` };
+  return { rawText: state.evidenceText, documentId: `speech:${state.recordingId}` };
 }
 
 export function installSpeechStreamTestRuntime(options: {
@@ -733,6 +747,7 @@ async function emitFinalTranscript(state: StreamState): Promise<void> {
     rawText,
     cleaned: cleanedText !== null,
     durationSeconds: Math.min(state.maxDurationSeconds, state.audioBytes / bytesPerSecond(state.audioEncoding)),
+    countedWords: [],
   };
   state.events = state.events.filter((item) => item.type !== "Partial");
   appendExistingEvent(state, finalEvent);

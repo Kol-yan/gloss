@@ -60,6 +60,14 @@ function renderHintButton(hintLevel: number, hintStepCount: number): string {
 }
 
 describe("practice session UI", () => {
+  it("uses the existing voice task for the final own-sentence exercise", () => {
+    const html = renderFixture("voice-final");
+    expect(html).toContain("Use this expression");
+    expect(html).toContain("bottleneck");
+    expect(html).toContain("Tap to record");
+    expect(html).not.toContain('placeholder="Write your sentence in English"');
+  });
+
   it("gives every task type its own caption and clear instruction", () => {
     const cases = [
       ["cloze", "Complete the sentence", "Choose the expression that completes the sentence."],
@@ -232,7 +240,7 @@ describe("practice session UI", () => {
     vi.stubGlobal("fetch", fetchMock);
     const names: PracticeFixtureName[] = [
       "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "end-wait", "waiting", "error",
-      "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "define-in-own-words", "use-in-sentence",
+      "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "define-in-own-words", "use-in-sentence", "voice-final",
       "context-recall", "example-completion",
       "hint-1", "hint-2", "hint-3", "review", "new-word", "reactions-open", "familiarity", "model-feedback", "loading",
       "resume-hints",

@@ -40,6 +40,10 @@ export const WEAK_MIN_ANSWERS = 4;
 export const ACCURACY_WINDOW = 20;
 export const REPLENISH_PER_DAY = 5;
 export const REPLENISH_LEARNING_BELOW = 8;
+// Starter intake stays near the learner's level. Lower-level entries may be
+// at most one CEFR band below and at most 10% of the learner's starter rows.
+export const STARTER_INTAKE_MAX_LEVELS_BELOW = 1;
+export const STARTER_INTAKE_MAX_BELOW_LEVEL_SHARE = 0.1;
 
 // Saved words should receive a first task within a week when the learner
 // practises daily and the incoming queue fits the session and daily limits.
@@ -50,6 +54,26 @@ export const FIRST_SAVED_WAIT_DAYS = 7;
 // Verified writing changes their state through the independent-use journal.
 export const USER_SAVED_WORDS_FIRST = true;
 
+// Words of the day: a short daily list of words the learner understands but
+// does not use yet, shown where they write. Every number below is a product
+// default chosen during development, not a validated or owner-approved value.
+// How many words one day offers.
+export const WORDS_OF_THE_DAY = 3;
+// An unused word stays on the list for at most this many days in a row, then
+// gives way to the next one.
+export const DAILY_WORD_MAX_DAYS = 2;
+// After own use a word waits for its next use without reminders; it may come
+// back to the list only when this many days have passed since that use. A
+// word used yesterday is therefore never on today's list.
+export const DAILY_WORD_REST_AFTER_USE_DAYS = 14;
+// A word that gave way without being used ranks after words that have not been
+// on the list during this many recent days, so a long-waiting word comes first.
+export const DAILY_WORD_ROTATION_DAYS = 7;
+// How far back the chooser reads its own earlier lists.
+export const DAILY_WORD_HISTORY_DAYS = 30;
+// Personal relevance order for the list: words the learner saved, then words
+// they marked in Word check, then the general starter set.
+export const DAILY_WORD_SOURCE_ORDER = ["saved", "word_check", "starter"] as const;
 // Reasons are returned through APIs as data. The owner decides where they are
 // displayed; this wave changes no learner-facing screen.
 export const PRIORITY_REASON_DELIVERY = "api_data_only" as const;
@@ -81,8 +105,8 @@ export const WORD_CHECK_MIX: Record<CefrLevel, { level: CefrLevel; share: number
   ],
   B2: [
     { level: "B1", share: 6 },
-    { level: "B2", share: 12 },
-    { level: "C1", share: 6 },
+    { level: "B2", share: 8 },
+    { level: "C1", share: 10 },
   ],
   C1: [
     { level: "B2", share: 6 },

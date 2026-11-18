@@ -29,7 +29,8 @@
     .sl-ic:hover { color: #203139; }
     .sl-ic svg { display: block; width: 18px; height: 18px; }
     .sl-more, .sl-why, .sl-warn { flex-basis: 100%; font-size: 12px; color: #51656e; }
-    .sl-why { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* A long reason wraps at a word boundary onto the next line; it is never cut with an ellipsis. */
+    .sl-why { min-width: 0; white-space: normal; overflow-wrap: break-word; word-break: normal; }
     .sl-alt, .sl-link {
       font: inherit; line-height: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer;
       text-decoration: underline; text-underline-offset: 2px;
@@ -86,6 +87,17 @@
     .tip { pointer-events: none; max-width: min(300px, calc(100vw - 16px)); padding: 8px 12px; }
     .tip .word { font-weight: 700; }
     .tip .label { color: #51656e; font-size: 12px; margin-top: 2px; }
+    .today-tip { max-width: min(330px, calc(100vw - 16px)); padding: 9px 12px; }
+    .today-tip .today-title { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #51656e; }
+    .today-tip .today-words { margin-top: 4px; font-weight: 600; overflow-wrap: anywhere; }
+    .today-reminder {
+      position: fixed; display: flex; align-items: center; gap: 6px; height: 30px; max-width: min(330px, calc(100vw - 16px));
+      padding: 0 11px; border: 1px solid #d6cec1; border-radius: 999px; background: #fffdf9; color: #51656e;
+      box-shadow: 0 2px 8px rgb(32 49 57 / .12); font: 12px/1.2 system-ui, sans-serif; white-space: nowrap; overflow: hidden;
+    }
+    .today-reminder .today-reminder-words { min-width: 0; color: #203139; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+    .daily-word-highlight { position: fixed; pointer-events: none; z-index: 3; background: rgb(13 122 114 / .12); border-bottom: 2px solid #0d7a72; border-radius: 2px; }
+    .daily-mark { position: fixed; pointer-events: none; z-index: 3; color: #0b5a43; font: 700 14px/1 system-ui, sans-serif; text-shadow: 0 0 2px #fffdf9; }
     .card { width: min(326px, calc(100vw - 16px)); padding: 10px 12px; font-family: system-ui, sans-serif; line-height: 1.4; }
     .card .sl { row-gap: 4px; }
     .line { position: fixed; height: 2px; border-radius: 1px; pointer-events: none; background: #b8402a; }
@@ -95,6 +107,11 @@
       button { background: #3fb8aa; border-color: #3fb8aa; color: #10201f; }
       button.quiet { background: transparent; color: #8fd9cf; border-color: #526462; }
       button.close, .tip .label { color: #9fb1b7; }
+      .today-tip .today-title { color: #9fb1b7; }
+      .today-reminder { color: #9fb1b7; background: #1f282b; border-color: #35444a; }
+      .today-reminder .today-reminder-words { color: #e9efef; }
+      .daily-word-highlight { background: rgb(63 184 170 / .18); border-bottom-color: #69d7b4; }
+      .daily-mark { color: #69d7b4; text-shadow: 0 0 2px #1f282b; }
       .toast input { background: #14191b; border-color: #7f9298; }
     }
   ` + LINE_STYLE;
@@ -134,12 +151,28 @@
   // Keeps a panel next to its anchor (below when there is room) and inside the viewport.
   function place(panel, anchor) {
     const margin = 8;
+    panel.style.removeProperty("max-height");
+    panel.style.removeProperty("overflow-y");
+    const availableHeight = Math.max(0, window.innerHeight - margin * 2);
+    if (panel.scrollHeight > availableHeight) {
+      panel.style.maxHeight = `${availableHeight}px`;
+      panel.style.overflowY = "auto";
+    }
     const box = panel.getBoundingClientRect();
     const below = anchor.bottom + 6;
-    const top = below + box.height + margin <= window.innerHeight ? below : Math.max(margin, anchor.top - box.height - 6);
-    const left = Math.min(Math.max(margin, anchor.left), Math.max(margin, window.innerWidth - box.width - margin));
+    const above = anchor.top - box.height - 6;
+    const fitsBelow = below + box.height + margin <= window.innerHeight;
+    const fitsAbove = above >= margin && above + box.height + margin <= window.innerHeight;
+    const top = fitsBelow ? below : fitsAbove ? above : margin;
+    const left = fitsBelow || fitsAbove
+      ? Math.min(Math.max(margin, anchor.left), Math.max(margin, window.innerWidth - box.width - margin))
+      : margin;
     panel.style.top = `${top}px`;
     panel.style.left = `${left}px`;
+  }
+
+  function repositionCard() {
+    if (card && cardAnchor) place(card, cardAnchor);
   }
 
   // --- Toast -------------------------------------------------------------
@@ -230,6 +263,11 @@
   // --- Word tip ----------------------------------------------------------
 
   let tip = null;
+  let dailyTip = null;
+  let dailyReminder = null;
+  let dailyReminderAnchor = null;
+  let dailyReminderTimer = 0;
+  const ownUseMarks = new Map();
 
   function showTip(anchor, word) {
     hideTip();
@@ -245,6 +283,96 @@
   function hideTip() {
     tip?.remove();
     tip = null;
+  }
+
+  function hideDailyTip() {
+    dailyTip?.remove();
+    dailyTip = null;
+  }
+
+  function hideTodayReminder() {
+    clearTimeout(dailyReminderTimer);
+    dailyReminderTimer = 0;
+    window.removeEventListener("resize", positionTodayReminder);
+    window.removeEventListener("scroll", positionTodayReminder, true);
+    dailyReminder?.remove();
+    dailyReminder = null;
+    dailyReminderAnchor = null;
+  }
+
+  function positionTodayReminder() {
+    if (!dailyReminder?.isConnected || !dailyReminderAnchor?.isConnected) return;
+    const anchorBox = dailyReminderAnchor.getBoundingClientRect();
+    const reminderBox = dailyReminder.getBoundingClientRect();
+    const left = Math.max(8, Math.min(anchorBox.left - 8 - reminderBox.width, window.innerWidth - reminderBox.width - 8));
+    const top = Math.max(8, Math.min(anchorBox.bottom - 8 - reminderBox.height, window.innerHeight - reminderBox.height - 8));
+    dailyReminder.style.left = `${left}px`;
+    dailyReminder.style.top = `${top}px`;
+  }
+
+  function showTodayWords(anchor, words) {
+    hideDailyTip();
+    hideTodayReminder();
+    if (!anchor?.isConnected || anchor.hidden || !Array.isArray(words) || words.length === 0) return;
+    const names = words.map((word) => String(word?.text ?? "")).filter(Boolean);
+    if (!names.length) return;
+    dailyTip = el("div", { className: "panel tip today-tip", role: "tooltip", "aria-label": "Today’s words" }, [
+      el("p", { className: "today-title", text: "Today’s words" }),
+      el("p", { className: "today-words", text: names.join(" · ") }),
+    ]);
+    root().append(dailyTip);
+    place(dailyTip, anchor.getBoundingClientRect());
+  }
+
+  function showTodayReminder(anchor, words) {
+    hideDailyTip();
+    hideTodayReminder();
+    if (!anchor?.isConnected || anchor.hidden || !Array.isArray(words) || words.length === 0) return false;
+    const names = words.map((word) => String(word?.text ?? "")).filter(Boolean);
+    if (!names.length) return false;
+    dailyReminder = el("div", { className: "today-reminder", role: "status", "aria-label": "Today’s words reminder" }, [
+      el("span", { text: "Today:" }),
+      el("span", { className: "today-reminder-words", text: names.join(" · ") }),
+    ]);
+    root().append(dailyReminder);
+    dailyReminderAnchor = anchor;
+    positionTodayReminder();
+    window.addEventListener("resize", positionTodayReminder);
+    window.addEventListener("scroll", positionTodayReminder, true);
+    dailyReminderTimer = window.setTimeout(hideTodayReminder, 5000);
+    return true;
+  }
+
+  function setOwnUseMarks(owner, marks) {
+    for (const node of ownUseMarks.get(owner) ?? []) node.remove();
+    const nodes = [];
+    for (const mark of Array.isArray(marks) ? marks : []) {
+      if (!mark?.rect || !Number.isFinite(mark.rect.left) || !Number.isFinite(mark.rect.top)
+        || !Number.isFinite(mark.rect.right) || !Number.isFinite(mark.rect.width)
+        || !Number.isFinite(mark.rect.height)) continue;
+      const highlight = el("span", {
+        className: "daily-word-highlight",
+        "aria-hidden": "true",
+      });
+      highlight.style.left = `${mark.rect.left}px`;
+      highlight.style.top = `${mark.rect.top}px`;
+      highlight.style.width = `${mark.rect.width}px`;
+      highlight.style.height = `${mark.rect.height}px`;
+      root().append(highlight);
+      nodes.push(highlight);
+      const check = el("span", {
+        className: "daily-mark",
+        "aria-hidden": "true",
+        title: mark.today ? "Word of the day · your own use" : "Your own use",
+        text: "✓",
+      });
+      check.style.left = `${Math.min(window.innerWidth - 18, mark.rect.right + 2)}px`;
+      check.style.top = `${Math.max(0, mark.rect.top + (mark.rect.height - 14) / 2)}px`;
+      root().append(check);
+      nodes.push(check);
+    }
+    if (nodes.length) ownUseMarks.set(owner, nodes);
+    else ownUseMarks.delete(owner);
   }
 
   // --- Suggestion line ---------------------------------------------------
@@ -425,6 +553,7 @@
 
   let card = null;
   let cardHandlers = null;
+  let cardAnchor = null;
 
   // `handlers`: apply(replacement?), dismiss(), addToDictionary(), hover(inside)
   // for keeping the card open, and returnFocus() for when the card closes
@@ -452,7 +581,12 @@
       },
     }, [line]);
     root().append(card);
-    place(card, anchor);
+    cardAnchor = { left: anchor.left, top: anchor.top, right: anchor.right, bottom: anchor.bottom };
+    place(card, cardAnchor);
+    // An iframe can shrink while the suggestion stays open; recalculate using
+    // that frame's viewport so the card's width and position follow it.
+    window.addEventListener("resize", repositionCard);
+    window.visualViewport?.addEventListener("resize", repositionCard);
     if (focus) focusCard();
   }
 
@@ -463,9 +597,12 @@
   function hideCard() {
     const hadFocus = Boolean(card && shadow && card.contains(shadow.activeElement));
     const handlers = cardHandlers;
+    window.removeEventListener("resize", repositionCard);
+    window.visualViewport?.removeEventListener("resize", repositionCard);
     card?.remove();
     card = null;
     cardHandlers = null;
+    cardAnchor = null;
     // Focus would otherwise fall to the page body.
     if (hadFocus) handlers?.returnFocus?.();
   }
@@ -558,6 +695,11 @@
     isOwnNode: (node) => node === host || shadow?.contains(node),
     mirrorElement,
     setLines,
+    setOwnUseMarks,
+    showTodayReminder,
+    showTodayWords,
+    hideDailyTip,
+    hideTodayReminder,
     showCard,
     setNotice,
     showTip,

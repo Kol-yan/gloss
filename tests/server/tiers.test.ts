@@ -127,7 +127,6 @@ describe("routing of operator-funded jobs", () => {
       max_tokens: 4096,
       temperature: 0,
       reasoning: { effort: "low" },
-      usage: { include: true },
       // Plain model IDs use defaults aligned with the owner's OpenRouter preset.
       provider: {
         require_parameters: true,
@@ -138,6 +137,7 @@ describe("routing of operator-funded jobs", () => {
       },
       response_format: { type: "json_schema", json_schema: { name: "proofread_sentences", strict: true } },
     });
+    expect(sentBody(0)).not.toHaveProperty("usage");
     expect(sentBody(0)).not.toHaveProperty("reasoning_effort");
     expect(sentBody(0).max_tokens).toBeGreaterThanOrEqual(2048);
     expect(timeout).toHaveBeenCalledWith(20_000);
@@ -420,8 +420,9 @@ describe("routing of visitor-funded (BYOK) jobs", () => {
       [OPENROUTER_CHAT, `Bearer ${visitorKey}`],
       [OPENROUTER_CHAT, `Bearer ${visitorKey}`],
     ]);
-    expect(sentBody(0)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { effort: "low" }, usage: { include: true },
+    expect(sentBody(0)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { effort: "low" },
       provider: { require_parameters: true } });
+    expect(sentBody(0)).not.toHaveProperty("usage");
     expect(sentBody(1)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { effort: "low" } });
     expect(sentBody(2)).toMatchObject({ model: "meta/muse-spark-1.3", reasoning_effort: "low" });
     // The fast tier uses throughput defaults; smart model routing stays independent.

@@ -55,7 +55,11 @@ function harness(options: {
   localSuggestions?: (text: string) => unknown[];
   learningResponse?: Message;
   expressions?: unknown[];
+  todayWords?: Message[];
+  ownWords?: Message[];
+  geometryRects?: boolean;
   randomUUID?: boolean;
+  fieldKind?: "input" | "textarea" | "editable";
 } = {}) {
   let currentIdentity = options.identity === undefined ? { learnerId: "learner-a", origin: "https://gloss.test" } : options.identity;
   let now = 1_800_000_000_000;
@@ -68,6 +72,9 @@ function harness(options: {
   const observers: FakeMutationObserver[] = [];
   const resizeObservers: Array<{ targets: Set<unknown>; disconnected: boolean }> = [];
   const lines: unknown[][] = [];
+  const ownUseMarks: unknown[][] = [];
+  const reminders: Message[][] = [];
+  const todayTips: Message[][] = [];
   const toasts: Message[] = [];
   const panel = {
     field: null as FakeElement | null,
@@ -76,6 +83,7 @@ function harness(options: {
     handlers: {} as Record<string, (...args: any[]) => unknown>,
     setEnabled(value: boolean) { if (!value) this.close(); },
     setField(field: FakeElement | null) { this.field = field; if (!field && this.open) this.close(); },
+    widgetElement() { return { isConnected: true, hidden: false, getBoundingClientRect: () => ({ left: 100, top: 100, right: 134, bottom: 134 }) }; },
     render(model: Message, handlers: Record<string, (...args: any[]) => unknown>) { this.model = model; this.handlers = handlers; },
     isOpen() { return this.open; },
     isOwnNode(node: unknown) { return node === this; },
@@ -146,6 +154,10 @@ function harness(options: {
     glossUi: {
       isOwnNode: () => false,
       setLines(_state: unknown, next: unknown[]) { lines.push(next); },
+      setOwnUseMarks(_state: unknown, next: unknown[]) { ownUseMarks.push(next); },
+      showTodayReminder(_anchor: unknown, words: Message[]) { reminders.push(words); return words.length > 0; },
+      showTodayWords(_anchor: unknown, words: Message[]) { todayTips.push(words); },
+      hideDailyTip() {},
       setNotice() {},
       showCard() {},
       hideCard() {},
@@ -164,7 +176,7 @@ function harness(options: {
       if (autocomplete && !["on", "off"].includes(autocomplete)) return null;
       let field = handles.get(target);
       if (!field) {
-        field = Object.freeze({ element: target, kind: "input", adapter: {} });
+        field = Object.freeze({ element: target, kind: options.fieldKind ?? "input", adapter: {} });
         handles.set(target, field);
       }
       return field;
@@ -194,7 +206,12 @@ function harness(options: {
     },
   };
   context.glossFields = fieldApi;
-  context.glossGeometry = { measure: () => [] };
+  context.glossGeometry = { measure: options.geometryRects
+    ? (_field: unknown, _snapshot: unknown, range: Message) => [{
+      left: Number(range.start) * 8, top: 42, right: Number(range.end) * 8,
+      bottom: 58, width: (Number(range.end) - Number(range.start)) * 8, height: 16,
+    }]
+    : () => [] };
   const shared = (globalThis as typeof globalThis & { GlossWriting: Record<string, any> }).GlossWriting;
   const detectors: FakeDetector[] = [];
   class FakeDetector {
@@ -265,6 +282,13 @@ function harness(options: {
     const identity = currentIdentity ? { ...currentIdentity } : undefined;
     if (message.type === "status") return currentIdentity ? { ok: true, identity } : { ok: false, error: "signed_out" };
     if (message.type === "words") return currentIdentity ? { ok: true, identity, expressions: options.expressions ?? [] } : { ok: false, error: "signed_out" };
+    if (message.type === "today-words") return currentIdentity ? {
+      ok: true, identity, day: "2026-11-17", words: options.todayWords ?? [], ownWords: options.ownWords ?? [],
+    } : { ok: false, error: "signed_out" };
+    if (message.type === "own-use") return currentIdentity ? {
+      ok: true, identity, day: "2026-11-17", recorded: message.wordIds,
+      words: (options.todayWords ?? []).map((word) => ({ ...word, usedToday: message.wordIds.includes(word.id) || word.usedToday })),
+    } : { ok: false, error: "signed_out" };
     if (message.type === "local-check") {
       const suggestions = options.localSuggestions?.(message.text) ?? [];
       return { ok: true, fieldId: message.fieldId, text: message.text, suggestions };
@@ -330,7 +354,7 @@ function harness(options: {
   function mutate(records: any[]) { observers.at(-1)?.trigger(records); }
 
   return {
-    controller, context, document, field, focus, change, fire, fireDocument, advance, flush, send, messages, panel, lines, toasts, observers, resizeObservers, detectors, timers, listeners, windowListeners,
+    controller, context, document, field, focus, change, fire, fireDocument, advance, flush, send, messages, panel, lines, ownUseMarks, reminders, todayTips, toasts, observers, resizeObservers, detectors, timers, listeners, windowListeners,
     time: () => now,
     setIdentity(value: Identity) { currentIdentity = value; },
     setHandler(value: Handler) { handler = value; },
@@ -340,11 +364,114 @@ function harness(options: {
 }
 
 describe("active writing controller", () => {
+  it("records typed forms for saved, starter and Word check entries with the panel closed", async () => {
+    const h = harness({
+      fieldKind: "textarea",
+      geometryRects: true,
+      todayWords: [{ id: "saved-id", text: "bottleneck", reason: "A saved word.", usedToday: false }],
+      ownWords: [
+        { id: "saved-id", text: "bottleneck" },
+        { id: "starter-id", text: "take off" },
+        { id: "word-check-id", text: "leave" },
+      ],
+    });
+    const input = h.field("");
+    await h.flush();
+    const text = "Bottlenecks took off; leaves soon.";
+    h.change(input, text);
+    await h.flush();
+    const report = h.messages.find((message) => message.type === "own-use");
+    expect(h.panel.open).toBe(false);
+    expect(report).toMatchObject({ wordIds: ["saved-id", "starter-id", "word-check-id"] });
+    expect(report).not.toHaveProperty("text");
+    expect(JSON.stringify(report)).not.toContain(text);
+    expect(h.reminders).toHaveLength(1);
+    expect(h.reminders[0].map((word) => word.text)).toEqual(["bottleneck"]);
+
+    await h.advance(16);
+    expect(h.ownUseMarks.at(-1)).toEqual(expect.arrayContaining([expect.objectContaining({ today: true })]));
+    expect(input.value).toBe(text);
+    expect(input.selectionStart).toBe(text.length);
+    await h.advance(2000);
+    await h.advance(16);
+    expect(h.ownUseMarks.at(-1)).toEqual([]);
+    expect(input.value).toBe(text);
+    expect(input.selectionStart).toBe(text.length);
+  });
+
+  it("limits the first-typing reminder to long-form writing fields", async () => {
+    const h = harness({
+      todayWords: [{ id: "saved-id", text: "bottleneck", reason: "A saved word.", usedToday: false }],
+      ownWords: [{ id: "saved-id", text: "bottleneck" }],
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "bottleneck ");
+    await h.flush();
+    expect(h.reminders).toHaveLength(0);
+  });
+
+  it("batches own-use IDs without sending the field text", async () => {
+    const suffix = (number: number) => {
+      let value = number;
+      let result = "";
+      do {
+        result = String.fromCharCode(97 + value % 26) + result;
+        value = Math.floor(value / 26) - 1;
+      } while (value >= 0);
+      return result;
+    };
+    const ownWords = Array.from({ length: 51 }, (_, index) => ({
+      id: `word-${index}`,
+      text: `entry${suffix(index)}`,
+    }));
+    const h = harness({ ownWords });
+    const input = h.field("");
+    await h.flush();
+    const text = `${ownWords.map((word) => word.text).join(" ")} `;
+    h.change(input, text);
+    await h.flush();
+
+    const reports = h.messages.filter((message) => message.type === "own-use");
+    expect(reports.map((report) => report.wordIds?.length)).toEqual([50, 1]);
+    expect(reports.flatMap((report) => report.wordIds).sort()).toEqual(ownWords.map((word) => word.id).sort());
+    expect(reports.every((report) => !Object.hasOwn(report, "text") && !JSON.stringify(report).includes(text))).toBe(true);
+  });
+
+  it("does not count pasted words or a word supplied by a gloss suggestion", async () => {
+    const ownWord = { id: "saved-id", text: "bottleneck" };
+    const pasted = harness({ ownWords: [ownWord] });
+    const pastedInput = pasted.field("");
+    await pasted.flush();
+    pasted.change(pastedInput, "bottleneck", "insertFromPaste");
+    pasted.change(pastedInput, "bottlenecks", "insertText");
+    await pasted.flush();
+    expect(pasted.messages.some((message) => message.type === "own-use")).toBe(false);
+
+    const suggested = harness({
+      ownWords: [ownWord],
+      localSuggestions: (text) => text === "bottlneck" ? [{
+        id: "suggested-word", category: "error", start: 0, end: 9,
+        original: "bottlneck", replacement: "bottleneck", reason: "Use the saved word.", meaningChange: false,
+      }] : [],
+    });
+    const suggestedInput = suggested.field("");
+    await suggested.flush();
+    suggested.change(suggestedInput, "bottlneck");
+    await suggested.advance(280);
+    suggested.panel.openRail();
+    await suggested.advance(16);
+    suggested.panel.handlers.onApply("suggested-word");
+    await suggested.flush();
+    expect(suggestedInput.value).toBe("bottleneck");
+    expect(suggested.messages.some((message) => message.type === "own-use")).toBe(false);
+  });
+
   it("keeps ready and pasted text out of paid requests and detects only a typed sentence", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
-    expect(h.messages.map((message) => message.type)).toEqual(["status", "words"]);
+    expect(h.messages.map((message) => message.type)).toEqual(["status", "today-words", "words"]);
     h.change(input, "First sentence. Second sentence. Third sentence.", "insertFromPaste");
     await h.advance(800);
     expect(h.messages.filter((message) => ["detect", "analyze", "learning", "writing-evidence"].includes(message.type))).toHaveLength(0);
@@ -913,15 +1040,67 @@ describe("active writing controller", () => {
     expect(h.panel.field).toBe(input);
   });
 
+  it("leaves a replacement that raises a new finding as an ordinary item when Fix all runs", async () => {
+    const text = "I typed somthing. He don't likes pizza.";
+    const h = harness({
+      // Like the real checker: a contraction fixed next to the wrong verb form
+      // becomes a new grammar finding on the same fragment.
+      localSuggestions: (checked) => {
+        const found: Array<Record<string, unknown>> = [];
+        const typo = checked.indexOf("somthing");
+        if (typo >= 0) found.push({ id: "fix-somthing", category: "error", start: typo, end: typo + 8, original: "somthing", replacement: "something", reason: "Test correction.", meaningChange: false });
+        const verb = checked.indexOf("don't");
+        if (verb >= 0) found.push({ id: "fix-dont", category: "error", start: verb, end: verb + 5, original: "don't", replacement: "doesn't", reason: "The form of the verb must agree with the pronoun.", meaningChange: false });
+        const pair = checked.indexOf("doesn't likes");
+        if (pair >= 0) found.push({ id: "pair", category: "error", start: pair, end: pair + 13, original: "doesn't likes", replacement: "doesn't like", reason: "Test grammar.", meaningChange: false });
+        return found;
+      },
+    });
+    const input = h.field(text);
+    await h.advance(280);
+    h.panel.openRail();
+    await h.advance(16);
+    h.panel.handlers.onFixAll(["fix-somthing", "fix-dont"]);
+    await h.flush();
+    await h.advance(100);
+    expect(input.value).toBe("I typed something. He don't likes pizza.");
+    expect(h.messages.filter((message) => message.type === "local-check").some((message) => message.text.includes("doesn't likes"))).toBe(true);
+  });
+
+  it("leaves don't-to-doesn't next to a verb that keeps its -s as an ordinary item even when the checker is silent", async () => {
+    const text = "She go home. He don't likes pizza.";
+    const h = harness({
+      // Like the real engine: it flags the contraction, but says nothing about
+      // "He doesn't likes pizza." once the contraction is changed.
+      localSuggestions: (checked) => {
+        const found: Array<Record<string, unknown>> = [];
+        const go = checked.indexOf("go home");
+        if (go >= 0) found.push({ id: "fix-go", category: "error", start: go, end: go + 2, original: "go", replacement: "goes", reason: "Test grammar.", meaningChange: false });
+        const verb = checked.indexOf("don't");
+        if (verb >= 0) found.push({ id: "fix-dont", category: "error", start: verb, end: verb + 5, original: "don't", replacement: "doesn't", reason: "The form of the verb must agree with the pronoun.", meaningChange: false });
+        return found;
+      },
+    });
+    const input = h.field(text);
+    await h.advance(280);
+    h.panel.openRail();
+    await h.advance(16);
+    h.panel.handlers.onFixAll(["fix-go", "fix-dont"]);
+    await h.flush();
+    await h.advance(100);
+    expect(input.value).toBe("She goes home. He don't likes pizza.");
+  });
+
   it.each(["hidden", "removed"] as const)("does not schedule another Undo settle wait when the field is %s", async (stopMode) => {
     const text = "I typed somthing and definately.";
     const firstStart = text.indexOf("somthing");
     const secondStart = text.indexOf("definately");
     const h = harness({
-      localSuggestions: () => [
+      // Like the real checker, report only what the text it is given still contains.
+      localSuggestions: (checked) => [
         { id: "fix-somthing", category: "error", start: firstStart, end: firstStart + 8, original: "somthing", replacement: "something", reason: "Test correction.", meaningChange: false },
         { id: "fix-definately", category: "error", start: secondStart, end: secondStart + 10, original: "definately", replacement: "definitely", reason: "Test correction.", meaningChange: false },
-      ],
+      ].filter((item) => checked.slice(item.start, item.end) === item.original),
     });
     const input = h.field(text);
     await h.advance(280);

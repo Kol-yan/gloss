@@ -11,9 +11,9 @@ the fields you write in:
   see its meaning.
 - **Access**: HTTP and HTTPS sites are enabled at installation. No extra
   permission prompt is needed per site. Turn checks off for a site in the popup.
-- **Writing panel**: focus a supported field to show the gloss button. Device-
-  local checks run on focus and edits. The **AI** tab works with eligible changed
-  sentences; **Learning** matches My words and can send eligible typed-writing
+- **Writing panel**: focus a supported field to show the gloss button.
+  Device-local checks run on focus and edits. The **AI** tab works with eligible
+  changed sentences; **Learning** matches My words and can send eligible typed-writing
   evidence as described below.
 - **Check with gloss**: opens the selected text in
   the gloss editor.
@@ -98,9 +98,9 @@ for remote detection and proofreading. Initial field text, paste, drop,
 count as your own-use. Existing or assisted text may still appear as context in
 a sentence changed by qualifying typing or in qualifying Learning evidence;
 the evidence request marks assisted ranges. AI and Learning work only in
-  supported fields in matching HTTP and HTTPS frames; site settings follow the
-  top-level tab. Password, read-only, disabled and opted-out fields are
-  excluded. The gloss app's own pages use their own checks.
+supported fields in matching HTTP and HTTPS frames; site settings follow the
+top-level tab. Password, read-only, disabled and opted-out fields are
+excluded. The gloss app's own pages use their own checks.
 
 Suggestions appear in the panel and as inline marks. **Apply** uses the field's
 editing command and is accepted only if the field still matches the checked
@@ -214,7 +214,11 @@ npm run extension:zip
 ```
 
 Run `npm test` for unit tests and `npm run test:extension:e2e` for the
-temporary-profile Chromium harness. The extension tests cover shared writing
+temporary-profile Chromium harness. One end-to-end spec starts the standalone
+app server from `.next/standalone`, so the command builds the app with
+`npm run build` first when that folder is missing, and says so. An existing
+build is reused; delete `.next/standalone` or run `npm run build` yourself to
+test newer app code. The extension tests cover shared writing
 logic, message routing, settings, field safety and panel behavior. The capture
 route has its own tests in `tests/server/expressions-capture.test.ts`.
 

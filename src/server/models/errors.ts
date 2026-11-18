@@ -1,13 +1,12 @@
 // Errors raised by model adapters. None of them carries provider response
 // bodies or learner text, so they are safe to log.
 
-export interface TokenUsage {
-  inputTokens: number;
-  outputTokens: number;
-  // Cost the provider itself reported for the call, in micro-dollars. When
-  // present it replaces tokens times the configured price.
-  costMicros?: number;
-}
+import type { UsageRecord } from "../usage";
+
+// Adapters return the normalized record. The aggregate pair remains required
+// for older internal callers and tests that represent incomplete usage.
+export type TokenUsage = Pick<UsageRecord, "inputTokens" | "outputTokens"> &
+  Partial<Omit<UsageRecord, "inputTokens" | "outputTokens">>;
 
 // The outcome of the call is unknown: the provider may have done the work and
 // billed for it. The budget reservation must stay counted.
@@ -29,6 +28,20 @@ export class ModelHttpError extends Error {
   ) {
     super(`Model provider answered HTTP ${status}`);
     this.name = "ModelHttpError";
+  }
+}
+
+// A provider-specific, documentation-backed exhaustion answer. The response
+// body is intentionally reduced to a fixed code and never retained.
+export class ModelQuotaError extends ModelHttpError {
+  constructor(
+    readonly provider: string,
+    readonly answerCode: string,
+    status: number,
+    latencyMs: number,
+  ) {
+    super(status, latencyMs);
+    this.name = "ModelQuotaError";
   }
 }
 
@@ -54,7 +67,7 @@ export class ModelNotConfiguredError extends Error {
   }
 }
 
-// No price is known for the model, so no cost upper bound exists: no call.
+// A hosted route cannot establish a cost bound for this model.
 export class UnknownModelError extends Error {
   constructor(readonly model: string) {
     super(`No price configured for model ${model}`);

@@ -87,7 +87,7 @@ describe("dictation island state", () => {
   it("renders every phase, handles explicit actions, scopes events to the island, and fences the initial snapshot", async () => {
     const ids = [
       "app-icon", "app-icon-fallback", "app-name", "island-status", "island-mode", "island-recording-meta",
-      "island-elapsed", "island-limit", "island-wave", "island-transcript", "island-copy-error",
+      "island-own-uses", "island-elapsed", "island-limit", "island-wave", "island-transcript", "island-copy-error",
       "island-stop", "island-cancel", "island-copy", "island-close",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
@@ -98,6 +98,7 @@ describe("dictation island state", () => {
     let resolveSnapshot!: (state: IslandState | null) => void;
     const snapshot = new Promise<IslandState | null>((resolve) => { resolveSnapshot = resolve; });
     const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+    const timerDelays: number[] = [];
     const api = {
       core: {
         invoke: async (command: string, args?: Record<string, unknown>) => {
@@ -129,7 +130,7 @@ describe("dictation island state", () => {
         body,
         querySelectorAll: () => bars,
       },
-      setTimeout: () => 1,
+      setTimeout: (_callback: () => void, delay: number) => { timerDelays.push(delay); return timerDelays.length; },
       clearTimeout: () => undefined,
     });
 
@@ -183,14 +184,30 @@ describe("dictation island state", () => {
     expect(elements.get("island-cancel")?.hidden).toBe(true);
     receive(islandState(4, "cancelled"));
     expect(elements.get("island-status")?.textContent).toBe("Cancelled");
-    receive(islandState(5, "inserted"));
+    receive(islandState(5, "inserted", {
+      countedWords: [
+        { word: "thorough", useCount: 1 },
+        { word: "bottleneck", useCount: 2 },
+        { word: "third", useCount: 1 },
+      ],
+    }));
     expect(elements.get("island-status")?.textContent).toBe("Inserted");
+    expect(elements.get("island-own-uses")?.hidden).toBe(false);
+    expect(elements.get("island-own-uses")?.textContent).toBe(
+      "✓ thorough · your own use, 1 of 2\n✓ bottleneck · your own use, 2 of 2",
+    );
+    expect(elements.get("island-own-uses")?.textContent?.split("\n")).toHaveLength(2);
+    expect(timerDelays.at(-1)).toBe(2000);
     elements.get("island-close")?.dispatch("click");
     expect(calls).toContainEqual({ command: "dismiss_dictation_island", args: { recordingId: 5 } });
+    receive(islandState(6, "inserted"));
+    expect(elements.get("island-own-uses")?.hidden).toBe(true);
+    expect(elements.get("island-own-uses")?.textContent).toBe("");
+    expect(timerDelays.at(-1)).toBe(1100);
     receive(islandState(4, "ready", { text: "old result" }));
     expect(body.dataset.phase).toBe("inserted");
 
-    resolveSnapshot(islandState(5, "starting"));
+    resolveSnapshot(islandState(6, "starting"));
     await flushMicrotasks();
     expect(body.dataset.phase).toBe("inserted");
     expect(calls.map(({ command }) => command)).toEqual(expect.arrayContaining([
@@ -292,6 +309,10 @@ it("configures the island as non-focusing, scoped, bundled, and resizable to rea
   expect(islandHtml).toContain('id="island-stop"');
   expect(islandHtml).toContain('id="island-cancel"');
   expect(islandHtml).toContain('id="island-copy"');
+  expect(islandHtml).toContain('id="island-own-uses"');
+  const islandStyles = readFileSync("desktop/src/styles.css", "utf8");
+  expect(islandStyles).toContain(".island-own-uses");
+  expect(islandStyles).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.island-own-uses\s*\{[^}]*animation:\s*none;[^}]*transition:\s*none;/);
   expect(islandHtml.toLowerCase()).not.toContain("language");
   const settingsHtml = readFileSync("desktop/settings.html", "utf8");
   for (const value of ["RightCommand", "RightOption", "RightControl", "5", "15", "30", "custom"]) {

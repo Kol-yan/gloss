@@ -75,6 +75,17 @@ describe("extension API client", () => {
     expect(JSON.parse(String((fetch.mock.calls[1] as unknown as [string, RequestInit])[1].body))).toEqual({ text: "word", meaning: "a meaning" });
   });
 
+  it("sends only a complete bounded source sentence with the captured word", async () => {
+    const { api, fetch } = setup(json({ expression: { text: "word", meaning: "a meaning" }, created: true }));
+    await api.saveWord("word", "a meaning", undefined, "A complete source sentence.");
+    expect(JSON.parse(String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({
+      text: "word", meaning: "a meaning", sentence: "A complete source sentence.",
+    });
+
+    await api.saveWord("word", undefined, undefined, "s".repeat(201));
+    expect(JSON.parse(String((fetch.mock.calls[1] as unknown as [string, RequestInit])[1].body))).toEqual({ text: "word" });
+  });
+
   it("sends the learner fence only on learner-bound calls", async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(json({
@@ -226,6 +237,35 @@ describe("extension API client", () => {
     expect(readSuggestions("abc", [suggestion({ start: 2, end: 1, original: "" })])).toEqual([]);
     expect(readSuggestions("abc", "nope")).toEqual([]);
   });
+
+  it("loads today’s words and reports own use with only a document ID and word IDs", async () => {
+    const words = [{ id: "word-1", text: "bottleneck", reason: "You saved it; you know it but have not used it yourself yet.", usedToday: false }];
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(json({ day: "2026-11-17", words, ownWords: [{ id: "word-1", text: "bottleneck" }] }))
+      .mockResolvedValueOnce(json({ day: "2026-11-17", recorded: ["word-1"], words: [{ ...words[0], usedToday: true }] }));
+    const api = createApi({
+      fetch,
+      resolveOrigin: async () => ({ origin: "http://localhost:3000" }),
+      randomId: () => "request-1",
+    });
+    const context = { learnerId: "learner-a" };
+
+    await expect(api.wordsOfTheDay(context)).resolves.toEqual({
+      ok: true, day: "2026-11-17", words, ownWords: [{ id: "word-1", text: "bottleneck" }],
+    });
+    await expect(api.recordOwnUse("11111111-1111-4111-8111-111111111111", ["word-1"], context)).resolves.toEqual({
+      ok: true, day: "2026-11-17", recorded: ["word-1"], words: [{ ...words[0], usedToday: true }],
+    });
+    const calls = fetch.mock.calls as unknown as [string, RequestInit][];
+    expect(calls[0][0]).toBe("http://localhost:3000/api/words/today");
+    expect(calls[0][1].method).toBe("GET");
+    expect(calls[1][0]).toBe("http://localhost:3000/api/words/today");
+    expect(JSON.parse(String(calls[1][1].body))).toEqual({
+      documentId: "11111111-1111-4111-8111-111111111111", wordIds: ["word-1"],
+    });
+    expect(JSON.stringify(calls[1][1].body)).not.toContain("bottleneck");
+    expect(new Headers(calls[1][1].headers).get("X-Gloss-Learner")).toBe("learner-a");
+  });
 });
 
 describe("extension message router", () => {
@@ -245,6 +285,16 @@ describe("extension message router", () => {
       learning: vi.fn(async (text: string) => ({ ok: true, textHash: HASH, suggestions: [suggestion({ origin: "learning", original: text.slice(0, 3), end: 3 })] })),
       detect: vi.fn(async (sentences: { hash: string }[]) => ({ ok: true, sentences: sentences.map(({ hash }) => ({ hash, needs_correction: 0.5, needs_clarity: 0, needs_word_choice: 0 })), quota: null })),
       writingEvidence: vi.fn(async () => ({ ok: true, expressionIds: ["expression-1"] })),
+      wordsOfTheDay: vi.fn(async () => ({
+        ok: true,
+        day: "2026-11-17",
+        words: [{ id: "word-1", text: "bottleneck", reason: "A reason.", usedToday: false }],
+        ownWords: [{ id: "word-1", text: "bottleneck" }],
+      })),
+      recordOwnUse: vi.fn(async (_documentId: string, wordIds: string[]) => ({
+        ok: true, day: "2026-11-17", recorded: wordIds,
+        words: [{ id: "word-1", text: "bottleneck", reason: "A reason.", usedToday: true }],
+      })),
       listWords: vi.fn(async () => ({ ok: true, words: [{ text: "word", meaning: "", ipa: null }] })),
       saveWord: vi.fn(async (text: string) => ({ ok: true, created: true, word: { text, meaning: "" } })),
       decide: vi.fn(async () => ({ ok: true })),
@@ -529,6 +579,32 @@ describe("extension message router", () => {
     expect(api.listWords).toHaveBeenCalledTimes(3);
     await router.handle({ type: "words", force: true }, me);
     expect(api.listWords).toHaveBeenCalledTimes(4);
+  });
+
+  it("loads today’s list only on an authorized page and reports ID-only own use", async () => {
+    const { router, api } = setup();
+    const expectedIdentity = { learnerId: "l1", origin: settings.appOrigin };
+    const today = await router.handle({ type: "today-words", fieldId: "field-1", expectedIdentity }, me);
+    expect(today).toMatchObject({
+      ok: true, fieldId: "field-1", identity: expectedIdentity,
+      day: "2026-11-17", words: [{ id: "word-1", usedToday: false }], ownWords: [{ id: "word-1" }],
+    });
+    expect(api.wordsOfTheDay).toHaveBeenCalledOnce();
+    const documentId = "11111111-1111-4111-8111-111111111111";
+    const used = await router.handle({
+      type: "own-use", fieldId: "field-1", documentId, wordIds: ["word-1"], expectedIdentity,
+    }, me);
+    expect(used).toMatchObject({ ok: true, recorded: ["word-1"], words: [{ id: "word-1", usedToday: true }] });
+    expect(api.recordOwnUse).toHaveBeenCalledWith(documentId, ["word-1"], expect.objectContaining({
+      learnerId: "l1", origin: settings.appOrigin,
+    }));
+    expect(await router.handle({
+      type: "own-use", fieldId: "field-1", documentId, wordIds: ["word-1"], text: "field text", expectedIdentity,
+    }, me)).toEqual({ ok: false, error: "invalid" });
+    expect(api.recordOwnUse).toHaveBeenCalledOnce();
+    const disallowed = { ...me, url: "https://news.example/editor", tab: { ...me.tab, url: "https://news.example/editor" } };
+    expect(await router.handle({ type: "today-words", fieldId: "field-1", expectedIdentity }, disallowed))
+      .toMatchObject({ ok: false, error: "not_allowed" });
   });
 
   it("records decisions and derives page settings from the sender", async () => {
