@@ -150,12 +150,28 @@
   // Keeps a panel next to its anchor (below when there is room) and inside the viewport.
   function place(panel, anchor) {
     const margin = 8;
+    panel.style.removeProperty("max-height");
+    panel.style.removeProperty("overflow-y");
+    const availableHeight = Math.max(0, window.innerHeight - margin * 2);
+    if (panel.scrollHeight > availableHeight) {
+      panel.style.maxHeight = `${availableHeight}px`;
+      panel.style.overflowY = "auto";
+    }
     const box = panel.getBoundingClientRect();
     const below = anchor.bottom + 6;
-    const top = below + box.height + margin <= window.innerHeight ? below : Math.max(margin, anchor.top - box.height - 6);
-    const left = Math.min(Math.max(margin, anchor.left), Math.max(margin, window.innerWidth - box.width - margin));
+    const above = anchor.top - box.height - 6;
+    const fitsBelow = below + box.height + margin <= window.innerHeight;
+    const fitsAbove = above >= margin && above + box.height + margin <= window.innerHeight;
+    const top = fitsBelow ? below : fitsAbove ? above : margin;
+    const left = fitsBelow || fitsAbove
+      ? Math.min(Math.max(margin, anchor.left), Math.max(margin, window.innerWidth - box.width - margin))
+      : margin;
     panel.style.top = `${top}px`;
     panel.style.left = `${left}px`;
+  }
+
+  function repositionCard() {
+    if (card && cardAnchor) place(card, cardAnchor);
   }
 
   // --- Toast -------------------------------------------------------------
@@ -536,6 +552,7 @@
 
   let card = null;
   let cardHandlers = null;
+  let cardAnchor = null;
 
   // `handlers`: apply(replacement?), dismiss(), addToDictionary(), hover(inside)
   // for keeping the card open, and returnFocus() for when the card closes
@@ -563,7 +580,12 @@
       },
     }, [line]);
     root().append(card);
-    place(card, anchor);
+    cardAnchor = { left: anchor.left, top: anchor.top, right: anchor.right, bottom: anchor.bottom };
+    place(card, cardAnchor);
+    // An iframe can shrink while the suggestion stays open; recalculate using
+    // that frame's viewport so the card's width and position follow it.
+    window.addEventListener("resize", repositionCard);
+    window.visualViewport?.addEventListener("resize", repositionCard);
     if (focus) focusCard();
   }
 
@@ -574,9 +596,12 @@
   function hideCard() {
     const hadFocus = Boolean(card && shadow && card.contains(shadow.activeElement));
     const handlers = cardHandlers;
+    window.removeEventListener("resize", repositionCard);
+    window.visualViewport?.removeEventListener("resize", repositionCard);
     card?.remove();
     card = null;
     cardHandlers = null;
+    cardAnchor = null;
     // Focus would otherwise fall to the page body.
     if (hadFocus) handlers?.returnFocus?.();
   }
