@@ -26,6 +26,7 @@ import {
   providerKey,
 } from "../models/access";
 import { InvalidWavError, parseWav } from "../practice/wav";
+import { reportedUsageCostMicros } from "../usage";
 
 export type ModelProvider = "meta" | "openrouter";
 export type ModelOperation = "chat" | "asr";
@@ -155,24 +156,10 @@ function recordTransportCost(context: BudgetedCallContext, bodyText: string): vo
   } catch {
     return;
   }
-  if (!isRecord(envelope) || !isRecord(envelope.usage)) return;
-  const usage = envelope.usage;
-  const costUsd = typeof usage.cost === "number" && Number.isFinite(usage.cost) && usage.cost >= 0
-    ? usage.cost
-    : undefined;
-  if (costUsd === undefined) return;
-  let totalUsd = costUsd;
-  if (context.deps.providerCall.provider === "openrouter" && usage.is_byok === true) {
-    const costDetails = usage.cost_details;
-    const upstream = isRecord(costDetails) && typeof costDetails.upstream_inference_cost === "number" &&
-      Number.isFinite(costDetails.upstream_inference_cost) && costDetails.upstream_inference_cost >= 0
-      ? costDetails.upstream_inference_cost
-      : undefined;
-    if (upstream === undefined) return;
-    totalUsd += upstream;
-  }
-  if (!Number.isFinite(totalUsd) || totalUsd <= 0) return;
-  const costMicros = Math.ceil(Math.round(totalUsd * 1_000_000_000) / 1_000);
+  if (!isRecord(envelope)) return;
+  const format = context.deps.providerCall.provider === "openrouter" ? "openrouter" : "openai";
+  const costMicros = reportedUsageCostMicros(format, envelope);
+  if (costMicros === null || costMicros <= 0) return;
   if (!Number.isSafeInteger(costMicros) || costMicros <= 0) return;
   recordProviderReportedCost(context.reservationId, costMicros, {
     db: context.deps.db,
@@ -290,12 +277,12 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
       Object.keys(payload.reasoning).length !== 1 || payload.reasoning.effort !== "low")) {
       throw new ProviderRequestBlockedError();
     }
-    if (provider.allow_fallbacks !== undefined && provider.allow_fallbacks !== true) throw new ProviderRequestBlockedError();
-    if (provider.sort !== undefined && provider.sort !== "throughput") throw new ProviderRequestBlockedError();
     if (payload.usage !== undefined && (!isRecord(payload.usage) ||
       Object.keys(payload.usage).length !== 1 || payload.usage.include !== true)) {
       throw new ProviderRequestBlockedError();
     }
+    if (provider.allow_fallbacks !== undefined && provider.allow_fallbacks !== true) throw new ProviderRequestBlockedError();
+    if (provider.sort !== undefined && provider.sort !== "throughput") throw new ProviderRequestBlockedError();
     const maxPrice = provider.max_price;
     const price = policy.price as TextPrice;
     if (typeof maxPrice.prompt !== "number" || maxPrice.prompt <= 0 || maxPrice.prompt > price.inputUsdPerMTok ||

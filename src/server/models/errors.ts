@@ -1,13 +1,12 @@
 // Errors raised by model adapters. None of them carries provider response
 // bodies or learner text, so they are safe to log.
 
-export interface TokenUsage {
-  inputTokens: number;
-  outputTokens: number;
-  // Cost the provider itself reported for the call, in micro-dollars. When
-  // present it replaces tokens times the configured price.
-  costMicros?: number;
-}
+import type { UsageRecord } from "../usage";
+
+// Adapters return the normalized record. The aggregate pair remains required
+// for older internal callers and tests that represent incomplete usage.
+export type TokenUsage = Pick<UsageRecord, "inputTokens" | "outputTokens"> &
+  Partial<Omit<UsageRecord, "inputTokens" | "outputTokens">>;
 
 // The outcome of the call is unknown: the provider may have done the work and
 // billed for it. The budget reservation must stay counted.

@@ -171,6 +171,27 @@ describe("sentence detector service", () => {
     });
   });
 
+  it("keeps the detector reservation bound when usage has tokens but no provider cost", async () => {
+    const { learner } = login();
+    const input = await inputFor("A sentence with unpriced provider usage.");
+    fetchMock.mockResolvedValueOnce(providerReply([decision()], {
+      prompt_tokens: 120,
+      completion_tokens: 32,
+    }));
+
+    await detect(learner, input);
+
+    const reservation = db().prepare(
+      "SELECT status, max_cost_micros, actual_cost_micros FROM usage_reservations WHERE request_id = ?",
+    ).get(input.requestId) as { status: string; max_cost_micros: number; actual_cost_micros: number };
+    const run = db().prepare(
+      "SELECT status, settled_cost_micros FROM detect_runs WHERE request_id = ?",
+    ).get(input.requestId) as { status: string; settled_cost_micros: number };
+    expect(reservation.status).toBe("settled");
+    expect(reservation.actual_cost_micros).toBe(reservation.max_cost_micros);
+    expect(run).toEqual({ status: "ok", settled_cost_micros: reservation.max_cost_micros });
+  });
+
   it("keeps an unknown provider outcome charged and never calls again for that request id", async () => {
     const { learner } = login();
     const input = await inputFor("A sentence with uncertainty.");

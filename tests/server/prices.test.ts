@@ -34,10 +34,24 @@ describe("prices", () => {
 
   it("settles at the reported cost, else retains the full bound (tokens without cost are unproven)", () => {
     const price = textPrice(FAST_MODEL_DEFAULT);
-    expect(settledTextCostMicros(price, { inputTokens: 1000, outputTokens: 200, costMicros: 77 }, 9999)).toBe(77);
+    expect(settledTextCostMicros(price, {
+      inputTokens: 1000, outputTokens: 200, reportedCostMicros: 77, costMicros: 77,
+    }, 9999)).toBe(77);
     expect(settledTextCostMicros(price, { inputTokens: 1000, outputTokens: 200, costMicros: 0 }, 9999)).toBe(9999);
     expect(settledTextCostMicros(price, { inputTokens: 1000, outputTokens: 200 }, 9999)).toBe(9999);
     expect(settledTextCostMicros(price, null, 9999)).toBe(9999);
+  });
+
+  it("never treats the normalized computed estimate as provider-reported settlement", () => {
+    const price = textPrice(FAST_MODEL_DEFAULT);
+    expect(settledTextCostMicros(price, {
+      inputTokens: 1000,
+      outputTokens: 200,
+      reportedCostMicros: null,
+      computedCostMicros: 60,
+      costMicros: 60,
+      costSource: "computed",
+    }, 9999)).toBe(9999);
   });
 
   it("prices speech-to-text per minute with the 1.25 safety margin", () => {

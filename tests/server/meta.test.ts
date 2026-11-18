@@ -79,7 +79,7 @@ describe("metaChat request", () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
       max_tokens: 4096, reasoning_effort: "minimal",
     });
-    expect(result.usage?.outputTokens).toBe(1100);
+    expect(result.usage).toMatchObject({ outputTokens: 200, reasoningTokens: 900, totalOutputTokens: 1100 });
   });
 
   it("refuses to call without a key, with an unpriced model or with a small max_tokens", async () => {
@@ -98,7 +98,36 @@ describe("metaChat request", () => {
 describe("metaChat usage", () => {
   it("accepts input/output token names", async () => {
     fetchMock.mockResolvedValueOnce(ok("{}", { usage: { input_tokens: 7, output_tokens: 3 } }));
-    expect((await budgeted(input)).usage).toEqual({ inputTokens: 7, outputTokens: 3 });
+    expect((await budgeted(input)).usage).toMatchObject({
+      inputTokens: 7,
+      outputTokens: 3,
+      freshInputTokens: 7,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      totalOutputTokens: 3,
+      totalTokens: 10,
+    });
+  });
+
+  it("splits cached input and reasoning from ordinary tokens without counting either twice", async () => {
+    // Field meanings checked against https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create on 2026-11-17.
+    fetchMock.mockResolvedValueOnce(ok("{}", { usage: {
+      prompt_tokens: 1000,
+      completion_tokens: 75,
+      prompt_tokens_details: { cached_tokens: 600, cache_write_tokens: 100 },
+      completion_tokens_details: { reasoning_tokens: 25 },
+    } }));
+    const usage = (await budgeted(input)).usage;
+    expect(usage).toMatchObject({
+      inputTokens: 1000,
+      freshInputTokens: 300,
+      cacheReadTokens: 600,
+      cacheWriteTokens: 100,
+      outputTokens: 50,
+      reasoningTokens: 25,
+      totalOutputTokens: 75,
+      totalTokens: 1075,
+    });
   });
 
   it("reports null for missing or malformed usage", async () => {

@@ -61,6 +61,50 @@ describe("OpenRouter budget transport", () => {
     }
   });
 
+  it("separates cache and reasoning tokens and keeps provider cost beside the estimate", async () => {
+    // Field meanings checked against https://openrouter.ai/docs/cookbook/administration/usage-accounting on 2026-11-17.
+    fetchMock.mockResolvedValueOnce(Response.json({
+      choices: [{ finish_reason: "stop", message: { content: '{"reply":"ok"}' } }],
+      usage: {
+        prompt_tokens: 40_000,
+        completion_tokens: 10_000,
+        total_tokens: 50_000,
+        cost: 0.0000010001,
+        is_byok: false,
+        prompt_tokens_details: { cached_tokens: 10_000, cache_write_tokens: 0 },
+        completion_tokens_details: { reasoning_tokens: 2_000 },
+      },
+    }));
+    const fixture = createBudgetedModelFixture(chatInput, config, {
+      provider: "openrouter",
+      apiKey: byokKey,
+      fundingSource: "byok",
+      role: "detect",
+    });
+    try {
+      const route = { tier: "fast" as const, provider: "openrouter" as const,
+        model: OPENROUTER_FAST_MODEL, price: textPrice(OPENROUTER_FAST_MODEL), apiKey: byokKey };
+      const result = await fixture.run(() => openRouterChat(chatInput, route, config));
+      expect(result.usage).toMatchObject({
+        inputTokens: 40_000,
+        freshInputTokens: 30_000,
+        cacheReadTokens: 10_000,
+        cacheWriteTokens: 0,
+        outputTokens: 8_000,
+        reasoningTokens: 2_000,
+        totalOutputTokens: 10_000,
+        totalTokens: 50_000,
+        reportedCostMicros: 2,
+        computedCostMicros: 2_550,
+        costMicros: 2,
+        costSource: "reported",
+        costMismatch: true,
+      });
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
   it("sends transcription WAV as the documented base64 JSON input_audio shape", async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ text: " A transcript. ", duration: 1 }));
     const input = { model: "meta/muse-voice-transcribe-1.0", audio: makeTestWav() };

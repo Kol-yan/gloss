@@ -10,6 +10,7 @@ import {
   type TokenUsage,
 } from "./errors";
 import { textPrice } from "./prices";
+import { normalizeProviderUsage, usagePriceForModel } from "../usage";
 export { estimateMaxCostMicros } from "./prices";
 
 export const MIN_MAX_TOKENS = 2048;
@@ -91,7 +92,7 @@ export async function metaChat(
     throw new ModelOutputError("envelope_not_json", null, latencyMs);
   }
 
-  const usage = readUsage(json);
+  const usage = readUsage(json, input.model);
   const choice = firstChoice(json);
   if (choice?.finish_reason === "length") throw new ModelOutputError("truncated", usage, latencyMs);
   const content = readContent(choice?.message?.content);
@@ -125,22 +126,6 @@ function readContent(content: unknown): string | null {
 }
 
 // Accepts OpenAI-style (prompt/completion) and input/output token names.
-function readUsage(json: unknown): TokenUsage | null {
-  if (!isRecord(json) || !isRecord(json.usage)) return null;
-  const input = tokenCount(json.usage.prompt_tokens ?? json.usage.input_tokens);
-  const output = tokenCount(json.usage.completion_tokens ?? json.usage.output_tokens);
-  if (input === null || output === null) return null;
-  const reportedUsd = typeof json.usage.cost === "number" && Number.isFinite(json.usage.cost) && json.usage.cost > 0
-    ? json.usage.cost
-    : undefined;
-  const reportedMicros = reportedUsd === undefined ? undefined : Math.ceil(Math.round(reportedUsd * 1e9) / 1e3);
-  return {
-    inputTokens: input,
-    outputTokens: output,
-    ...(reportedMicros && reportedMicros > 0 && Number.isSafeInteger(reportedMicros) ? { costMicros: reportedMicros } : {}),
-  };
-}
-
-function tokenCount(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+function readUsage(json: unknown, model: string): TokenUsage | null {
+  return normalizeProviderUsage("openai", json, usagePriceForModel(model));
 }

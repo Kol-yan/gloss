@@ -5,6 +5,7 @@ import { DEFAULT_TIMEOUT_MS, MIN_MAX_TOKENS, type MetaChatInput, type MetaChatRe
 import { ASR_TIMEOUT_MS, type MetaTranscribeInput, type MetaTranscribeResult } from "./meta-asr";
 import { asrPrice } from "./prices";
 import { providerKey, type TextRoute } from "./access";
+import { normalizeProviderUsage, usagePriceForModel } from "../usage";
 
 const BASE_URL = "https://openrouter.ai/api/v1";
 
@@ -20,16 +21,6 @@ function parseEnvelope(body: string, latencyMs: number): Record<string, unknown>
   }
 }
 
-// Whole micro-dollars, rounded up. The detour through nanodollars keeps float
-// noise (0.000123 * 1e6 = 123.00000000000001) from adding a micro-dollar.
-function usdToMicros(usd: number): number {
-  return Math.ceil(Math.round(usd * 1e9) / 1e3);
-}
-
-function money(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
-}
-
 function providerName(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const name = value.trim();
@@ -38,26 +29,8 @@ function providerName(value: unknown): string | undefined {
     : undefined;
 }
 
-// OpenRouter reports the cost of the call in USD when asked for usage
-// accounting. For an account that brings its own provider key, `cost` covers
-// only OpenRouter's share, so the upstream share is added; without it the true
-// cost is unknown and the caller falls back to tokens times the price.
-function reportedCostMicros(usage: Record<string, unknown>): number | undefined {
-  const cost = money(usage.cost);
-  if (cost === undefined) return undefined;
-  if (usage.is_byok !== true) return usdToMicros(cost);
-  const upstream = money(record(usage.cost_details).upstream_inference_cost);
-  return upstream === undefined ? undefined : usdToMicros(cost + upstream);
-}
-
-function usageFrom(value: unknown): TokenUsage | null {
-  const usage = record(value);
-  const input = usage.prompt_tokens ?? usage.input_tokens;
-  const output = usage.completion_tokens ?? usage.output_tokens;
-  if (typeof input !== "number" || !Number.isSafeInteger(input) || input < 0 ||
-    typeof output !== "number" || !Number.isSafeInteger(output) || output < 0) return null;
-  const costMicros = reportedCostMicros(usage);
-  return { inputTokens: input, outputTokens: output, ...(costMicros === undefined ? {} : { costMicros }) };
+function usageFrom(value: unknown, model: string): TokenUsage | null {
+  return normalizeProviderUsage("openrouter", { usage: value }, usagePriceForModel(model));
 }
 
 function headers(apiKey: string, config: AppConfig): Record<string, string> {
@@ -113,16 +86,14 @@ export async function openRouterChat(
       response_format: { type: "json_schema", json_schema: {
         name: input.jsonSchema.name, strict: true, schema: input.jsonSchema.schema,
       } },
-      // Ask OpenRouter to include usage cost and keep providers that support
-      // every request parameter. Fast model presets supply their own routing
-      // policy; plain model IDs use defaults matching the owner preset.
-      usage: { include: true },
+      // OpenRouter includes usage in every response; the legacy `usage.include`
+      // request parameter is deprecated and has no effect.
       provider,
     }),
   }, { timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal: input.signal, config });
   const json = parseEnvelope(bodyText, latencyMs);
   const servingProvider = providerName(json.provider);
-  const usage = usageFrom(json.usage);
+  const usage = usageFrom(json.usage, input.model);
   const choice = record(Array.isArray(json.choices) ? json.choices[0] : undefined);
   if (choice.finish_reason === "length") {
     throw new ModelOutputError("truncated", usage, latencyMs, servingProvider);

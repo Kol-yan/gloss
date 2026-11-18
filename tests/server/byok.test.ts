@@ -209,7 +209,7 @@ describe("public BYOK access", () => {
       expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${visitorKey}`);
     }
     // Visitors get the fast model for proofreading and situations, Muse Spark for evaluation.
-    const options = { max_tokens: 4096, usage: { include: true } };
+    const options = { max_tokens: 4096 };
     const fastProvider = {
       require_parameters: true,
       allow_fallbacks: true,
@@ -225,6 +225,7 @@ describe("public BYOK access", () => {
     expect(sentBody(2)).toMatchObject({ model: "meta/muse-spark-1.3", reasoning_effort: "low",
       ...options, provider: smartProvider });
     expect(sentBody(2)).not.toHaveProperty("reasoning");
+    for (const index of [0, 1, 2]) expect(sentBody(index)).not.toHaveProperty("usage");
     const speechInit = fetchMock.mock.calls[3][1];
     expect(new Headers(speechInit.headers).get("content-type")).toBe("application/json");
     const speechBody = JSON.parse(speechInit.body);
