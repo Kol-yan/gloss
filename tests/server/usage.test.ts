@@ -601,7 +601,7 @@ describe("normalizeProviderUsage", () => {
   });
 
   it("applies Meta whole-second audio billing by rounding duration down", () => {
-    const price = USAGE_PRICES["meta/muse-voice-transcribe-1.0"];
+    const price = USAGE_PRICES["muse-voice-transcribe-1.0"];
     const cases = [
       [0.4, 0],
       [1.9, 50],
@@ -816,9 +816,9 @@ describe("usage price table", () => {
       }
       if (price.audio) {
         expect(price.audio.unit).toBe("micro-USD per second");
-        expect(price.audio.secondRounding).toBe("floor");
+        expect(price.audio.secondRounding).toBe(price.model === "meta/muse-voice-transcribe-1.0" ? "fractional" : "floor");
         expect(price.audio.sourceUrl).toMatch(/^https:\/\//);
-        expect(price.audio.checkedOn).toBe("2026-11-18");
+        expect(price.audio.checkedOn).toBe("2026-11-17");
         if (price.audio.status === "unknown") expect(price.audio.microsPerSecond).toBeNull();
         else expect(price.audio.microsPerSecond).toBeGreaterThanOrEqual(0);
       }

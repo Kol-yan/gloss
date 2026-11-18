@@ -305,6 +305,23 @@ export function normalizeProviderUsage(
   return usage && price ? priceUsage(usage, price) : usage;
 }
 
+export function normalizeProviderAudioUsage(
+  format: UsageFormat | "unknown" | undefined,
+  response: unknown,
+  price?: UsagePrice,
+): UsageRecord | null {
+  if (!isRecord(response)) return null;
+  const durationMs = response.audioDurationMs;
+  const nestedDuration = isRecord(response.usage) ? response.usage.seconds : undefined;
+  const openRouterDuration = typeof nestedDuration === "number" && Number.isFinite(nestedDuration) && nestedDuration >= 0
+    ? nestedDuration
+    : response.duration;
+  const audioSeconds = typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs >= 0
+    ? durationMs / 1000
+    : response.audioSeconds ?? (format === "openrouter" ? openRouterDuration : undefined);
+  return normalizeProviderUsage("audio", { ...response, audioSeconds }, price);
+}
+
 interface DecimalValue {
   coefficient: bigint;
   scale: number;
