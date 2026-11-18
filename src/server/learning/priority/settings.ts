@@ -101,8 +101,8 @@ export const WORD_CHECK_MIX: Record<CefrLevel, { level: CefrLevel; share: number
   ],
   B2: [
     { level: "B1", share: 6 },
-    { level: "B2", share: 12 },
-    { level: "C1", share: 6 },
+    { level: "B2", share: 8 },
+    { level: "C1", share: 10 },
   ],
   C1: [
     { level: "B2", share: 6 },

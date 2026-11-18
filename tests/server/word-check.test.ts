@@ -601,7 +601,7 @@ describe("estimateLevel", () => {
 });
 
 describe("roundLevels", () => {
-  it("spreads 24 entries over the mix for each level, most at or above the level", () => {
+  it("locks the exact 24-entry mix for every level", () => {
     for (const level of ["A2", "B1", "B2", "C1"] as const) {
       expect(roundLevels(level).reduce((sum, item) => sum + item.share, 0), level).toBe(24);
     }
@@ -613,6 +613,11 @@ describe("roundLevels", () => {
     expect(roundLevels("A2")).toEqual([
       { level: "A2", share: 16 },
       { level: "B1", share: 8 },
+    ]);
+    expect(roundLevels("B2")).toEqual([
+      { level: "B1", share: 6 },
+      { level: "B2", share: 8 },
+      { level: "C1", share: 10 },
     ]);
     expect(roundLevels("C1")).toEqual([
       { level: "B2", share: 6 },
@@ -638,17 +643,19 @@ describe("word check order and mix", () => {
     return pickWordCheckEntries(learner, { db: temp.db, now: NOW });
   }
 
-  it("does not walk the level alphabetically: a round mixes topics and kinds", () => {
+  it("does not walk the level alphabetically: Intermediate and Advanced mix topics and kinds", () => {
     const byText = starterSet().byText;
-    for (let index = 0; index < 10; index += 1) {
-      const round = pickFor("intermediate");
-      const texts = round.entries.map((entry) => entry.text);
-      expect(texts).not.toEqual([...texts].sort());
-      const entries = texts.map((text) => byText.get(text.toLowerCase())!);
-      expect(new Set(entries.map((entry) => entry.tags[0])).size).toBeGreaterThanOrEqual(5);
-      expect(entries.some((entry) => entry.text.includes(" "))).toBe(true);
-      expect(entries.some((entry) => !entry.text.includes(" "))).toBe(true);
-      expect(new Set(texts.map((text) => text[0])).size).toBeGreaterThanOrEqual(8);
+    for (const choice of ["intermediate", "advanced"] as const) {
+      for (let index = 0; index < 10; index += 1) {
+        const round = pickFor(choice);
+        const texts = round.entries.map((entry) => entry.text);
+        expect(texts, choice).not.toEqual([...texts].sort());
+        const entries = texts.map((text) => byText.get(text.toLowerCase())!);
+        expect(new Set(entries.map((entry) => entry.tags[0])).size, choice).toBeGreaterThanOrEqual(5);
+        expect(entries.some((entry) => entry.text.includes(" ")), choice).toBe(true);
+        expect(entries.some((entry) => !entry.text.includes(" ")), choice).toBe(true);
+        expect(new Set(texts.map((text) => text[0])).size, choice).toBeGreaterThanOrEqual(8);
+      }
     }
   });
 
@@ -670,6 +677,20 @@ describe("word check order and mix", () => {
       const belowLevel = choice === "advanced" ? "B1" : "B2";
       expect(round.entries.filter((entry) => entry.level === belowLevel).length, choice).toBeLessThanOrEqual(6);
     }
+  });
+
+  it("serves ten C1 entries for Advanced and keeps Proficient on its C1 mix", () => {
+    const countsByLevel = (choice: "advanced" | "proficient") => {
+      const round = pickFor(choice);
+      expect(round.entries).toHaveLength(WORD_CHECK_SIZE);
+      return round.entries.reduce<Record<string, number>>((counts, entry) => {
+        counts[entry.level] = (counts[entry.level] ?? 0) + 1;
+        return counts;
+      }, {});
+    };
+
+    expect(countsByLevel("advanced")).toEqual({ B1: 6, B2: 8, C1: 10 });
+    expect(countsByLevel("proficient")).toEqual({ B2: 6, C1: 18 });
   });
 
   it("keeps the quarter for a short round when the levels at and above run out", () => {
