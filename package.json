@@ -14,6 +14,7 @@
     "invite": "tsx scripts/invite.ts",
     "ai": "tsx scripts/ai-switch.ts",
     "spend:report": "tsx scripts/spend-report.ts",
+    "learning:journal": "tsx scripts/learning-journal.ts",
     "extension:zip": "tsx extension/packaging/zip.ts",
     "extension:package": "tsx extension/packaging/build.ts",
     "test:extension:e2e": "tsx scripts/extension-e2e.ts"

@@ -126,6 +126,8 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" 
 | `POST /api/detect` | Classify changed sentences for correction, clarity and word choice |
 | `POST /api/proofread` | Cloud proofreading of the current text |
 | `POST /api/learning` | On-request opportunities to use saved expressions |
+| `GET /api/learning/journal` | Download the authenticated learner's learning journal as JSON |
+| `POST /api/learning/journal` | Merge a bounded JSON journal file into the authenticated learner's journal |
 | `POST /api/expressions/writing` | Record deterministic, unassisted real-writing matches |
 | `POST /api/onboarding/level` | Store the CEFR level chosen on the Level step |
 | `GET /api/onboarding/word-check` | The Word check round with its served answers and the stored level |
@@ -542,6 +544,47 @@ and the session item atomically. A later reaction annotates that answer event
 without adding another answer or productive credit. The current exercise pool
 serves rungs 1-4; words at engine rungs 5-6 receive rung-4 recall, and the event
 records the exercise actually served.
+
+## Learning event journal and file transfer
+
+`db/migrations/0027_learning_event_journal.sql` gives each installation a
+random 128-bit device ID in `settings` and assigns it a monotonically increasing
+sequence. A journal event is identified by `device_id:device_seq`; the unique
+constraint is the device and sequence pair. Events are replayed by UTC event
+time, device ID, then device sequence so imports can arrive in any order. The
+migration backfills existing event sources in a stable order and records a
+replayable state seed for each existing progress row. `learning_word_identity`
+keeps each learner's word ID, display text and normalized key outside the
+transferable journal so a removed `word_progress` cache row can be restored,
+including for starter words without a saved expression.
+
+SQL triggers journal own-use evidence, practice answers and reactions, hidden
+words, saved-word add/edit metadata, daily words and familiarity changes. A
+reaction records whether it was part of the answer or added later, preserving
+the original practice transition during replay. Level selection, Word Check
+answers, real-use checkpoints and first scheduler introductions are recorded
+in their application transactions. Event payloads contain IDs and learning
+metadata only: they do not contain word text, example sentences, dictated or
+typed text, or provider keys.
+
+`src/server/learning/events.ts` validates event envelopes and payloads, reduces
+replayable events with the existing `rules.ts` transitions, and rebuilds
+`word_progress` as a cache, inserting missing rows from the journal and local
+word identity table without adding another seed event. Imports merge by event
+ID, reject conflicting duplicates, advance the local sequence if an imported
+event belongs to this device, then rebuild progress when new events were added.
+`src/server/learning/journal.ts` combines local source rows with imported
+own-use and practice-answer events that have no local projection, so ordinary
+engine reads keep their activation counts and success streaks. The authenticated
+`GET /api/learning/journal` route downloads JSON; `POST` accepts at most 8 MiB.
+Exports and local CLI file reads/writes use the same 8 MiB bound, and journals
+are limited to 50,000 events. `npm run learning:journal -- export|import
+--learner <id> --file <path>` provides the local developer command. This is file
+transfer only; there is no automatic sync or export screen.
+
+The 30-session priority simulation compares the rebuilt progress fields with
+`word_progress`; the journal reducer also has order, duplicate and interleaved
+device coverage. `word_progress` remains the runtime state cache in this wave.
 
 ## Onboarding: level and Word check
 
