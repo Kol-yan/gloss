@@ -79,7 +79,7 @@ const STATE_TEXT: Record<(typeof FIXTURES)[number], string> = {
   "use-in-sentence": "Use the expression",
   "hint-1": "Word structure",
   "hint-2": "Common phrases",
-  "hint-3": "Meaning",
+  "hint-3": "Compare with",
   "no-hints": "Complete the sentence",
   "one-hint": "Complete the sentence",
   "two-hints": "Complete the sentence",
@@ -240,7 +240,7 @@ test("practice keyboard shortcuts select, check, continue, hint and submit free 
   await page.keyboard.press("?");
   await expect(session.getByText("Common phrases", { exact: true })).toBeVisible();
   await page.keyboard.press("h");
-  await expect(session.getByText("Meaning", { exact: true })).toBeVisible();
+  await expect(session.getByText("Compare with", { exact: true })).toBeVisible();
 
   await page.goto(appUrl("/practice?fixture=correct"));
   await waitForSettled(page);

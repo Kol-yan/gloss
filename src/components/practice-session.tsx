@@ -154,7 +154,7 @@ type InitialState = {
   summary: PracticeSessionFinishResponse | null;
   completed: number;
   selected: number | null;
-  hintBlocks?: Array<{ level: number; text: string }>;
+  hintBlocks?: Array<{ level: number; text: string; translation?: string | null }>;
   reactionsOpen?: boolean;
 };
 
@@ -182,7 +182,6 @@ const HINT_STEP_LABELS: ReadonlyArray<readonly [prefix: string, label: string]> 
   ["Word structure: ", "Word structure"],
   ["Common phrases: ", "Common phrases"],
   ["Compare with: ", "Compare with"],
-  ["Meaning: ", "Meaning"],
 ];
 
 const FAMILIARITY_CHOICES: { rating: PracticeFamiliarityRating; label: string }[] = [
@@ -286,7 +285,11 @@ function answerForFixture(correct: boolean, fixture: PracticeFixtureName): Pract
     taskType: item.taskType,
     correct,
     aiVerdict: fixture === "model-feedback" ? "almost" : null,
-    feedback: fixture === "model-feedback" ? "Your explanation captures the main idea. Add how the expression affects progress." : null,
+    feedback: fixture === "model-feedback"
+      ? "Your explanation captures the main idea. Add how the expression affects progress."
+      : fixture === "wrong"
+        ? "That does not match this task. Review the meaning and try another hint next time."
+        : null,
     checklist: fixture === "model-feedback" ? [
       { check: "Explains that progress is slowed", passed: true },
       { check: "Names a point or stage in a process", passed: true },
@@ -321,6 +324,7 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     "definition-match": 1,
     cloze: 2,
     "meaning-to-word": 3,
+    "meaning-to-word-hint": 3,
     "context-recall": 3,
     "example-completion": 2,
     "collocation-fill": 4,
@@ -393,13 +397,16 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
 
   if (fixture && exerciseIndex[fixture] !== undefined) {
     const completed = exerciseIndex[fixture] ?? 0;
-    const hintLevel = fixture === "hint-1" ? 1
+    const hintLevel = fixture === "hint-1" || fixture === "meaning-to-word-hint" ? 1
       : fixture === "hint-2" ? 2
         : fixture === "hint-3" ? 3 : 0;
     const hintStepCount = fixture === "no-hints" ? 0 : fixture === "one-hint" ? 1 : fixture === "two-hints" ? 2 : 3;
-    const exercise = fixture === "context-recall" || fixture === "example-completion"
+    const sourceExercise = fixture === "context-recall" || fixture === "example-completion"
       ? { ...rungFourVariantFixture(fixture), hintLevel, hintStepCount }
       : { ...practiceFixtureExercises[completed], hintLevel, hintStepCount };
+    const exercise = sourceExercise.taskType === "meaning_to_word"
+      ? { ...sourceExercise, sentence: "" }
+      : sourceExercise;
     return {
       screen: { name: "exercise" },
       readiness: ready,
@@ -409,7 +416,11 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
       summary: null,
       completed,
       selected: null,
-      hintBlocks: practiceFixtureHintSteps.slice(0, hintLevel).map((text, index) => ({ level: index + 1, text })),
+      hintBlocks: practiceFixtureHintSteps.slice(0, hintLevel).map((text, index) => ({
+        level: index + 1,
+        text,
+        ...(fixture === "meaning-to-word-hint" && index === 0 ? { translation: exercise.translation } : {}),
+      })),
     };
   }
 
@@ -620,16 +631,17 @@ export function splitHintStep(text: string): { label: string; body: string } {
   return { label: "Hint", body: trimmed };
 }
 
-export function PracticeHintList({ blocks }: { blocks: Array<{ level: number; text: string }> }) {
+export function PracticeHintList({ blocks }: { blocks: Array<{ level: number; text: string; translation?: string | null }> }) {
   if (!blocks.length) return null;
   return (
     <ol className={styles.hintList} aria-label="Hints shown">
-      {blocks.map(({ level, text }) => {
+      {blocks.map(({ level, text, translation }) => {
         const { label, body } = splitHintStep(text);
         return (
           <li className={styles.hintItem} key={level}>
             <span className={styles.hintLabel}>{label}</span>
             <span>{body}</span>
+            {translation?.trim() ? <><span className={styles.hintLabel}>Translation</span><span>{translation}</span></> : null}
           </li>
         );
       })}
@@ -1109,7 +1121,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       }
       setHintBlocks((blocks) => {
         if (blocks.some(({ level }) => level === result.data.level)) return blocks;
-        return [...blocks, { level: result.data.level, text: result.data.hint }]
+        return [...blocks, { level: result.data.level, text: result.data.hint, translation: result.data.translation }]
           .sort((left, right) => left.level - right.level);
       });
       setHintLevel(result.data.level);
@@ -1428,7 +1440,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
             <div className={styles.sessionBody}>
               <p className={styles.eyebrow}>{TASK_CAPTIONS[exercise.taskType]}</p>
               <p className={styles.instruction}>{exercise.instruction}</p>
-              <p className={styles.hero}>{renderMarkedExpression(exercise.sentence, exercise.markedExpression)}</p>
+              {exercise.sentence ? <p className={styles.hero}>{renderMarkedExpression(exercise.sentence, exercise.markedExpression)}</p> : null}
               {exercise.taskType === "meaning_recognition" ? (
                 <p className={styles.promptText}>{exercise.prompt}</p>
               ) : null}

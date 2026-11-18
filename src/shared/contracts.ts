@@ -442,6 +442,7 @@ export const PracticeSessionExercise = z.object({
   hintBlocks: z.array(z.object({
     level: z.number().int().min(1).max(3),
     text: z.string().max(200),
+    translation: z.string().max(120).nullable().optional(),
   }).strict()).max(3).optional(),
   familiarityQuestion: z.boolean(),
   familiarity: PracticeFamiliarityRating.nullable(),
@@ -541,6 +542,7 @@ export const PracticeSessionHintResponse = z.object({
   exerciseId: z.uuid(),
   level: z.number().int().min(1).max(3),
   hint: z.string().max(200),
+  translation: z.string().max(120).nullable().optional(),
   nextAvailable: z.boolean(),
 }).strict();
 export type PracticeSessionHintResponse = z.infer<typeof PracticeSessionHintResponse>;

@@ -112,6 +112,12 @@ describe("practice resume", () => {
     const exerciseId = first.status === "ready" && first.exercise ? first.exercise.exerciseId : "";
     expect(exerciseId).not.toBe("");
 
+    const expressionId = (db().prepare("SELECT expression_id FROM practice_session_items WHERE id = ? AND learner_id = ?")
+      .get(exerciseId, learner.learner.id) as { expression_id: string }).expression_id;
+    db().prepare(`UPDATE practice_word_data SET origin = 'From a documented source', updated_at = ?
+      WHERE learner_id = ? AND expression_id = ?`)
+      .run(new Date().toISOString(), learner.learner.id, expressionId);
+
     const active = findActivePracticeSession(learner.learner.id);
     expect(active?.sessionId).toBe(sessionId);
 

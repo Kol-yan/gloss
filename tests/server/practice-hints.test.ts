@@ -1,100 +1,98 @@
 import { describe, expect, it } from "vitest";
-import { buildPracticeHintSteps, buildStuckPracticeNote } from "@/server/practice/hints";
-import { containsPhrase } from "@/server/practice/text";
+import { buildPracticeHintSteps, buildStuckPracticeNote, practiceHintLeaks, type PracticeHintData } from "@/server/practice/hints";
+import { starterEntry } from "@/server/learning/starter";
+
+function starterHintData(word: string, answerIsMeaning = false): PracticeHintData {
+  const entry = starterEntry(word);
+  if (!entry) throw new Error(`Missing starter entry: ${word}`);
+  return {
+    expression: entry.text,
+    answer: answerIsMeaning ? entry.definition : entry.text,
+    acceptedAnswers: answerIsMeaning ? null : [entry.text],
+    meaning: entry.definition,
+    origin: entry.origin ?? null,
+    morphology: entry.morphology,
+    collocations: entry.collocations,
+    confusables: [],
+    translation: null,
+  };
+}
 
 describe("staged practice hints", () => {
-  it("keeps one structural step, then common phrases, then the final English meaning", () => {
-    const answer = "resolve";
-    const hints = buildPracticeHintSteps({
-      expression: answer,
-      meaning: "to find a solution to a problem",
-      origin: "From Latin resolvere, to loosen",
-      morphology: "re- prefix plus solve base",
-      collocations: ["resolve an issue", "resolve a concern"],
-      confusables: ["solve"],
-      translation: null,
-    });
-    expect(hints).toHaveLength(3);
-    expect(hints[0]).toContain("Origin:");
-    expect(hints[0]).toContain("Word structure:");
-    expect(hints[1]).toContain("Common phrases:");
-    expect(hints[2]).toContain("Meaning: to find a solution to a problem");
-    expect(hints.every((hint) => !containsPhrase(hint, answer))).toBe(true);
+  it("drops a structural paraphrase when the answer is the supplied meaning", () => {
+    const data = starterHintData("give in", true);
+    expect(data.answer).toBe(data.meaning);
+    expect(practiceHintLeaks("Word structure: meaning yield to pressure", data)).toBe(true);
+    const hints = buildPracticeHintSteps(data);
+    expect(hints.join(" ")).not.toContain("yield to pressure");
+    expect(hints.every((hint) => !practiceHintLeaks(hint, data))).toBe(true);
   });
 
-  it("shows the translated meaning as the final hint step after structural and phrase clues", () => {
-    const hints = buildPracticeHintSteps({
+  it("detects and redacts a target stem embedded inside another word", () => {
+    const data = starterHintData("resolve");
+    expect(practiceHintLeaks("Word structure: root solve", data)).toBe(true);
+    const hints = buildPracticeHintSteps(data);
+    expect(hints.join(" ")).not.toMatch(/\bsolve\b/i);
+    expect(hints.every((hint) => !practiceHintLeaks(hint, data))).toBe(true);
+  });
+
+  it("keeps structural and phrase clues without adding the answer meaning or translation", () => {
+    const data: PracticeHintData = {
       expression: "resolve",
+      answer: "resolve",
+      acceptedAnswers: ["resolve", "settle"],
       meaning: "to find a solution to a problem",
       origin: "From Latin resolvere, to loosen",
       morphology: "re- prefix plus solve base",
-      collocations: ["resolve an issue"],
+      collocations: ["resolve an issue", "settle a concern"],
       confusables: ["solve"],
       translation: "encontrar una soluci\u00f3n a un problema",
-    });
-    expect(hints).toHaveLength(3);
+    };
+    const hints = buildPracticeHintSteps(data);
+    expect(hints).toHaveLength(2);
     expect(hints[0]).toContain("Origin:");
     expect(hints[0]).toContain("Word structure:");
     expect(hints[1]).toContain("Common phrases:");
-    expect(hints[2]).toBe("Meaning: encontrar una soluci\u00f3n a un problema");
-    expect(hints.every((hint) => !containsPhrase(hint, "resolve"))).toBe(true);
+    expect(hints.every((hint) => !practiceHintLeaks(hint, data))).toBe(true);
+    expect(hints.join(" ")).not.toContain("encontrar una soluci");
+    expect(hints.join(" ")).not.toContain("Meaning:");
   });
 
-  it("keeps the three-stage order with sparse data and never exceeds three steps", () => {
-    const base = {
+  it("keeps useful sparse clues and redacts accepted words and their stems", () => {
+    const data: PracticeHintData = {
       expression: "resolve",
       answer: "resolve",
-      meaning: "to find a solution to a problem",
-      origin: null,
-      morphology: null,
-      collocations: [] as string[],
-      confusables: [] as string[],
-      translation: null as string | null,
+      acceptedAnswers: ["resolve", "settle"],
+      meaning: "a solution to a problem",
+      origin: "The resolving process can settle concerns.",
+      morphology: "resolving plus settlement",
+      collocations: ["resolve an issue", "settle a concern"],
+      confusables: ["solution"],
+      translation: null,
     };
-    expect(buildPracticeHintSteps({
-      ...base,
-      origin: "From Latin resolvere",
-      collocations: ["resolve an issue"],
-    })).toEqual([
-      "Origin: From Latin resolvere",
-      "Common phrases: ___ an issue",
-      "Meaning: to find a solution to a problem",
-    ]);
-    expect(buildPracticeHintSteps({
-      ...base,
-      collocations: ["resolve an issue"],
-    })).toEqual([
-      "Common phrases: ___ an issue",
-      "Meaning: to find a solution to a problem",
-    ]);
-    expect(buildPracticeHintSteps({
-      ...base,
-      morphology: "re- prefix plus solve base",
-      translation: "encontrar una soluci\u00f3n",
-    })).toEqual([
-      "Word structure: re- prefix plus solve base",
-      "Meaning: encontrar una soluci\u00f3n",
-    ]);
+    const hints = buildPracticeHintSteps(data);
+    expect(hints.length).toBeGreaterThan(0);
+    expect(hints.every((hint) => !practiceHintLeaks(hint, data))).toBe(true);
+    expect(practiceHintLeaks("The resolving process is useful.", data)).toBe(true);
   });
 
-  it("falls back to a confusable clue when structural and phrase data are absent", () => {
-    expect(buildPracticeHintSteps({
+  it("uses a confusable clue only when no structure or phrase data exists", () => {
+    const data: PracticeHintData = {
       expression: "resolve",
       answer: "resolve",
+      acceptedAnswers: ["resolve"],
       meaning: "to find a solution to a problem",
       origin: null,
       morphology: null,
       collocations: [],
-      confusables: ["solve"],
+      confusables: ["calculate"],
       translation: null,
-    })).toEqual([
-      "Compare with: solve",
-      "Meaning: to find a solution to a problem",
-    ]);
+    };
+    expect(buildPracticeHintSteps(data)).toEqual(["Compare with: calculate"]);
   });
 
   it("provides no hint steps when real enrichment data is absent", () => {
-    const hints = buildPracticeHintSteps({
+    expect(buildPracticeHintSteps({
       expression: "carry out",
       meaning: "",
       origin: null,
@@ -102,75 +100,40 @@ describe("staged practice hints", () => {
       collocations: [],
       confusables: [],
       translation: null,
-    });
-    expect(hints).toEqual([]);
-  });
-
-  it("does not echo the answer back as a meaning step", () => {
-    const meaning = "to find a solution to a problem";
-    expect(buildPracticeHintSteps({
-      expression: "resolve",
-      answer: meaning,
-      meaning,
-      origin: null,
-      morphology: null,
-      collocations: [],
-      confusables: [],
-      translation: null,
     })).toEqual([]);
-
-    const withStructure = buildPracticeHintSteps({
-      expression: "resolve",
-      answer: meaning,
-      meaning,
-      origin: null,
-      morphology: "re- prefix plus solve base",
-      collocations: [],
-      confusables: [],
-      translation: null,
-    });
-    expect(withStructure).toEqual(["Word structure: re- prefix plus solve base"]);
   });
 
-  it("drops a step that becomes only a redaction placeholder", () => {
-    const hints = buildPracticeHintSteps({
-      expression: "resolve",
-      answer: "resolve",
-      meaning: "",
-      origin: null,
-      morphology: null,
-      collocations: ["resolve"],
-      confusables: [],
-      translation: null,
-    });
-    expect(hints).toEqual([]);
+  it("finds zero answer, accepted word, four-letter stem, or translation leaks in 200 simulated tasks", () => {
+    let leaked = 0;
+    let simulated = 0;
+    for (let index = 0; index < 200; index += 1) {
+      const answer = `vocabulary${index}`;
+      const accepted = `lexeme${index}`;
+      const data: PracticeHintData = index === 0
+        ? starterHintData("give in", true)
+        : index === 1
+          ? starterHintData("resolve")
+          : {
+            expression: answer,
+            answer,
+            acceptedAnswers: [answer, accepted],
+            meaning: "a short English definition",
+            origin: `The ${answer} entry has a historical origin.`,
+            morphology: `A common ${accepted} structure is recorded here.`,
+            collocations: [`${answer} in a sentence`, `${accepted} in a phrase`],
+            confusables: [`${answer}d`, `un${accepted}`],
+            translation: `traduccion ${index}`,
+          };
+      simulated += 1;
+      for (const hint of buildPracticeHintSteps(data)) {
+        if (practiceHintLeaks(hint, data)) leaked += 1;
+      }
+    }
+    expect(simulated).toBe(200);
+    expect(leaked).toBe(0);
   });
 
-  it.each([
-    ["cloze", "resolve", "to find a solution to a problem", null],
-    ["meaning recognition", "to find a solution to a problem", "to find a solution to a problem", "\u0440\u0435\u0448\u0430\u0442\u044c \u043f\u0440\u043e\u0431\u043b\u0435\u043c\u0443"],
-    ["definition match", "resolve", "to find a solution to a problem", null],
-    ["collocation fill", "resolve", "to find a solution to a problem", null],
-    ["meaning to word", "resolve", "to find a solution to a problem", null],
-    ["explain in own words", "resolve", "to find a solution to a problem", null],
-    ["use in a sentence", "resolve", "to find a solution to a problem", null],
-  ])("keeps the expected answer out of hints for %s tasks", (_task, answer, meaning, translation) => {
-    const hints = buildPracticeHintSteps({
-      expression: "resolve",
-      answer,
-      meaning,
-      origin: "From Latin resolvere, to loosen",
-      morphology: "re- prefix plus solve base",
-      collocations: ["resolve an issue", "resolve a concern"],
-      confusables: ["solve"],
-      translation,
-    });
-    expect(hints.length).toBeLessThanOrEqual(3);
-    expect(hints.every((hint) => !containsPhrase(hint, answer))).toBe(true);
-    expect(hints.every((hint) => !containsPhrase(hint, "resolve"))).toBe(true);
-  });
-
-  it("uses stuck clues in origin, structure, confusable, collocation order without revealing the answer", () => {
+  it("uses safe origin, structure, confusable, or collocation clues for stuck notes", () => {
     const expression = "resolve";
     const note = buildStuckPracticeNote({
       expression,
@@ -178,11 +141,11 @@ describe("staged practice hints", () => {
       origin: null,
       morphology: null,
       collocations: ["resolve an issue"],
-      confusables: ["solve"],
+      confusables: ["calculate"],
       translation: null,
     });
-    expect(note).toContain("solve");
-    expect(containsPhrase(note, expression)).toBe(false);
+    expect(note).toContain("calculate");
+    expect(note.toLocaleLowerCase()).not.toContain(expression);
 
     expect(buildStuckPracticeNote({
       expression, meaning: "meaning", origin: null, morphology: null,

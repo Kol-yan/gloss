@@ -37,7 +37,7 @@ import { checkPracticeAnswer, normalizePracticeAnswer } from "./checking";
 import { sentenceHash, takePoolExercise, type PoolExercise } from "./exercise-pool";
 import { practiceExercisePassesQuality } from "@/server/practice/quality-check";
 import { ensurePracticeTranslation, getCachedPracticeTranslation, learnerTranslationLanguage } from "@/server/practice/translations";
-import { buildPracticeHintSteps, buildStuckPracticeNote } from "./hints";
+import { buildPracticeHintSteps, buildStuckPracticeNote, practiceHintLeaks } from "./hints";
 import {
   arrangeLesson, OWN_SENTENCE_TASK_TYPE, ownSentenceCapacity, planLesson, readLessonWordsOfTheDay,
 } from "./composition";
@@ -612,7 +612,10 @@ export function getPracticeHint(
       `UPDATE practice_session_items SET hint_used = 1, hint_level = ?
        WHERE id = ? AND learner_id = ? AND session_id = ? AND status = 'issued'`,
     ).run(level, exerciseId, learnerId, sessionId);
-    return { exerciseId, level, hint, nextAvailable: level < count };
+    const translation = level === 1 && exercise.taskType === "meaning_to_word"
+      ? readPracticeWordData(tx, learnerId, item.expression_id, item.word_text, item.meaning).translation
+      : null;
+    return { exerciseId, level, hint, translation, nextAvailable: level < count };
   }, db);
 }
 
@@ -1278,23 +1281,26 @@ function validateAndStoreExercise(input: {
   const acceptedAnswers = taskType === "meaning_to_word" ? exercise.acceptedAnswers ?? null : null;
   if (["definition_match", "collocation_fill", "meaning_to_word", "context_recall", "example_completion"].includes(taskType) &&
     containsWord(`${sentence} ${prompt}`, word)) throw new Error("hidden exercise leaked target");
-  const hintSteps = buildPracticeHintSteps({
+  const hintData = {
     expression: word,
     answer,
+    acceptedAnswers,
     meaning,
     origin: data.origin,
     morphology: data.morphology,
     collocations: data.collocations,
     confusables: data.confusables,
     translation: data.translation,
-  });
-  if (hintSteps.some((hint) => containsWord(hint, word) || containsPhrase(hint, answer))) {
+  };
+  const hintSteps = buildPracticeHintSteps(hintData);
+  if (taskType === "meaning_to_word" && data.translation && hintSteps.length === 0) hintSteps.push("");
+  if (hintSteps.some((hint) => practiceHintLeaks(hint, hintData))) {
     throw new Error("hint revealed answer");
   }
   const markedExpression = taskType === "meaning_recognition" ? findMarkedExpression(sentence, word) : null;
   const instruction = taskInstruction(taskType, word);
   const teachingNote = input.stuck
-    ? buildStuckPracticeNote({ expression: word, meaning, ...data })
+    ? buildStuckPracticeNote(hintData)
     : null;
   const publicExercise = PracticeSessionExercise.parse({
     exerciseId: newId(),
@@ -1348,7 +1354,13 @@ function publicExercise(item: ItemRow, db: DatabaseSync) {
     options: exercise.options,
     hintLevel,
     hintStepCount: exercise.hintSteps.length,
-    hintBlocks: exercise.hintSteps.slice(0, hintLevel).map((text, index) => ({ level: index + 1, text })),
+    hintBlocks: exercise.hintSteps.slice(0, hintLevel).map((text, index) => ({
+      level: index + 1,
+      text,
+      ...(exercise.taskType === "meaning_to_word" && index === 0
+        ? { translation: readPracticeWordData(db, item.learner_id, item.expression_id, item.word_text, item.meaning).translation }
+        : {}),
+    })),
     familiarityQuestion: choice.familiarityQuestion,
     familiarity: choice.familiarity,
     teachingNote: exercise.teachingNote,
@@ -1409,12 +1421,14 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
   const hintData = {
     expression,
     answer,
+    acceptedAnswers: taskType === "meaning_to_word" ? acceptedAnswers : null,
     meaning,
     ...trustedWordData,
   };
   // Hints are rebuilt from trusted word data so old persisted placeholder
   // steps cannot survive a reload.
   const hintSteps = buildPracticeHintSteps(hintData);
+  if (taskType === "meaning_to_word" && trustedWordData.translation && hintSteps.length === 0) hintSteps.push("");
   return {
     ...(raw as StoredExercise),
     expressionId: String(raw.expressionId ?? item.expression_id),

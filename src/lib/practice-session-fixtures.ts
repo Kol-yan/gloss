@@ -34,6 +34,7 @@ export type PracticeFixtureName =
   | "definition-match"
   | "collocation-fill"
   | "meaning-to-word"
+  | "meaning-to-word-hint"
   | "context-recall"
   | "example-completion"
   | "define-in-own-words"
@@ -125,7 +126,7 @@ const fixtureExerciseSeeds: readonly FixtureExerciseSeed[] = [
     ipa: "/əˈdæpt/",
     meaning: "Change to fit a new situation",
     example: "We had to adapt when the schedule changed.",
-    translation: "Change to fit a new situation",
+    translation: "adaptarse a una nueva situaci\u00f3n",
   },
   {
     exerciseId: "22222222-2222-4222-8222-222222222224",
@@ -247,9 +248,9 @@ export const fixtureReactionLabels: Record<PracticeReaction, string> = {
 };
 
 export const practiceFixtureHintSteps = [
-  "Word structure: con- (together) + cise (cut)",
+  "Word structure: A prefix is joined to a short base.",
   "Common phrases: a ___ summary; ___ writing",
-  "Meaning: Using few words while staying clear",
+  "Compare with: precise; direct",
 ] as const;
 
 const ALL_REACTIONS: PracticeReaction[] = ["already_know", "too_easy", "not_relevant", "too_hard"];
@@ -319,7 +320,10 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
   let lastAnswer: PracticeSessionAnswerResponse | null = name === "correct" || name === "wrong" || name === "review"
     || name === "new-word" || name === "sparse-answer" || name === "reactions-open" || name === "familiarity" || name === "model-feedback"
     ? answerView(practiceFixtureExercises[startIndex], name !== "wrong" && name !== "review", null, name === "new-word",
-      name === "sparse-answer" ? { ipa: null, translation: null, example: "Call me ___ when you arrive." } : {})
+      {
+        ...(name === "sparse-answer" ? { ipa: null, translation: null, example: "Call me ___ when you arrive." } : {}),
+        ...(name === "wrong" ? { feedback: "That does not match this task. Review the meaning and try another hint next time." } : {}),
+      })
     : null;
   let waitingShown = false;
   let resumedTaskPending = name === "resume-hints";

@@ -282,7 +282,7 @@ describe("practice session API", () => {
     expect(word?.reason).toBe(exercise?.reason);
   });
 
-  it("prepares a cached translation for the hint, answer card, and My words", async () => {
+  it("keeps translations out of generated hints and available on answer and My words", async () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, {
       text: "resolve",
@@ -299,21 +299,20 @@ describe("practice session API", () => {
     const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
     const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise!;
-    const hints = [1, 2, 3].map(() => getPracticeHint(learner.learner.id, session.sessionId, exercise.exerciseId).hint);
-    expect(hints).toHaveLength(3);
+    const hints = [1, 2].map(() => getPracticeHint(learner.learner.id, session.sessionId, exercise.exerciseId).hint);
+    expect(hints).toHaveLength(2);
     expect(hints[1]).toContain("Common phrases:");
-    expect(hints.at(-1)).toBe("Meaning: encontrar una soluci\u00f3n a un problema");
+    expect(hints.every((hint) => !hint.includes("encontrar una"))).toBe(true);
     expect(hints.every((hint) => !containsPhrase(hint, "resolve"))).toBe(true);
 
     db().prepare("UPDATE learners SET translation_language = 'none' WHERE id = ?").run(learner.learner.id);
     const resumedHints = nextPracticeExercise(learner.learner.id, session.sessionId);
     expect(resumedHints.exercise).toMatchObject({
-      hintLevel: 3,
-      hintStepCount: 3,
+      hintLevel: 2,
+      hintStepCount: 2,
       hintBlocks: [
         expect.objectContaining({ level: 1, text: expect.stringContaining("Word structure:") }),
         expect.objectContaining({ level: 2, text: expect.stringContaining("Common phrases:") }),
-        { level: 3, text: "Meaning: to find a solution to a problem" },
       ],
     });
     expect(JSON.stringify(resumedHints)).not.toContain("encontrar una soluci\u00f3n");
@@ -614,10 +613,17 @@ describe("practice session API", () => {
       sentence: "",
       prompt: "change to fit a new situation",
       options: null,
+      hintStepCount: 1,
     });
     expect(exercise).not.toHaveProperty("acceptedAnswers");
+    expect(exercise?.prompt).not.toContain("encontrar una");
+    const hint = await responseJson<{ translation: string | null; hint: string }>(await hintRoute(
+      post({ exerciseId: exercise?.exerciseId }), params(session.sessionId),
+    ));
+    expect(hint.translation).toContain("encontrar una");
+    expect(hint.hint).not.toContain("adapt");
     const answer = await responseJson<{ answer: { correct: boolean; feedback: string | null } }>(await answerRoute(
-      post({ exerciseId: exercise?.exerciseId, answer: submitted, usedHint: false }), params(session.sessionId),
+      post({ exerciseId: exercise?.exerciseId, answer: submitted, usedHint: true }), params(session.sessionId),
     ));
     expect(answer.answer.correct).toBe(expectedCorrect);
     if (!expectedCorrect) expect(answer.answer.feedback).toContain("does not match this task");
@@ -1176,20 +1182,20 @@ describe("practice session API", () => {
       .toEqual({ expression_id: expressionId });
     expect(firstExercise).toMatchObject({ taskType: "cloze", familiarityQuestion: true });
     const hints = [];
-    for (let level = 1; level <= 3; level += 1) {
+    for (let level = 1; level <= 2; level += 1) {
       const result = await responseJson<{ level: number; hint: string; nextAvailable: boolean }>(
         await hintRoute(post({ exerciseId: firstExercise.exerciseId }), params(first.sessionId)),
       );
       hints.push(result.hint);
-      expect(result).toMatchObject({ level, nextAvailable: level < 3 });
+      expect(result).toMatchObject({ level, nextAvailable: level < 2 });
       expect(result.hint.toLowerCase()).not.toContain("focus");
     }
     expect(hints[0]).toContain("Origin:");
     expect(hints[0]).toContain("Word structure:");
     expect(hints[1]).toContain("Common phrases:");
-    expect(hints[2]).toContain("Meaning: concentrate on something");
+    expect(hints.every((hint: string) => !hint.includes("concentrate on something"))).toBe(true);
     expect(db().prepare("SELECT hint_level, hint_used FROM practice_session_items WHERE id = ? AND learner_id = ?")
-      .get(firstExercise.exerciseId, learner.learner.id)).toEqual({ hint_level: 3, hint_used: 1 });
+      .get(firstExercise.exerciseId, learner.learner.id)).toEqual({ hint_level: 2, hint_used: 1 });
 
     const familiarity = await responseJson<{ rating: string; recorded: boolean }>(await familiarityRoute(
       post({ exerciseId: firstExercise.exerciseId, rating: "know_not_using" }), params(first.sessionId),
