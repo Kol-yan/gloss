@@ -292,9 +292,6 @@ export async function cleanDictationFinal(
   if (!transcript.trim()) return null;
   try {
     const route = resolveTextRoute(access, config, DICTATION_CLEANUP_ROLE.tier);
-    // An operator fast-tier override may point at Spark or an opaque preset.
-    // Skip cleanup unless both hosted and BYOK routes select the fixed model.
-    if (route.provider !== "openrouter" || route.model !== DICTATION_CLEANUP_ROLE.model) return null;
     const messages = buildCleanupMessages(transcript);
     const inputChars =
       messages.reduce((total, message) => total + message.content.length, 0) +

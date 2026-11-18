@@ -84,17 +84,19 @@ Notification errors do not change request results. `npm run spend:report` prints
 spend by role plus guest counts.
 
 BYOK reservations have no gloss daily usage quotas and do not count toward the
-operator's dollar ceiling. The global kill switch and request-size limits still apply. They are additionally limited to
-six reservations per minute and two pending calls per learner. Quota responses
-mark BYOK as `unlimited`; the web UI hides usage counters. Numeric quota fields
-remain parseable by older clients and do not impose a server-side BYOK limit. Each ledger row
-records its immutable funding source, so hosted and visitor costs stay separate.
+operator's dollar ceiling. The global kill switch, request-size limits, role
+deadlines and one-fallback limit still apply. Calls are capped at two active
+requests per provider connection; there is no BYOK per-minute reservation cap.
+Quota responses mark BYOK as `unlimited`; the web UI hides the old usage
+counters. Numeric quota fields remain parseable by older clients and do not
+impose a server-side BYOK limit. Each ledger row records its immutable funding
+source, so hosted and visitor costs stay separate.
 
-The visitor's OpenRouter key is stored in their browser and sent transiently in
-`X-Gloss-Provider-Key` for model requests. It is never stored in the database,
-returned by an API, or written to application logs. Forgetting it preserves the
-workspace and disables model calls until a key is entered again. A missing key
-never falls back to the operator's credentials. Unexpected exceptions are logged
+Provider keys remain in the browser and are sent in transient request headers
+for the matching provider connection. They are never stored in the database,
+returned by an API, or written to application logs. Forgetting a key preserves
+the workspace and disables calls that need that connection. A missing key never
+falls back to the operator's credentials. Unexpected exceptions are logged
 without their message or stack, which could contain sensitive data.
 
 ## Data model (stage 1)
@@ -140,17 +142,23 @@ Request and response schemas are in `src/shared/contracts.ts`. Errors use `{ err
 
 ## Models
 
-Text jobs run on one of two tiers. A role (a kind of job) fixes its tier, an
-explicit `max_tokens` and a price used for the cost upper bound. Chat roles reserve 4096 output tokens, including reasoning; detection,
-learning proposals and dictation cleanup reserve 2048. The input reservation uses a
-conservative UTF-8 byte bound rather than an average English token ratio. A
-model without a known price is never called. There is no automatic fallback to
-another provider or tier: a job whose tier cannot be served is refused.
+Text calls use one OpenAI-compatible adapter for the existing Meta and
+OpenRouter paths and enabled compatible providers. A role fixes its output
+token cap, input cap and time limit. Hosted calls still require a locally known
+price and retain their cost reservation. BYOK calls do not require a pinned
+model or recorded price; their provider cost is reported when available and is
+otherwise labelled unknown. BYOK task preferences live per learner and contain
+primary and optional fallback model choices for Dictation, Writing and Practice.
+Roles map to a default task and one role may override that mapping. Provider and
+model facts come from the verified catalog. Gemini uses the shared
+OpenAI-compatible adapter at Google's documented endpoint; its usage format and
+prices remain unknown until verified.
 
-| Tier | Hosted-funded | Visitor (BYOK, OpenRouter) | Reasoning |
-|---|---|---|---|
-| fast | OpenRouter with the operator's `OPENROUTER_API_KEY`; model or preset from `OPENROUTER_FAST_MODEL`, default `openai/gpt-oss-120b` | `openai/gpt-oss-120b` | low |
-| smart | Meta Muse Spark directly | `meta/muse-spark-1.3` | the role's setting |
+| Task | Hosted-funded | BYOK selection |
+|---|---|---|
+| Dictation | Existing Meta/OpenRouter speech path | Per-learner primary and optional fallback choice; speech adapters remain on the existing path |
+| Writing | Operator's configured fast route | Per-learner primary and optional fallback choice |
+| Practice | Meta's configured smart route | Per-learner primary and optional fallback choice |
 
 | Role | Tier |
 |---|---|
@@ -159,7 +167,7 @@ another provider or tier: a job whose tier cannot be served is refused.
 | Proofreading | fast |
 | Practice situations | fast |
 | Evaluation of learner answers | smart |
-| Dictation clean-up | fast (`openai/gpt-oss-120b`, 2048 output tokens) |
+| Dictation clean-up | Writing task (2048 output tokens) |
 | Speech-to-text | Meta Muse Voice Transcribe (`meta/muse-voice-transcribe-1.0` for visitors) |
 
 The fast tier asks OpenRouter for strict `json_schema` output, low reasoning,
@@ -167,8 +175,17 @@ an explicit `max_tokens` and supported parameters. OpenRouter includes usage
 automatically; its deprecated `usage.include` parameter has no effect. Hosted-funded
 routes must use a known model from the reservation price table. Opaque presets and
 unknown model IDs are refused because they cannot demonstrate a worst-case bound.
-Configured prices cannot lower the table's bound. OpenRouter routing uses maximum
-provider prices; a missing hosted key refuses the role without a fallback.
+Configured prices cannot lower the table's bound. BYOK uses fixed provider
+addresses from the catalog; a key is sent only to its own connection. A fallback
+is attempted at most once and only for a documented credits or quota answer.
+Generic throttling answers do not trigger fallback: a 429 is eligible only when
+the provider's documented response distinguishes exhausted quota (Gemini
+`quota_exceeded`, or Groq's zero remaining daily-request header). Ordinary
+errors, timeouts, Meta billing setup errors and OpenRouter's
+`weight_exceeds_budget` answer do not trigger fallback. Writing roles remain on
+models eligible for Writing even when a role override selects the Practice
+task. The original speech path remains available; no speech provider is added
+by this change.
 
 ## Usage and cost accounting
 
@@ -222,11 +239,16 @@ For end-to-end tests only, `GLOSSY_MODEL_MOCK=true` replaces the network call in
 (`src/server/models/mock-provider.ts`). Routing, reservations, parsing and error
 handling still run. It is off by default.
 
-BYOK uses OpenRouter with the visitor's key for both tiers and batch
-transcription. Speech requests use JSON `input_audio` with base64 WAV data. The
-adapters request providers that deny data collection; this routing preference
-is not a claim of independently verified zero retention. There is no fallback
-to operator-funded access when a visitor request fails.
+BYOK task preferences choose the provider and model for each task, using only
+that learner's transient provider connections. Active-call caps are scoped to
+the learner's provider key; the database stores only a one-way connection
+fingerprint, never the key. The existing OpenRouter batch
+transcription route sends JSON `input_audio` with base64 WAV data; Meta keeps
+its existing batch and realtime speech paths. Speech adapters remain limited
+to those existing routes. The adapters request providers that deny data
+collection; this routing preference is not a claim of independently verified
+zero retention. A failed visitor request never falls back to operator-funded
+access.
 
 ## Realtime dictation
 

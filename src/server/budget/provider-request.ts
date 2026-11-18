@@ -1,10 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import {
   BudgetExhaustedError,
   AiDisabledError,
+  RateLimitedError,
 } from "../errors";
-import { ModelHttpError, ModelTimeoutError } from "../models/errors";
+import { ModelHttpError, ModelQuotaError, ModelTimeoutError } from "../models/errors";
+import { getModelDescriptor, getProviderDescriptor } from "../models/catalog";
 import type { BudgetDeps, Reservation } from "./index";
 import { getBudgetStatus, readFundedUntilMs, recordProviderReportedCost } from "./index";
 import { immediate } from "../db";
@@ -19,16 +22,16 @@ import {
   type TextPrice,
 } from "../models/prices";
 import {
-  OPENROUTER_ASR_MODEL,
-  OPENROUTER_FAST_MODEL,
-  OPENROUTER_TEXT_MODEL,
   hostedFastRoute,
   providerKey,
 } from "../models/access";
 import { InvalidWavError, parseWav } from "../practice/wav";
-import { reportedUsageCostMicros } from "../usage";
+import { normalizeProviderAudioUsage, normalizeProviderUsage, reportedUsageCostMicros, type UsageRecord } from "../usage";
+import { usagePriceForProviderModel } from "../usage/prices";
+import { recordModelUsage } from "../usage/counter";
+import { defaultTaskForRole } from "../models/roles";
 
-export type ModelProvider = "meta" | "openrouter";
+export type ModelProvider = string;
 export type ModelOperation = "chat" | "asr";
 
 export interface ProviderCallPolicy {
@@ -37,6 +40,8 @@ export interface ProviderCallPolicy {
   model: string;
   apiKey: string;
   price: TextPrice | AsrPrice;
+  priceKnown?: boolean;
+  task?: "dictation" | "writing" | "practice";
 }
 
 export interface BudgetedCallDeps extends BudgetDeps {
@@ -45,19 +50,23 @@ export interface BudgetedCallDeps extends BudgetDeps {
   config: AppConfig;
   reservation: Reservation;
   providerCall: ProviderCallPolicy;
+  dispatchKind?: "primary" | "fallback";
 }
 
 interface BudgetedCallContext {
   reservationId: string;
   configRef: AppConfig;
   deps: BudgetedCallDeps;
+  dispatchKind: "primary" | "fallback";
 }
 
 const calls = new AsyncLocalStorage<BudgetedCallContext>();
-const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 const CHAT_MAX_TOKENS = 4096;
 const CHAT_MIN_TOKENS = 2048;
 const MAX_AUDIO_SECONDS = 60;
+const MAX_RETRY_AFTER_MS = 24 * 60 * 60 * 1000;
+const MAX_PROVIDER_PAUSES = 2048;
+const providerPauses = new Map<string, number>();
 export const PRACTICE_QUALITY_MAX_COST_MICROS = 10_000;
 export const PRACTICE_TRANSLATION_MAX_COST_MICROS = 10_000;
 export const WORD_MEANING_MAX_COST_MICROS = 10_000;
@@ -98,7 +107,8 @@ export function withBudgetedCall<T>(
   const reservation = Object.freeze({ ...deps.reservation });
   const config = freezeConfig(structuredClone(deps.config));
   const callDeps = { ...deps, reservation, now: new Date(deps.now.getTime()), config, providerCall: policy };
-  return calls.run({ reservationId, configRef: deps.config, deps: callDeps }, callback);
+  return calls.run({ reservationId, configRef: deps.config, deps: callDeps,
+    dispatchKind: deps.dispatchKind ?? "primary" }, callback);
 }
 
 export async function sendProviderRequest(
@@ -111,7 +121,11 @@ export async function sendProviderRequest(
   if (options.config !== context.configRef) throw new ProviderRequestBlockedError();
 
   const request = snapshotRequest(init);
-  const outbound = await inspectRequest(url, request, context.deps.providerCall, context.deps.config);
+  const outbound = await inspectRequest(url, request, context.deps.providerCall, context.deps.config,
+    context.deps.reservation.fundingSource);
+  if (context.deps.reservation.fundingSource === "byok" && !context.deps.config.modelMock) {
+    enforceProviderPause(context.deps.providerCall);
+  }
   claimReservation(context, outbound);
 
   const timeout = AbortSignal.timeout(options.timeoutMs);
@@ -122,22 +136,136 @@ export async function sendProviderRequest(
 
   let status: number;
   let bodyText = "";
+  let errorText = "";
+  let retryAfter: string | null = null;
+  let errorHeaders: Headers | undefined;
   try {
     const response = await send(url, { ...request, redirect: "error", signal });
     status = response.status;
+    retryAfter = response.headers.get("retry-after");
     if (response.ok) {
       bodyText = await response.text();
       recordTransportCost(context, bodyText);
+      recordTransportUsage(context, bodyText);
     }
-    else await response.body?.cancel().catch(() => undefined);
+    else {
+      errorHeaders = response.headers;
+      errorText = await readLimitedText(response.body);
+      recordTransportUsage(context, "");
+    }
   } catch {
     const reason = timeout.aborted ? "timeout" : options.signal?.aborted ? "aborted" : "network";
     throw new ModelTimeoutError(reason, elapsed());
   }
 
   const latencyMs = elapsed();
-  if (status < 200 || status >= 300) throw new ModelHttpError(status, latencyMs);
+  if (status < 200 || status >= 300) {
+    if (status === 429 && retryAfter && context.deps.reservation.fundingSource === "byok" &&
+      !context.deps.config.modelMock) {
+      rememberProviderPause(context.deps.providerCall, retryAfter);
+    }
+    const quota = documentedQuotaAnswer(context.deps.providerCall.provider, status, errorText, errorHeaders);
+    if (quota) {
+      if (context.dispatchKind === "primary" && context.deps.reservation.fundingSource === "byok") {
+        markFallbackEligible(context, context.deps.providerCall.provider, new Date().toISOString());
+      }
+      throw new ModelQuotaError(context.deps.providerCall.provider, quota, status, latencyMs);
+    }
+    throw new ModelHttpError(status, latencyMs);
+  }
   return { bodyText, latencyMs };
+}
+
+function providerPauseIdentity(policy: ProviderCallPolicy): string {
+  return createHash("sha256").update(`${policy.provider}\u0000${policy.apiKey}`).digest("hex");
+}
+
+function providerConnectionIdentity(learnerId: string, policy: ProviderCallPolicy): string {
+  return createHash("sha256")
+    .update(`${learnerId}\u0000${policy.provider}\u0000${policy.apiKey}`)
+    .digest("hex");
+}
+
+function enforceProviderPause(policy: ProviderCallPolicy): void {
+  const identity = providerPauseIdentity(policy);
+  const until = providerPauses.get(identity);
+  if (until === undefined) return;
+  if (until <= Date.now()) {
+    providerPauses.delete(identity);
+    return;
+  }
+  throw new RateLimitedError();
+}
+
+function rememberProviderPause(policy: ProviderCallPolicy, retryAfter: string): void {
+  const now = Date.now();
+  const seconds = /^\d+$/.test(retryAfter) ? Number(retryAfter) : null;
+  const requestedUntil = seconds === null ? Date.parse(retryAfter) : now + seconds * 1000;
+  if (!Number.isFinite(requestedUntil) || requestedUntil <= now) return;
+  const until = Math.min(requestedUntil, now + MAX_RETRY_AFTER_MS);
+  const identity = providerPauseIdentity(policy);
+  if (!providerPauses.has(identity) && providerPauses.size >= MAX_PROVIDER_PAUSES) {
+    const oldest = providerPauses.keys().next().value;
+    if (oldest !== undefined) providerPauses.delete(oldest);
+  }
+  providerPauses.set(identity, until);
+}
+
+async function readLimitedText(body: ReadableStream<Uint8Array> | null): Promise<string> {
+  if (!body) return "";
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (length <= 4096) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = 4097 - length;
+      const part = value.subarray(0, remaining);
+      chunks.push(part);
+      length += part.length;
+      if (length > 4096) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  if (length > 4096) return "";
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+}
+
+export function documentedQuotaAnswer(
+  provider: ModelProvider,
+  status: number,
+  bodyText: string,
+  headers?: Headers,
+): string | null {
+  if (provider === "groq" && status === 429 && headers?.get("x-ratelimit-remaining-requests")?.trim() === "0") {
+    return "groq_daily_request_quota";
+  }
+  let body: unknown;
+  try { body = JSON.parse(bodyText); } catch { return null; }
+  if (!isRecord(body) || !isRecord(body.error)) return null;
+  const error = body.error;
+  if (provider === "openrouter" && status === 402 && error.code === 402 && isRecord(error.metadata)) {
+    const source = error.metadata.limit_source;
+    if (source === "openrouter_credits" && error.metadata.reason === "weight_exceeds_budget") return null;
+    if (source === "openrouter_credits" || source === "openrouter_key_limit") return String(source);
+  }
+  if (provider === "gemini-compatible" && status === 402 &&
+    (error.code === "payment_required" || error.code === "RESOURCE_EXHAUSTED" ||
+      error.status === "RESOURCE_EXHAUSTED")) {
+    return "gemini_prepaid_credits";
+  }
+  if (provider === "gemini-compatible" && status === 429 && error.code === "quota_exceeded") {
+    return "gemini_daily_quota";
+  }
+  if (provider === "groq" && status === 400 && error.code === "blocked_api_access") {
+    return "groq_monthly_spend_limit";
+  }
+  return null;
 }
 
 function snapshotRequest(init: RequestInit): RequestInit {
@@ -159,7 +287,8 @@ function recordTransportCost(context: BudgetedCallContext, bodyText: string): vo
     return;
   }
   if (!isRecord(envelope)) return;
-  const format = context.deps.providerCall.provider === "openrouter" ? "openrouter" : "openai";
+  const format = getProviderDescriptor(context.deps.providerCall.provider)?.usageFormat;
+  if (!format || format === "unknown") return;
   const costMicros = reportedUsageCostMicros(format, envelope);
   if (costMicros === null || costMicros <= 0) return;
   if (!Number.isSafeInteger(costMicros) || costMicros <= 0) return;
@@ -167,6 +296,29 @@ function recordTransportCost(context: BudgetedCallContext, bodyText: string): vo
     db: context.deps.db,
     now: new Date(),
     config: context.deps.config,
+  });
+}
+
+function recordTransportUsage(context: BudgetedCallContext, bodyText: string): void {
+  let envelope: unknown;
+  try { envelope = JSON.parse(bodyText); } catch { /* Count an unmetered successful response as unknown. */ }
+  const policy = context.deps.providerCall;
+  const format = getProviderDescriptor(policy.provider)?.usageFormat;
+  const price = usagePriceForProviderModel(policy.provider, policy.model);
+  let usage: UsageRecord | null = null;
+  if (envelope !== undefined && isRecord(envelope) && policy.operation === "asr") {
+    usage = normalizeProviderAudioUsage(format, envelope, price);
+  } else if (envelope !== undefined && format && format !== "unknown") {
+    usage = normalizeProviderUsage(format, envelope, price);
+  }
+  recordModelUsage({
+    learnerId: context.deps.reservation.learnerId,
+    provider: policy.provider,
+    task: policy.task ?? defaultTaskForRole(context.deps.reservation.role ?? ""),
+    model: policy.model,
+    usage,
+    now: new Date(),
+    db: context.deps.db,
   });
 }
 
@@ -180,20 +332,23 @@ async function inspectRequest(
   init: RequestInit,
   policy: ProviderCallPolicy,
   config: AppConfig,
+  fundingSource: string,
 ): Promise<InspectedRequest> {
   if (init.method !== "POST" || init.redirect !== "error") {
     throw new ProviderRequestBlockedError();
   }
   const url = new URL(urlValue);
-  const expectedUrl = expectedProviderUrl(policy, config);
+  const expectedUrl = expectedProviderUrl(policy, config, fundingSource);
   if (url.href !== expectedUrl || url.username || url.password || url.search || url.hash) {
     throw new ProviderRequestBlockedError();
   }
   const headers = new Headers(init.headers);
   if (headers.get("authorization") !== `Bearer ${policy.apiKey}`) throw new ProviderRequestBlockedError();
-  const allowedHeaders = new Set(policy.provider === "meta"
-    ? policy.operation === "chat" ? ["authorization", "content-type"] : ["authorization", "accept"]
-    : ["authorization", "accept", "content-type", "http-referer", "x-openrouter-title"]);
+  if (policy.provider === "groq" && policy.operation !== "chat") throw new ProviderRequestBlockedError();
+  const openRouterCompatible = getProviderDescriptor(policy.provider)?.protocol === "openrouter-compatible";
+  const allowedHeaders = new Set(openRouterCompatible
+    ? ["authorization", "accept", "content-type", "http-referer", "x-openrouter-title"]
+    : policy.operation === "chat" ? ["authorization", "content-type"] : ["authorization", "accept"]);
   for (const [name, value] of headers) {
     if (!allowedHeaders.has(name)) throw new ProviderRequestBlockedError();
     if (name === "accept" && value !== "application/json") throw new ProviderRequestBlockedError();
@@ -201,7 +356,7 @@ async function inspectRequest(
     if (name === "http-referer" && value !== config.publicUrl) throw new ProviderRequestBlockedError();
     if (name === "x-openrouter-title" && value !== "gloss") throw new ProviderRequestBlockedError();
   }
-  if (policy.provider === "openrouter" && policy.operation === "asr" &&
+  if (openRouterCompatible && policy.operation === "asr" &&
     headers.get("content-type") !== "application/json") throw new ProviderRequestBlockedError();
 
   if (policy.operation === "chat") {
@@ -225,21 +380,25 @@ async function inspectRequest(
     return { maxCostMicros, units: maxTokens };
   }
 
-  const audio = policy.provider === "openrouter"
+  const audio = openRouterCompatible
     ? await inspectOpenRouterAudio(init.body, policy)
-    : init.body instanceof FormData ? await inspectMetaAudio(init.body, policy) : (() => { throw new ProviderRequestBlockedError(); })();
+    : policy.provider === "meta" && init.body instanceof FormData ? await inspectMetaAudio(init.body, policy)
+      : (() => { throw new ProviderRequestBlockedError(); })();
   const units = Math.ceil(audio.seconds);
   if (audio.seconds <= 0 || audio.seconds > MAX_AUDIO_SECONDS || units > MAX_AUDIO_SECONDS) {
     throw new ProviderRequestBlockedError();
   }
-  const maxCostMicros = asrCostMicros(policy.model, units);
+  const maxCostMicros = policy.priceKnown === false
+    ? 0
+    : asrCostMicros(policy.model, units, policy.price as AsrPrice);
   return { maxCostMicros, units };
 }
 
 function validateChatPayload(payload: Record<string, unknown>, policy: ProviderCallPolicy): void {
   const metaKeys = new Set(["model", "messages", "max_tokens", "reasoning_effort", "temperature", "response_format"]);
   const openRouterKeys = new Set([...metaKeys, "reasoning", "usage", "provider"]);
-  const allowed = policy.provider === "meta" ? metaKeys : openRouterKeys;
+  const openRouterCompatible = getProviderDescriptor(policy.provider)?.protocol === "openrouter-compatible";
+  const allowed = openRouterCompatible ? openRouterKeys : metaKeys;
   if (Object.keys(payload).some((key) => !allowed.has(key))) throw new ProviderRequestBlockedError();
   if (payload.model !== policy.model || !Number.isInteger(payload.max_tokens) ||
     Number(payload.max_tokens) < CHAT_MIN_TOKENS || Number(payload.max_tokens) > CHAT_MAX_TOKENS) {
@@ -266,13 +425,16 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
     !Object.hasOwn(format.json_schema, "strict") || !Object.hasOwn(format.json_schema, "schema") ||
     format.json_schema.strict !== true || typeof format.json_schema.name !== "string" ||
     !isRecord(format.json_schema.schema)) throw new ProviderRequestBlockedError();
-  if (policy.provider === "openrouter") {
+  if (openRouterCompatible) {
     const provider = payload.provider;
-    if (!isRecord(provider) || provider.require_parameters !== true || provider.data_collection !== "deny" ||
-      !isRecord(provider.max_price)) throw new ProviderRequestBlockedError();
+    if (!isRecord(provider) || provider.require_parameters !== true || provider.data_collection !== "deny") {
+      throw new ProviderRequestBlockedError();
+    }
     const providerKeys = new Set(["require_parameters", "data_collection", "max_price", "allow_fallbacks", "sort"]);
-    if (Object.keys(provider).some((key) => !providerKeys.has(key)) || Object.keys(provider.max_price).length !== 2 ||
-      !Object.hasOwn(provider.max_price, "prompt") || !Object.hasOwn(provider.max_price, "completion")) {
+    if (Object.keys(provider).some((key) => !providerKeys.has(key)) ||
+      (policy.priceKnown !== false && (!isRecord(provider.max_price) || Object.keys(provider.max_price).length !== 2 ||
+        !Object.hasOwn(provider.max_price, "prompt") || !Object.hasOwn(provider.max_price, "completion"))) ||
+      (policy.priceKnown === false && Object.hasOwn(provider, "max_price"))) {
       throw new ProviderRequestBlockedError();
     }
     if (payload.reasoning !== undefined && (!isRecord(payload.reasoning) ||
@@ -285,11 +447,13 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
     }
     if (provider.allow_fallbacks !== undefined && provider.allow_fallbacks !== true) throw new ProviderRequestBlockedError();
     if (provider.sort !== undefined && provider.sort !== "throughput") throw new ProviderRequestBlockedError();
-    const maxPrice = provider.max_price;
-    const price = policy.price as TextPrice;
-    if (typeof maxPrice.prompt !== "number" || maxPrice.prompt <= 0 || maxPrice.prompt > price.inputUsdPerMTok ||
-      typeof maxPrice.completion !== "number" || maxPrice.completion <= 0 || maxPrice.completion > price.outputUsdPerMTok) {
-      throw new ProviderRequestBlockedError();
+    if (policy.priceKnown !== false) {
+      const maxPrice = provider.max_price as Record<string, unknown>;
+      const price = policy.price as TextPrice;
+      if (typeof maxPrice.prompt !== "number" || maxPrice.prompt <= 0 || maxPrice.prompt > price.inputUsdPerMTok ||
+        typeof maxPrice.completion !== "number" || maxPrice.completion <= 0 || maxPrice.completion > price.outputUsdPerMTok) {
+        throw new ProviderRequestBlockedError();
+      }
     }
   }
 }
@@ -359,11 +523,15 @@ function parseJsonRecord(value: string): Record<string, unknown> {
   throw new ProviderRequestBlockedError();
 }
 
-function expectedProviderUrl(policy: ProviderCallPolicy, config: AppConfig): string {
+function expectedProviderUrl(policy: ProviderCallPolicy, config: AppConfig, fundingSource: string): string {
   if (policy.provider === "meta") {
-    return `${config.meta.baseUrl}${policy.operation === "chat" ? "/chat/completions" : "/asr/transcribe"}`;
+    const baseUrl = fundingSource === "byok" ? getProviderDescriptor("meta")?.baseUrl : config.meta.baseUrl;
+    if (!baseUrl) throw new ProviderRequestBlockedError();
+    return `${baseUrl}${policy.operation === "chat" ? "/chat/completions" : "/asr/transcribe"}`;
   }
-  return `${OPENROUTER_BASE_URL}${policy.operation === "chat" ? "/chat/completions" : "/audio/transcriptions"}`;
+  const baseUrl = getProviderDescriptor(policy.provider)?.baseUrl;
+  if (!baseUrl || !getProviderDescriptor(policy.provider)?.enabled) throw new ProviderRequestBlockedError();
+  return `${baseUrl}${policy.operation === "chat" ? "/chat/completions" : "/audio/transcriptions"}`;
 }
 
 function claimReservation(context: BudgetedCallContext, outbound: InspectedRequest): void {
@@ -392,11 +560,47 @@ function claimReservation(context: BudgetedCallContext, outbound: InspectedReque
         status.periodSpentMicros > status.periodCeilingMicros) throw new BudgetExhaustedError();
     }
 
-    const previous = tx.prepare("SELECT 1 AS dispatched FROM budget_dispatches WHERE reservation_id = ?")
+    const previous = tx.prepare("SELECT * FROM budget_dispatches WHERE reservation_id = ?")
       .get(context.reservationId);
-    if (previous) throw new ProviderRequestBlockedError();
-    tx.prepare("INSERT INTO budget_dispatches (reservation_id, dispatched_at) VALUES (?, ?)")
-      .run(context.reservationId, sendTime.toISOString());
+    if (row.funding_source === "byok") {
+      const connection = providerConnectionIdentity(String(row.learner_id), providerCall);
+      const active = tx.prepare(`SELECT COUNT(*) AS n FROM budget_dispatches d
+        JOIN usage_reservations r ON r.id = d.reservation_id
+        WHERE (d.provider_connection = ? OR d.fallback_connection = ?)
+          AND r.status = 'reserved' AND r.id <> ?`)
+        .get(connection, connection, context.reservationId);
+      const currentOnConnection = context.dispatchKind === "fallback" &&
+        previous?.provider_connection === connection ? 1 : 0;
+      if (Number(active?.n ?? 0) + currentOnConnection >= 2) throw new RateLimitedError();
+    }
+    if (context.dispatchKind === "primary") {
+      if (previous) throw new ProviderRequestBlockedError();
+      const connection = row.funding_source === "byok"
+        ? providerConnectionIdentity(String(row.learner_id), providerCall) : providerCall.provider;
+      tx.prepare("INSERT INTO budget_dispatches (reservation_id, dispatched_at, provider_connection) VALUES (?, ?, ?)")
+        .run(context.reservationId, sendTime.toISOString(), connection);
+    } else {
+      if (row.funding_source !== "byok" || !previous || !previous.fallback_eligible_at || previous.fallback_dispatched_at) {
+        throw new ProviderRequestBlockedError();
+      }
+      const connection = providerConnectionIdentity(String(row.learner_id), providerCall);
+      tx.prepare(`UPDATE budget_dispatches SET fallback_dispatched_at = ?, fallback_connection = ?
+        WHERE reservation_id = ? AND fallback_eligible_at IS NOT NULL AND fallback_dispatched_at IS NULL`)
+        .run(sendTime.toISOString(), connection, context.reservationId);
+    }
+  }, db);
+}
+
+function markFallbackEligible(context: BudgetedCallContext, provider: ModelProvider, at: string): void {
+  const { db, reservation } = context.deps;
+  const connection = providerConnectionIdentity(reservation.learnerId, {
+    ...context.deps.providerCall,
+    provider,
+  });
+  immediate((tx) => {
+    tx.prepare(`UPDATE budget_dispatches SET fallback_eligible_at = ? WHERE reservation_id = ?
+      AND provider_connection = ? AND fallback_eligible_at IS NULL AND fallback_dispatched_at IS NULL`)
+      .run(at, context.reservationId, connection);
   }, db);
 }
 
@@ -439,14 +643,25 @@ function resolveCanonicalPolicy(
   config: AppConfig,
 ): TextPrice | AsrPrice {
   if (policy.provider === "meta") {
-    if (fundingSource !== "hosted" || policy.apiKey !== config.meta.apiKey) throw new ProviderRequestBlockedError();
-    if (policy.operation === "chat" && policy.model === config.meta.textModel) return textPrice(policy.model);
-    if (policy.operation === "asr" && policy.model === config.meta.asrModel) return asrPrice(policy.model);
+    if (fundingSource === "hosted") {
+      if (policy.apiKey !== config.meta.apiKey) throw new ProviderRequestBlockedError();
+      if (policy.operation === "chat" && policy.model === config.meta.textModel) return textPrice(policy.model);
+      if (policy.operation === "asr" && policy.model === config.meta.asrModel) return asrPrice(policy.model);
+      throw new ProviderRequestBlockedError();
+    }
+    if (fundingSource !== "byok" || policy.apiKey === config.meta.apiKey || policy.apiKey === config.openRouter.apiKey) {
+      throw new ProviderRequestBlockedError();
+    }
+    providerKey(policy.apiKey, "meta");
+    if (policy.operation === "chat" && getModelDescriptor("meta", policy.model)?.verified) return policy.price;
+    if (policy.operation === "asr" && getModelDescriptor("meta", policy.model)?.tasks.includes("Dictation")) {
+      return policy.price;
+    }
     throw new ProviderRequestBlockedError();
   }
 
   if (fundingSource === "hosted") {
-    if (policy.operation !== "chat") throw new ProviderRequestBlockedError();
+    if (policy.provider !== "openrouter" || policy.operation !== "chat") throw new ProviderRequestBlockedError();
     const route = hostedFastRoute(config);
     if (policy.model !== route.model || policy.apiKey !== config.openRouter.apiKey) throw new ProviderRequestBlockedError();
     return route.price;
@@ -455,11 +670,16 @@ function resolveCanonicalPolicy(
   if (fundingSource !== "byok" || policy.apiKey === config.meta.apiKey || policy.apiKey === config.openRouter.apiKey) {
     throw new ProviderRequestBlockedError();
   }
-  providerKey(policy.apiKey);
-  if (policy.operation === "chat" && [OPENROUTER_FAST_MODEL, OPENROUTER_TEXT_MODEL].includes(policy.model)) {
-    return textPrice(policy.model);
+  providerKey(policy.apiKey, policy.provider);
+  const descriptor = getProviderDescriptor(policy.provider);
+  if (!descriptor?.enabled || !descriptor.verified || descriptor.protocol === "unknown" ||
+    (policy.operation === "asr" && descriptor.usageFormat === "unknown")) throw new ProviderRequestBlockedError();
+  if (policy.operation === "chat" && getModelDescriptor(policy.provider, policy.model)?.verified) {
+    return policy.price as TextPrice;
   }
-  if (policy.operation === "asr" && policy.model === OPENROUTER_ASR_MODEL) return asrPrice(policy.model);
+  if (policy.operation === "asr" && getModelDescriptor(policy.provider, policy.model)?.tasks.includes("Dictation")) {
+    return policy.price;
+  }
   throw new ProviderRequestBlockedError();
 }
 
