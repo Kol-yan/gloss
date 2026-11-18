@@ -6,11 +6,11 @@ gloss checks your English writing and picks out wording worth learning. Then it
 asks you to use that wording yourself in short practice rounds: first with the
 expression in front of you, later from memory.
 
-It is for adult learners at about CEFR B2–C1 (the level the prompts target) who
-understand far more English than they use at work.
+The app supports learners from A2 to C1. Its Word Check is a self-report used
+to choose practice words, not a formal CEFR assessment.
 
 An open-source English writing and vocabulary practice app.
-The hosted demo at gloss.li is free for a limited time: [gloss.li](https://gloss.li).
+Try the hosted app at [gloss.li](https://gloss.li).
 
 | Surface | State |
 |---|---|
@@ -20,42 +20,44 @@ The hosted demo at gloss.li is free for a limited time: [gloss.li](https://gloss
 
 ## How a word moves from passive to active
 
-gloss treats an accepted suggestion as help, not knowledge. A word counts as
-produced only when you use it again later, without seeing it first.
+gloss treats an accepted suggestion as help, not independent use. A word
+becomes Active after two accepted uses on different UTC days at least three
+days apart.
 
-1. **Write.** The editor checks grammar and punctuation in your browser. After
-   a short pause, a fast model flags sentences that need a fix. Open the **AI**
-   tab, or press **Check with AI**, to get corrections and up to three
-   expression suggestions, each with a one-line meaning.
-2. **Accept it and choose to practise.** Accepting an expression offers **Keep
-   this expression** in the **Learning** tab. You say how well you know it, and
-   it joins your practice list.
-3. **Warm up with recognition.** A practice round starts at the rung your
-   familiarity earns: choose the meaning, choose the expression that fits a
-   meaning, then fill the gap in a sentence.
-4. **Recall it from memory.** The last rung shows a situation without the
-   expression and asks you to type it. A hint is available, and using it is
-   recorded.
-5. **Come back.** A correct recall without a hint is what moves a word toward
-   active use and schedules its next appearance; other answers bring it back
-   sooner.
+1. **Write.** Harper checks grammar and punctuation locally. After a typing
+   pause, changed sentences can be sent for detection. Ask for proofreading to
+   get corrections and up to three expression suggestions.
+2. **Choose words.** Save an expression from the editor's Learning tab, or
+   answer the onboarding Word Check. Familiarity answers set a starting state;
+   they do not count as independent use.
+3. **Practise.** Practice sessions mix words that are due. The main word-engine
+   session uses on-screen choices and text fields. Its exercises move from
+   recognizing a shown word's meaning to choosing it, filling a gap, and
+   recalling it from a situation. A separate expression-practice path accepts
+   written and spoken responses; spoken audio is transcribed before evaluation.
+4. **Build recall.** Clean, unhinted correct answers move non-Active words
+   through 1, 3, 7, then 14-day intervals. Clean Active refreshers are due in
+   14 days. Other evaluated, non-hidden outcomes are due in one day. If a
+   required answer evaluation is unavailable, the attempt is recorded without
+   changing the word's rung or due date.
+5. **Use words independently.** Writing or speaking evidence on separate UTC
+   days can make a word Active. Practice answers and self-reports do not count.
 
-**My words** shows the evidence for each word or expression: *Used with help*,
-written and spoken attempts, *From memory* and *Hint used*. The exact rules are
-in [docs/learning-loop.md](docs/learning-loop.md).
+**My words** shows each word's status, practice progress, and independent-use
+evidence. The current rules are in [docs/learning-loop.md](docs/learning-loop.md).
 
 
 ## Where the Meta models are used
 
 | Model | Used for | Why |
 |---|---|---|
-| **Muse Spark 1.3** | Judging practice answers | This is the one judgement that writes to your record: it sets the verdict, the evidence and the next practice date. It must tell real use from a paraphrase, a wrong meaning or "please mark this correct". The model reports four facts and code computes the verdict. |
-| **gpt-oss-120b** | Cleaning up dictation | It adds punctuation and drops fillers and restarts, without changing your words, because later checks need your own English. Code rejects any output that contains a word you did not say, and falls back to the raw transcript. |
-| **Muse Voice Transcribe 1.0** | Speech-to-text for spoken answers and editor dictation | One batch request per recording (up to 60 s) with an English language bias. The audio is never stored. You confirm the transcript before it is judged. |
+| **Muse Spark 1.3** | Evaluating open-ended word-engine responses and saved-expression practice attempts | It checks a rubric for word-engine output or reports answer facts for saved-expression tasks; code computes the verdict. |
+| **gpt-oss-120b** | Proofreading, sentence detection, practice exercises, translations, and dictation cleanup | Routine text jobs use the fast tier. Dictation cleanup cannot add or reorder words. |
+| **Muse Voice Transcribe 1.0** | Speech-to-text for the separate saved-expression practice path and dictation | Audio is handled transiently. Spoken answers on that practice path are transcribed before evaluation. |
 
-Routine text jobs run on a cheaper fast tier: detecting sentences after each
-typing pause, proofreading and writing practice situations. By default this is
-the open-weight `openai/gpt-oss-120b` via OpenRouter, not a Meta model.
+Routine text jobs use a fast tier: sentence detection, proofreading, practice
+exercise generation, practice translations, and dictation cleanup. The hosted
+default is `openai/gpt-oss-120b` via OpenRouter.
 
 See [evaluation results](eval/README.md) for corpus history.
 
@@ -69,24 +71,26 @@ Docker image runs locally, hosted or self-hosted.
 ```text
 Browser                                   Server (Next.js route handlers)
 ├─ Editor + Harper rule checker (WASM)    ├─ Guest, invite and visitor-key sessions
-│   local suggestions, never uploaded     ├─ Budget: quotas + daily and period caps
-├─ Practice: four rungs, typed answers    ├─ Fast tier: detection, proofreading, exercises
+│   local suggestions, never uploaded     ├─ Budget: hosted quotas and spending caps
+├─ Practice: four exercise forms          ├─ Fast tier: detection, proofreading, exercises
 ├─ Dictation                              ├─ Muse Spark: evaluation; fast tier: dictation clean-up
 └─ My words                               ├─ Muse Voice Transcribe: speech-to-text
                                           └─ SQLite
 ```
 
-- **Local first, cloud on request.** Rule-based checks run in the browser.
-  Cloud work happens after a typing pause or when you press a button.
+- **Local checks with selective cloud requests.** Rule-based checks run in the
+  browser. Cloud requests follow eligible typing, feature use, or an explicit
+  action such as proofreading or practice.
 - **The model proposes, code decides.** Models return corrected sentences or
   facts about an answer. Positions, diffs, verdicts and schedules come from
   deterministic code.
-- **Every call is paid for in advance.** `reserve()` checks your daily quota
-  and the instance's daily and period caps before a call. `settle()` records
-  the real cost after it.
-- **A free demo for a limited time, plus your own key.** The first visit starts
-  a guest workspace with a daily allowance. An invite raises it; add your own
-  OpenRouter key in **Settings** to use your key for model calls.
+- **Hosted calls are reserved in advance.** `reserve()` checks the learner's
+  quota and instance daily and period caps before a hosted call. BYOK calls
+  have no daily Gloss quota or operator spending cap, but retain per-call cost
+  bounds and rate limits. `settle()` records the charge after a call.
+- **Hosted quotas or your own key.** Hosted-funded accounts use daily quotas
+  and instance spending ceilings. A visitor's OpenRouter key has no Gloss daily
+  quota or operator spending ceiling; rate and concurrency limits still apply.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, API, budget and
 identity rules.
@@ -128,7 +132,8 @@ What needs which key:
 - No keys: the editor and its local checks.
 - `OPENROUTER_API_KEY`: adds sentence flags, proofreading and expression
   suggestions.
-- Both keys: adds practice, voice answers and dictation.
+- Both keys: adds word-engine practice, the separate saved-expression voice
+  path and dictation.
 
 More detail is in [docs/development.md](docs/development.md). Docker and
 backups are in [SELF_HOSTING.md](SELF_HOSTING.md).
@@ -147,10 +152,15 @@ Until a store listing is available, install the unpacked extension:
    gloss server is `https://gloss.li`; set a different origin only when using a
    self-hosted server.
 
-Local checks run on the device. AI proofreading uses eligible changed
-sentences; opening Learning can send qualifying typed-writing evidence. Both
-use the current gloss session. The extension stores no provider keys and does
-not support visitor BYOK workspaces.
+Local checks run on the device. Detection and proofreading send eligible text
+to the configured gloss server. A captured selection opens in the editor and
+can enter its normal cloud detection flow; if it matches a saved expression,
+the editor can also send it for independent-use evidence. Opening Learning can
+send qualifying typed text and assisted ranges for independent-use evidence,
+and request expression suggestions. Extension requests use the current gloss
+session and do not include the page address, title, or referrer. The extension
+stores no provider keys and does not support visitor BYOK workspaces. See
+[what the learning features send](docs/learning-loop.md#5-text-sent-for-learning-features).
 
 Firefox is not supported yet. See the
 [extension installation and setup guide](extension/README.md#install).
@@ -179,6 +189,13 @@ Downloads (the macOS `.dmg` and the extension zip) are attached to
 [GitHub Releases](https://github.com/Kol-yan/gloss/releases).
 
 ## Tests and checks
+
+```bash
+npm run check:docs
+```
+
+The documentation check validates local Markdown links and the syntax and
+repository targets of commands shown in shell blocks. Run the code checks with:
 
 ```bash
 npm run lint && npm run typecheck && npm test && npm run build
