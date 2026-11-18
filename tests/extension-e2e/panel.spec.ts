@@ -2133,3 +2133,23 @@ test("keeps the panel off the text being corrected when the window is too narrow
     await cdp.detach().catch(() => undefined);
   }
 });
+
+test("Fix all with the real checker leaves a contraction and verb pair as an ordinary item", async () => {
+  const instance = await startPanelHarness("production", GRAMMAR_PAGE(700), undefined, { viewport: { width: 1000, height: 800 } });
+  harness = instance;
+  const page = instance.page;
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    await setInitialText(page, "#grammar", "");
+    await typeAtEnd(page, "#grammar", "She go to school every day. He don't likes pizza.");
+    await openPanelWithMouse(page, "#grammar");
+    await expectAx(cdp, "button", (name) => name === "Fix all 2 grammar suggestions");
+    await mouseClickAx(page, cdp, "button", (name) => name === "Fix all 2 grammar suggestions");
+    await expect(page.locator("#grammar")).toHaveValue("She goes to school every day. He don't likes pizza.", { timeout: 3000 });
+    await expectAx(cdp, "button", (name) => name === "Replace don't with doesn't");
+    await expectAx(cdp, "button", (name) => name === "Undo Fix all");
+    expectNoExternalRequests(instance);
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});

@@ -1040,15 +1040,67 @@ describe("active writing controller", () => {
     expect(h.panel.field).toBe(input);
   });
 
+  it("leaves a replacement that raises a new finding as an ordinary item when Fix all runs", async () => {
+    const text = "I typed somthing. He don't likes pizza.";
+    const h = harness({
+      // Like the real checker: a contraction fixed next to the wrong verb form
+      // becomes a new grammar finding on the same fragment.
+      localSuggestions: (checked) => {
+        const found: Array<Record<string, unknown>> = [];
+        const typo = checked.indexOf("somthing");
+        if (typo >= 0) found.push({ id: "fix-somthing", category: "error", start: typo, end: typo + 8, original: "somthing", replacement: "something", reason: "Test correction.", meaningChange: false });
+        const verb = checked.indexOf("don't");
+        if (verb >= 0) found.push({ id: "fix-dont", category: "error", start: verb, end: verb + 5, original: "don't", replacement: "doesn't", reason: "The form of the verb must agree with the pronoun.", meaningChange: false });
+        const pair = checked.indexOf("doesn't likes");
+        if (pair >= 0) found.push({ id: "pair", category: "error", start: pair, end: pair + 13, original: "doesn't likes", replacement: "doesn't like", reason: "Test grammar.", meaningChange: false });
+        return found;
+      },
+    });
+    const input = h.field(text);
+    await h.advance(280);
+    h.panel.openRail();
+    await h.advance(16);
+    h.panel.handlers.onFixAll(["fix-somthing", "fix-dont"]);
+    await h.flush();
+    await h.advance(100);
+    expect(input.value).toBe("I typed something. He don't likes pizza.");
+    expect(h.messages.filter((message) => message.type === "local-check").some((message) => message.text.includes("doesn't likes"))).toBe(true);
+  });
+
+  it("leaves don't-to-doesn't next to a verb that keeps its -s as an ordinary item even when the checker is silent", async () => {
+    const text = "She go home. He don't likes pizza.";
+    const h = harness({
+      // Like the real engine: it flags the contraction, but says nothing about
+      // "He doesn't likes pizza." once the contraction is changed.
+      localSuggestions: (checked) => {
+        const found: Array<Record<string, unknown>> = [];
+        const go = checked.indexOf("go home");
+        if (go >= 0) found.push({ id: "fix-go", category: "error", start: go, end: go + 2, original: "go", replacement: "goes", reason: "Test grammar.", meaningChange: false });
+        const verb = checked.indexOf("don't");
+        if (verb >= 0) found.push({ id: "fix-dont", category: "error", start: verb, end: verb + 5, original: "don't", replacement: "doesn't", reason: "The form of the verb must agree with the pronoun.", meaningChange: false });
+        return found;
+      },
+    });
+    const input = h.field(text);
+    await h.advance(280);
+    h.panel.openRail();
+    await h.advance(16);
+    h.panel.handlers.onFixAll(["fix-go", "fix-dont"]);
+    await h.flush();
+    await h.advance(100);
+    expect(input.value).toBe("She goes home. He don't likes pizza.");
+  });
+
   it.each(["hidden", "removed"] as const)("does not schedule another Undo settle wait when the field is %s", async (stopMode) => {
     const text = "I typed somthing and definately.";
     const firstStart = text.indexOf("somthing");
     const secondStart = text.indexOf("definately");
     const h = harness({
-      localSuggestions: () => [
+      // Like the real checker, report only what the text it is given still contains.
+      localSuggestions: (checked) => [
         { id: "fix-somthing", category: "error", start: firstStart, end: firstStart + 8, original: "somthing", replacement: "something", reason: "Test correction.", meaningChange: false },
         { id: "fix-definately", category: "error", start: secondStart, end: secondStart + 10, original: "definately", replacement: "definitely", reason: "Test correction.", meaningChange: false },
-      ],
+      ].filter((item) => checked.slice(item.start, item.end) === item.original),
     });
     const input = h.field(text);
     await h.advance(280);

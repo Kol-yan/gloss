@@ -24,6 +24,8 @@
   const DETECT_PAUSE_MS = 800;
   const MAX_REMOTE_SENTENCES = 8;
   const MAX_LEARNING_SUGGESTIONS = 2;
+  // How much text on each side of a finding Fix all re-checks before it applies the finding.
+  const FIX_ALL_FRAGMENT_CHARS = 200;
   // How long the panel offers one Undo for a whole "Fix all".
   const FIX_ALL_UNDO_MS = 10_000;
   const fields = new Map();
@@ -1539,6 +1541,54 @@
   // same path as a single Apply, so the field's own undo takes them back one by
   // one; the panel also offers one Undo for the whole batch for a short while.
   // Findings that touch numbers, names or negation always need their own click.
+  // Checks the sentence around a finding as it would read after the first
+  // suggestion is applied. True when that check reports something the text does
+  // not report now, or cannot be completed: the batch then leaves the finding
+  // alone. Only the device-local checker is asked; nothing leaves the device.
+  // The grammar engine stays silent on "He doesn't likes pizza.", so a
+  // replacement that turns the auxiliary into does/doesn't while the verb after
+  // it still carries the third-person -s is never applied in a batch.
+  function leavesDoublyMarkedVerb(text, suggestion) {
+    if (!/(?:^|\s)(?:does|doesn['\u2019]t)$/iu.test(suggestion.replacement.trim())
+      && !/^(?:does|doesn['\u2019]t)$/iu.test(suggestion.replacement.trim())) return false;
+    const next = /^\s*(?:not\s+)?([A-Za-z]+)/u.exec(text.slice(suggestion.end));
+    return Boolean(next) && /[a-z]{2,}(?:[^aeious]s|es|ies)$/iu.test(next[1]) && !/(?:ss|us|is)$/iu.test(next[1]);
+  }
+
+  async function replacementRaisesNewFinding(state, suggestion) {
+    const text = state.text;
+    let from = suggestion.start;
+    let to = suggestion.end;
+    while (from > 0 && from > suggestion.start - FIX_ALL_FRAGMENT_CHARS && !/[.!?\n]/u.test(text[from - 1])) from -= 1;
+    while (to < text.length && to < suggestion.end + FIX_ALL_FRAGMENT_CHARS && !/[.!?\n]/u.test(text[to])) to += 1;
+    const changed = text.slice(from, suggestion.start) + suggestion.replacement + text.slice(suggestion.end, to);
+    const fragment = G.normalizeText(changed);
+    if (!fragment.trim()) return false;
+    const fieldId = state.fieldId;
+    let answer;
+    try {
+      answer = await sender({ type: "local-check", fieldId, text: fragment });
+    } catch {
+      return true;
+    }
+    if (!fieldStillValid(state) || state.fieldId !== fieldId) return true;
+    if (!answer?.ok || answer.fieldId !== fieldId || answer.text !== fragment || !Array.isArray(answer.suggestions)) return true;
+    if (leavesDoublyMarkedVerb(text, suggestion)) return true;
+    // The replaced words plus one word on each side.
+    const changedStart = suggestion.start - from;
+    let windowStart = changedStart;
+    while (windowStart > 0 && /\s/u.test(fragment[windowStart - 1])) windowStart -= 1;
+    while (windowStart > 0 && !/\s/u.test(fragment[windowStart - 1])) windowStart -= 1;
+    let windowEnd = changedStart + suggestion.replacement.length;
+    while (windowEnd < fragment.length && /\s/u.test(fragment[windowEnd])) windowEnd += 1;
+    while (windowEnd < fragment.length && !/\s/u.test(fragment[windowEnd])) windowEnd += 1;
+    const known = new Set(state.doc.suggestions
+      .filter((item) => item.source === "local" && item.id !== suggestion.id)
+      .map((item) => item.original));
+    return answer.suggestions.some((item) => Number.isInteger(item.start) && Number.isInteger(item.end)
+      && item.start < windowEnd && item.end > windowStart && !known.has(item.original));
+  }
+
   async function fixAll(state, ids) {
     if (!fieldStillValid(state) || state.applying || state.fixingAll || !Array.isArray(ids)) return;
     const wanted = new Set(ids);
@@ -1560,6 +1610,12 @@
           ?? state.doc.suggestions.find((item) => item.source === "local" && item.origin !== "learning"
             && item.start === target.start && item.original === target.original && !item.meaningChange);
         if (!current) continue;
+        if (state.text !== texts.at(-1)) chained = false;
+        // A replacement that makes the grammar checker flag the same fragment
+        // again (a contraction turned into a wrong pair with the verb next to
+        // it) stays an ordinary item for the person to look at.
+        if (await replacementRaisesNewFinding(state, current)) continue;
+        if (!fieldStillValid(state)) return;
         if (state.text !== texts.at(-1)) chained = false;
         if (await applySuggestion(state, current.id) === true) texts.push(state.text);
         else chained = false;
