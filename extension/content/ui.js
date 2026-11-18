@@ -29,7 +29,8 @@
     .sl-ic:hover { color: #203139; }
     .sl-ic svg { display: block; width: 18px; height: 18px; }
     .sl-more, .sl-why, .sl-warn { flex-basis: 100%; font-size: 12px; color: #51656e; }
-    .sl-why { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* A long reason wraps at a word boundary onto the next line; it is never cut with an ellipsis. */
+    .sl-why { min-width: 0; white-space: normal; overflow-wrap: break-word; word-break: normal; }
     .sl-alt, .sl-link {
       font: inherit; line-height: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer;
       text-decoration: underline; text-underline-offset: 2px;

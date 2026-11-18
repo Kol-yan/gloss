@@ -2051,3 +2051,54 @@ test("keeps an oversized suggestion card scrollable inside a short iframe", asyn
     harness = null;
   }
 });
+
+const GRAMMAR_PAGE = (fieldWidth: number) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:24px;font:16px Arial}textarea{display:block;box-sizing:border-box;width:${fieldWidth}px;max-width:100%;height:120px;padding:8px;font:16px/24px Arial}</style></head><body><textarea id="grammar" aria-label="Writing field"></textarea></body></html>`;
+
+async function captureQ(page: Page, name: string): Promise<void> {
+  const directory = process.env.GLOSS_Q_SCREENSHOT_DIR?.trim();
+  if (!directory) return;
+  await mkdir(directory, { recursive: true });
+  await page.screenshot({ path: path.join(directory, name) });
+}
+
+async function openGrammarPanel(instance: Harness): Promise<void> {
+  const page = instance.page;
+  await setInitialText(page, "#grammar", "");
+  await typeAtEnd(page, "#grammar", "She go to school every day.");
+  await openPanelWithMouse(page, "#grammar");
+  await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toBeVisible();
+  const row = page.locator("gloss-writing-panel .list .sl[data-kind='grammar']").first();
+  await expect(row).toBeVisible({ timeout: 10_000 });
+  await row.hover();
+}
+
+test("wraps a long grammar reason onto a second line instead of cutting it with an ellipsis", async () => {
+  const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(420), undefined, { viewport: { width: 1440, height: 900 } });
+  harness = instance;
+  const page = instance.page;
+  await openGrammarPanel(instance);
+  const reason = page.locator("gloss-writing-panel .list .sl[data-kind='grammar'] .sl-why").first();
+  await expect(reason).toBeVisible();
+  const measured = await reason.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      overflow: style.textOverflow,
+      whiteSpace: style.whiteSpace,
+      clipped: element.scrollWidth > element.clientWidth + 1,
+      lines: Math.round(element.getBoundingClientRect().height / (parseFloat(style.lineHeight) || 17)),
+      text: element.textContent ?? "",
+    };
+  });
+  expect(measured.text.length).toBeGreaterThan(40);
+  expect(measured.overflow).not.toBe("ellipsis");
+  expect(measured.whiteSpace).not.toBe("nowrap");
+  expect(measured.clipped).toBe(false);
+  expect(measured.lines).toBeGreaterThanOrEqual(2);
+  await captureQ(page, "Q-grammar-reason-wrapped-desktop.png");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(200);
+  await expect(reason).toBeVisible();
+  expect(await reason.evaluate((element) => element.scrollWidth > element.clientWidth + 1)).toBe(false);
+  await captureQ(page, "Q-grammar-reason-wrapped-phone.png");
+  expectNoExternalRequests(instance);
+});
