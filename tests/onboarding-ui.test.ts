@@ -49,15 +49,22 @@ describe("onboarding screens", () => {
     expect(resolveTranslationLanguage(NO_TRANSLATION_LANGUAGE, "de-DE")).toBe(NO_TRANSLATION_LANGUAGE);
   });
   it("uses real words and examples, accessible answers, and no invented IPA", () => {
-    const html = render("check", { ...round, entries: [{ ...round.entries[0], answer: null }], roundSize: 1, answered: 0 });
+    const wordCheck = { ...round, entries: [{ ...round.entries[0], ipa: "/rɪˈlʌktənt/", answer: null }], roundSize: 1, answered: 0 };
+    const html = render("check", wordCheck);
     expect(html).toContain("reluctant");
     expect(html).toContain("She was reluctant to ask for help.");
-    expect(html).toContain("IPA unavailable");
+    expect(html).toContain('aria-label="US IPA: /rɪˈlʌktənt/"');
+    expect(html).toContain("/rɪˈlʌktənt/");
+    expect(html).toContain("Pronounce reluctant");
+    expect(html).not.toMatch(/IPA\s+unavailable/i);
     expect(html.match(/type="radio"/g)).toHaveLength(4);
     expect(html).toContain('role="progressbar"');
     // An answer advances immediately; there is no separate Next step.
     expect(html).not.toMatch(/>Next<\/button>/);
     expect(html).toContain('type="radio" name="word-answer"');
+
+    const missing = render("check", { ...wordCheck, entries: [{ ...wordCheck.entries[0], ipa: null }] });
+    expect(missing).not.toMatch(/IPA\s+unavailable/i);
   });
   it("puts only known but unused words on the line", () => {
     const html = render("map");

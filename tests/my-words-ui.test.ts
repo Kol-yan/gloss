@@ -61,6 +61,19 @@ describe("My words section", () => {
     expect(html).not.toContain('rounded-card');
   });
 
+  it("shows a saved word's pronunciation when present", () => {
+    const item: LearningWord = {
+      reason: "You saved this word; it is new to your practice.",
+      expression: { id: "word-resolve", text: "resolve", meaning: "find a solution", ipa: "/rɪˈzɑlv/", familiarity: "new" },
+      entries: [], nextPracticeLabel: null, due: true, status: "learning", source: "saved", expressionId: "word-resolve",
+      activeProgress: { acceptedUses: 0, requiredUses: 2 },
+    };
+    const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items: [item] }));
+    expect(html).toContain('aria-label="US IPA: /rɪˈzɑlv/"');
+    expect(html).toContain("/rɪˈzɑlv/");
+    expect(html).toContain("Pronounce resolve");
+  });
+
   it("keeps the explanation on the empty state", () => {
     const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items: [] }));
     expect(html.split(ACTIVE_RULE)).toHaveLength(3);

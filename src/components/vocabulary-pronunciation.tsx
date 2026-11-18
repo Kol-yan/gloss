@@ -19,7 +19,9 @@ export function VocabularyPronunciation({ text, ipa, allowPhrase = false }: {
 }) {
   if (!text || (!isSingleLexicalWord(text) && (!allowPhrase || !/^[\p{L}\p{M}\p{N}'’ -]{1,120}$/u.test(text.trim())))) return null;
   const word = text.trim();
-  return <WordPronunciation key={word} word={word} ipa={sanitizeIpa(ipa, word)} allowPhrase={allowPhrase} />;
+  const pronunciation = sanitizeIpa(ipa, word);
+  if (!isSingleLexicalWord(word) && !pronunciation) return null;
+  return <WordPronunciation key={word} word={word} ipa={pronunciation} allowPhrase={allowPhrase} />;
 }
 
 function WordPronunciation({ word, ipa, allowPhrase }: { word: string; ipa: string | null; allowPhrase: boolean }) {
@@ -44,9 +46,7 @@ function WordPronunciation({ word, ipa, allowPhrase }: { word: string; ipa: stri
     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
       {ipa ? (
         <span aria-label={`US IPA: ${ipa}`} className="text-sm leading-snug text-ink-muted"><span className="text-xs">US IPA </span>{ipa}</span>
-      ) : (
-        <span className="text-xs leading-snug text-ink-muted">IPA unavailable</span>
-      )}
+      ) : null}
       <Button
         variant="quiet"
         size="sm"

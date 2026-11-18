@@ -182,7 +182,7 @@ export function ExpressionsScreen({
                       aria-expanded={rowExpanded}
                       aria-controls={detailsId}
                       onClick={() => setExpanded(rowExpanded ? null : { id: expression.id, queryKey })}
-                      className="flex w-full min-w-0 items-center justify-between gap-3 rounded-chip py-0.5 text-left"
+                      className="flex w-full min-w-0 flex-col items-start gap-1 rounded-chip py-0.5 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-3"
                     >
                       <span className="min-w-0 [overflow-wrap:anywhere] text-lg font-semibold leading-snug">{expression.text}</span>
                       <span className="shrink-0 rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
