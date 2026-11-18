@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { defaultMigrationsDir, migrate } from "@/server/db";
 import { pickWordCheckEntries, recordWordCheckAnswers } from "@/server/learning/onboarding/word-check";
+import { starterSet } from "@/server/learning/starter";
 import {
   normalizeWord,
   pickSessionWords,
@@ -449,6 +450,41 @@ describe("pickSessionWords", () => {
     pickSessionWords(full, 1, { db: temp.db, now: NOW });
     expect(temp.db.prepare("SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ? AND source = 'starter'").get(full))
       .toEqual({ n: 0 });
+  });
+
+  it("does not offer A2 starters to Advanced when B1 candidates remain", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db, "pilot", "Advanced learner");
+    temp.db.prepare("UPDATE learners SET level = 'B2' WHERE id = ?").run(learner);
+
+    const insertExisting = temp.db.prepare(
+      `INSERT INTO word_progress
+         (expression_id, learner_id, text, normalized, source, status, band, rung, level, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'starter', 'ready', ?, 2, ?, ?, ?)`,
+    );
+    const older = "2026-10-01T00:00:00.000Z";
+    starterSet().entries.filter((entry) => entry.level === "B2").forEach((entry, index) => {
+      insertExisting.run(
+        `advanced-existing-${index}`,
+        learner,
+        entry.text,
+        normalizeWord(entry.text),
+        entry.band,
+        entry.level,
+        older,
+        older,
+      );
+    });
+
+    pickSessionWords(learner, 1, { db: temp.db, now: NOW });
+    const added = temp.db.prepare(
+      `SELECT level FROM word_progress
+       WHERE learner_id = ? AND source = 'starter' AND created_at >= '2026-11-04T00:00:00.000Z'`,
+    ).all(learner) as { level: string }[];
+
+    expect(added).toHaveLength(5);
+    expect(new Set(added.map((row) => row.level))).toEqual(new Set(["B1"]));
+    expect(added.map((row) => row.level)).not.toContain("A2");
   });
 
   it("pauses replenishment after a weak finished session", () => {

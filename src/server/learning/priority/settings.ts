@@ -40,6 +40,10 @@ export const WEAK_MIN_ANSWERS = 4;
 export const ACCURACY_WINDOW = 20;
 export const REPLENISH_PER_DAY = 5;
 export const REPLENISH_LEARNING_BELOW = 8;
+// Starter intake stays near the learner's level. Lower-level entries may be
+// at most one CEFR band below and at most 10% of the learner's starter rows.
+export const STARTER_INTAKE_MAX_LEVELS_BELOW = 1;
+export const STARTER_INTAKE_MAX_BELOW_LEVEL_SHARE = 0.1;
 
 // Saved words should receive a first task within a week when the learner
 // practises daily and the incoming queue fits the session and daily limits.

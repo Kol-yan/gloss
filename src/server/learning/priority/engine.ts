@@ -30,6 +30,8 @@ import {
   RUNG_MIN,
   REPLENISH_LEARNING_BELOW,
   REPLENISH_PER_DAY,
+  STARTER_INTAKE_MAX_BELOW_LEVEL_SHARE,
+  STARTER_INTAKE_MAX_LEVELS_BELOW,
   SESSION_MAX_SIZE,
   WEAK_ACCURACY,
   WEAK_MIN_ANSWERS,
@@ -507,9 +509,13 @@ function starterFillCandidates(
     .all(learnerId) as unknown as { text: string }[];
   for (const row of answeredWordCheck) existing.add(normalizeWord(row.text));
 
-  return starterSet().entries.filter(
-    (entry) => levelRank(entry.level) <= levelRank(level) && !existing.has(normalizeWord(entry.text)),
-  );
+  const learnerRank = levelRank(level);
+  return starterSet().entries.filter((entry) => {
+    const entryRank = levelRank(entry.level);
+    return entryRank <= learnerRank
+      && learnerRank - entryRank <= STARTER_INTAKE_MAX_LEVELS_BELOW
+      && !existing.has(normalizeWord(entry.text));
+  });
 }
 
 function insertStarterWords(
@@ -524,8 +530,44 @@ function insertStarterWords(
   if (remaining === 0) return 0;
 
   const candidates = starterFillCandidates(db, learnerId, level);
-  const count = Math.min(remaining, requested, candidates.length);
-  if (count === 0) return 0;
+  const targetCount = Math.min(remaining, requested, candidates.length);
+  if (targetCount === 0) return 0;
+
+  const learnerRank = levelRank(level);
+  const atLevel = candidates.filter((entry) => levelRank(entry.level) === learnerRank);
+  const oneBandBelow = candidates.filter((entry) => levelRank(entry.level) < learnerRank);
+  const existingStarterLevels = db
+    .prepare("SELECT level FROM word_progress WHERE learner_id = ? AND source = 'starter'")
+    .all(learnerId) as { level: string | null }[];
+  const existingBelow = existingStarterLevels.filter(
+    (row) => levelRank(row.level ?? "A2") < learnerRank,
+  ).length;
+  const maximumBelowAfterIntake = Math.floor(
+    (existingStarterLevels.length + targetCount) * STARTER_INTAKE_MAX_BELOW_LEVEL_SHARE,
+  );
+  let belowCount = Math.min(
+    oneBandBelow.length,
+    targetCount,
+    Math.max(0, maximumBelowAfterIntake - existingBelow),
+  );
+  let atLevelCount = Math.min(atLevel.length, targetCount - belowCount);
+
+  // If the eligible pool cannot fill the target, keep the share bound against
+  // the actual batch instead of the requested size.
+  while (
+    belowCount > 0
+    && existingBelow + belowCount
+      > (existingStarterLevels.length + atLevelCount + belowCount) * STARTER_INTAKE_MAX_BELOW_LEVEL_SHARE
+  ) {
+    belowCount -= 1;
+    atLevelCount = Math.min(atLevel.length, targetCount - belowCount);
+  }
+  const selected = [
+    ...atLevel.slice(0, atLevelCount),
+    ...oneBandBelow.slice(0, belowCount),
+  ];
+  if (selected.length === 0) return 0;
+
   const insert = db.prepare(
     `INSERT INTO word_progress
        (expression_id, learner_id, text, normalized, source, status, band, rung, level, created_at, updated_at)
@@ -533,7 +575,7 @@ function insertStarterWords(
      ON CONFLICT (learner_id, normalized) DO NOTHING`,
   );
   let inserted = 0;
-  for (const entry of candidates.slice(0, count)) {
+  for (const entry of selected) {
     const result = insert.run(
       newId(), learnerId, entry.text, normalizeWord(entry.text), entry.band,
       entryRung("learning"), entry.level, now.toISOString(), now.toISOString(),
