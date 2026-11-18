@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "@/server/config";
 import { metaChat, type MetaChatInput } from "@/server/models/meta";
-import { PRACTICE_TRANSLATION_MAX_COST_MICROS, sendProviderRequest } from "@/server/budget/provider-request";
+import {
+  PRACTICE_TRANSLATION_MAX_COST_MICROS,
+  WORD_MEANING_MAX_COST_MICROS,
+  sendProviderRequest,
+} from "@/server/budget/provider-request";
 import { createBudgetedModelFixture, makeTestWav, TEST_BYOK_KEY } from "./helpers/budgeted-model-call";
 
 const config = loadConfig({ META_API_KEY: "meta-test-key" });
@@ -182,6 +186,26 @@ describe("mandatory provider budget transport", () => {
     });
     try {
       await expect(fixture.run(() => metaChat(translationInput, { config })))
+        .rejects.toMatchObject({ name: "ProviderRequestBlockedError" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("enforces the saved word meaning role cost ceiling at dispatch", async () => {
+    const meaningInput: MetaChatInput = {
+      model: "muse-spark-1.3",
+      messages: [{ role: "user", content: "Define this saved word." }],
+      jsonSchema: { name: "saved_word_meaning", schema: { type: "object" } },
+      maxTokens: 2048,
+    };
+    const fixture = createBudgetedModelFixture(meaningInput, config, {
+      role: "word_meaning",
+      maxCostMicros: WORD_MEANING_MAX_COST_MICROS + 1,
+    });
+    try {
+      await expect(fixture.run(() => metaChat(meaningInput, { config })))
         .rejects.toMatchObject({ name: "ProviderRequestBlockedError" });
       expect(fetchMock).not.toHaveBeenCalled();
     } finally {
