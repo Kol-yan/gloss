@@ -115,7 +115,14 @@ fn url_decode(value: &str) -> Option<String> {
 pub fn run() {
     let app = tauri::Builder::default()
         // Must come first: a second launch only opens the settings window.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| windows::show_settings(app)))
+        // A second launch (also how Windows and Linux pass a `gloss://` link)
+        // opens the settings window, on the linked page if there is one.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            match args.iter().find(|arg| arg.starts_with("gloss://")) {
+                Some(link) => windows::open_settings_link(app, link),
+                None => windows::show_settings(app),
+            }
+        }))
         .plugin(tauri_plugin_log::Builder::new().level(log::LevelFilter::Info).build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(shortcuts::handle).build())
@@ -127,6 +134,7 @@ pub fn run() {
             #[cfg(all(target_os = "macos", debug_assertions))]
             start_test_hook(app.handle().clone());
 
+            windows::start_presence_listener();
             let config_dir = app.path().app_config_dir()?;
             app.manage(AppState::new(SettingsStore::new(&config_dir)));
 
@@ -197,6 +205,7 @@ pub fn run() {
             commands::open_editor,
             commands::ai_settings_request,
             commands::open_key_page,
+            commands::take_pending_settings_page,
             commands::panel_state,
             commands::panel_preview,
             commands::panel_apply,
@@ -215,6 +224,12 @@ pub fn run() {
         }
         RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit => {
             dictation::cancel(app);
+        }
+        // macOS hands a `gloss://` link to the running app this way.
+        RunEvent::Opened { urls } => {
+            if let Some(link) = urls.iter().find(|url| url.scheme() == "gloss") {
+                windows::open_settings_link(app, link.as_str());
+            }
         }
         _ => {}
     });

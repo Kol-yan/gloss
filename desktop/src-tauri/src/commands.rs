@@ -296,6 +296,12 @@ pub fn open_key_page(app: AppHandle, page: String) -> bool {
     app.opener().open_url(url.as_str(), None::<&str>).is_ok()
 }
 
+/// The page a `gloss://settings/<page>` link asked for, once.
+#[tauri::command]
+pub fn take_pending_settings_page(state: tauri::State<'_, crate::state::AppState>) -> Option<&'static str> {
+    crate::state::lock(&state.pending_page).take()
+}
+
 #[tauri::command]
 pub fn open_editor(app: AppHandle) {
     tray::open_editor(&app);
