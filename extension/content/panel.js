@@ -323,13 +323,40 @@
       widget.style.top = `${top}px`;
     }
     if (rail?.isConnected) {
+      rail.style.maxHeight = "";
       const bounds = rail.getBoundingClientRect();
       const margin = 8;
       const fieldBox = activeField.getBoundingClientRect();
+      const gap = 8;
       const roomRight = window.innerWidth - fieldBox.right;
-      let left = roomRight >= bounds.width + 12 ? fieldBox.right + 8 : fieldBox.left - bounds.width - 8;
+      const roomLeft = fieldBox.left;
+      const roomBelow = window.innerHeight - fieldBox.bottom;
+      const roomAbove = fieldBox.top;
+      const minHeight = Math.min(bounds.height, 160);
+      let left;
+      let top;
+      let maxHeight = "";
+      // Beside the field when there is room, so the text being corrected stays
+      // visible; otherwise under or over it, whichever has more room.
+      if (roomRight >= bounds.width + 12) {
+        left = fieldBox.right + gap;
+        top = fieldBox.top;
+      } else if (roomLeft >= bounds.width + 12) {
+        left = fieldBox.left - bounds.width - gap;
+        top = fieldBox.top;
+      } else if (Math.max(roomBelow, roomAbove) - gap * 2 >= minHeight) {
+        const below = roomBelow >= roomAbove;
+        const room = (below ? roomBelow : roomAbove) - gap * 2;
+        left = fieldBox.left;
+        if (bounds.height > room) maxHeight = `${Math.floor(room)}px`;
+        top = below ? fieldBox.bottom + gap : fieldBox.top - gap - Math.min(bounds.height, room);
+      } else {
+        left = fieldBox.left - bounds.width - gap;
+        top = fieldBox.top;
+      }
       left = Math.max(margin, Math.min(left, window.innerWidth - bounds.width - margin));
-      const top = Math.max(margin, Math.min(fieldBox.top, window.innerHeight - bounds.height - margin));
+      rail.style.maxHeight = maxHeight;
+      top = Math.max(margin, Math.min(top, window.innerHeight - Math.min(bounds.height, maxHeight ? parseInt(maxHeight, 10) : bounds.height) - margin));
       rail.style.left = `${left}px`;
       rail.style.top = `${top}px`;
     }

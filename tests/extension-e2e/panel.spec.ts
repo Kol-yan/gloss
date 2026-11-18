@@ -2102,3 +2102,34 @@ test("wraps a long grammar reason onto a second line instead of cutting it with 
   await captureQ(page, "Q-grammar-reason-wrapped-phone.png");
   expectNoExternalRequests(instance);
 });
+
+test("keeps the panel off the text being corrected when the window is too narrow to open it beside the field", async () => {
+  const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(700), undefined, { viewport: { width: 1000, height: 800 } });
+  harness = instance;
+  const page = instance.page;
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    await openGrammarPanel(instance);
+    const field = await page.locator("#grammar").boundingBox();
+    const dialog = await axBox(cdp, "dialog", (name) => name === "Writing suggestions");
+    if (!field) throw new Error("The field has no bounds");
+    const overlapX = Math.min(field.x + field.width, dialog.x + dialog.width) - Math.max(field.x, dialog.x);
+    const overlapY = Math.min(field.y + field.height, dialog.y + dialog.height) - Math.max(field.y, dialog.y);
+    expect(overlapX > 0 && overlapY > 0, `panel ${JSON.stringify(dialog)} must not cover field ${JSON.stringify(field)}`).toBe(false);
+    expect(dialog.x).toBeGreaterThanOrEqual(0);
+    expect(dialog.x + dialog.width).toBeLessThanOrEqual(1000);
+    expect(dialog.y + dialog.height).toBeLessThanOrEqual(800);
+    await captureQ(page, "Q-panel-narrow-window-desktop.png");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    const phoneField = await page.locator("#grammar").boundingBox();
+    const phoneDialog = await axBox(cdp, "dialog", (name) => name === "Writing suggestions");
+    if (!phoneField) throw new Error("The field has no bounds");
+    const coverX = Math.min(phoneField.x + phoneField.width, phoneDialog.x + phoneDialog.width) - Math.max(phoneField.x, phoneDialog.x);
+    const coverY = Math.min(phoneField.y + phoneField.height, phoneDialog.y + phoneDialog.height) - Math.max(phoneField.y, phoneDialog.y);
+    expect(coverX > 0 && coverY > 0, "panel must not cover the field at phone width").toBe(false);
+    await captureQ(page, "Q-panel-narrow-window-phone.png");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+});
