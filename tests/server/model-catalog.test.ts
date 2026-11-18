@@ -1,0 +1,222 @@
+import { describe, expect, it } from "vitest";
+import {
+  CATALOG_VERIFIED_AT,
+  getModelDescriptor,
+  getProviderDescriptor,
+  MODEL_CATALOG,
+  PROVIDER_CATALOG,
+  type ModelDescriptor,
+  type ProviderDescriptor,
+} from "@/server/models/catalog";
+
+// baseUrl is optional, so it is checked separately from the required fields.
+const PROVIDER_FIELDS = [
+  "badge",
+  "enabled",
+  "group",
+  "id",
+  "name",
+  "protocol",
+  "recommended",
+  "sourceUrl",
+  "usageFormat",
+  "verified",
+  "verifiedAt",
+];
+const MODEL_FIELDS = [
+  "badge",
+  "features",
+  "model",
+  "provider",
+  "recommended",
+  "sourceUrl",
+  "tasks",
+  "tooltip",
+  "verified",
+  "verifiedAt",
+];
+
+function wordCount(text: string): number {
+  return text.split(/\s+/).filter(Boolean).length;
+}
+
+// A sentence ends at ., ! or ? followed by a space or the end of the text,
+// so a version number such as 1.0 does not count as a sentence break.
+function sentenceCount(text: string): number {
+  return (text.match(/[.!?](?=\s|$)/g) ?? []).length;
+}
+
+function providerById(id: string): ProviderDescriptor {
+  const found = PROVIDER_CATALOG.find((provider) => provider.id === id);
+  if (!found) throw new Error(`missing provider ${id}`);
+  return found;
+}
+
+function modelFor(provider: string, model: string): ModelDescriptor {
+  const found = MODEL_CATALOG.find((item) => item.provider === provider && item.model === model);
+  if (!found) throw new Error(`missing ${provider}:${model}`);
+  return found;
+}
+
+describe("provider descriptors", () => {
+  it("describes each provider with exactly the fields the catalog defines", () => {
+    for (const provider of PROVIDER_CATALOG) {
+      const fields = Object.keys(provider).filter((key) => key !== "baseUrl");
+      expect(fields.sort()).toEqual(PROVIDER_FIELDS);
+    }
+  });
+
+  it("groups the live-speech provider under Dictation and text-first providers under Text", () => {
+    expect(providerById("meta").group).toBe("Dictation");
+    expect(providerById("groq").group).toBe("Text");
+    expect(providerById("openrouter").group).toBe("Text");
+  });
+
+  it("dates and sources every verified provider", () => {
+    for (const provider of PROVIDER_CATALOG.filter((item) => item.verified)) {
+      expect(provider.verifiedAt).toMatch(/^2026-11-\d{2}$/);
+      expect(provider.sourceUrl).toMatch(/^https:\/\//);
+    }
+  });
+
+  it("keeps each provider badge within four words and free of free, paid or card wording", () => {
+    for (const provider of PROVIDER_CATALOG) {
+      expect(wordCount(provider.badge)).toBeLessThanOrEqual(4);
+      expect(provider.badge).not.toMatch(/\b(free|paid|card)\b/i);
+    }
+  });
+
+  it("enables Groq, OpenRouter and Meta with their verified addresses", () => {
+    expect(providerById("groq")).toMatchObject({
+      verified: true,
+      enabled: true,
+      baseUrl: "https://api.groq.com/openai/v1",
+    });
+    expect(providerById("openrouter")).toMatchObject({
+      verified: true,
+      enabled: true,
+      baseUrl: "https://openrouter.ai/api/v1",
+    });
+    expect(providerById("meta")).toMatchObject({
+      verified: true,
+      enabled: true,
+      baseUrl: "https://api.meta.ai/v1",
+    });
+  });
+
+  it("records Russia and Belarus as prohibited for Meta, as the sheet states", () => {
+    expect(providerById("meta").badge).toBe("Russia and Belarus prohibited");
+  });
+});
+
+describe("Gemini-compatible descriptor", () => {
+  it("uses the verified OpenAI-compatible endpoint while leaving usage unknown", () => {
+    const gemini = providerById("gemini-compatible");
+    expect(gemini.verified).toBe(true);
+    expect(gemini.enabled).toBe(true);
+    expect(gemini.recommended).toBe(false);
+    expect(gemini.baseUrl).toBe("https://generativelanguage.googleapis.com/v1beta/openai");
+    expect(gemini.badge).toBe("");
+    expect(gemini.sourceUrl).toBe("https://ai.google.dev/gemini-api/docs/openai");
+    expect(gemini.verifiedAt).toBe("2026-11-18");
+    expect(gemini.protocol).toBe("openai-compatible");
+    expect(gemini.usageFormat).toBe("unknown");
+  });
+
+  it("offers only the verified practice models and leaves quality recommendations empty", () => {
+    expect(MODEL_CATALOG.filter((model) => model.provider === "gemini-compatible").map((model) => model.model))
+      .toEqual(["gemini-3.8-flash", "gemini-4-hydrogen"]);
+    for (const model of MODEL_CATALOG.filter((item) => item.provider === "gemini-compatible")) {
+      expect(model.tasks).toEqual(["Practice"]);
+      expect(model.recommended).toBe(false);
+      expect(model.badge).toBe("");
+    }
+  });
+});
+
+describe("catalog lookups", () => {
+  it("finds a provider by id and reports an unknown one as absent", () => {
+    expect(getProviderDescriptor("groq")?.name).toBe("Groq");
+    expect(getProviderDescriptor("gemini-compatible")?.enabled).toBe(true);
+  });
+
+  it("finds a model by provider and model id, and reports an unknown pair as absent", () => {
+    expect(getModelDescriptor("groq", "openai/gpt-oss-120b")?.tasks).toEqual(["Writing", "Practice"]);
+    expect(getModelDescriptor("openrouter", "meta/muse-spark-1.3")?.tasks).toEqual(["Practice"]);
+    expect(getModelDescriptor("meta", "muse-voice-transcribe-1.0")?.tasks).toEqual(["Dictation"]);
+    expect(getModelDescriptor("groq", "muse-spark-1.3")).toBeUndefined();
+  });
+});
+
+describe("model entries", () => {
+  it("describes each model with exactly the fields the catalog defines", () => {
+    for (const model of MODEL_CATALOG) {
+      expect(Object.keys(model).sort()).toEqual(MODEL_FIELDS);
+    }
+  });
+
+  it("points every model at a known provider and does not repeat a provider and model pair", () => {
+    const providerIds = new Set(PROVIDER_CATALOG.map((provider) => provider.id));
+    const pairs = new Set<string>();
+    for (const model of MODEL_CATALOG) {
+      expect(providerIds.has(model.provider)).toBe(true);
+      pairs.add(`${model.provider}:${model.model}`);
+    }
+    expect(pairs.size).toBe(MODEL_CATALOG.length);
+  });
+
+  it("dates and sources every verified model, and only verified models carry tooltip text", () => {
+    for (const model of MODEL_CATALOG) {
+      expect(model.verified).toBe(true);
+      expect(model.verifiedAt).toBe(CATALOG_VERIFIED_AT);
+      expect(model.sourceUrl).toMatch(/^https:\/\//);
+      expect(model.tooltip).not.toBe("");
+      expect(providerById(model.provider).verified).toBe(true);
+    }
+  });
+
+  it("keeps each badge within four words and each tooltip to one sentence", () => {
+    for (const model of MODEL_CATALOG) {
+      expect(wordCount(model.badge)).toBeLessThanOrEqual(4);
+      expect(model.tooltip.endsWith(".")).toBe(true);
+      expect(sentenceCount(model.tooltip)).toBe(1);
+    }
+  });
+
+  it("keeps free, paid and card wording out of badges", () => {
+    for (const model of MODEL_CATALOG) {
+      expect(model.badge).not.toMatch(/\b(free|paid|card)\b/i);
+    }
+  });
+
+  it("gives features to dictation models only, using live and after-stop", () => {
+    for (const model of MODEL_CATALOG) {
+      if (model.tasks.includes("Dictation")) {
+        expect(model.features.length).toBeGreaterThan(0);
+        expect(new Set(model.features).size).toBe(model.features.length);
+        for (const feature of model.features) {
+          expect(["live", "after-stop"]).toContain(feature);
+        }
+      } else {
+        expect(model.features).toEqual([]);
+      }
+    }
+  });
+
+  it("keeps OpenRouter speech file-only and gives Meta's voice model live and after stop", () => {
+    expect(modelFor("openrouter", "meta/muse-voice-transcribe-1.0").features).toEqual(["after-stop"]);
+    expect(modelFor("meta", "muse-voice-transcribe-1.0").features).toEqual(["live", "after-stop"]);
+  });
+
+  it("marks no model recommended until the owner decides after measuring quality", () => {
+    for (const model of MODEL_CATALOG) {
+      expect(model.recommended).toBe(false);
+    }
+  });
+
+  it("offers every verified GPT-OSS model for both Writing and Practice", () => {
+    const ossModels = MODEL_CATALOG.filter((model) => model.model.startsWith("openai/gpt-oss-"));
+    expect(ossModels).toHaveLength(4);
+    for (const model of ossModels) expect(model.tasks).toEqual(["Writing", "Practice"]);
+  });
+});

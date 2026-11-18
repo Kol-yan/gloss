@@ -1,6 +1,5 @@
-// Model prices used for the cost upper bound (reserve). A model without an
-// entry here is never called: with no price
-// there is no bound, and without a bound the budget cannot be protected.
+// Prices used to bound hosted calls. BYOK can call a verified catalog model
+// without a local price entry; its provider-reported cost stays separate.
 //
 // Sources (checked November 2026); re-check before changing a model:
 // - Meta: https://dev.meta.ai/docs/pricing-rate-limits
@@ -106,6 +105,6 @@ export function settledTextCostMicros(
     : maxCostMicros;
 }
 
-export function asrCostMicros(model: string, seconds: number): number {
-  return asrCostWithSafetyMicros(seconds, asrPrice(model).usdPerMinute);
+export function asrCostMicros(model: string, seconds: number, price: AsrPrice = asrPrice(model)): number {
+  return asrCostWithSafetyMicros(seconds, price.usdPerMinute);
 }

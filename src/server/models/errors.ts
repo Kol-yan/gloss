@@ -31,6 +31,20 @@ export class ModelHttpError extends Error {
   }
 }
 
+// A provider-specific, documentation-backed exhaustion answer. The response
+// body is intentionally reduced to a fixed code and never retained.
+export class ModelQuotaError extends ModelHttpError {
+  constructor(
+    readonly provider: string,
+    readonly answerCode: string,
+    status: number,
+    latencyMs: number,
+  ) {
+    super(status, latencyMs);
+    this.name = "ModelQuotaError";
+  }
+}
+
 // The provider answered, but the content is unusable (not JSON, wrong shape,
 // truncated). The work was done and billed, so usage is kept for settling.
 export class ModelOutputError extends Error {
@@ -53,7 +67,7 @@ export class ModelNotConfiguredError extends Error {
   }
 }
 
-// No price is known for the model, so no cost upper bound exists: no call.
+// A hosted route cannot establish a cost bound for this model.
 export class UnknownModelError extends Error {
   constructor(readonly model: string) {
     super(`No price configured for model ${model}`);
