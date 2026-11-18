@@ -55,6 +55,11 @@
     .action { border: 1px solid #0a665f; border-radius: 999px; padding: 5px 11px; color: #fff; background: #0a665f; font-weight: 650; }
     .action:disabled { cursor: not-allowed; opacity: .6; }
     .empty { margin: 12px 0; color: #51656e; text-align: center; font-size: 13px; }
+    .setup { padding: 22px 8px 16px; text-align: center; }
+    .setup .spark { display: grid; place-items: center; width: 40px; height: 40px; margin: 0 auto 12px; border-radius: 12px; color: #0a665f; background: #d6efe8; }
+    .setup .spark svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .setup .line { margin: 0 0 4px; font-weight: 600; }
+    .setup .note { margin: 0 0 16px; color: #51656e; font-size: 13px; }
     .learning { display: block; }
     .word { margin: 0; font-size: 15px; }
     .word strong { font-weight: 600; }
@@ -78,7 +83,8 @@
       .close:hover { color: #e9efef; }
       .gl { color: #f0a493; }
       .gl.style { color: #9cc3ec; }
-      .gl.flags, .meaning, .meta, .status, .empty, .done, .speaker:disabled { color: #9fb1b7; }
+      .gl.flags, .meaning, .meta, .status, .empty, .done, .speaker:disabled, .setup .note { color: #9fb1b7; }
+      .setup .spark { color: #8fd9cf; background: #1e4744; }
       .lnk, .speaker { color: #8fd9cf; }
       button:focus-visible { outline-color: #8fd9cf; }
       .list .sl.advice:focus-visible { outline-color: #8fd9cf; }
@@ -654,7 +660,16 @@
     const body = element("div", { class: "body", role: "tabpanel", "aria-label": `${LABELS[model.tab]} suggestions`, tabindex: "0" });
     body.addEventListener("click", rememberKeyboardAction, true);
     body.addEventListener("pointerdown", revealOnTap);
-    if (model.status) {
+    if (model.tab === "ai" && model.setup) {
+      const box = element("div", { class: "setup" });
+      const spark = element("div", { class: "spark", "aria-hidden": "true" });
+      spark.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>';
+      const open = element("button", { class: "action", type: "button" }, model.setup.action);
+      open.addEventListener("click", () => handlers.onSetup?.());
+      box.append(spark, element("p", { class: "line", role: "status" }, model.setup.line),
+        element("p", { class: "note" }, model.setup.note), open);
+      body.append(box);
+    } else if (model.status) {
       body.append(element("p", { class: "status", role: "status" }, model.status));
       if (model.statusAction) {
         const action = element("button", { class: "action", type: "button" }, model.statusAction);
@@ -706,7 +721,7 @@
       section.append(title, list);
       body.append(section);
     }
-    if (!visible.length && !flags.length && model.empty) body.append(element("p", { class: "empty" }, model.empty));
+    if (!(model.tab === "ai" && model.setup) && !visible.length && !flags.length && model.empty) body.append(element("p", { class: "empty" }, model.empty));
     rail.append(header, tabs, body);
     if (focused) {
       pendingFocus = null;

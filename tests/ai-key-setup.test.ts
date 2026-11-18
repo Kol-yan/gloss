@@ -1,0 +1,182 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import type { AiSettingsView } from "@/shared/ai-settings";
+import {
+  onboardingMore, renderOnboarding, renderOnboardingMore, renderProviders,
+} from "../desktop/src/ai-view";
+import { createApi } from "../extension/lib/api.mjs";
+import {
+  MAC_APP_PRESENCE_URL,
+  MAC_APP_PROVIDERS_URL,
+  macAppResponding,
+  waitForMacApp,
+} from "../extension/lib/open-settings.mjs";
+import { createRouter } from "../extension/lib/router.mjs";
+import { readSettings } from "../extension/lib/settings.mjs";
+
+const provider = (over: Partial<AiSettingsView["providers"][number]>) => ({
+  id: "x", name: "X", group: "Text" as const, recommended: false, phrase: "", tooltip: "Tip.",
+  keyAdded: false, more: false, keyPage: "example.test/keys", ...over,
+});
+const view = (keyAdded = false): AiSettingsView => ({
+  providers: [
+    provider({ id: "groq", name: "Groq", recommended: true, phrase: "Fast and cheap", keyAdded }),
+    provider({ id: "openrouter", name: "OpenRouter", phrase: "Many models, one key" }),
+    provider({ id: "soniox", name: "Soniox", group: "Dictation", recommended: true, phrase: "Fast and cheap" }),
+    provider({ id: "vercel", name: "Vercel AI Gateway", group: "Dictation", more: false }),
+    provider({ id: "mistral", name: "Mistral AI", more: true, phrase: "Mistral models" }),
+    provider({ id: "custom", name: "OpenAI-compatible", more: true, phrase: "Your own address" }),
+  ],
+  tasks: {
+    dictation: { models: [], selected: null, backup: null },
+    writing: { models: [], selected: null, backup: null },
+    practice: { models: [], selected: null, backup: null },
+  },
+});
+
+function visibleText(html: string): string {
+  return html.replace(/<span class="tb"[^>]*>[\s\S]*?<\/span>/g, "").replace(/ aria-label="[^"]*"/g, "").replace(/<[^>]+>/g, " ");
+}
+
+describe("first-launch keys step", () => {
+  it("lists the recommended providers of each group, then More providers, Back and Continue", () => {
+    const html = renderOnboarding(view(), { menu: null, notes: {} });
+    const text = visibleText(html).replace(/\s+/g, " ");
+    expect(text).toContain("Add your API keys");
+    expect(text).toContain("Keys stay on this Mac. You can change them later in Settings.");
+    // Text group comes first, as in the picture; only recommended providers are listed.
+    expect(text.indexOf("Text")).toBeLessThan(text.indexOf("Dictation"));
+    expect(text).toContain("Groq");
+    expect(text).toContain("Soniox");
+    expect(text).not.toContain("OpenRouter");
+    expect(text).not.toContain("Vercel");
+    expect(html.match(/data-action="add-key"/g)).toHaveLength(2);
+    expect(html).toContain('data-action="more-all"');
+    expect(html).toContain('data-action="onb-back"');
+    expect(html).toContain('data-action="onb-continue"');
+    expect(html).not.toMatch(/\sstyle=/);
+  });
+
+  it("uses the same provider rows as the Providers page", () => {
+    const onboarding = renderOnboarding(view(), { menu: null, notes: {} });
+    const page = renderProviders(view(), { menu: null, notes: {} });
+    const row = onboarding.match(/<div class="row prow">[\s\S]*?Groq[\s\S]*?<\/div><\/div>/)![0];
+    expect(page).toContain(row);
+  });
+
+  it("shows a provider as added once its key is in, and never forces a key", () => {
+    const html = renderOnboarding(view(true), { menu: null, notes: {} });
+    expect(html).toContain("Key added");
+    expect(html).toContain('data-action="onb-continue"');
+    expect(html).not.toMatch(/data-action="onb-continue"[^>]*disabled/);
+  });
+
+  it("puts every other provider under More providers, Custom last", () => {
+    expect(onboardingMore(view()).map((item) => item.id)).toEqual(["openrouter", "vercel", "mistral", "custom"]);
+    const html = renderOnboardingMore(view());
+    expect(html).toContain("More providers");
+    expect(html.indexOf("Mistral AI")).toBeLessThan(html.indexOf("OpenAI-compatible"));
+    expect(html).toContain('<div class="grp">Custom</div>');
+  });
+
+  it("keeps the words free, paid, card, connect and disconnect off the step", () => {
+    const text = visibleText(renderOnboarding(view(), { menu: null, notes: {} }));
+    expect(text).not.toMatch(/\b(free|paid|card|connect|disconnect)\b/i);
+  });
+
+  it("leaves the step with either button, records it, and shows it only once", () => {
+    const source = readFileSync("desktop/src/ai-settings.ts", "utf8");
+    expect(source).toMatch(/case "onb-back":\s*case "onb-continue": leaveStep\(\)/);
+    expect(source).toMatch(/function leaveStep\(\) \{\s*markStepSeen\(\);[\s\S]*?show\("general"\)/);
+    // A key already added, or a step already seen, skips it.
+    expect(source).toMatch(/if \(stepSeen\(\)\) return;/);
+    expect(source).toMatch(/some\(\(provider\) => provider\.keyAdded\)\) \{ markStepSeen\(\); return; \}/);
+    // Continue never waits for a key: leaveStep makes no key call.
+    const leave = source.match(/function leaveStep\(\) \{[\s\S]*?\n\}/)![0];
+    expect(leave).not.toMatch(/aiApi|await/);
+  });
+});
+
+describe("AI tab without a key", () => {
+  const origin = "http://localhost:3000";
+  const sender = { id: "gloss-extension", frameId: 0, documentId: "d", url: "https://mail.example/", tab: { id: 1, url: "https://mail.example/" } };
+
+  function router(access: "byok" | "hosted", providers: unknown, status = 200) {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/api/me") {
+        return new Response(JSON.stringify({ learner: { id: "l1", displayName: "L" }, accessMode: access, aiEnabled: true, quotas: null }));
+      }
+      return new Response(JSON.stringify({ providers }), { status });
+    });
+    const api = createApi({ fetch, resolveOrigin: async () => ({ origin }), randomId: () => "r" });
+    return {
+      fetch,
+      router: createRouter({ api, extensionId: sender.id, getSettings: async () => readSettings({ appOrigin: origin }), randomToken: () => "t" }),
+    };
+  }
+
+  it("asks for a key only when the person brings their own and has added none", async () => {
+    expect(await router("byok", [{ keyAdded: false }]).router.handle({ type: "ai-setup" }, sender)).toEqual({ ok: true, needsKey: true });
+    expect(await router("byok", [{ keyAdded: true }]).router.handle({ type: "ai-setup" }, sender)).toEqual({ ok: true, needsKey: false });
+    const hosted = router("hosted", []);
+    expect(await hosted.router.handle({ type: "ai-setup" }, sender)).toEqual({ ok: true, needsKey: false });
+    expect(hosted.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("never claims a key is missing when the lookup fails", async () => {
+    expect(await router("byok", null, 500).router.handle({ type: "ai-setup" }, sender)).toEqual({ ok: true, needsKey: false });
+  });
+
+  it("leaves instant checks and Learning without any key lookup", async () => {
+    const { router: r, fetch } = router("byok", [{ keyAdded: false }]);
+    await r.handle({ type: "ai-setup" }, sender);
+    const paths = fetch.mock.calls.map(([input]) => new URL(String(input)).pathname);
+    expect(paths).toEqual(["/api/me", "/api/ai-settings"]);
+    const controller = readFileSync("extension/content/writing-controller.js", "utf8");
+    // Only the AI tab reads the setup state; Checks and Learning never do.
+    expect(controller).toMatch(/const setup = tab === "ai" && state\.personalStatus === "ready" && state\.aiSetup === "needed"/);
+    expect(controller.match(/aiSetup/g)!.length).toBeLessThan(8);
+    expect(controller).toMatch(/if \(state\.aiSetup !== "needed"\) requestAnalysisQueue\(state\)/);
+  });
+
+  it("uses the registered Mac Providers URL for settings handoff", () => {
+    expect(MAC_APP_PROVIDERS_URL).toBe("gloss://settings/providers");
+  });
+
+  it("detects a running Mac app only when its local listener answers gloss", async () => {
+    expect(MAC_APP_PRESENCE_URL).toBe("http://127.0.0.1:47931/");
+    expect(await macAppResponding(async () => ({ ok: true, text: async () => "gloss" }) as Response)).toBe(true);
+    expect(await macAppResponding(async () => ({ ok: true, text: async () => "other" }) as Response)).toBe(false);
+    expect(await macAppResponding(async () => { throw new Error("refused"); })).toBe(false);
+    const background = readFileSync("extension/background.js", "utf8");
+    expect(background).toContain('message.target === "settings"');
+  });
+
+  it("waits for a stopped Mac app to start its local listener", async () => {
+    const fetchImpl = vi.fn()
+      .mockRejectedValueOnce(new Error("not started"))
+      .mockResolvedValueOnce({ ok: true, text: async () => "gloss" } as Response);
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    expect(await waitForMacApp(fetchImpl, { attempts: 3, intervalMs: 0, probeTimeoutMs: 10, sleep })).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledOnce();
+  });
+
+  it("stops waiting when the Mac app does not start", async () => {
+    const fetchImpl = vi.fn().mockRejectedValue(new Error("not installed"));
+    const sleep = vi.fn().mockResolvedValue(undefined);
+    expect(await waitForMacApp(fetchImpl, { attempts: 3, intervalMs: 0, probeTimeoutMs: 10, sleep })).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows one line, one muted line and Open Settings with no other text", () => {
+    const panel = readFileSync("extension/content/panel.js", "utf8");
+    expect(panel).toContain('model.tab === "ai" && model.setup');
+    const controller = readFileSync("extension/content/writing-controller.js", "utf8");
+    expect(controller).toContain('line: "Add an API key to get AI suggestions"');
+    expect(controller).toContain('note: "It takes a minute in gloss Settings."');
+    expect(controller).toContain('action: "Open Settings"');
+  });
+});

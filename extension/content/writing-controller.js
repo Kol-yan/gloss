@@ -32,6 +32,11 @@
   const managedTimers = new Map();
   let enabled = false;
   let listening = false;
+  const SETUP_PROMPT = Object.freeze({
+    line: "Add an API key to get AI suggestions",
+    note: "It takes a minute in gloss Settings.",
+    action: "Open Settings",
+  });
   let sender = async () => EMPTY();
   let active = null;
   let fieldSerial = 0;
@@ -1162,6 +1167,17 @@
     state.learningGeneration += 1;
   }
 
+  // The AI tab asks the server once per visit whether this person has any
+  // provider key. Only a definite "no key" shows the setup prompt; any other
+  // answer leaves the tab as it was.
+  async function refreshAiSetup(state) {
+    let answer;
+    try { answer = await sender({ type: "ai-setup" }); } catch { answer = null; }
+    if (!fieldStillValid(state)) return;
+    state.aiSetup = answer?.ok && answer.needsKey === true ? "needed" : "ready";
+    requestRender();
+  }
+
   function updatePanel(state) {
     if (!state || !fieldStillValid(state)) return;
     const flags = flagsFor(state).map((flag) => {
@@ -1173,6 +1189,7 @@
     const tab = state.activeTab;
     const suggestions = all.filter((suggestion) => G.tabForSuggestion(suggestion) === tab);
     const failedFlag = tab === "ai" ? flags.find((flag) => flag.failed) : null;
+    const setup = tab === "ai" && state.personalStatus === "ready" && state.aiSetup === "needed" ? SETUP_PROMPT : null;
     let status = "";
     let statusAction = "";
     let statusActionTarget = "";
@@ -1225,6 +1242,7 @@
       todayStatus: todayFor(identity) ? "ready" : "unavailable",
       status,
       statusAction,
+      setup,
       empty: statusAction || suggestions.length || (tab === "ai" && flags.length) ? "" : empty,
       canUndo: G.canUndo?.(state.doc) === true,
       undoFixAll: state.fixAllUndo ? { count: state.fixAllUndo.count } : null,
@@ -1234,9 +1252,13 @@
         if (retryFlag) void analyze(state, retryFlag, { retry: true });
         else if (statusActionTarget) void sender({ type: "open", target: statusActionTarget });
       },
+      onSetup: () => void sender({ type: "open", target: "settings" }),
       onOpen: () => {
-        void refreshIdentity(state).then((current) => {
-          if (current && isAIViewActive(state)) requestAnalysisQueue(state);
+        void refreshIdentity(state).then(async (current) => {
+          if (current && isAIViewActive(state)) {
+            await refreshAiSetup(state);
+            if (state.aiSetup !== "needed") requestAnalysisQueue(state);
+          }
         });
       },
       onWidgetHover: (anchor) => {
@@ -1256,8 +1278,11 @@
         requestRender();
         if (next === "learning") void loadLearning(state);
         else if (next === "ai") {
-          void refreshIdentity(state).then((current) => {
-            if (current && isAIViewActive(state)) requestAnalysisQueue(state);
+          void refreshIdentity(state).then(async (current) => {
+            if (current && isAIViewActive(state)) {
+              await refreshAiSetup(state);
+              if (state.aiSetup !== "needed") requestAnalysisQueue(state);
+            }
           });
         }
       },
