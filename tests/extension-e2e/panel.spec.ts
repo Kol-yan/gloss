@@ -378,14 +378,18 @@ async function axBox(
   throw new Error(`Could not measure accessible ${role} target: ${lastError}`);
 }
 
-async function boxForAxNode(cdp: CDPSession, node: AxNode): Promise<ViewBox> {
-  if (!node.backendDOMNodeId) throw new Error(`Accessible ${node.role?.value ?? "node"} has no backend DOM id`);
-  const result = await cdp.send("DOM.getBoxModel", { backendNodeId: node.backendDOMNodeId }) as { model: { border: number[] } };
+async function boxForBackendNode(cdp: CDPSession, backendNodeId: number): Promise<ViewBox> {
+  const result = await cdp.send("DOM.getBoxModel", { backendNodeId }) as { model: { border: number[] } };
   const xs = result.model.border.filter((_, index) => index % 2 === 0);
   const ys = result.model.border.filter((_, index) => index % 2 === 1);
   const left = Math.min(...xs);
   const top = Math.min(...ys);
   return { x: left, y: top, width: Math.max(...xs) - left, height: Math.max(...ys) - top };
+}
+
+async function boxForAxNode(cdp: CDPSession, node: AxNode): Promise<ViewBox> {
+  if (!node.backendDOMNodeId) throw new Error(`Accessible ${node.role?.value ?? "node"} has no backend DOM id`);
+  return boxForBackendNode(cdp, node.backendDOMNodeId);
 }
 
 async function axBoxes(
@@ -507,6 +511,123 @@ async function iframeSuggestionCardIsOpen(cdp: CDPSession): Promise<boolean> {
     && attr(node, "aria-label") === "Writing suggestion"
     && descendants(node).some((child) => child.nodeName === "BUTTON"
       && attr(child, "aria-label") === "Replace somthing with something"));
+}
+
+function cdpAttribute(node: CdpDomNode, name: string): string | undefined {
+  const index = node.attributes?.indexOf(name) ?? -1;
+  return index >= 0 ? node.attributes?.[index + 1] : undefined;
+}
+
+function cdpDescendants(node: CdpDomNode): CdpDomNode[] {
+  return [
+    ...(node.children ?? []),
+    ...(node.shadowRoots ?? []),
+    ...(node.contentDocument ? [node.contentDocument] : []),
+  ].flatMap((child) => [child, ...cdpDescendants(child)]);
+}
+
+// The card lives in the iframe's closed shadow root, so Playwright locators
+// cannot measure it. CDP box models for nodes from a child frame are reported
+// in the main frame's viewport coordinates, the same space as
+// Locator.boundingBox, which lets the test compare the card with the frame.
+async function iframeSuggestionCardBox(cdp: CDPSession): Promise<ViewBox | null> {
+  const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpDomNode };
+  const frame = [root, ...cdpDescendants(root)].find((node) => node.nodeName === "IFRAME"
+    && cdpAttribute(node, "id") === "writing-frame");
+  if (!frame) return null;
+  const contentDocument = frame.contentDocument;
+  if (!contentDocument) return null;
+  const card = [contentDocument, ...cdpDescendants(contentDocument)].find((node) => node.nodeName === "DIV"
+    && cdpAttribute(node, "role") === "dialog"
+    && cdpAttribute(node, "aria-label") === "Writing suggestion"
+    && cdpAttribute(node, "class")?.split(/\s+/u).includes("card"));
+  return card?.backendNodeId ? boxForBackendNode(cdp, card.backendNodeId) : null;
+}
+
+async function iframeSuggestionCardInlineStyle(cdp: CDPSession): Promise<string | null> {
+  const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpDomNode };
+  const frame = [root, ...cdpDescendants(root)].find((node) => node.nodeName === "IFRAME"
+    && cdpAttribute(node, "id") === "writing-frame");
+  const contentDocument = frame?.contentDocument;
+  if (!contentDocument) return null;
+  const card = [contentDocument, ...cdpDescendants(contentDocument)].find((node) => node.nodeName === "DIV"
+    && cdpAttribute(node, "role") === "dialog"
+    && cdpAttribute(node, "aria-label") === "Writing suggestion"
+    && cdpAttribute(node, "class")?.split(/\s+/u).includes("card"));
+  return card ? cdpAttribute(card, "style") ?? "" : null;
+}
+
+// The part of the main frame viewport that belongs to the child document:
+// the iframe border box moved past clientLeft/clientTop, with the client width
+// and height that exclude the frame border and any scrollbar.
+async function iframeVisibleArea(page: Page): Promise<ViewBox> {
+  const frame = page.locator("#writing-frame");
+  const rect = await frame.boundingBox();
+  if (!rect) throw new Error("The writing iframe has no viewport box");
+  const client = await frame.evaluate((element) => {
+    const iframe = element as HTMLIFrameElement;
+    return {
+      clientLeft: iframe.clientLeft,
+      clientTop: iframe.clientTop,
+      clientWidth: iframe.clientWidth,
+      clientHeight: iframe.clientHeight,
+    };
+  });
+  return {
+    x: rect.x + client.clientLeft,
+    y: rect.y + client.clientTop,
+    width: client.clientWidth,
+    height: client.clientHeight,
+  };
+}
+
+async function stableIframeSuggestionCardBox(cdp: CDPSession): Promise<ViewBox | null> {
+  let previous: string | null = null;
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const box = await iframeSuggestionCardBox(cdp);
+    const current = box ? `${box.x},${box.y},${box.width},${box.height}` : null;
+    if (box && current === previous) return box;
+    previous = current;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return iframeSuggestionCardBox(cdp);
+}
+
+async function openSuggestionCardInIframe(instance: Harness, cdp: CDPSession): Promise<void> {
+  const field = instance.page.frameLocator("#writing-frame").getByRole("textbox", { name: "Writing field" });
+  await field.focus();
+  await expect.poll(async () => {
+    try {
+      await firstUnderlineBox(cdp);
+      return true;
+    } catch {
+      return false;
+    }
+  }, { timeout: 10_000 }).toBe(true);
+  const underline = await firstUnderlineBox(cdp);
+  await instance.page.mouse.move(underline.x + underline.width / 2, underline.y + underline.height / 2);
+  await expect.poll(() => iframeSuggestionCardIsOpen(cdp), { timeout: 8_000 }).toBe(true);
+}
+
+async function captureKScreenshot(page: Page, name: string): Promise<void> {
+  const screenshotDirectory = process.env.GLOSS_K_SCREENSHOT_DIR?.trim();
+  if (!screenshotDirectory) return;
+  await mkdir(screenshotDirectory, { recursive: true });
+  await page.screenshot({ path: path.join(screenshotDirectory, name) });
+}
+
+function expectCardInsideIframe(card: ViewBox | null, area: ViewBox, label: string): void {
+  expect.soft(card, `${label}: the suggestion card should stay open inside the iframe`).not.toBeNull();
+  if (!card) return;
+  const tolerance = 0.5;
+  expect.soft(card.x, `${label}: card left ${card.x} is left of the iframe content at ${area.x}`)
+    .toBeGreaterThanOrEqual(area.x - tolerance);
+  expect.soft(card.y, `${label}: card top ${card.y} is above the iframe content at ${area.y}`)
+    .toBeGreaterThanOrEqual(area.y - tolerance);
+  expect.soft(card.x + card.width, `${label}: card right ${card.x + card.width} passes the iframe content right ${area.x + area.width}`)
+    .toBeLessThanOrEqual(area.x + area.width + tolerance);
+  expect.soft(card.y + card.height, `${label}: card bottom ${card.y + card.height} passes the iframe content bottom ${area.y + area.height}`)
+    .toBeLessThanOrEqual(area.y + area.height + tolerance);
 }
 
 async function moveMouseToAx(
@@ -1773,5 +1894,160 @@ test("dismisses advice without a replacement from the keyboard", async () => {
   } finally {
     await context?.close();
     await rm(profile, { recursive: true, force: true });
+  }
+});
+
+const CARD_EDGES = ["top", "right", "bottom", "left"] as const;
+type CardEdge = (typeof CARD_EDGES)[number];
+
+function iframeCardOuterHtml(frameHeight = 320): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:24px;font:16px Arial}iframe{display:block;width:min(680px,calc(100vw - 48px));height:${frameHeight}px;border:6px solid #667}</style></head><body><p>Text above the frame</p><iframe id="writing-frame" title="Writing field" src="/iframe.html"></iframe></body></html>`;
+}
+
+function iframeCardInnerHtml(edge: CardEdge): string {
+  const field = edge === "top" || edge === "bottom"
+    ? `<textarea aria-label="Writing field" style="position:absolute;${edge === "top" ? "top:4px" : "bottom:4px"};left:4px;right:4px;height:60px;box-sizing:border-box;padding:8px;font:16px/24px 'Courier New',monospace">I somthing home.</textarea>`
+    : `<div role="textbox" aria-label="Writing field" contenteditable="true" style="box-sizing:border-box;width:100%;height:100%;padding:8px;font:16px/24px 'Courier New',monospace;outline:0;text-align:${edge}">${edge === "right" ? "I somthing" : "I somthing home."}</div>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;position:relative}body{padding:8px}</style></head><body>${field}</body></html>`;
+}
+
+function expectWordNearIframeEdge(underline: ViewBox, area: ViewBox, edge: CardEdge, label: string): void {
+  const near = 40;
+  if (edge === "top") {
+    expect.soft(underline.y - area.y, `${label}: the word should sit near the frame top`).toBeLessThan(near);
+  } else if (edge === "bottom") {
+    expect.soft(area.y + area.height - (underline.y + underline.height), `${label}: the word should sit near the frame bottom`).toBeLessThan(near);
+  } else if (edge === "left") {
+    expect.soft(underline.x - area.x, `${label}: the word should sit near the frame left`).toBeLessThan(near);
+  } else {
+    expect.soft(area.x + area.width - (underline.x + underline.width), `${label}: the word should sit near the frame right`).toBeLessThan(near);
+  }
+}
+
+async function checkIframeCardAtEdge(edge: CardEdge, width: number): Promise<void> {
+  const instance = await startPanelHarness("production", iframeCardOuterHtml(), undefined, {
+    viewport: { width, height: width === 375 ? 844 : 800 },
+    fixturePages: { "/iframe.html": iframeCardInnerHtml(edge) },
+  });
+  harness = instance;
+  const cdp = await instance.context.newCDPSession(instance.page);
+  const label = `${edge} edge at ${width}px`;
+  try {
+    await openSuggestionCardInIframe(instance, cdp);
+    const area = await iframeVisibleArea(instance.page);
+    expect.soft(area.width, `${label}: iframe content width`).toBe(width === 375 ? 327 : 680);
+    expectWordNearIframeEdge(await firstUnderlineBox(cdp), area, edge, label);
+    expectCardInsideIframe(await stableIframeSuggestionCardBox(cdp), area, label);
+    await captureKScreenshot(instance.page, `K-frame-${width}-${edge}-edge.png`);
+  } finally {
+    await cdp.detach().catch(() => undefined);
+    await instance.close();
+    harness = null;
+  }
+}
+
+async function checkIframeCardAfterNarrowing(edge: CardEdge): Promise<void> {
+  const instance = await startPanelHarness("production", iframeCardOuterHtml(), undefined, {
+    viewport: { width: 1280, height: 800 },
+    fixturePages: { "/iframe.html": iframeCardInnerHtml(edge) },
+  });
+  harness = instance;
+  const cdp = await instance.context.newCDPSession(instance.page);
+  const label = `${edge} edge when the viewport narrows from 1280px to 375px`;
+  try {
+    await openSuggestionCardInIframe(instance, cdp);
+    const desktopArea = await iframeVisibleArea(instance.page);
+    expect.soft(desktopArea.width, `${label}: desktop iframe content width`).toBe(680);
+    expectCardInsideIframe(await stableIframeSuggestionCardBox(cdp), desktopArea, `${label} before narrowing`);
+    await instance.page.setViewportSize({ width: 375, height: 844 });
+    await expect.poll(async () => (await iframeVisibleArea(instance.page)).width, { timeout: 5_000 }).toBe(327);
+    const phoneArea = await iframeVisibleArea(instance.page);
+    // The card stays open on purpose: the regression is a resize with the
+    // same suggestion still shown, not a fresh placement after the resize.
+    expectCardInsideIframe(await stableIframeSuggestionCardBox(cdp), phoneArea, label);
+    await captureKScreenshot(instance.page, `K-frame-resize-1280-to-375-${edge}-edge.png`);
+  } finally {
+    await cdp.detach().catch(() => undefined);
+    await instance.close();
+    harness = null;
+  }
+}
+
+async function checkIframeCardAfterFrameHeightChange(width: number): Promise<void> {
+  const instance = await startPanelHarness("production", iframeCardOuterHtml(), undefined, {
+    viewport: { width, height: width === 375 ? 844 : 800 },
+    fixturePages: { "/iframe.html": iframeCardInnerHtml("bottom") },
+  });
+  harness = instance;
+  const cdp = await instance.context.newCDPSession(instance.page);
+  const label = `bottom word when the iframe shrinks from 320px to 120px at ${width}px`;
+  try {
+    await openSuggestionCardInIframe(instance, cdp);
+    const beforeArea = await iframeVisibleArea(instance.page);
+    expect.soft(beforeArea.height, `${label}: iframe content height before shrinking`).toBe(320);
+    expectWordNearIframeEdge(await firstUnderlineBox(cdp), beforeArea, "bottom", `${label} before shrinking`);
+    expectCardInsideIframe(await stableIframeSuggestionCardBox(cdp), beforeArea, `${label} before shrinking`);
+    await instance.page.locator("#writing-frame").evaluate((element) => {
+      (element as HTMLIFrameElement).style.height = "120px";
+    });
+    await expect.poll(async () => (await iframeVisibleArea(instance.page)).height, { timeout: 5_000 }).toBe(120);
+    const afterArea = await iframeVisibleArea(instance.page);
+    expect.soft(afterArea.width, `${label}: iframe content width should not change`).toBe(width === 375 ? 327 : 680);
+    const underline = await firstUnderlineBox(cdp);
+    expect.soft(underline.y, `${label}: the word should stay below the frame's top edge`).toBeGreaterThanOrEqual(afterArea.y);
+    expect.soft(underline.y + underline.height, `${label}: the word should stay above the frame's bottom edge`)
+      .toBeLessThanOrEqual(afterArea.y + afterArea.height);
+    expectWordNearIframeEdge(underline, afterArea, "bottom", label);
+    // The same card stays open across the height change, so its old position
+    // must be recomputed against the shorter frame content box.
+    expectCardInsideIframe(await stableIframeSuggestionCardBox(cdp), afterArea, label);
+    await captureKScreenshot(instance.page, `K-frame-height-shrink-${width}-bottom.png`);
+  } finally {
+    await cdp.detach().catch(() => undefined);
+    await instance.close();
+    harness = null;
+  }
+}
+
+test("keeps the packaged suggestion card inside a local iframe at every edge, width and resize", async () => {
+  const scenarios: Array<[string, () => Promise<void>]> = [];
+  for (const width of [375, 1280]) {
+    for (const edge of CARD_EDGES) scenarios.push([`${edge} edge at ${width}px`, () => checkIframeCardAtEdge(edge, width)]);
+  }
+  for (const edge of CARD_EDGES) scenarios.push([`${edge} edge after narrowing to 375px`, () => checkIframeCardAfterNarrowing(edge)]);
+  for (const width of [375, 1280]) {
+    scenarios.push([`bottom word after iframe height change at ${width}px`, () => checkIframeCardAfterFrameHeightChange(width)]);
+  }
+  for (const [label, run] of scenarios) {
+    try {
+      await run();
+    } catch (error) {
+      expect.soft(false, `${label}: ${error instanceof Error ? error.message : String(error)}`).toBe(true);
+    }
+  }
+});
+
+test("keeps an oversized suggestion card scrollable inside a short iframe", async () => {
+  const instance = await startPanelHarness("production", iframeCardOuterHtml(48), undefined, {
+    viewport: { width: 375, height: 844 },
+    fixturePages: { "/iframe.html": iframeCardInnerHtml("top") },
+  });
+  harness = instance;
+  const cdp = await instance.context.newCDPSession(instance.page);
+  try {
+    await openSuggestionCardInIframe(instance, cdp);
+    const area = await iframeVisibleArea(instance.page);
+    const card = await stableIframeSuggestionCardBox(cdp);
+    expectCardInsideIframe(card, area, "short iframe viewport");
+    const style = await iframeSuggestionCardInlineStyle(cdp);
+    expect.soft(style, "the oversized card should remain scrollable within the frame").toContain("max-height: 32px");
+    expect.soft(style, "the oversized card should remain scrollable within the frame").toContain("overflow-y: auto");
+    expect.soft(card?.x, "the fallback card should align with the frame's left margin").toBeCloseTo(area.x + 8, 1);
+    expect.soft(card?.y, "the fallback card should align with the frame's top margin").toBeCloseTo(area.y + 8, 1);
+    await captureKScreenshot(instance.page, "K-frame-375-short-height-scroll.png");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+    await instance.close();
+    harness = null;
   }
 });
