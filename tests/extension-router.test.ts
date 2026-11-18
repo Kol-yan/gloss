@@ -75,6 +75,17 @@ describe("extension API client", () => {
     expect(JSON.parse(String((fetch.mock.calls[1] as unknown as [string, RequestInit])[1].body))).toEqual({ text: "word", meaning: "a meaning" });
   });
 
+  it("sends only a complete bounded source sentence with the captured word", async () => {
+    const { api, fetch } = setup(json({ expression: { text: "word", meaning: "a meaning" }, created: true }));
+    await api.saveWord("word", "a meaning", undefined, "A complete source sentence.");
+    expect(JSON.parse(String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({
+      text: "word", meaning: "a meaning", sentence: "A complete source sentence.",
+    });
+
+    await api.saveWord("word", undefined, undefined, "s".repeat(201));
+    expect(JSON.parse(String((fetch.mock.calls[1] as unknown as [string, RequestInit])[1].body))).toEqual({ text: "word" });
+  });
+
   it("sends the learner fence only on learner-bound calls", async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(json({

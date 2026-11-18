@@ -2,6 +2,8 @@
 // session cookie (credentials: "include") and nothing about the page they
 // came from: no page address, title or referrer.
 
+import { prepareCaptureSentence } from "../capture.mjs";
+
 export const MAX_CHECK_LENGTH = 6000;
 const DEFAULT_TIMEOUT_MS = 10_000;
 // A cloud check waits for a model; the editor allows it the same patience.
@@ -212,10 +214,15 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       return { ok: true, day: today.day, words: today.words, recorded };
     },
 
-    async saveWord(text, meaning, context) {
+    async saveWord(text, meaning, context, sourceSentence) {
+      const sentence = prepareCaptureSentence(sourceSentence);
       const result = await call("/api/expressions/capture", {
         method: "POST",
-        body: meaning ? { text, meaning } : { text },
+        body: {
+          text,
+          ...(meaning ? { meaning } : {}),
+          ...(sentence ? { sentence } : {}),
+        },
         context,
         learnerBound: true,
       });

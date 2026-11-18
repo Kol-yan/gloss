@@ -4,11 +4,13 @@ import {
   ADD_MENU_ID,
   buildCaptureUrl,
   DEFAULT_ORIGIN,
+  MAX_CAPTURE_SENTENCE_LENGTH,
   MAX_SELECTION_LENGTH,
   MAX_WORD_LENGTH,
   MENU_ID,
   originPermission,
   parseAppOrigin,
+  prepareCaptureSentence,
   prepareWord,
   PRODUCTION_ORIGIN,
 } from "../extension/capture.mjs";
@@ -77,6 +79,14 @@ describe("extension capture boundaries", () => {
     expect(originPermission("https://gloss.example:8443")).toBe("https://gloss.example/*");
     expect(originPermission("http://example.com")).toBeNull();
     expect(originPermission(undefined)).toBeNull();
+  });
+
+  it("keeps a complete source sentence within the server limit and never truncates it", () => {
+    const exact = "s".repeat(MAX_CAPTURE_SENTENCE_LENGTH);
+    expect(prepareCaptureSentence(exact)).toBe(exact);
+    expect(prepareCaptureSentence(`${exact}x`)).toBeNull();
+    expect(prepareCaptureSentence("  A\nshort sentence.  ")).toBe("A short sentence.");
+    expect(prepareCaptureSentence(" \n ")).toBeNull();
   });
 });
 
@@ -202,18 +212,23 @@ describe("extension background wiring", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("saves a selected word with fetch and the session cookie, then shows a toast", async () => {
+  it("saves a selected word with its sentence from the same frame, then shows a toast", async () => {
     fetchMock.mockResolvedValue(json({ expression: { id: "e1", text: "serendipity", meaning: "", familiarity: "new" }, created: true }));
-    clicked({ menuItemId: ADD_MENU_ID, selectionText: " serendipity, ", pageUrl: tab.url }, tab);
-    await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledOnce());
+    sendToTab.mockResolvedValueOnce({ sentence: "The selected word belongs here." });
+    clicked({ menuItemId: ADD_MENU_ID, selectionText: " serendipity, ", pageUrl: tab.url, frameId: 4 }, tab);
+    await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(2));
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("http://localhost:13320/api/expressions/capture");
     expect(init).toMatchObject({ method: "POST", credentials: "include", referrerPolicy: "no-referrer", redirect: "error" });
-    expect(JSON.parse(init.body)).toEqual({ text: "serendipity" });
+    expect(JSON.parse(init.body)).toEqual({ text: "serendipity", sentence: "The selected word belongs here." });
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain("private.example");
     expect(createTab).not.toHaveBeenCalled();
     expect(sendToTab.mock.calls[0]).toEqual([7, {
+      type: "capture-sentence",
+      selectionText: " serendipity, ",
+    }, { frameId: 4 }]);
+    expect(sendToTab.mock.calls[1]).toEqual([7, {
       type: "toast",
       toast: { tone: "success", text: "Added “serendipity” to My words.", word: "serendipity", canAddMeaning: true },
     }, { frameId: 0 }]);
@@ -222,8 +237,8 @@ describe("extension background wiring", () => {
   it("reports a missing session without other details", async () => {
     fetchMock.mockResolvedValue(json({ error: { code: "unauthorized", message: "Please open your invite link to sign in." } }, 401));
     clicked({ menuItemId: ADD_MENU_ID, selectionText: "word" }, tab);
-    await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledOnce());
-    expect(sendToTab.mock.calls[0][1].toast).toEqual({
+    await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(2));
+    expect(sendToTab.mock.calls[1][1].toast).toEqual({
       tone: "error",
       text: "Open gloss in this browser to start.",
       action: "app",
@@ -233,13 +248,13 @@ describe("extension background wiring", () => {
   it("sends nothing without host permission or a valid address", async () => {
     contains.mockResolvedValueOnce(false);
     clicked({ menuItemId: ADD_MENU_ID, selectionText: "word" }, tab);
-    await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(1));
-    expect(sendToTab.mock.calls[0][1].toast.action).toBe("options");
+    await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(2));
+    expect(sendToTab.mock.calls[1][1].toast.action).toBe("options");
 
     get.mockImplementationOnce(async (defaults: Record<string, unknown>) => ({ ...defaults, appOrigin: "http://remote.example" }));
     clicked({ menuItemId: ADD_MENU_ID, selectionText: "word" }, tab);
-    await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(2));
-    expect(sendToTab.mock.calls[1][1].toast.text).toContain("server address");
+    await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(4));
+    expect(sendToTab.mock.calls[3][1].toast.text).toContain("server address");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -255,6 +270,7 @@ describe("extension background wiring", () => {
     sendToTab.mockRejectedValue(new Error("Receiving end does not exist."));
     clicked({ menuItemId: ADD_MENU_ID, selectionText: "word" }, tab);
     await vi.waitFor(() => expect(setBadgeText).toHaveBeenCalledWith({ tabId: 7, text: "✓" }));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ text: "word" });
   });
 
   it("ignores unrelated actions and empty selections", async () => {
