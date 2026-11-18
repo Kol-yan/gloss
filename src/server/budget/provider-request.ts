@@ -60,6 +60,7 @@ const CHAT_MIN_TOKENS = 2048;
 const MAX_AUDIO_SECONDS = 60;
 export const PRACTICE_QUALITY_MAX_COST_MICROS = 10_000;
 export const PRACTICE_TRANSLATION_MAX_COST_MICROS = 10_000;
+export const WORD_MEANING_MAX_COST_MICROS = 10_000;
 
 const ROLE_CONTRACTS: Record<string, { kind: string; operation: ModelOperation; maxTokens?: number; maxCostMicros?: number }> = {
   proofread: { kind: "proofread", operation: "chat", maxTokens: 4096 },
@@ -69,6 +70,7 @@ const ROLE_CONTRACTS: Record<string, { kind: string; operation: ModelOperation; 
   practice_pool: { kind: "detect", operation: "chat", maxTokens: 4096 },
   practice_quality: { kind: "detect", operation: "chat", maxTokens: 2048 },
   practice_translation: { kind: "detect", operation: "chat", maxTokens: 2048, maxCostMicros: PRACTICE_TRANSLATION_MAX_COST_MICROS },
+  word_meaning: { kind: "detect", operation: "chat", maxTokens: 2048, maxCostMicros: WORD_MEANING_MAX_COST_MICROS },
   evaluate_attempt: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   practice_output: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   dictation_cleanup: { kind: "proofread", operation: "chat", maxTokens: 2048 },

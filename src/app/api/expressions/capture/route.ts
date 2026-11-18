@@ -6,6 +6,10 @@ import { requireLearner } from "@/server/auth/request";
 import { getDb, immediate, learnerScope } from "@/server/db";
 import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { newId } from "@/server/ids";
+import { scheduleAfterResponse } from "@/server/after-response";
+import { fillSavedWordMeaning } from "@/server/learning/word-meaning";
+import { hasDisplayedMeaning } from "@/server/learning/words";
+import { providerAccessFromRequest } from "@/server/models/access";
 import { toExpression } from "@/server/practice/expressions";
 
 // POST /api/expressions/capture saves a word or short phrase the learner
@@ -78,9 +82,13 @@ export async function POST(request: Request) {
         if (nextMeaning !== existingMeaning || nextSentence !== existingSentence) {
           db.prepare("UPDATE expressions SET meaning = ?, source_sentence = ? WHERE id = ? AND learner_id = ?")
             .run(nextMeaning, nextSentence || null, String(existing.id), learner.id);
-          return { expression: toExpression({ ...existing, meaning: nextMeaning }), created: false };
+          return {
+            expression: toExpression({ ...existing, meaning: nextMeaning }),
+            created: false,
+            shouldFillMeaning: !nextMeaning && nextSentence !== existingSentence,
+          };
         }
-        return { expression: toExpression(existing), created: false };
+        return { expression: toExpression(existing), created: false, shouldFillMeaning: false };
       }
 
       // Every expression belongs to an accepted suggestion of a check run. A
@@ -110,8 +118,18 @@ export async function POST(request: Request) {
       return {
         expression: { id: expressionId, text, meaning, ipa: null, familiarity },
         created: true,
+        shouldFillMeaning: !meaning,
       };
     }, getDb());
+
+    if (result.shouldFillMeaning && !hasDisplayedMeaning(result.expression.text, result.expression.meaning)) {
+      try {
+        const providerAccess = providerAccessFromRequest(request, learner);
+        scheduleAfterResponse(() => fillSavedWordMeaning(learner.id, result.expression.id, { providerAccess }));
+      } catch {
+        // A BYOK save remains available when no usable visitor key is supplied.
+      }
+    }
 
     return jsonOk(CaptureExpressionResponse.parse(result));
   } catch (error) {
