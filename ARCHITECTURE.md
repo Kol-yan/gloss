@@ -163,13 +163,53 @@ another provider or tier: a job whose tier cannot be served is refused.
 | Speech-to-text | Meta Muse Voice Transcribe (`meta/muse-voice-transcribe-1.0` for visitors) |
 
 The fast tier asks OpenRouter for strict `json_schema` output, low reasoning,
-an explicit `max_tokens`, supported parameters and usage accounting. Hosted-funded
-routes must use a known model from the price table. Opaque presets and unknown
-model IDs are refused because they cannot demonstrate a worst-case bound.
+an explicit `max_tokens` and supported parameters. OpenRouter includes usage
+automatically; its deprecated `usage.include` parameter has no effect. Hosted-funded
+routes must use a known model from the reservation price table. Opaque presets and
+unknown model IDs are refused because they cannot demonstrate a worst-case bound.
 Configured prices cannot lower the table's bound. OpenRouter routing uses maximum
 provider prices; a missing hosted key refuses the role without a fallback.
-A positive reported `usage.cost` settles the reservation; missing or zero cost
-retains the full reservation, including its safety margin.
+
+## Usage and cost accounting
+
+`src/server/usage/index.ts` is the pure provider-usage boundary. It maps
+OpenAI-compatible, OpenRouter and mock responses; Messages-style responses; and
+Gemini `usageMetadata` into disjoint input and output parts. For OpenAI-compatible
+responses, cached and cache-write tokens are subsets of `prompt_tokens`, and
+reasoning tokens are a subset of `completion_tokens`. Messages-style `input_tokens`,
+cache reads and cache writes are separate buckets; thinking tokens split the
+inclusive `output_tokens`. Gemini cached content is a subset of `promptTokenCount`,
+tool-use prompt tokens are additional input, and thoughts are additional output.
+The mock provider uses estimated prompt counts and a fixed completion count.
+
+Prices for per-response estimates live in `src/server/usage/prices.ts`. Each rate
+has a unit, source URL, checked date and `known`, `estimated` or `unknown` status.
+Rates are integer micro-dollars per million tokens; audio rates are micro-dollars
+per second. An undocumented rate is `null` with status `unknown`, never zero. A
+computed cost is unknown when a used bucket has no rate. OpenRouter list prices are
+estimates because routing can select a different upstream provider. Meta's
+published fresh-input, cache-read and output rates are known; its cache-write rate
+is unknown and reasoning uses the output rate as an estimate.
+
+Cost is the sum of each disjoint token bucket times its rate, rounded upward once
+to a whole micro-dollar. Audio rates include their billing rule. Meta Muse Voice
+Transcribe rounds reported duration down to whole seconds before applying its
+50 micro-USD/second rate ($0.18 per hour); the request reservation still rounds
+duration up and applies the existing safety margin. Exact decimal conversion is
+used for provider-reported USD amounts. If a response
+has both a reported and a computed amount, the normalized record keeps both and
+uses the reported amount as `costMicros`. It stores signed difference as
+`reportedCostMicros - computedCostMicros`; the ratio divides by computed cost, and
+`costMismatch` is true only when the absolute ratio is greater than 1% (strictly).
+If computed cost is zero, any nonzero reported amount is a mismatch and the ratio
+is null.
+
+The budget ledger keeps its existing fail-safe: only a positive provider-reported
+cost lowers the reservation; missing or zero reports retain the full reservation.
+The computed amount and mismatch flag stay in the normalized usage record for
+comparison. Reservation limits, safety margins and ledger semantics are defined
+by `src/server/models/prices.ts` and `src/server/budget/` and are independent of
+the per-response estimate table.
 
 Successful proofreading rows also retain OpenRouter's returned serving provider
 and the settled cost in micro-dollars. The audit log records provider, model,
