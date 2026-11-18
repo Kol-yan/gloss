@@ -217,13 +217,12 @@ export function preparePracticeSession(
       if (expression) {
         const curated = starterEntry(word.text) ?? null;
         const savedMeaning = String(expression.meaning).trim();
-        return [{ word, meaning: savedMeaning || curated?.definition || "", ipa: sanitizeIpa(expression.ipa, word.text), curated }];
+        return [{ word, meaning: savedMeaning || curated?.definition || "", ipa: sanitizeIpa(expression.ipa || curated?.pronunciation, word.text), curated }];
       }
       const curated = starterEntry(word.text);
       if (!curated) return [];
-      // Starter entries carry definitions but no IPA data, so keep that
-      // distinction visible instead of inventing pronunciation metadata.
-      return [{ word, meaning: curated.definition, ipa: null, curated }];
+      // Curated starter data remains the source for words without a saved IPA.
+      return [{ word, meaning: curated.definition, ipa: sanitizeIpa(curated.pronunciation, word.text), curated }];
     });
     let freshOrdinal = 0;
     const variationOffset = createHash("sha256").update(sessionId).digest()[0] % 3;

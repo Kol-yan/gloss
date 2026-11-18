@@ -120,6 +120,18 @@ describe("pickWordCheckEntries", () => {
     expect(counts).toEqual({ A2: 4, B1: 12, B2: 8 });
   });
 
+  it("serves the starter pronunciation under ipa for a single-word entry", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    const round = pickWordCheckEntries(learner, { db: temp.db, now: NOW });
+    const byText = starterSet().byText;
+    const single = round.entries.find((entry) => !entry.text.includes(" "));
+    expect(single).toBeDefined();
+    const source = byText.get(single!.text.toLowerCase())!;
+    expect(source.pronunciation.length).toBeGreaterThan(0);
+    expect(single!.ipa).toBe(source.pronunciation);
+  });
+
   it("moves the round with the stored level and clamps at the ends", () => {
     temp = createTempDb();
     const learner = insertLearner(temp.db);

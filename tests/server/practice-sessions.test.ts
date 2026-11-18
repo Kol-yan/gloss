@@ -1034,7 +1034,7 @@ describe("practice session API", () => {
 
   it("prepares and scores a Word check word without an expressions row", async () => {
     const learner = login();
-    const entry = starterSet().entries[0];
+    const entry = starterSet().entries.find((candidate) => !candidate.text.includes(" "))!;
     const expressionId = newId();
     const now = new Date();
     db().prepare(`INSERT INTO word_progress
@@ -1046,7 +1046,7 @@ describe("practice session API", () => {
     const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 }, { db: db(), now });
     const item = db().prepare("SELECT id, expression_id, meaning, ipa FROM practice_session_items WHERE learner_id = ? AND session_id = ?")
       .get(learner.learner.id, prepared.sessionId) as { id: string; expression_id: string; meaning: string; ipa: string | null };
-    expect(item).toMatchObject({ expression_id: expressionId, meaning: entry.definition, ipa: null });
+    expect(item).toMatchObject({ expression_id: expressionId, meaning: entry.definition, ipa: entry.pronunciation });
     expect(db().prepare("SELECT 1 AS found FROM expressions WHERE id = ? AND learner_id = ?").get(expressionId, learner.learner.id)).toBeUndefined();
 
     await (await import("@/server/practice/sessions")).continuePracticePreparation(
@@ -1061,6 +1061,8 @@ describe("practice session API", () => {
       params(prepared.sessionId),
     );
     expect(answer.status).toBe(200);
+    const answerBody = await responseJson<{ answer: { ipa: string | null } }>(answer);
+    expect(answerBody.answer.ipa).toBe(entry.pronunciation);
     expect(db().prepare("SELECT source, answers, correct_answers FROM word_progress WHERE learner_id = ? AND expression_id = ?")
       .get(learner.learner.id, expressionId)).toEqual({ source: "word_check", answers: 1, correct_answers: 1 });
     expect(db().prepare("SELECT COUNT(*) AS n FROM practice_word_progress WHERE learner_id = ?").get(learner.learner.id)).toEqual({ n: 0 });
