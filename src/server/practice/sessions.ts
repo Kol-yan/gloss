@@ -837,6 +837,7 @@ export function submitPracticeAnswer(
       answer,
       expected: exercise.answer,
       options: exercise.options ?? undefined,
+      acceptedAnswers: exercise.taskType === "meaning_to_word" ? exercise.acceptedAnswers ?? undefined : undefined,
       dontKnow,
     });
     const now = deps.now ?? new Date();
@@ -887,7 +888,9 @@ export function submitPracticeAnswer(
       taskType: exercise.taskType,
       correct,
       aiVerdict: aiEvaluation?.verdict ?? null,
-      feedback: aiEvaluation?.feedback ?? null,
+      feedback: aiEvaluation?.feedback ?? (exercise.answerMode === "typed" && !correct && !dontKnow
+        ? "That does not match this task. Review the meaning and try another hint next time."
+        : null),
       checklist: aiEvaluation?.checklist ?? [],
       word: String(item.word_text),
       isNew,
@@ -1163,8 +1166,8 @@ function taskTypeForPoolRung(rung: PoolExercise["rung"]): PracticeTaskType {
   return "meaning_to_word";
 }
 
-function fallbackTaskType(rejected: PracticeTaskType): PracticeTaskType {
-  return rejected === "meaning_to_word" ? "define_in_own_words" : "meaning_to_word";
+function fallbackTaskType(_rejected: PracticeTaskType): PracticeTaskType {
+  return "define_in_own_words";
 }
 
 function fallbackExercise(expressionId: string, target: string, meaning: string, taskType: PracticeTaskType): PoolExercise {
@@ -1175,6 +1178,7 @@ function fallbackExercise(expressionId: string, target: string, meaning: string,
     sentence: "",
     prompt: taskType === "define_in_own_words" ? taskInstruction(taskType, target) : meaning,
     options: null,
+    acceptedAnswers: null,
     answer: target,
     hint: "",
     example: "",
@@ -1246,7 +1250,11 @@ function validateAndStoreExercise(input: {
     answer = word;
     prompt = "Complete the common phrase.";
   } else if (taskType === "meaning_to_word") {
-    prompt = data.translation?.trim() || meaning;
+    if (!exercise.acceptedAnswers?.length || !exercise.acceptedAnswers.some((value) => containsPhrase(value, word))) {
+      throw new Error("typed meaning task needs a validated accepted answer list");
+    }
+    prompt = meaning;
+    sentence = "";
     answer = word;
   } else if (taskType === "context_recall") {
     prompt = taskInstruction(taskType, word);
@@ -1267,6 +1275,7 @@ function validateAndStoreExercise(input: {
   }
   if (taskAnswerMode(taskType) !== "choice") options = null;
   const storedRung = taskType === "example_completion" ? 4 : rung;
+  const acceptedAnswers = taskType === "meaning_to_word" ? exercise.acceptedAnswers ?? null : null;
   if (["definition_match", "collocation_fill", "meaning_to_word", "context_recall", "example_completion"].includes(taskType) &&
     containsWord(`${sentence} ${prompt}`, word)) throw new Error("hidden exercise leaked target");
   const hintSteps = buildPracticeHintSteps({
@@ -1306,6 +1315,7 @@ function validateAndStoreExercise(input: {
   });
   return {
     ...exercise,
+    acceptedAnswers,
     expressionId: exercise.expressionId,
     rung: storedRung,
     taskType,
@@ -1377,17 +1387,30 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
   const raw = JSON.parse(item.exercise_json) as Partial<StoredExercise>;
   const rung = Math.min(4, Number(raw.rung)) as 1 | 2 | 3 | 4;
   const rawTaskType = raw.taskType ?? (raw.rung ? taskTypeForPoolRung(rung) : item.task_type);
-  const taskType = isPracticeTaskType(String(rawTaskType)) ? String(rawTaskType) as PracticeTaskType : "meaning_recognition";
+  let taskType = isPracticeTaskType(String(rawTaskType)) ? String(rawTaskType) as PracticeTaskType : "meaning_recognition";
   const expression = String(item.word_text);
   const meaning = String(item.meaning);
-  const answer = typeof raw.answer === "string" && raw.answer.trim()
+  let answer = typeof raw.answer === "string" && raw.answer.trim()
     ? raw.answer
     : taskType === "meaning_recognition" ? meaning : expression;
+  const acceptedAnswers = Array.isArray(raw.acceptedAnswers) && raw.acceptedAnswers.every((value) => typeof value === "string")
+    ? raw.acceptedAnswers as string[] : null;
+  let sentence = String(raw.sentence ?? "");
+  let prompt = String(raw.prompt ?? "");
+  let instruction = String(raw.instruction ?? taskInstruction(taskType, expression));
+  if (taskType === "meaning_to_word" && (!acceptedAnswers?.length || !acceptedAnswers.some((value) => containsPhrase(value, expression)))) {
+    taskType = fallbackTaskType(taskType);
+    answer = expression;
+    sentence = "";
+    prompt = taskInstruction(taskType, expression);
+    instruction = prompt;
+  }
+  const trustedWordData = readPracticeWordData(db, item.learner_id, item.expression_id, expression, meaning);
   const hintData = {
     expression,
     answer,
     meaning,
-    ...readPracticeWordData(db, item.learner_id, item.expression_id, expression, meaning),
+    ...trustedWordData,
   };
   // Hints are rebuilt from trusted word data so old persisted placeholder
   // steps cannot survive a reload.
@@ -1397,12 +1420,15 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
     expressionId: String(raw.expressionId ?? item.expression_id),
     rung,
     taskType,
-    instruction: String(raw.instruction ?? taskInstruction(taskType, String(item.word_text))),
+    sentence,
+    prompt,
+    acceptedAnswers: taskType === "meaning_to_word" ? acceptedAnswers : null,
+    instruction,
     markedExpression: raw.markedExpression ?? null,
     hintSteps,
     example: safePracticeExample(raw.example, raw.sentence),
     teachingNote: raw.teachingNote ?? null,
-    answerMode: raw.answerMode ?? taskAnswerMode(taskType),
+    answerMode: taskAnswerMode(taskType),
     options: taskAnswerMode(taskType) === "choice" ? raw.options ?? null : null,
   };
 }

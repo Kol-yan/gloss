@@ -31,6 +31,14 @@ describe("checkPracticeAnswer", () => {
     expect(checkPracticeAnswer({ rung: 4, answer: "abcdefghijxyz", expected: "abcdefghij" }).correct).toBe(false);
   });
 
+  it("accepts every model-validated answer exactly and rejects words outside the list", () => {
+    const acceptedAnswers = ["resolve", "settle"];
+    expect(checkPracticeAnswer({ rung: 4, answer: "RESOLVE!", expected: "resolve", acceptedAnswers }).correct).toBe(true);
+    expect(checkPracticeAnswer({ rung: 4, answer: "settle", expected: "resolve", acceptedAnswers }).correct).toBe(true);
+    expect(checkPracticeAnswer({ rung: 4, answer: "resolves", expected: "resolve", acceptedAnswers }).correct).toBe(false);
+    expect(checkPracticeAnswer({ rung: 4, answer: "solve", expected: "resolve", acceptedAnswers }).correct).toBe(false);
+  });
+
   it("keeps choice rungs exact and rejects answers outside the four options", () => {
     for (const rung of [1, 2, 3] as const) {
       const options = ["unlikely", "unlike", "unlocked", "likely"];

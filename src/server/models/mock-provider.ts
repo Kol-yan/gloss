@@ -216,19 +216,21 @@ function practiceMeaningTranslation(user: string) {
 
 function practiceExerciseQuality(user: string) {
   const content = user.match(/<exercise_json>([\s\S]*?)<\/exercise_json>/)?.[1];
-  let exercise: { options?: string[] | null; answer?: string } = {};
+  let exercise: { options?: string[] | null; acceptedAnswers?: string[] | null; answer?: string } = {};
   try {
     exercise = content ? JSON.parse(content) as typeof exercise : {};
   } catch {
     exercise = {};
   }
-  const options = Array.isArray(exercise.options) ? exercise.options : [];
+  const acceptedAnswers = Array.isArray(exercise.acceptedAnswers) ? exercise.acceptedAnswers : null;
+  const options = Array.isArray(exercise.options) ? exercise.options
+    : acceptedAnswers ?? [];
   const answerIndex = options.findIndex((option) => normalize(option) === normalize(String(exercise.answer ?? "")));
   const ambiguous = user.includes(MOCK_AMBIGUITY_MARKER);
   return {
     fittingOptionIndexes: ambiguous && options.length > 1
       ? [answerIndex < 0 ? 0 : answerIndex, (answerIndex < 0 ? 0 : answerIndex) === 1 ? 0 : 1]
-      : answerIndex < 0 ? [] : [answerIndex],
+      : acceptedAnswers ? options.map((_, index) => index) : answerIndex < 0 ? [] : [answerIndex],
     targetUniquelyFits: !ambiguous,
     natural: true,
   };
@@ -288,7 +290,8 @@ function practicePool(user: string) {
   const alternateMeanings = [meanings[0], ...meanings.slice(1).reverse()];
   const make = (rung: number, sentence: string, prompt: string, options: string[] | null, answer: string, hint: string) => ({
     rung, sentence: `${sentence} (batch ${nonce})`, prompt, options, answer, hint,
-    example: `Example for batch ${nonce}: We used the expression in a short update.`,
+    acceptedAnswers: rung === 4 ? [answer] : null,
+    example: `We used ${expression} in a short update for batch ${nonce}.`,
   });
   return {
     wordData: {

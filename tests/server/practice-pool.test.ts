@@ -27,6 +27,7 @@ afterEach(() => { vi.useRealTimers(); });
 function bundle(prefix = "first") {
   const make = (rung: number, sentence: string, prompt: string, options: string[] | null, answer: string) => ({
     rung, sentence, prompt, options, answer, hint: "Think about the situation.",
+    acceptedAnswers: rung === 4 ? [answer] : null,
     example: `A friend said they would ${TARGET} after work.`,
   });
   return { wordData: {
@@ -84,6 +85,7 @@ function installResponse(payload: unknown) {
 function starterBundle(target: string, meaning: string) {
   const make = (rung: number, sentence: string, prompt: string, options: string[] | null, answer: string) => ({
     rung, sentence, prompt, options, answer, hint: "Think about the context.",
+    acceptedAnswers: rung === 4 ? [answer] : null,
     example: `This sentence shows ${target} in a clear context for practice.`,
   });
   return { wordData: {
@@ -104,6 +106,45 @@ function starterBundle(target: string, meaning: string) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("practice exercise pool", () => {
+  it("carries a distinct accepted answer list on each valid type-the-word exercise", () => {
+    const parsed = parseBundle(JSON.stringify(bundle("accepted")), TARGET, MEANING, new Set());
+    const recall = parsed?.exercises.find((exercise) => exercise.rung === 4);
+    expect(recall?.acceptedAnswers).toEqual([TARGET]);
+    expect(recall?.options).toBeNull();
+  });
+
+  it("drops type-the-word items when their accepted answer list is empty or omits the target", () => {
+    const invalid = bundle("missing-list");
+    invalid.exercises[6] = { ...invalid.exercises[6], acceptedAnswers: [] };
+    invalid.exercises[7] = { ...invalid.exercises[7], acceptedAnswers: ["another answer"] };
+    const parsed = parseBundle(JSON.stringify(invalid), TARGET, MEANING, new Set());
+    expect(parsed?.exercises.filter((exercise) => exercise.rung === 4)).toHaveLength(0);
+  });
+
+  it("validates the accepted list with the same semantic checker used for distractors", async () => {
+    const state = setup();
+    const exercise = {
+      id: newId(),
+      expressionId: state.expressionId,
+      rung: 4 as const,
+      sentence: "A plan must fit new details as they appear.",
+      prompt: "Change to fit a new situation.",
+      options: null,
+      acceptedAnswers: ["adapt", "adjust"],
+      answer: "adapt",
+      hint: "Think about the context.",
+      example: "We had to adapt when the schedule changed.",
+    };
+    try {
+      await expect(practiceExercisePassesQuality({
+        learnerId: state.learnerId,
+        target: "adapt",
+        meaning: "change to fit a new situation",
+        exercise,
+      }, { db: state.db, now: AT, config: { ...state.config, modelMock: true } })).resolves.toBe(true);
+    } finally { state.cleanup(); }
+  });
+
   it("shuffles the mock provider's first-position answer across four positions", async () => {
     const state = setup();
     const config = { ...state.config, modelMock: true };
@@ -121,31 +162,110 @@ describe("practice exercise pool", () => {
     } finally { state.cleanup(); }
   });
 
-  it("rejects a mock checker response when two options fit", async () => {
+  it("rejects the wave 5 heat blank because break down also fits", async () => {
     const state = setup();
     const config = { ...state.config, modelMock: true };
+    const target = "go up";
     const exercise = shuffleChoiceOptions({
       id: newId(),
       expressionId: state.expressionId,
       rung: 3 as const,
-      sentence: `The team could ${MOCK_AMBIGUITY_MARKER} the plan today.`,
-      prompt: "Choose the best expression.",
-      options: [TARGET, "make a reservation", "take a shortcut", "keep in touch"],
-      answer: TARGET,
+      sentence: `If you add more heat, the metal will ___ ${MOCK_AMBIGUITY_MARKER}`,
+      prompt: "Choose the expression that completes the sentence.",
+      options: [target, "break down", "turn off", "run out"],
+      answer: target,
       hint: "Consider the context.",
-      example: "The team could take a rain check on the plan today.",
+      example: "If you add more heat, the metal's temperature will go up.",
     });
     try {
       await expect(practiceExercisePassesQuality({
         learnerId: state.learnerId,
-        target: TARGET,
-        meaning: MEANING,
+        target,
+        meaning: "increase",
         exercise,
       }, { db: state.db, now: AT, config })).resolves.toBe(false);
       const reservation = state.db.prepare("SELECT role, max_cost_micros, status FROM usage_reservations WHERE learner_id = ?")
         .get(state.learnerId);
       expect(reservation).toMatchObject({ role: "practice_quality", status: "settled" });
       expect(Number((reservation as { max_cost_micros: number }).max_cost_micros)).toBeLessThanOrEqual(PRACTICE_QUALITY_MAX_COST_MICROS);
+    } finally { state.cleanup(); }
+  });
+
+  // Wave 5 acceptance fixtures: free-response gaps where more than one word
+  // fits, so the uniqueness check must reject them. The marker simulates the
+  // checker spotting the ambiguity; the sentences quote the report.
+  it("rejects the venture gap that also fits joint venture", async () => {
+    const state = setup();
+    const config = { ...state.config, modelMock: true };
+    const exercise = {
+      id: newId(),
+      expressionId: state.expressionId,
+      rung: 4 as const,
+      sentence: `They started a ___ venture together last year. ${MOCK_AMBIGUITY_MARKER}`,
+      prompt: "Type the missing word.",
+      options: null,
+      acceptedAnswers: ["risky"],
+      answer: "risky",
+      hint: "Consider the context.",
+      example: "They started a risky venture together last year.",
+    };
+    try {
+      await expect(practiceExercisePassesQuality({
+        learnerId: state.learnerId,
+        target: "risky",
+        meaning: "involving possible danger or loss",
+        exercise,
+      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+    } finally { state.cleanup(); }
+  });
+
+  it("rejects the view gap that also fits admire or love", async () => {
+    const state = setup();
+    const config = { ...state.config, modelMock: true };
+    const exercise = {
+      id: newId(),
+      expressionId: state.expressionId,
+      rung: 4 as const,
+      sentence: `We stopped to ___ the view from the hill. ${MOCK_AMBIGUITY_MARKER}`,
+      prompt: "Type the missing word.",
+      options: null,
+      acceptedAnswers: ["enjoy"],
+      answer: "enjoy",
+      hint: "Consider the context.",
+      example: "We stopped to enjoy the view from the hill.",
+    };
+    try {
+      await expect(practiceExercisePassesQuality({
+        learnerId: state.learnerId,
+        target: "enjoy",
+        meaning: "take pleasure in something",
+        exercise,
+      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+    } finally { state.cleanup(); }
+  });
+
+  it("rejects the walk gap where take a walk fits", async () => {
+    const state = setup();
+    const config = { ...state.config, modelMock: true };
+    const exercise = {
+      id: newId(),
+      expressionId: state.expressionId,
+      rung: 4 as const,
+      sentence: `After lunch you could ___ a walk in the park. ${MOCK_AMBIGUITY_MARKER}`,
+      prompt: "Type the missing word.",
+      options: null,
+      acceptedAnswers: ["enjoy"],
+      answer: "enjoy",
+      hint: "Consider the context.",
+      example: "After lunch you could enjoy a walk in the park.",
+    };
+    try {
+      await expect(practiceExercisePassesQuality({
+        learnerId: state.learnerId,
+        target: "enjoy",
+        meaning: "take pleasure in something",
+        exercise,
+      }, { db: state.db, now: AT, config })).resolves.toBe(false);
     } finally { state.cleanup(); }
   });
 
