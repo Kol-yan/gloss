@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, loadConfig, QUOTA_PROFILES, quotaLimits } from "@/server/config";
+import { ConfigError, isLocalGuestAccessActive, loadConfig, QUOTA_PROFILES, quotaLimits } from "@/server/config";
 
 describe("loadConfig", () => {
   it("applies defaults for an empty environment", () => {
@@ -124,8 +124,23 @@ describe("fast-tier configuration", () => {
 describe("quota profiles", () => {
   it("matches the documented limits", () => {
     expect(QUOTA_PROFILES.guest).toEqual({ proofread: 30, detect: 30, evaluate: 3, asrSeconds: 300 });
+    expect(QUOTA_PROFILES.local).toEqual({ proofread: 30, detect: 150, evaluate: 3, asrSeconds: 300 });
     expect(QUOTA_PROFILES.pilot).toEqual({ proofread: 20, detect: 100, evaluate: 12, asrSeconds: 180 });
     expect(QUOTA_PROFILES.judge).toEqual({ proofread: 30, detect: 30, evaluate: 30, asrSeconds: 300 });
     expect(quotaLimits("owner")).toEqual({ proofread: 200, detect: 200, evaluate: 100, asrSeconds: 1800 });
+    expect(loadConfig({ GLOSS_LOCAL_GUEST_ACCESS: "true" }).dailyBudgetMicros).toBe(5_000_000);
+  });
+
+  it("enables the local quota profile only for loopback guest access without Turnstile", () => {
+    const config = loadConfig({
+      GLOSS_LOCAL_GUEST_ACCESS: "true",
+      GLOSSY_PUBLIC_URL: "http://127.0.0.1:4174",
+    });
+    expect(isLocalGuestAccessActive(config)).toBe(true);
+    expect(isLocalGuestAccessActive({ ...config, publicUrl: "https://example.com" })).toBe(false);
+    expect(isLocalGuestAccessActive({
+      ...config,
+      turnstile: { ...config.turnstile, siteKey: "site" },
+    })).toBe(false);
   });
 });

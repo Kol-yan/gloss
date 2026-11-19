@@ -1,20 +1,11 @@
-import type { AppConfig } from "../config";
+import { isLocalGuestAccessActive, type AppConfig } from "../config";
 import { guestClientIp } from "./guest";
 
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
-function isLoopbackPublicUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-    return ["127.0.0.1", "localhost", "::1"].includes(hostname);
-  } catch {
-    return false;
-  }
-}
 
 function turnstileCanBeUnconfigured(config: AppConfig): boolean {
   return process.env.NODE_ENV === "test"
-    || (config.localGuestAccess && isLoopbackPublicUrl(config.publicUrl));
+    || isLocalGuestAccessActive(config);
 }
 
 export function guestAccessAvailability(config: AppConfig): {

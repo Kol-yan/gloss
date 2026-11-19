@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { QuotaKind } from "@/shared/contracts";
 import { FAST_MODEL_DEFAULT } from "./models/prices";
 
-export const QUOTA_PROFILE_NAMES = ["guest", "pilot", "judge", "owner"] as const;
+export const QUOTA_PROFILE_NAMES = ["guest", "local", "pilot", "judge", "owner"] as const;
 export type QuotaProfileName = (typeof QUOTA_PROFILE_NAMES)[number];
 export const QuotaProfileNameSchema = z.enum(QUOTA_PROFILE_NAMES);
 
@@ -15,6 +15,8 @@ export type QuotaLimits = Record<QuotaKind, number>;
 // asrSeconds counts seconds of audio. Detector and generator quotas are separate.
 export const QUOTA_PROFILES: Record<QuotaProfileName, QuotaLimits> = {
   guest: { proofread: 30, detect: 30, evaluate: 3, asrSeconds: 300 },
+  // The local-only guest profile is available only on the operator's loopback server.
+  local: { proofread: 30, detect: 150, evaluate: 3, asrSeconds: 300 },
   pilot: { proofread: 20, detect: 100, evaluate: 12, asrSeconds: 180 },
   judge: { proofread: 30, detect: 30, evaluate: 30, asrSeconds: 300 },
   owner: { proofread: 200, detect: 200, evaluate: 100, asrSeconds: 1800 },
@@ -136,6 +138,16 @@ export interface AppConfig {
   // Test-only: simulated model providers answer instead of the real ones (see
   // models/mock-provider.ts). Off unless GLOSSY_MODEL_MOCK=true.
   modelMock: boolean;
+}
+
+export function isLocalGuestAccessActive(config: AppConfig): boolean {
+  if (!config.localGuestAccess || config.turnstile.siteKey || config.turnstile.secretKey) return false;
+  try {
+    const hostname = new URL(config.publicUrl).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return ["127.0.0.1", "localhost", "::1"].includes(hostname);
+  } catch {
+    return false;
+  }
 }
 
 export class ConfigError extends Error {

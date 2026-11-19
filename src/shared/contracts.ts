@@ -134,6 +134,8 @@ export const MeResponse = z.object({
   // fast-tier key is unavailable. Local checking keeps working either way.
   aiEnabled: z.boolean(),
   quotas: z.record(QuotaKind, QuotaState),
+  // AI checking quota for connection-status UIs; always mirrors the detect quota.
+  checkQuota: QuotaState.optional(),
 });
 export type MeResponse = z.infer<typeof MeResponse>;
 
@@ -431,6 +433,7 @@ export const PracticeSessionExercise = z.object({
   rung: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
   taskType: PracticeTaskType,
   answerMode: z.enum(["choice", "typed", "output"]),
+  isFallback: z.boolean().optional(),
   sentence: z.string(),
   prompt: z.string(),
   instruction: z.string(),

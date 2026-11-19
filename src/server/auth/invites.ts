@@ -6,7 +6,7 @@ import { newId } from "../ids";
 import { generateToken, hashToken, looksLikeToken } from "./tokens";
 import { SESSION_TTL_MS, type Learner } from "./sessions";
 
-export type InviteQuotaProfileName = Exclude<QuotaProfileName, "guest">;
+export type InviteQuotaProfileName = Exclude<QuotaProfileName, "guest" | "local">;
 
 export interface CreateInviteInput {
   label: string;
@@ -36,7 +36,7 @@ export function createInvite(
     throw new RangeError("maxUses must be an integer between 1 and 10000");
   }
   const quotaProfile = QuotaProfileNameSchema.parse(input.quotaProfile);
-  if (quotaProfile === "guest") {
+  if (quotaProfile === "guest" || quotaProfile === "local") {
     throw new RangeError("Invite profile must be pilot, judge, or owner");
   }
   if (input.expiresAt && Number.isNaN(input.expiresAt.getTime())) {
@@ -127,6 +127,7 @@ export function redeemInvite(token: unknown, deps: ServerDeps = {}): Redemption 
 
 const PROFILE_RANK: Record<QuotaProfileName, number> = {
   guest: 0,
+  local: 0,
   pilot: 1,
   judge: 2,
   owner: 3,

@@ -8,6 +8,7 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeRespon
   const accessMode = fundingSource(learner.id, deps.db);
   const config = deps.config ?? getConfig();
   const statusDeps = { ...deps, config };
+  const quotas = getQuotaUsage(learner, deps);
   return MeResponse.parse({
     learner: {
       id: learner.id,
@@ -18,7 +19,8 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeRespon
     aiEnabled: accessMode === "byok"
       ? isAiEnabled(statusDeps)
       : getBudgetStatus(statusDeps).aiAvailable && hasValidHostedKey(config.openRouter.apiKey),
-    quotas: getQuotaUsage(learner, deps),
+    quotas,
+    checkQuota: quotas.detect,
   });
 }
 

@@ -213,10 +213,9 @@ export async function startSpeechStream(
   if (!budget.switchOn) throw new AiDisabledError();
   if (budget.expired) throw new BudgetExhaustedError();
 
-  const profileMax = learner.quotaProfile === "guest" ? 300 : 1800;
   const quota = getQuotaUsage(learner, { db, now, config }).asrSeconds;
   const remaining = Math.max(0, quota.limit - quota.used);
-  const maxDurationSeconds = Math.min(input.maxDurationSeconds, profileMax, remaining);
+  const maxDurationSeconds = Math.min(input.maxDurationSeconds, remaining);
   if (maxDurationSeconds < 1) throw new QuotaExceededError("asrSeconds", quota.used, quota.limit);
   if (!reserveRegistrySlot(registry)) throw new SpeechStreamHttpError("rate_limited", 429);
 
