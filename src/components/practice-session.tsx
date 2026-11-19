@@ -31,6 +31,7 @@ import {
   type PracticeSessionReadiness,
 } from "@/shared/contracts";
 import { PracticeSessionFinishResponse as PracticeSessionFinishResponseSchema } from "@/shared/contracts";
+import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import {
   createFixturePracticeClient,
   fixtureReactionLabels,
@@ -62,6 +63,7 @@ const styles = {
   eyebrow: "practice-session-eyebrow",
   footer: "practice-session-footer",
   footerAnswer: "practice-session-footer-answer",
+  fallbackNote: "practice-session-fallback-note",
   hero: "practice-session-hero",
   hintText: "practice-session-hint-text",
   promptDisclosure: "practice-session-prompt-disclosure",
@@ -279,13 +281,15 @@ function blankReadiness(): PracticeSessionReadiness {
 }
 
 function answerForFixture(correct: boolean, fixture: PracticeFixtureName): PracticeSessionAnswerView {
-  const item = fixture === "model-feedback" ? practiceFixtureExercises[5] : practiceFixtureExercises[3];
+  const item = fixture === "model-feedback" || fixture === "quota-answer" ? practiceFixtureExercises[5] : practiceFixtureExercises[3];
   const answer: PracticeSessionAnswerView = {
     exerciseId: item.exerciseId,
     taskType: item.taskType,
     correct,
-    aiVerdict: fixture === "model-feedback" ? "almost" : null,
-    feedback: fixture === "model-feedback"
+    aiVerdict: fixture === "model-feedback" ? "almost" : fixture === "quota-answer" ? "unavailable" : null,
+    feedback: fixture === "quota-answer"
+      ? `${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`
+      : fixture === "model-feedback"
       ? "Your explanation captures the main idea. Add how the expression affects progress."
       : fixture === "wrong"
         ? "That does not match this task. Review the meaning and try another hint next time."
@@ -329,6 +333,7 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     "example-completion": 2,
     "collocation-fill": 4,
     "define-in-own-words": 5,
+    "fallback-task": 5,
     "use-in-sentence": 6,
     "hint-1": 2,
     "hint-2": 2,
@@ -411,7 +416,7 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
       screen: { name: "exercise" },
       readiness: ready,
       sessionId: fixtureSessionId,
-      exercise,
+      exercise: fixture === "fallback-task" ? { ...exercise, isFallback: true } : exercise,
       answer: null,
       summary: null,
       completed,
@@ -424,10 +429,10 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
-  if (fixture === "correct" || fixture === "wrong" || fixture === "review" || fixture === "new-word"
+  if (fixture === "correct" || fixture === "wrong" || fixture === "review" || fixture === "new-word" || fixture === "quota-answer"
       || fixture === "sparse-answer" || fixture === "reactions-open" || fixture === "familiarity" || fixture === "model-feedback") {
     const familiarity = fixture === "familiarity";
-    const exercise = { ...practiceFixtureExercises[fixture === "model-feedback" ? 5 : 3], familiarityQuestion: familiarity };
+    const exercise = { ...practiceFixtureExercises[fixture === "model-feedback" || fixture === "quota-answer" ? 5 : 3], familiarityQuestion: familiarity };
     return {
       screen: { name: familiarity ? "familiarity" : "answer" },
       readiness: ready,
@@ -504,6 +509,20 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
+  if (fixture === "quota-error") {
+    const copy = friendlyFailure({ ok: false, code: "quota_exceeded", message: TODAY_FREE_CHECKS_USED_UP }, "prepare");
+    return {
+      screen: { name: "error", ...copy, retry: "prepare" },
+      readiness: blankReadiness(),
+      sessionId: null,
+      exercise: null,
+      answer: null,
+      summary: null,
+      completed: 0,
+      selected: null,
+    };
+  }
+
   return {
     screen: { name: "boot" },
     readiness: blankReadiness(),
@@ -517,7 +536,13 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
 }
 
 function friendlyFailure(failure: ApiFailure, action: RetryAction): { title: ReactNode; detail: ReactNode } {
-  if (isQuota(failure) || failure.code === "budget_exhausted") {
+  if (isQuota(failure)) {
+    return {
+      title: TODAY_FREE_CHECKS_USED_UP,
+      detail: <>Add your own OpenRouter key in <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going.</>,
+    };
+  }
+  if (failure.code === "budget_exhausted") {
     return {
       title: "The free demo is used up.",
       detail: <>Add your own OpenRouter key in <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going.</>,
@@ -530,6 +555,13 @@ function friendlyFailure(failure: ApiFailure, action: RetryAction): { title: Rea
   if (action === "next") return { title: "The next exercise isn't ready.", detail: "Try again in a moment." };
   if (action === "finish") return { title: "We couldn't finish this session.", detail: "Try again in a moment." };
   return { title: "We couldn't prepare practice.", detail: "Try again in a moment." };
+}
+
+export function noticeForAnswerFailure(failure: ApiFailure): string {
+  if (isQuota(failure)) return `${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`;
+  if (isAiOff(failure)) return "Checking isn't available today. Your answer wasn't checked.";
+  if (failure.code === "not_found") return "This practice has ended.";
+  return "Your answer is still here; try again in a moment.";
 }
 
 function frequencyHelp(band: PracticeSessionAnswerView["frequency"]): string {
@@ -1047,8 +1079,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       if (!isCurrentRun(run)) return;
       if (isApiFailure(result)) {
         if (isUnauthorized(result)) markSessionLost();
-        else if (result.code === "not_found") setNotice(friendlyFailure(result, "answer").title);
-        else setNotice("Your answer is still here; try again in a moment.");
+        else setNotice(noticeForAnswerFailure(result));
         return;
       }
       if (!initialFixture) clearPendingPracticeAnswer(sessionId);
@@ -1440,6 +1471,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
             <div className={styles.sessionBody}>
               <p className={styles.eyebrow}>{TASK_CAPTIONS[exercise.taskType]}</p>
               <p className={styles.instruction}>{exercise.instruction}</p>
+              {exercise.isFallback ? <p className={styles.fallbackNote}>This is a practice task without today&apos;s AI help.</p> : null}
               {exercise.sentence ? <p className={styles.hero}>{renderMarkedExpression(exercise.sentence, exercise.markedExpression)}</p> : null}
               {exercise.taskType === "meaning_recognition" ? (
                 <p className={styles.promptText}>{exercise.prompt}</p>

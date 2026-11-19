@@ -131,6 +131,13 @@
   line-height: 1.35;
 }
 
+.practice-session-fallback-note {
+  margin: 4px 0 0;
+  color: var(--color-ink-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
 .practice-session-prompt-disclosure {
   margin-top: 5px;
   color: var(--color-ink-muted);

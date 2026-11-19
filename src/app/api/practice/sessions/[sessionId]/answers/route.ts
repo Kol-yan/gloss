@@ -9,6 +9,8 @@ import {
 } from "@/server/practice/sessions";
 import { evaluatePracticeOutput, unavailablePracticeOutput } from "@/server/practice/output-evaluation";
 import { providerAccessFromRequest } from "@/server/models/access";
+import { QuotaExceededError } from "@/server/errors";
+import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 
 export async function POST(request: Request, context: { params: Promise<{ sessionId: string }> }) {
   try {
@@ -34,8 +36,10 @@ export async function POST(request: Request, context: { params: Promise<{ sessio
           response: input.answer,
           requestId: `practice-output:${sessionId}:${input.exerciseId}`,
         }, deps);
-      } catch {
-        result = unavailablePracticeOutput();
+      } catch (error) {
+        result = error instanceof QuotaExceededError
+          ? unavailablePracticeOutput(`${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`)
+          : unavailablePracticeOutput();
       }
       evaluation = savePracticeOutputEvaluation(learner.id, input.exerciseId, claim.requestHash, result);
     }

@@ -19,8 +19,8 @@ export interface PracticeOutputEvaluation {
   suggestedRewrite: string;
 }
 
-export function unavailablePracticeOutput(): PracticeOutputEvaluation {
-  return { verdict: "unavailable", feedback: "We could not check this response just now.", checklist: [], suggestedRewrite: "" };
+export function unavailablePracticeOutput(message = "We could not check this response just now."): PracticeOutputEvaluation {
+  return { verdict: "unavailable", feedback: message, checklist: [], suggestedRewrite: "" };
 }
 
 export interface PracticeOutputEvaluationDeps extends ServerDeps {

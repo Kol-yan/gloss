@@ -103,6 +103,7 @@ interface StoredExercise extends PoolExercise {
   hintSteps: string[];
   teachingNote: string | null;
   answerMode: "choice" | "typed" | "output";
+  isFallback: boolean;
 }
 
 function ensurePracticeWordData(db: DatabaseSync, learnerId: string, expressionId: string, entry: StarterEntry | null, now: string): void {
@@ -189,7 +190,7 @@ export function preparePracticeSession(
 
     const current = tx.prepare("SELECT quota_profile, funding_source FROM learners WHERE id = ? AND deleted_at IS NULL").get(learner.id);
     if (!current) throw new UnauthorizedError();
-    if (current.quota_profile === "guest" && current.funding_source === "hosted") {
+    if ((current.quota_profile === "guest" || current.quota_profile === "local") && current.funding_source === "hosted") {
       const { start, end } = utcDayBounds(nowDate);
       const used = Number(tx.prepare(
         "SELECT COUNT(*) AS n FROM practice_sessions WHERE learner_id = ? AND created_at >= ? AND created_at < ?",
@@ -484,6 +485,7 @@ export async function continuePracticePreparation(
           stored = validateAndStoreExercise({
             exercise: fallbackExercise(String(claim.expression_id), String(claim.word_text), String(claim.meaning), taskType),
             taskType,
+            isFallback: true,
             word: String(claim.word_text),
             meaning: String(claim.meaning),
             reason: String(claim.why),
@@ -1233,6 +1235,7 @@ function findMarkedExpression(sentence: string, word: string): { start: number; 
 function validateAndStoreExercise(input: {
   exercise: PoolExercise;
   taskType: PracticeTaskType;
+  isFallback?: boolean;
   word: string;
   meaning: string;
   reason: string;
@@ -1308,6 +1311,7 @@ function validateAndStoreExercise(input: {
     rung: storedRung,
     taskType,
     answerMode: taskAnswerMode(taskType),
+    isFallback: input.isFallback ?? false,
     sentence,
     prompt,
     instruction,
@@ -1334,6 +1338,7 @@ function validateAndStoreExercise(input: {
     markedExpression,
     teachingNote,
     answerMode: publicExercise.answerMode,
+    isFallback: publicExercise.isFallback ?? false,
   };
 }
 
@@ -1347,6 +1352,7 @@ function publicExercise(item: ItemRow, db: DatabaseSync) {
     rung: exercise.rung,
     taskType: exercise.taskType,
     answerMode: exercise.answerMode,
+    isFallback: exercise.isFallback,
     sentence: exercise.sentence,
     prompt: exercise.prompt,
     instruction: exercise.instruction,
@@ -1410,8 +1416,10 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
   let sentence = String(raw.sentence ?? "");
   let prompt = String(raw.prompt ?? "");
   let instruction = String(raw.instruction ?? taskInstruction(taskType, expression));
+  let isFallback = raw.isFallback === true;
   if (taskType === "meaning_to_word" && (!acceptedAnswers?.length || !acceptedAnswers.some((value) => containsPhrase(value, expression)))) {
     taskType = fallbackTaskType(taskType);
+    isFallback = true;
     answer = expression;
     sentence = "";
     prompt = taskInstruction(taskType, expression);
@@ -1444,6 +1452,7 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
     teachingNote: raw.teachingNote ?? null,
     answerMode: taskAnswerMode(taskType),
     options: taskAnswerMode(taskType) === "choice" ? raw.options ?? null : null,
+    isFallback,
   };
 }
 

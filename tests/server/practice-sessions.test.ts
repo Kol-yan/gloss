@@ -90,6 +90,8 @@ import { containsPhrase } from "@/server/practice/text";
 import { starterSet } from "@/server/learning/starter";
 import { FIRST_SAVED_WAIT_DAYS } from "@/server/learning/priority/settings";
 import { BudgetExhaustedError, QuotaExceededError, RateLimitedError } from "@/server/errors";
+import { reserve } from "@/server/budget";
+import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { ModelHttpError, ModelOutputError, ModelTimeoutError } from "@/server/models/errors";
 import { newId } from "@/server/ids";
 import {
@@ -252,9 +254,37 @@ describe("practice session API", () => {
       status: "ready", canStart: true, ready: 1, total: 1,
     });
     expect(nextPracticeExercise(learner.learner.id, session.sessionId)).toMatchObject({
-      status: "ready", exercise: expect.objectContaining({ exerciseId: expect.any(String) }),
+      status: "ready", exercise: expect.objectContaining({ exerciseId: expect.any(String), isFallback: true }),
     });
     expect(JSON.stringify(practiceSessionReadiness(learner.learner.id, session.sessionId))).not.toMatch(/ModelHttpError|ModelOutputError|RAW_MODEL/);
+  });
+
+  it("answers at once when the output evaluation quota is exhausted", async () => {
+    const prepared = await prepareOutputExercise();
+    db().prepare("UPDATE learners SET quota_profile = 'guest' WHERE id = ?").run(prepared.learner.learner.id);
+    for (let used = 0; used < 3; used += 1) {
+      reserve({
+        learnerId: prepared.learner.learner.id,
+        kind: "evaluate",
+        requestId: `practice-evaluate-limit-${used}`,
+        units: 1,
+        maxCostMicros: 0,
+      });
+    }
+
+    const response = await answerRoute(post({
+      exerciseId: prepared.exercise.exerciseId,
+      answer: "I resolve a difficult problem.",
+      usedHint: false,
+    }), params(prepared.sessionId));
+    const body = await responseJson<{ answer: { aiVerdict: string; feedback: string } }>(response);
+
+    expect(response.status).toBe(200);
+    expect(body.answer).toMatchObject({
+      aiVerdict: "unavailable",
+      feedback: `${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`,
+    });
+    expect(body.answer.feedback).not.toContain("try again in a moment");
   });
 
   it("takes an extension-captured word into its first mock-backed task and My words", async () => {

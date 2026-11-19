@@ -38,6 +38,7 @@ export type PracticeFixtureName =
   | "context-recall"
   | "example-completion"
   | "define-in-own-words"
+  | "fallback-task"
   | "use-in-sentence"
   | "voice-final"
   | "hint-1"
@@ -54,6 +55,8 @@ export type PracticeFixtureName =
   | "reactions-open"
   | "familiarity"
   | "model-feedback"
+  | "quota-answer"
+  | "quota-error"
   | "loading";
 
 type FixtureExercise = PracticeSessionExercise & {

@@ -6,6 +6,7 @@ import {
   PracticeHintButton,
   PracticeHintList,
   PracticeSession,
+  noticeForAnswerFailure,
 } from "@/components/practice-session";
 import type { PracticeSessionAnswerView } from "@/shared/contracts";
 import { buildPracticeHintSteps } from "@/server/practice/hints";
@@ -275,5 +276,27 @@ describe("practice session UI", () => {
     expect(result.data.exercise).toMatchObject({ answerMode: "typed", rung: 4 });
     expect(result.data.exercise.taskType).toBe(name === "context-recall" ? "context_recall" : "example_completion");
     expect(result.data.exercise.options).toBeNull();
+  });
+
+  it("tells the learner today's free checks are over when answer POST fails with quota_exceeded", async () => {
+    // Regression: submitAnswer showed "try again in a moment" for quota_exceeded
+    // instead of saying today's free checks are over, while keeping the answer.
+    const notice = noticeForAnswerFailure({
+      ok: false,
+      code: "quota_exceeded",
+      message: "Today's free demo is used up.",
+    });
+    expect(notice).toBe("Today's free checks are used up. Your answer wasn't checked.");
+    expect(notice).not.toContain("try again in a moment");
+  });
+
+  it("labels a generated stand-in task and says quota was reached in the answer state", () => {
+    const fallback = renderFixture("fallback-task");
+    expect(fallback).toContain("This is a practice task without today&#x27;s AI help.");
+    const quotaError = renderFixture("quota-error");
+    expect(quotaError).toContain("Today&#x27;s free checks are used up.");
+    expect(quotaError).not.toContain("try again in a moment");
+    const quotaAnswer = renderFixture("quota-answer");
+    expect(quotaAnswer).toContain("Today&#x27;s free checks are used up. Your answer wasn&#x27;t checked.");
   });
 });
