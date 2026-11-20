@@ -612,9 +612,10 @@ There is one status and schedule per word, in `word_progress`; the compatibility
 table in `0013_practice_word_progress.sql` is unused by the application.
 `0014_practice_exercise_pool.sql` and `0015_practice_sessions.sql` reference the
 engine's learner-owned word identities, so starter and Word check words do not
-need synthetic saved expressions. Their definitions come from the curated set;
-IPA remains unavailable when there is no saved pronunciation data. Engine word
-IDs stay stable when a saved expression with the same normalized text arrives.
+need synthetic saved expressions. Their definitions and pronunciation come
+from the curated set when present; missing pronunciation data is omitted from
+the interface. Engine word IDs stay stable when a saved expression with the
+same normalized text arrives.
 
 `0020_speech_evidence.sql` adds the independent speech kind while preserving
 existing evidence and separate per-kind document uniqueness. My words reads
@@ -759,9 +760,9 @@ The interface submits each answer through the existing Word check API before
 moving on. Reloading retrieves the stored round and continues with its first
 unanswered entry. Word map places only entries answered `know_unused` on the
 line; it does not pretend that a new or already active word is on that edge.
-The response optionally includes the curated example sentence. Missing IPA
-remains visibly unavailable, and pronunciation uses the existing local voice
-controller.
+The response optionally includes the curated example sentence. A usable IPA
+value renders the pronunciation line; missing pronunciation data is omitted.
+Pronunciation uses the existing local voice controller.
 
 `POST /api/onboarding/complete` accepts an empty object and records completion
 for the current learner only, after a served Word check round is fully answered.
@@ -793,7 +794,7 @@ Single-word expression suggestions can carry American English IPA from the same
 budgeted proofreading response. A bounded phonetic-syntax check rejects missing,
 invalid or phrase-level data; it does not independently verify the pronunciation.
 Nullable IPA persists with suggestions and expressions and is returned with shown
-tasks and scored feedback. Old rows honestly display that IPA is unavailable.
+tasks and scored feedback. Missing or invalid IPA is omitted from the interface.
 
 Pronunciation plays only after a click, using an English voice the browser reports
 as local. US voices are preferred; another local English accent is labeled when

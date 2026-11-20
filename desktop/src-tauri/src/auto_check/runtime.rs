@@ -38,9 +38,10 @@ fn with_watcher<T>(change: impl FnOnce(&mut Watcher) -> T) -> T {
 pub fn start(app: &AppHandle) {
     stop();
     let state = app.state::<AppState>();
-    if !state.settings().check_as_you_type || state.session().is_none() {
+    if !state.settings().check_as_you_type {
         return;
     }
+    crate::writing::refresh_words(app);
     #[cfg(target_os = "macos")]
     if state.platform.accessibility() != platform::Permission::Granted {
         log::info!("[gloss] as-you-type: Accessibility is off, not watching");
@@ -48,8 +49,7 @@ pub fn start(app: &AppHandle) {
     }
     #[cfg(target_os = "macos")]
     {
-        focus_changed(app);
-        watch_typing(app);
+        watch_after_eligible_focus(focus_changed(app), || watch_typing(app));
         poll(app);
         log::info!("[gloss] as-you-type: watching the frontmost text field");
     }
@@ -65,6 +65,7 @@ pub fn stop() {
     with_watcher(|watcher| {
         *watcher = Watcher::default();
     });
+    *LAST_FIELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
 // One poller per app run, even after the feature is switched off and on.
@@ -109,15 +110,27 @@ fn poll(app: &AppHandle) {
     });
 }
 
+fn watch_after_eligible_focus(eligible: bool, watch: impl FnOnce()) {
+    if eligible {
+        watch();
+    }
+}
+
 /// Reads the field and asks the watcher what to do; a focus change also
 /// installs the observer on the frontmost app when it changed.
 #[cfg(target_os = "macos")]
-fn focus_changed(app: &AppHandle) {
+fn focus_changed(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
-    let Some(frontmost) = state.platform.focused_app() else { return };
+    let Some(frontmost) = state.platform.focused_app() else { return false };
     if state.platform.is_own_app(frontmost) {
         // The panel or a settings window has focus: nothing to watch.
-        return;
+        return false;
+    }
+    let app_name = state.platform.app_name(frontmost).unwrap_or_default();
+    if super::read_if_enabled(&app_name, &state.settings().disabled_programs, || ()).is_none() {
+        clear_watched_field(app);
+        log::info!("[gloss] as-you-type: skipped switched-off program {app_name:?}");
+        return false;
     }
     let needs_observer = {
         let observed = OBSERVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -128,7 +141,9 @@ fn focus_changed(app: &AppHandle) {
         let installed = observer::observe(frontmost.pid, move |notice| {
             log::info!("[gloss] as-you-type: {notice:?}");
             match notice {
-                Notice::FocusChanged => focus_changed(&handle),
+                Notice::FocusChanged => {
+                    focus_changed(&handle);
+                }
                 Notice::ValueChanged => watch_typing(&handle),
             }
         });
@@ -142,21 +157,35 @@ fn focus_changed(app: &AppHandle) {
         }
         liveness(app);
     }
-    let field = state.platform.focused_text_field();
-    let value = field.as_ref().map(|field| (field.value.clone(), field.token));
-    if let Some(field) = field.as_ref() {
-        log::info!(
-            "[gloss] as-you-type: focus on a text field ({:?}, {} chars, editable {})",
-            field.frame,
-            field.value.chars().count(),
-            field.editable
-        );
-        keep_field(field);
-    }
+    let Some(field) = state.platform.focused_text_field() else {
+        clear_current_field(app);
+        return false;
+    };
+    log::info!(
+        "[gloss] as-you-type: focus on a text field ({:?}, {} chars, editable {})",
+        field.frame,
+        field.value.chars().count(),
+        field.editable
+    );
+    keep_field(&field);
+    let previous = with_watcher(|watcher| {
+        watcher.field.as_ref().filter(|current| current.token == field.token).map(|current| current.value.clone())
+    });
+    let value = Some((field.value.clone(), field.token));
     let actions = with_watcher(|watcher| update_focus(watcher, value, Instant::now()));
+    if let Some(previous) = previous.filter(|previous| previous != &field.value) {
+        crate::writing::observe_text_change(
+            field.token,
+            &previous,
+            &field.value,
+            &app_name,
+            &state.settings().disabled_programs,
+        );
+    }
     for action in actions {
         run_action(app, action);
     }
+    true
 }
 
 // Polling the same AX element must preserve both the pending debounce and
@@ -179,7 +208,26 @@ fn update_focus(watcher: &mut Watcher, value: Option<(String, u64)>, now: Instan
 /// A value notification: re-reads the field and restarts the debounce.
 fn watch_typing(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let Some(field) = state.platform.focused_text_field() else { return };
+    let Some(frontmost) = state.platform.focused_app() else {
+        clear_current_field(app);
+        return;
+    };
+    if state.platform.is_own_app(frontmost) {
+        return;
+    }
+    let app_name = state.platform.app_name(frontmost).unwrap_or_default();
+    let settings = state.settings();
+    if crate::settings::program_is_disabled(&app_name, &settings.disabled_programs) {
+        clear_watched_field(app);
+        return;
+    }
+    let Some(field) = state.platform.focused_text_field() else {
+        clear_current_field(app);
+        return;
+    };
+    let previous = with_watcher(|watcher| {
+        watcher.field.as_ref().filter(|current| current.token == field.token).map(|current| current.value.clone())
+    });
     let actions = with_watcher(|watcher| {
         // A new element under the same focus starts a fresh field.
         if watcher.shows(field.token) {
@@ -188,6 +236,15 @@ fn watch_typing(app: &AppHandle) {
             watcher.focus(Some((field.value.clone(), field.token)), Instant::now())
         }
     });
+    if let Some(previous) = previous.filter(|previous| previous != &field.value) {
+        crate::writing::observe_text_change(
+            field.token,
+            &previous,
+            &field.value,
+            &app_name,
+            &settings.disabled_programs,
+        );
+    }
     for action in actions {
         run_action(app, action);
     }
@@ -225,40 +282,94 @@ fn run_action(app: &AppHandle, action: super::Action) {
             let _ = app.emit_to("badge", "badge", fixes);
         }
         super::Action::Arm(_) => log::info!("[gloss] as-you-type: check armed"),
-        super::Action::Check => check(app),
+        super::Action::CheckLocally => check(app),
     }
 }
 
 /// Checks the current field text in the background.
 fn check(app: &AppHandle) {
     let state = app.state::<AppState>();
-    // The field the watcher was armed for; the frontmost app may have changed
-    // in the meantime (the settings window, a menu), which must not stop it.
-    let Some(field) = state.platform.focused_text_field().or_else(last_field) else {
+    let Some(frontmost) = state.platform.focused_app() else { return };
+    if state.platform.is_own_app(frontmost) {
+        return;
+    }
+    let app_name = state.platform.app_name(frontmost).unwrap_or_default();
+    // Read only the currently focused app. A stale retained field must not
+    // make a password field or a new app look like the previous target.
+    let Some(field) =
+        super::read_if_enabled(&app_name, &state.settings().disabled_programs, || state.platform.focused_text_field())
+            .flatten()
+    else {
+        clear_watched_field(app);
         log::info!("[gloss] as-you-type: no field to check");
         return;
     };
+    dispatch_local_check(app, &field);
+}
+
+fn dispatch_local_check(app: &AppHandle, field: &TextField) {
     let text = field.value.clone();
     if text.trim().is_empty() || text.chars().count() > MAX_CHARS {
-        log::info!("[gloss] as-you-type: nothing to check ({} chars)", text.chars().count());
         return;
     }
-    keep_field(&field);
-    log::info!("[gloss] as-you-type: checking {} characters", text.chars().count());
-    let checked = match tauri::async_runtime::block_on(crate::check::check_field(&state, &field)) {
-        Ok(checked) => checked,
-        Err(_) => {
-            log::info!("[gloss] as-you-type: check failed");
-            return;
-        }
-    };
-    let fixes = checked.fixes();
-    let actions = with_watcher(|watcher| {
-        // Identity matters even when two fields contain the same sentence.
-        // A late response must never paint the new field's badge.
-        answer_field(watcher, field.token, &text, fixes)
+    let is_armed = with_watcher(|watcher| {
+        watcher.field.as_ref().is_some_and(|watched| watched.token == field.token && watched.value == text)
     });
-    log::info!("[gloss] as-you-type: {} fix(es) for {} characters", fixes, text.chars().count());
+    if !is_armed {
+        return;
+    }
+    keep_field(field);
+    log::info!("[gloss] as-you-type: local check for {} characters", text.chars().count());
+    if let Err(error) = app.emit_to(
+        "settings",
+        "automatic-local-check",
+        LocalCheckRequest { token: field.token, text: crate::text::normalize(&text) },
+    ) {
+        log::info!("[gloss] as-you-type: local checker is unavailable ({error})");
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalCheckRequest {
+    token: u64,
+    text: String,
+}
+
+/// The settings webview runs Harper in a worker and returns plain suggestions.
+pub fn complete_local_check(app: &AppHandle, token: u64, text: String, suggestions: Vec<crate::api::Suggestion>) {
+    let state = app.state::<AppState>();
+    if !state.settings().check_as_you_type {
+        return;
+    }
+    let raw_text = with_watcher(|watcher| {
+        watcher
+            .field
+            .as_ref()
+            .filter(|field| field.token == token && crate::text::normalize(&field.value) == text)
+            .map(|field| field.value.clone())
+    });
+    let Some(raw_text) = raw_text else { return };
+    let Some(field) = last_field().filter(|field| field.token == token) else { return };
+    crate::check::remember_local_field(&field, &text, suggestions.clone(), &state);
+    crate::writing::complete_local_check(app, token, &text, &suggestions);
+    let actions = with_watcher(|watcher| answer_field(watcher, token, &raw_text, suggestions.len()));
+    for action in actions {
+        run_action(app, action);
+    }
+}
+
+fn clear_watched_field(app: &AppHandle) {
+    clear_current_field(app);
+    *OBSERVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+fn clear_current_field(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    *crate::state::lock(&state.local_field_check) = None;
+    *LAST_FIELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    crate::writing::clear_observations();
+    let actions = with_watcher(|watcher| watcher.focus(None, Instant::now()));
     for action in actions {
         run_action(app, action);
     }
@@ -299,9 +410,8 @@ pub fn simulate_typing(app: &AppHandle, text: &str) {
     log::info!("[gloss] as-you-type: test input of {} characters", text.chars().count());
     let actions = with_watcher(|watcher| watcher.focused_for_test(text, &field, Instant::now()));
     log::info!("[gloss] as-you-type: test input from field {:?}, actions {actions:?}", field.frame);
-    // Run the check in the test hook directly: the poller may be paused while
-    // another app is frontmost, and the owner's own typing never is.
-    check(app);
+    // The test hook can run while the settings webview is frontmost.
+    dispatch_local_check(app, &field);
     keep_field(&field);
     for action in actions {
         run_action(app, action);
@@ -320,9 +430,11 @@ pub fn last_field() -> Option<TextField> {
 }
 
 pub fn settings_changed(app: &AppHandle) {
-    if app.state::<AppState>().settings().check_as_you_type {
+    let state = app.state::<AppState>();
+    if state.settings().check_as_you_type {
         start(app);
     } else {
+        *crate::state::lock(&state.local_field_check) = None;
         stop();
         windows::hide_badge(app);
     }
@@ -332,6 +444,16 @@ pub fn settings_changed(app: &AppHandle) {
 mod tests {
     use super::*;
     use crate::auto_check::{Action, DEBOUNCE};
+
+    #[test]
+    fn initial_field_read_is_skipped_when_focus_is_rejected() {
+        let reads = std::cell::Cell::new(0);
+        watch_after_eligible_focus(false, || reads.set(reads.get() + 1));
+        assert_eq!(reads.get(), 0);
+
+        watch_after_eligible_focus(true, || reads.set(reads.get() + 1));
+        assert_eq!(reads.get(), 1);
+    }
 
     #[test]
     fn late_responses_never_relabel_another_field_or_newer_text() {
@@ -353,7 +475,7 @@ mod tests {
         update_focus(&mut watcher, field(), t0);
         assert!(update_focus(&mut watcher, field(), t0 + Duration::from_millis(600)).is_empty());
         assert!(update_focus(&mut watcher, field(), t0 + DEBOUNCE).is_empty());
-        assert_eq!(watcher.take_due(t0 + DEBOUNCE), Some(Action::Check));
+        assert_eq!(watcher.take_due(t0 + DEBOUNCE), Some(Action::CheckLocally));
         watcher.answered("He go home.", 1);
         assert!(update_focus(&mut watcher, field(), t0 + Duration::from_secs(2)).is_empty());
         assert_eq!(watcher.badge_text().as_deref(), Some("1"));
@@ -368,6 +490,6 @@ mod tests {
         let actions = update_focus(&mut watcher, Some(("He go home.".into(), 7)), t0 + Duration::from_millis(600));
         assert_eq!(actions, vec![Action::HideBadge, Action::Arm(DEBOUNCE)]);
         assert!(!watcher.due(t0 + DEBOUNCE));
-        assert_eq!(watcher.take_due(t0 + Duration::from_millis(600) + DEBOUNCE), Some(Action::Check));
+        assert_eq!(watcher.take_due(t0 + Duration::from_millis(600) + DEBOUNCE), Some(Action::CheckLocally));
     }
 }

@@ -4,6 +4,7 @@ import path from "node:path";
 import type { NextResponse } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, MeResponse } from "@/shared/contracts";
+import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 
 // The handlers run outside a Next request here, so the two request-scoped
 // helpers are replaced; everything else (cookies, redirects, SQL) is real.
@@ -25,6 +26,8 @@ import { POST as join } from "@/app/join/[token]/continue/route";
 import { createInvite } from "@/server/auth/invites";
 import { getSessionCookieName } from "@/server/auth/sessions";
 import { reserve, setAiEnabled } from "@/server/budget";
+import { errorResponse } from "@/server/http";
+import { QuotaExceededError } from "@/server/errors";
 import { closeDb, getDb } from "@/server/db";
 
 let dir: string;
@@ -104,6 +107,27 @@ describe("GET /api/me", () => {
     reserve({ learnerId: body.learner.id, kind: "detect", requestId: "detect-1", units: 1, maxCostMicros: 1000 });
     body = MeResponse.parse(await (await me(meRequest())).json());
     expect(body.quotas.detect).toEqual({ used: 1, limit: 100 });
+    expect(body.checkQuota).toEqual(body.quotas.detect);
+    for (let used = 2; used <= 100; used += 1) {
+      reserve({ learnerId: body.learner.id, kind: "detect", requestId: `detect-${used}`, units: 1, maxCostMicros: 0 });
+    }
+    body = MeResponse.parse(await (await me(meRequest())).json());
+    expect(body.checkQuota).toEqual({ used: 100, limit: 100 });
+    let quotaError: unknown;
+    try {
+      reserve({
+        learnerId: body.learner.id,
+        kind: "detect",
+        requestId: "detect-over-limit",
+        units: 1,
+        maxCostMicros: 0,
+      });
+    } catch (error) {
+      quotaError = error;
+    }
+    expect(quotaError).toBeInstanceOf(QuotaExceededError);
+    const quotaFailure = ApiError.parse(await errorResponse(quotaError).json());
+    expect(quotaFailure.error.message).toBe(TODAY_FREE_CHECKS_USED_UP);
 
     reserve({
       learnerId: body.learner.id,

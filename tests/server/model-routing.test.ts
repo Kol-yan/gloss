@@ -16,7 +16,8 @@ import { makeWav } from "./helpers/app";
 const OPENROUTER_KEY = ["sk", "or", "v1", "route-test".repeat(4)].join("-");
 const GROQ_KEY = "groq-test-credential-123456789";
 const META_KEY = "meta-test-credential-123456789";
-const NOW = new Date("2026-11-18T12:00:00.000Z");
+const NOW = new Date();
+const DAY = NOW.toISOString().slice(0, 10);
 const config = loadConfig({
   META_API_KEY: "hosted-meta-key",
   OPENROUTER_API_KEY: ["sk", "or", "v1", "hosted-test".repeat(4)].join("-"),
@@ -120,7 +121,7 @@ describe("BYOK task routes and documented quota fallback", () => {
         .includes(OPENROUTER_KEY)).toBe(false);
       expect(JSON.stringify(state.temp.db.prepare("SELECT * FROM budget_dispatches").all())
         .includes(GROQ_KEY)).toBe(false);
-      expect(readDailyModelUsage(state.learner.id, { day: "2026-11-18", db: state.temp.db }))
+      expect(readDailyModelUsage(state.learner.id, { day: DAY, db: state.temp.db }))
         .toMatchObject([
           { provider: "groq", task: "writing", requests: 1, priceStatus: "estimated", cacheHitRate: 0.4 },
           { provider: "openrouter", task: "writing", requests: 1, priceStatus: "price unknown" },
@@ -169,7 +170,7 @@ describe("BYOK task routes and documented quota fallback", () => {
         .toBe(`Bearer ${OPENROUTER_KEY}`);
       expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get("authorization"))
         .toBe(`Bearer ${META_KEY}`);
-      expect(readDailyModelUsage(learner.id, { day: "2026-11-18", db: temp.db })).toMatchObject([
+      expect(readDailyModelUsage(learner.id, { day: DAY, db: temp.db })).toMatchObject([
         { provider: "meta", task: "dictation", audioSeconds: 2, costMicros: 100, priceStatus: "known" },
         { provider: "openrouter", task: "dictation", audioSeconds: null, priceStatus: "price unknown" },
       ]);
@@ -218,8 +219,8 @@ describe("BYOK task routes and documented quota fallback", () => {
         answeredBy: { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" },
       });
       expect(fetchMock.mock.calls[0]?.[0]).toBe("https://openrouter.ai/api/v1/audio/transcriptions");
-      expect(readDailyModelUsage(learner.id, { day: "2026-11-18", db: temp.db })).toEqual([{
-        day: "2026-11-18",
+      expect(readDailyModelUsage(learner.id, { day: DAY, db: temp.db })).toEqual([{
+        day: DAY,
         provider: "openrouter",
         task: "dictation",
         requests: 1,
@@ -401,7 +402,7 @@ describe("BYOK task routes and documented quota fallback", () => {
       const result = await chatWithRoute(chat, state.route, config,
         { reservation, db: state.temp.db, now: NOW });
       expect(result.answeredBy).toEqual({ provider: "groq", model: "openai/gpt-oss-20b" });
-      expect(readDailyModelUsage(state.learner.id, { day: "2026-11-18", db: state.temp.db }))
+      expect(readDailyModelUsage(state.learner.id, { day: DAY, db: state.temp.db }))
         .toMatchObject([{ provider: "groq", task: "writing" }]);
       settle(reservation.id, 0, { db: state.temp.db, now: NOW });
     } finally {

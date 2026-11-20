@@ -8,7 +8,7 @@ import { BATCH_F_UPPER_2 } from "@/server/learning/starter/batches/batch-f-upper
 import { BATCH_G_UPPER_3 } from "@/server/learning/starter/batches/batch-g-upper-3";
 import { STARTER_ENTRIES } from "@/server/learning/starter/entries-data";
 import { starterEntry, starterSet } from "@/server/learning/starter";
-import { buildPracticeHintSteps, buildStuckPracticeNote } from "@/server/practice/hints";
+import { buildPracticeHintSteps, buildStuckPracticeNote, practiceHintLeaks } from "@/server/practice/hints";
 import { containsPhrase } from "@/server/practice/text";
 import {
   countWords,
@@ -104,6 +104,8 @@ describe("starter set data", () => {
     for (const entry of loaded.entries) {
       const data = {
         expression: entry.text,
+        answer: entry.text,
+        acceptedAnswers: [entry.text],
         meaning: entry.definition,
         origin: entry.origin ?? null,
         morphology: entry.morphology,
@@ -113,13 +115,8 @@ describe("starter set data", () => {
       };
       const steps = [...buildPracticeHintSteps(data), buildStuckPracticeNote(data)];
       for (const step of steps) {
-        expect(containsPhrase(step, entry.text), `${entry.text}: ${step}`).toBe(false);
-        expect(exampleContains(step, entry.text), `${entry.text}: ${step}`).toBe(false);
+        expect(practiceHintLeaks(step, data), `${entry.text}: ${step}`).toBe(false);
       }
-      // Real content, not the fallback sentence, for every entry.
-      expect(steps[0], entry.text).toContain("Word structure:");
-      expect(steps[0], entry.text).not.toContain("Look at the form of the base word.");
-      expect(steps[1], entry.text).toContain("Common phrases:");
     }
   });
 

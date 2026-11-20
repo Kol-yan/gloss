@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AppHeader } from "@/components/app-header";
-import { ACTIVE_RULE, ExpressionsScreen, TranslationDetail } from "@/features/expressions/expressions-screen";
+import { ACTIVE_RULE, ExpressionsScreen, MyWordsExample, TranslationDetail, isMyWordsExample } from "@/features/expressions/expressions-screen";
 import type { LearningWord } from "@/shared/contracts";
 import WordsPage, { metadata } from "@/app/words/page";
 
@@ -61,6 +61,19 @@ describe("My words section", () => {
     expect(html).not.toContain('rounded-card');
   });
 
+  it("shows a saved word's pronunciation when present", () => {
+    const item: LearningWord = {
+      reason: "You saved this word; it is new to your practice.",
+      expression: { id: "word-resolve", text: "resolve", meaning: "find a solution", ipa: "/rɪˈzɑlv/", familiarity: "new" },
+      entries: [], nextPracticeLabel: null, due: true, status: "learning", source: "saved", expressionId: "word-resolve",
+      activeProgress: { acceptedUses: 0, requiredUses: 2 },
+    };
+    const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items: [item] }));
+    expect(html).toContain('aria-label="US IPA: /rɪˈzɑlv/"');
+    expect(html).toContain("/rɪˈzɑlv/");
+    expect(html).toContain("Pronounce resolve");
+  });
+
   it("keeps the explanation on the empty state", () => {
     const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items: [] }));
     expect(html.split(ACTIVE_RULE)).toHaveLength(3);
@@ -72,5 +85,22 @@ describe("My words section", () => {
     const html = renderToStaticMarkup(createElement(TranslationDetail, { translation: "encontrar una soluci\u00f3n" }));
     expect(html).toContain("Translation");
     expect(html).toContain("encontrar una soluci\u00f3n");
+  });
+
+  it("shows only complete example sentences that contain each saved word across 100 entries", () => {
+    const entries = Array.from({ length: 100 }, (_, index) => ({
+      expression: `lexeme${index}`,
+      example: `The lexeme${index} appears in this complete sentence.`,
+    }));
+    for (const entry of entries) {
+      expect(isMyWordsExample(entry.example, entry.expression)).toBe(true);
+      const html = renderToStaticMarkup(createElement(MyWordsExample, entry));
+      expect(html).toContain(entry.expression);
+      expect(html).toMatch(/[.!?]["')\]]?<\/span>$/);
+    }
+    expect(isMyWordsExample("This example has no target word.", "lexeme" )).toBe(false);
+    expect(isMyWordsExample("The lexeme fits here", "lexeme")).toBe(false);
+    expect(renderToStaticMarkup(createElement(MyWordsExample, { example: "The target is absent.", expression: "lexeme" })))
+      .toBe("Not available yet.");
   });
 });

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
-import type { AppConfig } from "../config";
+import { isLocalGuestAccessActive, type AppConfig } from "../config";
 import type { ServerDeps } from "../deps";
 import { getDb, immediate } from "../db";
 import { RateLimitedError } from "../errors";
@@ -88,16 +88,17 @@ export function createGuestSession(
       throw new RateLimitedError(Math.max(1_000, Date.parse(nextDay) - now.getTime()));
     }
 
-    const learner = {
+    const quotaProfile = isLocalGuestAccessActive(deps.config) ? "local" : "guest";
+    const learner: Learner = {
       id: newId(),
       displayName: "Guest",
-      quotaProfile: "guest" as const,
+      quotaProfile,
       fundingSource: "hosted" as const,
     };
     tx.prepare(
       `INSERT INTO learners (id, display_name, quota_profile, funding_source, created_at)
-       VALUES (?, ?, 'guest', 'hosted', ?)`,
-    ).run(learner.id, learner.displayName, nowIso);
+       VALUES (?, ?, ?, 'hosted', ?)`,
+    ).run(learner.id, learner.displayName, learner.quotaProfile, nowIso);
 
     const sessionToken = generateToken();
     const sessionExpiresAt = new Date(now.getTime() + SESSION_TTL_MS);

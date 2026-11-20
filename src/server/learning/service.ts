@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { normalizeText, splitSentences } from "@/lib/text";
 import { matchExpressions, unassistedMatches } from "@/lib/expression-matches";
-import { MAX_LEARNING_EXPRESSIONS, type DictationWordUse, type Expression, type LearningRequest, type LearningResponse, type WritingEvidenceRequest } from "@/shared/contracts";
+import { MAX_LEARNING_EXPRESSIONS, type AppLearningEvent, type AppLearningEventsRequest, type AppLearningEventsResponse, type DictationWordUse, type Expression, type LearningRequest, type LearningResponse, type WritingEvidenceRequest } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
 import { getQuotaUsage } from "../budget";
 import { getDb, immediate, learnerScope } from "../db";
@@ -110,10 +110,58 @@ export function recordWriting(learner: Learner, input: WritingEvidenceRequest, d
   if (!expressionIds.length) return { expressionIds };
   return immediate((tx) => {
     const insert = tx.prepare(`INSERT OR IGNORE INTO evidence_events
-      (id, learner_id, expression_id, kind, created_at, document_id)
-      VALUES (?, ?, ?, 'independent_writing', ?, ?)`);
+      (id, learner_id, expression_id, kind, created_at, document_id, program_kind)
+      VALUES (?, ?, ?, 'independent_writing', ?, ?, 'browser')`);
     for (const id of expressionIds) insert.run(newId(), learner.id, id, (deps.now ?? new Date()).toISOString(), input.documentId);
     return { expressionIds };
+  }, db);
+}
+
+// The Mac app matches the learner's own words locally. Only the word id,
+// event kind, day and program kind arrive. The day and program kind also make
+// a stable internal document identity, so a repeated report of the same word
+// on the same day from the same program is stored once.
+export function recordAppLearningEvents(
+  learner: Learner,
+  input: AppLearningEventsRequest,
+  deps: ServerDeps = {},
+): AppLearningEventsResponse {
+  const db = deps.db ?? getDb();
+  const now = deps.now ?? new Date();
+  const uniqueEvents = [...new Map(input.events.map((event) => [
+    `${event.wordId}|${event.kind}|${event.day}|${event.programKind}`,
+    event,
+  ])).values()];
+  const wordIds = [...new Set(uniqueEvents.map((event) => event.wordId))];
+  return immediate((tx) => {
+    // Materialise saved words first, exactly like GET /api/words/today, so an
+    // own-word id from that response always has a practice row to point at.
+    readWordsForDailyChoice(tx, learner.id, now);
+    const placeholders = wordIds.map(() => "?").join(", ");
+    const visible = new Set((tx.prepare(
+      `SELECT expression_id FROM word_progress
+       WHERE learner_id = ? AND status <> 'hidden' AND expression_id IN (${placeholders})`,
+    ).all(learner.id, ...wordIds) as unknown as { expression_id: string }[]).map((row) => row.expression_id));
+    const insert = tx.prepare(
+      `INSERT OR IGNORE INTO word_use_events
+       (id, learner_id, word_id, kind, document_id, program_kind, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const recorded: AppLearningEvent[] = [];
+    for (const event of uniqueEvents) {
+      if (!visible.has(event.wordId)) continue;
+      insert.run(
+        newId(),
+        learner.id,
+        event.wordId,
+        event.kind,
+        `app:${event.day}:${event.programKind}`,
+        event.programKind,
+        `${event.day}T12:00:00.000Z`,
+      );
+      recorded.push(event);
+    }
+    return { recorded };
   }, db);
 }
 

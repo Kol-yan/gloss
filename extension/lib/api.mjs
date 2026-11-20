@@ -173,7 +173,7 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       if (!result.ok) return result;
       const learnerId = result.data.learner?.id;
       if (!isText(learnerId) || !learnerId.trim()) return { ok: false, error: "unavailable" };
-      const quota = result.data.quotas?.proofread;
+      const quota = result.data.checkQuota ?? result.data.quotas?.detect ?? result.data.quotas?.proofread;
       return {
         ok: true,
         learnerId,

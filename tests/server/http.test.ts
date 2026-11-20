@@ -42,11 +42,16 @@ describe("errorResponse", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("shows a safe in-place continuation for spent demo allowances", async () => {
-    for (const error of [new BudgetExhaustedError(), new QuotaExceededError("proofread", 30, 30)]) {
-      const message = (await errorResponse(error).json()).error.message;
-      expect(message).toContain("OpenRouter key in Settings");
-      expect(message).not.toContain("30/30");
-    }
+    const budgetMessage = (await errorResponse(new BudgetExhaustedError()).json()).error.message;
+    expect(budgetMessage).toContain("OpenRouter key in Settings");
+    expect(budgetMessage).not.toContain("30/30");
+
+    const quotaMessage = (await errorResponse(new QuotaExceededError("proofread", 30, 30)).json()).error.message;
+    expect(quotaMessage).toBe("Today's free checks are used up.");
+    expect(quotaMessage).not.toContain("30/30");
+    const audioQuotaResponse = errorResponse(new QuotaExceededError("asrSeconds", 300, 300));
+    expect(audioQuotaResponse.status).toBe(429);
+    expect((await audioQuotaResponse.json()).error.message).toBe("Today's audio allowance is used up.");
   });
 
   it("maps typed errors to ApiError responses", async () => {

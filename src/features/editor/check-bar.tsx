@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { AlertIcon, SparkIcon } from "@/components/ui/icons";
 import { MAX_TEXT_LENGTH } from "@/shared/contracts";
+import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import type { DetectorStatus } from "./sentence-detect";
 import type { CheckStatus } from "./types";
 import type { LocalCheckStatus } from "./local-checker";
@@ -14,7 +15,7 @@ const MESSAGES: Partial<Record<CheckStatus, ReactNode>> = {
   failed: "We couldn't check your text just now. Your text is safe. Try again.",
   quota: (
     <>
-      The free demo is used up. Add your own OpenRouter key in{" "}
+      {TODAY_FREE_CHECKS_USED_UP} Add your own OpenRouter key in{" "}
       <Link href="/settings" className="font-semibold text-accent underline underline-offset-2">
         Settings
       </Link>

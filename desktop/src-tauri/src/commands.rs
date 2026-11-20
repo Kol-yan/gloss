@@ -185,6 +185,24 @@ pub fn set_check_as_you_type(app: AppHandle, enabled: bool) -> Overview {
     state.overview()
 }
 
+/// Saves the programs in which automatic checking is switched off.
+#[tauri::command]
+pub fn save_disabled_programs(app: AppHandle, programs: Vec<String>) -> CommandResult<Overview> {
+    let state = app.state::<AppState>();
+    let next = Settings { disabled_programs: settings::normalize_program_names(programs), ..state.settings() };
+    save(&state, next)?;
+    crate::auto_check::runtime::settings_changed(&app);
+    state::publish(&app);
+    Ok(state.overview())
+}
+
+/// Receives only plain local findings from the Harper worker.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn complete_auto_check(app: AppHandle, token: u64, text: String, suggestions: Vec<crate::api::Suggestion>) {
+    crate::auto_check::runtime::complete_local_check(&app, token, text, suggestions);
+}
+
 /// Manual check of the automatic checking: uses `text` as the field's text.
 #[cfg(debug_assertions)]
 #[tauri::command]

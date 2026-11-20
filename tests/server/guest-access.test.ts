@@ -7,10 +7,14 @@ vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersM
 import { GET as availabilityRoute, POST as guestRoute } from "@/app/api/access/guest/route";
 import { POST as desktopGuestRoute } from "@/app/api/access/guest/desktop/route";
 import { guestClientIpHash, createGuestSession } from "@/server/auth/guest";
-import { getSessionCookieName, SESSION_TTL_SECONDS } from "@/server/auth/sessions";
+import { findLearnerBySessionToken, getSessionCookieName, SESSION_TTL_SECONDS } from "@/server/auth/sessions";
 import { getConfig } from "@/server/config";
-import { RateLimitedError } from "@/server/errors";
+import { getQuotaUsage, reserve } from "@/server/budget";
+import { learnerStatus } from "@/server/auth/status";
+import { errorResponse } from "@/server/http";
+import { QuotaExceededError, RateLimitedError } from "@/server/errors";
 import { getDb } from "@/server/db";
+import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { fetchMock, installApp, session } from "./helpers/app";
 
 installApp();
@@ -55,16 +59,37 @@ async function withEnv<T>(values: Record<string, string | undefined>, run: () =>
   }
 }
 
+function localGuestConfig() {
+  const config = getConfig();
+  return {
+    ...config,
+    localGuestAccess: true,
+    publicUrl: "http://127.0.0.1:4174",
+    turnstile: { ...config.turnstile, siteKey: undefined, secretKey: undefined },
+  };
+}
+
+function cleanupGuestLearners() {
+  const db = getDb();
+  const guestLearners = "SELECT id FROM learners WHERE quota_profile IN ('guest', 'local')";
+  db.prepare(`DELETE FROM budget_dispatches WHERE reservation_id IN (
+    SELECT id FROM usage_reservations WHERE learner_id IN (${guestLearners})
+  )`).run();
+  db.prepare(`DELETE FROM usage_reservations WHERE learner_id IN (${guestLearners})`).run();
+  db.prepare(`DELETE FROM sessions WHERE learner_id IN (${guestLearners})`).run();
+  db.prepare("DELETE FROM guest_enrollments").run();
+  db.prepare(`DELETE FROM learners WHERE quota_profile IN ('guest', 'local')`).run();
+}
+
 describe("guest access", () => {
   beforeEach(() => {
     session.cookie = undefined;
-    getDb().prepare("DELETE FROM sessions WHERE learner_id IN (SELECT id FROM learners WHERE quota_profile = 'guest')").run();
-    getDb().prepare("DELETE FROM guest_enrollments").run();
-    getDb().prepare("DELETE FROM learners WHERE quota_profile = 'guest'").run();
+    cleanupGuestLearners();
   });
 
   afterEach(() => {
     session.cookie = undefined;
+    cleanupGuestLearners();
   });
 
   it("reports availability without creating a learner on GET", async () => {
@@ -100,6 +125,89 @@ describe("guest access", () => {
     expect(getDb().prepare("SELECT id, ip_hash FROM guest_enrollments WHERE id = ?").get(body.learner.id))
       .toMatchObject({ id: body.learner.id });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("gives loopback-only local guests the 150-call detect allowance", () => {
+    const config = localGuestConfig();
+    const local = createGuestSession("local-profile-test", { config, now: new Date("2026-11-04T12:00:00.000Z") });
+
+    expect(local.learner.quotaProfile).toBe("local");
+    expect(getDb().prepare("SELECT quota_profile FROM learners WHERE id = ?").get(local.learner.id))
+      .toEqual({ quota_profile: "local" });
+    expect(getQuotaUsage(local.learner, { config, now: new Date("2026-11-04T12:00:00.000Z") }).detect)
+      .toEqual({ used: 0, limit: 150 });
+    expect(getQuotaUsage(local.learner, { config, now: new Date("2026-11-04T12:00:00.000Z") }).asrSeconds)
+      .toEqual({ used: 0, limit: 300 });
+    expect(learnerStatus(local.learner, { config, now: new Date("2026-11-04T12:00:00.000Z") }).checkQuota)
+      .toEqual({ used: 0, limit: 150 });
+    expect(config.dailyBudgetMicros).toBe(5_000_000);
+  });
+
+  it("uses the same 150-call detect quota for status and the exhausted message", async () => {
+    const config = localGuestConfig();
+    const now = new Date("2026-11-04T12:00:00.000Z");
+    const local = createGuestSession("local-status-quota-test", { config, now });
+    for (let used = 0; used < 150; used += 1) {
+      reserve({
+        learnerId: local.learner.id,
+        kind: "detect",
+        requestId: `local-detect-${used}`,
+        units: 1,
+        maxCostMicros: 0,
+      }, { config, now });
+    }
+
+    const quota = getQuotaUsage(local.learner, { config, now }).detect;
+    expect(quota).toEqual({ used: 150, limit: 150 });
+    expect(learnerStatus(local.learner, { config, now }).checkQuota).toEqual(quota);
+
+    let quotaError: unknown;
+    try {
+      reserve({
+        learnerId: local.learner.id,
+        kind: "detect",
+        requestId: "local-detect-over-limit",
+        units: 1,
+        maxCostMicros: 0,
+      }, { config, now });
+    } catch (error) {
+      quotaError = error;
+    }
+    expect(quotaError).toBeInstanceOf(QuotaExceededError);
+    const response = await errorResponse(quotaError);
+    const body = ApiError.parse(await response.json());
+    expect(response.status).toBe(429);
+    expect(body.error.message).toBe(TODAY_FREE_CHECKS_USED_UP);
+    expect(body.error.message).not.toContain("try again in a moment");
+    expect(config.dailyBudgetMicros).toBe(5_000_000);
+  });
+
+  it("updates existing guest sessions only while local guest access is active", async () => {
+    const guest = createGuestSession("existing-profile-test", {
+      config: { ...getConfig(), localGuestAccess: false },
+      now: new Date("2026-11-04T12:00:00.000Z"),
+    });
+    expect(guest.learner.quotaProfile).toBe("guest");
+
+    const local = await withEnv({
+      GLOSS_LOCAL_GUEST_ACCESS: "true",
+      GLOSSY_PUBLIC_URL: "http://127.0.0.1:4174",
+      TURNSTILE_SITE_KEY: undefined,
+      TURNSTILE_SECRET_KEY: undefined,
+    }, async () => findLearnerBySessionToken(guest.sessionToken));
+    expect(local?.quotaProfile).toBe("local");
+    expect(getDb().prepare("SELECT quota_profile FROM learners WHERE id = ?").get(guest.learner.id))
+      .toEqual({ quota_profile: "local" });
+
+    const remote = await withEnv({
+      GLOSS_LOCAL_GUEST_ACCESS: "true",
+      GLOSSY_PUBLIC_URL: "https://example.com",
+      TURNSTILE_SITE_KEY: undefined,
+      TURNSTILE_SECRET_KEY: undefined,
+    }, async () => findLearnerBySessionToken(guest.sessionToken));
+    expect(remote?.quotaProfile).toBe("guest");
+    expect(getDb().prepare("SELECT quota_profile FROM learners WHERE id = ?").get(guest.learner.id))
+      .toEqual({ quota_profile: "guest" });
   });
 
   it("returns the same learner on an authenticated repeat POST", async () => {
@@ -243,9 +351,12 @@ describe("guest access", () => {
 describe("desktop guest access", () => {
   beforeEach(() => {
     session.cookie = undefined;
-    getDb().prepare("DELETE FROM sessions WHERE learner_id IN (SELECT id FROM learners WHERE quota_profile = 'guest')").run();
-    getDb().prepare("DELETE FROM guest_enrollments").run();
-    getDb().prepare("DELETE FROM learners WHERE quota_profile = 'guest'").run();
+    cleanupGuestLearners();
+  });
+
+  afterEach(() => {
+    session.cookie = undefined;
+    cleanupGuestLearners();
   });
 
   const desktopRequest = (ip?: string) => new Request("http://localhost:3000/api/access/guest/desktop", {
@@ -393,9 +504,12 @@ describe("guest access without Turnstile in production", () => {
 
   beforeEach(() => {
     session.cookie = undefined;
-    getDb().prepare("DELETE FROM sessions WHERE learner_id IN (SELECT id FROM learners WHERE quota_profile = 'guest')").run();
-    getDb().prepare("DELETE FROM guest_enrollments").run();
-    getDb().prepare("DELETE FROM learners WHERE quota_profile = 'guest'").run();
+    cleanupGuestLearners();
+  });
+
+  afterEach(() => {
+    session.cookie = undefined;
+    cleanupGuestLearners();
   });
 
   it.each(loopbackCases)("keeps production guest access closed on loopback $name when forwarded values claim a local peer", async ({ origin, host }) => {

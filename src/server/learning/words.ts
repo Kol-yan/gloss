@@ -317,7 +317,7 @@ export function listWords(
     const meaning = item.expression.meaning.trim() || starter?.definition || "";
     words.push({
       word: {
-        expression: { ...item.expression, meaning },
+        expression: { ...item.expression, meaning, ipa: item.expression.ipa || starter?.pronunciation || null },
         reason: wordReason({ learnerId: learner.id, text: item.expression.text, normalized,
           source: row?.source ?? "saved", status, band: row?.band ?? starter?.band ?? null,
           savedFamiliarity: item.expression.familiarity, acceptedUses: acceptedUses.get(normalized) ?? 0, progress: row }),
@@ -355,7 +355,7 @@ export function listWords(
           id: row.expression_id,
           text: row.text,
           meaning,
-          ipa: null,
+          ipa: starter?.pronunciation ?? null,
           familiarity: familiarityForStatus(status),
         },
         entries: [],

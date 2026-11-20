@@ -516,6 +516,62 @@ label {
   outline-offset: 2px;
 }
 
+/* Settings: the programs where gloss is off. */
+
+.settings .disabled-programs {
+  display: grid;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.settings .disabled-programs-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.settings .disabled-programs-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  min-width: 0;
+  padding-top: 0.45rem;
+  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+}
+
+.settings .disabled-programs-name {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.settings .disabled-programs-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.settings .disabled-programs-form label {
+  grid-column: 1 / -1;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.settings .disabled-programs-form button {
+  justify-self: end;
+}
+
+.settings button.disabled-programs-current {
+  justify-self: start;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
 /* Badge: a small gloss tile with the number of fixes. */
 
 .badge {

@@ -50,6 +50,11 @@ impl Platform for MacPlatform {
         Some(FocusedApp { pid: app.processIdentifier() })
     }
 
+    fn app_name(&self, app: FocusedApp) -> Option<String> {
+        NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid)
+            .and_then(|running| running.localizedName().map(|name| name.to_string()))
+    }
+
     fn app_presentation(&self, app: FocusedApp) -> AppPresentation {
         let Some(running) = NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid) else {
             return AppPresentation::default();
@@ -157,6 +162,7 @@ impl Platform for MacPlatform {
         if !field.editable {
             return false;
         }
+        crate::writing::suppress_program_write(field.token);
         // SAFETY: the element is the one read for this field.
         let written = unsafe { write_field(field, text) };
         if written {
@@ -186,6 +192,11 @@ impl Platform for MacPlatform {
     }
 
     fn send_edit_key(&self, key: EditKey) -> Result<(), PlatformError> {
+        if matches!(key, EditKey::Paste)
+            && let Some(field) = self.focused_text_field()
+        {
+            crate::writing::suppress_program_write(field.token);
+        }
         let code = match key {
             EditKey::Copy => KEY_C,
             EditKey::Paste => KEY_V,
@@ -294,17 +305,31 @@ unsafe fn text_subtree(element: CFRetained<AXUIElement>) -> CFRetained<AXUIEleme
         else {
             return element;
         };
+        let mut secure_child = None;
         // SAFETY: the index stays inside the array the value came from.
         for index in 0..children.count() {
             let raw = children.value_at_index(index);
             let Some(pointer) = NonNull::new(raw.cast_mut()) else { continue };
             let item = CFRetained::retain(pointer.cast::<CFType>());
             let Ok(child) = item.downcast::<AXUIElement>() else { continue };
-            if copy_attribute(&child, "AXValue").or_else(|| copy_attribute(&child, "AXStringValue")).is_some() {
+            let role = copy_attribute(&child, "AXRole").and_then(|value| value.downcast::<CFString>().ok());
+            let role = role.map(|role| role.to_string()).unwrap_or_default();
+            let subrole = copy_attribute(&child, "AXSubrole")
+                .and_then(|value| value.downcast::<CFString>().ok())
+                .map(|subrole| subrole.to_string());
+            if is_secure_field(&role, subrole.as_deref()) {
+                secure_child = Some(child);
+                continue;
+            }
+            let has_text_value = read_value_if_safe(&role, subrole.as_deref(), || {
+                copy_attribute(&child, "AXValue").or_else(|| copy_attribute(&child, "AXStringValue"))
+            })
+            .is_some();
+            if has_text_value {
                 return child;
             }
         }
-        element
+        secure_child.unwrap_or(element)
     }
 }
 
@@ -374,13 +399,15 @@ unsafe fn read_field(element: CFRetained<AXUIElement>) -> Option<TextField> {
         let role = copy_attribute(&element, "AXRole").and_then(|value| value.downcast::<CFString>().ok());
         let role = role.map(|role| role.to_string()).unwrap_or_default();
         // Secure fields never expose their text; leave them alone.
-        if role.contains("Secure") || is_secure(&element) {
-            return None;
-        }
-        let value = copy_attribute(&element, "AXValue")
-            .or_else(|| copy_attribute(&element, "AXStringValue"))
+        let subrole = copy_attribute(&element, "AXSubrole")
             .and_then(|value| value.downcast::<CFString>().ok())
-            .map(|value| value.to_string())?;
+            .map(|subrole| subrole.to_string());
+        let value = read_value_if_safe(&role, subrole.as_deref(), || {
+            copy_attribute(&element, "AXValue")
+                .or_else(|| copy_attribute(&element, "AXStringValue"))
+                .and_then(|value| value.downcast::<CFString>().ok())
+                .map(|value| value.to_string())
+        })?;
         let selection = copy_attribute(&element, "AXSelectedTextRange")
             .and_then(|value| value.downcast::<AXValue>().ok())
             .and_then(|value| ax_range(&value))
@@ -418,15 +445,17 @@ unsafe fn is_true(element: &AXUIElement, name: &'static str) -> bool {
     }
 }
 
-unsafe fn is_secure(element: &AXUIElement) -> bool {
-    // A password field reports its role as AXTextField but refuses AXValue;
-    // the subrole "AXSecureTextField" is the documented marker.
-    unsafe {
-        copy_attribute(element, "AXSubrole")
-            .and_then(|value| value.downcast::<CFString>().ok())
-            .map(|subrole| subrole.to_string() == "AXSecureTextField")
-            .unwrap_or(false)
+fn read_value_if_safe<T>(role: &str, subrole: Option<&str>, read: impl FnOnce() -> Option<T>) -> Option<T> {
+    // A password field reports its role or secure subrole before AXValue is
+    // requested. Tests use this gate to prove its reader is never called.
+    if is_secure_field(role, subrole) {
+        return None;
     }
+    read()
+}
+
+fn is_secure_field(role: &str, subrole: Option<&str>) -> bool {
+    role.contains("Secure") || subrole == Some("AXSecureTextField")
 }
 
 // SAFETY: the out pointers are plain C structs of the requested type.
@@ -563,6 +592,17 @@ impl Clipboard for MacClipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secure_field_never_calls_the_value_reader() {
+        let mut read = false;
+        let value = read_value_if_safe("AXTextField", Some("AXSecureTextField"), || {
+            read = true;
+            Some("password")
+        });
+        assert_eq!(value, None);
+        assert!(!read);
+    }
 
     fn application(pid: i32) -> CFRetained<AXUIElement> {
         // SAFETY: creating an AX proxy does not read another app or require

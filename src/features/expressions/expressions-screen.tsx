@@ -25,6 +25,23 @@ const KIND_LABEL: Record<HistoryEntryKind, string> = {
 // Active is reached only through independent use over time. The sentence keeps the rule readable without a score.
 export const ACTIVE_RULE = "A word becomes active after you use it on your own twice, at least three days apart.";
 
+function normalizedWords(value: string): string {
+  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/gu, " ");
+}
+
+export function isMyWordsExample(example: string | null | undefined, expression: string): example is string {
+  const text = example?.trim() ?? "";
+  const target = normalizedWords(expression);
+  return Boolean(text && target && !/_{2,}/.test(text) && /[.!?]["')\]]?\s*$/.test(text) &&
+    ` ${normalizedWords(text)} `.includes(` ${target} `));
+}
+
+export function MyWordsExample({ example, expression }: { example?: string | null; expression: string }) {
+  return isMyWordsExample(example, expression)
+    ? <span className="italic">{example}</span>
+    : "Not available yet.";
+}
+
 type StateFilter = WordStatus | "all";
 type SortOrder = WordsQuery["sort"];
 
@@ -165,7 +182,7 @@ export function ExpressionsScreen({
                       aria-expanded={rowExpanded}
                       aria-controls={detailsId}
                       onClick={() => setExpanded(rowExpanded ? null : { id: expression.id, queryKey })}
-                      className="flex w-full min-w-0 items-center justify-between gap-3 rounded-chip py-0.5 text-left"
+                      className="flex w-full min-w-0 flex-col items-start gap-1 rounded-chip py-0.5 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-3"
                     >
                       <span className="min-w-0 [overflow-wrap:anywhere] text-lg font-semibold leading-snug">{expression.text}</span>
                       <span className="shrink-0 rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
@@ -202,7 +219,7 @@ export function ExpressionsScreen({
                     <TranslationDetail translation={item.translation} />
                     <div className="min-w-0 sm:col-span-2">
                       <Detail label="Example">
-                        {item.example ? <span className="italic">{item.example}</span> : "Not available yet."}
+                        <MyWordsExample example={item.example} expression={expression.text} />
                       </Detail>
                     </div>
                     {item.nextPracticeLabel ? (

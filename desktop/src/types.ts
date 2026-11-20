@@ -14,6 +14,7 @@ export interface Settings {
   dictationShortcut: string;
   dictationMaxDurationMinutes: 5 | 15 | 30;
   checkAsYouType: boolean;
+  disabledPrograms: string[];
 }
 
 export interface Account {
@@ -60,7 +61,7 @@ export type PanelAction = "openSettings" | "grantAccessibility" | "openMicrophon
 export type PanelView =
   | { phase: "idle" }
   | { phase: "checking"; preview: string }
-  | { phase: "ready"; text: string; suggestions: Suggestion[]; quota: QuotaState }
+  | { phase: "ready"; text: string; suggestions: Suggestion[]; quota: QuotaState | null }
   | { phase: "notice"; title: string; detail: string; action: PanelAction | null };
 
 export function remaining(quota: QuotaState | null): number | null {

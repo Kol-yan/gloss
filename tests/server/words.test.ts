@@ -11,6 +11,7 @@ import {
 import { normalizeWord } from "@/server/learning/priority/intake";
 import { practiceTranslationCacheKey } from "@/server/practice/translations";
 import { newId } from "@/server/ids";
+import { starterSet } from "@/server/learning/starter";
 import { db, installApp, login, seedExpression, session } from "./helpers/app";
 
 installApp();
@@ -121,6 +122,7 @@ describe("GET /api/words", () => {
     expect(texts).toContain(edge.text);
     const edgeWord = body.words.find((word) => word.expression.text === edge.text);
     expect(edgeWord).toMatchObject({ status: "ready", source: "word_check", expressionId: null });
+    expect(edgeWord?.expression.ipa).toBe(starterSet().byText.get(normalizeWord(edge.text))?.pronunciation ?? null);
     expect(edgeWord?.reason).toBe("You know this word but have not used it on your own yet.");
     const saved = body.words.find((word) => word.expression.text === "resolve");
     expect(saved).toMatchObject({ source: "saved" });
@@ -148,6 +150,7 @@ describe("GET /api/words", () => {
     expect(matches[0]).toMatchObject({ source: "word_check" });
     expect(matches[0].expression.meaning).toBe("saved meaning");
     expect(matches[0].expressionId).toBeTruthy();
+    expect(matches[0].expression.ipa).toBe(starterSet().byText.get(normalizeWord(target.text))?.pronunciation ?? null);
   });
 
   it("returns a cached language-specific practice translation and example", async () => {

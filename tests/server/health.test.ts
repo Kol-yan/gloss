@@ -66,6 +66,8 @@ describe("GET /api/health", () => {
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
         "0029_provider_keys.sql",
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
     ]);
   });
 

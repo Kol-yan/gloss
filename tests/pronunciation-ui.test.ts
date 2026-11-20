@@ -27,8 +27,10 @@ describe("vocabulary pronunciation surfaces", () => {
   it("does not invent IPA when it is missing or invalid", () => {
     const missing = renderToStaticMarkup(createElement(VocabularyPronunciation, { text: WORD }));
     expect(missing).toContain(`Pronounce ${WORD}`);
-    expect(missing).toContain("IPA unavailable");
+    expect(missing).not.toMatch(/IPA\s+unavailable/i);
     expect(missing).not.toContain("IPA:");
+    const phraseWithoutIpa = renderToStaticMarkup(createElement(VocabularyPronunciation, { text: "push back", allowPhrase: true }));
+    expect(phraseWithoutIpa).toBe("");
     const invalid = renderToStaticMarkup(createElement(VocabularyPronunciation, { text: WORD, ipa: "A pronunciation explanation" }));
     expect(invalid).not.toContain("A pronunciation explanation");
     expect(invalid).not.toContain("IPA:");

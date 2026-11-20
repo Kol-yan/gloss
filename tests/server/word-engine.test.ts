@@ -106,13 +106,29 @@ describe("word engine migrations", () => {
       const words = wordsOfTheDay(learner, { db, now: new Date("2026-11-01T09:00:00.000Z") });
       const wordId = words.ownWords.find((word) => word.text === "bottleneck")?.id;
       expect(wordId).toBeTruthy();
+      // Write the row the way the pre-0026 runtime did: no journal columns and
+      // no program kind yet. The later migration must keep it intact.
+      db.prepare(`INSERT INTO word_use_events (id, learner_id, word_id, kind, document_id, created_at)
+        VALUES (?, ?, ?, 'independent_writing', ?, ?)`)
+        .run(crypto.randomUUID(), learnerId, wordId!, crypto.randomUUID(), "2026-11-01T09:00:00.000Z");
+
+      expect(migrate(db, source)).toEqual([
+        "0026_spoken_word_use.sql",
+        "0027_learning_event_journal.sql",
+        "0028_model_preferences.sql",
+        "0029_provider_keys.sql",
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
+      ]);
+      expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ?").all(learnerId)).toEqual([
+        { kind: "independent_writing" },
+      ]);
       recordOwnUse(learner, { documentId: crypto.randomUUID(), wordIds: [wordId!] }, {
         db,
         now: new Date("2026-11-01T09:00:00.000Z"),
       });
-
-      expect(migrate(db, source)).toEqual(["0026_spoken_word_use.sql", "0027_learning_event_journal.sql", "0028_model_preferences.sql", "0029_provider_keys.sql"]);
       expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ?").all(learnerId)).toEqual([
+        { kind: "independent_writing" },
         { kind: "independent_writing" },
       ]);
       expect(recordDictationWordUses(learner, {
@@ -124,6 +140,7 @@ describe("word engine migrations", () => {
       ]);
       expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ? ORDER BY kind").all(learnerId)).toEqual([
         { kind: "independent_speaking" },
+        { kind: "independent_writing" },
         { kind: "independent_writing" },
       ]);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -196,6 +213,8 @@ describe("word engine migrations", () => {
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
         "0029_provider_keys.sql",
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
       ]);
       expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toMatchObject(before as object);
       expect(db.prepare("SELECT source_sentence FROM expressions WHERE id = 'expression'").get())
@@ -270,6 +289,8 @@ describe("word engine migrations", () => {
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
         "0029_provider_keys.sql",
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
       ]);
       const picked = pickSessionWords("old", 8, { db, now: NOW });
       expect(picked.some((word) => word.expressionId === "expression")).toBe(false);

@@ -1,8 +1,9 @@
-import { containsPhrase } from "./text";
+import { containsPhrase, normalizeForMatch } from "./text";
 
 export interface PracticeHintData {
   expression: string;
   answer?: string | null;
+  acceptedAnswers?: string[] | null;
   meaning: string;
   origin: string | null;
   morphology: string | null;
@@ -19,8 +20,58 @@ function redactPhrase(value: string, phrase: string, replacement: string): strin
 }
 
 function forbiddenPhrases(data: PracticeHintData): string[] {
-  return [...new Set([data.expression, data.answer ?? ""].map((item) => item.trim()).filter(Boolean))]
+  return [...new Set([
+    data.expression,
+    data.answer ?? "",
+    ...(data.acceptedAnswers ?? []),
+    ...[data.expression, data.answer ?? "", ...(data.acceptedAnswers ?? [])]
+      .flatMap((value) => value.split(/\s+/).filter(Boolean)),
+    data.translation ?? "",
+  ].map((item) => item.trim()).filter(Boolean))]
     .sort((left, right) => right.length - left.length);
+}
+
+function forbiddenStems(data: PracticeHintData): string[] {
+  const words = [data.expression, data.answer ?? "", ...(data.acceptedAnswers ?? [])]
+    .flatMap((value) => value.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  const stems = new Set<string>();
+  for (const word of words) {
+    const letters = Array.from(word);
+    for (let start = 0; start < letters.length - 3; start += 1) {
+      for (let end = start + 4; end <= letters.length; end += 1) {
+        stems.add(letters.slice(start, end).join(""));
+      }
+    }
+  }
+  return [...stems].sort((left, right) => right.length - left.length);
+}
+
+function meaningIsAnswer(data: PracticeHintData): boolean {
+  const answer = data.answer?.trim();
+  const meaning = data.meaning.trim();
+  return Boolean(answer && meaning && normalizeForMatch(answer) === normalizeForMatch(meaning));
+}
+
+function meaningAnswerIsDisclosed(value: string, data: PracticeHintData): boolean {
+  return meaningIsAnswer(data) && /\b(?:meaning|means)\b/i.test(value);
+}
+
+function redactStems(value: string, data: PracticeHintData): string {
+  const stems = forbiddenStems(data);
+  if (!stems.length) return value;
+  return value.replace(/[\p{L}\p{N}]+/gu, (word) =>
+    stems.some((stem) => word.toLocaleLowerCase().includes(stem)) ? "___" : word);
+}
+
+function containsForbiddenStem(value: string, data: PracticeHintData): boolean {
+  const stems = forbiddenStems(data);
+  return value.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+    .some((word) => stems.some((stem) => word.includes(stem)));
+}
+
+export function practiceHintLeaks(value: string, data: PracticeHintData): boolean {
+  return meaningAnswerIsDisclosed(value, data) ||
+    forbiddenPhrases(data).some((phrase) => containsPhrase(value, phrase)) || containsForbiddenStem(value, data);
 }
 
 function redactForAnswer(value: string, data: PracticeHintData): string {
@@ -32,9 +83,8 @@ function redactForAnswer(value: string, data: PracticeHintData): string {
 }
 
 function safe(value: string, data: PracticeHintData): string | null {
-  const forbidden = forbiddenPhrases(data);
-  const clean = redactForAnswer(value.replace(/\s+/g, " ").trim(), data).slice(0, 200);
-  if (clean && forbidden.every((phrase) => !containsPhrase(clean, phrase))) return clean;
+  const clean = redactStems(redactForAnswer(value.replace(/\s+/g, " ").trim(), data), data).slice(0, 200);
+  if (clean && !practiceHintLeaks(clean, data)) return clean;
   return null;
 }
 
@@ -64,11 +114,6 @@ export function buildPracticeHintSteps(data: PracticeHintData): string[] {
   }).filter(Boolean);
   const confusables = data.confusables.map((item) => item.trim()).filter((item) => item &&
     !forbiddenPhrases(data).some((phrase) => containsPhrase(item, phrase)));
-  const meaning = data.translation?.trim() || data.meaning.trim();
-  const answer = data.answer?.trim() ?? "";
-  // For meaning recognition the answer is the meaning itself; echoing it back
-  // would be a step without a hint.
-  const meaningRepeatsAnswer = Boolean(answer && (meaning === answer || containsPhrase(meaning, answer)));
   const steps: string[] = [];
   const addStep = (candidate: string) => {
     const hint = safe(candidate, data);
@@ -81,26 +126,23 @@ export function buildPracticeHintSteps(data: PracticeHintData): string[] {
   if (!structural && !phrases.length && confusables.length) {
     addStep(`Compare with: ${confusables.slice(0, 2).join("; ")}`);
   }
-  // Keep the translated meaning as the final hint whenever it exists; when it
-  // does not, the learner sees the English meaning in the same final step.
-  if (meaning && !meaningRepeatsAnswer) addStep(`Meaning: ${meaning}`);
   return steps.slice(0, 3);
 }
 
 export function buildStuckPracticeNote(data: PracticeHintData): string {
   const fallback = "This word has been challenging. Try focusing on how it is used in context.";
   if (data.origin?.trim()) {
-    return safe(`This word has been challenging. Try its origin: ${data.origin}.`, data) ?? fallback;
+    return safe(`This word has been challenging. Try its origin: ${data.origin}.`, data) ?? safe(fallback, data) ?? "";
   }
   if (data.morphology?.trim()) {
-    return safe(`This word has been challenging. Look at its structure: ${data.morphology}.`, data) ?? fallback;
+    return safe(`This word has been challenging. Look at its structure: ${data.morphology}.`, data) ?? safe(fallback, data) ?? "";
   }
   const confusable = data.confusables.find((item) => item.trim() && !containsPhrase(item, data.expression));
   if (confusable) {
-    return safe(`This word has been challenging. Compare it with “${confusable}”.`, data) ?? fallback;
+    return safe(`This word has been challenging. Compare it with “${confusable}”.`, data) ?? safe(fallback, data) ?? "";
   }
   if (data.collocations.length) {
-    return safe(`This word has been challenging. A common phrase is ${data.collocations[0]}.`, data) ?? fallback;
+    return safe(`This word has been challenging. A common phrase is ${data.collocations[0]}.`, data) ?? safe(fallback, data) ?? "";
   }
-  return fallback;
+  return safe(fallback, data) ?? "";
 }

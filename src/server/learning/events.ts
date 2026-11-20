@@ -54,19 +54,21 @@ const level = z.enum(["A2", "B1", "B2", "C1"]);
 const answer = z.enum(["use", "know_unused", "not_sure", "new"]);
 const reaction = z.enum(["already_know", "too_easy", "not_relevant", "too_hard"]);
 const source = z.enum(["saved", "starter", "word_check", "added"]);
+const programKind = z.enum(["browser", "mail", "chat", "documents", "other"]);
 const status = z.enum(["learning", "ready", "active", "hidden"]);
 const band = z.enum(["core", "common", "uncommon", "rare"]).nullable();
 
 const payloadSchemas = {
   evidence: z.object({
     sourceEventId: textId,
-    evidenceKind: z.enum(["assisted_use", "written_attempt", "spoken_attempt", "independent_writing", "independent_speaking"]),
+    evidenceKind: z.enum(["assisted_use", "written_attempt", "spoken_attempt", "independent_writing", "independent_speaking", "own_word_wrong"]),
     attemptId: nullableTextId.optional(),
     verdict: z.enum(["used_well", "almost", "not_yet"]).nullable().optional(),
     cue: z.enum(["shown", "hidden"]).nullable().optional(),
     hintUsed: flag.optional(),
     transcriptEdited: flag.optional(),
     documentId: nullableTextId.optional(),
+    programKind: programKind.nullable().optional(),
   }).strict(),
   own_use: z.object({
     sourceEventId: textId,
@@ -78,6 +80,7 @@ const payloadSchemas = {
     hintUsed: flag.optional(),
     transcriptEdited: flag.optional(),
     documentId: nullableTextId,
+    programKind: programKind.nullable().optional(),
   }).strict(),
   practice_answer: z.object({
     sourceEventId: textId,

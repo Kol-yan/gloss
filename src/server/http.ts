@@ -2,6 +2,7 @@
 // a learner; provider details and stack traces never reach them.
 import { unstable_rethrow } from "next/navigation";
 import type { ApiError, ApiErrorCode } from "@/shared/contracts";
+import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { BodyTooLargeError } from "./bounded-body";
 import {
   AiDisabledError,
@@ -40,7 +41,7 @@ const MESSAGES: Record<ApiErrorCode, string> = {
   not_found: "We could not find that.",
   invalid_request: "That request was not valid.",
   conflict: "That changed in the meantime. Please try again.",
-  quota_exceeded: "Today's free demo is used up. Add your own OpenRouter key in Settings to keep going.",
+  quota_exceeded: TODAY_FREE_CHECKS_USED_UP,
   rate_limited: "Please wait a moment before trying again.",
   budget_exhausted: "The free demo is used up. Add your own OpenRouter key in Settings to keep going.",
   ai_disabled: "Cloud checking is switched off right now. Local checking still works.",
@@ -81,7 +82,11 @@ export function requestBodyErrorResponse(error: unknown): Response {
 export function errorResponse(error: unknown): Response {
   if (error instanceof BodyTooLargeError) return requestBodyTooLargeResponse();
   if (error instanceof UnauthorizedError) return jsonError("unauthorized");
-  if (error instanceof QuotaExceededError) return jsonError("quota_exceeded");
+  if (error instanceof QuotaExceededError) {
+    return error.kind === "asrSeconds"
+      ? jsonError("quota_exceeded", 429, "Today's audio allowance is used up.")
+      : jsonError("quota_exceeded");
+  }
   if (error instanceof RateLimitedError) return jsonError("rate_limited");
   if (error instanceof BudgetExhaustedError) return jsonError("budget_exhausted");
   if (error instanceof AiDisabledError) return jsonError("ai_disabled");

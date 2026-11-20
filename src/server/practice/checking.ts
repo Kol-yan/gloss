@@ -15,13 +15,17 @@ export function checkPracticeAnswer(input: {
   answer: string;
   expected: string;
   options?: string[];
+  acceptedAnswers?: string[];
   dontKnow?: boolean;
 }): { correct: boolean; normalizedAnswer: string; typoDistance: number } {
   const normalizedAnswer = normalizePracticeAnswer(input.answer);
   const normalizedExpected = normalizePracticeAnswer(input.expected);
+  const acceptedAnswers = input.acceptedAnswers?.map(normalizePracticeAnswer).filter(Boolean);
   const expectedLength = Array.from(normalizedExpected).length;
   const typoLimit = expectedLength < 10 ? 1 : 2;
-  const typoDistance = boundedDamerauLevenshtein(normalizedAnswer, normalizedExpected, typoLimit);
+  const typoDistance = (acceptedAnswers?.length ? acceptedAnswers : [normalizedExpected])
+    .reduce((closest, candidate) => Math.min(closest,
+      boundedDamerauLevenshtein(normalizedAnswer, candidate, typoLimit)), typoLimit + 1);
   const nonEmpty = normalizedAnswer.length > 0;
 
   if (input.options) {
@@ -29,6 +33,14 @@ export function checkPracticeAnswer(input: {
     const isOption = options.includes(normalizedAnswer);
     return {
       correct: nonEmpty && !input.dontKnow && isOption && normalizedAnswer === normalizedExpected,
+      normalizedAnswer,
+      typoDistance,
+    };
+  }
+
+  if (acceptedAnswers?.length) {
+    return {
+      correct: nonEmpty && !input.dontKnow && acceptedAnswers.includes(normalizedAnswer),
       normalizedAnswer,
       typoDistance,
     };

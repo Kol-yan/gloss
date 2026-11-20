@@ -25,6 +25,7 @@ export type PoolExercise = {
   sentence: string;
   prompt: string;
   options: string[] | null;
+  acceptedAnswers?: string[] | null;
   answer: string;
   hint: string;
   example: string;
@@ -74,12 +75,13 @@ export const PRACTICE_POOL_JSON_SCHEMA = {
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["rung", "sentence", "prompt", "options", "answer", "hint", "example"],
+          required: ["rung", "sentence", "prompt", "options", "acceptedAnswers", "answer", "hint", "example"],
           properties: {
             rung: { type: "integer", enum: [1, 2, 3, 4] },
             sentence: { type: "string" },
             prompt: { type: "string" },
             options: { anyOf: [{ type: "array", minItems: 4, maxItems: 4, items: { type: "string" } }, { type: "null" }] },
+            acceptedAnswers: { anyOf: [{ type: "array", minItems: 0, maxItems: 4, items: { type: "string", minLength: 1, maxLength: 120 } }, { type: "null" }] },
             answer: { type: "string" },
             hint: { type: "string" },
             example: { type: "string" },
@@ -97,13 +99,14 @@ Rung 1: sentence contains the target expression itself (no gap), asks the learne
 Rung 2: sentence and prompt describe a situation without the target; prompt asks which expression fits; options are four distinct expressions including the exact target; answer is the exact target.
 Rung 3: sentence has exactly one ___ gap and no other target; prompt asks which expression fills the gap; options are four distinct expressions including the exact target; answer is the exact target.
 For rungs 2 and 3, use distractors that are clearly wrong in the exact sentence. Do not use synonyms, near-synonyms, or any alternative that could also complete the context. Grammatical shape may match, but meaning must not. For rung 1, keep all meanings similar in length and structure while making only one meaning fit. If a rung 3 blank follows "a" or "an", all four options must fit that article equally well.
-Rung 4: sentence and prompt describe a situation where the learner would use it, without revealing the target; options is null; answer is the exact target.
-Also provide wordData: a short factual origin note and word-structure note without repeating the target expression, part of speech, up to eight natural collocations, up to eight known confusable expressions, and a translation only when known from supplied data; use empty strings or empty arrays when information is unavailable. Never invent etymology or confusables. Hints must not reveal the target. Always put the exact target expression, as supplied, in the answer of rungs 2, 3 and 4. Use unique natural sentences across all eight exercises. Keep every field concise: send an empty string rather than null, never markdown. Return only the requested JSON.`;
+Rung 4: sentence and prompt describe a situation where the learner would use it, without revealing the target; options is null; answer is the exact target. acceptedAnswers is an exhaustive list of one to four distinct words or expressions that correctly answer this exact prompt and sentence, including the target. Keep the situation specific enough that the list is complete; never omit a reasonable alternative. If no small, clear list can be made, leave acceptedAnswers empty so the task is rejected.
+For rungs 1 through 3, acceptedAnswers is null.
+Also provide wordData: a short factual origin note and word-structure note without repeating the target expression, part of speech, up to eight natural collocations, up to eight known confusable expressions, and a translation only when known from supplied data; use empty strings or empty arrays when information is unavailable. Never invent etymology or confusables. Hints must not reveal the target. Always put the exact target expression, as supplied, in the answer of rungs 2, 3 and 4. Each example must be a complete English sentence containing the exact target expression. Use unique natural sentences across all eight exercises. Keep every field concise: send an empty string rather than null, never markdown. Return only the requested JSON.`;
 
 function clean(value: string): string { return value.replace(/[<>]/g, "").replace(/\s+/g, " ").trim(); }
 
-function showableExample(value: string): boolean {
-  return Boolean(value.trim()) && !/_{2,}/.test(value);
+function showableExample(value: string, expression: string): boolean {
+  return Boolean(value.trim()) && !/_{2,}/.test(value) && containsPhrase(value, expression) && /[.!?]["')\]]?\s*$/.test(value);
 }
 
 export function shuffleChoiceOptions<T extends { options: string[] | null; answer: string }>(exercise: T): T {
@@ -159,7 +162,7 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
   const rung = value.rung;
-  const keys = ["rung", "sentence", "prompt", "options", "answer", "hint", "example"];
+  const keys = ["rung", "sentence", "prompt", "options", "acceptedAnswers", "answer", "hint", "example"];
   if (Object.keys(value).some((key) => !keys.includes(key)) || keys.some((key) => !(key in value)) ||
     typeof rung !== "number" || !Number.isInteger(rung) || ![1, 2, 3, 4].includes(rung) ||
     !["sentence", "prompt", "answer", "hint", "example"].every((k) => typeof value[k] === "string" || value[k] === null)) return null;
@@ -173,6 +176,10 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
   const options = Array.isArray(rawOptions) && rawOptions.every((x) => typeof x === "string")
     ? rawOptions.map((x) => clean(x)) : rawOptions === null ? null : undefined;
   if (options === undefined) return null;
+  const acceptedAnswers = value.acceptedAnswers === null ? null
+    : Array.isArray(value.acceptedAnswers) && value.acceptedAnswers.every((x) => typeof x === "string")
+      ? value.acceptedAnswers.map((x) => clean(x)) : undefined;
+  if (acceptedAnswers === undefined) return null;
   const exercise: GeneratedExercise = {
     rung: Number(rung) as 1 | 2 | 3 | 4,
     sentence: clean(value.sentence as string),
@@ -181,8 +188,9 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
     hint: clean(value.hint as string),
     // The example sentence lives on the practice card, not in the exercise,
     // so a model that leaves it out does not lose the item.
-    example: [clean(value.example as string), clean(value.sentence as string)].find(showableExample) ?? "",
+    example: [clean(value.example as string), clean(value.sentence as string)].find((candidate) => showableExample(candidate, expression)) ?? "",
     options: Number(rung) === 4 ? null : options,
+    acceptedAnswers,
   };
   exercise.answer = readAnswer(exercise, expression, meaning);
   const normalizedTarget = normalizeForMatch(expression);
@@ -204,9 +212,15 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
       containsPhrase(exercise.sentence.replace("___", ""), expression) || containsPhrase(exercise.prompt, expression) ||
       normalizeForMatch(exercise.answer) !== normalizedTarget || !articleDoesNotReveal(exercise.sentence, exercise.options, exercise.answer)) return null;
   } else {
-    if (exercise.options !== null || normalizeForMatch(exercise.answer) !== normalizedTarget ||
+    const accepted = exercise.acceptedAnswers;
+    if (exercise.options !== null || !accepted || accepted.length < 1 || accepted.length > 4 ||
+      accepted.some((item) => !item || item.length > 120) ||
+      new Set(accepted.map(normalizeForMatch)).size !== accepted.length ||
+      !accepted.some((item) => normalizeForMatch(item) === normalizedTarget) ||
+      normalizeForMatch(exercise.answer) !== normalizedTarget ||
       [exercise.sentence, exercise.prompt, exercise.hint].some((s) => containsPhrase(s, expression))) return null;
   }
+  if (exercise.rung !== 4 && exercise.acceptedAnswers !== null) return null;
   if (exercise.options) {
     if (new Set(exercise.options.map(normalizeForMatch)).size !== 4) return null;
     if (exercise.options.filter((option) => normalizeForMatch(option) === normalizeForMatch(exercise.answer)).length !== 1) return null;
@@ -267,10 +281,13 @@ export function isUsableRound(exercises: readonly GeneratedExercise[]): boolean 
 }
 
 function rowExercise(row: Record<string, unknown>): PoolExercise {
+  const rung = Number(row.rung) as PoolExercise["rung"];
+  const storedChoices = row.options_json === null ? null : JSON.parse(String(row.options_json)) as string[];
   return {
-    id: String(row.id), expressionId: String(row.expression_id), rung: Number(row.rung) as PoolExercise["rung"],
+    id: String(row.id), expressionId: String(row.expression_id), rung,
     sentence: String(row.sentence), prompt: String(row.prompt),
-    options: row.options_json === null ? null : JSON.parse(String(row.options_json)) as string[],
+    options: rung === 4 ? null : storedChoices,
+    acceptedAnswers: rung === 4 ? storedChoices : null,
     answer: String(row.answer), hint: String(row.hint), example: String(row.example),
   };
 }
@@ -386,7 +403,8 @@ export async function takePoolExercise(
           (id, learner_id, expression_id, rung, sentence, sentence_hash, prompt, options_json, answer, hint, example, created_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(newId(), learnerId, expressionId, item.rung, item.sentence, hash, item.prompt,
-            item.options === null ? null : JSON.stringify(item.options), item.answer, item.hint, item.example, now.toISOString());
+            item.rung === 4 ? JSON.stringify(item.acceptedAnswers ?? []) : item.options === null ? null : JSON.stringify(item.options),
+            item.answer, item.hint, item.example, now.toISOString());
       }
       tx.prepare(`INSERT INTO practice_word_data
         (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json, confusables_json, translation, source, updated_at)

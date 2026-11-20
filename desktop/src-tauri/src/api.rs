@@ -92,6 +92,46 @@ pub struct DictationWordUse {
     pub use_count: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnWord {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WordsTodayResponse {
+    pub own_words: Vec<OwnWord>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WritingEventKind {
+    IndependentWriting,
+    AssistedUse,
+    OwnWordWrong,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramKind {
+    Browser,
+    Mail,
+    Chat,
+    Documents,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WritingEvent {
+    pub word_id: String,
+    pub kind: WritingEventKind,
+    pub day: String,
+    pub program_kind: ProgramKind,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpeechStreamAudioEncoding {
     #[serde(rename = "PCM_16KHZ")]
@@ -447,6 +487,35 @@ impl Client {
             .await
             .map_err(|_| ApiError::Network)?;
         parse(response).await
+    }
+
+    /// Returns the authenticated learner's own-word matching list. The
+    /// desktop matcher keeps this list local and sends only matched word IDs.
+    pub async fn own_words(&self, session: &Session) -> ApiResult<Vec<OwnWord>> {
+        let response = self
+            .http
+            .get(session.url("api/words/today")?)
+            .header(COOKIE, session.cookie()?)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        parse::<WordsTodayResponse>(response).await.map(|result| result.own_words)
+    }
+
+    /// Sends identity-only writing evidence. Field text and document names
+    /// never cross this boundary.
+    pub async fn record_writing_events(&self, session: &Session, events: &[WritingEvent]) -> ApiResult<()> {
+        let response = self
+            .http
+            .post(session.url("api/expressions/writing")?)
+            .header(COOKIE, session.cookie()?)
+            .json(&serde_json::json!({ "events": events }))
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        parse::<serde_json::Value>(response).await.map(|_| ())
     }
 
     /// One request to the settings routes of the server. Only `/api/ai-settings`
@@ -1537,7 +1606,14 @@ mod tests {
     fn the_settings_page_reaches_only_settings_routes() {
         assert!(ai_settings_path_allowed("/api/ai-settings"));
         assert!(ai_settings_path_allowed("/api/ai-settings/keys/groq/test"));
-        for bad in ["/api/me", "/api/ai-settings/../me", "/api/ai-settings//x", "/api/ai-settingsx", "api/ai-settings", "/api/ai-settings?x=1"] {
+        for bad in [
+            "/api/me",
+            "/api/ai-settings/../me",
+            "/api/ai-settings//x",
+            "/api/ai-settingsx",
+            "api/ai-settings",
+            "/api/ai-settings?x=1",
+        ] {
             assert!(!ai_settings_path_allowed(bad), "{bad}");
         }
     }

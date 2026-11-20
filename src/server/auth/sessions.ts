@@ -1,4 +1,4 @@
-import { QuotaProfileNameSchema, type QuotaProfileName } from "../config";
+import { getConfig, isLocalGuestAccessActive, QuotaProfileNameSchema, type QuotaProfileName } from "../config";
 import type { ServerDeps } from "../deps";
 import { getDb, immediate } from "../db";
 import { UnauthorizedError } from "../errors";
@@ -35,7 +35,8 @@ export function findLearnerBySessionToken(
   deps: ServerDeps = {},
 ): Learner | null {
   if (!looksLikeToken(token)) return null;
-  const row = (deps.db ?? getDb())
+  const db = deps.db ?? getDb();
+  const row = db
     .prepare(
       `SELECT l.id, l.display_name, l.quota_profile, l.funding_source, l.translation_language
        FROM sessions s JOIN learners l ON l.id = s.learner_id
@@ -43,10 +44,19 @@ export function findLearnerBySessionToken(
     )
     .get(hashToken(token), (deps.now ?? new Date()).toISOString());
   if (!row) return null;
+  let quotaProfile = QuotaProfileNameSchema.parse(row.quota_profile);
+  if (quotaProfile === "guest" || quotaProfile === "local") {
+    const localProfile = isLocalGuestAccessActive(getConfig()) ? "local" : "guest";
+    if (quotaProfile !== localProfile) {
+      db.prepare("UPDATE learners SET quota_profile = ? WHERE id = ? AND quota_profile = ?")
+        .run(localProfile, String(row.id), quotaProfile);
+      quotaProfile = localProfile;
+    }
+  }
   return {
     id: String(row.id),
     displayName: String(row.display_name),
-    quotaProfile: QuotaProfileNameSchema.parse(row.quota_profile),
+    quotaProfile,
     fundingSource: row.funding_source === "byok" ? "byok" : "hosted",
     translationLanguage: typeof row.translation_language === "string" ? row.translation_language : null,
   };

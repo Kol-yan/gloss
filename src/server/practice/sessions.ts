@@ -37,7 +37,7 @@ import { checkPracticeAnswer, normalizePracticeAnswer } from "./checking";
 import { sentenceHash, takePoolExercise, type PoolExercise } from "./exercise-pool";
 import { practiceExercisePassesQuality } from "@/server/practice/quality-check";
 import { ensurePracticeTranslation, getCachedPracticeTranslation, learnerTranslationLanguage } from "@/server/practice/translations";
-import { buildPracticeHintSteps, buildStuckPracticeNote } from "./hints";
+import { buildPracticeHintSteps, buildStuckPracticeNote, practiceHintLeaks } from "./hints";
 import {
   arrangeLesson, OWN_SENTENCE_TASK_TYPE, ownSentenceCapacity, planLesson, readLessonWordsOfTheDay,
 } from "./composition";
@@ -103,6 +103,7 @@ interface StoredExercise extends PoolExercise {
   hintSteps: string[];
   teachingNote: string | null;
   answerMode: "choice" | "typed" | "output";
+  isFallback: boolean;
 }
 
 function ensurePracticeWordData(db: DatabaseSync, learnerId: string, expressionId: string, entry: StarterEntry | null, now: string): void {
@@ -189,7 +190,7 @@ export function preparePracticeSession(
 
     const current = tx.prepare("SELECT quota_profile, funding_source FROM learners WHERE id = ? AND deleted_at IS NULL").get(learner.id);
     if (!current) throw new UnauthorizedError();
-    if (current.quota_profile === "guest" && current.funding_source === "hosted") {
+    if ((current.quota_profile === "guest" || current.quota_profile === "local") && current.funding_source === "hosted") {
       const { start, end } = utcDayBounds(nowDate);
       const used = Number(tx.prepare(
         "SELECT COUNT(*) AS n FROM practice_sessions WHERE learner_id = ? AND created_at >= ? AND created_at < ?",
@@ -217,13 +218,12 @@ export function preparePracticeSession(
       if (expression) {
         const curated = starterEntry(word.text) ?? null;
         const savedMeaning = String(expression.meaning).trim();
-        return [{ word, meaning: savedMeaning || curated?.definition || "", ipa: sanitizeIpa(expression.ipa, word.text), curated }];
+        return [{ word, meaning: savedMeaning || curated?.definition || "", ipa: sanitizeIpa(expression.ipa || curated?.pronunciation, word.text), curated }];
       }
       const curated = starterEntry(word.text);
       if (!curated) return [];
-      // Starter entries carry definitions but no IPA data, so keep that
-      // distinction visible instead of inventing pronunciation metadata.
-      return [{ word, meaning: curated.definition, ipa: null, curated }];
+      // Curated starter data remains the source for words without a saved IPA.
+      return [{ word, meaning: curated.definition, ipa: sanitizeIpa(curated.pronunciation, word.text), curated }];
     });
     let freshOrdinal = 0;
     const variationOffset = createHash("sha256").update(sessionId).digest()[0] % 3;
@@ -485,6 +485,7 @@ export async function continuePracticePreparation(
           stored = validateAndStoreExercise({
             exercise: fallbackExercise(String(claim.expression_id), String(claim.word_text), String(claim.meaning), taskType),
             taskType,
+            isFallback: true,
             word: String(claim.word_text),
             meaning: String(claim.meaning),
             reason: String(claim.why),
@@ -612,7 +613,10 @@ export function getPracticeHint(
       `UPDATE practice_session_items SET hint_used = 1, hint_level = ?
        WHERE id = ? AND learner_id = ? AND session_id = ? AND status = 'issued'`,
     ).run(level, exerciseId, learnerId, sessionId);
-    return { exerciseId, level, hint, nextAvailable: level < count };
+    const translation = level === 1 && exercise.taskType === "meaning_to_word"
+      ? readPracticeWordData(tx, learnerId, item.expression_id, item.word_text, item.meaning).translation
+      : null;
+    return { exerciseId, level, hint, translation, nextAvailable: level < count };
   }, db);
 }
 
@@ -837,6 +841,7 @@ export function submitPracticeAnswer(
       answer,
       expected: exercise.answer,
       options: exercise.options ?? undefined,
+      acceptedAnswers: exercise.taskType === "meaning_to_word" ? exercise.acceptedAnswers ?? undefined : undefined,
       dontKnow,
     });
     const now = deps.now ?? new Date();
@@ -880,14 +885,16 @@ export function submitPracticeAnswer(
         aiVerdict: "unavailable",
       }, { db: tx, now });
     }
-    const answerExample = safePracticeExample(aiEvaluation?.suggestedRewrite, exercise.example);
+    const answerExample = safePracticeExample(aiEvaluation?.suggestedRewrite, exercise.example, String(item.word_text));
     const answerView = PracticeSessionAnswerView.parse({
       exerciseId: input.exerciseId,
       reason: String(item.why),
       taskType: exercise.taskType,
       correct,
       aiVerdict: aiEvaluation?.verdict ?? null,
-      feedback: aiEvaluation?.feedback ?? null,
+      feedback: aiEvaluation?.feedback ?? (exercise.answerMode === "typed" && !correct && !dontKnow
+        ? "That does not match this task. Review the meaning and try another hint next time."
+        : null),
       checklist: aiEvaluation?.checklist ?? [],
       word: String(item.word_text),
       isNew,
@@ -1163,8 +1170,8 @@ function taskTypeForPoolRung(rung: PoolExercise["rung"]): PracticeTaskType {
   return "meaning_to_word";
 }
 
-function fallbackTaskType(rejected: PracticeTaskType): PracticeTaskType {
-  return rejected === "meaning_to_word" ? "define_in_own_words" : "meaning_to_word";
+function fallbackTaskType(_rejected: PracticeTaskType): PracticeTaskType {
+  return "define_in_own_words";
 }
 
 function fallbackExercise(expressionId: string, target: string, meaning: string, taskType: PracticeTaskType): PoolExercise {
@@ -1175,16 +1182,18 @@ function fallbackExercise(expressionId: string, target: string, meaning: string,
     sentence: "",
     prompt: taskType === "define_in_own_words" ? taskInstruction(taskType, target) : meaning,
     options: null,
+    acceptedAnswers: null,
     answer: target,
     hint: "",
     example: "",
   };
 }
 
-function safePracticeExample(candidate: string | null | undefined, fallback: string | null | undefined): string {
+function safePracticeExample(candidate: string | null | undefined, fallback: string | null | undefined, target: string): string {
   for (const value of [candidate, fallback]) {
-    const example = value?.trim() ?? "";
-    if (example && !/_{2,}/.test(example)) return example;
+    let example = value?.trim() ?? "";
+    if ((example.match(/___/g) ?? []).length === 1) example = example.replace("___", target);
+    if (example && example.length <= 320 && !/_{2,}/.test(example) && containsPhrase(example, target) && /[.!?][\"')\]]?\s*$/.test(example)) return example;
   }
   return "";
 }
@@ -1226,6 +1235,7 @@ function findMarkedExpression(sentence: string, word: string): { start: number; 
 function validateAndStoreExercise(input: {
   exercise: PoolExercise;
   taskType: PracticeTaskType;
+  isFallback?: boolean;
   word: string;
   meaning: string;
   reason: string;
@@ -1246,7 +1256,11 @@ function validateAndStoreExercise(input: {
     answer = word;
     prompt = "Complete the common phrase.";
   } else if (taskType === "meaning_to_word") {
-    prompt = data.translation?.trim() || meaning;
+    if (!exercise.acceptedAnswers?.length || !exercise.acceptedAnswers.some((value) => containsPhrase(value, word))) {
+      throw new Error("typed meaning task needs a validated accepted answer list");
+    }
+    prompt = meaning;
+    sentence = "";
     answer = word;
   } else if (taskType === "context_recall") {
     prompt = taskInstruction(taskType, word);
@@ -1267,25 +1281,29 @@ function validateAndStoreExercise(input: {
   }
   if (taskAnswerMode(taskType) !== "choice") options = null;
   const storedRung = taskType === "example_completion" ? 4 : rung;
+  const acceptedAnswers = taskType === "meaning_to_word" ? exercise.acceptedAnswers ?? null : null;
   if (["definition_match", "collocation_fill", "meaning_to_word", "context_recall", "example_completion"].includes(taskType) &&
     containsWord(`${sentence} ${prompt}`, word)) throw new Error("hidden exercise leaked target");
-  const hintSteps = buildPracticeHintSteps({
+  const hintData = {
     expression: word,
     answer,
+    acceptedAnswers,
     meaning,
     origin: data.origin,
     morphology: data.morphology,
     collocations: data.collocations,
     confusables: data.confusables,
     translation: data.translation,
-  });
-  if (hintSteps.some((hint) => containsWord(hint, word) || containsPhrase(hint, answer))) {
+  };
+  const hintSteps = buildPracticeHintSteps(hintData);
+  if (taskType === "meaning_to_word" && data.translation && hintSteps.length === 0) hintSteps.push("");
+  if (hintSteps.some((hint) => practiceHintLeaks(hint, hintData))) {
     throw new Error("hint revealed answer");
   }
   const markedExpression = taskType === "meaning_recognition" ? findMarkedExpression(sentence, word) : null;
   const instruction = taskInstruction(taskType, word);
   const teachingNote = input.stuck
-    ? buildStuckPracticeNote({ expression: word, meaning, ...data })
+    ? buildStuckPracticeNote(hintData)
     : null;
   const publicExercise = PracticeSessionExercise.parse({
     exerciseId: newId(),
@@ -1293,6 +1311,7 @@ function validateAndStoreExercise(input: {
     rung: storedRung,
     taskType,
     answerMode: taskAnswerMode(taskType),
+    isFallback: input.isFallback ?? false,
     sentence,
     prompt,
     instruction,
@@ -1306,6 +1325,7 @@ function validateAndStoreExercise(input: {
   });
   return {
     ...exercise,
+    acceptedAnswers,
     expressionId: exercise.expressionId,
     rung: storedRung,
     taskType,
@@ -1318,6 +1338,7 @@ function validateAndStoreExercise(input: {
     markedExpression,
     teachingNote,
     answerMode: publicExercise.answerMode,
+    isFallback: publicExercise.isFallback ?? false,
   };
 }
 
@@ -1331,6 +1352,7 @@ function publicExercise(item: ItemRow, db: DatabaseSync) {
     rung: exercise.rung,
     taskType: exercise.taskType,
     answerMode: exercise.answerMode,
+    isFallback: exercise.isFallback,
     sentence: exercise.sentence,
     prompt: exercise.prompt,
     instruction: exercise.instruction,
@@ -1338,7 +1360,13 @@ function publicExercise(item: ItemRow, db: DatabaseSync) {
     options: exercise.options,
     hintLevel,
     hintStepCount: exercise.hintSteps.length,
-    hintBlocks: exercise.hintSteps.slice(0, hintLevel).map((text, index) => ({ level: index + 1, text })),
+    hintBlocks: exercise.hintSteps.slice(0, hintLevel).map((text, index) => ({
+      level: index + 1,
+      text,
+      ...(exercise.taskType === "meaning_to_word" && index === 0
+        ? { translation: readPracticeWordData(db, item.learner_id, item.expression_id, item.word_text, item.meaning).translation }
+        : {}),
+    })),
     familiarityQuestion: choice.familiarityQuestion,
     familiarity: choice.familiarity,
     teachingNote: exercise.teachingNote,
@@ -1377,33 +1405,54 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
   const raw = JSON.parse(item.exercise_json) as Partial<StoredExercise>;
   const rung = Math.min(4, Number(raw.rung)) as 1 | 2 | 3 | 4;
   const rawTaskType = raw.taskType ?? (raw.rung ? taskTypeForPoolRung(rung) : item.task_type);
-  const taskType = isPracticeTaskType(String(rawTaskType)) ? String(rawTaskType) as PracticeTaskType : "meaning_recognition";
+  let taskType = isPracticeTaskType(String(rawTaskType)) ? String(rawTaskType) as PracticeTaskType : "meaning_recognition";
   const expression = String(item.word_text);
   const meaning = String(item.meaning);
-  const answer = typeof raw.answer === "string" && raw.answer.trim()
+  let answer = typeof raw.answer === "string" && raw.answer.trim()
     ? raw.answer
     : taskType === "meaning_recognition" ? meaning : expression;
+  const acceptedAnswers = Array.isArray(raw.acceptedAnswers) && raw.acceptedAnswers.every((value) => typeof value === "string")
+    ? raw.acceptedAnswers as string[] : null;
+  let sentence = String(raw.sentence ?? "");
+  let prompt = String(raw.prompt ?? "");
+  let instruction = String(raw.instruction ?? taskInstruction(taskType, expression));
+  let isFallback = raw.isFallback === true;
+  if (taskType === "meaning_to_word" && (!acceptedAnswers?.length || !acceptedAnswers.some((value) => containsPhrase(value, expression)))) {
+    taskType = fallbackTaskType(taskType);
+    isFallback = true;
+    answer = expression;
+    sentence = "";
+    prompt = taskInstruction(taskType, expression);
+    instruction = prompt;
+  }
+  const trustedWordData = readPracticeWordData(db, item.learner_id, item.expression_id, expression, meaning);
   const hintData = {
     expression,
     answer,
+    acceptedAnswers: taskType === "meaning_to_word" ? acceptedAnswers : null,
     meaning,
-    ...readPracticeWordData(db, item.learner_id, item.expression_id, expression, meaning),
+    ...trustedWordData,
   };
   // Hints are rebuilt from trusted word data so old persisted placeholder
   // steps cannot survive a reload.
   const hintSteps = buildPracticeHintSteps(hintData);
+  if (taskType === "meaning_to_word" && trustedWordData.translation && hintSteps.length === 0) hintSteps.push("");
   return {
     ...(raw as StoredExercise),
     expressionId: String(raw.expressionId ?? item.expression_id),
     rung,
     taskType,
-    instruction: String(raw.instruction ?? taskInstruction(taskType, String(item.word_text))),
+    sentence,
+    prompt,
+    acceptedAnswers: taskType === "meaning_to_word" ? acceptedAnswers : null,
+    instruction,
     markedExpression: raw.markedExpression ?? null,
     hintSteps,
-    example: safePracticeExample(raw.example, raw.sentence),
+    example: safePracticeExample(raw.example, raw.sentence, expression),
     teachingNote: raw.teachingNote ?? null,
-    answerMode: raw.answerMode ?? taskAnswerMode(taskType),
+    answerMode: taskAnswerMode(taskType),
     options: taskAnswerMode(taskType) === "choice" ? raw.options ?? null : null,
+    isFallback,
   };
 }
 

@@ -42,6 +42,7 @@ export interface WordCheckEntryView {
   level: CefrLevel;
   definition: string;
   example: string;
+  ipa: string | null;
   answer: WordCheckAnswer | null;
 }
 
@@ -311,7 +312,7 @@ function asAnswer(value: string | null): WordCheckAnswer | null {
 }
 
 function toView(id: string, entry: StarterEntry, answer: WordCheckAnswer | null): WordCheckEntryView {
-  return { id, text: entry.text, level: entry.level, definition: entry.definition, example: entry.example, answer };
+  return { id, text: entry.text, level: entry.level, definition: entry.definition, example: entry.example, ipa: entry.pronunciation ?? null, answer };
 }
 
 // The round this learner was served today, in the order it was served.

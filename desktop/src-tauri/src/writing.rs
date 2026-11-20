@@ -1,0 +1,891 @@
+//! Local matching for writing evidence. Only learned-word IDs and bounded
+//! event metadata leave the app; observed field text stays in memory here.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tauri::{AppHandle, Manager};
+
+use crate::api::{OwnWord, ProgramKind, Suggestion, SuggestionCategory, WritingEvent, WritingEventKind};
+use crate::state::{self, AppState, lock};
+
+pub const PASTE_THRESHOLD_UTF16: usize = 12;
+const WORD_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+const PROGRAM_WRITE_SUPPRESSION: Duration = Duration::from_millis(1500);
+const MAX_EVENTS_PER_REQUEST: usize = 50;
+
+#[derive(Default)]
+pub(crate) struct OwnWordCache {
+    origin: Option<String>,
+    fetched_at: Option<Instant>,
+    words: Vec<OwnWord>,
+    loading: bool,
+}
+
+impl OwnWordCache {
+    fn begin_refresh(&mut self, origin: &str) -> bool {
+        if self.origin.as_deref() != Some(origin) {
+            self.origin = Some(origin.to_owned());
+            self.fetched_at = None;
+            self.words.clear();
+            self.loading = false;
+        }
+        if self.loading || self.fetched_at.is_some_and(|at| at.elapsed() < WORD_CACHE_TTL) {
+            return false;
+        }
+        self.loading = true;
+        true
+    }
+
+    fn replace(&mut self, origin: String, words: Vec<OwnWord>) {
+        self.origin = Some(origin);
+        self.fetched_at = Some(Instant::now());
+        self.words = words;
+        self.loading = false;
+    }
+
+    fn failed(&mut self) {
+        self.loading = false;
+    }
+
+    fn fresh(&self, origin: &str) -> Option<Vec<OwnWord>> {
+        (self.origin.as_deref() == Some(origin) && self.fetched_at.is_some_and(|at| at.elapsed() < WORD_CACHE_TTL))
+            .then(|| self.words.clone())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ChangeObservation {
+    before: String,
+    after: String,
+    changed_range: (usize, usize),
+    program: ProgramKind,
+}
+
+static OBSERVATIONS: LazyLock<Mutex<HashMap<u64, ChangeObservation>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static SUPPRESSED_WRITES: LazyLock<Mutex<HashMap<u64, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn clear_observations() {
+    lock(&OBSERVATIONS).clear();
+}
+
+/// Starts a bounded refresh before an edit is likely to need the dictionary.
+pub fn refresh_words(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let origin = state.origin();
+    if !lock(&state.own_words).begin_refresh(&origin) {
+        return;
+    }
+    let app = app.clone();
+    thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let Some(session) = tauri::async_runtime::block_on(state::working_session(&state)) else {
+            lock(&state.own_words).failed();
+            return;
+        };
+        match tauri::async_runtime::block_on(state.client.own_words(&session)) {
+            Ok(words) => lock(&state.own_words).replace(session.server.origin().ascii_serialization(), words),
+            Err(_) => lock(&state.own_words).failed(),
+        }
+    });
+}
+
+/// Marks a gloss write or paste so its Accessibility value notification cannot
+/// be mistaken for text the learner typed independently.
+pub fn suppress_program_write(token: u64) {
+    lock(&SUPPRESSED_WRITES).insert(token, Instant::now() + PROGRAM_WRITE_SUPPRESSION);
+    lock(&OBSERVATIONS).remove(&token);
+}
+
+/// Called only after an Accessibility value change in an enabled app.
+pub fn observe_text_change(token: u64, before: &str, after: &str, program_name: &str, disabled_programs: &[String]) {
+    let now = Instant::now();
+    let suppressed = {
+        let mut writes = lock(&SUPPRESSED_WRITES);
+        match writes.remove(&token) {
+            Some(until) if until >= now => true,
+            _ => false,
+        }
+    };
+    if suppressed || crate::settings::program_is_disabled(program_name, disabled_programs) {
+        lock(&OBSERVATIONS).remove(&token);
+        return;
+    }
+
+    let before = crate::text::normalize(before);
+    let after = crate::text::normalize(after);
+    let Some((inserted_start, inserted_end, inserted)) = changed_text(&before, &after) else {
+        lock(&OBSERVATIONS).remove(&token);
+        return;
+    };
+    if inserted.is_empty()
+        || crate::text::utf16_len(inserted) > PASTE_THRESHOLD_UTF16
+        || !is_english_text(&after)
+        || !has_only_ascii_letters(inserted)
+    {
+        lock(&OBSERVATIONS).remove(&token);
+        return;
+    }
+    lock(&OBSERVATIONS).insert(
+        token,
+        ChangeObservation {
+            before,
+            after,
+            changed_range: (inserted_start, inserted_end),
+            program: program_kind(program_name),
+        },
+    );
+}
+
+/// Completes an observed typing change after the local checker has returned.
+/// A spelling error targeting one of the learner's words is recorded as an
+/// error event instead of as independent correct use.
+pub fn complete_local_check(app: &AppHandle, token: u64, text: &str, suggestions: &[Suggestion]) {
+    let Some(observation) = lock(&OBSERVATIONS).remove(&token) else { return };
+    if observation.after != text {
+        return;
+    }
+    let Some(words) = cached_words(app) else {
+        refresh_words(app);
+        return;
+    };
+    let events = events_for_change(
+        &observation.before,
+        &observation.after,
+        observation.changed_range,
+        suggestions,
+        &words,
+        observation.program,
+        utc_day(),
+    );
+    send_events(app, events);
+}
+
+/// Records learned words in a correction only after gloss successfully writes
+/// or pastes the accepted correction.
+pub fn record_assisted(app: &AppHandle, replacements: &[String], program_name: &str) {
+    let Some(words) = cached_words(app) else {
+        refresh_words(app);
+        return;
+    };
+    let events = events_for_assisted(replacements, &words, program_kind(program_name), utc_day());
+    send_events(app, events);
+}
+
+fn cached_words(app: &AppHandle) -> Option<Vec<OwnWord>> {
+    let state = app.state::<AppState>();
+    let origin = state.origin();
+    lock(&state.own_words).fresh(&origin)
+}
+
+fn send_events(app: &AppHandle, events: Vec<WritingEvent>) {
+    if events.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let Some(session) = tauri::async_runtime::block_on(state::working_session(&state)) else {
+            return;
+        };
+        for batch in events.chunks(MAX_EVENTS_PER_REQUEST) {
+            let _ = tauri::async_runtime::block_on(state.client.record_writing_events(&session, batch));
+        }
+    });
+}
+
+fn program_kind(name: &str) -> ProgramKind {
+    let name = name.to_ascii_lowercase();
+    if ["safari", "chrome", "firefox", "edge", "brave", "arc", "opera", "vivaldi", "dia"]
+        .iter()
+        .any(|app| name.contains(app))
+    {
+        ProgramKind::Browser
+    } else if ["mail", "outlook", "thunderbird", "mimestream", "spark mail"].iter().any(|app| name.contains(app)) {
+        ProgramKind::Mail
+    } else if ["messages", "slack", "teams", "discord", "telegram", "whatsapp", "signal", "wechat", "zoom"]
+        .iter()
+        .any(|app| name.contains(app))
+    {
+        ProgramKind::Chat
+    } else if ["word", "pages", "notion", "obsidian", "textedit", "libreoffice", "notes"]
+        .iter()
+        .any(|app| name.contains(app))
+    {
+        ProgramKind::Documents
+    } else {
+        ProgramKind::Other
+    }
+}
+
+fn events_for_change(
+    before: &str,
+    after: &str,
+    changed_range: (usize, usize),
+    suggestions: &[Suggestion],
+    words: &[OwnWord],
+    program: ProgramKind,
+    day: String,
+) -> Vec<WritingEvent> {
+    let Some((start, end, inserted)) = changed_text(before, after) else {
+        return Vec::new();
+    };
+    if inserted.is_empty()
+        || crate::text::utf16_len(inserted) > PASTE_THRESHOLD_UTF16
+        || (start, end) != changed_range
+        || !has_only_ascii_letters(before)
+        || !is_english_text(after)
+        || !has_only_ascii_letters(inserted)
+    {
+        return Vec::new();
+    }
+    let previous = matched_word_ids(before, words);
+    let current = matched_word_ids(after, words);
+    let newly_written: HashSet<String> = current.difference(&previous).cloned().collect();
+
+    let mut mistaken = HashSet::new();
+    for suggestion in suggestions {
+        if suggestion.category != SuggestionCategory::Error
+            || suggestion.start >= changed_range.1
+            || changed_range.0 >= suggestion.end
+            || !has_only_ascii_letters(&suggestion.replacement)
+        {
+            continue;
+        }
+        mistaken.extend(matched_word_ids(&suggestion.replacement, words));
+    }
+    if newly_written.is_empty() && mistaken.is_empty() {
+        return Vec::new();
+    }
+
+    let mut events = Vec::new();
+    for word_id in newly_written.union(&mistaken) {
+        let kind = if mistaken.contains(word_id) {
+            WritingEventKind::OwnWordWrong
+        } else {
+            WritingEventKind::IndependentWriting
+        };
+        events.push(WritingEvent { word_id: word_id.clone(), kind, day: day.clone(), program_kind: program });
+    }
+    events.sort_by(|left, right| left.word_id.cmp(&right.word_id));
+    events
+}
+
+fn events_for_assisted(
+    replacements: &[String],
+    words: &[OwnWord],
+    program: ProgramKind,
+    day: String,
+) -> Vec<WritingEvent> {
+    let mut ids = HashSet::new();
+    for replacement in replacements {
+        if has_only_ascii_letters(replacement) {
+            ids.extend(matched_word_ids(replacement, words));
+        }
+    }
+    let mut events: Vec<_> = ids
+        .into_iter()
+        .map(|word_id| WritingEvent {
+            word_id,
+            kind: WritingEventKind::AssistedUse,
+            day: day.clone(),
+            program_kind: program,
+        })
+        .collect();
+    events.sort_by(|left, right| left.word_id.cmp(&right.word_id));
+    events
+}
+
+fn changed_text<'a>(before: &str, after: &'a str) -> Option<(usize, usize, &'a str)> {
+    if before == after {
+        return None;
+    }
+    let before_chars: Vec<char> = before.chars().collect();
+    let after_chars: Vec<char> = after.chars().collect();
+    let mut prefix = 0;
+    while prefix < before_chars.len() && prefix < after_chars.len() && before_chars[prefix] == after_chars[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < before_chars.len().saturating_sub(prefix)
+        && suffix < after_chars.len().saturating_sub(prefix)
+        && before_chars[before_chars.len() - 1 - suffix] == after_chars[after_chars.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let start = after.char_indices().nth(prefix).map(|(byte, _)| byte).unwrap_or(after.len());
+    let end_char = after_chars.len().saturating_sub(suffix);
+    let end = after.char_indices().nth(end_char).map(|(byte, _)| byte).unwrap_or(after.len());
+    Some((crate::text::utf16_len(&after[..start]), crate::text::utf16_len(&after[..end]), &after[start..end]))
+}
+
+const STRONG_ENGLISH_ANCHORS: &[&str] = &[
+    "the",
+    "you",
+    "with",
+    "that",
+    "this",
+    "these",
+    "those",
+    "your",
+    "our",
+    "their",
+    "there",
+    "here",
+    "what",
+    "when",
+    "where",
+    "who",
+    "why",
+    "how",
+    "have",
+    "has",
+    "had",
+    "been",
+    "from",
+    "but",
+    "and",
+    "of",
+    "we",
+    "they",
+    "i",
+    "it",
+    "is",
+    "were",
+    "not",
+    "does",
+    "did",
+    "my",
+    "his",
+    "her",
+    "don't",
+    "doesn't",
+    "didn't",
+    "can't",
+    "won't",
+    "isn't",
+    "aren't",
+    "wasn't",
+    "weren't",
+    "i'm",
+    "i've",
+    "i'll",
+    "i'd",
+    "you're",
+    "it's",
+    "that's",
+    "there's",
+    "we're",
+    "they're",
+    "let's",
+    "couldn't",
+    "wouldn't",
+    "shouldn't",
+];
+
+const COMMON_ENGLISH_WORDS: &[&str] = &[
+    "a",
+    "an",
+    "me",
+    "he",
+    "she",
+    "for",
+    "to",
+    "as",
+    "at",
+    "by",
+    "on",
+    "or",
+    "so",
+    "if",
+    "no",
+    "yes",
+    "okay",
+    "please",
+    "thank",
+    "thanks",
+    "hello",
+    "good",
+    "morning",
+    "afternoon",
+    "evening",
+    "meeting",
+    "need",
+    "needs",
+    "want",
+    "move",
+    "moved",
+    "moving",
+    "friday",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "saturday",
+    "sunday",
+    "today",
+    "tomorrow",
+    "time",
+    "day",
+    "week",
+    "work",
+    "plan",
+    "great",
+    "idea",
+    "really",
+    "just",
+    "would",
+    "could",
+    "should",
+    "will",
+    "can",
+    "get",
+    "got",
+    "make",
+    "made",
+    "go",
+    "going",
+    "went",
+    "come",
+    "came",
+    "see",
+    "know",
+    "think",
+    "like",
+    "about",
+    "after",
+    "before",
+    "now",
+    "then",
+    "because",
+    "very",
+];
+
+const SPANISH_STOP_WORDS: &[&str] = &["el", "la", "los", "las", "un", "una", "unos", "unas", "del", "al", "que"];
+
+/// Fails closed unless the surrounding field has distinct English evidence.
+/// Short ambiguous text and clear Spanish forms lose a learning event rather
+/// than crediting another language.
+fn is_english_text(text: &str) -> bool {
+    if !has_only_ascii_letters(text) {
+        return false;
+    }
+    let tokens = language_tokens(text);
+    if tokens.len() < 2 {
+        return false;
+    }
+    if has_spanish_evidence(&tokens) {
+        return false;
+    }
+    let anchors: HashSet<&str> =
+        tokens.iter().filter(|token| STRONG_ENGLISH_ANCHORS.contains(&token.as_str())).map(String::as_str).collect();
+    let common = tokens
+        .iter()
+        .filter(|token| {
+            STRONG_ENGLISH_ANCHORS.contains(&token.as_str()) || COMMON_ENGLISH_WORDS.contains(&token.as_str())
+        })
+        .count();
+    if tokens.len() <= 3 {
+        return tokens.iter().any(|token| token != "i" && STRONG_ENGLISH_ANCHORS.contains(&token.as_str()))
+            && common == tokens.len();
+    }
+    anchors.len() >= 2 && common * 5 >= tokens.len() * 2
+}
+
+fn has_spanish_evidence(tokens: &[String]) -> bool {
+    let stop_words: HashSet<&str> =
+        tokens.iter().map(String::as_str).filter(|token| SPANISH_STOP_WORDS.contains(token)).collect();
+    let participles: HashSet<&str> =
+        tokens.iter().map(String::as_str).filter(|token| is_spanish_verb_form(token)).collect();
+    stop_words.len() >= 2 || (stop_words.len() >= 1 && participles.len() >= 2) || participles.len() >= 3
+}
+
+fn is_spanish_verb_form(token: &str) -> bool {
+    ["ados", "adas", "idos", "idas", "ado", "ada", "ido", "ida", "ando", "iendo"]
+        .iter()
+        .any(|ending| token.len() > ending.len() && token.ends_with(ending))
+}
+
+fn has_only_ascii_letters(text: &str) -> bool {
+    text.chars().all(|character| !character.is_alphabetic() || character.is_ascii())
+}
+
+fn language_tokens(text: &str) -> Vec<String> {
+    text.split(|character: char| !character.is_ascii_alphabetic() && character != '\'' && character != '’')
+        .filter_map(|token| {
+            let token = token.trim_matches(|character| character == '\'' || character == '’');
+            (!token.is_empty()).then(|| token.to_ascii_lowercase().replace('’', "'"))
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+struct Token {
+    value: String,
+    start: usize,
+    end: usize,
+}
+
+fn tokens(text: &str) -> Vec<Token> {
+    let mut found = Vec::new();
+    let mut start = None;
+    for (byte, character) in text.char_indices() {
+        if character.is_ascii_alphabetic() {
+            start.get_or_insert(byte);
+        } else if let Some(begin) = start.take() {
+            found.push(Token { value: text[begin..byte].to_ascii_lowercase(), start: begin, end: byte });
+        }
+    }
+    if let Some(begin) = start {
+        found.push(Token { value: text[begin..].to_ascii_lowercase(), start: begin, end: text.len() });
+    }
+    found
+}
+
+const IRREGULAR: &[&[&str]] = &[
+    &["take", "takes", "taking", "took", "taken"],
+    &["get", "gets", "getting", "got", "gotten"],
+    &["go", "goes", "going", "went", "gone"],
+    &["make", "makes", "making", "made"],
+    &["bring", "brings", "bringing", "brought"],
+    &["put", "puts", "putting"],
+    &["run", "runs", "running", "ran"],
+    &["come", "comes", "coming", "came"],
+    &["set", "sets", "setting"],
+    &["keep", "keeps", "keeping", "kept"],
+    &["break", "breaks", "breaking", "broke", "broken"],
+    &["hold", "holds", "holding", "held"],
+    &["leave", "leaves", "leaving", "left"],
+    &["give", "gives", "giving", "gave", "given"],
+];
+
+fn forms(word: &str) -> HashSet<String> {
+    let word = word.to_ascii_lowercase().replace('’', "'");
+    if let Some(group) = IRREGULAR.iter().find(|group| group.contains(&word.as_str())) {
+        return group.iter().map(|form| (*form).to_owned()).collect();
+    }
+    let mut result = HashSet::from([word.clone()]);
+    const FIXED: &[&str] = &[
+        "a", "an", "the", "to", "of", "off", "on", "in", "at", "by", "for", "with", "as", "and", "or", "is", "was",
+        "has", "this", "it",
+    ];
+    if FIXED.contains(&word.as_str()) || word.len() < 3 {
+        return result;
+    }
+    if word.ends_with("ies") {
+        result.insert(format!("{}y", &word[..word.len() - 3]));
+    }
+    if word.ends_with('s') && !["ss", "us", "is"].iter().any(|ending| word.ends_with(ending)) {
+        result.insert(word[..word.len() - 1].to_owned());
+    }
+    if ["ches", "shes", "xes", "zes", "oes"].iter().any(|ending| word.ends_with(ending)) {
+        result.insert(word[..word.len() - 2].to_owned());
+    }
+    if word.ends_with("ied") {
+        result.insert(format!("{}y", &word[..word.len() - 3]));
+    }
+    if word.ends_with("ed") {
+        let stem = &word[..word.len() - 2];
+        result.insert(stem.to_owned());
+        if ends_double(stem) {
+            result.insert(stem[..stem.len() - 1].to_owned());
+        }
+        result.insert(word[..word.len() - 1].to_owned());
+    }
+    if word.ends_with("ing") {
+        let stem = &word[..word.len() - 3];
+        result.insert(stem.to_owned());
+        result.insert(format!("{stem}e"));
+        if ends_double(stem) {
+            result.insert(stem[..stem.len() - 1].to_owned());
+        }
+    }
+    if word.ends_with("ly") && word.len() > 4 && !["early", "hardly", "barely"].contains(&word.as_str()) {
+        let base = &word[..word.len() - 2];
+        result.insert(base.to_owned());
+        if base.ends_with('i') {
+            result.insert(format!("{}y", &base[..base.len() - 1]));
+        }
+        result.insert(format!("{base}le"));
+        if base.ends_with('u') {
+            result.insert(format!("{base}e"));
+        }
+    }
+    result.insert(format!("{word}s"));
+    if ["ch", "sh", "x", "z", "o"].iter().any(|ending| word.ends_with(ending)) {
+        result.insert(format!("{word}es"));
+    }
+    if word.ends_with('y') && word.len() > 1 && !["a", "e", "i", "o", "u"].contains(&&word[word.len() - 2..]) {
+        result.insert(format!("{}ies", &word[..word.len() - 1]));
+        result.insert(format!("{}ied", &word[..word.len() - 1]));
+    }
+    result.insert(if word.ends_with('e') { format!("{word}d") } else { format!("{word}ed") });
+    result.insert(if word.ends_with('e') { format!("{}ing", &word[..word.len() - 1]) } else { format!("{word}ing") });
+    result
+}
+
+fn ends_double(word: &str) -> bool {
+    let mut chars = word.chars().rev();
+    chars.next().zip(chars.next()).is_some_and(|(last, previous)| last == previous)
+}
+
+fn matched_word_ids(text: &str, words: &[OwnWord]) -> HashSet<String> {
+    let actual = tokens(text);
+    let mut matches = HashSet::new();
+    for word in words {
+        if !has_only_ascii_letters(&word.text) {
+            continue;
+        }
+        let target = tokens(&word.text);
+        if target.is_empty() || target.len() > actual.len() {
+            continue;
+        }
+        let target_forms: Vec<_> = target.iter().map(|token| forms(&token.value)).collect();
+        for index in 0..=actual.len() - target.len() {
+            let matching_forms = target_forms
+                .iter()
+                .zip(&actual[index..index + target.len()])
+                .all(|(target_forms, current)| target_forms.contains(&current.value));
+            if !matching_forms {
+                continue;
+            }
+            let separators_match = (0..target.len().saturating_sub(1)).all(|offset| {
+                let actual_gap = &text[actual[index + offset].end..actual[index + offset + 1].start];
+                let expected_gap = &word.text[target[offset].end..target[offset + 1].start];
+                if expected_gap.chars().all(char::is_whitespace) {
+                    actual_gap.chars().all(char::is_whitespace)
+                } else {
+                    expected_gap == actual_gap
+                }
+            });
+            if separators_match {
+                matches.insert(word.id.clone());
+                break;
+            }
+        }
+    }
+    matches
+}
+
+fn utc_day() -> String {
+    let days = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64 / 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn own_word(id: &str, text: &str) -> OwnWord {
+        OwnWord { id: id.to_owned(), text: text.to_owned() }
+    }
+
+    fn suggestion(id: &str, start: usize, end: usize, original: &str, replacement: &str) -> Suggestion {
+        Suggestion {
+            id: id.into(),
+            source: "local".into(),
+            category: SuggestionCategory::Error,
+            start,
+            end,
+            original: original.into(),
+            replacement: replacement.into(),
+            reason: "Spelling".into(),
+            meaning_change: false,
+            meaning: None,
+            ipa: None,
+        }
+    }
+
+    #[test]
+    fn records_typed_accepted_and_mistaken_words_as_identity_only_events() {
+        let words = [own_word("delay-id", "delay"), own_word("receive-id", "receive")];
+        assert!(matched_word_ids("We delaye", &words).is_empty(), "partial tokens are not evidence");
+        let typed_before = "We have delaye the meeting";
+        let typed_after = "We have delayed the meeting";
+        let typed_range = changed_text(typed_before, typed_after).unwrap();
+        let written = events_for_change(
+            typed_before,
+            typed_after,
+            (typed_range.0, typed_range.1),
+            &[],
+            &words,
+            ProgramKind::Documents,
+            "2026-11-19".into(),
+        );
+        assert!(
+            written
+                .iter()
+                .any(|event| event.word_id == "delay-id" && event.kind == WritingEventKind::IndependentWriting)
+        );
+
+        let accepted = events_for_assisted(&["receive it".into()], &words, ProgramKind::Mail, "2026-11-19".into());
+        assert_eq!(
+            accepted,
+            vec![WritingEvent {
+                word_id: "receive-id".into(),
+                kind: WritingEventKind::AssistedUse,
+                day: "2026-11-19".into(),
+                program_kind: ProgramKind::Mail,
+            }]
+        );
+
+        let wrong_before = "I will reiceiv the file tomorrow";
+        let wrong_after = "I will reiceive the file tomorrow";
+        let wrong_range = changed_text(wrong_before, wrong_after).unwrap();
+        let wrong = events_for_change(
+            wrong_before,
+            wrong_after,
+            (wrong_range.0, wrong_range.1),
+            &[suggestion("spell", 7, 15, "reiceive", "receive")],
+            &words,
+            ProgramKind::Chat,
+            "2026-11-19".into(),
+        );
+        assert_eq!(
+            wrong,
+            vec![WritingEvent {
+                word_id: "receive-id".into(),
+                kind: WritingEventKind::OwnWordWrong,
+                day: "2026-11-19".into(),
+                program_kind: ProgramKind::Chat,
+            }]
+        );
+        let serialized = serde_json::to_string(&[written, accepted, wrong]).unwrap();
+        assert!(!serialized.contains("We delayed the plan"));
+        assert!(!serialized.contains("I will reiceive"));
+    }
+
+    #[test]
+    fn a_large_paste_non_english_text_and_gloss_write_are_never_independent_writing() {
+        let word = own_word("delay-id", "delay");
+        let words = [word];
+        let pasted = "delay was pasted into this field";
+        let paste = changed_text("", pasted).unwrap();
+        assert!(paste.2.encode_utf16().count() > PASTE_THRESHOLD_UTF16);
+        assert!(
+            events_for_change("", pasted, (paste.0, paste.1), &[], &words, ProgramKind::Other, "2026-11-19".into())
+                .is_empty()
+        );
+        assert!(
+            events_for_change("", "délais", (0, 6), &[], &words, ProgramKind::Other, "2026-11-19".into()).is_empty()
+        );
+
+        let hotel = [own_word("hotel-id", "hotel")];
+        let spanish_before = "Vamos al hote";
+        let spanish_after = "Vamos al hotel";
+        let spanish_range = changed_text(spanish_before, spanish_after).unwrap();
+        assert!(
+            events_for_change(
+                spanish_before,
+                spanish_after,
+                (spanish_range.0, spanish_range.1),
+                &[],
+                &hotel,
+                ProgramKind::Documents,
+                "2026-11-19".into(),
+            )
+            .is_empty()
+        );
+
+        let repeated_has_before = "No has reservado el hote, no has pagado";
+        let repeated_has_after = "No has reservado el hotel, no has pagado";
+        assert!(!is_english_text(repeated_has_after));
+        let repeated_has_range = changed_text(repeated_has_before, repeated_has_after).unwrap();
+        assert!(
+            events_for_change(
+                repeated_has_before,
+                repeated_has_after,
+                (repeated_has_range.0, repeated_has_range.1),
+                &[],
+                &hotel,
+                ProgramKind::Documents,
+                "2026-11-19".into(),
+            )
+            .is_empty()
+        );
+        observe_text_change(79, repeated_has_before, repeated_has_after, "Pages", &[]);
+        assert!(lock(&OBSERVATIONS).remove(&79).is_none());
+
+        let english_before = "We have booked the hote";
+        let english_after = "We have booked the hotel";
+        let english_range = changed_text(english_before, english_after).unwrap();
+        assert_eq!(
+            events_for_change(
+                english_before,
+                english_after,
+                (english_range.0, english_range.1),
+                &[],
+                &hotel,
+                ProgramKind::Documents,
+                "2026-11-19".into(),
+            ),
+            vec![WritingEvent {
+                word_id: "hotel-id".into(),
+                kind: WritingEventKind::IndependentWriting,
+                day: "2026-11-19".into(),
+                program_kind: ProgramKind::Documents,
+            }]
+        );
+
+        suppress_program_write(77);
+        observe_text_change(77, "", "delay", "Notes", &[]);
+        assert!(lock(&OBSERVATIONS).get(&77).is_none());
+    }
+
+    #[test]
+    fn disabled_programs_do_not_create_a_typing_observation() {
+        let disabled = vec!["Mail".to_owned()];
+        observe_text_change(78, "", "delay", "Mail", &disabled);
+        assert!(lock(&OBSERVATIONS).get(&78).is_none());
+    }
+
+    #[test]
+    fn matching_uses_whole_tokens_and_bounded_english_inflections() {
+        let words = [own_word("table", "table"), own_word("delay", "delay"), own_word("take", "take off")];
+        assert_eq!(matched_word_ids("stable delays took off", &words), HashSet::from(["delay".into(), "take".into()]));
+        assert!(!is_english_text("bonjour, délai"));
+    }
+
+    #[test]
+    fn accepted_suggestions_match_only_the_replacement_and_map_program_kinds() {
+        let words = [own_word("delay-id", "delay"), own_word("meeting-id", "meeting")];
+        let events =
+            events_for_assisted(&["delay after the meeting".into()], &words, ProgramKind::Browser, "2026-11-19".into());
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| event.kind == WritingEventKind::AssistedUse));
+        assert_eq!(program_kind("Apple Mail"), ProgramKind::Mail);
+        assert_eq!(program_kind("Slack"), ProgramKind::Chat);
+        assert_eq!(program_kind("Pages"), ProgramKind::Documents);
+        assert_eq!(program_kind("Unknown app"), ProgramKind::Other);
+    }
+
+    #[test]
+    fn capabilities_and_plist_do_not_request_input_monitoring() {
+        let capabilities = include_str!("../capabilities/default.json").to_ascii_lowercase();
+        let plist = include_str!("../Info.plist").to_ascii_lowercase();
+        assert!(!capabilities.contains("input-monitor"));
+        assert!(!capabilities.contains("keyboard"));
+        assert!(!plist.contains("inputmonitoring"));
+        assert!(!plist.contains("keyboard"));
+    }
+
+    #[test]
+    fn day_conversion_returns_a_canonical_utc_day() {
+        let day = utc_day();
+        assert_eq!(day.len(), 10);
+        assert_eq!(day.chars().nth(4), Some('-'));
+        assert_eq!(day.chars().nth(7), Some('-'));
+    }
+}

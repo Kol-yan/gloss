@@ -6,6 +6,7 @@ import type { SentenceFlag } from "@/features/editor/sentence-detect";
 import { SentenceFlagCard, excerpt } from "@/features/editor/sentence-flag-card";
 import { SuggestionRail } from "@/features/editor/suggestion-rail";
 import type { Suggestion } from "@/shared/contracts";
+import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 
 const noop = () => {};
 
@@ -143,5 +144,12 @@ describe("check bar scanning status", () => {
     const html = renderToStaticMarkup(createElement(CheckBar, { ...base, detectStatus: "quota" }));
     expect(html).toContain("Automatic suggestions are used up for today. Check with AI still works.");
     expect(html).not.toContain('disabled=""');
+  });
+
+  it("uses the same exhausted-checks sentence as the quota response", () => {
+    const html = renderToStaticMarkup(createElement(CheckBar, { ...base, status: "quota" }));
+    expect(html).toContain(TODAY_FREE_CHECKS_USED_UP.replace("'", "&#x27;"));
+    expect(html).not.toContain("free demo is used up");
+    expect(html).not.toContain("try again in a moment");
   });
 });

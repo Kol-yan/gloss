@@ -165,9 +165,14 @@ describe("AI pages of the settings window", () => {
     expect(labels).toEqual(["General", "Shortcuts", "Models", "Providers", "Usage"]);
     const [, general = "", rest = ""] = html.split(/<main data-page="general">|<main data-page="shortcuts" hidden>/);
     const shortcuts = rest.split('<div id="ai-root"')[0]!;
-    for (const id of ["check-as-you-type", "accessibility", "microphone", "status", "advanced", "server-form", "open-editor", "version"]) {
+    for (const id of [
+      "check-as-you-type", "disabled-programs-heading", "disabled-programs", "disabled-programs-error",
+      "accessibility", "microphone", "status", "advanced", "server-form", "open-editor", "version",
+    ]) {
       expect(general).toContain(`id="${id}"`);
     }
+    expect(general.indexOf('id="check-as-you-type"')).toBeLessThan(general.indexOf('id="disabled-programs-heading"'));
+    expect(general.indexOf('id="disabled-programs-heading"')).toBeLessThan(general.indexOf('id="permissions-heading"'));
     for (const id of ["dictation-shortcut", "dictation-key", "dictation-max-duration", "check-key", "reset-shortcuts", "shortcut-error", "key-live"]) {
       expect(shortcuts).toContain(`id="${id}"`);
     }

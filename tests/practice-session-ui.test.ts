@@ -6,6 +6,7 @@ import {
   PracticeHintButton,
   PracticeHintList,
   PracticeSession,
+  noticeForAnswerFailure,
 } from "@/components/practice-session";
 import type { PracticeSessionAnswerView } from "@/shared/contracts";
 import { buildPracticeHintSteps } from "@/server/practice/hints";
@@ -87,9 +88,16 @@ describe("practice session UI", () => {
     }
     expect(renderFixture("meaning-to-word")).toContain("Enter checks");
     const meaningToWord = renderFixture("meaning-to-word");
-    expect(meaningToWord).toContain("The weather changed before the hike, so we packed different clothes.");
     expect(meaningToWord).toContain("Change your approach to fit new information.");
+    expect(meaningToWord).not.toContain("The weather changed before the hike, so we packed different clothes.");
+    expect(meaningToWord).not.toContain("adaptarse a una nueva situaci");
     expect(meaningToWord).not.toContain(">adapt</p>");
+    const firstHint = renderFixture("meaning-to-word-hint");
+    expect(firstHint).toContain("Translation");
+    expect(firstHint).toContain("adaptarse a una nueva situaci");
+    expect(firstHint.indexOf("Change to fit a new situation.")).toBeLessThan(firstHint.indexOf("Translation"));
+    expect(firstHint.indexOf("Word structure")).toBeLessThan(firstHint.indexOf("Translation"));
+    expect(renderFixture("wrong")).toContain("That does not match this task. Review the meaning and try another hint next time.");
     expect(renderFixture("define-in-own-words")).toContain("Ctrl+Enter or Cmd+Enter checks");
   });
 
@@ -97,7 +105,7 @@ describe("practice session UI", () => {
     const highlighted = renderFixture("meaning-recognition");
     expect(highlighted).toContain("<mark>bottleneck</mark>");
 
-    const labels = ["Word structure", "Common phrases", "Meaning"];
+    const labels = ["Word structure", "Common phrases", "Compare with"];
     for (const [index, fixture] of (["hint-1", "hint-2", "hint-3"] as const).entries()) {
       const html = renderFixture(fixture);
       for (const label of labels.slice(0, index + 1)) expect(html).toContain(`>${label}</span>`);
@@ -108,6 +116,7 @@ describe("practice session UI", () => {
     const cloze = practiceFixtureExercises[2];
     expect(thirdHint).not.toContain(cloze.answer.toLocaleLowerCase());
     expect(thirdHint).not.toContain(cloze.word.toLocaleLowerCase());
+    expect(thirdHint).not.toContain("conc");
     expect((cloze.options ?? []).some((option) => thirdHint.includes(option.toLocaleLowerCase()))).toBe(false);
   });
 
@@ -122,18 +131,17 @@ describe("practice session UI", () => {
       confusables: [],
       translation: null,
     });
-    expect(steps).toHaveLength(3);
+    expect(steps).toHaveLength(2);
     const html = renderToStaticMarkup(createElement(PracticeHintList, {
       blocks: steps.map((text, index) => ({ level: index + 1, text })),
     }));
     expect(html).toContain(">Word structure</span>");
     expect(html).toContain(">Common phrases</span>");
-    expect(html).toContain(">Meaning</span>");
+    expect(html).not.toContain(">Meaning</span>");
     expect(html).not.toContain("Origin");
     expect(html).not.toContain("Used in phrases");
     expect(html).not.toContain("resolve");
     expect(html.indexOf(">Word structure</span>")).toBeLessThan(html.indexOf(">Common phrases</span>"));
-    expect(html.indexOf(">Common phrases</span>")).toBeLessThan(html.indexOf(">Meaning</span>"));
   });
 
   it("keeps a labeled exit link in every active practice state", () => {
@@ -152,7 +160,7 @@ describe("practice session UI", () => {
     expect(html).toContain("US IPA");
     expect(html).toContain("Pronounce adapt");
     expect(html).toContain("Meaning");
-    expect(html).toContain("Translation: Change to fit a new situation");
+    expect(html).toContain("Translation: adaptarse a una nueva situaci");
     expect(html).toContain("Example");
     expect(html).toContain("We’ll bring it back in 2 days.");
     expect(html).not.toMatch(/20\d\d-\d\d-\d\d/);
@@ -240,7 +248,7 @@ describe("practice session UI", () => {
     vi.stubGlobal("fetch", fetchMock);
     const names: PracticeFixtureName[] = [
       "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "end-wait", "waiting", "error",
-      "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "define-in-own-words", "use-in-sentence", "voice-final",
+      "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "meaning-to-word-hint", "define-in-own-words", "use-in-sentence", "voice-final",
       "context-recall", "example-completion",
       "hint-1", "hint-2", "hint-3", "review", "new-word", "reactions-open", "familiarity", "model-feedback", "loading",
       "resume-hints",
@@ -268,5 +276,27 @@ describe("practice session UI", () => {
     expect(result.data.exercise).toMatchObject({ answerMode: "typed", rung: 4 });
     expect(result.data.exercise.taskType).toBe(name === "context-recall" ? "context_recall" : "example_completion");
     expect(result.data.exercise.options).toBeNull();
+  });
+
+  it("tells the learner today's free checks are over when answer POST fails with quota_exceeded", async () => {
+    // Regression: submitAnswer showed "try again in a moment" for quota_exceeded
+    // instead of saying today's free checks are over, while keeping the answer.
+    const notice = noticeForAnswerFailure({
+      ok: false,
+      code: "quota_exceeded",
+      message: "Today's free demo is used up.",
+    });
+    expect(notice).toBe("Today's free checks are used up. Your answer wasn't checked.");
+    expect(notice).not.toContain("try again in a moment");
+  });
+
+  it("labels a generated stand-in task and says quota was reached in the answer state", () => {
+    const fallback = renderFixture("fallback-task");
+    expect(fallback).toContain("This is a practice task without today&#x27;s AI help.");
+    const quotaError = renderFixture("quota-error");
+    expect(quotaError).toContain("Today&#x27;s free checks are used up.");
+    expect(quotaError).not.toContain("try again in a moment");
+    const quotaAnswer = renderFixture("quota-answer");
+    expect(quotaAnswer).toContain("Today&#x27;s free checks are used up. Your answer wasn&#x27;t checked.");
   });
 });
