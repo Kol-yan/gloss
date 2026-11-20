@@ -6,12 +6,14 @@ Run from the repository root:
 ./node_modules/.bin/tsx eval/sim/starter-intake/run.ts
 ```
 
-The script answers one question for task S of wave 23: how much of the daily
-starter intake sits below the learner's level over fourteen days? It opens an
-isolated in-memory SQLite database with the real migrations, creates four
-synthetic learners and calls the production `pickSessionWords` path once per UTC
-day, starting on 2026-11-17. No server, real database, model, network, browser,
-credentials or learner data is used, and nothing is written to a file or cache.
+The script reports the fourteen-day below-level share and the first-day starter
+words for an Intermediate B1 and Advanced B2 guest. The fourteen-day share keeps
+the original measured scenario. The first-day comparison completes a real
+production Word check round with 24 `know_unused` answers, then calls the
+production `pickSessionWords` path. The before values come from wave 23
+acceptance; after values are live. No server, real database, model, network,
+browser, credentials or learner data is used, and nothing is written to a file
+or cache.
 
 ## Profiles
 

@@ -11,6 +11,12 @@
 import { openDatabase } from "@/server/db";
 import { pickSessionWords } from "@/server/learning/priority";
 import {
+  learnerLevel,
+  pickWordCheckEntries,
+  recordChosenLevel,
+  recordWordCheckAnswers,
+} from "@/server/learning/onboarding/word-check";
+import {
   DAY_MS,
   SESSION_MAX_SIZE,
   STARTER_INTAKE_MAX_BELOW_LEVEL_SHARE,
@@ -38,6 +44,11 @@ const BASELINE = {
   },
 } as const;
 
+const FIRST_DAY_BEFORE = {
+  intermediate: ["on time (A2)", "a bit (A2)"],
+  advanced: ["talk about (B1)", "find out (B1)"],
+} as const;
+
 interface Profile {
   id: keyof typeof BASELINE.values;
   name: string;
@@ -63,6 +74,7 @@ interface ProfileResult {
   profile: Profile;
   total: number;
   below: number;
+  firstDay: IntakeRow[];
 }
 
 function isBelowLevel(row: IntakeRow, learnerLevel: CefrLevel): boolean {
@@ -71,7 +83,7 @@ function isBelowLevel(row: IntakeRow, learnerLevel: CefrLevel): boolean {
   return LEVEL_RANK[level] < LEVEL_RANK[learnerLevel];
 }
 
-function runProfile(profile: Profile): ProfileResult {
+function runProfile(profile: Profile, completeWordCheck = false): ProfileResult {
   const db = openDatabase(":memory:");
   try {
     const learnerId = `sim-starter-${profile.id}`;
@@ -87,8 +99,22 @@ function runProfile(profile: Profile): ProfileResult {
       profile.translationLanguage,
     );
 
+    if (completeWordCheck) {
+      recordChosenLevel(learnerId, profile.level, { db, now: START_DAY });
+      const round = pickWordCheckEntries(learnerId, { db, now: START_DAY });
+      recordWordCheckAnswers(
+        learnerId,
+        round.entries.map(({ id }) => ({ id, answer: "know_unused" as const })),
+        { db, now: START_DAY },
+      );
+      if (learnerLevel(learnerId, db) !== profile.level) {
+        throw new Error(`${profile.name} Word check did not preserve the simulated level`);
+      }
+    }
+
     let total = 0;
     let below = 0;
+    let firstDay: IntakeRow[] = [];
     for (let offset = 0; offset < DAYS; offset += 1) {
       const now = new Date(START_DAY.getTime() + offset * DAY_MS);
       const dayStart = now.toISOString();
@@ -103,6 +129,8 @@ function runProfile(profile: Profile): ProfileResult {
          WHERE learner_id = ? AND source = 'starter' AND created_at >= ? AND created_at < ?`,
       ).all(learnerId, dayStart, nextDayStart) as unknown as IntakeRow[];
 
+      if (offset === 0) firstDay = added;
+
       total += added.length;
       below += added.filter((row) => isBelowLevel(row, profile.level)).length;
 
@@ -116,7 +144,7 @@ function runProfile(profile: Profile): ProfileResult {
       ).run(nextDayStart, learnerId, dayStart, nextDayStart);
     }
 
-    return { profile, total, below };
+    return { profile, total, below, firstDay };
   } finally {
     db.close();
   }
@@ -152,6 +180,26 @@ function main(): void {
     console.log(
       `| ${profile.name} | ${profile.level} | ${profile.translationLanguage ?? "none"} | ` +
         `${share(baseline.below, baseline.total)} | ${share(result.below, result.total)} |`,
+    );
+  }
+
+  console.log("");
+  console.log("First-day starter words from production pickSessionWords (current checkout)");
+  console.log("Wave 23 reported the before values from real guests; after values run the full production Word check and starter-intake path.");
+  console.log("| Profile | Level | Before (wave 23 acceptance) | After (production code) |");
+  console.log("|---|---|---|---|");
+  for (const profile of PROFILES.filter(({ id }) => id === "intermediate" || id === "advanced")) {
+    const result = runProfile(profile, true);
+    const before = FIRST_DAY_BEFORE[profile.id as "intermediate" | "advanced"];
+    if (
+      result.firstDay.some((row) => LEVEL_RANK[profile.level] - LEVEL_RANK[(row.level ?? "A2") as CefrLevel] > 1)
+      || (result.firstDay.some((row) => row.level === profile.level) && result.firstDay[0]?.level !== profile.level)
+    ) {
+      throw new Error(`${profile.name} first-day intake violated level priority`);
+    }
+    console.log(
+      `| ${profile.name} | ${profile.level} | ${before.join(" · ")} | ` +
+        `${result.firstDay.map(({ text, level }) => `${text} (${level ?? "unknown"})`).join(" · ") || "none"} |`,
     );
   }
 
