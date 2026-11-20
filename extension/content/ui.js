@@ -366,9 +366,16 @@
         title: mark.today ? "Word of the day · your own use" : "Your own use",
         text: "✓",
       });
-      check.style.left = `${Math.min(window.innerWidth - 18, mark.rect.right + 2)}px`;
+      check.style.left = `${Math.max(0, Math.min(window.innerWidth - 18, mark.rect.right + 2))}px`;
       check.style.top = `${Math.max(0, mark.rect.top + (mark.rect.height - 14) / 2)}px`;
       root().append(check);
+      const checkBox = check.getBoundingClientRect();
+      const overlaps = (first, second) => first && second
+        && first.left < second.right && first.right > second.left
+        && first.top < second.bottom && first.bottom > second.top;
+      if (overlaps(checkBox, mark.rect) || overlaps(checkBox, mark.nextRect)) {
+        check.style.top = `${Math.max(0, mark.rect.top - checkBox.height - 2)}px`;
+      }
       nodes.push(check);
     }
     if (nodes.length) ownUseMarks.set(owner, nodes);

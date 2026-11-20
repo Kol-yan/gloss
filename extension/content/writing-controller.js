@@ -600,7 +600,12 @@
       const match = byId.get(id);
       if (!match) continue;
       const rects = Geometry.measure(state.field, state.snapshot, { start: match.start, end: match.end });
-      for (const rect of rects) marks.push({ rect, today: current.words.some((word) => word.id === id) });
+      const followingOffset = state.text.slice(match.end).search(/\S/u);
+      const nextRect = followingOffset < 0 ? null : Geometry.measure(state.field, state.snapshot, {
+        start: match.end + followingOffset,
+        end: match.end + followingOffset + 1,
+      })[0] ?? null;
+      for (const rect of rects) marks.push({ rect, nextRect, today: current.words.some((word) => word.id === id) });
     }
     return marks;
   }
