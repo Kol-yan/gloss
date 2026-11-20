@@ -18,6 +18,7 @@ import { getDb, immediate } from "../db";
 import type { ServerDeps } from "../deps";
 import { newId } from "../ids";
 import { readIndependentUseEvents } from "./journal";
+import { learnerLevel } from "./onboarding/word-check";
 import { chooseDailyWords, utcDay, type DailyHistoryEntry } from "./priority/daily";
 import { readWordsForDailyChoice } from "./priority/engine";
 import { normalizeWord } from "./priority/intake";
@@ -81,10 +82,18 @@ function usedToday(db: DatabaseSync, learnerId: string, day: string, now: Date):
 }
 
 // Today's list, choosing and storing it on the first call of the day.
-function todayList(tx: DatabaseSync, learnerId: string, day: string, now: Date, words: DailyChoiceWords): StoredDailyRow[] {
+function todayList(
+  tx: DatabaseSync,
+  learnerId: string,
+  day: string,
+  now: Date,
+  words: DailyChoiceWords,
+  level: ReturnType<typeof learnerLevel>,
+): StoredDailyRow[] {
   if (hasDailyChoice(tx, learnerId, day)) return readStoredList(tx, learnerId, day);
   const picks = chooseDailyWords({
     words,
+    learnerLevel: level,
     lastUsedDay: lastUsedDays(tx, learnerId, day, now),
     history: readHistory(tx, learnerId, day),
     today: day,
@@ -103,10 +112,17 @@ function todayList(tx: DatabaseSync, learnerId: string, day: string, now: Date, 
   return readStoredList(tx, learnerId, day);
 }
 
-function todayWords(tx: DatabaseSync, learnerId: string, day: string, now: Date, words: DailyChoiceWords): TodayWord[] {
+function todayWords(
+  tx: DatabaseSync,
+  learnerId: string,
+  day: string,
+  now: Date,
+  words: DailyChoiceWords,
+  level: ReturnType<typeof learnerLevel>,
+): TodayWord[] {
   const used = usedToday(tx, learnerId, day, now);
   // A word hidden during the day leaves the list; the stored row stays.
-  return todayList(tx, learnerId, day, now, words)
+  return todayList(tx, learnerId, day, now, words, level)
     .filter((row) => row.status !== "hidden")
     .map((row) => ({ id: row.word_id, text: row.text, reason: row.reason, usedToday: used.has(row.normalized) }));
 }
@@ -130,9 +146,10 @@ export function wordsOfTheDay(learner: Learner, deps: ServerDeps = {}): TodayWor
     // Refresh the learned-word IDs on every request. The displayed daily list
     // remains frozen, but new saved words must be available to own-use checks.
     const words = readWordsForDailyChoice(tx, learner.id, now);
+    const level = learnerLevel(learner.id, tx);
     // The daily choice materialises saved words first, so the own-word list
     // below already holds an engine id for every saved expression.
-    const today = todayWords(tx, learner.id, day, now, words);
+    const today = todayWords(tx, learner.id, day, now, words, level);
     return { day, words: today, ownWords: ownWords(tx, learner.id) };
   }, db);
 }
@@ -146,6 +163,7 @@ export function recordOwnUse(learner: Learner, input: OwnUseRequest, deps: Serve
     // Materialise saved words so an id from today's own-word list is known
     // even when this report is the first request of the day.
     const words = readWordsForDailyChoice(tx, learner.id, now);
+    const level = learnerLevel(learner.id, tx);
     const placeholders = requested.map(() => "?").join(", ");
     const known = new Set((tx.prepare(
       `SELECT expression_id FROM word_progress
@@ -158,7 +176,7 @@ export function recordOwnUse(learner: Learner, input: OwnUseRequest, deps: Serve
        VALUES (?, ?, ?, 'independent_writing', ?, 'browser', ?)`,
     );
     for (const id of recorded) insert.run(newId(), learner.id, id, input.documentId, now.toISOString());
-    return { day, recorded, words: todayWords(tx, learner.id, day, now, words) };
+    return { day, recorded, words: todayWords(tx, learner.id, day, now, words, level) };
   }, db);
 }
 

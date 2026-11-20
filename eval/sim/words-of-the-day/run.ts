@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { chooseDailyWords, utcDay, type DailyHistoryEntry } from "@/server/learning/priority/daily";
 import type { StoredWord } from "@/server/learning/priority/types";
 import { DAY_MS } from "@/server/learning/priority/settings";
+import { starterSet } from "@/server/learning/starter";
+import type { CefrLevel } from "@/server/learning/starter/entries";
+
+type LevelledWord = StoredWord & { level: CefrLevel };
 
 function word(id: string, source: StoredWord["source"], band: StoredWord["band"]): StoredWord {
   return {
@@ -81,3 +85,86 @@ const firstList = lists[0].ids;
 assert.deepEqual(firstList.slice(0, 3), ["save-core-a", "save-core-b", "save-core-c"]);
 assert.equal(lists.length, 14);
 console.log("14-day result: PASS — saved words lead, yesterday’s use is absent, and unused words leave after day two.");
+
+const LEVELS: readonly CefrLevel[] = ["A2", "B1", "B2", "C1"];
+const levelRank = (level: CefrLevel) => LEVELS.indexOf(level);
+
+function levelledKnownWord(text: string, level: CefrLevel, band: StoredWord["band"]): LevelledWord {
+  return {
+    ...word(text, "word_check", band),
+    text,
+    normalized: text.toLowerCase(),
+    wordCheckAnswer: "know_unused",
+    level,
+  };
+}
+
+function scenarioPool(level: CefrLevel): LevelledWord[] {
+  if (level === "B2") {
+    return [
+      levelledKnownWord("loss", "B1", "core"),
+      levelledKnownWord("wait for", "B1", "core"),
+      levelledKnownWord("make sense", "B2", "common"),
+      levelledKnownWord("elaborate", "C1", "uncommon"),
+      levelledKnownWord("reflect", "C1", "uncommon"),
+      levelledKnownWord("verify", "C1", "uncommon"),
+      levelledKnownWord("round the clock", "C1", "rare"),
+    ];
+  }
+  const atLevel = starterSet().entries
+    .filter((entry) => entry.level === "B1" && entry.band !== "core")
+    .slice(0, 6)
+    .map((entry) => levelledKnownWord(entry.text, entry.level, entry.band));
+  const above = starterSet().entries
+    .filter((entry) => entry.level === "B2")
+    .slice(0, 3)
+    .map((entry) => levelledKnownWord(entry.text, entry.level, entry.band));
+  return [
+    levelledKnownWord("on time", "A2", "core"),
+    levelledKnownWord("a bit", "A2", "core"),
+    levelledKnownWord("give in", "B1", "core"),
+    levelledKnownWord("get across", "B1", "common"),
+    ...atLevel,
+    levelledKnownWord("bring in", "B1", "core"),
+    ...above,
+  ];
+}
+
+console.log("");
+console.log("Wave 12 real guest reproduction: Advanced B2–C1 received loss (B1), wait for (B1), make sense (B2); Intermediate B1 received give in, get across, bring in.");
+console.log("Production chooseDailyWords simulation before and after level-aware selection");
+console.log("| Guest | Level | Before | After |");
+console.log("|---|---|---|---|");
+for (const guest of [{ name: "Advanced", level: "B2" }, { name: "Intermediate", level: "B1" }] as const) {
+  const words = scenarioPool(guest.level);
+  const picks = chooseDailyWords({
+    words,
+    lastUsedDay: new Map(),
+    history: [],
+    today: "2026-11-20",
+    size: 3,
+  });
+  const after = chooseDailyWords({
+    words,
+    lastUsedDay: new Map(),
+    history: [],
+    today: "2026-11-20",
+    learnerLevel: guest.level,
+    size: 3,
+  });
+  const rank = (level: CefrLevel) => levelRank(guest.level) - levelRank(level);
+  assert(
+    after.every(({ word }) => word.level !== null && word.level !== undefined && rank(word.level) <= 1),
+    `${guest.name} received a word more than one band below level`,
+  );
+  assert(
+    !after.some(({ word }) => word.level === guest.level)
+      || after.findIndex(({ word }) => word.level === guest.level) === 0,
+    `${guest.name} did not receive an at-level known-but-unused word first`,
+  );
+  console.log(
+    `| ${guest.name} | ${guest.level} | ` +
+      `${picks.map(({ word }) => `${word.text} (${word.level})`).join(" · ")} | ` +
+      `${after.map(({ word }) => `${word.text} (${word.level})`).join(" · ")} |`,
+  );
+}

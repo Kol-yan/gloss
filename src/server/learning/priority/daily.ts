@@ -6,17 +6,21 @@
 //   use yet (Ready, or Learning with a correct practice answer);
 // - personal relevance orders the groups: saved words, then Word check words,
 //   then the starter set;
+// - learner level removes words over one band below and prefers an exact-level
+//   word before a nearby one within the same source group;
 // - progress removes and rotates: a word used recently rests, an unused word
 //   stays at most DAILY_WORD_MAX_DAYS days in a row and then gives way, and a
 //   word that was not on the list lately comes before one that just was;
 // - frequency breaks ties: more frequent words first.
 
-import { DAY_MS, DAILY_WORD_MAX_DAYS, DAILY_WORD_REST_AFTER_USE_DAYS, DAILY_WORD_ROTATION_DAYS,
+import type { CefrLevel } from "@/shared/contracts";
+import { DAY_MS, DAILY_WORD_MAX_DAYS, DAILY_WORD_MAX_LEVELS_BELOW, DAILY_WORD_REST_AFTER_USE_DAYS, DAILY_WORD_ROTATION_DAYS,
   DAILY_WORD_SOURCE_ORDER, WORDS_OF_THE_DAY } from "./settings";
 import { dailyReasonFor, isBrandNew, isUserSaved } from "./scheduler";
 import type { FrequencyBand, StoredWord } from "./types";
 
 const FREQUENCY_ORDER: readonly FrequencyBand[] = ["core", "common", "uncommon", "rare"];
+const LEVEL_ORDER: readonly CefrLevel[] = ["A2", "B1", "B2", "C1"];
 
 export interface DailyHistoryEntry {
   day: string;
@@ -30,6 +34,7 @@ export interface DailyChoiceInput {
   // Earlier lists, any order. Entries for today or later are ignored.
   history: readonly DailyHistoryEntry[];
   today: string;
+  learnerLevel?: CefrLevel;
   size?: number;
 }
 
@@ -111,8 +116,18 @@ export function chooseDailyWords(input: DailyChoiceInput): DailyPick[] {
   const today = dayNumber(input.today);
   if (!Number.isFinite(today)) throw new TypeError("chooseDailyWords requires a UTC day");
   const facts = listFacts(input.history, today);
+  const learnerRank = input.learnerLevel ? LEVEL_ORDER.indexOf(input.learnerLevel) : -1;
+  const levelFit = (word: StoredWord): number | null => {
+    if (learnerRank < 0 || !word.level) return learnerRank < 0 ? 0 : 2;
+    const difference = LEVEL_ORDER.indexOf(word.level) - learnerRank;
+    if (difference < -DAILY_WORD_MAX_LEVELS_BELOW) return null;
+    if (difference === 0) return 0;
+    if (difference > 0) return difference;
+    return 3;
+  };
 
   const ranked = input.words
+    .filter((word) => levelFit(word) !== null)
     .filter((word) => exclusionFor(word, facts.get(word.expressionId), input.lastUsedDay.get(word.normalized), today) === null)
     .map((word) => {
       const fact = facts.get(word.expressionId);
@@ -123,6 +138,7 @@ export function chooseDailyWords(input: DailyChoiceInput): DailyPick[] {
     })
     .sort((a, b) =>
       relevanceGroup(a.word) - relevanceGroup(b.word)
+      || (levelFit(a.word) ?? 9) - (levelFit(b.word) ?? 9)
       || Number(b.continuing) - Number(a.continuing)
       || Number(a.resting) - Number(b.resting)
       || (familiarityTier(a.word) ?? 9) - (familiarityTier(b.word) ?? 9)

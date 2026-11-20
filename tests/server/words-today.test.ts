@@ -3,6 +3,8 @@ vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersM
 
 import { GET, POST } from "@/app/api/words/today/route";
 import { readWordsForDailyChoice, recordWordCheckAnswer, seedStarterWords } from "@/server/learning/priority/engine";
+import { wordsOfTheDay } from "@/server/learning/today";
+import { starterSet } from "@/server/learning/starter";
 import { immediate } from "@/server/db";
 import { MAX_OWN_USE_WORDS, OwnUseResponse, TodayWordsResponse } from "@/shared/contracts";
 import { db, installApp, login, seedExpression, session } from "./helpers/app";
@@ -23,6 +25,22 @@ describe("GET and POST /api/words/today", () => {
   it("requires a learner session", async () => {
     expect((await GET()).status).toBe(401);
     expect((await POST(ownUseRequest(crypto.randomUUID(), ["word"]))).status).toBe(401);
+  });
+
+  it("uses the guest level in the real words-of-the-day path", () => {
+    const { learner } = login();
+    db().prepare("UPDATE learners SET level = 'B2' WHERE id = ?").run(learner.id);
+    const atLevel = starterSet().entries.find((entry) => entry.level === "B2");
+    const oneBelow = starterSet().entries.find((entry) => entry.level === "B1");
+    expect(atLevel).toBeDefined();
+    expect(oneBelow).toBeDefined();
+    recordWordCheckAnswer(learner.id, atLevel!.text, "know_unused", { db: db(), now: NOW });
+    recordWordCheckAnswer(learner.id, oneBelow!.text, "know_unused", { db: db(), now: NOW });
+
+    const result = wordsOfTheDay(learner, { db: db(), now: NOW });
+
+    expect(result.words[0]?.text).toBe(atLevel!.text);
+    expect(result.words.some((word) => word.text === oneBelow!.text)).toBe(true);
   });
 
   it("returns three engine-ranked words with reasons and records all learned sources without field text", async () => {
