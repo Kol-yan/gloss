@@ -3,15 +3,21 @@
 // this module parses it once per process and answers band lookups.
 //
 // The table stores single words only, counted as raw untagged all-lower-case
-// ASCII spellings. A phrase takes the rarest base-form component band;
-// if any component is missing, the caller falls back to the provisional
-// estimate in intake.ts.
+// ASCII spellings. A phrase takes the rarest component band. A word's own row
+// wins; its base-form row is used only when the surface spelling is absent.
+// If any phrase component is missing, the caller falls back to intake.ts.
 
 import type { FrequencyBand } from "../../../shared/contracts";
 import { FREQUENCY_TABLE_DATA } from "./frequency-bands-data";
 
 const BANDS: readonly FrequencyBand[] = ["core", "common", "uncommon", "rare"];
 const RANK: Record<FrequencyBand, number> = { core: 0, common: 1, uncommon: 2, rare: 3 };
+// These common words end in letters that resemble inflection suffixes, but
+// are not inflected forms of the shorter table token.
+const NOT_INFLECTED_WORDS = new Set([
+  "this", "his", "need", "bring", "during", "nothing", "morning", "thing", "series", "spring", "gas",
+  "news", "business", "species",
+]);
 // Irregular forms and table spellings that need an explicit base-form override.
 const BASE_FORM_OVERRIDES: Readonly<Record<string, string>> = {
   am: "be", are: "be", been: "be", is: "be", was: "be", were: "be",
@@ -22,6 +28,7 @@ const BASE_FORM_OVERRIDES: Readonly<Record<string, string>> = {
   thought: "think", took: "take", taken: "take", gave: "give", given: "give",
   knew: "know", known: "know", found: "find", told: "tell", felt: "feel",
   left: "leave", brought: "bring", began: "begin", begun: "begin",
+  played: "play", playing: "play", shows: "show",
   kept: "keep", held: "hold", heard: "hear", met: "meet", ran: "run",
   wrote: "write", written: "write", spoke: "speak", spoken: "speak",
   broke: "break", broken: "break", chose: "choose", chosen: "choose",
@@ -77,11 +84,35 @@ export function frequencyBandFromTable(normalizedText: string): FrequencyBand | 
   return rarest;
 }
 
+// Captured expressions are stored by their base form so a form met in context
+// can join the learner's existing vocabulary. This is separate from frequency
+// lookup, which preserves direct rows for words that are not inflected forms.
+export function baseFormForSavedExpression(text: string): string {
+  const words = text.toLowerCase().replace(/\s+/g, " ").trim().split(" ");
+  const originalWords = text.trim().split(/\s+/g);
+  if (words.length === 1) {
+    const base = savedWordBase(words[0] ?? "");
+    return base === words[0] ? text : preserveInitialCase(originalWords[0] ?? "", base);
+  }
+  // A captured phrase is an expression, so only normalize an inflected first
+  // verb ("came across", "playing along"). Inflecting every component would
+  // damage fixed expressions such as "get the ball rolling".
+  const first = words[0] ?? "";
+  const base = savedWordBase(first);
+  if (base === first) return text;
+  originalWords[0] = preserveInitialCase(originalWords[0] ?? "", base);
+  return originalWords.join(" ");
+}
+
 function bandForTableWord(word: string, table: Map<string, FrequencyBand>): FrequencyBand | undefined {
-  return table.get(baseFormInTable(word, table));
+  const ownBand = table.get(word);
+  if (ownBand) return ownBand;
+  const base = baseFormInTable(word, table);
+  return base === word ? undefined : table.get(base);
 }
 
 function baseFormInTable(word: string, table: Map<string, FrequencyBand>): string {
+  if (NOT_INFLECTED_WORDS.has(word)) return word;
   const override = BASE_FORM_OVERRIDES[word];
   if (override && table.has(override)) return override;
 
@@ -89,6 +120,21 @@ function baseFormInTable(word: string, table: Map<string, FrequencyBand>): strin
     if (candidate !== word && table.has(candidate)) return candidate;
   }
   return word;
+}
+
+function savedWordBase(word: string): string {
+  // A corpus frequency row and a matching suffix cannot prove that a word is
+  // inflected. Saving uses only exact, reviewed form-to-base mappings.
+  const base = Object.prototype.hasOwnProperty.call(BASE_FORM_OVERRIDES, word)
+    ? BASE_FORM_OVERRIDES[word]
+    : undefined;
+  return base ?? word;
+}
+
+function preserveInitialCase(surface: string, base: string): string {
+  if (surface === surface.toUpperCase()) return base.toUpperCase();
+  if (/^[A-Z]/.test(surface)) return base.charAt(0).toUpperCase() + base.slice(1);
+  return base;
 }
 
 function regularBaseFormCandidates(word: string): string[] {
