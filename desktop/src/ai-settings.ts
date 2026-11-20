@@ -2,7 +2,7 @@
 // window. General and Shortcuts are plain sections handled by settings.ts.
 import { aiApi } from "./ai-api";
 import {
-  moreProviders, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
+  failedAddKeyState, moreProviders, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
   type AddKeyState,
 } from "./ai-view";
 import { errorMessage, invoke, listen } from "./bridge";
@@ -42,9 +42,14 @@ function markStepSeen() {
 function leaveStep() {
   markStepSeen();
   onboarding = false;
-  dialog = null;
+  closeDialog();
   document.body.classList.remove("onboarding");
   show("general");
+}
+
+function closeDialog() {
+  if (dialog?.kind === "add") dialog.state.key = "";
+  dialog = null;
 }
 
 // The guest workspace is created at the same moment as the first launch, so
@@ -156,6 +161,7 @@ async function submitKey(form: HTMLFormElement) {
     key: String(data.get("key") ?? ""),
     ...(state.provider === "custom" ? { name: String(data.get("name") ?? ""), address: String(data.get("address") ?? "") } : {}),
   };
+  state.key = fields.key;
   state.busy = true;
   state.error = null;
   render();
@@ -166,14 +172,13 @@ async function submitKey(form: HTMLFormElement) {
     result = { ok: false as const, message: errorMessage(failure) };
   }
   if (result.ok) {
-    dialog = null;
+    closeDialog();
     await refresh();
     return;
   }
-  state.busy = false;
-  state.error = result.message;
+  Object.assign(state, failedAddKeyState(state, fields.key, result.message));
   render();
-  // Keep what was typed in the name and address, never the key.
+  // Keep the failed key only while this dialog stays open.
   const name = root?.querySelector<HTMLInputElement>("#ai-name");
   const address = root?.querySelector<HTMLInputElement>("#ai-address");
   if (name) name.value = String(fields.name ?? "");
@@ -235,7 +240,7 @@ function onClick(event: Event) {
     case "more-all": if (view) { dialog = { kind: "more-all" }; render(); } break;
     case "onb-back":
     case "onb-continue": leaveStep(); break;
-    case "close": dialog = null; render(); break;
+    case "close": closeDialog(); render(); break;
     case "open-key-page": void aiApi.openKeyPage(pageAttr ?? ""); break;
     case "test-model": {
       const owner = target.dataset.provider ?? "";
@@ -260,7 +265,7 @@ if (root) {
     if (primary) void choose(primary, choiceFrom(select.value));
   });
   root.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && dialog) { dialog = null; render(); return; }
+    if (event.key === "Escape" && dialog) { closeDialog(); render(); return; }
     const row = (event.target as HTMLElement).closest<HTMLElement>("[data-action=choose]");
     if (row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); row.click(); }
   });
