@@ -156,7 +156,9 @@ describe("practice session UI", () => {
     const html = renderFixture("correct");
     expect(html.match(/>Correct</g) ?? []).toHaveLength(1);
     expect(html).toContain("adapt");
-    expect(html).toContain("Common frequency");
+    expect(html).toContain("Still learning");
+    expect(html).not.toContain("frequency");
+    expect(html).not.toContain("New word");
     expect(html).toContain("US IPA");
     expect(html).toContain("Pronounce adapt");
     expect(html).toContain("Meaning");
@@ -167,12 +169,27 @@ describe("practice session UI", () => {
     expect(html).not.toContain("This session · correct");
   });
 
-  it("uses neutral Review copy and calls out a new word", () => {
+  it("uses neutral Review copy and describes the word status in plain words", () => {
     const review = renderFixture("review");
     const newWord = renderFixture("new-word");
+    const hiddenWord = renderFixture("hidden-word");
     expect(review).toContain(">Review</p>");
     expect(review).not.toContain("We’ll bring this back sooner");
-    expect(newWord).toContain("New word");
+    expect(review).toContain("Still learning");
+    expect(newWord).not.toContain("New word");
+    expect(newWord).toContain("Still learning");
+    expect(newWord).not.toContain("frequency");
+    expect(hiddenWord).toContain("Hidden from practice");
+    expect(hiddenWord).not.toContain("frequency");
+  });
+
+  it("marks the word of the day with its situation only on eligible own-sentence tasks", () => {
+    const html = renderFixture("word-of-day");
+    expect(html).toContain("Word of the day");
+    expect(html).toContain("At work, describe a delay in one sentence.");
+    expect(renderFixture("use-in-sentence")).not.toContain("Word of the day");
+    expect(renderFixture("define-in-own-words")).not.toContain("Word of the day");
+    expect(renderFixture("cloze")).not.toContain("Word of the day");
   });
 
   it("hides answer rows without data and never shows a blank example", () => {
@@ -235,6 +252,7 @@ describe("practice session UI", () => {
     const end = renderFixture("end");
     expect(loading).toContain("Opening your next exercise.");
     expect(loading).toContain('role="status"');
+    expect(renderFixture("waiting")).toContain("Your next exercise is getting ready.");
     expect(end).toContain("6 of 8 answers correct");
     expect(end).toContain("You spent 6 minutes in this round.");
     expect(end).toContain("Back to writing");
@@ -251,6 +269,7 @@ describe("practice session UI", () => {
       "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "meaning-to-word-hint", "define-in-own-words", "use-in-sentence", "voice-final",
       "context-recall", "example-completion",
       "hint-1", "hint-2", "hint-3", "review", "new-word", "reactions-open", "familiarity", "model-feedback", "loading",
+      "word-of-day", "quota-answer", "quota-error", "sparse-answer", "round-wait", "hidden-word",
       "resume-hints",
     ];
     for (const name of names) expect(renderFixture(name)).not.toBe("");
@@ -290,13 +309,31 @@ describe("practice session UI", () => {
     expect(notice).not.toContain("try again in a moment");
   });
 
-  it("labels a generated stand-in task and says quota was reached in the answer state", () => {
+  it("does not label a generated fallback exercise as an ungraded answer", () => {
     const fallback = renderFixture("fallback-task");
-    expect(fallback).toContain("This is a practice task without today&#x27;s AI help.");
+    expect(fallback).not.toContain("This is a practice task without today&#x27;s AI help.");
+    expect(renderFixture("model-feedback")).not.toContain("wasn&#x27;t graded");
+    expect(renderFixture("correct")).not.toContain("wasn&#x27;t graded");
+    expect(renderFixture("review")).not.toContain("wasn&#x27;t graded");
+  });
+
+  it("keeps quota-ungraded answer text neutral and complete", () => {
     const quotaError = renderFixture("quota-error");
     expect(quotaError).toContain("Today&#x27;s free checks are used up.");
     expect(quotaError).not.toContain("try again in a moment");
     const quotaAnswer = renderFixture("quota-answer");
     expect(quotaAnswer).toContain("Today&#x27;s free checks are used up. Your answer wasn&#x27;t checked.");
+    expect(quotaAnswer).toContain("Not checked");
+    expect(quotaAnswer).not.toContain(">Review</p>");
+    expect(quotaAnswer).not.toContain("___");
+    expect(quotaAnswer).toContain("wasn&#x27;t graded");
+    expect(renderFixture("sparse-answer")).not.toContain("Example");
+  });
+
+  it("describes an unchanged review schedule without repeating the internal status", () => {
+    const html = renderFixture("quota-answer");
+    expect(html).toContain("The review schedule stays the same.");
+    expect(html).not.toContain("No schedule change");
+    expect(html).not.toContain("We’ll bring it back No schedule change");
   });
 });

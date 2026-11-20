@@ -40,6 +40,7 @@ export type PracticeFixtureName =
   | "define-in-own-words"
   | "fallback-task"
   | "use-in-sentence"
+  | "word-of-day"
   | "voice-final"
   | "hint-1"
   | "hint-2"
@@ -57,6 +58,8 @@ export type PracticeFixtureName =
   | "model-feedback"
   | "quota-answer"
   | "quota-error"
+  | "hidden-word"
+  | "round-wait"
   | "loading";
 
 type FixtureExercise = PracticeSessionExercise & {
@@ -297,7 +300,7 @@ function answerView(
 }
 
 export function createFixturePracticeClient(name: PracticeFixtureName): PracticeSessionClient {
-  let readyCount = name === "first-ready" ? 1 : name === "flow" || name === "waiting" ? 3 : 8;
+  let readyCount = name === "round-wait" ? 0 : name === "first-ready" ? 1 : name === "flow" || name === "waiting" ? 3 : 8;
   const startIndex = name === "recognise" || name === "meaning-recognition" ? 0
     : name === "meaning" ? 1
       : name === "definition-match" ? 1
@@ -307,7 +310,7 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
                 : name === "example-completion" ? 2
                 : name === "collocation-fill" ? 4
                   : name === "define-in-own-words" ? 5
-                    : name === "use-in-sentence" || name === "voice-final" ? 6
+                    : name === "use-in-sentence" || name === "voice-final" || name === "word-of-day" ? 6
                   : name === "hint-1" || name === "hint-2" || name === "hint-3" || name === "no-hints"
                     || name === "one-hint" || name === "two-hints" ? 2
                     : name === "resume-hints" ? 2
@@ -341,10 +344,12 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
     },
     async prepare() {
       if (name === "error") return failure("Practice could not be prepared.");
+      if (name === "round-wait") return ok(readiness(0, "preparing"));
       if (name === "preparing") return ok(readiness(2, "preparing"));
       return ok(readiness(readyCount, readyCount === 8 ? "ready" : "preparing"));
     },
     async readiness() {
+      if (name === "round-wait") return ok(readiness(0, "preparing"));
       if (name === "preparing") return ok(readiness(2, "preparing"));
       readyCount = Math.min(8, readyCount + 1);
       return ok(readiness(readyCount, readyCount === 8 ? "ready" : "preparing"));
@@ -384,6 +389,9 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
         familiarityQuestion: lastExercise.familiarityQuestion,
         familiarity: lastExercise.familiarity,
         teachingNote: lastExercise.teachingNote,
+        ...(name === "word-of-day"
+          ? { isWordOfDay: true as const, situation: "At work, describe a delay in one sentence." }
+          : {}),
       };
       return ok({ status: "ready", exercise });
     },

@@ -64,6 +64,9 @@ const styles = {
   footer: "practice-session-footer",
   footerAnswer: "practice-session-footer-answer",
   fallbackNote: "practice-session-fallback-note",
+  wordOfDay: "practice-session-word-of-day",
+  situation: "practice-session-situation",
+  wordStatus: "practice-session-word-status",
   hero: "practice-session-hero",
   hintText: "practice-session-hint-text",
   promptDisclosure: "practice-session-prompt-disclosure",
@@ -301,13 +304,13 @@ function answerForFixture(correct: boolean, fixture: PracticeFixtureName): Pract
     ] : [],
     word: item.word,
     isNew: fixture === "new-word",
-    wordStatus: "learning",
+    wordStatus: fixture === "hidden-word" ? "hidden" : "learning",
     frequency: item.frequency,
     ipa: item.ipa,
     meaning: item.meaning,
     translation: item.translation,
     example: item.example,
-    comesBackText: correct ? "in 2 days" : "tomorrow",
+    comesBackText: fixture === "quota-answer" ? "No schedule change" : correct ? "in 2 days" : "tomorrow",
     allowedReactions: REACTIONS.map(({ key }) => key),
     reaction: null,
     availableFeedbackActions: fixture === "model-feedback" ? ["like_topic", "ai_verdict_disagreed"] : ["like_topic"],
@@ -334,7 +337,8 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     "collocation-fill": 4,
     "define-in-own-words": 5,
     "fallback-task": 5,
-    "use-in-sentence": 6,
+      "use-in-sentence": 6,
+      "word-of-day": 6,
     "hint-1": 2,
     "hint-2": 2,
     "hint-3": 2,
@@ -416,7 +420,11 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
       screen: { name: "exercise" },
       readiness: ready,
       sessionId: fixtureSessionId,
-      exercise: fixture === "fallback-task" ? { ...exercise, isFallback: true } : exercise,
+      exercise: fixture === "fallback-task"
+        ? { ...exercise, isFallback: true }
+        : fixture === "word-of-day"
+          ? { ...exercise, isWordOfDay: true, situation: "At work, describe a delay in one sentence." }
+          : exercise,
       answer: null,
       summary: null,
       completed,
@@ -429,7 +437,7 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
-  if (fixture === "correct" || fixture === "wrong" || fixture === "review" || fixture === "new-word" || fixture === "quota-answer"
+  if (fixture === "correct" || fixture === "wrong" || fixture === "review" || fixture === "new-word" || fixture === "hidden-word" || fixture === "quota-answer"
       || fixture === "sparse-answer" || fixture === "reactions-open" || fixture === "familiarity" || fixture === "model-feedback") {
     const familiarity = fixture === "familiarity";
     const exercise = { ...practiceFixtureExercises[fixture === "model-feedback" || fixture === "quota-answer" ? 5 : 3], familiarityQuestion: familiarity };
@@ -438,7 +446,7 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
       readiness: ready,
       sessionId: fixtureSessionId,
       exercise,
-      answer: answerForFixture(fixture !== "wrong" && fixture !== "review" && fixture !== "model-feedback", fixture),
+      answer: answerForFixture(fixture !== "wrong" && fixture !== "review" && fixture !== "model-feedback" && fixture !== "quota-answer", fixture),
       summary: null,
       completed: 3,
       selected: null,
@@ -459,7 +467,7 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
-  if (fixture === "end" || fixture === "end-wait") {
+  if (fixture === "end" || fixture === "end-wait" || fixture === "round-wait") {
     const waiting = fixture === "end-wait";
     return {
       screen: { name: "end" },
@@ -564,15 +572,21 @@ export function noticeForAnswerFailure(failure: ApiFailure): string {
   return "Your answer is still here; try again in a moment.";
 }
 
-function frequencyHelp(band: PracticeSessionAnswerView["frequency"]): string {
-  if (band === "core") return "Core words are essential and appear very often.";
-  if (band === "common") return "Common words appear often in everyday English.";
-  if (band === "uncommon") return "Uncommon words appear less often.";
-  return "Rare words appear infrequently.";
+function wordStatusLabel(status: PracticeSessionAnswerView["wordStatus"]): string | null {
+  if (status === "learning") return "Still learning";
+  if (status === "ready") return "Ready to review";
+  if (status === "active") return "In use";
+  return "Hidden from practice";
 }
 
-function getBandLabel(band: PracticeSessionAnswerView["frequency"]): string {
-  return band[0].toUpperCase() + band.slice(1);
+function isOutputAnswerTask(taskType: PracticeSessionAnswerView["taskType"]): boolean {
+  return taskType === "define_in_own_words" || taskType === "use_in_sentence";
+}
+
+function showWordOfDay(exercise: PracticeSessionExercise): boolean {
+  return exercise.taskType === "use_in_sentence"
+    && exercise.isWordOfDay === true
+    && hasText(exercise.situation);
 }
 
 function renderMarkedExpression(sentence: string, range: PracticeSessionExercise["markedExpression"]): ReactNode {
@@ -985,13 +999,15 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       setHintPending(false);
       setReactionsOpen(false);
       setSavedFeedback([]);
-      const active = await sessionClient.active({ signal: run.controller.signal });
+      const active = startAnotherRound
+        ? null
+        : await sessionClient.active({ signal: run.controller.signal });
       if (!isCurrentRun(run)) return;
-      if (isApiFailure(active)) {
+      if (active && isApiFailure(active)) {
         setFailure(active, "prepare");
         return;
       }
-      if (active.data.session) {
+      if (active && !isApiFailure(active) && active.data.session) {
         const resumed = active.data.session;
         setReadiness(resumed);
         setSessionId(resumed.sessionId);
@@ -1044,6 +1060,8 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       if (prepared.total === 0 || prepared.status === "empty") {
         await finishSession(prepared.sessionId, run);
       } else if (prepared.canStart) {
+        await loadNext(prepared.sessionId, run);
+      } else if (startAnotherRound) {
         await loadNext(prepared.sessionId, run);
       } else {
         setScreen({ name: "preparing" });
@@ -1470,8 +1488,9 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
           <form className={`${styles.sessionForm} ${denseExercise ? styles.denseContent : ""}`} onSubmit={checkForm}>
             <div className={styles.sessionBody}>
               <p className={styles.eyebrow}>{TASK_CAPTIONS[exercise.taskType]}</p>
+              {showWordOfDay(exercise) ? <p className={styles.wordOfDay}>Word of the day</p> : null}
               <p className={styles.instruction}>{exercise.instruction}</p>
-              {exercise.isFallback ? <p className={styles.fallbackNote}>This is a practice task without today&apos;s AI help.</p> : null}
+              {showWordOfDay(exercise) ? <p className={styles.situation}>{exercise.situation?.trim()}</p> : null}
               {exercise.sentence ? <p className={styles.hero}>{renderMarkedExpression(exercise.sentence, exercise.markedExpression)}</p> : null}
               {exercise.taskType === "meaning_recognition" ? (
                 <p className={styles.promptText}>{exercise.prompt}</p>
@@ -1569,17 +1588,23 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         {screen.name === "answer" && answer ? (
           <div className={styles.answerScreen}>
             <div className={styles.answerBody}>
-              <p className={styles.resultLabel} role="status">{answer.correct ? "Correct" : "Review"}</p>
+              <p className={styles.resultLabel} role="status">{answer.aiVerdict === "unavailable" ? "Not checked" : answer.correct ? "Correct" : "Review"}</p>
               <div className={styles.wordRow}>
                 <h1 className={styles.word}>{answer.word}</h1>
-                {answer.isNew ? <span className="practice-session-new-word">New word</span> : null}
-                <span className={styles.band} title={frequencyHelp(answer.frequency)}>
-                  {getBandLabel(answer.frequency)} frequency
-                </span>
+                {wordStatusLabel(answer.wordStatus) ? (
+                  <span className={styles.wordStatus}>{wordStatusLabel(answer.wordStatus)}</span>
+                ) : null}
               </div>
+              {isOutputAnswerTask(answer.taskType) && answer.aiVerdict === "unavailable" ? (
+                <p className={styles.fallbackNote}>AI checking wasn&apos;t available, so this answer wasn&apos;t graded.</p>
+              ) : null}
               <PracticeAnswerDetails answer={answer} />
               <p className={styles.returns}>
-                {answer.comesBackText === "hidden from practice" ? "Hidden from practice." : `We’ll bring it back ${answer.comesBackText}.`}
+                {answer.comesBackText === "hidden from practice"
+                  ? "Hidden from practice."
+                  : answer.comesBackText === "No schedule change"
+                    ? "The review schedule stays the same."
+                    : `We’ll bring it back ${answer.comesBackText}.`}
               </p>
 
               {answer.feedback ? (
