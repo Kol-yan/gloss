@@ -299,7 +299,7 @@ describe("practice session API", () => {
     const session = preparePracticeSession(learner.learner, { requestId: newId(), size: 1 }, { now });
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" }, { now });
     const exercise = nextPracticeExercise(learner.learner.id, session.sessionId, { now }).exercise;
-    expect(exercise).toMatchObject({ reason: "This word is new to you." });
+    expect(exercise).toMatchObject({ reason: "You saved this word to learn." });
     const taskAt = (db().prepare("SELECT created_at FROM practice_sessions WHERE learner_id = ? AND id = ?")
       .get(learner.learner.id, session.sessionId) as { created_at: string }).created_at;
     expect(Date.parse(taskAt) - Date.parse(savedAt)).toBeGreaterThanOrEqual(0);

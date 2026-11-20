@@ -74,11 +74,16 @@ export function reasonFor(word: StoredWord): string {
   if (word.realUseCount > 0) return "You have used this word on your own once, so keep using it.";
   if (word.consecutiveErrors > 0) return "This word was tricky last time, so you can try it again.";
   if (word.answers > 0) return "You are still learning this word, so a quick review is due.";
+  if (isUserSaved(word)) {
+    if (word.savedFamiliarity === "known_unused") return "You know this word but want to use it more.";
+    if (word.savedFamiliarity === "used") return "You said you already use this word.";
+    return "You saved this word to learn.";
+  }
   if (word.wordCheckAnswer === "not_sure") return "You were unsure about this word.";
-  if (word.wordCheckAnswer === "new" || word.savedFamiliarity === "new") return "This word is new to you.";
-  if (word.savedFamiliarity === "known_unused") return "You know this word but want to use it more.";
-  if (word.savedFamiliarity === "used") return "You said you already use this word.";
-  return isUserSaved(word) ? "You saved this word to learn." : "You added this word to your list.";
+  if (word.wordCheckAnswer === "new") return "This word is new to you.";
+  if (word.wordCheckAnswer === "know_unused") return "You know this word but have not used it on your own yet.";
+  if (word.source === "word_check") return "You marked this word in Word check.";
+  return "This word was in your starting vocabulary set.";
 }
 
 // A word kept from yesterday says it remains on today's list without repeating
