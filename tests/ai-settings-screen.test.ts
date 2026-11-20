@@ -37,7 +37,8 @@ function screens(view: AiSettingsView): string[] {
     ...TASKS.map((task) => renderModels(view, task.id)),
     renderProviders(view, { menu: view.providers.find((p) => p.keyAdded)?.id ?? null, notes: {} }),
     renderMore(view, "Text"), renderMore(view, "Dictation"),
-    renderUsage({ month: "2026-11", rows: [{ provider: "groq", providerName: "Groq", costMicros: null, requests: 2, priceUnknown: true }] }),
+    renderUsage({ month: "2026-11", rows: [{ provider: "groq", providerName: "Groq", costMicros: null, requests: 2,
+      priceUnknown: true, unpricedRequests: null }] }),
   ];
   for (const provider of view.providers) all.push(renderAddKey(provider, { provider: provider.id, error: null, busy: false }));
   return all;

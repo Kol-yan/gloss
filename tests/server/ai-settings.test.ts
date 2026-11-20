@@ -253,13 +253,15 @@ describe("usage page data", () => {
       recordModelUsage({ learnerId: ctx.learner.id, provider: "gemini-compatible", task: "practice", model: "gemini-3.8-flash",
         usage: null, now, db: ctx.temp.db });
       recordModelUsage({ learnerId: ctx.learner.id, provider: "groq", task: "writing", model: "openai/gpt-oss-120b",
+        usage: null, now, db: ctx.temp.db });
+      recordModelUsage({ learnerId: ctx.learner.id, provider: "groq", task: "writing", model: "openai/gpt-oss-120b",
         usage: null, now: new Date("2026-10-31T10:00:00.000Z"), db: ctx.temp.db });
       const body = await json<{ month: string; rows: Array<Record<string, unknown>> }>(
         handleGetUsage(ctx.learner, { ...ctx.options, now } as never));
       expect(body.month).toBe("2026-11");
       expect(body.rows).toEqual([
-        { provider: "gemini-compatible", providerName: "Google Gemini", costMicros: null, requests: 1, priceUnknown: true },
-        { provider: "groq", providerName: "Groq", costMicros: 1500, requests: 1, priceUnknown: false },
+        { provider: "gemini-compatible", providerName: "Google Gemini", costMicros: 0, requests: 1, priceUnknown: true, unpricedRequests: 1 },
+        { provider: "groq", providerName: "Groq", costMicros: 1500, requests: 2, priceUnknown: true, unpricedRequests: 1 },
       ]);
     } finally { ctx.temp.cleanup(); }
   });

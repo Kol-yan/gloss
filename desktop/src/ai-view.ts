@@ -213,9 +213,15 @@ export function formatSpent(costMicros: number): string {
 }
 
 export function renderUsage(view: AiUsageView): string {
-  const rows = view.rows.map((row) => `<div class="row urow"><div class="mi">${logo(row.provider)}<span class="mname">${esc(row.providerName)}</span></div>
-    <span class="amount">${row.priceUnknown || row.costMicros === null ? "price unknown" : formatSpent(row.costMicros)}</span>
-    <span class="amount muted">${row.requests.toLocaleString("en-US")}</span></div>`).join("");
+  const rows = view.rows.map((row) => {
+    const knownSpend = row.costMicros === null ? "known total incomplete" : formatSpent(row.costMicros);
+    const unpriced = row.unpricedRequests === null
+      ? "Unpriced count unavailable"
+      : row.unpricedRequests > 0 ? `${row.unpricedRequests.toLocaleString("en-US")} unpriced` : "";
+    return `<div class="row urow"><div class="mi">${logo(row.provider)}<span class="mname">${esc(row.providerName)}</span></div>
+      <span class="amount">${knownSpend}${unpriced ? `<small class="usage-unpriced">${unpriced}</small>` : ""}</span>
+      <span class="amount muted">${row.requests.toLocaleString("en-US")}</span></div>`;
+  }).join("");
   return `<h2 class="title">Usage</h2><p class="sub">This month, counted from each provider’s prices.</p>
     <div class="card"><div class="thead urow"><span>Provider</span><span class="amount">Spent</span><span class="amount">Requests</span></div>${rows}</div>`;
 }

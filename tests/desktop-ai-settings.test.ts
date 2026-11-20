@@ -39,8 +39,8 @@ const view: AiSettingsView = {
 const usage: AiUsageView = {
   month: "2026-11",
   rows: [
-    { provider: "groq", providerName: "Groq", costMicros: 0, requests: 1240, priceUnknown: false },
-    { provider: "openrouter", providerName: "OpenRouter", costMicros: null, requests: 3, priceUnknown: true },
+    { provider: "groq", providerName: "Groq", costMicros: 0, requests: 1240, priceUnknown: false, unpricedRequests: 0 },
+    { provider: "openrouter", providerName: "OpenRouter", costMicros: null, requests: 3, priceUnknown: true, unpricedRequests: null },
   ],
 };
 
@@ -92,6 +92,14 @@ describe("AI pages of the settings window", () => {
     expect(custom).toMatch(/for="ai-address"[^>]*>Address</);
   });
 
+  it("shows known spend beside the number of unpriced requests", () => {
+    const rendered = renderUsage({ month: "2026-11", rows: [{ provider: "meta", providerName: "Meta",
+      costMicros: 2_631, requests: 14, priceUnknown: true, unpricedRequests: 1 }] });
+    expect(rendered).toContain("<$0.01");
+    expect(rendered).toContain("1 unpriced");
+    expect(rendered).not.toContain("price unknown");
+  });
+
   it("builds Models like the picture: tabs, a disabled local switch, radio rows, mode, footer", () => {
     const dictation = renderModels(view, "dictation");
     expect(TASKS.map((task) => task.label)).toEqual(["Dictation", "Writing", "Practice"]);
@@ -137,10 +145,11 @@ describe("AI pages of the settings window", () => {
     expect(more).toContain("OpenAI-compatible");
   });
 
-  it("shows price unknown where the counter has no price", () => {
+  it("labels a legacy incomplete total and its unavailable unpriced count", () => {
     const html = renderUsage(usage);
     expect(html).toContain("$0.00");
-    expect(html).toContain("price unknown");
+    expect(html).toContain("known total incomplete");
+    expect(html).toContain("Unpriced count unavailable");
     expect(html).toContain("1,240");
     expect(formatSpent(380_000)).toBe("$0.38");
     expect(formatSpent(1_000)).toBe("<$0.01");

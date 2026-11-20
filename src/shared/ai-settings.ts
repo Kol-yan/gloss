@@ -51,10 +51,12 @@ export interface AiSettingsView {
 export interface AiUsageRow {
   provider: string;
   providerName: string;
-  // Spent this month in micro-dollars; null when any request has no known price.
+  // Sum of known request costs in micro-dollars; null when older totals lost them.
   costMicros: number | null;
   requests: number;
   priceUnknown: boolean;
+  // Null when older rows recorded only whether a price was missing.
+  unpricedRequests: number | null;
 }
 
 export interface AiUsageView {

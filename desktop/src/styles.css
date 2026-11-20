@@ -1630,6 +1630,14 @@ button.icon:hover:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 
+.settings .usage-unpriced {
+  display: block;
+  margin-top: 3px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
 .settings .ai-note {
   margin-top: 10px;
   color: var(--ink-muted);
@@ -1847,5 +1855,46 @@ button.icon:hover:not(:disabled) {
 
   .settings .mrow.with-mode {
     grid-template-columns: 44px 1fr 110px;
+  }
+
+  .settings .urow {
+    grid-template-columns: minmax(124px, 1fr) 68px 60px;
+    column-gap: 6px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .settings .urow .mi {
+    gap: 6px;
+  }
+
+  .settings .urow .mname {
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 360px) {
+  .settings .urow {
+    grid-template-columns: minmax(105px, 1fr) 68px 60px;
+    column-gap: 4px;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  .settings .urow .mi {
+    gap: 4px;
+  }
+
+  .settings .urow .logo {
+    width: 30px;
+    height: 30px;
+  }
+
+  .settings .urow .mname {
+    font-size: 12px;
+  }
+
+  .settings .thead.urow {
+    font-size: 10px;
   }
 }

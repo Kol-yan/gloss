@@ -124,7 +124,7 @@ describe("BYOK task routes and documented quota fallback", () => {
       expect(readDailyModelUsage(state.learner.id, { day: DAY, db: state.temp.db }))
         .toMatchObject([
           { provider: "groq", task: "writing", requests: 1, priceStatus: "estimated", cacheHitRate: 0.4 },
-          { provider: "openrouter", task: "writing", requests: 1, priceStatus: "price unknown" },
+          { provider: "openrouter", task: "writing", requests: 1, costMicros: 0, unpricedRequests: 1, priceStatus: "known" },
         ]);
       settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
     } finally {
@@ -172,7 +172,7 @@ describe("BYOK task routes and documented quota fallback", () => {
         .toBe(`Bearer ${META_KEY}`);
       expect(readDailyModelUsage(learner.id, { day: DAY, db: temp.db })).toMatchObject([
         { provider: "meta", task: "dictation", audioSeconds: 2, costMicros: 100, priceStatus: "known" },
-        { provider: "openrouter", task: "dictation", audioSeconds: null, priceStatus: "price unknown" },
+        { provider: "openrouter", task: "dictation", audioSeconds: null, costMicros: 0, unpricedRequests: 1, priceStatus: "known" },
       ]);
 
       const tables = temp.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
@@ -229,6 +229,7 @@ describe("BYOK task routes and documented quota fallback", () => {
         outputTokens: 0,
         audioSeconds: 2,
         costMicros: 100,
+        unpricedRequests: 0,
         priceStatus: "known",
         cacheHitRate: null,
       }]);
