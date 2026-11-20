@@ -54,12 +54,17 @@ const FIXTURES = [
   "sparse-answer",
   "review",
   "new-word",
+  "hidden-word",
+  "word-of-day",
+  "quota-answer",
   "reactions-open",
   "familiarity",
   "model-feedback",
   "loading",
   "first-ready",
   "end",
+  "waiting",
+  "round-wait",
 ] as const;
 
 const VIEWPORTS = [
@@ -87,12 +92,17 @@ const STATE_TEXT: Record<(typeof FIXTURES)[number], string> = {
   "sparse-answer": "Correct",
   review: "Review",
   "new-word": "New word",
+  "hidden-word": "Hidden from practice",
   "reactions-open": "Too easy",
   familiarity: "How familiar was this expression before today?",
   "model-feedback": "Your explanation captures the main idea.",
   loading: "Opening your next exercise.",
   "first-ready": "Meaning in context",
   end: "6 of 8 answers correct",
+  "word-of-day": "Word of the day",
+  "quota-answer": "Not checked",
+  waiting: "Your next exercise is getting ready.",
+  "round-wait": "Practice complete",
 };
 
 // Waits for the document, web fonts and two paint frames, so a screenshot never
@@ -125,8 +135,19 @@ test.describe("practice screen states", () => {
         await expect(session).toBeVisible();
         await waitForSettled(page);
         await expect(session.getByText(STATE_TEXT[name], { exact: name !== "model-feedback" })).toBeVisible();
-        if (name !== "loading" && name !== "end") {
+        if (name !== "loading" && name !== "end" && name !== "waiting" && name !== "round-wait") {
           await expect(session.getByRole("link", { name: "Exit practice" })).toHaveAttribute("href", "/");
+        }
+        if (name === "word-of-day") {
+          await expect(session.getByText("At work, describe a delay in one sentence.", { exact: true })).toBeVisible();
+          await expect(session.getByRole("textbox", { name: "Your answer" })).toBeVisible();
+        }
+        if (name === "quota-answer") {
+          await expect(session.getByText("Not checked", { exact: true })).toBeVisible();
+          await expect(session.getByText("The review schedule stays the same.", { exact: true })).toBeVisible();
+          await expect(session).not.toContainText("Review");
+          await expect(session).not.toContainText("___");
+          await expect(session).not.toContainText("frequency");
         }
         if (name === "meaning-to-word") {
           await expect(session.getByText("Change your approach to fit new information.", { exact: true })).toBeVisible();
@@ -175,6 +196,17 @@ test.describe("practice screen states", () => {
       }
     });
   }
+});
+
+test("starting another round shows the waiting state while its first task prepares", async ({ practicePage: page }) => {
+  const session = page.getByRole("region", { name: "Practice session" });
+  await page.goto(appUrl("/practice?fixture=round-wait"));
+  await expect(session.getByRole("heading", { name: "6 of 8 answers correct" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Start another round" }).click();
+
+  await expect(session.getByRole("progressbar", { name: "0 of 8 exercises ready" })).toBeVisible();
+  await expect(session.getByText("Your next exercise is getting ready.", { exact: true })).toBeVisible();
 });
 
 test("does not reuse untrusted browser hints after loading the resumed exercise", async ({ practicePage: page }) => {
