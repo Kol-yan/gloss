@@ -819,6 +819,98 @@ describe("active writing controller", () => {
     expect(failed.messages.some((message) => message.type === "analyze")).toBe(false);
   });
 
+  it("reports an exhausted daily allowance in Learning without an address hint", async () => {
+    const h = harness({ handler: (message) => message.type === "learning"
+      ? { ok: false, error: "quota" }
+      : undefined });
+    const input = h.field("A sentence typed by the learner.");
+    await h.flush();
+    h.change(input, "A sentence the learner typed today.");
+    h.panel.openRail();
+    h.panel.tab("learning");
+    await h.flush();
+    await h.advance(16);
+
+    expect(h.panel.model?.status).toBe("Today's AI checks are used up; open gloss to review your account.");
+    expect(h.panel.model?.statusAction).toBe("Open gloss");
+    expect(h.panel.model?.status).not.toContain("address");
+    h.panel.handlers.onStatusAction();
+    expect(h.messages.some((message) => message.type === "open" && message.target === "app")).toBe(true);
+    expect(h.messages.some((message) => message.type === "open" && message.target === "options")).toBe(false);
+  });
+
+  it("keeps the Learning quota message across tab switches and panel reopen", async () => {
+    const h = harness({ handler: (message) => message.type === "learning"
+      ? { ok: false, error: "quota" }
+      : undefined });
+    const input = h.field("A sentence typed by the learner.");
+    await h.flush();
+    h.change(input, "A sentence the learner typed today.");
+    h.panel.openRail();
+    h.panel.tab("learning");
+    await h.flush();
+    await h.advance(16);
+
+    const quota = "Today's AI checks are used up; open gloss to review your account.";
+    expect(h.panel.model?.status).toBe(quota);
+    expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(1);
+
+    h.panel.tab("checks");
+    await h.flush();
+    await h.advance(16);
+    h.panel.tab("learning");
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.status).toBe(quota);
+    expect(h.panel.model?.status).not.toContain("address");
+    expect(h.panel.model?.statusAction).toBe("Open gloss");
+    expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(1);
+
+    h.panel.close();
+    h.panel.openRail();
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.status).toBe(quota);
+    expect(h.panel.model?.status).not.toContain("address");
+    expect(h.panel.model?.statusAction).toBe("Open gloss");
+    expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(1);
+  });
+
+  it("clears the Learning quota message after a successful allowance refresh", async () => {
+    let exhausted = true;
+    const h = harness({ handler: (message) => {
+      if (message.type !== "learning") return undefined;
+      return exhausted
+        ? { ok: false, error: "quota" }
+        : {
+          ok: true,
+          identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "learning-hash",
+          contextToken: "learning-context",
+          suggestions: [],
+        };
+    } });
+    const input = h.field("A sentence typed by the learner.");
+    await h.flush();
+    h.change(input, "A sentence the learner typed today.");
+    h.panel.openRail();
+    h.panel.tab("learning");
+    await h.flush();
+    await h.advance(16);
+
+    const quota = "Today's AI checks are used up; open gloss to review your account.";
+    expect(h.panel.model?.status).toBe(quota);
+
+    exhausted = false;
+    h.change(input, "A different sentence typed after the allowance refresh.");
+    await h.flush();
+    await h.advance(16);
+    expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(2);
+    expect(h.panel.model?.status).not.toBe(quota);
+    expect(h.panel.model?.status).not.toContain("address");
+    expect(h.panel.model?.statusAction).not.toBe("Open gloss");
+  });
+
   it("gives one next step for signed-out, unreachable, and failed AI states", async () => {
     const signedOut = harness({ identity: null });
     signedOut.field("A sentence.");

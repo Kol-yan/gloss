@@ -305,6 +305,7 @@
       analysisQueueRunning: false,
       analysisQueueRequested: false,
       learningTried: new Set(),
+      learningQuotaDay: null,
       remoteLearningCount: 0,
       learningGeneration: 0,
       evidenceTried: new Set(),
@@ -848,6 +849,7 @@
       state.personalKey = key;
       state.personalStatus = nextIdentity ? "ready" : "signed_out";
       state.learningStatus = "idle";
+      state.learningQuotaDay = null;
       state.doc = G.createDoc(state.text, locals);
     }
     requestRender();
@@ -1068,7 +1070,8 @@
     }
     if (!isLearningViewActive(state)) return;
     const viewGeneration = ++state.learningGeneration;
-    state.learningStatus = "pending";
+    const initialQuotaDay = new Date().toISOString().slice(0, 10);
+    state.learningStatus = state.learningQuotaDay === initialQuotaDay ? "quota" : "pending";
     requestRender();
     const expected = await refreshIdentity(state);
     if (!learningViewStillActive(state, viewGeneration)) return;
@@ -1081,10 +1084,18 @@
     if (!learningViewStillActive(state, viewGeneration)) return;
     const expectedKey = identityKey(expected);
     const identityEpochAtStart = identityGeneration;
+    const quotaDay = new Date().toISOString().slice(0, 10);
+    const quotaWasKnown = state.learningQuotaDay === quotaDay;
+    if (state.learningQuotaDay && !quotaWasKnown) {
+      state.learningQuotaDay = null;
+      state.learningTried.clear();
+    }
+    state.learningStatus = quotaWasKnown ? "quota" : "pending";
+    requestRender();
     const snapshot = readCurrent(state);
     if (!snapshot) return;
     if (state.remoteLearningCount >= MAX_LEARNING_SUGGESTIONS) {
-      state.learningStatus = "ready";
+      state.learningStatus = quotaWasKnown ? "quota" : "ready";
       requestRender();
       return;
     }
@@ -1092,6 +1103,8 @@
     const sentences = eligibleEvidenceSentences(state).filter((sentence) => sentence.text.length <= MAX_SENTENCE_LENGTH
       && hasFullyTypedToken(state.text, sentence, typedOnly));
     let anyFailure = false;
+    let quotaExhausted = false;
+    let quotaRefreshed = false;
     let anyRequest = false;
     for (const sentence of sentences) {
       if (!learningViewStillActive(state, viewGeneration)) return;
@@ -1112,9 +1125,14 @@
       if (!answer?.ok || !responseIdentityMatches(answer, expected) || !Array.isArray(answer.suggestions)
         || typeof answer.contextToken !== "string" || !answer.contextToken
         || typeof answer.textHash !== "string") {
+        if (answer?.error === "quota") {
+          quotaExhausted = true;
+          break;
+        }
         anyFailure = true;
         continue;
       }
+      quotaRefreshed = true;
       const remaining = Math.max(0, MAX_LEARNING_SUGGESTIONS - state.remoteLearningCount);
       const eligible = answer.suggestions.filter((suggestion) => Number.isInteger(suggestion.start)
         && Number.isInteger(suggestion.end) && suggestion.start >= 0 && suggestion.end > suggestion.start
@@ -1142,7 +1160,12 @@
     }
     if (!learningViewStillActive(state, viewGeneration) || !sameIdentity(identity, expected)
       || identityEpochAtStart !== identityGeneration) return;
-    state.learningStatus = anyFailure ? "failed" : anyRequest ? "ready" : state.expressions.length ? "ready" : "idle";
+    const currentQuotaDay = new Date().toISOString().slice(0, 10);
+    if (quotaExhausted) state.learningQuotaDay = currentQuotaDay;
+    else if (quotaRefreshed || state.learningQuotaDay !== currentQuotaDay) state.learningQuotaDay = null;
+    const quotaStillKnown = state.learningQuotaDay === currentQuotaDay;
+    state.learningStatus = quotaStillKnown ? "quota"
+      : anyFailure ? "failed" : anyRequest ? "ready" : state.expressions.length ? "ready" : "idle";
     refreshLearningMatches(state);
     requestRender();
   }
@@ -1218,8 +1241,13 @@
       status = "This AI check could not finish; try again or review your gloss server settings.";
       statusAction = "Try AI check again";
       retryFlag = failedFlag;
-    } else if (tab === "learning" && state.learningStatus === "pending") status = "Looking for matches in changed sentences…";
-    else if (tab === "learning" && state.learningStatus === "failed") {
+    } else if (tab === "learning" && state.learningStatus === "pending") {
+      status = "Looking for matches in changed sentences…";
+    } else if (tab === "learning" && state.learningStatus === "quota") {
+      status = "Today's AI checks are used up; open gloss to review your account.";
+      statusAction = "Open gloss";
+      statusActionTarget = "app";
+    } else if (tab === "learning" && state.learningStatus === "failed") {
       status = "Your gloss server could not load Learning suggestions; check its address in extension settings.";
       statusAction = "Open extension settings";
       statusActionTarget = "options";

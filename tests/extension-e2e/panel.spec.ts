@@ -2074,6 +2074,14 @@ async function captureQ(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: path.join(directory, name) });
 }
 
+async function captureE(page: Page, name: string): Promise<void> {
+  const directory = process.env.GLOSS_WAVE26_E_SHOTS_DIR?.trim();
+  if (!directory) return;
+  const resolved = path.resolve(directory);
+  await mkdir(resolved, { recursive: true });
+  await page.screenshot({ path: path.join(resolved, name), fullPage: false, animations: "disabled" });
+}
+
 async function openGrammarPanel(instance: Harness): Promise<void> {
   const page = instance.page;
   await setInitialText(page, "#grammar", "");
@@ -2084,6 +2092,79 @@ async function openGrammarPanel(instance: Harness): Promise<void> {
   await expect(row).toBeVisible({ timeout: 10_000 });
   await row.hover();
 }
+
+test("shows one plain Learning message when the daily check allowance is used up", async () => {
+  const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(700), undefined, {
+    viewport: { width: 1280, height: 800 },
+  });
+  harness = instance;
+  responder = (request) => request.path === "/api/learning"
+    ? { status: 429, body: { error: { code: "quota_exceeded", message: "RAW SERVER DETAIL" } } }
+    : undefined;
+  const page = instance.page;
+  await setInitialText(page, "#grammar", "");
+  await typeAtEnd(page, "#grammar", "I like to keep my notes in one place.");
+  await openPanelWithMouse(page, "#grammar");
+  const dialog = page.getByRole("dialog", { name: "Writing suggestions" });
+  await page.getByRole("tab", { name: "Learning" }).click();
+  const line = dialog.locator(".status");
+  await expect(line).toHaveText("Today's AI checks are used up; open gloss to review your account.");
+  await expect(line).toHaveCount(1);
+  await expect(dialog.getByRole("button", { name: "Open gloss" })).toBeVisible();
+  await expect(dialog).not.toContainText("check its address");
+  await expect(dialog).not.toContainText("RAW SERVER DETAIL");
+  await captureE(page, "E-learning-quota-desktop.png");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(line).toHaveText("Today's AI checks are used up; open gloss to review your account.");
+  await captureE(page, "E-learning-quota-phone.png");
+  expectNoExternalRequests(instance);
+});
+
+test("keeps the Learning quota message across tab switches and panel reopen", async () => {
+  const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(700), undefined, {
+    viewport: { width: 1280, height: 800 },
+  });
+  harness = instance;
+  responder = (request) => request.path === "/api/learning"
+    ? { status: 429, body: { error: { code: "quota_exceeded", message: "RAW SERVER DETAIL" } } }
+    : undefined;
+  const page = instance.page;
+  const quota = "Today's AI checks are used up; open gloss to review your account.";
+  await setInitialText(page, "#grammar", "");
+  await typeAtEnd(page, "#grammar", "I like to keep my notes in one place.");
+  await openPanelWithMouse(page, "#grammar");
+  const dialog = page.getByRole("dialog", { name: "Writing suggestions" });
+  await page.getByRole("tab", { name: "Learning" }).click();
+  const line = dialog.locator(".status");
+  await expect(line).toHaveText(quota);
+  await expect(line).toHaveCount(1);
+  const learningCalls = countRequests("/api/learning");
+
+  await page.getByRole("tab", { name: "Checks" }).click();
+  await page.getByRole("tab", { name: "Learning" }).click();
+  await expect(line).toHaveText(quota);
+  await expect(line).toHaveCount(1);
+  await expect(dialog).not.toContainText("check its address");
+  await expect(dialog).not.toContainText("RAW SERVER DETAIL");
+  await expect(dialog.getByRole("button", { name: "Open gloss" })).toBeVisible();
+  expect(countRequests("/api/learning")).toBe(learningCalls);
+
+  await page.getByRole("button", { name: "Close writing suggestions" }).click();
+  await expect(dialog).toHaveCount(0);
+  await openPanel(page, "#grammar");
+  await page.getByRole("tab", { name: "Learning" }).click();
+  await expect(dialog.locator(".status")).toHaveText(quota);
+  await expect(dialog).not.toContainText("check its address");
+  await expect(dialog).not.toContainText("RAW SERVER DETAIL");
+  expect(countRequests("/api/learning")).toBe(learningCalls);
+  await captureE(page, "E-learning-quota-retained-desktop.png");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(dialog.locator(".status")).toHaveText(quota);
+  await captureE(page, "E-learning-quota-retained-phone.png");
+  expectNoExternalRequests(instance);
+});
 
 test("wraps a long grammar reason onto a second line instead of cutting it with an ellipsis", async () => {
   const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(420), undefined, { viewport: { width: 1440, height: 900 } });
