@@ -4,9 +4,10 @@ import { reserve, settle } from "@/server/budget";
 import { documentedQuotaAnswer } from "@/server/budget/provider-request";
 import { chatWithRoute, transcribeWithAccess } from "@/server/budget/model-call";
 import { loadConfig } from "@/server/config";
-import { ModelHttpError, ModelNotConfiguredError, ModelTimeoutError } from "@/server/models/errors";
 import { RateLimitedError } from "@/server/errors";
-import { resolveProviderAccess, resolveTextRoute } from "@/server/models/access";
+import { ModelHttpError, ModelNotConfiguredError, ModelTimeoutError } from "@/server/models/errors";
+import { providerAccessForLearner, resolveTextRoute, speechModel } from "@/server/models/access";
+import { saveProviderKey } from "@/server/models/key-store";
 import { defaultTaskForRole } from "@/server/models/roles";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { readDailyModelUsage } from "@/server/usage/counter";
@@ -16,6 +17,7 @@ import { makeWav } from "./helpers/app";
 const OPENROUTER_KEY = ["sk", "or", "v1", "route-test".repeat(4)].join("-");
 const GROQ_KEY = "groq-test-credential-123456789";
 const META_KEY = "meta-test-credential-123456789";
+const MODEL_KEY_SECRET = Buffer.alloc(32, 7);
 const NOW = new Date();
 const DAY = NOW.toISOString().slice(0, 10);
 const config = loadConfig({
@@ -49,6 +51,12 @@ function answer(text: string) {
       prompt_tokens_details: { cached_tokens: 40 }, completion_tokens_details: { reasoning_tokens: 0 } } });
 }
 
+function storeKeys(learnerId: string, db: ReturnType<typeof createTempDb>["db"], keys: Record<string, string>) {
+  for (const [provider, key] of Object.entries(keys)) {
+    saveProviderKey(learnerId, provider, key, {}, { db, secret: MODEL_KEY_SECRET, now: NOW });
+  }
+}
+
 function setup(
   primaryProvider: "openrouter" | "meta" | "groq" | "gemini-compatible" = "openrouter",
   fallbackProvider: "openrouter" | "meta" | "groq" | "gemini-compatible" = "groq",
@@ -62,11 +70,8 @@ function setup(
     meta: META_KEY,
     "gemini-compatible": "gemini-key-for-routing-tests-123",
   };
-  const routeAccess = resolveProviderAccess(learner.id, {
-    provider: primaryProvider,
-    apiKey: keys[primaryProvider],
-    connections: keys,
-  }, temp.db);
+  storeKeys(learner.id, temp.db, keys);
+  const routeAccess = providerAccessForLearner(learner, { db: temp.db, secret: MODEL_KEY_SECRET });
   const route = resolveTextRoute(routeAccess, config, "fast");
   const preferences = defaultModelPreferences();
   const modelFor = (provider: keyof typeof keys) => provider === "meta" ? "muse-ember-1.0"
@@ -135,11 +140,8 @@ describe("BYOK task routes and documented quota fallback", () => {
   it("uses the saved Dictation models and falls back once on documented credits without retaining keys", async () => {
     const temp = createTempDb();
     const learner = createByokSession({ db: temp.db, now: NOW }).learner;
-    const access = resolveProviderAccess(learner.id, {
-      provider: "openrouter",
-      apiKey: OPENROUTER_KEY,
-      connections: { openrouter: OPENROUTER_KEY, meta: META_KEY },
-    }, temp.db);
+    storeKeys(learner.id, temp.db, { openrouter: OPENROUTER_KEY, meta: META_KEY });
+    const access = providerAccessForLearner(learner, { db: temp.db, secret: MODEL_KEY_SECRET });
     const preferences = defaultModelPreferences();
     preferences.tasks.dictation = {
       primary: { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" },
@@ -192,11 +194,8 @@ describe("BYOK task routes and documented quota fallback", () => {
   it("records duration and known cost for a successful OpenRouter Dictation response", async () => {
     const temp = createTempDb();
     const learner = createByokSession({ db: temp.db, now: NOW }).learner;
-    const access = resolveProviderAccess(learner.id, {
-      provider: "openrouter",
-      apiKey: OPENROUTER_KEY,
-      connections: { openrouter: OPENROUTER_KEY },
-    }, temp.db);
+    storeKeys(learner.id, temp.db, { openrouter: OPENROUTER_KEY });
+    const access = providerAccessForLearner(learner, { db: temp.db, secret: MODEL_KEY_SECRET });
     const preferences = defaultModelPreferences();
     preferences.tasks.dictation = {
       primary: { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" },
@@ -411,6 +410,82 @@ describe("BYOK task routes and documented quota fallback", () => {
     }
   });
 
+  it("dictates through the saved openrouter speech key when groq sorts first", async () => {
+    const temp = createTempDb();
+    const learner = createByokSession({ db: temp.db, now: NOW }).learner;
+    storeKeys(learner.id, temp.db, { groq: GROQ_KEY, openrouter: OPENROUTER_KEY });
+    const access = providerAccessForLearner(learner, { db: temp.db, secret: MODEL_KEY_SECRET });
+    // Stored keys sort alphabetically, so groq becomes the primary access provider.
+    expect(access.provider).toBe("groq");
+    expect(access.apiKey).toBe(GROQ_KEY);
+    expect(access.connections).toMatchObject({ groq: GROQ_KEY, openrouter: OPENROUTER_KEY });
+    const preferences = defaultModelPreferences();
+    preferences.tasks.dictation = {
+      primary: { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" },
+    };
+    saveModelPreferences(learner.id, preferences, { db: temp.db, now: NOW });
+    expect(speechModel(access, config, temp.db)).toBe("meta/muse-voice-transcribe-1.0");
+    const reservation = reserve({ learnerId: learner.id, kind: "asrSeconds", role: "dictation_asr",
+      requestId: crypto.randomUUID(), units: 2, maxCostMicros: 0 }, { db: temp.db, now: NOW, config });
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({
+      text: "A clear transcript.", usage: { seconds: 2, cost: 0.0001 },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await transcribeWithAccess({
+        model: "a-legacy-model-that-must-not-be-used",
+        audio: makeWav({ seconds: 2 }),
+      }, access, config, { reservation, db: temp.db, now: NOW });
+      expect(result).toMatchObject({
+        text: "A clear transcript.",
+        answeredBy: { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" },
+      });
+      expect(fetchMock.mock.calls[0]?.[0]).toBe("https://openrouter.ai/api/v1/audio/transcriptions");
+      expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("authorization"))
+        .toBe(`Bearer ${OPENROUTER_KEY}`);
+      settle(reservation.id, 0, { db: temp.db, now: NOW });
+    } finally {
+      temp.cleanup();
+    }
+  });
+
+  it("checks voice practice through the saved meta speech key when groq sorts first", async () => {
+    const temp = createTempDb();
+    const learner = createByokSession({ db: temp.db, now: NOW }).learner;
+    storeKeys(learner.id, temp.db, { groq: GROQ_KEY, meta: META_KEY });
+    const access = providerAccessForLearner(learner, { db: temp.db, secret: MODEL_KEY_SECRET });
+    expect(access.provider).toBe("groq");
+    expect(access.apiKey).toBe(GROQ_KEY);
+    expect(access.connections).toMatchObject({ groq: GROQ_KEY, meta: META_KEY });
+    const preferences = defaultModelPreferences();
+    preferences.tasks.dictation = {
+      primary: { provider: "meta", model: "muse-voice-transcribe-1.0" },
+    };
+    saveModelPreferences(learner.id, preferences, { db: temp.db, now: NOW });
+    expect(speechModel(access, config, temp.db)).toBe("muse-voice-transcribe-1.0");
+    const reservation = reserve({ learnerId: learner.id, kind: "asrSeconds", role: "practice_speech",
+      requestId: crypto.randomUUID(), units: 2, maxCostMicros: 0 }, { db: temp.db, now: NOW, config });
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      Response.json({ transcript: "A clear transcript.", audioDurationMs: 2000 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await transcribeWithAccess({
+        model: "a-legacy-model-that-must-not-be-used",
+        audio: makeWav({ seconds: 2 }),
+      }, access, config, { reservation, db: temp.db, now: NOW });
+      expect(result).toMatchObject({
+        text: "A clear transcript.",
+        answeredBy: { provider: "meta", model: "muse-voice-transcribe-1.0" },
+      });
+      expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.meta.ai/v1/asr/transcribe");
+      expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("authorization"))
+        .toBe(`Bearer ${META_KEY}`);
+      settle(reservation.id, 0, { db: temp.db, now: NOW });
+    } finally {
+      temp.cleanup();
+    }
+  });
+
   it("does not route Muse Spark to a Writing role through a Practice override", async () => {
     const state = setup("openrouter", "groq");
     const preferences = defaultModelPreferences();
@@ -503,11 +578,8 @@ describe("BYOK task routes and documented quota fallback", () => {
     const state = setup("groq", "openrouter");
     const otherLearner = createByokSession({ db: state.temp.db, now: NOW }).learner;
     const otherKey = "groq-foreign-key-for-isolation-456";
-    const otherAccess = resolveProviderAccess(otherLearner.id, {
-      provider: "groq",
-      apiKey: otherKey,
-      connections: { groq: otherKey },
-    }, state.temp.db);
+    storeKeys(otherLearner.id, state.temp.db, { groq: otherKey });
+    const otherAccess = providerAccessForLearner(otherLearner, { db: state.temp.db, secret: MODEL_KEY_SECRET });
     const otherRoute = resolveTextRoute(otherAccess, config, "fast");
     const otherPreferences = defaultModelPreferences();
     otherPreferences.tasks.writing.primary = { provider: "groq", model: "openai/gpt-oss-120b" };

@@ -17,6 +17,7 @@ import { GET as meRoute } from "@/app/api/me/route";
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
 import { POST as taskRoute } from "@/app/api/practice/tasks/route";
 import { POST as attemptRoute } from "@/app/api/practice/attempts/[attemptId]/route";
+import { POST as dictateRoute } from "@/app/api/speech/dictate/route";
 import { POST as speechRoute } from "@/app/api/speech/transcribe/route";
 import { createGuestSession } from "@/server/auth/guest";
 import { getConfig } from "@/server/config";
@@ -26,11 +27,16 @@ import { findLearnerBySessionToken, getSessionCookieName } from "@/server/auth/s
 import { getBudgetStatus, getQuotaUsage, reserve, setAiEnabled, settle } from "@/server/budget";
 import { RateLimitedError } from "@/server/errors";
 import { PROVIDER_KEY_HEADER, resolveProviderAccess } from "@/server/models/access";
+import { saveProviderKey } from "@/server/models/key-store";
+import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { chatReply, db, fetchMock, installApp, login, makeWav, OWNER_OPENROUTER_KEY, proofreadReply, requestId, sentBody, seedExpression, seedTask, session } from "./helpers/app";
 
 installApp();
 
 const visitorKey = "sk-or-v1-" + "visitor".repeat(8);
+const groqSpeechKey = "groq-test-credential-123456789";
+const metaSpeechKey = "meta-test-credential-123456789";
+const saveVisitorKey = (learnerId: string) => saveProviderKey(learnerId, "openrouter", visitorKey);
 
 function request(path: string, body: unknown = {}, key: string | null = visitorKey) {
   return new Request(`http://localhost${path}`, {
@@ -51,7 +57,7 @@ async function enroll() {
   return body;
 }
 
-async function upload(attemptId: string) {
+async function upload(attemptId: string, key: string = visitorKey) {
   const form = new FormData();
   form.set("attemptId", attemptId);
   form.set("audio", new Blob([makeWav() as Uint8Array<ArrayBuffer>], { type: "audio/wav" }), "answer.wav");
@@ -59,7 +65,16 @@ async function upload(attemptId: string) {
   const body = new Uint8Array(await encoded.arrayBuffer());
   return speechRoute(new Request("http://localhost/api/speech/transcribe", { method: "POST", body,
     headers: { "content-type": encoded.headers.get("content-type")!, "content-length": String(body.length),
-      [PROVIDER_KEY_HEADER]: visitorKey } }));
+      [PROVIDER_KEY_HEADER]: key } }));
+}
+
+async function uploadDictation(audio: Uint8Array) {
+  const form = new FormData();
+  form.set("audio", new Blob([audio as Uint8Array<ArrayBuffer>], { type: "audio/wav" }), "dictation.wav");
+  const encoded = new Response(form);
+  const body = new Uint8Array(await encoded.arrayBuffer());
+  return dictateRoute(new Request("http://localhost/api/speech/dictate", { method: "POST", body,
+    headers: { "content-type": encoded.headers.get("content-type")!, "content-length": String(body.length) } }));
 }
 
 describe("public BYOK access", () => {
@@ -138,7 +153,7 @@ describe("public BYOK access", () => {
   it("never substitutes the operator key for missing or invalid visitor credentials", async () => {
     const body = await enroll();
     const operatorSpendBefore = getBudgetStatus().spentMicros;
-    for (const key of [null, "invalid"]) {
+    for (const key of [null, "invalid", visitorKey]) {
       const response = await proofreadRoute(request("/api/proofread", { requestId: requestId(), text: "A short sentence." }, key));
       expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
     }
@@ -153,7 +168,7 @@ describe("public BYOK access", () => {
     const body = await enroll();
     seedExpression(body.learner.id);
     const operatorSpendBefore = getBudgetStatus().spentMicros;
-    for (const key of [null, "invalid"]) {
+    for (const key of [null, "invalid", visitorKey]) {
       const response = await prepareRoute(request("/api/practice/sessions", { requestId: requestId(), size: 4 }, key));
       expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
     }
@@ -166,6 +181,7 @@ describe("public BYOK access", () => {
     const hosted = login();
     const { expressionId } = seedExpression(hosted.learner.id);
     const visitor = createByokSession();
+    saveVisitorKey(visitor.learner.id);
     session.cookie = visitor.sessionToken;
     const response = await taskRoute(request("/api/practice/tasks", { requestId: requestId(), expressionId, kind: "written" }));
     expect(response.status).toBe(404);
@@ -184,25 +200,26 @@ describe("public BYOK access", () => {
 
   it("uses the visitor key for proofreading, tasks, evaluation and JSON speech", async () => {
     const body = await enroll();
+    saveVisitorKey(body.learner.id);
     const initialOwnerSpend = getBudgetStatus().spentMicros;
     process.env.DAILY_BUDGET_USD = "0";
     fetchMock.mockResolvedValueOnce(proofreadReply([]));
-    const checked = await proofreadRoute(request("/api/proofread", { requestId: requestId(), text: "A short sentence." }));
+    const checked = await proofreadRoute(request("/api/proofread", { requestId: requestId(), text: "A short sentence." }, OWNER_OPENROUTER_KEY));
     expect(ProofreadResponse.parse(await checked.json()).suggestions).toEqual([]);
 
     const { expressionId } = seedExpression(body.learner.id);
     fetchMock.mockResolvedValueOnce(chatReply({ situation: "A colleague asks whether the deadline can move. Explain your view in one sentence." }));
-    const taskResponse = await taskRoute(request("/api/practice/tasks", { requestId: requestId(), expressionId, kind: "written" }));
+    const taskResponse = await taskRoute(request("/api/practice/tasks", { requestId: requestId(), expressionId, kind: "written" }, OWNER_OPENROUTER_KEY));
     const task = PracticeTask.parse(await taskResponse.json());
     fetchMock.mockResolvedValueOnce(chatReply({ task_completed: true, target_used: true, meaning_correct: true,
       form_correct: true, message: "That sounds natural.", correction: "" }));
-    const evaluated = await attemptRoute(request("/api/practice/attempts/x", { answer: "That is unlikely to happen.", hintUsed: false }),
+    const evaluated = await attemptRoute(request("/api/practice/attempts/x", { answer: "That is unlikely to happen.", hintUsed: false }, OWNER_OPENROUTER_KEY),
       { params: Promise.resolve({ attemptId: task.attemptId }) });
     expect(Evaluation.parse(await evaluated.json())).toMatchObject({ verdict: "used_well", target: "unlikely to happen" });
 
     const voice = seedTask(body.learner.id, expressionId, { kind: "voice" });
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ text: "That is unlikely to happen.", duration: 2 })));
-    expect(TranscribeResponse.parse(await (await upload(voice.attemptId)).json()).text).toBe("That is unlikely to happen.");
+    expect(TranscribeResponse.parse(await (await upload(voice.attemptId, OWNER_OPENROUTER_KEY)).json()).text).toBe("That is unlikely to happen.");
     expect(fetchMock).toHaveBeenCalledTimes(4);
     for (const [url, init] of fetchMock.mock.calls) {
       expect(url).toMatch(/^https:\/\/openrouter\.ai\/api\/v1\//);
@@ -241,12 +258,49 @@ describe("public BYOK access", () => {
     expect(JSON.stringify(reservations)).not.toContain(visitorKey);
   });
 
+  it("dictates with the saved OpenRouter choice when Groq sorts first", async () => {
+    const body = await enroll();
+    saveProviderKey(body.learner.id, "groq", groqSpeechKey);
+    saveVisitorKey(body.learner.id);
+    const preferences = defaultModelPreferences();
+    preferences.tasks.dictation.primary = { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" };
+    saveModelPreferences(body.learner.id, preferences, { db: db() });
+    fetchMock.mockResolvedValueOnce(Response.json({ text: "", duration: 1 }));
+
+    const response = await uploadDictation(makeWav({ seconds: 1 }));
+
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://openrouter.ai/api/v1/audio/transcriptions");
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("authorization")).toBe(`Bearer ${visitorKey}`);
+  });
+
+  it("transcribes a voice practice answer with the saved Meta key when Groq sorts first", async () => {
+    const body = await enroll();
+    saveProviderKey(body.learner.id, "groq", groqSpeechKey);
+    saveProviderKey(body.learner.id, "meta", metaSpeechKey);
+    const preferences = defaultModelPreferences();
+    preferences.tasks.dictation.primary = { provider: "meta", model: "muse-voice-transcribe-1.0" };
+    saveModelPreferences(body.learner.id, preferences, { db: db() });
+    const { expressionId } = seedExpression(body.learner.id);
+    const voice = seedTask(body.learner.id, expressionId, { kind: "voice" });
+    fetchMock.mockResolvedValueOnce(Response.json({ transcript: "A clear answer.", audioDurationMs: 1000 }));
+
+    const response = await upload(voice.attemptId, OWNER_OPENROUTER_KEY);
+
+    expect(TranscribeResponse.parse(await response.json()).text).toBe("A clear answer.");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.meta.ai/v1/asr/transcribe");
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("authorization")).toBe(`Bearer ${metaSpeechKey}`);
+  });
+
   it("does not retain credentials in provider failures, logs or API responses", async () => {
     const body = await enroll();
+    saveVisitorKey(body.learner.id);
     const logs = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       fetchMock.mockResolvedValueOnce(new Response(visitorKey, { status: 401 }));
-      const response = await proofreadRoute(request("/api/proofread", { requestId: requestId(), text: "A short sentence." }));
+      const response = await proofreadRoute(request("/api/proofread", { requestId: requestId(), text: "A short sentence." }, OWNER_OPENROUTER_KEY));
       expect(response.status).toBe(503);
       expect(JSON.stringify(await response.json())).not.toContain(visitorKey);
       expect(JSON.stringify(logs.mock.calls)).not.toContain(visitorKey);
@@ -258,7 +312,8 @@ describe("public BYOK access", () => {
   });
 
   it("rejects a third concurrent visitor call before sending it to the provider", async () => {
-    await enroll();
+    const body = await enroll();
+    saveVisitorKey(body.learner.id);
     let release!: () => void;
     const waiting = new Promise<void>(resolve => { release = resolve; });
     fetchMock.mockImplementation(() => waiting.then(() => proofreadReply([])));

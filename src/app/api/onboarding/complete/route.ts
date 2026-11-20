@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { after } from "next/server";
 import { readBoundedText } from "@/server/bounded-body";
-import { providerAccessFromRequest } from "@/server/models/access";
+import { providerAccessForLearner } from "@/server/models/access";
 import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk } from "@/server/http";
 import { completeOnboarding } from "@/server/learning/onboarding/completion";
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
     }
 
     completeOnboarding(learner.id);
-    const providerAccess = providerAccessFromRequest(request, learner);
+    const providerAccess = providerAccessForLearner(learner);
     const session = findActivePracticeSession(learner.id) ?? preparePracticeSession(learner, {
       requestId: onboardingPracticeRequestId(learner.id),
     });

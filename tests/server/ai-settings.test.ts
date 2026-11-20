@@ -8,7 +8,8 @@ import {
   handleAddKey, handleGetSettings, handleGetUsage, handleRemoveKey, handleSaveChoice, handleTestKey,
   type HandlerOptions,
 } from "@/server/models/screen-handlers";
-import { readProviderKey } from "@/server/models/key-store";
+import { buildSettingsView } from "@/server/models/screen";
+import { readProviderKey, saveProviderKey } from "@/server/models/key-store";
 import { readModelPreferences } from "@/server/models/settings";
 import { recordModelUsage } from "@/server/usage/counter";
 import { createTempDb, type TempDb } from "./helpers/db";
@@ -68,6 +69,23 @@ describe("models offered by the settings screen", () => {
         backup: null,
       }), ctx.learner, ctx.options);
       expect(refused.status).toBe(400);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("lists discovered OpenAI-compatible models in Models for their saved key", () => {
+    const ctx = setup();
+    try {
+      saveProviderKey(ctx.learner.id, "custom", FAKE_KEY, {
+        label: "Private gateway",
+        address: "https://llm.example.com/v1",
+        models: ["private/model-one", "private/model-two"],
+      }, ctx.options);
+      const settings = buildSettingsView(ctx.learner.id, ctx.options);
+      expect(settings.tasks.writing.models.filter((model) => model.provider === "custom").map((model) => model.model))
+        .toEqual(["private/model-one", "private/model-two"]);
+      expect(settings.tasks.practice.models.filter((model) => model.provider === "custom").map((model) => model.model))
+        .toEqual(["private/model-one", "private/model-two"]);
+      expect(settings.tasks.dictation.models.some((model) => model.provider === "custom")).toBe(false);
     } finally { ctx.temp.cleanup(); }
   });
 

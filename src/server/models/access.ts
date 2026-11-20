@@ -1,12 +1,14 @@
 import { isConnectionKey, isProviderKey } from "@/shared/provider-key";
-import { getModelDescriptor, getProviderDescriptor, MODEL_CATALOG, PROVIDER_CATALOG, type ProviderId } from "./catalog";
+import { getModelDescriptor, getProviderDescriptor, MODEL_CATALOG, type ProviderId } from "./catalog";
 import type { DatabaseSync } from "node:sqlite";
 import type { Learner } from "../auth/sessions";
 import type { AppConfig } from "../config";
 import { getDb } from "../db";
 import { AiDisabledError, UnauthorizedError } from "../errors";
 import { ModelNotConfiguredError, UnknownModelError } from "./errors";
+import { listStoredKeys, readProviderKey, type KeyStoreOptions } from "./key-store";
 import { FAST_MODEL_DEFAULT, FAST_PRICE_DEFAULT, MODEL_PRICES, textPrice, type TextPrice } from "./prices";
+import { hasSavedModelPreferences, readModelPreferences } from "./settings";
 
 export type FundingSource = "hosted" | "byok";
 export type ByokProvider = ProviderId;
@@ -15,8 +17,6 @@ export type ProviderAccess =
   | { provider: ByokProvider; apiKey: string; connections?: Partial<Record<ByokProvider, string>>; learnerId?: string };
 
 export const PROVIDER_KEY_HEADER = "X-Gloss-Provider-Key";
-export const PROVIDER_ID_HEADER = "X-Gloss-Provider";
-export const PROVIDER_KEYS_HEADER = "X-Gloss-Provider-Keys";
 // BYOK models. A visitor's fast tier is the default fast model; the operator's
 // configured fast model and its price apply to operator-funded calls only.
 export const OPENROUTER_FAST_MODEL = FAST_MODEL_DEFAULT;
@@ -37,8 +37,8 @@ export function providerKey(value: string | null | undefined, provider: ByokProv
   return key;
 }
 
-// Database funding wins over caller objects and request headers. In particular,
-// a BYOK learner can never fall through to the operator's configured Meta key.
+// Database funding wins over caller-supplied access. A BYOK learner can never
+// fall through to the operator's configured Meta key.
 export function resolveProviderAccess(
   learnerId: string,
   supplied: ProviderAccess | undefined,
@@ -57,31 +57,37 @@ export function resolveProviderAccess(
   return { provider: supplied.provider, apiKey, connections, learnerId };
 }
 
-export function providerAccessFromRequest(request: Request, learner: Learner): ProviderAccess {
-  if (fundingSource(learner.id) === "hosted") return { provider: "meta" };
-  const provider = request.headers.get(PROVIDER_ID_HEADER)?.trim() || "openrouter";
-  if (!getProviderDescriptor(provider)) throw new AiDisabledError();
-  const connections = readConnectionKeys(request.headers.get(PROVIDER_KEYS_HEADER));
-  const apiKey = providerKey(request.headers.get(PROVIDER_KEY_HEADER), provider);
-  return { provider, apiKey, connections: { ...connections, [provider]: apiKey }, learnerId: learner.id };
-}
+export function providerAccessForLearner(
+  learner: Learner,
+  options: KeyStoreOptions = {},
+): ProviderAccess {
+  // BYOK connections come only from sealed keys belonging to this learner;
+  // request headers cannot provide or replace a model-provider key.
+  const db = options.db ?? getDb();
+  if (fundingSource(learner.id, db) === "hosted") return { provider: "meta", learnerId: learner.id };
 
-function readConnectionKeys(value: string | null): Partial<Record<ByokProvider, string>> {
-  if (!value) return {};
-  if (value.length > 4096) throw new AiDisabledError();
-  let decoded: unknown;
-  try { decoded = JSON.parse(value); } catch { throw new AiDisabledError(); }
-  if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) throw new AiDisabledError();
-  const entries = Object.entries(decoded);
-  if (entries.length > PROVIDER_CATALOG.length) throw new AiDisabledError();
-  const result: Partial<Record<ByokProvider, string>> = {};
-  for (const [provider, key] of entries) {
-    if (!getProviderDescriptor(provider) || typeof key !== "string") {
-      throw new AiDisabledError();
+  const stored = listStoredKeys(learner.id, { ...options, db });
+  const connections: Partial<Record<ByokProvider, string>> = {};
+  for (const item of stored) {
+    if (!getProviderDescriptor(item.provider)) continue;
+    const key = readProviderKey(learner.id, item.provider, { ...options, db });
+    if (!key) continue;
+    try {
+      connections[item.provider] = providerKey(key, item.provider);
+    } catch {
+      // A malformed or unreadable saved key is treated as missing.
     }
-    result[provider] = providerKey(key, provider);
   }
-  return result;
+  const provider = Object.keys(connections).sort()[0] as ByokProvider | undefined;
+  if (!provider) throw new AiDisabledError();
+  const apiKey = connections[provider];
+  if (!apiKey) throw new AiDisabledError();
+  return resolveProviderAccess(learner.id, {
+    provider,
+    apiKey,
+    connections,
+    learnerId: learner.id,
+  }, db);
 }
 
 // Text jobs run on one of two tiers. "fast" is a cheap open-weight model for
@@ -173,9 +179,45 @@ export function hostedFastRoute(config: AppConfig): { model: string; price: Text
   return { model, price: { kind: "text", inputUsdPerMTok: priceIn, outputUsdPerMTok: priceOut } };
 }
 
-export function speechModel(access: ProviderAccess, config: AppConfig): string {
-  if (access.provider === "openrouter") return OPENROUTER_ASR_MODEL;
-  if (access.provider !== "meta") throw new ModelNotConfiguredError();
-  if (!access.apiKey && !config.meta.apiKey) throw new ModelNotConfiguredError();
-  return config.meta.asrModel;
+export function speechModel(access: ProviderAccess, config: AppConfig, db: DatabaseSync = getDb()): string {
+  if (access.learnerId && access.apiKey && hasSavedModelPreferences(access.learnerId, db)) {
+    const choice = readModelPreferences(access.learnerId, db).tasks.dictation.primary;
+    const provider = choice.provider;
+    if (provider !== "meta" && provider !== "openrouter") throw new ModelNotConfiguredError();
+    const descriptor = getProviderDescriptor(provider);
+    const model = getModelDescriptor(provider, choice.model);
+    const apiKey = access.connections?.[provider] ?? (access.provider === provider ? access.apiKey : undefined);
+    if (!descriptor?.enabled || !descriptor.verified || !descriptor.baseUrl || !model?.verified ||
+      !model.tasks.includes("Dictation") || !apiKey) {
+      throw new ModelNotConfiguredError();
+    }
+    return choice.model;
+  }
+  return resolveSpeechAccess(access, config).model;
+}
+
+export function resolveSpeechAccess(
+  access: ProviderAccess,
+  config: AppConfig,
+): { provider: "meta" | "openrouter"; model: string; apiKey: string } {
+  // BYOK's generic access provider can be text-only while speech uses another saved connection.
+  const candidates = new Set<"meta" | "openrouter">();
+  if (access.provider === "meta" || access.provider === "openrouter") candidates.add(access.provider);
+  candidates.add("openrouter");
+  candidates.add("meta");
+  for (const provider of candidates) {
+    const apiKey = access.connections?.[provider] ?? (access.provider === provider ? access.apiKey : undefined);
+    if (apiKey) {
+      return {
+        provider,
+        model: provider === "openrouter" ? OPENROUTER_ASR_MODEL : config.meta.asrModel,
+        apiKey,
+      };
+    }
+  }
+  // Only hosted access has no learner key and may use the operator's Meta key.
+  if (access.provider === "meta" && !access.apiKey && config.meta.apiKey) {
+    return { provider: "meta", model: config.meta.asrModel, apiKey: config.meta.apiKey };
+  }
+  throw new ModelNotConfiguredError();
 }

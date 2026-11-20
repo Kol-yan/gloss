@@ -9,7 +9,7 @@ import { newId } from "@/server/ids";
 import { scheduleAfterResponse } from "@/server/after-response";
 import { fillSavedWordMeaning } from "@/server/learning/word-meaning";
 import { hasDisplayedMeaning } from "@/server/learning/words";
-import { providerAccessFromRequest } from "@/server/models/access";
+import { providerAccessForLearner } from "@/server/models/access";
 import { toExpression } from "@/server/practice/expressions";
 
 // POST /api/expressions/capture saves a word or short phrase the learner
@@ -124,7 +124,7 @@ export async function POST(request: Request) {
 
     if (result.shouldFillMeaning && !hasDisplayedMeaning(result.expression.text, result.expression.meaning)) {
       try {
-        const providerAccess = providerAccessFromRequest(request, learner);
+        const providerAccess = providerAccessForLearner(learner);
         scheduleAfterResponse(() => fillSavedWordMeaning(learner.id, result.expression.id, { providerAccess }));
       } catch {
         // A BYOK save remains available when no usable visitor key is supplied.

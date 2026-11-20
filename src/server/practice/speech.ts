@@ -73,7 +73,7 @@ export async function transcribeAttempt(
   }
 
   const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
-  const model = speechModel(access, config);
+  const model = speechModel(access, config, db);
   const units = Math.ceil(info.seconds);
   // Throws for a model without a price: no cost bound, no call.
   const maxCostMicros = asrCostMicros(model, units);

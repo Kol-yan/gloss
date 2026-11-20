@@ -10,6 +10,7 @@ import { POST as speechRoute } from "@/app/api/speech/transcribe/route";
 import { createByokSession } from "@/server/auth/byok";
 import { loadConfig } from "@/server/config";
 import { PROVIDER_KEY_HEADER, resolveTextRoute } from "@/server/models/access";
+import { removeProviderKey, saveProviderKey } from "@/server/models/key-store";
 import { UnknownModelError, ModelNotConfiguredError } from "@/server/models/errors";
 import { estimateMaxCostMicros } from "@/server/models/meta";
 import { FAST_PRICE_DEFAULT } from "@/server/models/prices";
@@ -392,9 +393,11 @@ describe("routing of visitor-funded (BYOK) jobs", () => {
     const redemption = createByokSession();
     session.cookie = redemption.sessionToken;
     current = redemption.learner.id;
+    saveProviderKey(redemption.learner.id, "openrouter", visitorKey);
     return redemption.learner;
   }
-  const key = { [PROVIDER_KEY_HEADER]: visitorKey };
+  // A request header must never replace the provider key stored for this learner.
+  const key = { [PROVIDER_KEY_HEADER]: OWNER_OPENROUTER_KEY };
 
   it("uses gpt-oss-120b for the fast tier and Muse Spark for evaluation, with the visitor's key only", async () => {
     const learner = visitor();
@@ -432,13 +435,14 @@ describe("routing of visitor-funded (BYOK) jobs", () => {
   });
 
   it("does not need the operator's OpenRouter key, and never borrows it", async () => {
-    visitor();
+    const learner = visitor();
     delete process.env.OPENROUTER_API_KEY;
     fetchMock.mockResolvedValueOnce(proofreadReply([]));
     expect((await check("A short sentence.", key)).status).toBe(200);
 
+    removeProviderKey(learner.id, "openrouter");
     process.env.OPENROUTER_API_KEY = OWNER_OPENROUTER_KEY;
-    expect(ApiError.parse(await (await check("Another sentence.")).json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await (await check("Another sentence.", key)).json()).error.code).toBe("ai_disabled");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

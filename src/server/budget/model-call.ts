@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Reservation } from "./index";
 import { withBudgetedCall, type ProviderCallPolicy } from "./provider-request";
 import type { AppConfig } from "../config";
-import { resolveByokTextRoute, type ByokProvider, type ProviderAccess, type TextRoute } from "../models/access";
+import { resolveByokTextRoute, resolveSpeechAccess, type ByokProvider, type ProviderAccess, type TextRoute } from "../models/access";
 import type { MetaChatInput } from "../models/meta";
 import { metaTranscribe, type MetaTranscribeInput } from "../models/meta-asr";
 import { openRouterTranscribe } from "../models/openrouter";
@@ -185,11 +185,9 @@ function selectSpeechRoute(
   budget: ModelCallReservationContext,
   config: AppConfig,
 ): SpeechRoute {
-  if (access.provider !== "meta" && access.provider !== "openrouter") throw new ModelNotConfiguredError();
   if (!access.learnerId || !access.apiKey || !hasSavedModelPreferences(access.learnerId, budget.db)) {
-    const apiKey = access.apiKey ?? config.meta.apiKey;
-    if (!apiKey) throw new ModelNotConfiguredError();
-    return { provider: access.provider, model: legacyModel, apiKey };
+    const route = resolveSpeechAccess(access, config);
+    return { ...route, model: legacyModel };
   }
   const preferences = readModelPreferences(access.learnerId, budget.db);
   const choice = selectSpeechChoice(preferences.tasks[task].primary, access, false);

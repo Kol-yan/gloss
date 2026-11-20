@@ -3,7 +3,7 @@ import { readBoundedText } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { detect } from "@/server/detect/service";
-import { providerAccessFromRequest } from "@/server/models/access";
+import { providerAccessForLearner } from "@/server/models/access";
 
 const MAX_BODY_BYTES = MAX_DETECT_TOTAL_TEXT_LENGTH * 16 + 20_000;
 
@@ -20,7 +20,7 @@ export async function POST(request: Request) {
     }
 
     return jsonOk(DetectResponse.parse(await detect(learner, input, {
-      providerAccess: providerAccessFromRequest(request, learner),
+      providerAccess: providerAccessForLearner(learner),
     })));
   } catch (error) {
     return errorResponse(error);

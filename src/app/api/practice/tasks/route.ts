@@ -3,7 +3,7 @@ import { readBoundedJson } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { createTask } from "@/server/practice/tasks";
-import { providerAccessFromRequest } from "@/server/models/access";
+import { providerAccessForLearner } from "@/server/models/access";
 
 export async function POST(request: Request) {
   try {
@@ -17,7 +17,7 @@ export async function POST(request: Request) {
     }
 
     return jsonOk(PracticeTask.parse(await createTask(learner, input, {
-      providerAccess: providerAccessFromRequest(request, learner),
+      providerAccess: providerAccessForLearner(learner),
     })));
   } catch (error) {
     return errorResponse(error);
