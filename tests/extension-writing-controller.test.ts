@@ -1132,11 +1132,10 @@ describe("active writing controller", () => {
     expect(h.panel.field).toBe(input);
   });
 
-  it("leaves a replacement that raises a new finding as an ordinary item when Fix all runs", async () => {
+  it("applies the complete verb pair in Fix all without leaving a new finding", async () => {
     const text = "I typed somthing. He don't likes pizza.";
     const h = harness({
-      // Like the real checker: a contraction fixed next to the wrong verb form
-      // becomes a new grammar finding on the same fragment.
+      // Like the real checker: the contraction and verb form are one correction.
       localSuggestions: (checked) => {
         const found: Array<Record<string, unknown>> = [];
         const typo = checked.indexOf("somthing");
@@ -1155,15 +1154,15 @@ describe("active writing controller", () => {
     h.panel.handlers.onFixAll(["fix-somthing", "fix-dont"]);
     await h.flush();
     await h.advance(100);
-    expect(input.value).toBe("I typed something. He don't likes pizza.");
-    expect(h.messages.filter((message) => message.type === "local-check").some((message) => message.text.includes("doesn't likes"))).toBe(true);
+    expect(input.value).toBe("I typed something. He doesn't like pizza.");
+    expect(h.messages.filter((message) => message.type === "local-check").some((message) => message.text.includes("doesn't likes"))).toBe(false);
   });
 
-  it("leaves don't-to-doesn't next to a verb that keeps its -s as an ordinary item even when the checker is silent", async () => {
+  it("fixes the whole third-person negative pair when Fix all runs", async () => {
     const text = "She go home. He don't likes pizza.";
     const h = harness({
-      // Like the real engine: it flags the contraction, but says nothing about
-      // "He doesn't likes pizza." once the contraction is changed.
+      // Like the real engine: it flags the contraction and misses the verb
+      // form after that contraction is changed.
       localSuggestions: (checked) => {
         const found: Array<Record<string, unknown>> = [];
         const go = checked.indexOf("go home");
@@ -1180,7 +1179,62 @@ describe("active writing controller", () => {
     h.panel.handlers.onFixAll(["fix-go", "fix-dont"]);
     await h.flush();
     await h.advance(100);
-    expect(input.value).toBe("She goes home. He don't likes pizza.");
+    expect(input.value).toBe("She goes home. He doesn't like pizza.");
+    expect(h.messages.filter((message) => message.type === "local-check").some((message) => message.text.includes("doesn't likes"))).toBe(false);
+  });
+
+  it.each([
+    ["He don't always like pizza.", "He doesn't always like pizza."],
+    ["She don't sometimes eat meat.", "She doesn't sometimes eat meat."],
+    ["He don't perhaps know.", "He doesn't perhaps know."],
+    ["She don't nowadays cook.", "She doesn't nowadays cook."],
+  ] as const)("does not expand a contraction fix over a non-verb form in %s", async (sourceText, correctedText) => {
+    const text = `I typed somthing. ${sourceText}`;
+    const expected = `I typed something. ${correctedText}`;
+    const h = harness({
+      localSuggestions: (checked) => {
+        const found: Array<Record<string, unknown>> = [];
+        const typo = checked.indexOf("somthing");
+        if (typo >= 0) found.push({ id: "fix-somthing", category: "error", start: typo, end: typo + 8, original: "somthing", replacement: "something", reason: "Test correction.", meaningChange: false });
+        const start = checked.indexOf("don't");
+        if (start >= 0) found.push({
+          id: "fix-dont",
+          category: "error",
+          start,
+          end: start + 5,
+          original: "don't",
+          replacement: "doesn't",
+          reason: "The form of the verb must agree with the pronoun.",
+          meaningChange: false,
+        });
+        const misspelledAdverb = /\b(?:alway|sometime|perhap|nowaday)\b/u.exec(checked);
+        if (misspelledAdverb) {
+          const adverbStart = checked.indexOf(misspelledAdverb[0]);
+          found.push({
+            id: "fix-adverb",
+            category: "error",
+            start: adverbStart,
+            end: adverbStart + misspelledAdverb[0].length,
+            original: misspelledAdverb[0],
+            replacement: sourceText.includes("always") ? "always" : sourceText.includes("sometimes") ? "sometimes" : sourceText.includes("perhaps") ? "perhaps" : "nowadays",
+            reason: "Test spelling correction.",
+            meaningChange: false,
+          });
+        }
+        return found;
+      },
+    });
+    const input = h.field(text);
+    await h.advance(280);
+    h.panel.openRail();
+    await h.advance(16);
+    h.panel.handlers.onFixAll(["fix-somthing", "fix-dont"]);
+    await h.flush();
+    await h.advance(100);
+
+    expect(input.value).toBe(expected);
+    expect(h.messages.filter((message) => message.type === "local-check").some((message) =>
+      /doesn't (?:alway|sometime|perhap|nowaday)\b/u.test(message.text))).toBe(false);
   });
 
   it.each(["hidden", "removed"] as const)("does not schedule another Undo settle wait when the field is %s", async (stopMode) => {

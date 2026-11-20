@@ -700,6 +700,56 @@
     return { start, text: text.slice(start, start + MAX_LOCAL_LENGTH) };
   }
 
+  // Common suffix forms are not safe to assume they are present-tense verbs.
+  const UNSAFE_THIRD_PERSON_FORMS = new Set([
+    "afterwards", "always", "backwards", "besides", "forwards", "hers", "indoors", "inwards",
+    "its", "nowadays", "ours", "outdoors", "outwards", "perhaps", "series", "sideways",
+    "sometimes", "theirs", "this", "thus", "towards", "unless", "upwards", "was", "yours", "yes",
+  ]);
+
+  function thirdPersonBaseForm(word) {
+    const lower = word.toLocaleLowerCase("en");
+    if (UNSAFE_THIRD_PERSON_FORMS.has(lower)) return null;
+    const irregular = { dies: "die", has: "have", is: "be", lies: "lie", ties: "tie" };
+    if (irregular[lower]) return irregular[lower];
+    if (/[^aeiou]ies$/u.test(lower)) return `${lower.slice(0, -3)}y`;
+    if (/(?:ches|shes|sses|xes|zes|oes)$/u.test(lower)) return lower.slice(0, -2);
+    if (/^[a-z]{2,}s$/u.test(lower) && !/(?:ss|us|is)$/u.test(lower)) return lower.slice(0, -1);
+    return null;
+  }
+
+  // Harper flags "don't" here but does not also inflect the verb after it.
+  // Extend that local finding only when the third-person subject and a regular
+  // present-tense verb form make the complete correction unambiguous.
+  function completeThirdPersonNegativePair(text, suggestion) {
+    if (!/^(?:don't|do not)$/iu.test(suggestion.original)
+      || !/^(?:doesn't|does not)$/iu.test(suggestion.replacement.trim())
+      || text.slice(suggestion.start, suggestion.end) !== suggestion.original
+      || !/(?:^|[^A-Za-z])(?:he|she|it)\s+$/iu.test(text.slice(0, suggestion.start))) return suggestion;
+    const following = /^\s+([A-Za-z]+)\b/u.exec(text.slice(suggestion.end));
+    if (!following) return suggestion;
+    const base = thirdPersonBaseForm(following[1]);
+    if (!base) return suggestion;
+    const wordStart = suggestion.end + following[0].length - following[1].length;
+    const wordEnd = wordStart + following[1].length;
+    const preservedBase = following[1] === following[1].toLocaleUpperCase("en")
+      ? base.toLocaleUpperCase("en")
+      : /^\p{Lu}/u.test(following[1])
+        ? `${base[0].toLocaleUpperCase("en")}${base.slice(1)}`
+        : base;
+    const spacing = text.slice(suggestion.end, wordStart);
+    const paired = {
+      ...suggestion,
+      end: wordEnd,
+      original: text.slice(suggestion.start, wordEnd),
+      replacement: `${suggestion.replacement}${spacing}${preservedBase}`,
+      reason: `Use ${suggestion.replacement} with the base form of the verb.`,
+      meaningChange: false,
+    };
+    delete paired.candidates;
+    return paired;
+  }
+
   async function runLocal(state) {
     if (!fieldStillValid(state)) return;
     const snapshot = readCurrent(state);
@@ -730,12 +780,15 @@
       const suggestions = answer.suggestions
         .filter((suggestion) => Number.isInteger(suggestion.start) && Number.isInteger(suggestion.end)
           && suggestion.start >= 0 && suggestion.end >= suggestion.start && suggestion.end <= slice.text.length)
-        .map((suggestion) => ({
-          ...suggestion,
-          source: "local",
-          start: suggestion.start + slice.start,
-          end: suggestion.end + slice.start,
-        }));
+        .map((suggestion) => {
+          const completed = completeThirdPersonNegativePair(slice.text, suggestion);
+          return {
+            ...completed,
+            source: "local",
+            start: completed.start + slice.start,
+            end: completed.end + slice.start,
+          };
+        });
       state.doc = G.editorReducer(state.doc, {
         type: "receive", source: "local", forText: capturedText, suggestions,
       });
@@ -1606,7 +1659,7 @@
     if (!/(?:^|\s)(?:does|doesn['\u2019]t)$/iu.test(suggestion.replacement.trim())
       && !/^(?:does|doesn['\u2019]t)$/iu.test(suggestion.replacement.trim())) return false;
     const next = /^\s*(?:not\s+)?([A-Za-z]+)/u.exec(text.slice(suggestion.end));
-    return Boolean(next) && /[a-z]{2,}(?:[^aeious]s|es|ies)$/iu.test(next[1]) && !/(?:ss|us|is)$/iu.test(next[1]);
+    return Boolean(next) && Boolean(thirdPersonBaseForm(next[1]));
   }
 
   async function replacementRaisesNewFinding(state, suggestion) {
