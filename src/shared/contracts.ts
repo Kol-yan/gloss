@@ -642,6 +642,48 @@ export const OwnUseResponse = z.object({
 }).strict();
 export type OwnUseResponse = z.infer<typeof OwnUseResponse>;
 
+// Learning events reported by the Mac app. The app matches the learner's own
+// words locally and sends only the word id, the event kind, the day and the
+// kind of program; no text, snippet or document identity leaves the device.
+export const APP_LEARNING_EVENT_KINDS = ["independent_writing", "assisted_use", "own_word_wrong"] as const;
+export const AppLearningEventKind = z.enum(APP_LEARNING_EVENT_KINDS);
+export type AppLearningEventKind = z.infer<typeof AppLearningEventKind>;
+
+export const APP_PROGRAM_KINDS = ["browser", "mail", "chat", "documents", "other"] as const;
+export const AppProgramKind = z.enum(APP_PROGRAM_KINDS);
+export type AppProgramKind = z.infer<typeof AppProgramKind>;
+
+// One batch per report; the app may send the same event again, so the server
+// derives its idempotency key from day, program kind and the word.
+export const MAX_APP_LEARNING_EVENTS = 200;
+
+const CanonicalUtcDay = UtcDay.refine((value) => {
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+});
+
+export const AppLearningEvent = z.object({
+  wordId: WordId,
+  kind: AppLearningEventKind,
+  day: CanonicalUtcDay,
+  programKind: AppProgramKind,
+}).strict();
+export type AppLearningEvent = z.infer<typeof AppLearningEvent>;
+
+// POST /api/expressions/writing also accepts this shape. The legacy extension
+// body below is still parsed separately, so existing clients keep working.
+export const AppLearningEventsRequest = z.object({
+  events: z.array(AppLearningEvent).min(1).max(MAX_APP_LEARNING_EVENTS),
+}).strict();
+export type AppLearningEventsRequest = z.infer<typeof AppLearningEventsRequest>;
+
+// `recorded` holds every accepted event: an owned, visible word. Repeated
+// events and unknown, hidden or foreign word ids are ignored silently.
+export const AppLearningEventsResponse = z.object({
+  recorded: z.array(AppLearningEvent).max(MAX_APP_LEARNING_EVENTS),
+}).strict();
+export type AppLearningEventsResponse = z.infer<typeof AppLearningEventsResponse>;
+
 // ---------------------------------------------------------------------------
 // Word engine
 //

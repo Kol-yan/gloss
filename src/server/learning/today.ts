@@ -153,8 +153,9 @@ export function recordOwnUse(learner: Learner, input: OwnUseRequest, deps: Serve
     ).all(learner.id, ...requested) as unknown as { expression_id: string }[]).map((row) => row.expression_id));
     const recorded = requested.filter((id) => known.has(id));
     const insert = tx.prepare(
-      `INSERT OR IGNORE INTO word_use_events (id, learner_id, word_id, kind, document_id, created_at)
-       VALUES (?, ?, ?, 'independent_writing', ?, ?)`,
+      `INSERT OR IGNORE INTO word_use_events
+       (id, learner_id, word_id, kind, document_id, program_kind, created_at)
+       VALUES (?, ?, ?, 'independent_writing', ?, 'browser', ?)`,
     );
     for (const id of recorded) insert.run(newId(), learner.id, id, input.documentId, now.toISOString());
     return { day, recorded, words: todayWords(tx, learner.id, day, now, words) };
