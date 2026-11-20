@@ -33,8 +33,9 @@
   let enabled = false;
   let listening = false;
   const SETUP_PROMPT = Object.freeze({
-    line: "Add an API key to get AI suggestions",
-    note: "It takes a minute in gloss Settings.",
+    line: "AI needs gloss for Mac.",
+    link: "Get it",
+    url: "https://gloss.li",
     action: "Open Settings",
   });
   let sender = async () => EMPTY();

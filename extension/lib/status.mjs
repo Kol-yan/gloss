@@ -15,12 +15,12 @@ export function accountLines(status) {
       openApp: status?.error === "signed_out",
     };
   }
-  const who = status.byok ? "Connected to gloss · provider key on website" : "Connected to gloss";
-  const left = status.checks ? Math.max(0, status.checks.limit - status.checks.used) : null;
-  const text = left === null || status.byok ? who : `${who} · ${left} of ${status.checks.limit} checks left today`;
+  const who = "Connected to gloss";
+  const left = status.checks && !status.byok ? Math.max(0, status.checks.limit - status.checks.used) : null;
+  const text = left === null ? who : `${who} · ${left} of ${status.checks.limit} checks left today`;
   let note = "";
-  // Provider keys are connected on the website and never reach the extension.
-  if (status.byok) note = "The extension cannot access or use that key. Cloud checks here need hosted access.";
+  // Keys live in the Mac app now; the website key text is gone.
+  if (status.byok) note = "AI needs gloss for Mac.";
   else if (!status.aiEnabled) note = "Cloud checks are paused right now.";
   return { text, note, openApp: false };
 }

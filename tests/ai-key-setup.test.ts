@@ -6,9 +6,11 @@ import {
 } from "../desktop/src/ai-view";
 import { createApi } from "../extension/lib/api.mjs";
 import {
+  MAC_APP_DOWNLOAD_URL,
   MAC_APP_PRESENCE_URL,
   MAC_APP_PROVIDERS_URL,
   macAppResponding,
+  resolveSettingsTarget,
   waitForMacApp,
 } from "../extension/lib/open-settings.mjs";
 import { createRouter } from "../extension/lib/router.mjs";
@@ -151,6 +153,7 @@ describe("AI tab without a key", () => {
     expect(await macAppResponding(async () => { throw new Error("refused"); })).toBe(false);
     const background = readFileSync("extension/background.js", "utf8");
     expect(background).toContain('message.target === "settings"');
+    expect(background).toContain("resolveSettingsTarget({ appWasRunning, appStarted })");
   });
 
   it("waits for a stopped Mac app to start its local listener", async () => {
@@ -171,12 +174,42 @@ describe("AI tab without a key", () => {
     expect(sleep).toHaveBeenCalledTimes(2);
   });
 
-  it("shows one line, one muted line and Open Settings with no other text", () => {
+  it("sends a missing Mac app to the extension settings page, never to a stray app tab", () => {
+    expect(resolveSettingsTarget({ appWasRunning: true, appStarted: false })).toBe("mac-app");
+    expect(resolveSettingsTarget({ appWasRunning: false, appStarted: true })).toBe("mac-app");
+    expect(resolveSettingsTarget({ appWasRunning: false, appStarted: false })).toBe("extension-page");
+    // The settings page carries the one-line Mac note with a public link.
+    expect(MAC_APP_DOWNLOAD_URL).toBe("https://gloss.li");
+    const options = readFileSync("extension/options.html", "utf8");
+    expect(options).toContain("gloss</span> for Mac");
+    expect(options).toContain("Get it");
+    expect(options).toContain(`href="${MAC_APP_DOWNLOAD_URL}"`);
+    expect(options).not.toMatch(/provider key on the|hosted access|cannot access or use/i);
+  });
+
+  it("keeps outdated website-key guidance out of the extension surfaces", () => {
+    const surfaces = [
+      "extension/options.html",
+      "extension/popup.html",
+      "extension/popup.js",
+      "extension/lib/status.mjs",
+      "extension/content/writing-controller.js",
+      "extension/content/panel.js",
+    ];
+    const text = surfaces.map((file) => readFileSync(file, "utf8")).join("\n");
+    expect(text).not.toMatch(/provider key on website|connect your own provider key|cannot access or use that key|cloud checks here need hosted access|add an API key to get AI suggestions|it takes a minute in gloss settings/i);
+  });
+
+  it("shows the one-line Mac setup note, a link and Open Settings", () => {
     const panel = readFileSync("extension/content/panel.js", "utf8");
     expect(panel).toContain('model.tab === "ai" && model.setup');
+    expect(panel).toContain('href: model.setup.url');
+    expect(panel).toContain(".setup .note { display: block;");
     const controller = readFileSync("extension/content/writing-controller.js", "utf8");
-    expect(controller).toContain('line: "Add an API key to get AI suggestions"');
-    expect(controller).toContain('note: "It takes a minute in gloss Settings."');
+    expect(controller).toContain('line: "AI needs gloss for Mac."');
+    expect(controller).toContain('link: "Get it"');
+    expect(controller).toContain(`url: "${MAC_APP_DOWNLOAD_URL}"`);
+    expect(`${controller} ${panel}`).not.toMatch(/Add an API key to get AI suggestions|It takes a minute in gloss Settings/);
     expect(controller).toContain('action: "Open Settings"');
   });
 });

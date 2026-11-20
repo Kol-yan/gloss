@@ -9,7 +9,7 @@ import {
   prepareWord,
 } from "./capture.mjs";
 import { createApi } from "./lib/api.mjs";
-import { MAC_APP_PROVIDERS_URL, macAppResponding, waitForMacApp } from "./lib/open-settings.mjs";
+import { MAC_APP_PROVIDERS_URL, macAppResponding, resolveSettingsTarget, waitForMacApp } from "./lib/open-settings.mjs";
 import { createRouter, saveToast, selectionToast } from "./lib/router.mjs";
 import {
   DEFAULT_SETTINGS,
@@ -102,9 +102,7 @@ async function openSettings() {
     // Treat an unexpected readiness error like an unavailable app.
   }
   await closeLaunchTab(handoffTab);
-  if (appStarted) return;
-
-  await showOptions();
+  if (resolveSettingsTarget({ appWasRunning, appStarted }) === "extension-page") await showOptions();
 }
 
 async function openApp(path) {
