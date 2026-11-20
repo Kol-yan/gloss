@@ -4,6 +4,9 @@ const mocks = vi.hoisted(() => ({
   localCheck: vi.fn(),
   fetch: vi.fn(),
   get: vi.fn(),
+  create: vi.fn(),
+  remove: vi.fn(),
+  openOptions: vi.fn(),
   set: vi.fn(),
   listener: undefined as undefined | ((message: unknown, sender: unknown, sendResponse: (value: unknown) => void) => boolean),
   storage: {} as Record<string, unknown>,
@@ -32,12 +35,15 @@ describe("extension background guarded operations", () => {
     }));
     mocks.set.mockReset().mockImplementation(async (value: Record<string, unknown>) => { Object.assign(mocks.storage, value); });
     mocks.listener = undefined;
+    mocks.create.mockReset();
+    mocks.remove.mockReset().mockResolvedValue(undefined);
+    mocks.openOptions.mockReset();
     vi.stubGlobal("fetch", mocks.fetch);
     vi.stubGlobal("chrome", {
       runtime: {
         id: "gloss-extension", lastError: undefined,
         getURL: (path: string) => `chrome-extension://gloss-extension/${path}`,
-        openOptionsPage: vi.fn(),
+        openOptionsPage: mocks.openOptions,
         onInstalled: { addListener: vi.fn() }, onStartup: { addListener: vi.fn() },
         onMessage: { addListener: (listener: typeof mocks.listener) => { mocks.listener = listener; } },
       },
@@ -47,10 +53,49 @@ describe("extension background guarded operations", () => {
         onChanged: { addListener: vi.fn() },
       },
       permissions: { contains: vi.fn().mockResolvedValue(true) },
-      tabs: { create: vi.fn(), sendMessage: vi.fn() },
+      tabs: { create: mocks.create, remove: mocks.remove, sendMessage: vi.fn() },
       action: { setBadgeBackgroundColor: vi.fn(), setBadgeText: vi.fn(), setTitle: vi.fn() },
     });
     await import("../extension/background.js");
+  });
+
+  const own = { id: "gloss-extension", url: "chrome-extension://gloss-extension/panel.html" };
+
+  it("Open Settings opens the Mac app's Providers page when the app is running", async () => {
+    mocks.fetch.mockResolvedValue({ ok: true, text: async () => "gloss" } as Response);
+    mocks.create.mockResolvedValue({ id: 11 });
+    expect(await send({ type: "open", target: "settings" }, own)).toEqual({ ok: true });
+    expect(mocks.create).toHaveBeenCalledWith({ url: "gloss://settings/providers" });
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.openOptions).not.toHaveBeenCalled();
+  });
+
+  it("Open Settings starts an installed but stopped Mac app and waits for it", async () => {
+    mocks.fetch.mockRejectedValueOnce(new Error("connection refused"))
+      .mockResolvedValueOnce({ ok: true, text: async () => "gloss" } as Response);
+    mocks.create.mockResolvedValue({ id: 12 });
+    expect(await send({ type: "open", target: "settings" }, own)).toEqual({ ok: true });
+    expect(mocks.create).toHaveBeenCalledWith({ url: "gloss://settings/providers" });
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.remove).toHaveBeenCalledWith(12);
+    expect(mocks.openOptions).not.toHaveBeenCalled();
+  });
+
+  it("Open Settings falls back to the extension settings page when the Mac app is absent", async () => {
+    mocks.fetch.mockRejectedValue(new Error("connection refused"));
+    mocks.create.mockResolvedValue({ id: 13 });
+    expect(await send({ type: "open", target: "settings" }, own)).toEqual({ ok: true });
+    expect(mocks.create).toHaveBeenCalledWith({ url: "gloss://settings/providers" });
+    expect(mocks.remove).toHaveBeenCalledWith(13);
+    expect(mocks.openOptions).toHaveBeenCalledTimes(1);
+  });
+
+  it("Open Settings falls back to the extension settings page when the app link cannot open", async () => {
+    mocks.fetch.mockResolvedValue({ ok: true, text: async () => "gloss" } as Response);
+    mocks.create.mockRejectedValueOnce(new Error("no handler"));
+    expect(await send({ type: "open", target: "settings" }, own)).toEqual({ ok: true });
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(mocks.openOptions).toHaveBeenCalledTimes(1);
   });
 
   it("routes a permitted local check to the packaged checker without network access", async () => {

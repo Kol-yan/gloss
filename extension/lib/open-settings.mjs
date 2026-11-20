@@ -1,0 +1,36 @@
+// Where "Open Settings" in the AI tab leads. The extension tries the Mac app
+// link even when its process is stopped, then checks the local listener before
+// falling back to its own settings page. No install flag is stored.
+export const MAC_APP_PROVIDERS_URL = "gloss://settings/providers";
+export const MAC_APP_PRESENCE_URL = "http://127.0.0.1:47931/";
+
+const MAC_APP_PRESENCE_TIMEOUT_MS = 800;
+const STARTUP_PROBE_TIMEOUT_MS = 250;
+const STARTUP_POLL_INTERVAL_MS = 250;
+const STARTUP_POLL_ATTEMPTS = 20;
+
+async function macAppPresence(fetchImpl, timeoutMs) {
+  try {
+    const response = await fetchImpl(MAC_APP_PRESENCE_URL, { signal: AbortSignal.timeout(timeoutMs), cache: "no-store" });
+    return response.ok && (await response.text()) === "gloss";
+  } catch {
+    return false;
+  }
+}
+
+export function macAppResponding(fetchImpl = globalThis.fetch) {
+  return macAppPresence(fetchImpl, MAC_APP_PRESENCE_TIMEOUT_MS);
+}
+
+export async function waitForMacApp(fetchImpl = globalThis.fetch, {
+  attempts = STARTUP_POLL_ATTEMPTS,
+  intervalMs = STARTUP_POLL_INTERVAL_MS,
+  probeTimeoutMs = STARTUP_PROBE_TIMEOUT_MS,
+  sleep = (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs)),
+} = {}) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (await macAppPresence(fetchImpl, probeTimeoutMs)) return true;
+    if (attempt + 1 < attempts) await sleep(intervalMs);
+  }
+  return false;
+}

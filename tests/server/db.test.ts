@@ -44,6 +44,7 @@ describe("openDatabase", () => {
         "invites",
         "invite_redemptions",
         "learner_model_preferences",
+        "learner_provider_keys",
         "learners",
         "learning_events",
         "learning_word_identity",
@@ -105,12 +106,52 @@ describe("openDatabase", () => {
       "0026_spoken_word_use.sql",
       "0027_learning_event_journal.sql",
       "0028_model_preferences.sql",
-      "0029_local_quota_profile.sql",
-      "0030_app_learning_events.sql",
+      "0029_provider_keys.sql",
+      "0030_local_quota_profile.sql",
+      "0031_app_learning_events.sql",
     ]);
     const again = openDatabase(temp.path);
     expect(migrate(again)).toEqual([]);
     again.close();
+  });
+
+  it("applies next-b migrations to a database with the next migrations already applied", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "glossy-next-schema-upgrade-"));
+    const nextMigrations = path.join(dir, "next-migrations");
+    mkdirSync(nextMigrations);
+    const source = defaultMigrationsDir();
+    for (const file of readdirSync(source).filter((name) => Number.parseInt(name.slice(0, 4), 10) <= 29)) {
+      copyFileSync(path.join(source, file), path.join(nextMigrations, file));
+    }
+
+    const db = new DatabaseSync(path.join(dir, "existing.db"));
+    db.exec("PRAGMA foreign_keys = ON");
+    try {
+      const applied = migrate(db, nextMigrations);
+      expect(applied).toHaveLength(29);
+      expect(applied.at(-1)).toBe("0029_provider_keys.sql");
+
+      const learnerId = "next-schema-upgrade";
+      const now = "2026-11-19T12:00:00.000Z";
+      db.prepare("INSERT INTO learners (id, display_name, quota_profile, created_at) VALUES (?, ?, 'guest', ?)")
+        .run(learnerId, "Existing guest", now);
+      db.prepare("INSERT INTO learner_provider_keys (learner_id, provider, sealed, added_at) VALUES (?, ?, ?, ?)")
+        .run(learnerId, "openrouter", "test-ciphertext", now);
+
+      expect(migrate(db, source)).toEqual([
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
+      ]);
+      expect(migrate(db, source)).toEqual([]);
+      expect(db.prepare("SELECT id, quota_profile FROM learners WHERE id = ?").get(learnerId))
+        .toEqual({ id: learnerId, quota_profile: "guest" });
+      expect(db.prepare("SELECT learner_id, provider FROM learner_provider_keys WHERE learner_id = ?").get(learnerId))
+        .toEqual({ learner_id: learnerId, provider: "openrouter" });
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("preserves learner settings and references when adding the local quota profile", () => {
@@ -118,7 +159,7 @@ describe("openDatabase", () => {
     const before = path.join(dir, "before");
     mkdirSync(before);
     const source = defaultMigrationsDir();
-    for (const file of readdirSync(source).filter((name) => name !== "0029_local_quota_profile.sql")) {
+    for (const file of readdirSync(source).filter((name) => name !== "0030_local_quota_profile.sql")) {
       copyFileSync(path.join(source, file), path.join(before, file));
     }
     const db = new DatabaseSync(path.join(dir, "existing.db"));
@@ -134,7 +175,7 @@ describe("openDatabase", () => {
       db.prepare("INSERT INTO sessions (token_hash, learner_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
         .run("a".repeat(64), learnerId, now, "2027-11-04T12:00:00.000Z");
 
-      expect(migrate(db, source)).toEqual(["0029_local_quota_profile.sql"]);
+      expect(migrate(db, source)).toEqual(["0030_local_quota_profile.sql"]);
       expect(db.prepare("SELECT quota_profile, level, onboarding_completed_at, translation_language FROM learners WHERE id = ?")
         .get(learnerId)).toEqual({
         quota_profile: "guest",
@@ -173,8 +214,9 @@ describe("openDatabase", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
-        "0029_local_quota_profile.sql",
-        "0030_app_learning_events.sql",
+        "0029_provider_keys.sql",
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
       ]);
       expect(db.prepare("SELECT * FROM guest_enrollments").get()).toEqual({
         id: "old-guest", ip_hash: "network-hash", created_at: "2026-11-04T12:00:00.000Z", source: "web",
@@ -240,8 +282,9 @@ describe("openDatabase", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
-        "0029_local_quota_profile.sql",
-        "0030_app_learning_events.sql",
+        "0029_provider_keys.sql",
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
       ]);
       const preserved = db.prepare("SELECT * FROM evidence_events WHERE id = 'old'").get() as Record<string, unknown>;
       expect(preserved).toMatchObject({ ...before as object, document_id: null });
@@ -315,8 +358,9 @@ describe("openDatabase", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
-        "0029_local_quota_profile.sql",
-        "0030_app_learning_events.sql",
+        "0029_provider_keys.sql",
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
       ]);
       const learnerColumnsAfter = db.prepare("PRAGMA table_info(learners)").all() as { name: string }[];
       expect(learnerColumnsAfter.slice(0, learnerColumnsBefore.length)).toEqual(learnerColumnsBefore);
@@ -438,8 +482,9 @@ describe("openDatabase", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
-        "0029_local_quota_profile.sql",
-        "0030_app_learning_events.sql",
+        "0029_provider_keys.sql",
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
       ]);
 
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'run-old'").get() as Record<string, unknown>;
@@ -547,8 +592,9 @@ describe("openDatabase", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
-        "0029_local_quota_profile.sql",
-        "0030_app_learning_events.sql",
+        "0029_provider_keys.sql",
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
       ]);
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'pre-routing-run'").get() as Record<string, unknown>;
       expect(row).toMatchObject({

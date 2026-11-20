@@ -19,7 +19,7 @@ import {
 } from "@/server/learning/priority";
 import { recordPracticeReaction } from "@/server/learning/priority/engine";
 import { recordDictationWordUses, recordSpeechEvidence, recordWriting } from "@/server/learning/service";
-import { wordsOfTheDay } from "@/server/learning/today";
+import { recordOwnUse, wordsOfTheDay } from "@/server/learning/today";
 import { finishPracticeSession, preparePracticeSession } from "@/server/practice/sessions";
 import type { Learner } from "@/server/auth/sessions";
 import { createTempDb, insertLearner, type TempDb } from "./helpers/db";
@@ -116,10 +116,19 @@ describe("word engine migrations", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
-        "0029_local_quota_profile.sql",
-        "0030_app_learning_events.sql",
+        "0029_provider_keys.sql",
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
       ]);
       expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ?").all(learnerId)).toEqual([
+        { kind: "independent_writing" },
+      ]);
+      recordOwnUse(learner, { documentId: crypto.randomUUID(), wordIds: [wordId!] }, {
+        db,
+        now: new Date("2026-11-01T09:00:00.000Z"),
+      });
+      expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ?").all(learnerId)).toEqual([
+        { kind: "independent_writing" },
         { kind: "independent_writing" },
       ]);
       expect(recordDictationWordUses(learner, {
@@ -131,6 +140,7 @@ describe("word engine migrations", () => {
       ]);
       expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ? ORDER BY kind").all(learnerId)).toEqual([
         { kind: "independent_speaking" },
+        { kind: "independent_writing" },
         { kind: "independent_writing" },
       ]);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -202,8 +212,9 @@ describe("word engine migrations", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
-        "0029_local_quota_profile.sql",
-        "0030_app_learning_events.sql",
+        "0029_provider_keys.sql",
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
       ]);
       expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toMatchObject(before as object);
       expect(db.prepare("SELECT source_sentence FROM expressions WHERE id = 'expression'").get())
@@ -277,8 +288,9 @@ describe("word engine migrations", () => {
         "0026_spoken_word_use.sql",
         "0027_learning_event_journal.sql",
         "0028_model_preferences.sql",
-        "0029_local_quota_profile.sql",
-        "0030_app_learning_events.sql",
+        "0029_provider_keys.sql",
+        "0030_local_quota_profile.sql",
+        "0031_app_learning_events.sql",
       ]);
       const picked = pickSessionWords("old", 8, { db, now: NOW });
       expect(picked.some((word) => word.expressionId === "expression")).toBe(false);

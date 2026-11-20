@@ -9,6 +9,7 @@ import {
   prepareWord,
 } from "./capture.mjs";
 import { createApi } from "./lib/api.mjs";
+import { MAC_APP_PROVIDERS_URL, macAppResponding, waitForMacApp } from "./lib/open-settings.mjs";
 import { createRouter, saveToast, selectionToast } from "./lib/router.mjs";
 import {
   DEFAULT_SETTINGS,
@@ -70,6 +71,40 @@ async function showOptions() {
   } catch {
     // No captured text or page details belong in extension logs.
   }
+}
+
+async function closeLaunchTab(tab) {
+  if (!Number.isInteger(tab?.id)) return;
+  try {
+    await ext.tabs.remove(tab.id);
+  } catch {
+    // The browser may already have closed the handoff tab.
+  }
+}
+
+async function openSettings() {
+  const appWasRunning = await macAppResponding();
+  let handoffTab;
+  try {
+    handoffTab = await ext.tabs.create({ url: MAC_APP_PROVIDERS_URL });
+  } catch {
+    // The browser could not open the app link; the extension page still works.
+    await showOptions();
+    return;
+  }
+
+  if (appWasRunning) return;
+
+  let appStarted = false;
+  try {
+    appStarted = await waitForMacApp();
+  } catch {
+    // Treat an unexpected readiness error like an unavailable app.
+  }
+  await closeLaunchTab(handoffTab);
+  if (appStarted) return;
+
+  await showOptions();
 }
 
 async function openApp(path) {
@@ -182,6 +217,7 @@ async function respond(message, sender) {
   // Opening a tab is the only action here that is not about the server.
   if (message?.type === "open" && sender?.id === ext.runtime.id) {
     if (message.target === "options") await showOptions();
+    else if (message.target === "settings") await openSettings();
     else if (message.target === "app") await openApp("/");
     else if (message.target === "sign-in") await openApp("/onboarding");
     return { ok: true };

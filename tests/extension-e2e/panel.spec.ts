@@ -2166,3 +2166,82 @@ test("Fix all with the real checker leaves a contraction and verb pair as an ord
     await cdp.detach().catch(() => undefined);
   }
 });
+
+// The AI tab when this person brings their own keys and has added none: one
+// line, one muted line and Open Settings.
+const SETUP_LINE = "Add an API key to get AI suggestions";
+const SETUP_NOTE = "It takes a minute in gloss Settings.";
+
+function keyAnswers(access: "byok" | "hosted", keyAdded: boolean): Responder {
+  return (request) => {
+    if (request.path === "/api/me") {
+      return {
+        body: {
+          learner: { id: "e3-fixture-learner", displayName: "Fixture learner" },
+          aiEnabled: true, accessMode: access, quotas: { proofread: { used: 0, limit: 100 } },
+        },
+      };
+    }
+    if (request.path === "/api/ai-settings") return { body: { providers: [{ id: "groq", keyAdded }] } };
+    return undefined;
+  };
+}
+
+async function shotB(page: Page, name: string): Promise<void> {
+  const dir = process.env.GLOSS_B_SHOTS_DIR?.trim();
+  if (!dir) return;
+  await mkdir(dir, { recursive: true });
+  await page.screenshot({ path: path.join(dir, name) });
+}
+
+for (const [label, viewport] of [["1280", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }]] as const) {
+  test(`AI tab without a key shows the setup prompt and Open Settings (${label})`, async () => {
+    const instance = await startPanelHarness("diagnostic", undefined, undefined, { viewport });
+    responder = keyAnswers("byok", false);
+    const page = instance.page;
+    await openPanel(page, "#apply");
+    await selectTab(page, "AI");
+    await expect(page.getByText(SETUP_LINE)).toBeVisible();
+    await expect(page.getByText(SETUP_NOTE)).toBeVisible();
+    const open = page.getByRole("button", { name: "Open Settings" });
+    await expect(open).toBeVisible();
+    await shotB(page, `B-extension-ai-empty-${label}.png`);
+    // No check request is sent while a key is missing.
+    expect(instance.apiRequests.filter((request) => ["/api/detect", "/api/proofread"].includes(request.path))).toEqual([]);
+    // Without the Mac app, Open Settings opens the extension settings page.
+    const opened = instance.context.waitForEvent("page");
+    await open.click();
+    const settings = await opened;
+    await settings.waitForLoadState("domcontentloaded");
+    expect(new URL(settings.url()).pathname).toBe("/options.html");
+  });
+}
+
+test("Checks and Learning stay free of the setup prompt without a key", async () => {
+  const instance = await startPanelHarness();
+  responder = keyAnswers("byok", false);
+  const page = instance.page;
+  await openPanel(page, "#apply");
+  await selectTab(page, "AI");
+  await expect(page.getByText(SETUP_LINE)).toBeVisible();
+  await selectTab(page, "Learning");
+  await expect(page.getByText(SETUP_LINE)).toHaveCount(0);
+  await expect(page.getByText("Type a word or phrase in this field to find matches from My words.")).toBeVisible();
+  await selectTab(page, "Checks");
+  await expect(page.getByText(SETUP_LINE)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Open Settings" })).toHaveCount(0);
+});
+
+test("AI tab is unchanged once a key is added or with hosted access", async () => {
+  for (const [access, keyAdded] of [["byok", true], ["hosted", false]] as const) {
+    const instance = await startPanelHarness();
+    responder = keyAnswers(access, keyAdded);
+    const page = instance.page;
+    await openPanel(page, "#apply");
+    await selectTab(page, "AI");
+    await expect(page.getByText("AI flags appear only for sentences changed by typing in this session.")).toBeVisible();
+    await expect(page.getByText(SETUP_LINE)).toHaveCount(0);
+    await instance.close();
+    harness = null;
+  }
+});

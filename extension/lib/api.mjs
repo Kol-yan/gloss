@@ -186,6 +186,16 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       };
     },
 
+    // Whether any provider key is added for this learner. The answer never
+    // carries a key.
+    async hasProviderKey(context) {
+      const result = await call("/api/ai-settings", { context, learnerBound: true });
+      if (!result.ok) return result;
+      const providers = result.data?.providers;
+      if (!Array.isArray(providers)) return { ok: false, error: "unavailable" };
+      return { ok: true, hasKey: providers.some((provider) => provider?.keyAdded === true) };
+    },
+
     async listWords(context) {
       const result = await call("/api/expressions", { context, learnerBound: true });
       return result.ok ? { ok: true, words: readWords(result.data) } : result;

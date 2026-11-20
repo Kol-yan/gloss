@@ -278,6 +278,48 @@ pub fn open_microphone_settings(state: State<'_, AppState>) {
     state.platform.open_privacy_settings(PrivacyPane::Microphone);
 }
 
+/// One call to the server's settings routes for the settings page, which has no
+/// network access of its own. The answer is JSON text; keys stay on the server.
+#[tauri::command]
+pub async fn ai_settings_request(
+    app: AppHandle,
+    method: String,
+    path: String,
+    body: Option<String>,
+) -> CommandResult<String> {
+    let state = app.state::<AppState>();
+    let Some(session) = state::working_session(&state).await else {
+        return Err(crate::api::ApiError::Unauthorized.learner_message(&state.origin()));
+    };
+    match state.client.ai_settings(&session, &method, &path, body).await {
+        Ok(text) => Ok(text),
+        Err(error) => {
+            state::forget_session_if_unauthorized(&app, &error);
+            Err(error.learner_message(&state.origin()))
+        }
+    }
+}
+
+const KEY_PAGE_HOSTS: [&str; 4] = ["console.groq.com", "openrouter.ai", "dev.meta.ai", "aistudio.google.com"];
+
+/// Opens a provider's key page in the browser. `page` is a host and path
+/// without a scheme, and only the known providers' hosts are opened.
+#[tauri::command]
+pub fn open_key_page(app: AppHandle, page: String) -> bool {
+    use tauri_plugin_opener::OpenerExt;
+    let Ok(url) = url::Url::parse(&format!("https://{page}")) else { return false };
+    if url.host_str().is_none_or(|host| !KEY_PAGE_HOSTS.contains(&host)) || !url.username().is_empty() {
+        return false;
+    }
+    app.opener().open_url(url.as_str(), None::<&str>).is_ok()
+}
+
+/// The page a `gloss://settings/<page>` link asked for, once.
+#[tauri::command]
+pub fn take_pending_settings_page(state: tauri::State<'_, crate::state::AppState>) -> Option<&'static str> {
+    crate::state::lock(&state.pending_page).take()
+}
+
 #[tauri::command]
 pub fn open_editor(app: AppHandle) {
     tray::open_editor(&app);

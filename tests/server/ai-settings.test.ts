@@ -1,0 +1,266 @@
+import { randomBytes } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { createByokSession } from "@/server/auth/byok";
+import { exportLearningJournal } from "@/server/learning/events";
+import {
+  handleAddKey, handleGetSettings, handleGetUsage, handleRemoveKey, handleSaveChoice, handleTestKey,
+  type HandlerOptions,
+} from "@/server/models/screen-handlers";
+import { readProviderKey } from "@/server/models/key-store";
+import { readModelPreferences } from "@/server/models/settings";
+import { recordModelUsage } from "@/server/usage/counter";
+import { createTempDb, type TempDb } from "./helpers/db";
+import type { AiSettingsView } from "@/shared/ai-settings";
+
+const FAKE_KEY = `fake-key-${"z".repeat(14)}`;
+const OTHER_KEY = `other-key-${"q".repeat(14)}`;
+const secret = randomBytes(32);
+
+function setup() {
+  const temp = createTempDb();
+  const learner = createByokSession({ db: temp.db }).learner;
+  const calls: Array<{ url: string; auth: string | null }> = [];
+  let status = 200;
+  const options: HandlerOptions = {
+    db: temp.db,
+    secret,
+    resolver: async () => ["93.184.216.34"],
+    fetcher: async (url, init) => {
+      calls.push({ url, auth: new Headers(init.headers).get("authorization") });
+      return new Response("{}", { status });
+    },
+  };
+  return { temp, learner, calls, options, setStatus: (value: number) => { status = value; } };
+}
+
+function put(body: unknown): Request {
+  return new Request("http://localhost/api", { method: "PUT", body: JSON.stringify(body) });
+}
+
+async function json<T>(response: Response): Promise<T> {
+  return await response.json() as T;
+}
+
+async function view(learner: { id: string }, options: HandlerOptions): Promise<AiSettingsView> {
+  return json(handleGetSettings(learner as never, options));
+}
+
+async function addKey(ctx: ReturnType<typeof setup>, provider: string, key = FAKE_KEY) {
+  return json<{ ok: boolean; message?: string }>(await handleAddKey(put({ key }), ctx.learner, provider, ctx.options));
+}
+
+describe("models offered by the settings screen", () => {
+  it("lists models only for providers whose keys are added and refuses other choices", async () => {
+    const ctx = setup();
+    try {
+      expect((await view(ctx.learner, ctx.options)).tasks.writing.models).toEqual([]);
+      expect(await addKey(ctx, "groq")).toEqual({ ok: true });
+      const after = await view(ctx.learner, ctx.options);
+      expect(after.tasks.writing.models.map((m) => m.provider)).toEqual(["groq", "groq", "groq"]);
+      expect(after.tasks.writing.models[0]).toMatchObject({ name: "GPT-OSS 120B", recommended: true });
+      expect(after.tasks.dictation.models.map((m) => m.model)).toEqual(["whisper-large-v3-turbo", "whisper-large-v3"]);
+
+      const refused = await handleSaveChoice(put({
+        task: "writing",
+        primary: { provider: "openrouter", model: "openai/gpt-oss-120b" },
+        backup: null,
+      }), ctx.learner, ctx.options);
+      expect(refused.status).toBe(400);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("selects the first offered model when a key is added and saves a choice with its backup at once", async () => {
+    const ctx = setup();
+    try {
+      await addKey(ctx, "groq");
+      await addKey(ctx, "openrouter", OTHER_KEY);
+      expect((await view(ctx.learner, ctx.options)).tasks.writing.selected)
+        .toEqual({ provider: "groq", model: "openai/gpt-oss-120b" });
+
+      const saved = await handleSaveChoice(put({
+        task: "writing",
+        primary: { provider: "groq", model: "openai/gpt-oss-20b" },
+        backup: { provider: "openrouter", model: "openai/gpt-oss-120b" },
+      }), ctx.learner, ctx.options);
+      expect(saved.status).toBe(200);
+      const prefs = readModelPreferences(ctx.learner.id, ctx.temp.db);
+      expect(prefs.tasks.writing).toEqual({
+        primary: { provider: "groq", model: "openai/gpt-oss-20b" },
+        fallback: { provider: "openrouter", model: "openai/gpt-oss-120b" },
+      });
+      const after = await view(ctx.learner, ctx.options);
+      expect(after.tasks.writing.backup).toEqual({ provider: "openrouter", model: "openai/gpt-oss-120b" });
+      // Practice is a different task and keeps its own choice.
+      expect(prefs.tasks.practice.primary.provider).toBe("groq");
+
+      const same = await handleSaveChoice(put({
+        task: "writing",
+        primary: { provider: "groq", model: "openai/gpt-oss-20b" },
+        backup: { provider: "groq", model: "openai/gpt-oss-20b" },
+      }), ctx.learner, ctx.options);
+      expect(same.status).toBe(400);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("takes a provider's models out when its key is removed", async () => {
+    const ctx = setup();
+    try {
+      await addKey(ctx, "groq");
+      await addKey(ctx, "openrouter", OTHER_KEY);
+      await handleSaveChoice(put({
+        task: "writing",
+        primary: { provider: "groq", model: "openai/gpt-oss-120b" },
+        backup: { provider: "openrouter", model: "openai/gpt-oss-120b" },
+      }), ctx.learner, ctx.options);
+      const removed = await json<AiSettingsView>(handleRemoveKey(ctx.learner, "groq", ctx.options));
+      for (const task of ["dictation", "writing", "practice"] as const) {
+        expect(removed.tasks[task].models.every((m) => m.provider !== "groq")).toBe(true);
+      }
+      expect(removed.tasks.writing.selected?.provider).toBe("openrouter");
+      expect(removed.tasks.writing.backup).toBeNull();
+      expect(removed.providers.find((p) => p.id === "groq")?.keyAdded).toBe(false);
+      expect(readProviderKey(ctx.learner.id, "groq", ctx.options)).toBeNull();
+    } finally { ctx.temp.cleanup(); }
+  });
+});
+
+describe("adding a key", () => {
+  it("tests the key against its own provider's models list before storing it", async () => {
+    const ctx = setup();
+    try {
+      expect(await addKey(ctx, "groq")).toEqual({ ok: true });
+      expect(ctx.calls).toEqual([{ url: "https://api.groq.com/openai/v1/models", auth: `Bearer ${FAKE_KEY}` }]);
+      expect(readProviderKey(ctx.learner.id, "groq", ctx.options)).toBe(FAKE_KEY);
+
+      ctx.setStatus(401);
+      const bad = await addKey(ctx, "openrouter", OTHER_KEY);
+      expect(bad).toEqual({ ok: false, message: "That key did not work." });
+      expect(ctx.calls[1]).toEqual({ url: "https://openrouter.ai/api/v1/models", auth: `Bearer ${OTHER_KEY}` });
+      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBeNull();
+      expect((await view(ctx.learner, ctx.options)).providers.find((p) => p.id === "openrouter")?.keyAdded).toBe(false);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("tests a stored key again and reports one plain line when it stopped working", async () => {
+    const ctx = setup();
+    try {
+      await addKey(ctx, "groq");
+      expect(await json(await handleTestKey(ctx.learner, "groq", ctx.options))).toEqual({ ok: true });
+      ctx.setStatus(403);
+      expect(await json(await handleTestKey(ctx.learner, "groq", ctx.options)))
+        .toEqual({ ok: false, message: "That key did not work." });
+      expect((await handleTestKey(ctx.learner, "openrouter", ctx.options)).status).toBe(404);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("refuses unknown providers and unsafe custom addresses without any call", async () => {
+    const ctx = setup();
+    try {
+      expect((await handleAddKey(put({ key: FAKE_KEY }), ctx.learner, "nothing", ctx.options)).status).toBe(404);
+      for (const address of ["http://example.com/v1", "https://localhost/v1", "https://10.0.0.5/v1", "https://user:pw@example.com"]) {
+        const result = await json<{ ok: boolean }>(await handleAddKey(
+          put({ key: FAKE_KEY, name: "Mine", address }), ctx.learner, "custom", ctx.options));
+        expect(result.ok).toBe(false);
+      }
+      expect(ctx.calls).toEqual([]);
+      const good = await json<{ ok: boolean }>(await handleAddKey(
+        put({ key: FAKE_KEY, name: "Mine", address: "https://llm.example.com/v1/" }), ctx.learner, "custom", ctx.options));
+      expect(good.ok).toBe(true);
+      expect(ctx.calls[0].url).toBe("https://llm.example.com/v1/models");
+    } finally { ctx.temp.cleanup(); }
+  });
+});
+
+describe("key secrecy", () => {
+  it("never shows the key in logs, responses, exports or plain database rows", async () => {
+    const ctx = setup();
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((name) => vi.spyOn(console, name));
+    try {
+      const responses: string[] = [];
+      const add = await handleAddKey(put({ key: FAKE_KEY }), ctx.learner, "groq", ctx.options);
+      responses.push(await add.text());
+      ctx.setStatus(401);
+      responses.push(await (await handleAddKey(put({ key: OTHER_KEY }), ctx.learner, "openrouter", ctx.options)).text());
+      responses.push(await (await handleTestKey(ctx.learner, "groq", ctx.options)).text());
+      responses.push(JSON.stringify(await view(ctx.learner, ctx.options)));
+      responses.push(await handleGetUsage(ctx.learner, ctx.options).text());
+      responses.push(await (await handleSaveChoice(put({
+        task: "writing", primary: { provider: "groq", model: "openai/gpt-oss-120b" }, backup: null,
+      }), ctx.learner, ctx.options)).text());
+      responses.push(await handleRemoveKey(ctx.learner, "openrouter", ctx.options).text());
+      await addKey(ctx, "groq"); // stored again after the status change below
+      for (const text of responses) {
+        expect(text).not.toContain(FAKE_KEY);
+        expect(text).not.toContain(OTHER_KEY);
+      }
+      for (const spy of spies) expect(JSON.stringify(spy.mock.calls)).not.toContain(FAKE_KEY);
+
+      ctx.setStatus(200);
+      await addKey(ctx, "groq");
+      expect(JSON.stringify(exportLearningJournal(ctx.temp.db, ctx.learner.id))).not.toContain(FAKE_KEY);
+      const rows = JSON.stringify(ctx.temp.db.prepare("SELECT * FROM learner_provider_keys").all());
+      expect(rows).not.toContain(FAKE_KEY);
+      expect(rows).toContain("sealed");
+      ctx.temp.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      for (const file of readdirSync(ctx.temp.dir)) {
+        expect(readFileSync(path.join(ctx.temp.dir, file)).includes(Buffer.from(FAKE_KEY))).toBe(false);
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
+  it("sends the key only to the address of its own provider", async () => {
+    const ctx = setup();
+    try {
+      await addKey(ctx, "groq");
+      await addKey(ctx, "meta", OTHER_KEY);
+      await handleTestKey(ctx.learner, "groq", ctx.options);
+      for (const call of ctx.calls) {
+        const key = call.auth?.replace("Bearer ", "");
+        const host = new URL(call.url).host;
+        expect(host).toBe(key === FAKE_KEY ? "api.groq.com" : "api.meta.ai");
+      }
+      expect(ctx.calls).toHaveLength(3);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("keeps each person's keys apart", async () => {
+    const ctx = setup();
+    try {
+      const other = createByokSession({ db: ctx.temp.db }).learner;
+      await addKey(ctx, "groq");
+      expect(readProviderKey(other.id, "groq", ctx.options)).toBeNull();
+      expect((await view(other, ctx.options)).providers.find((p) => p.id === "groq")?.keyAdded).toBe(false);
+      expect(readProviderKey(ctx.learner.id, "groq", { ...ctx.options, secret: randomBytes(32) })).toBeNull();
+    } finally { ctx.temp.cleanup(); }
+  });
+});
+
+describe("usage page data", () => {
+  function usageFor(temp: TempDb) { return temp.db; }
+
+  it("reports this month per provider and marks an unknown price", async () => {
+    const ctx = setup();
+    try {
+      const now = new Date("2026-11-18T10:00:00.000Z");
+      recordModelUsage({ learnerId: ctx.learner.id, provider: "groq", task: "writing", model: "openai/gpt-oss-120b",
+        usage: { inputTokens: 10, cacheReadTokens: 0, outputTokens: 5, audioSeconds: null, costMicros: 1500, priceStatus: "known" } as never,
+        now, db: usageFor(ctx.temp) });
+      recordModelUsage({ learnerId: ctx.learner.id, provider: "gemini-compatible", task: "practice", model: "gemini-3.8-flash",
+        usage: null, now, db: ctx.temp.db });
+      recordModelUsage({ learnerId: ctx.learner.id, provider: "groq", task: "writing", model: "openai/gpt-oss-120b",
+        usage: null, now: new Date("2026-10-31T10:00:00.000Z"), db: ctx.temp.db });
+      const body = await json<{ month: string; rows: Array<Record<string, unknown>> }>(
+        handleGetUsage(ctx.learner, { ...ctx.options, now } as never));
+      expect(body.month).toBe("2026-11");
+      expect(body.rows).toEqual([
+        { provider: "gemini-compatible", providerName: "Google Gemini", costMicros: null, requests: 1, priceUnknown: true },
+        { provider: "groq", providerName: "Groq", costMicros: 1500, requests: 1, priceUnknown: false },
+      ]);
+    } finally { ctx.temp.cleanup(); }
+  });
+});

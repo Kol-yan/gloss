@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, COOKIE, SET_COOKIE};
-use reqwest::{RequestBuilder, StatusCode, redirect};
+use reqwest::{Method, RequestBuilder, StatusCode, redirect};
 use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
@@ -518,6 +518,45 @@ impl Client {
         parse::<serde_json::Value>(response).await.map(|_| ())
     }
 
+    /// One request to the settings routes of the server. Only `/api/ai-settings`
+    /// paths are sent, always to the app's own server, and the answer goes back
+    /// to the page as text for the page to read.
+    pub async fn ai_settings(
+        &self,
+        session: &Session,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> ApiResult<String> {
+        if !ai_settings_path_allowed(path) {
+            return Err(ApiError::BadResponse);
+        }
+        let method = match method {
+            "GET" => Method::GET,
+            "PUT" => Method::PUT,
+            "POST" => Method::POST,
+            "DELETE" => Method::DELETE,
+            _ => return Err(ApiError::BadResponse),
+        };
+        let url = session.url(path.trim_start_matches('/'))?;
+        if url.origin() != session.server.origin() {
+            return Err(ApiError::BadResponse);
+        }
+        let mut request = self.http.request(method, url).header(COOKIE, session.cookie()?).timeout(MODEL_TIMEOUT);
+        if let Some(body) = body {
+            request = request.header(CONTENT_TYPE, "application/json").body(body);
+        }
+        let response = request.send().await.map_err(|_| ApiError::Network)?;
+        if !response.status().is_success() {
+            return Err(error_from_response(response).await);
+        }
+        let bytes = response.bytes().await.map_err(|_| ApiError::Network)?;
+        if bytes.len() > 256 * 1024 {
+            return Err(ApiError::BadResponse);
+        }
+        String::from_utf8(bytes.to_vec()).map_err(|_| ApiError::BadResponse)
+    }
+
     pub async fn proofread(&self, session: &Session, text: &str) -> ApiResult<ProofreadResponse> {
         // The id lets the server answer a retried request from its record.
         let body = serde_json::json!({ "requestId": uuid::Uuid::new_v4().to_string(), "text": text });
@@ -842,6 +881,15 @@ fn speech_error_from_body(status: StatusCode, body: &[u8]) -> ApiError {
     } else {
         ApiError::BadResponse
     }
+}
+
+/// The settings page may only reach the settings routes, by plain path segments.
+pub fn ai_settings_path_allowed(path: &str) -> bool {
+    (path == "/api/ai-settings" || path.starts_with("/api/ai-settings/"))
+        && !path.contains("//")
+        && !path.contains("..")
+        && path.len() <= 128
+        && path.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'/' | b'-' | b'_'))
 }
 
 async fn parse<T: for<'de> Deserialize<'de>>(response: reqwest::Response) -> ApiResult<T> {
@@ -1553,5 +1601,20 @@ mod tests {
             Err(ApiError::BadResponse)
         ));
         worker.join().unwrap();
+    }
+    #[test]
+    fn the_settings_page_reaches_only_settings_routes() {
+        assert!(ai_settings_path_allowed("/api/ai-settings"));
+        assert!(ai_settings_path_allowed("/api/ai-settings/keys/groq/test"));
+        for bad in [
+            "/api/me",
+            "/api/ai-settings/../me",
+            "/api/ai-settings//x",
+            "/api/ai-settingsx",
+            "api/ai-settings",
+            "/api/ai-settings?x=1",
+        ] {
+            assert!(!ai_settings_path_allowed(bad), "{bad}");
+        }
     }
 }

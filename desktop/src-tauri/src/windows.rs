@@ -14,6 +14,53 @@ const PANEL_WIDTH: f64 = 440.0;
 const PANEL_MIN_HEIGHT: f64 = 150.0;
 const PANEL_MAX_HEIGHT: f64 = 560.0;
 
+/// The settings page a `gloss://settings/<page>` link names. Only the AI
+/// pages can be linked to; anything else opens the window where it was.
+pub fn settings_page_from_url(link: &str) -> Option<&'static str> {
+    let url = url::Url::parse(link).ok()?;
+    if url.scheme() != "gloss" || url.host_str() != Some("settings") {
+        return None;
+    }
+    match url.path().trim_matches('/') {
+        "providers" => Some("providers"),
+        "models" => Some("models"),
+        "usage" => Some("usage"),
+        _ => None,
+    }
+}
+
+/// Opens the settings window on the page a link names. The page is also
+/// kept for a window that has not loaded yet, which asks for it on start.
+pub fn open_settings_link(app: &AppHandle, link: &str) {
+    use tauri::Emitter;
+    if let Some(page) = settings_page_from_url(link) {
+        *crate::state::lock(&app.state::<crate::state::AppState>().pending_page) = Some(page);
+        let _ = app.emit_to(SETTINGS, "settings-page", page);
+    }
+    show_settings(app);
+}
+
+/// The port the extension asks on this Mac to find out the app is installed.
+pub const PRESENCE_PORT: u16 = 47931;
+
+/// Answers `GET http://127.0.0.1:47931/` with "gloss" so the browser
+/// extension knows the app is here. Local only; it reveals nothing else.
+pub fn start_presence_listener() {
+    use std::io::{Read, Write};
+    let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", PRESENCE_PORT)) else { return };
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buffer = [0u8; 512];
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+            let _ = stream.read(&mut buffer);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\ngloss",
+            );
+        }
+    });
+}
+
 pub fn show_settings(app: &AppHandle) {
     let Some(window) = app.get_webview_window(SETTINGS) else { return };
     // A menu-bar app's windows cannot take keyboard focus from another app
@@ -216,5 +263,21 @@ mod dictation_island_tests {
     fn island_window_resizes_to_the_available_work_area_then_restores_its_normal_size() {
         assert_eq!(island_logical_size((200, 100), 1.0), (200.0, 100.0));
         assert_eq!(island_logical_size((1600, 1000), 2.0), (420.0, 190.0));
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::settings_page_from_url;
+
+    #[test]
+    fn links_name_the_ai_pages_only() {
+        assert_eq!(settings_page_from_url("gloss://settings/providers"), Some("providers"));
+        assert_eq!(settings_page_from_url("gloss://settings/providers/"), Some("providers"));
+        assert_eq!(settings_page_from_url("gloss://settings/usage"), Some("usage"));
+        assert_eq!(settings_page_from_url("gloss://settings/general"), None);
+        assert_eq!(settings_page_from_url("gloss://other/providers"), None);
+        assert_eq!(settings_page_from_url("https://settings/providers"), None);
+        assert_eq!(settings_page_from_url("not a url"), None);
     }
 }

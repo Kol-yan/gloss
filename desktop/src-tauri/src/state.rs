@@ -29,6 +29,8 @@ pub struct AppState {
     pub dictation: Mutex<DictationSession>,
     pub shortcuts: Mutex<Registered>,
     pub tray: Mutex<Option<TrayHandles>>,
+    /// The settings page a `gloss://` link asked for, until the window takes it.
+    pub pending_page: Mutex<Option<&'static str>>,
 }
 
 /// Locks a mutex even if a thread panicked while holding it: the data is
@@ -84,6 +86,7 @@ impl AppState {
             dictation: Mutex::new(DictationSession::default()),
             shortcuts: Mutex::new(Registered::default()),
             tray: Mutex::new(None),
+            pending_page: Mutex::new(None),
         }
     }
 

@@ -774,6 +774,22 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     return result?.ok ? { ok: true } : fail(result?.error ?? "unavailable", identity);
   }
 
+  // The AI tab needs a key only for people who bring their own: hosted access
+  // has its own model access. A failed lookup never claims a key is missing.
+  async function aiSetup(sender) {
+    const identity = await currentIdentity(null, sender, false);
+    if (!identity.ok) return identity;
+    if (!identity.byok) return { ok: true, needsKey: false };
+    let result;
+    try {
+      result = await api.hasProviderKey(requestContext(identity, sender, false));
+    } catch {
+      result = { ok: false, error: "unavailable" };
+    }
+    if (!isCurrent(identity)) return { ok: false, error: "stale" };
+    return result?.ok ? { ok: true, needsKey: result.hasKey === false } : { ok: true, needsKey: false };
+  }
+
   async function handle(message, sender) {
     if (!sender || sender.id !== extensionId || !message || typeof message.type !== "string") {
       return { ok: false, error: "invalid" };
@@ -805,6 +821,8 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       }
       case "status":
         return currentIdentity(null, sender, false);
+      case "ai-setup":
+        return aiSetup(sender);
       case "page": {
         const page = pageContext(sender);
         if (!page) return { ok: false, error: "invalid" };
