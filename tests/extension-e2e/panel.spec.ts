@@ -2226,6 +2226,37 @@ test("keeps the Learning quota message across tab switches and panel reopen", as
   expectNoExternalRequests(instance);
 });
 
+test("keeps a tall suggestion panel inside a 720px viewport beside a 760px field", async () => {
+  const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(760), undefined, {
+    viewport: { width: 1000, height: 720 },
+  });
+  harness = instance;
+  const page = instance.page;
+  const text = Array.from({ length: 30 }, () => "She go to school every day.").join(" ");
+  await setInitialText(page, "#grammar", "");
+  await typeAtEnd(page, "#grammar", text);
+  await openPanelWithMouse(page, "#grammar");
+  const dialog = page.getByRole("dialog", { name: "Writing suggestions" });
+  const rows = dialog.locator(".list .sl");
+  await expect.poll(() => rows.count(), { timeout: 15_000 }).toBeGreaterThan(10);
+
+  async function expectInside(width: number, height: number): Promise<void> {
+    const box = await dialog.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(height);
+  }
+
+  await expectInside(1000, 720);
+  await captureE(page, "E-panel-1000x720-desktop.png");
+  await page.setViewportSize({ width: 390, height: 720 });
+  await expectInside(390, 720);
+  await captureE(page, "E-panel-390x720-phone.png");
+  expectNoExternalRequests(instance);
+});
+
 test("offers the complete third-person verb pair and leaves no new local finding", async () => {
   const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(760), undefined, {
     viewport: { width: 1000, height: 720 },
