@@ -209,7 +209,9 @@ test("reminds once per UTC day, marks unassisted own use, reveals words on hover
   await reloadedWidget.hover();
   const reloadedList = page.locator("gloss-ui .today-tip[role='tooltip']");
   await expect(reloadedList).toBeVisible();
-  await expect(reloadedList).toContainText("bottleneck · take off · leave");
+  await expect(reloadedList.getByRole("listitem", { name: "bottleneck, not yet" })).toBeVisible();
+  await expect(reloadedList.getByRole("listitem", { name: "take off, not yet" })).toBeVisible();
+  await expect(reloadedList.getByRole("listitem", { name: "leave, not yet" })).toBeVisible();
   await page.mouse.move(4, 4);
   await pauseClock(page);
   await reloadedField.pressSequentially("bottlenecks ");
@@ -265,6 +267,41 @@ test("reminds once per UTC day, marks unassisted own use, reveals words on hover
     await widget.hover();
     await expect(hoverList).toBeVisible();
   });
+
+  // Wave 26E regression: after own use, the hovered Today's words tooltip must
+  // identify each word as used today or not yet. The fixture POST already
+  // flipped "bottleneck" (saved-id) to usedToday: true.
+  await widget.hover();
+  await expect(hoverList).toBeVisible();
+  await expect(hoverList.getByRole("listitem", { name: "bottleneck, used today" })).toBeVisible();
+  await expect(hoverList.getByRole("listitem", { name: "take off, not yet" })).toBeVisible();
+  await expect(hoverList.getByRole("listitem", { name: "leave, not yet" })).toBeVisible();
+  // The hover card stays compact: a narrow status card, not a full panel.
+  const hoverBox = await hoverList.boundingBox();
+  expect(hoverBox).not.toBeNull();
+  expect(hoverBox!.width).toBeLessThan(400);
+  const eShotsRaw = process.env.GLOSS_WAVE26_E_SHOTS_DIR?.trim() ?? "";
+  const eShotsDir = eShotsRaw ? path.resolve(eShotsRaw) : screenshotDirectory;
+  await mkdir(eShotsDir, { recursive: true });
+  await page.setViewportSize({ width: 1365, height: 900 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await widget.hover();
+  await expect(hoverList).toBeVisible();
+  await page.screenshot({
+    path: path.join(eShotsDir, "E-hover-desktop-light.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await widget.hover();
+  await expect(hoverList).toBeVisible();
+  await page.screenshot({
+    path: path.join(eShotsDir, "E-hover-phone-light.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+  await page.setViewportSize(CAPTURES[0].viewport);
 
   await page.mouse.move(4, 4);
   await widget.click();
