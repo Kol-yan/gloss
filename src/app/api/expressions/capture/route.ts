@@ -8,6 +8,7 @@ import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/se
 import { newId } from "@/server/ids";
 import { scheduleAfterResponse } from "@/server/after-response";
 import { fillSavedWordMeaning } from "@/server/learning/word-meaning";
+import { baseFormForSavedExpression } from "@/server/learning/priority/frequency-bands";
 import { hasDisplayedMeaning } from "@/server/learning/words";
 import { providerAccessForLearner } from "@/server/models/access";
 import { toExpression } from "@/server/practice/expressions";
@@ -58,10 +59,11 @@ export async function POST(request: Request) {
       return requestBodyErrorResponse(error);
     }
 
-    const text = oneLine(input.text);
+    const submittedText = oneLine(input.text);
+    const text = baseFormForSavedExpression(submittedText);
     const meaning = oneLine(input.meaning ?? "");
     const sentence = oneLine(input.sentence ?? "");
-    if (!/\p{L}/u.test(text) || text.length > MAX_CAPTURE_LENGTH ||
+    if (!/\p{L}/u.test(submittedText) || submittedText.length > MAX_CAPTURE_LENGTH ||
       meaning.length > MAX_MEANING_LENGTH || sentence.length > MAX_SENTENCE_LENGTH) {
       return jsonError("invalid_request");
     }
