@@ -4,6 +4,7 @@ import { PracticeSessionReadiness, WordsResponse } from "@/shared/contracts";
 const harness = vi.hoisted(() => ({
   afterTasks: [] as Array<() => Promise<void>>,
   failGeneration: false,
+  rejectOwnSentenceUniqueness: false,
   generationError: null as Error | null,
   fallbackRung: null as 1 | 2 | 3 | 4 | null,
   qualityChecks: [] as boolean[],
@@ -97,6 +98,7 @@ import { newId } from "@/server/ids";
 import {
   claimPracticeOutputEvaluation,
   continuePracticePreparation,
+  findActivePracticeSession,
   finishPracticeSession,
   getPracticeHint,
   nextPracticeExercise,
@@ -136,7 +138,9 @@ beforeEach(() => {
       : [answerIndex, answerIndex === 0 ? 1 : 0];
     return chatReply({
       fittingOptionIndexes,
-      targetUniquelyFits: passes,
+      targetUniquelyFits: harness.rejectOwnSentenceUniqueness && String(payload.prompt ?? "").startsWith("Write a sentence using")
+        ? false
+        : passes,
       natural: true,
     });
   });
@@ -222,6 +226,7 @@ async function prepareOutputExercise() {
 beforeEach(() => {
   harness.afterTasks = [];
   harness.failGeneration = false;
+  harness.rejectOwnSentenceUniqueness = false;
   harness.generationError = null;
   harness.fallbackRung = null;
   harness.qualityChecks = [];
@@ -1434,7 +1439,7 @@ describe("practice session API", () => {
 });
 
 describe("lesson around the words of the day", () => {
-  type LessonRow = { id: string; word: string; kind: string; answerMode: string };
+  type LessonRow = { id: string; word: string; kind: string; answerMode: string; isFallback: boolean; isWordOfDay: boolean; situation: string | null };
 
   // Three saved words the learner knows but does not use become today's words.
   // Three fresh saved words and two active words complete the eight places.
@@ -1472,12 +1477,20 @@ describe("lesson around the words of the day", () => {
       WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
       .all(learner.learner.id, session.sessionId) as Array<{
         expression_id: string; word_text: string; task_type: string; exercise_json: string | null;
-      }>).map((row): LessonRow => ({
-        id: row.expression_id,
-        word: row.word_text,
-        kind: effectiveTaskType(row),
-        answerMode: String((JSON.parse(String(row.exercise_json)) as { answerMode?: string }).answerMode),
-      }));
+      }>).map((row): LessonRow => {
+        const exercise = JSON.parse(String(row.exercise_json)) as {
+          answerMode?: string; isFallback?: boolean; isWordOfDay?: boolean; situation?: string | null;
+        };
+        return {
+          id: row.expression_id,
+          word: row.word_text,
+          kind: effectiveTaskType(row),
+          answerMode: String(exercise.answerMode),
+          isFallback: exercise.isFallback === true,
+          isWordOfDay: exercise.isWordOfDay === true,
+          situation: exercise.situation ?? null,
+        };
+      });
     return { sessionId: session.sessionId, rows };
   }
 
@@ -1507,8 +1520,8 @@ describe("lesson around the words of the day", () => {
       `  ${index + 1}. ${row.kind.padEnd(20)} ${row.word}${mark(row)}`)].join("\n"));
   }
 
-  function useToday(learner: ReturnType<typeof login>, wordIds: string[]) {
-    recordOwnUse(learner.learner, { wordIds, documentId: `own-text-${crypto.randomUUID()}` });
+  function useToday(learner: ReturnType<typeof login>, wordIds: string[], now = new Date()) {
+    recordOwnUse(learner.learner, { wordIds, documentId: `own-text-${crypto.randomUUID()}` }, { now });
   }
 
   it("gives each of three unused words of the day an own-sentence task at places 3, 6 and 8", async () => {
@@ -1537,6 +1550,19 @@ describe("lesson around the words of the day", () => {
       .toEqual(daily.slice(1).sort());
   });
 
+  it("gives one own-sentence task when one unused word of the day remains", async () => {
+    const { learner } = seedLearnerDay();
+    const daily = dailyIds(learner);
+    useToday(learner, daily.slice(0, 2));
+
+    const { rows } = await prepareLesson(learner);
+    printLesson("one unused word of the day", rows, daily, daily.slice(0, 2));
+    expectLessonShape(rows, 1);
+    expect(ownSentencePositions(rows)).toEqual([8]);
+    expect(rows[7]).toMatchObject({ isFallback: false, isWordOfDay: true });
+    expect(rows[7].situation).toBeTruthy();
+  });
+
   it("keeps every task quick when all words of the day were used today", async () => {
     const { learner } = seedLearnerDay();
     const daily = dailyIds(learner);
@@ -1546,6 +1572,47 @@ describe("lesson around the words of the day", () => {
     printLesson("all words of the day used today", rows, daily, daily);
     expectLessonShape(rows, 0);
     expect(rows.every((row) => row.answerMode !== "output")).toBe(true);
+  });
+
+  it("keeps daily own-sentence tasks instead of falling back when uniqueness cannot be proved", async () => {
+    const { learner } = seedLearnerDay();
+    harness.rejectOwnSentenceUniqueness = true;
+
+    const { rows } = await prepareLesson(learner);
+    printLesson("three daily own-sentence tasks with open-answer quality judgments", rows, dailyIds(learner), []);
+    expectLessonShape(rows, 3);
+    expect(ownSentencePositions(rows)).toEqual([3, 6, 8]);
+    const ownTasks = rows.filter((row) => row.kind === "use_in_sentence");
+    expect(ownTasks.every((row) => !row.isFallback && row.isWordOfDay && row.situation)).toBe(true);
+    const qualityCalls = harness.qualityInputs.filter((input) => input.prompt.startsWith("Write a sentence using"));
+    expect(qualityCalls).toHaveLength(3);
+  });
+
+  it("rebuilds an introduction-prepared lesson after a daily word is used", async () => {
+    const { learner } = seedLearnerDay();
+    const now = new Date();
+    const daily = dailyIds(learner);
+    const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID() }, { now });
+    const planned = db().prepare(`SELECT exercise_json FROM practice_session_items
+      WHERE learner_id = ? AND session_id = ?`).all(learner.learner.id, prepared.sessionId) as Array<{ exercise_json: string | null }>;
+
+    useToday(learner, [daily[0]], now);
+    expect(findActivePracticeSession(learner.learner.id, { db: db(), now })).toBeNull();
+    expect(planned.filter(({ exercise_json }) => exercise_json !== null
+      && JSON.parse(exercise_json).isWordOfDay === true)).toHaveLength(3);
+    expect(db().prepare("SELECT status FROM practice_sessions WHERE id = ? AND learner_id = ?")
+      .get(prepared.sessionId, learner.learner.id)).toEqual({ status: "failed" });
+
+    const rebuilt = await prepareLesson(learner, now);
+    printLesson("introduction-prepared after one daily word was used", rebuilt.rows, daily, [daily[0]]);
+    expect(rebuilt.rows.length).toBeGreaterThanOrEqual(2);
+    const ownRows = rebuilt.rows.filter((row) => row.kind === "use_in_sentence");
+    expect(ownRows.map((row) => row.id).sort()).toEqual(daily.slice(1).sort());
+    const positions = ownSentencePositions(rebuilt.rows);
+    expect(positions).toHaveLength(2);
+    expect(positions[1] - positions[0]).toBeGreaterThan(1);
+    expect(rebuilt.rows.at(-1)).toMatchObject({ kind: "use_in_sentence", answerMode: "output" });
+    expect(rebuilt.rows.filter((row) => row.kind !== "use_in_sentence").every((row) => row.answerMode !== "output")).toBe(true);
   });
 
   it("keeps the engine's lesson when there are no words of the day", async () => {

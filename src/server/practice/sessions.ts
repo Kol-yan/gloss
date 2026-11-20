@@ -47,6 +47,7 @@ import {
 import { unavailablePracticeOutput, type PracticeOutputEvaluation } from "./output-evaluation";
 import { HIDDEN_CUE_AFTER_MS } from "./recall";
 import { containsPhrase } from "./text";
+import { leaksExpression, templateSituation } from "./situation";
 import {
   pickSessionWords,
   previewNextRound,
@@ -104,6 +105,7 @@ interface StoredExercise extends PoolExercise {
   teachingNote: string | null;
   answerMode: "choice" | "typed" | "output";
   isFallback: boolean;
+  isWordOfDay?: boolean;
 }
 
 function ensurePracticeWordData(db: DatabaseSync, learnerId: string, expressionId: string, entry: StarterEntry | null, now: string): void {
@@ -248,7 +250,13 @@ export function preparePracticeSession(
     ).run(sessionId, learner.id, input.requestId, status, size, total, now);
     lesson.forEach(({ row: { word, meaning, ipa }, taskType }, ordinal) => {
       const storedTaskType = taskTypeForStorage(taskType);
-      const plannedExercise = isVariantTaskType(taskType) ? JSON.stringify({ plannedTaskType: taskType }) : null;
+      const isWordOfDay = plan.ownSentence.includes(word.expressionId);
+      const plannedExercise = isVariantTaskType(taskType) || isWordOfDay
+        ? JSON.stringify({
+            ...(isVariantTaskType(taskType) ? { plannedTaskType: taskType } : {}),
+            ...(isWordOfDay ? { isWordOfDay: true } : {}),
+          })
+        : null;
       const why = taskType === OWN_SENTENCE_TASK_TYPE ? dailyReasons.get(word.expressionId) ?? word.reason : word.reason;
       tx.prepare(
         `INSERT INTO practice_session_items
@@ -369,7 +377,15 @@ export function findActivePracticeSession(
     const items = tx.prepare(`SELECT expression_id, word_text, meaning
       FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
       .all(learnerId, String(session.id)) as Array<{ expression_id: string; word_text: string; meaning: string }>;
-    const stale = items.length !== Number(session.total) || items.some((item) => {
+    const { start, end } = utcDayBounds(deps.now ?? new Date());
+    const dailyWordUsedAfterPreparation = tx.prepare(`SELECT 1
+      FROM practice_session_items i JOIN word_use_events u
+        ON u.learner_id = i.learner_id AND u.word_id = i.expression_id
+      WHERE i.learner_id = ? AND i.session_id = ?
+        AND json_extract(i.exercise_json, '$.isWordOfDay') = 1
+        AND u.created_at >= ? AND u.created_at < ?
+      LIMIT 1`).get(learnerId, String(session.id), start, end);
+    const stale = Boolean(dailyWordUsedAfterPreparation) || items.length !== Number(session.total) || items.some((item) => {
       const current = tx.prepare(`SELECT p.text, e.text AS expression_text, e.meaning AS expression_meaning
         FROM word_progress p LEFT JOIN expressions e
           ON e.id = p.expression_id AND e.learner_id = p.learner_id
@@ -429,7 +445,9 @@ export async function continuePracticePreparation(
           meaning,
           language: learnerTranslationLanguage(db, learnerId),
         }, { db, now, config, providerAccess });
-        const plannedTaskType = readPlannedTaskType(claim.exercise_json);
+        const planned = readPlannedExercise(claim.exercise_json);
+        const plannedTaskType = planned.taskType;
+        const isWordOfDay = planned.isWordOfDay;
         const requestedTaskType = plannedTaskType ?? (isPracticeTaskType(claim.task_type) ? claim.task_type : "meaning_recognition");
         const rung = poolRungForTask(requestedTaskType);
         const taskChoice = readTaskChoice(db, learnerId, String(claim.expression_id));
@@ -453,6 +471,7 @@ export async function continuePracticePreparation(
               const prepared = validateAndStoreExercise({
                 exercise: candidate,
                 taskType: requestedTaskType,
+                isWordOfDay,
                 word: target,
                 meaning,
                 reason: String(claim.why),
@@ -465,6 +484,7 @@ export async function continuePracticePreparation(
                 target,
                 meaning,
                 exercise: prepared,
+                taskType: requestedTaskType,
               }, { db, now, config, providerAccess });
               if (passes) {
                 stored = prepared;
@@ -486,6 +506,7 @@ export async function continuePracticePreparation(
             exercise: fallbackExercise(String(claim.expression_id), String(claim.word_text), String(claim.meaning), taskType),
             taskType,
             isFallback: true,
+            isWordOfDay,
             word: String(claim.word_text),
             meaning: String(claim.meaning),
             reason: String(claim.why),
@@ -1144,15 +1165,21 @@ function taskTypeForStorage(taskType: PracticeTaskType): Exclude<PracticeTaskTyp
   return taskType;
 }
 
-function readPlannedTaskType(value: string | null): "context_recall" | "example_completion" | null {
-  if (!value) return null;
+function readPlannedExercise(value: string | null): {
+  taskType: "context_recall" | "example_completion" | null;
+  isWordOfDay: boolean;
+} {
+  if (!value) return { taskType: null, isWordOfDay: false };
   try {
-    const parsed = JSON.parse(value) as { plannedTaskType?: unknown };
-    return parsed.plannedTaskType === "context_recall" || parsed.plannedTaskType === "example_completion"
-      ? parsed.plannedTaskType
-      : null;
+    const parsed = JSON.parse(value) as { plannedTaskType?: unknown; isWordOfDay?: unknown };
+    return {
+      taskType: parsed.plannedTaskType === "context_recall" || parsed.plannedTaskType === "example_completion"
+        ? parsed.plannedTaskType
+        : null,
+      isWordOfDay: parsed.isWordOfDay === true,
+    };
   } catch {
-    return null;
+    return { taskType: null, isWordOfDay: false };
   }
 }
 
@@ -1232,10 +1259,17 @@ function findMarkedExpression(sentence: string, word: string): { start: number; 
   return index < 0 ? null : { start: index, end: index + word.length };
 }
 
+function safePracticeSituation(candidate: string, word: string): string {
+  const situation = candidate.replace(/\s+/g, " ").trim();
+  if (situation.length >= 20 && situation.length <= 320 && !leaksExpression(situation, word)) return situation;
+  return templateSituation(word);
+}
+
 function validateAndStoreExercise(input: {
   exercise: PoolExercise;
   taskType: PracticeTaskType;
   isFallback?: boolean;
+  isWordOfDay?: boolean;
   word: string;
   meaning: string;
   reason: string;
@@ -1247,6 +1281,7 @@ function validateAndStoreExercise(input: {
   const rung = poolRungForTask(taskType);
   if (exercise.rung !== rung) throw new Error("invalid exercise rung");
   let sentence = exercise.sentence;
+  let situation: string | null = exercise.situation ?? null;
   let prompt = exercise.prompt;
   let answer = exercise.answer;
   let options = taskAnswerMode(taskType) === "choice" ? exercise.options : null;
@@ -1271,9 +1306,14 @@ function validateAndStoreExercise(input: {
     }
     prompt = "Complete the sentence with the expression.";
     answer = word;
-  } else if (taskType === "define_in_own_words" || taskType === "use_in_sentence") {
+  } else if (taskType === "define_in_own_words") {
     prompt = taskInstruction(taskType, word);
     answer = word;
+    sentence = "";
+  } else if (taskType === "use_in_sentence") {
+    prompt = taskInstruction(taskType, word);
+    answer = word;
+    situation = safePracticeSituation(exercise.situation ?? exercise.sentence, word);
     sentence = "";
   }
   if (taskAnswerMode(taskType) === "choice" && (!options || options.length !== 4)) {
@@ -1312,6 +1352,8 @@ function validateAndStoreExercise(input: {
     taskType,
     answerMode: taskAnswerMode(taskType),
     isFallback: input.isFallback ?? false,
+    isWordOfDay: input.isWordOfDay === true,
+    situation,
     sentence,
     prompt,
     instruction,
@@ -1339,6 +1381,8 @@ function validateAndStoreExercise(input: {
     teachingNote,
     answerMode: publicExercise.answerMode,
     isFallback: publicExercise.isFallback ?? false,
+    isWordOfDay: publicExercise.isWordOfDay,
+    situation: publicExercise.situation ?? null,
   };
 }
 
@@ -1353,6 +1397,8 @@ function publicExercise(item: ItemRow, db: DatabaseSync) {
     taskType: exercise.taskType,
     answerMode: exercise.answerMode,
     isFallback: exercise.isFallback,
+    isWordOfDay: exercise.isWordOfDay ?? false,
+    situation: exercise.situation ?? null,
     sentence: exercise.sentence,
     prompt: exercise.prompt,
     instruction: exercise.instruction,
@@ -1414,6 +1460,8 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
   const acceptedAnswers = Array.isArray(raw.acceptedAnswers) && raw.acceptedAnswers.every((value) => typeof value === "string")
     ? raw.acceptedAnswers as string[] : null;
   let sentence = String(raw.sentence ?? "");
+  const isWordOfDay = raw.isWordOfDay === true;
+  let situation = typeof raw.situation === "string" ? raw.situation : null;
   let prompt = String(raw.prompt ?? "");
   let instruction = String(raw.instruction ?? taskInstruction(taskType, expression));
   let isFallback = raw.isFallback === true;
@@ -1424,6 +1472,9 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
     sentence = "";
     prompt = taskInstruction(taskType, expression);
     instruction = prompt;
+  }
+  if (taskType === "use_in_sentence" && isWordOfDay) {
+    situation = safePracticeSituation(situation ?? "", expression);
   }
   const trustedWordData = readPracticeWordData(db, item.learner_id, item.expression_id, expression, meaning);
   const hintData = {
@@ -1453,6 +1504,8 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
     answerMode: taskAnswerMode(taskType),
     options: taskAnswerMode(taskType) === "choice" ? raw.options ?? null : null,
     isFallback,
+    isWordOfDay,
+    situation,
   };
 }
 

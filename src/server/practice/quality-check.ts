@@ -67,6 +67,7 @@ export async function practiceExercisePassesQuality(input: {
   target: string;
   meaning: string;
   exercise: PoolExercise;
+  taskType?: string;
 }, deps: { db?: ReturnType<typeof getDb>; now?: Date; config?: AppConfig; providerAccess?: Parameters<typeof resolveProviderAccess>[1] } = {}): Promise<boolean> {
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
@@ -103,6 +104,7 @@ export async function practiceExercisePassesQuality(input: {
   });
   const quality = result.value;
   if (!quality.natural) return false;
+  if (input.taskType === "use_in_sentence") return true;
   if (input.exercise.options) {
     const answerIndex = input.exercise.options.findIndex((option) =>
       normalizeForMatch(option) === normalizeForMatch(input.exercise.answer));

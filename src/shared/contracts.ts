@@ -434,6 +434,8 @@ export const PracticeSessionExercise = z.object({
   taskType: PracticeTaskType,
   answerMode: z.enum(["choice", "typed", "output"]),
   isFallback: z.boolean().optional(),
+  isWordOfDay: z.boolean().optional(),
+  situation: z.string().max(320).nullable().optional(),
   sentence: z.string(),
   prompt: z.string(),
   instruction: z.string(),

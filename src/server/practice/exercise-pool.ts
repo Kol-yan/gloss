@@ -23,6 +23,7 @@ export type PoolExercise = {
   expressionId: string;
   rung: 1 | 2 | 3 | 4;
   sentence: string;
+  situation?: string | null;
   prompt: string;
   options: string[] | null;
   acceptedAnswers?: string[] | null;
