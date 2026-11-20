@@ -194,14 +194,16 @@ export function appendLearningEvent(
   const occurredAt = new Date(input.occurredAt);
   if (!Number.isFinite(occurredAt.getTime())) throw new TypeError("Invalid learning event time");
   return runImmediate(db, (tx) => {
-    const device = tx.prepare("SELECT value FROM settings WHERE key = 'learning_device_id'").get() as { value: string } | undefined;
-    if (!device?.value) throw new Error("Learning device identity is missing");
-    tx.prepare("UPDATE settings SET value = CAST(value AS INTEGER) + 1 WHERE key = 'learning_event_sequence'").run();
-    const row = tx.prepare("SELECT CAST(value AS INTEGER) AS device_seq FROM settings WHERE key = 'learning_event_sequence'").get() as { device_seq: number } | undefined;
+    const identity = tx.prepare(`SELECT learning_device_id AS device_id, learning_event_sequence AS device_seq
+      FROM learners WHERE id = ?`).get(learnerId) as { device_id: string; device_seq: number } | undefined;
+    if (!identity?.device_id) throw new Error("Learning device identity is missing");
+    tx.prepare("UPDATE learners SET learning_event_sequence = learning_event_sequence + 1 WHERE id = ?").run(learnerId);
+    const row = tx.prepare("SELECT learning_event_sequence AS device_seq FROM learners WHERE id = ?").get(learnerId) as
+      { device_seq: number } | undefined;
     if (!row || !Number.isSafeInteger(row.device_seq) || row.device_seq <= 0) throw new Error("Learning event sequence is invalid");
     const event: LearningEvent = {
-      eventId: `${device.value}:${row.device_seq}`,
-      deviceId: device.value,
+      eventId: `${identity.device_id}:${row.device_seq}`,
+      deviceId: identity.device_id,
       deviceSeq: row.device_seq,
       kind: input.kind,
       occurredAt: occurredAt.toISOString(),
@@ -339,11 +341,13 @@ export function importLearningJournal(
         event.wordId, JSON.stringify(event.payload), event.replayable ? 1 : 0);
       imported++;
     }
-    const device = tx.prepare("SELECT value FROM settings WHERE key = 'learning_device_id'").get() as { value: string } | undefined;
-    if (device?.value) {
-      tx.prepare(`UPDATE settings SET value = MAX(CAST(value AS INTEGER),
-        (SELECT COALESCE(MAX(device_seq), 0) FROM learning_events WHERE device_id = ?))
-        WHERE key = 'learning_event_sequence'`).run(device.value);
+    const identity = tx.prepare("SELECT learning_device_id AS device_id FROM learners WHERE id = ?")
+      .get(learnerId) as { device_id: string } | undefined;
+    if (identity?.device_id) {
+      tx.prepare(`UPDATE learners SET learning_event_sequence = MAX(learning_event_sequence,
+        (SELECT COALESCE(MAX(device_seq), 0) FROM learning_events
+          WHERE learner_id = ? AND device_id = ?))
+        WHERE id = ?`).run(learnerId, identity.device_id, learnerId);
     }
     if (imported > 0) rebuildLearningProgress(tx, learnerId);
     return { imported, alreadyPresent };
