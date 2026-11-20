@@ -123,7 +123,7 @@ describe("verdict", () => {
 });
 
 describe("POST /api/practice/attempts/[attemptId]", () => {
-  it("records evidence, settles the reservation and offers no retry for used_well", async () => {
+  it("settles sentence grading at the usage cost and releases the unused reservation", async () => {
     const { learner, attemptId, expressionId } = setup({ cue: "hidden" });
     fetchMock.mockResolvedValueOnce(chatReply(facts()));
     const evaluation = Evaluation.parse(await (await submit(attemptId, answer(undefined, false))).json());
@@ -156,11 +156,59 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
     expect(reservationsFor(attemptId)).toHaveLength(1);
     const [evaluation_reservation] = reservationsFor(attemptId) as { kind: string; units: number; status: string; max_cost_micros: number; actual_cost_micros: number }[];
     expect(evaluation_reservation).toMatchObject({ kind: "evaluate", units: 1, status: "settled" });
-    // Token counts without a monetary cost retain the full max reservation.
-    expect(evaluation_reservation.actual_cost_micros).toBe(evaluation_reservation.max_cost_micros);
+    const usageCost = db().prepare(`SELECT cost_micros FROM model_usage_daily
+      WHERE learner_id = ? AND provider = 'meta' AND task = 'practice'`).get(learner.id) as
+      { cost_micros: number };
+    expect(evaluation_reservation.actual_cost_micros).toBe(usageCost.cost_micros);
+    expect(evaluation_reservation.actual_cost_micros).toBeLessThan(evaluation_reservation.max_cost_micros);
     const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(sent.max_tokens).toBeGreaterThanOrEqual(2048);
     expect(sent.response_format.json_schema.strict).toBe(true);
+  });
+
+  it("settles unusable sentence grading at the usage cost and releases the unused reservation", async () => {
+    const { learner, attemptId } = setup({ cue: "hidden" });
+    fetchMock.mockResolvedValueOnce(chatReply("I cannot help with that."));
+
+    const response = await submit(attemptId, answer("My own words, unlikely to happen."));
+    expect(response.status).toBe(200);
+    expect(Evaluation.parse(await response.json()).verdict).toBe("unavailable");
+
+    const [reservation] = reservationsFor(attemptId) as {
+      kind: string;
+      status: string;
+      max_cost_micros: number;
+      actual_cost_micros: number;
+    }[];
+    const usageCost = db().prepare(`SELECT cost_micros FROM model_usage_daily
+      WHERE learner_id = ? AND provider = 'meta' AND task = 'practice'`).get(learner.id) as
+      { cost_micros: number };
+
+    expect(reservation).toMatchObject({ kind: "evaluate", status: "settled" });
+    expect(reservation.actual_cost_micros).toBe(usageCost.cost_micros);
+    expect(reservation.actual_cost_micros).toBeLessThan(reservation.max_cost_micros);
+  });
+
+  it("settles truncated sentence grading at the usage cost", async () => {
+    const { learner, attemptId } = setup({ cue: "hidden" });
+    fetchMock.mockResolvedValueOnce(chatReply("{}", undefined, "length"));
+
+    const response = await submit(attemptId, answer("My own words, unlikely to happen."));
+    expect(response.status).toBe(200);
+    expect(Evaluation.parse(await response.json()).verdict).toBe("unavailable");
+
+    const [reservation] = reservationsFor(attemptId) as {
+      status: string;
+      max_cost_micros: number;
+      actual_cost_micros: number;
+    }[];
+    const usageCost = db().prepare(`SELECT cost_micros FROM model_usage_daily
+      WHERE learner_id = ? AND provider = 'meta' AND task = 'practice'`).get(learner.id) as
+      { cost_micros: number };
+
+    expect(reservation.status).toBe("settled");
+    expect(reservation.actual_cost_micros).toBe(usageCost.cost_micros);
+    expect(reservation.actual_cost_micros).toBeLessThan(reservation.max_cost_micros);
   });
 
   it("records spoken attempts and the hint as evidence", async () => {

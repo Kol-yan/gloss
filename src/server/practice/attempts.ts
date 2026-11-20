@@ -160,6 +160,7 @@ export async function submitAttempt(
         temperature: EVALUATE_ATTEMPT_ROLE.temperature,
       },
       parse: parseEvaluation,
+      settleUsageCost: true,
     }));
   } catch (error) {
     // Whatever went wrong, the attempt must not stay locked.
