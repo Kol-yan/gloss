@@ -37,7 +37,7 @@ const DEFAULT_STATUS: Record<ApiErrorCode, number> = {
 };
 
 const MESSAGES: Record<ApiErrorCode, string> = {
-  unauthorized: "Open Settings to add your own OpenRouter key and keep going.",
+  unauthorized: "Open Settings to set up AI and keep going.",
   not_found: "We could not find that.",
   invalid_request: "That request was not valid.",
   conflict: "That changed in the meantime. Please try again.",

@@ -164,7 +164,7 @@ export function createGuestSession(turnstileToken?: string): Promise<ApiResult<M
     const session = getAccessSnapshot().session;
     if (session) return { ok: true as const, data: session };
     if (mutationEpoch !== accessMutationEpoch) {
-      return { ok: false as const, code: "unauthorized" as const, message: "Open Settings to add your own OpenRouter key and keep going." };
+      return { ok: false as const, code: "unauthorized" as const, message: "Open Settings to set up AI and keep going." };
     }
     const result = await call("/api/access/guest", postJson(body), MeResponse);
     if (result.ok) {

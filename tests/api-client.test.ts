@@ -43,15 +43,15 @@ describe("api client", () => {
   });
 
   it("maps API errors to their code", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(401, { error: { code: "unauthorized", message: "Open Settings to add your own OpenRouter key and keep going." } })));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(401, { error: { code: "unauthorized", message: "Open Settings to set up AI and keep going." } })));
     const result = await getMe();
-    expect(result).toEqual({ ok: false, code: "unauthorized", message: "Open Settings to add your own OpenRouter key and keep going." });
+    expect(result).toEqual({ ok: false, code: "unauthorized", message: "Open Settings to set up AI and keep going." });
   });
 
   it("creates only one guest when concurrent page bootstraps run", async () => {
     setCurrentSession(null);
     const fetchMock = vi.fn().mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path === "/api/me") return respond(401, { error: { code: "unauthorized", message: "Open Settings to add your own OpenRouter key and keep going." } });
+      if (path === "/api/me") return respond(401, { error: { code: "unauthorized", message: "Open Settings to set up AI and keep going." } });
       if (path === "/api/access/guest" && init?.method === "GET") return respond(200, { siteKey: null, available: true });
       if (path === "/api/access/guest" && init?.method === "POST") return respond(200, ME);
       throw new Error(`Unexpected request: ${path}`);
@@ -69,7 +69,7 @@ describe("api client", () => {
   it("returns the server Turnstile site key and optional action without creating a guest", async () => {
     setCurrentSession(null);
     const fetchMock = vi.fn().mockImplementation(async (path: string) => path === "/api/me"
-      ? respond(401, { error: { code: "unauthorized", message: "Open Settings to add your own OpenRouter key and keep going." } })
+      ? respond(401, { error: { code: "unauthorized", message: "Open Settings to set up AI and keep going." } })
       : respond(200, { siteKey: "public-site-key", available: true, action: "guest_access" }));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -84,7 +84,7 @@ describe("api client", () => {
     const guestResponse = new Promise<Response>((resolve) => { resolveGuest = resolve; });
     const guestStarted = new Promise<void>((resolve) => { markGuestStarted = resolve; });
     const fetchMock = vi.fn().mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path === "/api/me") return respond(401, { error: { code: "unauthorized", message: "Open Settings to add your own OpenRouter key and keep going." } });
+      if (path === "/api/me") return respond(401, { error: { code: "unauthorized", message: "Open Settings to set up AI and keep going." } });
       if (path === "/api/access/guest" && init?.method === "GET") return respond(200, { siteKey: null, available: true });
       if (path === "/api/access/guest" && init?.method === "POST") {
         markGuestStarted();
