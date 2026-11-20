@@ -2,10 +2,9 @@
 //!
 //! The app watches the focused text field of the frontmost application with
 //! an Accessibility observer: a focus change re-arms the watcher, a value
-//! change starts a debounce, and once typing pauses the text is checked with
-//! the same `POST /api/proofread` call as the shortcut. A small badge near the
-//! field shows how many fixes are waiting; clicking it opens the usual panel,
-//! which applies the fixes straight into the field.
+//! change starts a debounce, and once typing pauses Harper checks the text
+//! locally. A small badge near the field shows how many fixes are waiting;
+//! opening it requests AI proofreading for only the current paragraph.
 //!
 //! The state machine below is free of AppKit so it can be tested: the macOS
 //! module feeds it notifications and timers and performs the side effects.
@@ -46,8 +45,8 @@ impl Field {
 pub enum Action {
     /// The field changed; call `due()` after this debounce.
     Arm(Duration),
-    /// Read the field and check when it is worth it.
-    Check,
+    /// Run the offline rule checker for the current field.
+    CheckLocally,
     /// Hide the badge (field gone, empty, too long or no fixes).
     HideBadge,
     /// Show the badge with this many fixes and this field token.
@@ -122,7 +121,7 @@ impl Watcher {
         let field = self.field.as_mut()?;
         field.checked = Some(field.value.clone());
         let _ = now;
-        Some(Action::Check)
+        Some(Action::CheckLocally)
     }
 
     /// A check answered for the text `value` it was asked about. Late answers
@@ -134,11 +133,7 @@ impl Watcher {
         }
         field.checked = Some(value.to_owned());
         field.fixes = fixes;
-        if fixes == 0 {
-            vec![Action::HideBadge]
-        } else {
-            vec![Action::ShowBadge { fixes, token: field.token }]
-        }
+        if fixes == 0 { vec![Action::HideBadge] } else { vec![Action::ShowBadge { fixes, token: field.token }] }
     }
 
     /// Test hook: the field's text is `text` although the app did not report
@@ -169,9 +164,44 @@ impl Watcher {
     }
 }
 
+/// Defers the request closure until a panel has actually been opened.
+pub fn request_ai_if_panel_opened<T>(panel_opened: bool, request: impl FnOnce() -> T) -> Option<T> {
+    panel_opened.then(request)
+}
+
+/// Keeps Accessibility from reading a field in a switched-off program.
+pub fn read_if_enabled<T>(name: &str, disabled: &[String], read: impl FnOnce() -> T) -> Option<T> {
+    if crate::settings::program_is_disabled(name, disabled) { None } else { Some(read()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_checks_stay_local_until_the_panel_is_opened() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let closed = request_ai_if_panel_opened(false, || calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(closed, None);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let opened = request_ai_if_panel_opened(true, || calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(opened, Some(0));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn switched_off_program_is_skipped_before_the_field_is_read() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let called = AtomicBool::new(false);
+        let disabled = crate::settings::Settings::default().disabled_programs;
+        let field = read_if_enabled("Google Chrome", &disabled, || {
+            called.store(true, Ordering::SeqCst);
+            "field"
+        });
+        assert_eq!(field, None);
+        assert!(!called.load(Ordering::SeqCst));
+        assert!(crate::settings::is_extension_browser("Google Chrome"));
+    }
 
     #[test]
     fn identical_text_in_another_field_still_needs_its_own_result() {
@@ -180,8 +210,10 @@ mod tests {
         watcher.focus(Some(("He go.".into(), 7)), now);
         watcher.take_due(now + DEBOUNCE);
         watcher.answered("He go.", 1);
-        assert_eq!(watcher.focus(Some(("He go.".into(), 8)), now + DEBOUNCE),
-            vec![Action::HideBadge, Action::Arm(DEBOUNCE)]);
+        assert_eq!(
+            watcher.focus(Some(("He go.".into(), 8)), now + DEBOUNCE),
+            vec![Action::HideBadge, Action::Arm(DEBOUNCE)]
+        );
     }
 
     #[test]
@@ -194,7 +226,7 @@ mod tests {
         let _ = watcher.typed("He go home".into(), t0 + Duration::from_millis(1000));
         assert!(!watcher.due(t0 + Duration::from_millis(1900)));
         assert!(watcher.due(t0 + Duration::from_millis(2200)));
-        assert_eq!(watcher.take_due(t0 + Duration::from_millis(2200)), Some(Action::Check));
+        assert_eq!(watcher.take_due(t0 + Duration::from_millis(2200)), Some(Action::CheckLocally));
         assert_eq!(watcher.take_due(t0 + Duration::from_millis(2300)), None, "one check per pause");
     }
 

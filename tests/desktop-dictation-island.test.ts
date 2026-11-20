@@ -221,7 +221,8 @@ describe("dictation settings", () => {
     const ids = [
       "check-key", "dictation-key", "dictation-shortcut", "dictation-max-duration", "dictation-limit",
       "dictation-error", "dictation-byok-note", "reset-shortcuts", "shortcut-error", "check-as-you-type",
-      "accessibility", "microphone", "key-live", "status", "advanced", "server-form", "server",
+      "disabled-programs", "disabled-programs-error", "accessibility", "microphone", "key-live", "status",
+      "advanced", "server-form", "server",
       "server-error", "open-editor", "version",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
@@ -247,10 +248,13 @@ describe("dictation settings", () => {
     const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
     const source = readFileSync("desktop/src/settings.ts", "utf8")
       .replace(/^import .* from "\.\/bridge";\n/m, "")
-      .replace(/^import \{ remaining, type Overview \} from "\.\/types";\n/m, "");
+      .replace(/^import \{ renderDisabledPrograms \} from "\.\/disabled-programs";\n/m, "")
+      .replace(/^import \{ remaining, type Overview \} from "\.\/types";\n/m, "")
+      .replaceAll("import.meta.url", '"http://localhost"');
     runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
       byId: (id: string) => elements.get(id),
       remaining: () => null,
+      renderDisabledPrograms: () => undefined,
       errorMessage: (failure: unknown) => typeof failure === "string" ? failure : "Failed",
       invoke: async (command: string, args?: Record<string, unknown>) => {
         calls.push({ command, args });

@@ -20,6 +20,24 @@ pub const DEFAULT_DICTATION_SHORTCUT: &str =
     if cfg!(target_os = "macos") { RIGHT_COMMAND_DICTATION } else { "Control+Alt+D" };
 pub const DEFAULT_DICTATION_MAX_DURATION_MINUTES: u16 = 15;
 pub const DICTATION_MAX_DURATION_OPTIONS: [u16; 3] = [5, 15, 30];
+pub const EXTENSION_BROWSER_NAMES: &[&str] = &[
+    "Chrome",
+    "Google Chrome",
+    "Google Chrome Beta",
+    "Google Chrome Canary",
+    "Chromium",
+    "Microsoft Edge",
+    "Microsoft Edge Beta",
+    "Microsoft Edge Dev",
+    "Microsoft Edge Canary",
+    "Brave",
+    "Brave Browser",
+    "Vivaldi",
+    "Opera",
+    "Opera GX",
+    "Arc",
+];
+pub const DEFAULT_DISABLED_PROGRAMS: &[&str] = EXTENSION_BROWSER_NAMES;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -36,6 +54,9 @@ pub struct Settings {
     /// Check text while the learner types in another app.
     #[serde(default = "default_true")]
     pub check_as_you_type: bool,
+    /// Display names of programs where automatic checks stay off.
+    #[serde(default = "default_disabled_programs")]
+    pub disabled_programs: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -44,6 +65,10 @@ fn default_true() -> bool {
 
 fn default_dictation_max_duration_minutes() -> u16 {
     DEFAULT_DICTATION_MAX_DURATION_MINUTES
+}
+
+fn default_disabled_programs() -> Vec<String> {
+    DEFAULT_DISABLED_PROGRAMS.iter().map(|program| (*program).to_owned()).collect()
 }
 
 fn deserialize_dictation_max_duration_minutes<'de, D>(deserializer: D) -> Result<u16, D::Error>
@@ -66,6 +91,7 @@ impl Default for Settings {
             dictation_shortcut: default_dictation_shortcut(),
             dictation_max_duration_minutes: DEFAULT_DICTATION_MAX_DURATION_MINUTES,
             check_as_you_type: true,
+            disabled_programs: default_disabled_programs(),
         }
     }
 }
@@ -147,6 +173,7 @@ impl SettingsStore {
         if !valid_dictation_max_duration(settings.dictation_max_duration_minutes) {
             settings.dictation_max_duration_minutes = DEFAULT_DICTATION_MAX_DURATION_MINUTES;
         }
+        settings.disabled_programs = normalize_program_names(settings.disabled_programs);
         // The old cross-platform default was only a fallback on macOS; the
         // current native default is Right Command. Preserve other custom keys.
         if cfg!(target_os = "macos") && settings.dictation_shortcut == "Control+Alt+D" {
@@ -175,6 +202,27 @@ impl SettingsStore {
     }
 }
 
+/// Trims and de-duplicates program display names before they are saved.
+pub fn normalize_program_names(names: Vec<String>) -> Vec<String> {
+    let mut normalized: Vec<String> = Vec::new();
+    for name in names.into_iter().take(100) {
+        let name: String = name.trim().chars().take(120).collect();
+        if name.is_empty() || normalized.iter().any(|current| current.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        normalized.push(name);
+    }
+    normalized
+}
+
+pub fn program_is_disabled(name: &str, disabled: &[String]) -> bool {
+    disabled.iter().any(|program| program.trim().eq_ignore_ascii_case(name.trim()))
+}
+
+pub fn is_extension_browser(name: &str) -> bool {
+    EXTENSION_BROWSER_NAMES.iter().any(|browser| browser.eq_ignore_ascii_case(name.trim()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +231,7 @@ mod tests {
     fn automatic_checks_default_on_and_preserve_an_explicit_opt_out() {
         assert!(Settings::default().check_as_you_type);
         assert!(serde_json::from_str::<Settings>("{}").unwrap().check_as_you_type);
+        assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().disabled_programs, default_disabled_programs());
         assert!(!serde_json::from_str::<Settings>(r#"{"checkAsYouType":false}"#).unwrap().check_as_you_type);
         assert_eq!(Settings::default().dictation_max_duration_minutes, 15);
         assert_eq!(
@@ -272,9 +321,20 @@ mod tests {
             dictation_shortcut: default_dictation_shortcut(),
             dictation_max_duration_minutes: DEFAULT_DICTATION_MAX_DURATION_MINUTES,
             check_as_you_type: true,
+            disabled_programs: vec!["Notes".into()],
         };
         store.save(&custom).unwrap();
         assert_eq!(store.load(), custom);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn disabled_program_names_are_persisted_and_normalized() {
+        let names = normalize_program_names(vec![" Chrome ".into(), "chrome".into(), "".into(), "Notes".into()]);
+        assert_eq!(names, vec!["Chrome", "Notes"]);
+        assert!(program_is_disabled("NOTES", &names));
+        assert!(!program_is_disabled("Safari", &names));
+        assert!(is_extension_browser("Google Chrome"));
+        assert!(!is_extension_browser("Firefox"));
     }
 }

@@ -53,13 +53,20 @@
         <div class="switch-row">
           <div class="permission-text">
             <h2 id="auto-heading">Check as I type</h2>
-            <span class="hint">A small gloss badge appears beside the field with the number of fixes.</span>
+            <span class="hint">A small gloss badge appears beside the field with the number of fixes. Local checks work offline; AI suggestions load when you open the panel.</span>
           </div>
           <label class="switch">
             <input id="check-as-you-type" type="checkbox" role="switch" checked />
             <span class="track" aria-hidden="true"></span>
           </label>
         </div>
+      </section>
+
+      <section class="tile" aria-labelledby="disabled-programs-heading">
+        <h2 id="disabled-programs-heading">Where gloss is off</h2>
+        <p class="hint">Add the programs where you do not want gloss to check. Browsers that support the gloss extension are included by default.</p>
+        <div id="disabled-programs" class="disabled-programs"></div>
+        <p id="disabled-programs-error" class="error" role="alert"></p>
       </section>
 
       <section class="tile permissions" aria-labelledby="permissions-heading">

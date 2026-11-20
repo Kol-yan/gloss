@@ -21,6 +21,7 @@ mod test_hook;
 mod text;
 mod tray;
 mod wav;
+mod writing;
 mod windows;
 
 use tauri::{Manager, RunEvent, WindowEvent};
@@ -184,6 +185,9 @@ pub fn run() {
             commands::suspend_shortcuts,
             commands::shortcut_pressed,
             commands::set_check_as_you_type,
+            commands::save_disabled_programs,
+            #[cfg(target_os = "macos")]
+            commands::complete_auto_check,
             commands::badge_click,
             #[cfg(debug_assertions)]
             commands::simulate_typing,

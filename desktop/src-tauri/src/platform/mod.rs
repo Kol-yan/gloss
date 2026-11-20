@@ -98,6 +98,9 @@ pub struct TextField {
 
 pub trait Platform: Send + Sync {
     fn focused_app(&self) -> Option<FocusedApp>;
+    fn app_name(&self, _app: FocusedApp) -> Option<String> {
+        None
+    }
     /// App metadata for a non-focusing dictation island. Portable backends
     /// return empty fields until they can provide native app presentation.
     fn app_presentation(&self, _app: FocusedApp) -> AppPresentation {

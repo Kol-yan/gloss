@@ -2,6 +2,7 @@
 //! `POST /api/proofread`, show the suggestions in the floating panel, and
 //! paste the corrected text back when the learner applies them.
 
+use std::ops::Range;
 use std::thread;
 
 use serde::{Deserialize, Serialize};
@@ -32,7 +33,7 @@ pub enum PanelView {
     #[serde(rename_all = "camelCase")]
     Checking { preview: String },
     #[serde(rename_all = "camelCase")]
-    Ready { text: String, suggestions: Vec<Suggestion>, quota: QuotaState },
+    Ready { text: String, suggestions: Vec<Suggestion>, quota: Option<QuotaState> },
     #[serde(rename_all = "camelCase")]
     Notice { title: String, detail: String, action: Option<PanelAction> },
 }
@@ -50,9 +51,23 @@ pub enum Source {
 struct CheckResult {
     text: String,
     response: ProofreadResponse,
-    session: Session,
+    session: Option<Session>,
+    recordable_ids: Vec<String>,
     source: Source,
     automatic: bool,
+}
+
+#[derive(Clone)]
+pub struct LocalFieldCheck {
+    field: TextField,
+    text: String,
+    suggestions: Vec<Suggestion>,
+}
+
+impl LocalFieldCheck {
+    fn matches(&self, field: &TextField, text: &str) -> bool {
+        self.field.token == field.token && self.text == text::normalize(text)
+    }
 }
 
 #[derive(Default)]
@@ -69,80 +84,21 @@ pub fn view(state: &AppState) -> PanelView {
     lock(&state.panel).view.clone()
 }
 
-/// One completed automatic check. Keeping the field lease pins its identity;
-/// the server hash and exact normalized text identify the checked revision.
-#[derive(Clone)]
-pub struct FieldCheck {
-    field: TextField,
-    text: String,
-    response: ProofreadResponse,
-    session: Session,
+pub fn remember_local_field(field: &TextField, text: &str, suggestions: Vec<Suggestion>, state: &AppState) {
+    *lock(&state.local_field_check) =
+        Some(LocalFieldCheck { field: field.clone(), text: text::normalize(text), suggestions });
 }
 
-impl FieldCheck {
-    fn matches(&self, field: &TextField, session: &Session) -> bool {
-        self.field.token == field.token
-            && self.text == text::normalize(&field.value)
-            && self.session.server == session.server
-            && self.session.token == session.token
-    }
-
-    fn panel_result(&self) -> CheckResult {
-        CheckResult {
-            text: self.text.clone(),
-            response: self.response.clone(),
-            session: self.session.clone(),
-            source: Source::Field { field: self.field.clone(), previous: self.field.value.clone() },
-            automatic: true,
-        }
-    }
+fn local_suggestions(state: &AppState, field: &TextField, text: &str) -> Vec<Suggestion> {
+    lock(&state.local_field_check)
+        .as_ref()
+        .filter(|checked| checked.matches(field, text))
+        .map(|checked| checked.suggestions.clone())
+        .unwrap_or_default()
 }
 
-/// Shared by the watcher, badge and panel. A cache hit makes no HTTP request.
-pub(crate) async fn check_field(state: &AppState, field: &TextField) -> Result<FieldCheck, crate::api::ApiError> {
-    // A panel refresh can race the watcher's debounce. Serialize and look up
-    // the completed revision again so both consumers share one request.
-    let _request = state.field_check_request.lock().await;
-    if let Some(session) = state.session()
-        && let Some(checked) = lock(&state.field_check).as_ref().filter(|checked| checked.matches(field, &session)).cloned()
-    {
-        return Ok(checked);
-    }
-    let text = text::normalize(&field.value);
-    if text.trim().is_empty() || text::utf16_len(&text) > MAX_TEXT_UTF16 {
-        return Err(crate::api::ApiError::BadResponse);
-    }
-    let (response, session) = proofread_with_session(state, &text).await?;
-    let checked = FieldCheck { field: field.clone(), text, response, session };
-    if state.server() == checked.session.server {
-        *lock(&state.field_check) = Some(checked.clone());
-    }
-    Ok(checked)
-}
-
-impl FieldCheck {
-    pub(crate) fn fixes(&self) -> usize {
-        self.response.suggestions.len()
-    }
-}
-
-fn install_field_result(app: &AppHandle, generation: u64, checked: &FieldCheck) -> bool {
-    let state = app.state::<AppState>();
-    {
-        let mut panel = lock(&state.panel);
-        if panel.generation != generation {
-            return false;
-        }
-        panel.result = Some(checked.panel_result());
-    }
-    set_view(app, generation, PanelView::Ready {
-        text: checked.text.clone(),
-        suggestions: checked.response.suggestions.clone(),
-        quota: checked.response.quota,
-    })
-}
-
-/// Opens the badge's stored result. Only a changed field revision needs a new check.
+/// Shows offline findings immediately, then checks only the current paragraph
+/// with AI while the explicitly opened panel remains active.
 pub fn open_field(app: &AppHandle, field: TextField) {
     let state = app.state::<AppState>();
     let generation = next_generation(&state, state.platform.focused_app());
@@ -153,27 +109,139 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             notice(&app, generation, "Couldn't read this field", "Return to the field and try again.", None);
             return;
         };
-        if !set_view(&app, generation, PanelView::Checking { preview: text::preview(&current.value, 140) }) {
+        let normalized = text::normalize(&current.value);
+        let local = local_suggestions(&state, &current, &normalized);
+        let local_response = ProofreadResponse {
+            text_hash: String::new(),
+            suggestions: local.clone(),
+            quota: QuotaState { used: 0.0, limit: 0.0 },
+        };
+        {
+            let mut panel = lock(&state.panel);
+            if panel.generation != generation {
+                return;
+            }
+            panel.result = Some(CheckResult {
+                text: normalized.clone(),
+                response: local_response.clone(),
+                session: None,
+                recordable_ids: Vec::new(),
+                source: Source::Field { field: current.clone(), previous: current.value.clone() },
+                automatic: true,
+            });
+        }
+        if !set_view(
+            &app,
+            generation,
+            PanelView::Ready { text: normalized.clone(), suggestions: local.clone(), quota: None },
+        ) {
             return;
         }
         windows::show_panel(&app);
-        match tauri::async_runtime::block_on(check_field(&state, &current)) {
-            Ok(checked) => {
-                let unchanged = state.platform.read_text_field(&current)
-                    .is_some_and(|now| now.token == current.token && text::normalize(&now.value) == checked.text);
-                if !unchanged {
-                    notice(&app, generation, "The text changed", "Pause typing and open suggestions again.", None);
-                    return;
-                }
-                if install_field_result(&app, generation, &checked) {
-                    windows::show_panel(&app);
-                }
+
+        let caret = normalized_caret(&current.value, current.selection);
+        let (paragraph, range) = paragraph_at_caret(&normalized, Some((caret, 0)));
+        let model_result = crate::auto_check::request_ai_if_panel_opened(
+            windows::panel_visible(&app) && !paragraph.trim().is_empty(),
+            || tauri::async_runtime::block_on(proofread_with_session(&state, paragraph)),
+        );
+        let (response, session) = match model_result {
+            Some(Ok(result)) => result,
+            Some(Err(error)) => {
+                log::info!("[gloss] panel: local results available, AI check unavailable ({error:?})");
+                return;
             }
-            Err(error) => {
-                notice(&app, generation, "Couldn't check this text", &error.learner_message(&state.origin()), None);
+            None => return,
+        };
+        let unchanged = state
+            .platform
+            .read_text_field(&current)
+            .is_some_and(|now| now.token == current.token && text::normalize(&now.value) == normalized);
+        if !unchanged {
+            notice(&app, generation, "The text changed", "Pause typing and open suggestions again.", None);
+            return;
+        }
+        let recordable_ids = response.suggestions.iter().map(|suggestion| suggestion.id.clone()).collect();
+        let mut merged = local;
+        merged.extend(rebase_suggestions(response.suggestions, paragraph, range.start));
+        merged.sort_by_key(|suggestion| (suggestion.start, suggestion.end));
+        let response = ProofreadResponse { suggestions: merged, ..response };
+        let result = CheckResult {
+            text: normalized.clone(),
+            response: response.clone(),
+            session: Some(session),
+            recordable_ids,
+            source: Source::Field { field: current.clone(), previous: current.value.clone() },
+            automatic: true,
+        };
+        {
+            let mut panel = lock(&state.panel);
+            if panel.generation != generation {
+                return;
             }
+            panel.result = Some(result);
+        }
+        if !set_view(
+            &app,
+            generation,
+            PanelView::Ready { text: normalized, suggestions: response.suggestions, quota: Some(response.quota) },
+        ) {
+            return;
         }
     });
+}
+
+/// Returns the paragraph containing the UTF-16 caret and its UTF-16 range in
+/// the full field. Blank lines separate paragraphs; a missing selection uses
+/// the end of the field.
+fn paragraph_at_caret(text: &str, selection: Option<(usize, usize)>) -> (&str, Range<usize>) {
+    let raw_caret = selection.map(|(start, _)| start).unwrap_or_else(|| text::utf16_len(text));
+    let caret = byte_at_utf16(text, raw_caret).unwrap_or(text.len());
+    let before = &text[..caret];
+    let start_byte = before.rfind("\n\n").map(|index| index + 2).unwrap_or(0);
+    let end_byte = text[caret..].find("\n\n").map(|index| caret + index).unwrap_or(text.len());
+    let paragraph = &text[start_byte..end_byte];
+    let start = text::utf16_len(&text[..start_byte]);
+    let end = start + text::utf16_len(paragraph);
+    (paragraph, start..end)
+}
+
+fn byte_at_utf16(text: &str, units: usize) -> Option<usize> {
+    if units == text::utf16_len(text) {
+        return Some(text.len());
+    }
+    let mut count = 0;
+    for (byte, character) in text.char_indices() {
+        if count == units {
+            return Some(byte);
+        }
+        count += character.len_utf16();
+        if count > units {
+            return None;
+        }
+    }
+    None
+}
+
+fn normalized_caret(text: &str, selection: Option<(usize, usize)>) -> usize {
+    let caret = selection.map(|(start, _)| start).unwrap_or_else(|| text::utf16_len(text));
+    let prefix_end = byte_at_utf16(text, caret).unwrap_or(text.len());
+    text::utf16_len(&text::normalize(&text[..prefix_end]))
+}
+
+fn rebase_suggestions(suggestions: Vec<Suggestion>, paragraph: &str, offset: usize) -> Vec<Suggestion> {
+    let paragraph_length = text::utf16_len(paragraph);
+    suggestions
+        .into_iter()
+        .filter_map(|mut suggestion| {
+            if suggestion.start > suggestion.end || suggestion.end > paragraph_length {
+                return None;
+            }
+            suggestion.start = suggestion.start.checked_add(offset)?;
+            suggestion.end = suggestion.end.checked_add(offset)?;
+            Some(suggestion)
+        })
+        .collect()
 }
 
 /// Called by the shortcut and the tray menu.
@@ -334,7 +402,7 @@ fn run(app: AppHandle, generation: u64) {
             let view = PanelView::Ready {
                 text: text.clone(),
                 suggestions: response.suggestions.clone(),
-                quota: response.quota,
+                quota: Some(response.quota),
             };
             let source = match field {
                 Some(field) => {
@@ -348,7 +416,15 @@ fn run(app: AppHandle, generation: u64) {
                 if panel.generation != generation {
                     return;
                 }
-                panel.result = Some(CheckResult { text, response, session, source, automatic: false });
+                let recordable_ids = response.suggestions.iter().map(|suggestion| suggestion.id.clone()).collect();
+                panel.result = Some(CheckResult {
+                    text,
+                    response,
+                    session: Some(session),
+                    recordable_ids,
+                    source,
+                    automatic: false,
+                });
             }
             set_view(&app, generation, view);
         }
@@ -408,23 +484,36 @@ pub fn preview(state: &AppState, chosen: &[String]) -> Result<String, String> {
     corrected_text(&result.text, &result.response.suggestions, chosen)
 }
 
-/// The debug helper opens the very same result and calls the real panel Apply path.
-/// Changed text is rechecked for review, never automatically applied with old choices.
+/// The debug helper applies only cached local suggestions through the panel path.
 #[cfg(debug_assertions)]
 pub fn apply_default_fixes(app: &AppHandle) -> Result<String, String> {
     let state = app.state::<AppState>();
     let field = crate::auto_check::runtime::last_field().ok_or("No field.")?;
     let current = state.platform.read_text_field(&field).ok_or("Couldn't read this field.")?;
-    let checked = state.session().and_then(|session| {
-        lock(&state.field_check).as_ref().filter(|checked| checked.matches(&current, &session)).cloned()
-    });
-    let Some(checked) = checked else {
-        open_field(app, current.clone());
-        return Ok(current.value);
-    };
-    let chosen = default_choices(&checked.response.suggestions);
+    let normalized = text::normalize(&current.value);
+    let suggestions = local_suggestions(&state, &current, &normalized);
+    let chosen = default_choices(&suggestions);
     let generation = next_generation(&state, state.platform.focused_app());
-    if !install_field_result(app, generation, &checked) {
+    let response = ProofreadResponse {
+        text_hash: String::new(),
+        suggestions: suggestions.clone(),
+        quota: QuotaState { used: 0.0, limit: 0.0 },
+    };
+    {
+        let mut panel = lock(&state.panel);
+        if panel.generation != generation {
+            return Err("The check changed. Try again.".into());
+        }
+        panel.result = Some(CheckResult {
+            text: normalized.clone(),
+            response: response.clone(),
+            session: None,
+            recordable_ids: Vec::new(),
+            source: Source::Field { field: current.clone(), previous: current.value.clone() },
+            automatic: true,
+        });
+    }
+    if !set_view(app, generation, PanelView::Ready { text: normalized, suggestions, quota: None }) {
         return Err("The check changed. Try again.".into());
     }
     apply(app, chosen)?;
@@ -453,7 +542,11 @@ enum ApplyPlan {
 
 /// Both panel Apply and the debug helper pass through this validation.
 /// Never resolve a badge target from whichever window currently has focus.
-fn prepare_apply(platform: &dyn crate::platform::Platform, result: &CheckResult, chosen: &[String]) -> Result<ApplyPlan, String> {
+fn prepare_apply(
+    platform: &dyn crate::platform::Platform,
+    result: &CheckResult,
+    chosen: &[String],
+) -> Result<ApplyPlan, String> {
     if result.automatic {
         let Source::Field { field, .. } = &result.source else { return Err("No field.".into()) };
         let current = platform.read_text_field(field).ok_or("Couldn't read this field. Return to it and try again.")?;
@@ -485,7 +578,17 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
     if lock(&state.panel).generation != generation {
         return Ok(());
     }
-    let (original, session, text_hash) = (result.text.clone(), result.session.clone(), result.response.text_hash.clone());
+    let (original, session, text_hash) =
+        (result.text.clone(), result.session.clone(), result.response.text_hash.clone());
+    let chosen_for_log: Vec<String> = chosen.iter().filter(|id| result.recordable_ids.contains(id)).cloned().collect();
+    let assisted_replacements: Vec<String> = result
+        .response
+        .suggestions
+        .iter()
+        .filter(|suggestion| chosen.contains(&suggestion.id))
+        .map(|suggestion| suggestion.replacement.clone())
+        .collect();
+    let program_name = focus.and_then(|focused| state.platform.app_presentation(focused).name).unwrap_or_default();
     log::info!("[gloss] apply: {} chosen suggestion(s)", chosen.len());
     if corrected == original {
         dismiss(app, true);
@@ -498,19 +601,22 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
         && state.platform.write_field_text(field, &corrected)
     {
         log::info!("[gloss] apply: wrote the text through accessibility, no app switch");
+        crate::writing::record_assisted(app, &assisted_replacements, &program_name);
         if result.automatic {
-            *lock(&state.field_check) = None;
+            *lock(&state.local_field_check) = None;
             windows::hide_badge(app);
         }
         end_session(&state);
         windows::hide_panel(app);
-        let (chosen_for_log, hash) = (chosen.clone(), text_hash.clone());
-        let session = session.clone();
-        let app = app.clone();
-        thread::spawn(move || {
-            let state = app.state::<AppState>();
-            tauri::async_runtime::block_on(record_accepted(&state, &session, &chosen_for_log, &hash));
-        });
+        if let Some(session) = session.clone() {
+            let hash = text_hash.clone();
+            let chosen_for_log = chosen_for_log.clone();
+            let app = app.clone();
+            thread::spawn(move || {
+                let state = app.state::<AppState>();
+                tauri::async_runtime::block_on(record_accepted(&state, &session, &chosen_for_log, &hash));
+            });
+        }
         return Ok(());
     }
     if result.automatic {
@@ -552,11 +658,14 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
             return;
         }
         let unchanged = match (&source, &field_now) {
-            (Some(Source::Field { field, previous }), Some(now)) if result.automatic =>
-                automatic_paste_matches(field, now, previous),
+            (Some(Source::Field { field, previous }), Some(now)) if result.automatic => {
+                automatic_paste_matches(field, now, previous)
+            }
             (Some(Source::Field { previous, .. }), Some(now)) => &now.value == previous,
             (Some(Source::Field { .. }), None) => !result.automatic,
-            _ => platform.selected_text().filter(|current| !current.trim().is_empty())
+            _ => platform
+                .selected_text()
+                .filter(|current| !current.trim().is_empty())
                 .is_none_or(|current| text::normalize(&current) == original),
         };
         if !unchanged {
@@ -580,11 +689,14 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
             return;
         }
         log::info!("[gloss] apply: pasted the corrected text");
+        crate::writing::record_assisted(&app, &assisted_replacements, &program_name);
         if result.automatic {
-            *lock(&state.field_check) = None;
+            *lock(&state.local_field_check) = None;
             windows::hide_badge(&app);
         }
-        tauri::async_runtime::block_on(record_accepted(&state, &session, &chosen, &text_hash));
+        if let Some(session) = session {
+            tauri::async_runtime::block_on(record_accepted(&state, &session, &chosen_for_log, &text_hash));
+        }
     });
     Ok(())
 }
@@ -716,8 +828,11 @@ mod tests {
             serde_json::to_value(view).unwrap(),
             serde_json::json!({ "phase": "notice", "title": "T", "detail": "D", "action": "openSettings" })
         );
-        let view =
-            PanelView::Ready { text: "t".into(), suggestions: vec![], quota: QuotaState { used: 1.0, limit: 20.0 } };
+        let view = PanelView::Ready {
+            text: "t".into(),
+            suggestions: vec![],
+            quota: Some(QuotaState { used: 1.0, limit: 20.0 }),
+        };
         let value = serde_json::to_value(view).unwrap();
         assert_eq!(value["phase"], "ready");
         assert_eq!(value["quota"]["limit"], 20.0);

@@ -1,4 +1,5 @@
 import { byId, errorMessage, invoke, listen } from "./bridge";
+import { renderDisabledPrograms } from "./disabled-programs";
 import { remaining, type Overview } from "./types";
 
 const checkKey = byId<HTMLButtonElement>("check-key");
@@ -11,6 +12,8 @@ const dictationByokNote = byId<HTMLParagraphElement>("dictation-byok-note");
 const resetShortcuts = byId<HTMLButtonElement>("reset-shortcuts");
 const shortcutError = byId<HTMLParagraphElement>("shortcut-error");
 const checkAsYouType = byId<HTMLInputElement>("check-as-you-type");
+const disabledPrograms = byId<HTMLDivElement>("disabled-programs");
+const disabledProgramsError = byId<HTMLParagraphElement>("disabled-programs-error");
 const accessibility = byId<HTMLButtonElement>("accessibility");
 const microphone = byId<HTMLButtonElement>("microphone");
 const keyLive = byId<HTMLParagraphElement>("key-live");
@@ -27,6 +30,7 @@ let serverEdited = false;
 let latestOverview: Overview | null = null;
 // The button that is recording a new key.
 let recording: HTMLButtonElement | null = null;
+let savingDisabledPrograms = false;
 
 // Shortcut accelerators as people read them: ⌃⌥G on macOS, Ctrl+Alt+G elsewhere.
 function keys(accelerator: string): string {
@@ -123,9 +127,76 @@ function render(overview: Overview) {
   keyLive.hidden = !overview.account.shortcutPressed;
   // Checking as you type needs the same Accessibility permission anyway.
   checkAsYouType.checked = overview.settings.checkAsYouType;
+  renderDisabledPrograms({
+    container: disabledPrograms,
+    disabledPrograms: overview.settings.disabledPrograms,
+    currentProgram: null,
+    onChange: (programs) => {
+      if (savingDisabledPrograms) return;
+      savingDisabledPrograms = true;
+      disabledProgramsError.textContent = "";
+      disabledPrograms.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((control) => {
+        control.disabled = true;
+      });
+      void invoke<Overview>("save_disabled_programs", { programs })
+        .then(render)
+        .catch((failure) => {
+          if (latestOverview) render(latestOverview);
+          disabledProgramsError.textContent = errorMessage(failure);
+        })
+        .finally(() => {
+          savingDisabledPrograms = false;
+        });
+    },
+  });
   checkAsYouType.closest("section")?.toggleAttribute("hidden", !mac);
   version.textContent = `Version ${overview.version}`;
 }
+
+type AutomaticLocalCheck = { token: number; text: string };
+type LocalCheckWorkerRequest = AutomaticLocalCheck & { id: number };
+type LocalCheckWorkerResponse = LocalCheckWorkerRequest & { suggestions: import("./types").Suggestion[] };
+type LocalCheckWorker = Worker & {
+  onmessage: ((event: MessageEvent<LocalCheckWorkerResponse>) => void) | null;
+};
+
+let localCheckWorker: LocalCheckWorker | null = null;
+let localCheckRequestId = 0;
+const pendingLocalChecks = new Map<number, AutomaticLocalCheck>();
+
+function completeLocalCheck(request: AutomaticLocalCheck, suggestions: import("./types").Suggestion[]) {
+  void invoke("complete_auto_check", { ...request, suggestions }).catch(() => {});
+}
+
+function getLocalCheckWorker(): LocalCheckWorker {
+  if (!localCheckWorker) {
+    localCheckWorker = new Worker(new URL("./local-checker.worker.ts", import.meta.url), { type: "module" }) as LocalCheckWorker;
+    localCheckWorker.onmessage = (event) => {
+      const request = pendingLocalChecks.get(event.data.id);
+      pendingLocalChecks.delete(event.data.id);
+      if (request) completeLocalCheck(request, event.data.suggestions);
+    };
+    localCheckWorker.onerror = () => {
+      localCheckWorker?.terminate();
+      localCheckWorker = null;
+      for (const request of pendingLocalChecks.values()) completeLocalCheck(request, []);
+      pendingLocalChecks.clear();
+    };
+  }
+  return localCheckWorker;
+}
+
+void listen<AutomaticLocalCheck>("automatic-local-check", (request) => {
+  try {
+    const id = ++localCheckRequestId;
+    pendingLocalChecks.set(id, request);
+    getLocalCheckWorker().postMessage({ ...request, id });
+  } catch {
+    const id = localCheckRequestId;
+    pendingLocalChecks.delete(id);
+    completeLocalCheck(request, []);
+  }
+}).catch(() => {});
 
 function selectedDictationShortcut(): string | null {
   if (dictationShortcut.value === "custom") {

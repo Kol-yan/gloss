@@ -47,21 +47,10 @@ impl Platform for TestPlatform {
     }
 }
 
-fn field(value: &str, token: u64) -> TextField {
-    TextField {
-        value: value.into(),
-        selection: None,
-        frame: None,
-        editable: true,
-        token,
-        #[cfg(target_os = "macos")]
-        lease: None,
-    }
-}
-
 struct MockApi {
     origin: String,
     calls: Arc<AtomicUsize>,
+    proofread_texts: Arc<Mutex<Vec<String>>>,
     stopped: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     directory: std::path::PathBuf,
@@ -73,8 +62,9 @@ impl MockApi {
         listener.set_nonblocking(true).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let calls = Arc::new(AtomicUsize::new(0));
+        let proofread_texts = Arc::new(Mutex::new(Vec::new()));
         let stopped = Arc::new(AtomicBool::new(false));
-        let (count, stop) = (calls.clone(), stopped.clone());
+        let (count, stop, captured_texts) = (calls.clone(), stopped.clone(), proofread_texts.clone());
         let thread = std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -111,6 +101,7 @@ impl MockApi {
                     let input: serde_json::Value =
                         serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
                     let text = input["text"].as_str().unwrap();
+                    captured_texts.lock().unwrap().push(text.to_owned());
                     let start = text.find("go").unwrap();
                     serde_json::json!({
                         "textHash": format!("{n:064x}"),
@@ -134,7 +125,7 @@ impl MockApi {
             }
         });
         let directory = std::path::Path::new("/tmp").join(format!("gloss-field-check-{}", uuid::Uuid::new_v4()));
-        Self { origin, calls, stopped, thread: Some(thread), directory }
+        Self { origin, calls, proofread_texts, stopped, thread: Some(thread), directory }
     }
 
     fn state(&self, platform: Arc<dyn Platform>) -> AppState {
@@ -164,108 +155,54 @@ impl Drop for MockApi {
 }
 
 #[test]
-fn badge_panel_and_apply_reuse_one_result_and_refresh_only_changed_fields() {
+fn paragraph_for_ai_uses_only_the_caret_paragraph_and_utf16_offsets() {
+    let text = "First paragraph.\n\nA 😀 second paragraph.\n\nThird.";
+    let second_start = text.encode_utf16().take("First paragraph.\n\n".encode_utf16().count()).count();
+    let (paragraph, range) = paragraph_at_caret(text, Some((second_start + 4, 0)));
+    assert_eq!(paragraph, "A 😀 second paragraph.");
+    assert_eq!(range.start, second_start);
+    assert_eq!(range.end, second_start + paragraph.encode_utf16().count());
+}
+
+#[test]
+fn the_proofread_stub_is_not_called_until_the_panel_opens_and_receives_only_its_paragraph() {
     let api = MockApi::new();
-    let target = field("She go.", 7);
-    let platform = Arc::new(TestPlatform(Mutex::new(Some(target.clone()))));
-    let state = api.state(platform.clone());
-    tauri::async_runtime::block_on(async {
-        let badge = check_field(&state, &target).await.unwrap();
-        assert_eq!(badge.fixes(), 1);
-        let panel = check_field(&state, &target).await.unwrap().panel_result();
-        assert_eq!(panel.response.text_hash, badge.response.text_hash);
-        assert_eq!(api.calls.load(Ordering::SeqCst), 1, "opening the panel must not recheck");
-        let choices = default_choices(&panel.response.suggestions);
-        let ApplyPlan::Ready { corrected } = prepare_apply(platform.as_ref(), &panel, &choices).unwrap() else {
-            panic!("unchanged")
-        };
-        assert_eq!(corrected, "She went.");
-        assert_eq!(api.calls.load(Ordering::SeqCst), 1, "preparing real panel Apply must not recheck");
+    let state = api.state(Arc::new(TestPlatform(Mutex::new(None))));
+    let raw = "A quiet first paragraph.\n\nShe go to school.";
+    let caret = raw.encode_utf16().count();
+    let normalized = text::normalize(raw);
+    let (paragraph, _) = paragraph_at_caret(&normalized, Some((normalized_caret(raw, Some((caret, 0))), 0)));
 
-        *platform.0.lock().unwrap() = Some(field("He go.", 7));
-        let ApplyPlan::Refresh(current) = prepare_apply(platform.as_ref(), &panel, &choices).unwrap() else {
-            panic!("must refresh")
-        };
-        let fresh = check_field(&state, &current).await.unwrap().panel_result();
-        assert_eq!(api.calls.load(Ordering::SeqCst), 2);
-        assert_eq!(fresh.text, "He go.");
-        assert_ne!(fresh.response.text_hash, panel.response.text_hash);
-        assert_eq!(fresh.response.suggestions[0].id, "s2", "show fresh choices instead of applying old ids");
-        let ApplyPlan::Ready { corrected } =
-            prepare_apply(platform.as_ref(), &fresh, &default_choices(&fresh.response.suggestions)).unwrap()
-        else {
-            panic!("fresh")
-        };
-        assert_eq!(corrected, "He went.");
-
-        check_field(&state, &field("He go.", 8)).await.unwrap();
-        assert_eq!(api.calls.load(Ordering::SeqCst), 3, "same text in another field has a different identity");
+    let automatic = crate::auto_check::request_ai_if_panel_opened(false, || {
+        tauri::async_runtime::block_on(proofread_with_session(&state, paragraph))
     });
+    assert!(automatic.is_none());
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0, "automatic local checking must not reach proofread");
+
+    let opened = crate::auto_check::request_ai_if_panel_opened(true, || {
+        tauri::async_runtime::block_on(proofread_with_session(&state, paragraph))
+    });
+    assert!(opened.unwrap().is_ok());
+    assert_eq!(api.proofread_texts.lock().unwrap().as_slice(), &["She go to school."]);
 }
 
 #[test]
-fn missing_or_different_targets_never_apply_cached_edits() {
-    let api = MockApi::new();
-    let target = field("She go.", 7);
-    let platform = Arc::new(TestPlatform(Mutex::new(Some(target.clone()))));
-    let state = api.state(platform.clone());
-    let checked = tauri::async_runtime::block_on(check_field(&state, &target)).unwrap();
-    let mut other_session = checked.session.clone();
-    other_session.token = "B".repeat(43);
-    assert!(!checked.matches(&target, &other_session));
-    other_session = checked.session.clone();
-    other_session.server = url::Url::parse("https://example.com").unwrap();
-    assert!(!checked.matches(&target, &other_session));
-    *platform.0.lock().unwrap() = Some(field("She go.", 8));
-    assert!(prepare_apply(platform.as_ref(), &checked.panel_result(), &["s1".into()]).is_err());
-    *platform.0.lock().unwrap() = None;
-    assert!(prepare_apply(platform.as_ref(), &checked.panel_result(), &["s1".into()]).is_err());
+fn caret_offsets_survive_nfc_normalization_before_the_changed_paragraph() {
+    let raw = "Cafe\u{301} notes.\n\nSecond paragraph.";
+    let raw_caret = raw.encode_utf16().take("Cafe\u{301} notes.\n\nSec".encode_utf16().count()).count();
+    let normalized = text::normalize(raw);
+    let caret = normalized_caret(raw, Some((raw_caret, 0)));
+    let (paragraph, range) = paragraph_at_caret(&normalized, Some((caret, 0)));
+    assert_eq!(paragraph, "Second paragraph.");
+    assert_eq!(range.start, normalized.encode_utf16().take("Café notes.\n\n".encode_utf16().count()).count());
 }
 
 #[test]
-fn default_debug_choices_match_panel_overlap_and_meaning_safety() {
-    let mut first = super::tests::suggestion("first", 0, 3, "abc", "x");
-    let overlap = super::tests::suggestion("overlap", 1, 4, "bcd", "y");
-    let mut style = super::tests::suggestion("style", 5, 6, "e", "z");
-    style.category = crate::api::SuggestionCategory::Style;
-    assert_eq!(default_choices(&[first.clone(), overlap, style]), vec!["first"]);
-    first.meaning_change = true;
-    assert!(default_choices(&[first]).is_empty());
-}
-
-#[test]
-fn simultaneous_watcher_and_panel_refresh_share_one_request() {
-    let api = MockApi::new();
-    let target = field("She go.", 7);
-    let platform = Arc::new(TestPlatform(Mutex::new(Some(target.clone()))));
-    let state = Arc::new(api.state(platform));
-    let barrier = Arc::new(std::sync::Barrier::new(2));
-    let consumers: Vec<_> = (0..2)
-        .map(|_| {
-            let (state, barrier, target) = (state.clone(), barrier.clone(), target.clone());
-            std::thread::spawn(move || {
-                barrier.wait();
-                tauri::async_runtime::block_on(check_field(&state, &target)).unwrap().response.text_hash
-            })
-        })
-        .collect();
-    let hashes: Vec<_> = consumers.into_iter().map(|worker| worker.join().unwrap()).collect();
-    assert_eq!(hashes[0], hashes[1]);
-    assert_eq!(api.calls.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn clipboard_fallback_requires_the_same_complete_field_revision() {
-    let checked = field("She go.", 7);
-    let mut current = checked.clone();
-    current.selection = Some((0, text::utf16_len(&current.value)));
-    assert!(automatic_paste_matches(&checked, &current, &checked.value));
-    current.selection = Some((0, 0));
-    assert!(!automatic_paste_matches(&checked, &current, &checked.value));
-    current.selection = Some((0, text::utf16_len(&current.value)));
-    current.token = 8;
-    assert!(!automatic_paste_matches(&checked, &current, &checked.value));
-    current.token = 7;
-    current.value = "He go.".into();
-    assert!(!automatic_paste_matches(&checked, &current, &checked.value));
+fn model_suggestion_ranges_are_rebased_from_just_the_opened_paragraph() {
+    let mut suggestion = super::tests::suggestion("ai-1", 0, 5, "Thiss", "This");
+    suggestion.source = "ai".into();
+    let rebased = rebase_suggestions(vec![suggestion], "Thiss paragraph", 12);
+    assert_eq!((rebased[0].start, rebased[0].end), (12, 17));
+    let invalid = super::tests::suggestion("ai-2", 14, 18, "bad!", "good");
+    assert!(rebase_suggestions(vec![invalid], "short text", 12).is_empty());
 }

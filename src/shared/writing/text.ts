@@ -19,11 +19,12 @@ export type Sentence = {
   text: string;
 };
 
-const sentenceSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
+let sentenceSegmenter: Intl.Segmenter | undefined;
 
 // Splits text into sentences with trailing whitespace trimmed from each range.
 export function splitSentences(text: string): Sentence[] {
   const sentences: Sentence[] = [];
+  sentenceSegmenter ??= new Intl.Segmenter("en", { granularity: "sentence" });
   for (const segment of sentenceSegmenter.segment(text)) {
     const trimmed = segment.segment.trimEnd();
     const leading = trimmed.length - trimmed.trimStart().length;
