@@ -172,8 +172,12 @@ async function submitKey(form: HTMLFormElement) {
     result = { ok: false as const, message: errorMessage(failure) };
   }
   if (result.ok) {
+    const provider = state.provider;
     closeDialog();
     await refresh();
+    notes[provider] = "Key works";
+    render();
+    setTimeout(() => { delete notes[provider]; render(); }, 4000);
     return;
   }
   Object.assign(state, failedAddKeyState(state, fields.key, result.message));

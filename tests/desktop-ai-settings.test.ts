@@ -229,6 +229,13 @@ describe("AI pages of the settings window", () => {
     expect(readFileSync("desktop/src/ai-icons.ts", "utf8")).not.toMatch(/<svg|data:image/);
   });
 
+  it("shows Key works on the provider row after a key is added", () => {
+    const html = renderProviders(view, { menu: null, notes: { groq: "Key works" } });
+    expect(html).toContain("Key works");
+    const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
+    expect(settings).toMatch(/notes\[provider\] = "Key works"/);
+  });
+
   it("keeps today's settings in General and Shortcuts under a five-item sidebar", () => {
     const html = readFileSync("desktop/settings.html", "utf8");
     const labels = [...html.matchAll(/data-nav="(\w+)">[\s\S]*?<\/svg>([^<]+)</g)].map((match) => match[2]);
