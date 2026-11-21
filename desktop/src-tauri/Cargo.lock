@@ -1506,6 +1506,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "reqwest",
+ "ring",
  "security-framework",
  "serde",
  "serde_json",

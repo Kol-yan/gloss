@@ -3,10 +3,9 @@
 //! treated as a bad response, never guessed.
 //!
 //! There is no guest sign-in. On first launch the app creates one stable
-//! local learner through `POST /api/access/local/desktop`, and the
-//! `glossy_session` (or `glossy_session_<port>` on a development server)
-//! cookie it sets is the credential for every later request. The invite
-//! helpers below are kept for the offline round-trip test only.
+//! local learner through `POST /api/access/local/desktop`; the app keeps its
+//! cookie and the extension receives the session through the loopback bridge.
+//! The invite helpers below are kept for the offline round-trip test only.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -457,13 +456,17 @@ impl Client {
     }
 
     /// Creates this computer's stable local learner without guest enrollment.
-    pub async fn create_local_session(&self, server: &Url) -> ApiResult<(String, String)> {
+    pub async fn create_local_session(&self, server: &Url, launch_secret: &str) -> ApiResult<(String, String)> {
+        if server.scheme() != "http" || server.host_str() != Some("127.0.0.1") || server.port().is_none() {
+            return Err(ApiError::BadResponse);
+        }
         let url = server.join("api/access/local/desktop").map_err(|_| ApiError::BadResponse)?;
         let response = self
             .http
             .post(url)
             .header(CONTENT_TYPE, "application/json")
             .header("Origin", server.origin().ascii_serialization())
+            .header("X-Gloss-Local-Secret", launch_secret)
             .body("{}")
             .timeout(QUICK_TIMEOUT)
             .send()
@@ -1280,7 +1283,10 @@ mod tests {
         let server = Url::parse(&std::env::var("GLOSS_TEST_SERVER").expect("GLOSS_TEST_SERVER")).unwrap();
         tauri::async_runtime::block_on(async {
             let client = Client::new();
-            let (cookie_name, token) = client.create_local_session(&server).await.expect("create local session");
+            let secret = std::env::var(crate::engine::EMBEDDED_LOCAL_SECRET_ENV)
+                .expect("the local server's launch secret is supplied to this test");
+            let (cookie_name, token) =
+                client.create_local_session(&server, &secret).await.expect("create local session");
             assert!(is_session_cookie_name(&cookie_name));
             let session = Session { server, token, cookie_name, owned: true };
             let me = client.me(&session).await.expect("authenticated learner");
@@ -1305,11 +1311,21 @@ mod tests {
                 let read = stream.read(&mut buffer).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buffer[..read]).to_string();
                 let stale = request.contains(&format!("glossy_session=stale{}", "A".repeat(38)));
-                let (status, headers, body) = if request.starts_with("POST /api/access/local/desktop") {
+                let valid_local_secret =
+                    request.lines().any(|line| line.eq_ignore_ascii_case("x-gloss-local-secret: test-launch-secret-v"));
+                let (status, headers, body) = if request.starts_with("POST /api/access/local/desktop")
+                    && valid_local_secret
+                {
                     (
                         "200 OK",
                         "set-cookie: glossy_session=freshBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB; Path=/; HttpOnly",
                         "{}",
+                    )
+                } else if request.starts_with("POST /api/access/local/desktop") {
+                    (
+                        "403 Forbidden",
+                        "content-type: application/json",
+                        "{\"error\":{\"code\":\"invalid_request\",\"message\":\"nope\"}}",
                     )
                 } else if stale {
                     (
@@ -1349,13 +1365,22 @@ mod tests {
             let refused = client.me(&stale).await.err();
             assert!(refused.as_ref().is_none_or(|error| error.is_unauthorized()), "stale session answered {refused:?}");
             // The same requests the app makes to recover.
-            let created = client.create_local_session(&server).await;
+            let created = client.create_local_session(&server, "test-launch-secret-v").await;
             assert!(created.is_ok(), "local session creation answered {created:?}");
             let (cookie_name, token) = created.unwrap();
             assert_eq!(cookie_name, "glossy_session");
             let fresh = Session { server, token, cookie_name, owned: true };
             let me = client.me(&fresh).await.unwrap();
             assert_eq!(me.learner.display_name, "You");
+        });
+    }
+
+    #[test]
+    fn never_sends_the_launch_secret_to_a_non_loopback_server() {
+        let server = Url::parse("https://gloss.example").unwrap();
+        let client = Client::new();
+        tauri::async_runtime::block_on(async {
+            assert!(client.create_local_session(&server, "test-launch-secret-v").await.is_err());
         });
     }
 

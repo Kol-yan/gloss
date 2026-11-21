@@ -23,6 +23,7 @@ pub struct AppState {
     pub settings: Mutex<Settings>,
     pub credentials: Credentials,
     pub client: api::Client,
+    pub embedded_local_secret: Mutex<Option<String>>,
     pub platform: Arc<dyn Platform>,
     pub account: Mutex<AccountView>,
     pub own_words: Mutex<crate::writing::OwnWordCache>,
@@ -81,6 +82,7 @@ impl AppState {
             settings: Mutex::new(settings),
             credentials,
             client: api::Client::new(),
+            embedded_local_secret: Mutex::new(None),
             platform: platform::current(),
             account: Mutex::new(AccountView::default()),
             own_words: Mutex::new(crate::writing::OwnWordCache::default()),
@@ -104,6 +106,10 @@ impl AppState {
 
     pub fn origin(&self) -> String {
         settings::origin_string(&self.server())
+    }
+
+    pub fn set_embedded_local_secret(&self, secret: Option<String>) {
+        *lock(&self.embedded_local_secret) = secret;
     }
 
     pub fn session(&self) -> Option<Session> {
@@ -141,9 +147,10 @@ impl AppState {
 
     /// Creates this computer's local learner session and stores it.
     pub async fn create_local_session(&self) -> Option<Session> {
+        let secret = lock(&self.embedded_local_secret).clone()?;
         let server = self.server();
         let origin = settings::origin_string(&server);
-        match self.client.create_local_session(&server).await {
+        match self.client.create_local_session(&server, &secret).await {
             Ok((cookie_name, token)) => {
                 log::info!("[gloss] local learner session created (cookie {cookie_name})");
                 self.credentials.save(

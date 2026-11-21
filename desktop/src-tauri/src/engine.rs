@@ -6,6 +6,9 @@
 //! Tauri calls, so the same supervisor can run on every desktop target and,
 //! later, move into a portable core.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use ring::hmac;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -14,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+use url::Url;
+use uuid::Uuid;
 
 /// The loopback address the engine binds to.
 pub const LOOPBACK_HOST: &str = "127.0.0.1";
@@ -21,6 +26,7 @@ pub const LOOPBACK_HOST: &str = "127.0.0.1";
 /// The server's private, loopback-only mode: one learner per computer, with no
 /// public sign-in flow and no bot check.
 pub const EMBEDDED_LOCAL_MODE_ENV: &str = "GLOSSY_EMBEDDED_LOCAL_MODE";
+pub const EMBEDDED_LOCAL_SECRET_ENV: &str = "GLOSSY_EMBEDDED_LOCAL_SECRET";
 
 /// The initial launch plus at most this many automatic restarts.
 pub const MAX_AUTOMATIC_RESTARTS: u32 = 2;
@@ -113,16 +119,26 @@ pub struct EmbeddedEngine {
     origin: Option<String>,
     restarts_used: u32,
     launch_attempts: u32,
+    local_secret: String,
 }
 
 impl EmbeddedEngine {
     pub fn new(paths: EnginePaths, options: EngineOptions) -> Self {
-        Self { paths, options, child: None, origin: None, restarts_used: 0, launch_attempts: 0 }
+        Self {
+            paths,
+            options,
+            child: None,
+            origin: None,
+            restarts_used: 0,
+            launch_attempts: 0,
+            local_secret: new_local_secret(),
+        }
     }
 
-    /// Performs the initial launch and returns the loopback origin once
-    /// `GET /api/health` answers. A failed attempt counts toward the restart
-    /// bound; `ensure_running` owns the automatic retries.
+    /// Performs the initial launch and returns the loopback origin after the
+    /// health endpoint proves a fresh challenge with this launch's secret.
+    /// A failed attempt counts toward the restart bound; `ensure_running`
+    /// owns the automatic retries.
     pub fn start(&mut self) -> Result<String, EngineError> {
         self.stop();
         self.launch()
@@ -144,6 +160,11 @@ impl EmbeddedEngine {
     /// The actual `http://127.0.0.1:<port>` the server was last ready on.
     pub fn origin(&self) -> Option<&str> {
         self.origin.as_deref()
+    }
+
+    /// Per-app-launch credential shared only with the standalone engine.
+    pub fn local_secret(&self) -> &str {
+        &self.local_secret
     }
 
     /// Whether the child process is still running. This reaps an exited child.
@@ -200,7 +221,7 @@ impl EmbeddedEngine {
         let database = self.prepare_database()?;
         let mut child = self.spawn(port, &database)?;
         let origin = loopback_origin(port);
-        if let Err(error) = wait_until_healthy(&mut child, &origin, self.options.startup_timeout) {
+        if let Err(error) = wait_until_healthy(&mut child, &origin, &self.local_secret, self.options.startup_timeout) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(error);
@@ -240,6 +261,7 @@ impl EmbeddedEngine {
             .env("GLOSSY_PUBLIC_URL", &origin)
             .env("GLOSSY_DATABASE_PATH", database)
             .env(EMBEDDED_LOCAL_MODE_ENV, "true")
+            .env(EMBEDDED_LOCAL_SECRET_ENV, &self.local_secret)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -263,6 +285,31 @@ fn loopback_origin(port: u16) -> String {
     format!("http://{LOOPBACK_HOST}:{port}")
 }
 
+fn new_local_secret() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+/// Reuses the last successful loopback address when it is still available.
+pub fn preferred_port_from_origin(saved_origin: Option<&str>, fallback: u16) -> u16 {
+    let Some(origin) = saved_origin.and_then(|value| Url::parse(value.trim()).ok()) else { return fallback };
+    if origin.scheme() != "http"
+        || origin.host_str() != Some(LOOPBACK_HOST)
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || origin.path() != "/"
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+    {
+        return fallback;
+    }
+    origin.port().unwrap_or(fallback)
+}
+
+pub fn preferred_port_from_address_file(address_file: &Path, fallback: u16) -> u16 {
+    let saved_origin = std::fs::read_to_string(address_file).ok();
+    preferred_port_from_origin(saved_origin.as_deref(), fallback)
+}
+
 /// Uses the preferred port when it is free, otherwise asks the operating
 /// system for a free loopback port. The returned port is not reserved; the
 /// server is expected to bind it immediately.
@@ -276,14 +323,16 @@ fn select_port(preferred: u16) -> Result<u16, EngineError> {
     }
 }
 
-fn wait_until_healthy(child: &mut Child, origin: &str, timeout: Duration) -> Result<(), EngineError> {
+fn wait_until_healthy(child: &mut Child, origin: &str, secret: &str, timeout: Duration) -> Result<(), EngineError> {
     let deadline = Instant::now() + timeout;
+    let challenge = new_local_secret();
+    let health_path = format!("{HEALTH_PATH}?challenge={challenge}");
     loop {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(EngineError::Exited(status));
         }
-        if let Ok(response) = http_request(origin, "GET", HEALTH_PATH, None, HEALTH_REQUEST_TIMEOUT) {
-            if response.status == 200 {
+        if let Ok(response) = http_request(origin, "GET", &health_path, None, HEALTH_REQUEST_TIMEOUT) {
+            if response.status == 200 && health_proof_matches(&response.body, &challenge, secret) {
                 return Ok(());
             }
         }
@@ -292,6 +341,17 @@ fn wait_until_healthy(child: &mut Child, origin: &str, timeout: Duration) -> Res
         }
         thread::sleep(HEALTH_POLL_INTERVAL);
     }
+}
+
+fn health_proof_matches(body: &[u8], challenge: &str, secret: &str) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else { return false };
+    if value.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return false;
+    }
+    let Some(proof) = value.get("proof").and_then(serde_json::Value::as_str) else { return false };
+    let Ok(tag) = STANDARD.decode(proof) else { return false };
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+    hmac::verify(&key, challenge.as_bytes(), &tag).is_ok()
 }
 
 struct HttpResponse {
@@ -350,7 +410,44 @@ fn parse_http_response(raw: &[u8]) -> io::Result<HttpResponse> {
         .nth(1)
         .and_then(|value| value.parse::<u16>().ok())
         .ok_or_else(|| invalid_input("HTTP response has an invalid status code"))?;
-    Ok(HttpResponse { status, body: raw[head_end + 4..].to_vec() })
+    let headers = head.split("\r\n").skip(1);
+    let is_chunked = headers.filter_map(|line| line.split_once(':')).any(|(name, value)| {
+        name.eq_ignore_ascii_case("transfer-encoding")
+            && value.split(',').any(|coding| coding.trim().eq_ignore_ascii_case("chunked"))
+    });
+    let encoded_body = &raw[head_end + 4..];
+    let body = if is_chunked { decode_chunked_body(encoded_body)? } else { encoded_body.to_vec() };
+    Ok(HttpResponse { status, body })
+}
+
+fn decode_chunked_body(mut encoded: &[u8]) -> io::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let line_end = encoded
+            .windows(2)
+            .position(|part| part == b"\r\n")
+            .ok_or_else(|| invalid_input("chunked response has an incomplete size line"))?;
+        let size_line = std::str::from_utf8(&encoded[..line_end])
+            .map_err(|_| invalid_input("chunked response size is not text"))?;
+        let size = size_line
+            .split(';')
+            .next()
+            .and_then(|value| usize::from_str_radix(value.trim(), 16).ok())
+            .ok_or_else(|| invalid_input("chunked response has an invalid size"))?;
+        encoded = &encoded[line_end + 2..];
+        if size == 0 {
+            if encoded.starts_with(b"\r\n") || encoded.windows(4).any(|part| part == b"\r\n\r\n") {
+                return Ok(body);
+            }
+            return Err(invalid_input("chunked response has incomplete trailers"));
+        }
+        let framed_size = size.checked_add(2).ok_or_else(|| invalid_input("chunked response is too large"))?;
+        if encoded.len() < framed_size || &encoded[size..framed_size] != b"\r\n" {
+            return Err(invalid_input("chunked response has an incomplete chunk"));
+        }
+        body.extend_from_slice(&encoded[..size]);
+        encoded = &encoded[framed_size..];
+    }
 }
 
 fn invalid_input(message: &'static str) -> io::Error {
@@ -408,6 +505,7 @@ mod tests {
 
     const STUB_ENV: &str = "GLOSS_ENGINE_TEST_STUB";
     const FAIL_ENV: &str = "GLOSS_ENGINE_TEST_FAIL";
+    const NO_PROOF_ENV: &str = "GLOSS_ENGINE_TEST_NO_PROOF";
 
     #[test]
     fn health_readiness_exposes_the_loopback_origin() {
@@ -420,6 +518,66 @@ mod tests {
         assert!(String::from_utf8_lossy(&health.body).contains("\"ok\":true"));
         engine.stop();
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn decodes_chunked_health_responses_before_verifying_the_proof() {
+        let response = parse_http_response(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nWiki\r\n5;part=2\r\npedia\r\n0\r\nX-Trace: test\r\n\r\n",
+        )
+        .expect("valid chunked response");
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"Wikipedia");
+        assert!(parse_http_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabc").is_err());
+    }
+
+    #[test]
+    fn refuses_a_server_that_answers_health_without_the_launch_secret_proof() {
+        let (mut engine, root) = test_engine("embedded_server_stub", &[(STUB_ENV, "1"), (NO_PROOF_ENV, "1")], 0);
+        engine.options.startup_timeout = Duration::from_millis(350);
+        assert!(matches!(engine.start(), Err(EngineError::Timeout(_))));
+        assert!(engine.origin().is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reuses_the_previous_engine_port_when_it_is_free() {
+        let (mut first, root) = test_engine("embedded_server_stub", &[(STUB_ENV, "1")], 0);
+        let previous_origin = first.start().expect("initial engine start");
+        let previous_port: u16 = previous_origin.rsplit_once(':').unwrap().1.parse().unwrap();
+        first.stop();
+
+        let preferred = preferred_port_from_origin(Some(&previous_origin), 43180);
+        assert_eq!(preferred, previous_port);
+        let mut second = EmbeddedEngine::new(
+            first.paths.clone(),
+            EngineOptions {
+                preferred_port: preferred,
+                startup_timeout: Duration::from_secs(5),
+                shutdown_grace: Duration::from_secs(2),
+            },
+        );
+        let next_origin = second.start().expect("restart on the remembered free port");
+        assert_eq!(next_origin, previous_origin);
+        second.stop();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ignores_saved_origins_that_do_not_name_the_engine_loopback_address() {
+        assert_eq!(preferred_port_from_origin(Some("http://127.0.0.1:43180"), 43200), 43180);
+        assert_eq!(preferred_port_from_origin(Some("http://localhost:43180"), 43200), 43200);
+        assert_eq!(preferred_port_from_origin(Some("http://127.0.0.1:43180/path"), 43200), 43200);
+        assert_eq!(preferred_port_from_origin(Some("http://evil.example:43180"), 43200), 43200);
+    }
+
+    #[test]
+    fn reads_the_previous_port_from_the_persisted_engine_address() {
+        let file = unique_temp_dir("saved-address").join("engine-origin.txt");
+        fs::create_dir_all(file.parent().unwrap()).expect("create test data directory");
+        fs::write(&file, "http://127.0.0.1:43180\n").expect("save previous engine address");
+        assert_eq!(preferred_port_from_address_file(&file, 43200), 43180);
+        let _ = fs::remove_dir_all(file.parent().unwrap());
     }
 
     #[test]
@@ -700,7 +858,8 @@ mod tests {
             let request_line = lines.next().unwrap_or("");
             let mut parts = request_line.split_whitespace();
             let method = parts.next().unwrap_or("");
-            let path = parts.next().unwrap_or("").split('?').next().unwrap_or("");
+            let request_target = parts.next().unwrap_or("");
+            let (path, query) = request_target.split_once('?').unwrap_or((request_target, ""));
             let content_length = lines
                 .find_map(|line| {
                     line.to_ascii_lowercase()
@@ -717,7 +876,17 @@ mod tests {
             }
 
             let (status, response_body) = match (method, path) {
-                ("GET", HEALTH_PATH) => (200, br#"{"ok":true}"#.to_vec()),
+                ("GET", HEALTH_PATH) => {
+                    if env::var_os(NO_PROOF_ENV).is_some() {
+                        (200, br#"{"ok":true}"#.to_vec())
+                    } else {
+                        let challenge = query.strip_prefix("challenge=").unwrap_or_default();
+                        let secret = env::var(EMBEDDED_LOCAL_SECRET_ENV).expect("the engine injects its secret");
+                        let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+                        let proof = STANDARD.encode(hmac::sign(&key, challenge.as_bytes()).as_ref());
+                        (200, serde_json::json!({ "ok": true, "proof": proof }).to_string().into_bytes())
+                    }
+                }
                 ("GET", "/api/words/today") => (200, br#"{"words":[{"id":"w1","text":"hello"}]}"#.to_vec()),
                 ("POST", "/api/learning") => {
                     let received = String::from_utf8_lossy(&body);
@@ -812,8 +981,8 @@ mod production_path_tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        monitor_once, shutdown_for_exit, EmbeddedEngine, EngineError, EngineOptions, EnginePaths,
-        ENGINE_UNAVAILABLE_NOTICE, MAX_AUTOMATIC_RESTARTS,
+        ENGINE_UNAVAILABLE_NOTICE, EmbeddedEngine, EngineError, EngineOptions, EnginePaths, MAX_AUTOMATIC_RESTARTS,
+        monitor_once, shutdown_for_exit,
     };
 
     struct Response {
@@ -989,17 +1158,33 @@ mod production_path_tests {
 
         // The real local-learner route backing the embedded app; only the
         // format-only mock configuration is present, with no live provider call.
-        let session = raw_request(
+        let launch_secret = engine.local_secret().to_owned();
+        let refused_session = raw_request(
             &origin,
             "POST",
             "/api/access/local/desktop",
             &[("Origin", &origin_header(&origin)), ("Content-Type", "application/json")],
             Some(b"{}"),
         );
+        assert_eq!(refused_session.status, 403, "session creation requires the launch secret");
+        let session = raw_request(
+            &origin,
+            "POST",
+            "/api/access/local/desktop",
+            &[
+                ("Origin", &origin_header(&origin)),
+                ("Content-Type", "application/json"),
+                ("X-Gloss-Local-Secret", &launch_secret),
+            ],
+            Some(b"{}"),
+        );
         assert_eq!(session.status, 200, "local session: {}", String::from_utf8_lossy(&session.body));
         let cookie = session_cookie(&session);
         let learner: serde_json::Value = json_body(&session);
         assert!(learner.get("learner").is_some() || learner.get("id").is_some(), "a learner: {learner}");
+        let session_token = cookie.split_once('=').expect("a cookie value").1;
+        let extension_me = raw_request(&origin, "GET", "/api/me", &[("X-Gloss-Session", session_token)], None);
+        assert_eq!(extension_me.status, 200, "the extension session header authenticates the real engine");
 
         // The real practice page renders for that learner once onboarding is
         // done. The onboarding HTTP flow below mirrors tests/e2e/fixtures.ts
