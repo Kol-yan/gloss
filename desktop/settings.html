@@ -65,22 +65,21 @@
 
       <p id="status" class="status" aria-live="polite"></p>
 
-      <details id="advanced" class="advanced">
-        <summary>Advanced</summary>
+      <details id="advanced" class="advanced" open>
+        <summary>Local engine</summary>
         <div class="advanced-body">
-          <form id="server-form" class="stack">
-            <label for="server">Server address</label>
+          <div class="stack">
+            <label for="server">Address on this computer</label>
             <div class="row">
-              <input id="server" type="text" inputmode="url" autocomplete="off" spellcheck="false" />
-              <button type="submit" class="secondary">Save</button>
+              <input id="server" type="text" inputmode="url" autocomplete="off" spellcheck="false" readonly />
             </div>
-            <p id="server-error" class="error" role="alert"></p>
-          </form>
+            <p class="hint">To connect the extension on this computer, copy this address into its server settings.</p>
+          </div>
           <div class="row end">
             <button id="open-editor" type="button" class="link-button">Open the gloss editor</button>
           </div>
           <p class="hint subtle">
-            This app uses a free guest workspace. Daily checks renew automatically.
+            One learner and its learning data stay in this computer’s application-data folder.
           </p>
         </div>
       </details>

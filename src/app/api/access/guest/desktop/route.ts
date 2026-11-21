@@ -6,19 +6,13 @@ import { getSessionCookieName, SESSION_TTL_SECONDS } from "@/server/auth/session
 import { learnerStatus } from "@/server/auth/status";
 import { guestAccessAvailability } from "@/server/auth/turnstile";
 import { notifyGuestCreation } from "@/server/budget/alerts";
-import { getConfig } from "@/server/config";
+import { getConfig, isEmbeddedLocalModeActive } from "@/server/config";
 import { getDb } from "@/server/db";
 import { RateLimitedError } from "@/server/errors";
 import { errorResponse, jsonError } from "@/server/http";
 
-// The desktop app creates the same guest learner as a first visit to the
-// website, without Turnstile: it cannot show the widget. The same per-IP daily
-// limit and the same owner spend caps still apply, and a reachable cap still
-// refuses the new guest. Production enrollment without Turnstile keys needs
-// the operator's explicit local-access setting and a loopback public URL.
-// Request headers do not affect that setting. With Turnstile configured,
-// enrollment is refused because the app cannot complete the check. The app
-// sends an empty JSON body and persists the returned session across launches.
+// Legacy guest enrollment endpoint for desktop clients. The embedded app uses
+// /api/access/local/desktop and never enrolls as a guest.
 
 const UNAVAILABLE_MESSAGE = "Free guest access is unavailable right now. Add your own OpenRouter key in Settings to keep going.";
 
@@ -27,6 +21,9 @@ export async function POST(request: Request) {
     if (!isSameOriginPost(request)) return jsonError("invalid_request", 403);
     await requireEmptyAccessBody(request);
     const config = getConfig();
+    if (isEmbeddedLocalModeActive(config)) {
+      return jsonError("ai_disabled", 503, "Use the local session route provided by the app.");
+    }
     const cookieName = getSessionCookieName(request);
     const turnstileConfigured = Boolean(config.turnstile.siteKey || config.turnstile.secretKey);
     if (turnstileConfigured || !guestAccessAvailability(config).available) {

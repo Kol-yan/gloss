@@ -335,7 +335,7 @@ it("configures the island as non-focusing, scoped, bundled, and resizable to rea
   const rustIsland = readFileSync("desktop/src-tauri/src/island.rs", "utf8");
   expect(rustIsland).toContain("UI_FLUSH_PENDING.swap(true, Ordering::AcqRel)");
   expect(rustIsland).toContain("UI_FLUSH_PENDING.store(false, Ordering::Release)");
-  expect(rustIsland).toContain("scheduler.run_on_main_thread");
+  expect(rustIsland).toMatch(/scheduler\s*\.run_on_main_thread/);
   expect(rustIsland).toContain("else if store.window_hide_pending && store.terminal");
 
   const macos = readFileSync("desktop/src-tauri/src/platform/macos.rs", "utf8");

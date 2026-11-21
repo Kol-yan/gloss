@@ -52,7 +52,7 @@ function closeDialog() {
   dialog = null;
 }
 
-// The guest workspace is created at the same moment as the first launch, so
+// The local learner session is created at the same moment as the first launch, so
 // the first answers may fail; ask again a few times before giving up.
 let linked = false;
 async function startStep() {

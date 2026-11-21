@@ -2,8 +2,8 @@
 //! `src/shared/contracts.ts` this app uses; a response that does not parse is
 //! treated as a bad response, never guessed.
 //!
-//! There is no sign-in. On first launch the app creates its own guest
-//! workspace through `POST /api/access/guest/desktop`, and the
+//! There is no guest sign-in. On first launch the app creates one stable
+//! local learner through `POST /api/access/local/desktop`, and the
 //! `glossy_session` (or `glossy_session_<port>` on a development server)
 //! cookie it sets is the credential for every later request. The invite
 //! helpers below are kept for the offline round-trip test only.
@@ -456,11 +456,9 @@ impl Client {
         Err(error_from_response(response).await)
     }
 
-    /// Creates this app's own guest workspace, the same guest learner a first
-    /// visit to the website gets, without Turnstile. The server still applies
-    /// its per-IP daily limit and the owner spend caps.
-    pub async fn create_guest(&self, server: &Url) -> ApiResult<(String, String)> {
-        let url = server.join("api/access/guest/desktop").map_err(|_| ApiError::BadResponse)?;
+    /// Creates this computer's stable local learner without guest enrollment.
+    pub async fn create_local_session(&self, server: &Url) -> ApiResult<(String, String)> {
+        let url = server.join("api/access/local/desktop").map_err(|_| ApiError::BadResponse)?;
         let response = self
             .http
             .post(url)
@@ -1274,28 +1272,27 @@ mod tests {
         });
     }
 
-    /// Exercises the desktop guest sign-in calls without opening a Tauri window.
-    /// Run against a local server started with `GLOSSY_MODEL_MOCK=true`:
-    /// `GLOSS_TEST_SERVER=http://127.0.0.1:4173 cargo test api::tests::desktop_guest_sign_in_against_local_server -- --ignored --exact`
+    /// Exercises the desktop local-session calls without opening a Tauri window.
+    /// Run against the embedded server started by the desktop app.
     #[test]
     #[ignore = "needs a running local gloss server"]
-    fn desktop_guest_sign_in_against_local_server() {
+    fn desktop_local_session_against_local_server() {
         let server = Url::parse(&std::env::var("GLOSS_TEST_SERVER").expect("GLOSS_TEST_SERVER")).unwrap();
         tauri::async_runtime::block_on(async {
             let client = Client::new();
-            let (cookie_name, token) = client.create_guest(&server).await.expect("create desktop guest");
+            let (cookie_name, token) = client.create_local_session(&server).await.expect("create local session");
             assert!(is_session_cookie_name(&cookie_name));
             let session = Session { server, token, cookie_name, owned: true };
             let me = client.me(&session).await.expect("authenticated learner");
             assert_eq!(me.access_mode, "hosted");
             assert!(!me.learner.display_name.trim().is_empty());
 
-            client.sign_out(&session).await.expect("sign out desktop guest");
+            client.sign_out(&session).await.expect("sign out local session");
             assert!(client.me(&session).await.unwrap_err().is_unauthorized());
         });
     }
 
-    /// A server that answers 401 for a known cookie and, for a fresh guest
+    /// A server that answers 401 for a known cookie and, for a fresh local session
     /// request, sets a new cookie, like a production build after a restart.
     fn recovery_server() -> String {
         use std::io::{Read, Write};
@@ -1308,7 +1305,7 @@ mod tests {
                 let read = stream.read(&mut buffer).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buffer[..read]).to_string();
                 let stale = request.contains(&format!("glossy_session=stale{}", "A".repeat(38)));
-                let (status, headers, body) = if request.starts_with("POST /api/access/guest/desktop") {
+                let (status, headers, body) = if request.starts_with("POST /api/access/local/desktop") {
                     (
                         "200 OK",
                         "set-cookie: glossy_session=freshBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB; Path=/; HttpOnly",
@@ -1324,7 +1321,7 @@ mod tests {
                     (
                         "200 OK",
                         "content-type: application/json",
-                        "{\"learner\":{\"displayName\":\"Guest\"},\"accessMode\":\"hosted\",\"aiEnabled\":true,\"quotas\":{}}",
+                        "{\"learner\":{\"displayName\":\"You\"},\"accessMode\":\"hosted\",\"aiEnabled\":true,\"quotas\":{}}",
                     )
                 };
                 let response = format!(
@@ -1338,7 +1335,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_session_is_replaced_by_a_fresh_guest() {
+    fn a_refused_session_is_replaced_by_a_fresh_local_session() {
         let base = recovery_server();
         let server = Url::parse(&base).unwrap();
         let client = Client::new();
@@ -1352,13 +1349,13 @@ mod tests {
             let refused = client.me(&stale).await.err();
             assert!(refused.as_ref().is_none_or(|error| error.is_unauthorized()), "stale session answered {refused:?}");
             // The same requests the app makes to recover.
-            let created = client.create_guest(&server).await;
-            assert!(created.is_ok(), "guest creation answered {created:?}");
+            let created = client.create_local_session(&server).await;
+            assert!(created.is_ok(), "local session creation answered {created:?}");
             let (cookie_name, token) = created.unwrap();
             assert_eq!(cookie_name, "glossy_session");
             let fresh = Session { server, token, cookie_name, owned: true };
             let me = client.me(&fresh).await.unwrap();
-            assert_eq!(me.learner.display_name, "Guest");
+            assert_eq!(me.learner.display_name, "You");
         });
     }
 

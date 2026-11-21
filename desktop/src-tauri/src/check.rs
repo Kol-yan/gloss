@@ -276,8 +276,7 @@ pub fn start(app: &AppHandle) {
 }
 
 /// `POST /api/proofread` with the current session; a refused session gets one
-/// fresh guest and one retry, so a server that renamed its cookie or forgot a
-/// guest never leaves the learner stuck.
+/// fresh local session and one retry after a server restart.
 pub(crate) async fn proofread_with_recovery(
     state: &AppState,
     text: &str,
@@ -294,7 +293,7 @@ async fn proofread_with_session(
     };
     match state.client.proofread(&session, text).await {
         Err(error) if error.is_unauthorized() => {
-            log::info!("[gloss] proofread refused the session; starting a new guest and retrying once");
+            log::info!("[gloss] proofread refused the session; starting a new local session and retrying once");
             state.credentials.delete(&state.origin());
             let Some(fresh) = state::working_session(state).await else { return Err(error) };
             state.client.proofread(&fresh, text).await.map(|response| (response, fresh))

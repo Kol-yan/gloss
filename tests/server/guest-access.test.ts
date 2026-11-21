@@ -6,6 +6,7 @@ vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersM
 
 import { GET as availabilityRoute, POST as guestRoute } from "@/app/api/access/guest/route";
 import { POST as desktopGuestRoute } from "@/app/api/access/guest/desktop/route";
+import { POST as localDesktopRoute } from "@/app/api/access/local/desktop/route";
 import { guestClientIpHash, createGuestSession } from "@/server/auth/guest";
 import { findLearnerBySessionToken, getSessionCookieName, SESSION_TTL_SECONDS } from "@/server/auth/sessions";
 import { getConfig } from "@/server/config";
@@ -79,6 +80,7 @@ function cleanupGuestLearners() {
   db.prepare(`DELETE FROM sessions WHERE learner_id IN (${guestLearners})`).run();
   db.prepare("DELETE FROM guest_enrollments").run();
   db.prepare(`DELETE FROM learners WHERE quota_profile IN ('guest', 'local')`).run();
+  db.prepare("DELETE FROM settings WHERE key = 'embedded_local_learner_id'").run();
 }
 
 describe("guest access", () => {
@@ -501,6 +503,52 @@ describe("guest access without Turnstile in production", () => {
     },
   });
   const enrollmentCount = () => Number(getDb().prepare("SELECT COUNT(*) AS n FROM guest_enrollments").get()?.n);
+
+  it("uses one embedded learner without guest enrollment, captcha or guest limits", async () => {
+    const origin = "http://127.0.0.1:4377";
+    const host = "127.0.0.1:4377";
+    await withEnv({
+      ...productionEnv(origin),
+      GLOSSY_EMBEDDED_LOCAL_MODE: "true",
+      GUEST_DAILY_IP_LIMIT: "1",
+      DESKTOP_GUEST_HOURLY_LIMIT: "1",
+      DESKTOP_GUEST_HOURLY_IP_LIMIT: "1",
+    }, async () => {
+      expect(await (await availabilityRoute()).json()).toEqual({ siteKey: null, available: true });
+
+      const app = await localDesktopRoute(guestRequest("/api/access/local/desktop", origin, host)) as NextResponse;
+      expect(app.status).toBe(200);
+      const first = MeResponse.parse(await app.json());
+      session.cookie = app.cookies.get("glossy_session")?.value;
+      const repeatedApp = await localDesktopRoute(guestRequest("/api/access/local/desktop", origin, host));
+      expect(repeatedApp.status).toBe(200);
+      expect(MeResponse.parse(await repeatedApp.json()).learner.id).toBe(first.learner.id);
+      const legacyGuest = await desktopGuestRoute(guestRequest("/api/access/guest/desktop", origin, host));
+      expect(legacyGuest.status).toBe(503);
+      expect(ApiError.parse(await legacyGuest.json()).error.code).toBe("ai_disabled");
+      const web = await guestRoute(guestRequest("/api/access/guest", origin, host)) as NextResponse;
+      expect(web.status).toBe(200);
+      const second = MeResponse.parse(await web.json());
+
+      expect(first).toMatchObject({ accessMode: "hosted", learner: { displayName: "You" } });
+      expect(second.learner.id).toBe(first.learner.id);
+      expect(first.quotas.proofread.unlimited).toBe(true);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM learners WHERE quota_profile = 'local'").get()?.n)).toBe(1);
+      expect(enrollmentCount()).toBe(0);
+    });
+  });
+
+  it("keeps the embedded local-session endpoint closed outside embedded mode", async () => {
+    const origin = "http://127.0.0.1:4377";
+    const host = "127.0.0.1:4377";
+    await withEnv(productionEnv(origin), async () => {
+      const response = await localDesktopRoute(guestRequest("/api/access/local/desktop", origin, host));
+      expect(response.status).toBe(503);
+      expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
+      expect(enrollmentCount()).toBe(0);
+    });
+  });
 
   beforeEach(() => {
     session.cookie = undefined;

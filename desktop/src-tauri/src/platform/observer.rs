@@ -7,7 +7,7 @@
 use std::ptr::NonNull;
 
 use objc2_application_services::{AXError, AXObserver, AXUIElement};
-use objc2_core_foundation::{CFRunLoop, CFRunLoopSource, CFRetained, CFString, kCFRunLoopCommonModes};
+use objc2_core_foundation::{CFRetained, CFRunLoop, CFRunLoopSource, CFString, kCFRunLoopCommonModes};
 
 /// Which notification arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

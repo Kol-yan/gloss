@@ -9,6 +9,7 @@ mod commands;
 mod credentials;
 mod dictation;
 mod dictation_state;
+mod engine;
 mod island;
 mod platform;
 mod push_to_talk;
@@ -21,13 +22,221 @@ mod test_hook;
 mod text;
 mod tray;
 mod wav;
-mod writing;
 mod windows;
+mod writing;
 
-use tauri::{Manager, RunEvent, WindowEvent};
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+use tauri::path::BaseDirectory;
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
+use crate::engine::{EmbeddedEngine, EngineError, EngineOptions, EnginePaths};
 use crate::settings::SettingsStore;
-use crate::state::AppState;
+use crate::state::{AppState, lock};
+
+const ENGINE_PREFERRED_PORT: u16 = 43_180;
+
+struct EngineControl {
+    engine: Mutex<Option<EmbeddedEngine>>,
+    stopping: AtomicBool,
+    address_file: PathBuf,
+}
+
+fn engine_paths(app: &AppHandle, app_data_dir: &Path) -> Result<EnginePaths, String> {
+    let resources = app
+        .path()
+        .resolve("engine", BaseDirectory::Resource)
+        .map_err(|_| "Bundled engine resources are missing.".to_owned())?;
+    let manifest = fs::read_to_string(resources.join("engine-version.txt"))
+        .map_err(|_| "The embedded server package is incomplete.".to_owned())?;
+    let build_id = manifest.lines().nth(1).unwrap_or_default();
+    if build_id.len() != 64 || !build_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("The embedded server package is incomplete.".into());
+    }
+
+    let server_source = resources.join("server");
+    if !server_source.join("server.js").is_file() {
+        return Err("The embedded server package is incomplete.".into());
+    }
+    let server_dir = app_data_dir.join("engine").join(format!("server-{build_id}"));
+    if !server_dir.join("server.js").is_file() {
+        copy_server_bundle(&server_source, &server_dir)
+            .map_err(|_| "The local server could not be prepared in app data.".to_owned())?;
+    }
+
+    #[cfg(target_os = "windows")]
+    let runtime_name = "node.exe";
+    #[cfg(not(target_os = "windows"))]
+    let runtime_name = "node";
+    let runtime = resources.join("runtime").join(runtime_name);
+    if !runtime.is_file() {
+        return Err("The Node runtime is missing from the app bundle.".into());
+    }
+
+    Ok(EnginePaths {
+        runtime,
+        runtime_args: Vec::new(),
+        server_entry: server_dir.join("server.js"),
+        server_dir,
+        app_data_dir: app_data_dir.to_path_buf(),
+        environment: platform_engine_environment(),
+    })
+}
+
+fn platform_engine_environment() -> Vec<(OsString, OsString)> {
+    #[cfg(target_os = "windows")]
+    let names = ["SystemRoot", "WINDIR", "TEMP", "TMP"];
+    #[cfg(not(target_os = "windows"))]
+    let names: [&str; 0] = [];
+    names.iter().filter_map(|name| std::env::var_os(name).map(|value| (OsString::from(name), value))).collect()
+}
+
+fn copy_server_bundle(source: &Path, destination: &Path) -> io::Result<()> {
+    let parent = destination.parent().ok_or_else(|| io::Error::other("server data path has no parent"))?;
+    fs::create_dir_all(parent)?;
+    let staging = destination.with_extension("staging");
+    if staging.exists() {
+        fs::remove_dir_all(&staging)?;
+    }
+    let root = fs::canonicalize(source)?;
+    let mut ancestors = HashSet::new();
+    copy_directory(&root, &staging, &root, &mut ancestors)?;
+    if destination.exists() {
+        fs::remove_dir_all(destination)?;
+    }
+    fs::rename(staging, destination)
+}
+
+fn copy_directory(source: &Path, destination: &Path, root: &Path, ancestors: &mut HashSet<PathBuf>) -> io::Result<()> {
+    let canonical = fs::canonicalize(source)?;
+    if !canonical.starts_with(root) || !ancestors.insert(canonical.clone()) {
+        return Err(io::Error::other("server resource link escapes its bundle"));
+    }
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let source_path = entry.path();
+        let destination_path = destination.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            let target = fs::canonicalize(&source_path)?;
+            if !target.starts_with(root) {
+                return Err(io::Error::other("server resource link escapes its bundle"));
+            }
+            let metadata = fs::metadata(&target)?;
+            if metadata.is_dir() {
+                copy_directory(&target, &destination_path, root, ancestors)?;
+            } else if metadata.is_file() {
+                fs::copy(target, destination_path)?;
+            }
+        } else if kind.is_dir() {
+            copy_directory(&source_path, &destination_path, root, ancestors)?;
+        } else if kind.is_file() {
+            fs::copy(source_path, destination_path)?;
+        }
+    }
+    ancestors.remove(&canonical);
+    Ok(())
+}
+
+fn set_engine_origin(app: &AppHandle, origin: &str) {
+    let control = app.state::<EngineControl>();
+    if let Err(error) = fs::write(&control.address_file, format!("{origin}\n")) {
+        log::warn!("could not write the local engine address: {error}");
+    }
+    let state = app.state::<AppState>();
+    let mut settings = state.settings();
+    if settings.server_url != origin {
+        settings.server_url = origin.to_owned();
+        *lock(&state.settings) = settings;
+    }
+    state.engine_ready.store(true, Ordering::Release);
+}
+
+fn clear_engine_origin(app: &AppHandle) {
+    let control = app.state::<EngineControl>();
+    if let Err(error) = fs::remove_file(&control.address_file) {
+        if error.kind() != io::ErrorKind::NotFound {
+            log::warn!("could not clear the local engine address: {error}");
+        }
+    }
+}
+
+fn connect_local_session(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        commands::ensure_local_session(&app).await;
+        state::refresh_account(&app).await;
+        auto_check::runtime::start(&app);
+    });
+}
+
+fn start_engine_monitor(app: AppHandle) {
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_secs(2));
+            let Some(control) = app.try_state::<EngineControl>() else { return };
+            if control.stopping.load(Ordering::Acquire) {
+                return;
+            }
+            let result: Result<String, EngineError> = {
+                let mut slot = lock(&control.engine);
+                let Some(engine) = slot.as_mut() else { continue };
+                if engine.is_running() {
+                    continue;
+                }
+                clear_engine_origin(&app);
+                app.state::<AppState>().engine_ready.store(false, Ordering::Release);
+                match engine::monitor_once(engine, &mut |notice| {
+                    app.state::<AppState>().update_account(|account| account.notice = Some(notice.into()));
+                }) {
+                    engine::MonitorOutcome::Running => continue,
+                    engine::MonitorOutcome::Recovered(origin) => Ok(origin),
+                    engine::MonitorOutcome::NoticeDelivered => Ok(String::new()),
+                }
+            };
+            match result {
+                Ok(origin) if !origin.is_empty() => {
+                    log::info!("embedded engine restarted at {origin}");
+                    set_engine_origin(&app, &origin);
+                    let state = app.state::<AppState>();
+                    state.update_account(|account| account.notice = None);
+                    state::publish(&app);
+                    connect_local_session(&app);
+                }
+                Ok(_) => {
+                    app.state::<AppState>()
+                        .update_account(|account| account.notice = Some(engine::learner_notice().into()));
+                    state::publish(&app);
+                }
+                Err(error) => {
+                    log::warn!("embedded engine restart failed: {error}");
+                    app.state::<AppState>()
+                        .update_account(|account| account.notice = Some(engine::learner_notice().into()));
+                    state::publish(&app);
+                }
+            }
+        }
+    });
+}
+
+fn stop_engine(app: &AppHandle) {
+    if let Some(control) = app.try_state::<EngineControl>() {
+        control.stopping.store(true, Ordering::Release);
+        app.state::<AppState>().engine_ready.store(false, Ordering::Release);
+        clear_engine_origin(app);
+        if let Some(engine) = lock(&control.engine).as_mut() {
+            engine::shutdown_for_exit(engine);
+        }
+    }
+}
 
 /// A tiny loopback endpoint that runs the manual tests of the automatic
 /// checker, because macOS refuses synthetic keystrokes to a terminal here.
@@ -136,8 +345,45 @@ pub fn run() {
             start_test_hook(app.handle().clone());
 
             windows::start_presence_listener();
+            let app_data_dir = app.path().app_data_dir()?;
+            let engine_address_file = app_data_dir.join("engine-origin.txt");
+            let _ = fs::remove_file(&engine_address_file);
             let config_dir = app.path().app_config_dir()?;
-            app.manage(AppState::new(SettingsStore::new(&config_dir)));
+            let store = SettingsStore::new(&config_dir);
+            let (engine, engine_origin, startup_error) = match engine_paths(app.handle(), &app_data_dir) {
+                Ok(paths) => {
+                    let mut engine = EmbeddedEngine::new(
+                        paths,
+                        EngineOptions {
+                            preferred_port: ENGINE_PREFERRED_PORT,
+                            startup_timeout: Duration::from_secs(15),
+                            shutdown_grace: Duration::from_secs(5),
+                        },
+                    );
+                    match engine.start() {
+                        Ok(origin) => (Some(engine), Some(origin), None),
+                        Err(error) => (Some(engine), None, Some(error.to_string())),
+                    }
+                }
+                Err(error) => (None, None, Some(error)),
+            };
+            let mut initial_settings = store.load();
+            initial_settings.server_url =
+                engine_origin.clone().unwrap_or_else(|| settings::DEFAULT_SERVER_URL.to_owned());
+            let app_state = AppState::new(store);
+            *lock(&app_state.settings) = initial_settings;
+            if startup_error.is_some() {
+                app_state.update_account(|account| account.notice = Some(engine::learner_notice().into()));
+            }
+            app.manage(app_state);
+            app.manage(EngineControl {
+                engine: Mutex::new(engine),
+                stopping: AtomicBool::new(false),
+                address_file: engine_address_file,
+            });
+            if let Some(error) = startup_error {
+                log::warn!("embedded engine not ready: {error}");
+            }
 
             let handle = app.handle().clone();
             tray::build(&handle)?;
@@ -148,20 +394,17 @@ pub fn run() {
             }
             shortcuts::register_saved(&handle);
 
-            // There is no sign-in: the first launch creates a guest
-            // workspace, and the settings window opens on first launch only.
+            // The app is already on its one local learner. Open settings on
+            // first launch, or when the embedded engine needs attention.
             let first_launch = app.state::<AppState>().session().is_none();
-            if first_launch {
+            if first_launch || engine_origin.is_none() {
                 windows::show_settings(&handle);
             }
-            let auto = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                commands::ensure_guest(&auto).await;
-                state::refresh_account(&auto).await;
-                // Checking as you type needs the session the guest creation
-                // just stored.
-                auto_check::runtime::start(&auto);
-            });
+            if let Some(origin) = engine_origin {
+                set_engine_origin(&handle, &origin);
+                connect_local_session(&handle);
+            }
+            start_engine_monitor(handle.clone());
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -181,7 +424,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_overview,
             commands::refresh_account,
-            commands::save_server_url,
             commands::save_shortcuts,
             commands::save_dictation_settings,
             commands::dictation_status,
@@ -228,6 +470,7 @@ pub fn run() {
         }
         RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit => {
             dictation::cancel(app);
+            stop_engine(app);
         }
         // macOS hands a `gloss://` link to the running app this way.
         RunEvent::Opened { urls } => {

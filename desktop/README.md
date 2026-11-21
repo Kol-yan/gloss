@@ -18,72 +18,47 @@ on your computer:
   short pause and shows a small badge with the number of fixes beside the
   field; click it to open the suggestions and apply them in place.
 - **Settings** with the two shortcuts, the permission status, the
-  "Check as I type" switch and the server address under **Advanced**. A guest
-  workspace is created automatically.
+  "Check as I type" switch and the local engine address. The app starts its
+  own server and uses one learner stored on this computer.
 
-The app is built with [Tauri 2](https://tauri.app): a Rust core with three small
-web views (settings, panel and badge). It talks to the same gloss server as the
-web editor and uses its existing API; it has no server code of its own.
+The app is built with [Tauri 2](https://tauri.app): a Rust core with small web
+views plus the standalone Next.js server and a checksum-verified Node runtime.
+The database, writable server copy and live engine address file live in the
+operating system's application-data folder, outside the signed app bundle.
 
 ## Run it on macOS
 
 You need macOS 11 or later, the Xcode command line tools
-(`xcode-select --install`), [Rust](https://rustup.rs) and Node.js 22.12 or
-later (the repository uses Node 26), plus a gloss server.
+(`xcode-select --install`), [Rust](https://rustup.rs) and Node.js 26.
 
-1. **Start the local server** from the repository root on branch `next` (see
-   [self-hosting](../SELF_HOSTING.md#without-docker)):
+1. **Install dependencies** from the repository root and the desktop folder:
 
    ```bash
-   npm run start:local
+   npm ci
+   cd desktop
+   npm ci
    ```
-
-   The command creates a production standalone build and stops its process
-   group at 4 GiB RSS; the build uses one Next static-generation worker. It listens only at
-   `http://127.0.0.1:4173`. Add your
-   own provider keys to `.env.local` if you want provider-backed features.
-
-   The desktop app's guest workspace uses the dedicated desktop enrollment
-   endpoint. In normal mode that endpoint requires both Turnstile keys, so
-   without them the app is refused; browser sign-in can use the invite command
-   in [self-hosting](../SELF_HOSTING.md#without-docker).
-
-   To try the app without provider keys or Turnstile, start the documented
-   local mock server instead:
-
-   ```bash
-   GLOSSY_MODEL_MOCK=true npm run start:local
-   ```
-
-   Only that mode — a production build with `GLOSSY_MODEL_MOCK=true` on
-   `http://127.0.0.1:4173` — may omit both Turnstile keys. Any other public
-   URL, a build without the model mock, or a partial key pair keeps desktop
-   enrollment refused.
 
 2. **Start the desktop app** in development mode:
 
    ```bash
-   cd desktop
-   npm install
    npm run tauri dev
    ```
 
-   The first build compiles the Rust dependencies and takes a few minutes. A
-   **g** icon appears in the menu bar and the settings window opens.
+   Tauri builds today's standalone server, stages a matching official Node
+   runtime, verifies its published SHA-256 checksum, strips macOS debug symbols
+   and signs the embedded native files, then starts the engine on loopback. No
+   separate server process or terminal stays open. The settings
+   window opens after the engine answers its health check.
 
-3. **Server address.** In the settings window, open **Advanced**, enter
-   `http://127.0.0.1:4173` under **Server address**, and choose **Save**. On
-   first connection the app creates its own guest workspace on that server,
-   under the same per-IP limit and spend caps.
+3. **Connect the extension on this computer.** Copy the address under
+   **Local engine** into the extension's server settings. The extension does
+   not discover the app's port automatically yet.
 
 4. **Allow Accessibility.** gloss reads your selection and pastes text back
    through the Accessibility API. Open **System Settings → Privacy & Security →
-   Accessibility** (the settings window has a button for it) and turn on:
-   - the terminal you ran `npm run tauri dev` from, while developing (macOS
-     gives a process started from a terminal the terminal's permissions), or
-   - **gloss**, for the bundled app.
-
-   The settings window has a link to this pane.
+   Accessibility** (the settings window has a button for it) and turn on gloss.
+   The development process may appear under the terminal instead.
 
 5. **Try it.** Select a sentence in any app, for example *He go to school
    yesterday.* in TextEdit or Notes, and press **⌃⌥G**. In the panel, tick the
@@ -92,8 +67,12 @@ later (the repository uses Node 26), plus a gloss server.
    you to your app.
 
 6. **Dictate.** Click into a text field, hold the **right Option** key, speak,
-   and let go. The menu bar shows *Listening…* and then *Transcribing…*.
-   macOS asks for microphone access the first time.
+   and let go. macOS asks for microphone access the first time.
+
+The engine starts with a clean environment; it does not read `.env.local` or
+inherit provider keys from the build terminal. Model-backed actions remain
+unavailable until a supported provider-key setup is added. Local rule checks
+and curated practice content stay on the computer.
 
 ### Build a bundle
 
@@ -102,20 +81,15 @@ cd desktop
 npm run tauri build -- --bundles app,dmg
 ```
 
-The app is in `src-tauri/target/release/bundle/macos/gloss.app` and the disk
-image in `src-tauri/target/release/bundle/dmg/`. For one bundle that runs on
-both Apple silicon and Intel:
-
-```bash
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-npm run tauri build -- --target universal-apple-darwin --bundles app,dmg
-```
+The app and disk image are in `src-tauri/target/<native-target>/release/bundle/`.
+Build on the target architecture. The bundled Node runtime and native server
+modules match that architecture; a universal macOS app is not produced.
 
 ### Use the build from GitHub Actions
 
 The **Desktop app (macOS)** workflow (`.github/workflows/desktop-macos.yml`)
-builds a universal bundle on every change under `desktop/` and can be started
-by hand. Download the `gloss-macos-universal` artifact from the run, unzip it
+builds for the runner's native architecture and can be started by hand.
+Download `gloss-macos-arm64` or `gloss-macos-x64` from the run, unzip it
 and move `gloss.app` to **Applications**.
 
 Without signing secrets the app is only ad-hoc signed, so macOS refuses to
@@ -126,24 +100,26 @@ download quarantine:
 xattr -dr com.apple.quarantine /Applications/gloss.app
 ```
 
-macOS ties the Accessibility permission to the app's signature, and every
-ad-hoc build has a new one: after installing a new build, turn gloss off and
-on again in the Accessibility list. To sign and notarize instead, add the
+GitHub's unsigned artifact is ad-hoc signed; after installing a new build,
+turn gloss off and on again in the Accessibility list. The local Tauri config
+uses the `Gloss Local Signing` identity created on the owner's Mac. To sign and
+notarize public releases instead, add the
 repository secrets `APPLE_CERTIFICATE` (base64 `.p12`),
 `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
 `APPLE_PASSWORD` (an app-specific password) and `APPLE_TEAM_ID`.
 
 ## Workspace and permissions
 
-The desktop app creates a guest workspace automatically through the web app's guest sessions.
+The desktop app creates one stable local learner in the embedded server's
+app-data database. Each computer has its own learner; the app does not create
+guest enrollment rows, ask for a bot check, or apply guest daily quotas. Shared
+hosted-spend ceilings and the AI switch still apply.
 
-- On first launch it calls `POST /api/access/guest/desktop` and keeps the
-  session cookie the server sets in memory and a user-only guest session
-  file in the app config directory. The route creates the same guest learner the
-  website gives a first visitor, without Turnstile, which a native app cannot
-  show; the per-IP daily limit and the server spend caps still apply.
+- On first launch it calls the embedded local-session route and keeps the
+  session cookie the server sets in memory and a user-only session file in the
+  app config directory. Repeated launches use the same learner.
 - A stored session is reused. Only a server refusal of that session starts a
-  replacement guest; running out of daily checks never resets the workspace.
+  replacement session; the local learner and saved work stay on this computer.
 - **Check as I type** is on by default and can be switched off in Settings.
 
 Assets the app needs on macOS (System Settings → Privacy & Security):
@@ -152,17 +128,12 @@ Assets the app needs on macOS (System Settings → Privacy & Security):
   notice the right Option key.
 - **Microphone**: dictation.
 
-Visitor workspaces that use their own OpenRouter key are not supported yet:
-the app does not send that key.
-
-The server address must be `https://…`, or `http://` on this computer
-(`localhost`, `127.0.0.1`, `[::1]`), because the session travels with every
-request. Sessions are stored per server address, so a session is never sent
-to a server that did not issue it.
+The local engine accepts only loopback traffic. Provider keys are not bundled
+or inherited, and the desktop app does not yet send browser-held keys.
 
 ## Privacy
 
-- Guest session tokens are stored per server in `guest-sessions.json` in the
+- Local session tokens are stored per server in `guest-sessions.json` in the
   app config directory, atomically replaced with Unix permissions `0600`.
   macOS attempts one silent migration of each old Keychain session, skipping
   anything that requires a prompt. Normal use never reads or writes Keychain.
@@ -202,7 +173,7 @@ desktop/
         │   └── portable.rs       Windows and Linux: clipboard copy and paste
         ├── audio.rs, wav.rs      microphone capture and the WAV the server accepts
         ├── text.rs               NFC normalization and UTF-16 ranges, as in src/lib/text
-        ├── credentials.rs        per-server guest sessions in a user-only file
+        ├── credentials.rs        per-server session tokens in a user-only file
         ├── settings.rs           settings file and server address rules
         ├── shortcuts.rs          global shortcuts and their labels
         ├── tray.rs, windows.rs   menu-bar icon and window placement

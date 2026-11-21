@@ -200,10 +200,12 @@ describe("AI pages of the settings window", () => {
     const shortcuts = rest.split('<div id="ai-root"')[0]!;
     for (const id of [
       "check-as-you-type", "disabled-programs-heading", "disabled-programs", "disabled-programs-error",
-      "accessibility", "microphone", "status", "advanced", "server-form", "open-editor", "version",
+      "accessibility", "microphone", "status", "advanced", "server", "open-editor", "version",
     ]) {
       expect(general).toContain(`id="${id}"`);
     }
+    expect(general).toContain('id="server" type="text" inputmode="url" autocomplete="off" spellcheck="false" readonly');
+    expect(general).toContain("copy this address into its server settings");
     expect(general.indexOf('id="check-as-you-type"')).toBeLessThan(general.indexOf('id="disabled-programs-heading"'));
     expect(general.indexOf('id="disabled-programs-heading"')).toBeLessThan(general.indexOf('id="permissions-heading"'));
     for (const id of ["dictation-shortcut", "dictation-key", "dictation-max-duration", "check-key", "reset-shortcuts", "shortcut-error", "key-live"]) {
