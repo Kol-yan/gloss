@@ -32,7 +32,9 @@ export const MOCK_DELAY_SETTING = "GLOSSY_MODEL_MOCK_DELAY_MS";
 export const MOCK_DEFAULT_DELAY_MS = 20_000;
 export const MOCK_MAX_DELAY_MS = 30_000;
 
-export const MOCK_FAULTS = ["none", "delay", "http", "rate_limit", "network", "output"] as const;
+export const MOCK_FAULTS = [
+  "none", "delay", "http", "rate_limit", "network", "output", "invalid_key", "model_access", "credit",
+] as const;
 export type MockFault = (typeof MOCK_FAULTS)[number];
 
 export function resolveMockFault(value: string | undefined): MockFault {
@@ -105,6 +107,15 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
       { status: 429, statusText: "Too Many Requests", headers: { "Retry-After": "1" } },
     );
   }
+  if (fault === "invalid_key") {
+    return Response.json({ error: { code: 401, message: MOCK_RAW_ERROR_DETAIL } }, { status: 401 });
+  }
+  if (fault === "model_access") {
+    return Response.json({ error: { code: 403, message: MOCK_RAW_ERROR_DETAIL } }, { status: 403 });
+  }
+  if (fault === "credit") {
+    return Response.json({ error: { code: 402, message: MOCK_RAW_ERROR_DETAIL } }, { status: 402 });
+  }
   if (fault === "output") {
     return new Response(`<html><body>${MOCK_RAW_ERROR_DETAIL}</body></html>`, {
       headers: { "Content-Type": "text/html" },
@@ -162,7 +173,8 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
 
   const schema = String(record(record(request.response_format).json_schema).name ??
     textOf("system").match(/(?:^|\n)Return a valid JSON object matching this JSON Schema \(([^)\n]{1,80})\): /)?.[1] ?? "");
-  const answer = answerFor(schema, user, textOf("system"));
+  const keyCheck = textOf("system").includes("gloss provider key check");
+  const answer = keyCheck ? "1" : answerFor(schema, user, textOf("system"));
   if (answer === null) {
     console.warn("[gloss] model mock has no answer for schema", schema);
     return new Response("Unsupported request", { status: 400 });
@@ -171,8 +183,10 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
     id: "mock-completion",
     provider: "mock",
     model: request.model,
-    choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: JSON.stringify(answer) } }],
-    usage: { prompt_tokens: Math.ceil(init.body.length / 4), completion_tokens: 64 },
+    choices: [{ index: 0, finish_reason: "stop", message: {
+      role: "assistant", content: typeof answer === "string" ? answer : JSON.stringify(answer),
+    } }],
+    usage: { prompt_tokens: Math.ceil(init.body.length / 4), completion_tokens: keyCheck ? 1 : 64 },
   });
 }
 

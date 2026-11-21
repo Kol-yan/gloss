@@ -31,7 +31,11 @@ import { InvalidWavError, parseWav } from "../practice/wav";
 import { normalizeProviderAudioUsage, normalizeProviderUsage, reportedUsageCostMicros, type UsageRecord } from "../usage";
 import { usagePriceForProviderModel } from "../usage/prices";
 import { recordModelUsage } from "../usage/counter";
-import { defaultTaskForRole } from "../models/roles";
+import {
+  defaultTaskForRole,
+  KEY_CHECK_SPEECH_ROLE_NAME,
+  KEY_CHECK_TEXT_ROLE_NAME,
+} from "../models/roles";
 
 export type ModelProvider = string;
 export type ModelOperation = "chat" | "asr";
@@ -46,6 +50,8 @@ export interface ProviderCallPolicy {
   priceKnown?: boolean;
   task?: "dictation" | "writing" | "practice";
   jsonSchema?: { name: string; schema: Record<string, unknown> };
+  // A just-entered custom model list is accepted only by the text-key-check role.
+  keyCheckModels?: readonly string[];
 }
 
 export interface BudgetedCallDeps extends BudgetDeps {
@@ -80,6 +86,8 @@ const providerPauses = new Map<string, number>();
 export const PRACTICE_QUALITY_MAX_COST_MICROS = 10_000;
 export const PRACTICE_TRANSLATION_MAX_COST_MICROS = 10_000;
 export const WORD_MEANING_MAX_COST_MICROS = 10_000;
+export const KEY_CHECK_TEXT_MAX_COST_MICROS = 10_000;
+export const KEY_CHECK_SPEECH_MAX_COST_MICROS = 10_000;
 
 const ROLE_CONTRACTS: Record<string, { kind: string; operation: ModelOperation; maxTokens?: number; maxCostMicros?: number }> = {
   proofread: { kind: "proofread", operation: "chat", maxTokens: 4096 },
@@ -93,6 +101,12 @@ const ROLE_CONTRACTS: Record<string, { kind: string; operation: ModelOperation; 
   evaluate_attempt: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   practice_output: { kind: "evaluate", operation: "chat", maxTokens: 4096 },
   dictation_cleanup: { kind: "proofread", operation: "chat", maxTokens: 2048 },
+  [KEY_CHECK_TEXT_ROLE_NAME]: {
+    kind: "detect", operation: "chat", maxTokens: 2048, maxCostMicros: KEY_CHECK_TEXT_MAX_COST_MICROS,
+  },
+  [KEY_CHECK_SPEECH_ROLE_NAME]: {
+    kind: "asrSeconds", operation: "asr", maxCostMicros: KEY_CHECK_SPEECH_MAX_COST_MICROS,
+  },
   practice_speech: { kind: "asrSeconds", operation: "asr" },
   dictation_asr: { kind: "asrSeconds", operation: "asr" },
 };
@@ -438,8 +452,22 @@ async function inspectRequest(
       throw new ProviderRequestBlockedError();
     }
     const payload = parseJsonRecord(init.body);
-    validateChatPayload(payload, policy);
+    const role = context.deps.reservation.role ?? "";
+    validateChatPayload(payload, policy, role);
     const messages = payload.messages as { role: string; content: string }[];
+    if (role === KEY_CHECK_TEXT_ROLE_NAME) {
+      if (payload.response_format !== undefined || policy.jsonSchema?.name !== "key_check") {
+        throw new ProviderRequestBlockedError();
+      }
+      const inputChars = messages.reduce((n, message) => n + message.content.length, 0);
+      if (!Number.isSafeInteger(inputChars) || inputChars < 1 || inputChars > config.modelMaxInputChars) {
+        throw new ProviderRequestBlockedError();
+      }
+      return {
+        maxCostMicros: estimateMaxCostMicros(policy.model, inputChars, 1, policy.price as TextPrice),
+        units: 1,
+      };
+    }
     const responseFormat = payload.response_format as Record<string, unknown>;
     const requestSchema = isRecord(responseFormat.json_schema) ? responseFormat.json_schema : undefined;
     const schema = policy.jsonSchema?.schema ?? requestSchema?.schema;
@@ -585,14 +613,16 @@ function updateSonioxContext(context: BudgetedCallContext, step: SonioxStep, bod
   else if (step === "delete-transcription") context.sonioxTranscriptionDeleted = true;
 }
 
-function validateChatPayload(payload: Record<string, unknown>, policy: ProviderCallPolicy): void {
+function validateChatPayload(payload: Record<string, unknown>, policy: ProviderCallPolicy, role: string): void {
   const metaKeys = new Set(["model", "messages", "max_tokens", "reasoning_effort", "temperature", "response_format"]);
   const openRouterKeys = new Set([...metaKeys, "reasoning", "usage", "provider"]);
   const openRouterCompatible = getProviderDescriptor(policy.provider)?.protocol === "openrouter-compatible";
   const allowed = openRouterCompatible ? openRouterKeys : metaKeys;
   if (Object.keys(payload).some((key) => !allowed.has(key))) throw new ProviderRequestBlockedError();
+  const oneTokenKeyCheck = role === KEY_CHECK_TEXT_ROLE_NAME;
   if (payload.model !== policy.model || !Number.isInteger(payload.max_tokens) ||
-    Number(payload.max_tokens) < CHAT_MIN_TOKENS || Number(payload.max_tokens) > CHAT_MAX_TOKENS) {
+    (oneTokenKeyCheck ? Number(payload.max_tokens) !== 1 : Number(payload.max_tokens) < CHAT_MIN_TOKENS) ||
+    Number(payload.max_tokens) > CHAT_MAX_TOKENS) {
     throw new ProviderRequestBlockedError();
   }
   if (payload.temperature !== undefined && (typeof payload.temperature !== "number" ||
@@ -610,7 +640,9 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
     throw new ProviderRequestBlockedError();
   }
   const format = payload.response_format;
-  if (policy.provider === "deepseek") {
+  if (oneTokenKeyCheck) {
+    if (format !== undefined || policy.jsonSchema?.name !== "key_check") throw new ProviderRequestBlockedError();
+  } else if (policy.provider === "deepseek") {
     const schema = policy.jsonSchema;
     const instruction = schema && `Return a valid JSON object matching this JSON Schema (${schema.name}): ${JSON.stringify(schema.schema)}`;
     if (!isRecord(format) || format.type !== "json_object" || Object.keys(format).length !== 1 ||
@@ -843,7 +875,9 @@ function validateReservation(
     Number(row.max_cost_micros) !== reservation.maxCostMicros || String(row.role) !== reservation.role ||
     !contract || String(row.kind) !== contract.kind || policy.operation !== contract.operation ||
     Number(row.max_cost_micros) < outbound.maxCostMicros) throw new ProviderRequestBlockedError();
-  if (policy.operation === "chat" && contract.maxTokens !== outbound.units) throw new ProviderRequestBlockedError();
+  if (policy.operation === "chat" && (role === KEY_CHECK_TEXT_ROLE_NAME
+    ? outbound.units !== 1 || contract.maxTokens === undefined || contract.maxTokens < CHAT_MIN_TOKENS
+    : contract.maxTokens !== outbound.units)) throw new ProviderRequestBlockedError();
   if (policy.operation === "asr" && (Number(row.units) < outbound.units || Number(row.units) > MAX_AUDIO_SECONDS)) {
     throw new ProviderRequestBlockedError();
   }
@@ -858,12 +892,13 @@ function validateReservation(
   }
 
   const source = String(row.funding_source);
-  const canonicalPrice = resolveCanonicalPolicy(source, policy, config, db, learnerId);
+  const canonicalPrice = resolveCanonicalPolicy(source, role, policy, config, db, learnerId);
   if (!samePrice(policy.price, canonicalPrice)) throw new ProviderRequestBlockedError();
 }
 
 function resolveCanonicalPolicy(
   fundingSource: string,
+  role: string,
   policy: ProviderCallPolicy,
   config: AppConfig,
   db: DatabaseSync,
@@ -899,6 +934,16 @@ function resolveCanonicalPolicy(
     const savedBaseUrl = stored?.address ? validateCustomAddress(stored.address) : null;
     const requestBaseUrl = policy.baseUrl ? validateCustomAddress(policy.baseUrl) : null;
     const zeroCost: TextPrice = { kind: "text", inputUsdPerMTok: 0, outputUsdPerMTok: 0 };
+    const transientModels = policy.keyCheckModels;
+    const transientModelListIsSafe = Array.isArray(transientModels) && transientModels.length > 0 &&
+      transientModels.length <= 8 && transientModels.every((model) =>
+        typeof model === "string" && /^[A-Za-z0-9@._:/-]{1,160}$/.test(model));
+    if (role === KEY_CHECK_TEXT_ROLE_NAME && policy.operation === "chat" && policy.priceKnown === false &&
+      requestBaseUrl === policy.baseUrl && transientModelListIsSafe && transientModels.includes(policy.model) &&
+      policy.apiKey !== config.meta.apiKey && policy.apiKey !== config.openRouter.apiKey) {
+      providerKey(policy.apiKey, "custom");
+      return zeroCost;
+    }
     if (policy.operation !== "chat" || policy.priceKnown !== false || !stored ||
       !savedBaseUrl || savedBaseUrl !== stored.address || requestBaseUrl !== savedBaseUrl ||
       policy.model.length > 160 || !stored.models.includes(policy.model) ||

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createByokSession } from "@/server/auth/byok";
 import { exportLearningJournal } from "@/server/learning/events";
 import {
@@ -12,29 +12,33 @@ import { buildSettingsView } from "@/server/models/screen";
 import { SCREEN_PROVIDERS } from "@/server/models/screen-providers";
 import { readProviderKey, saveProviderKey } from "@/server/models/key-store";
 import { readModelPreferences } from "@/server/models/settings";
+import * as mockProvider from "@/server/models/mock-provider";
 import { recordModelUsage } from "@/server/usage/counter";
 import { createTempDb, type TempDb } from "./helpers/db";
 import type { AiSettingsView } from "@/shared/ai-settings";
 
 const FAKE_KEY = `fake-key-${"z".repeat(14)}`;
 const OTHER_KEY = `other-key-${"q".repeat(14)}`;
+const OTHER_OPENROUTER_KEY = `sk-or-v1-${"q".repeat(16)}`;
 const secret = randomBytes(32);
+
+beforeEach(() => vi.stubEnv("GLOSSY_MODEL_MOCK", "true"));
+afterEach(() => vi.unstubAllEnvs());
 
 function setup() {
   const temp = createTempDb();
   const learner = createByokSession({ db: temp.db }).learner;
   const calls: Array<{ url: string; auth: string | null }> = [];
-  let status = 200;
   const options: HandlerOptions = {
     db: temp.db,
     secret,
     resolver: async () => ["93.184.216.34"],
     fetcher: async (url, init) => {
       calls.push({ url, auth: new Headers(init.headers).get("authorization") });
-      return new Response("{}", { status });
+      return new Response(JSON.stringify({ data: [{ id: "custom/check-model" }] }), { status: 200 });
     },
   };
-  return { temp, learner, calls, options, setStatus: (value: number) => { status = value; } };
+  return { temp, learner, calls, options };
 }
 
 function put(body: unknown): Request {
@@ -54,16 +58,18 @@ async function addKey(ctx: ReturnType<typeof setup>, provider: string, key = FAK
 }
 
 describe("models offered by the settings screen", () => {
-  it("stores a format-only key without contacting a provider in mock mode", async () => {
+  it("checks a format-only key through the provider adapter in mock mode", async () => {
     const ctx = setup();
     const key = ["sk", "or", "v1", "mock-placeholder-key-00000000"].join("-");
-    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
     try {
       expect(await addKey(ctx, "openrouter", key)).toEqual({ ok: true });
       expect(ctx.calls).toEqual([]);
+      expect(providerCall).toHaveBeenCalledTimes(1);
+      expect(providerCall.mock.calls[0]?.[0]).toBe("https://openrouter.ai/api/v1/chat/completions");
       expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(key);
     } finally {
-      vi.unstubAllEnvs();
+      providerCall.mockRestore();
       ctx.temp.cleanup();
     }
   });
@@ -128,7 +134,7 @@ describe("models offered by the settings screen", () => {
     const ctx = setup();
     try {
       await addKey(ctx, "groq");
-      await addKey(ctx, "openrouter", OTHER_KEY);
+      await addKey(ctx, "openrouter", OTHER_OPENROUTER_KEY);
       expect((await view(ctx.learner, ctx.options)).tasks.writing.selected)
         .toEqual({ provider: "groq", model: "openai/gpt-oss-120b" });
 
@@ -161,7 +167,7 @@ describe("models offered by the settings screen", () => {
     const ctx = setup();
     try {
       await addKey(ctx, "groq");
-      await addKey(ctx, "openrouter", OTHER_KEY);
+      await addKey(ctx, "openrouter", OTHER_OPENROUTER_KEY);
       await handleSaveChoice(put({
         task: "writing",
         primary: { provider: "groq", model: "openai/gpt-oss-120b" },
@@ -180,60 +186,59 @@ describe("models offered by the settings screen", () => {
 });
 
 describe("adding a key", () => {
-  it("tests the key against its own provider's models list before storing it", async () => {
+  it("checks a text key with the provider model before storing it", async () => {
     const ctx = setup();
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
     try {
       expect(await addKey(ctx, "groq")).toEqual({ ok: true });
-      expect(ctx.calls).toEqual([{ url: "https://api.groq.com/openai/v1/models", auth: `Bearer ${FAKE_KEY}` }]);
+      expect(providerCall).toHaveBeenCalledTimes(1);
+      expect(providerCall.mock.calls[0]?.[0]).toBe("https://api.groq.com/openai/v1/chat/completions");
       expect(readProviderKey(ctx.learner.id, "groq", ctx.options)).toBe(FAKE_KEY);
 
-      ctx.setStatus(401);
-      const bad = await addKey(ctx, "openrouter", OTHER_KEY);
+      vi.stubEnv("GLOSSY_MODEL_MOCK_FAULT", "invalid_key");
+      const bad = await addKey(ctx, "openrouter", OTHER_OPENROUTER_KEY);
       expect(bad).toEqual({ ok: false, message: "That key did not work." });
-      expect(ctx.calls[1]).toEqual({ url: "https://openrouter.ai/api/v1/models", auth: `Bearer ${OTHER_KEY}` });
+      expect(providerCall).toHaveBeenCalledTimes(2);
+      expect(providerCall.mock.calls[1]?.[0]).toBe("https://openrouter.ai/api/v1/chat/completions");
       expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBeNull();
       expect((await view(ctx.learner, ctx.options)).providers.find((p) => p.id === "openrouter")?.keyAdded).toBe(false);
-    } finally { ctx.temp.cleanup(); }
+    } finally { providerCall.mockRestore(); ctx.temp.cleanup(); }
   });
 
-  it("tests every fixed provider key at its documented address", async () => {
+  it("checks every fixed provider through its documented model adapter", async () => {
     const ctx = setup();
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
     try {
       for (const provider of SCREEN_PROVIDERS) {
         const key = provider.id === "openrouter" ? `sk-or-v1-${"r".repeat(16)}` : FAKE_KEY;
         expect(await addKey(ctx, provider.id, key)).toEqual({ ok: true });
       }
-      const expected = SCREEN_PROVIDERS.map((provider) => provider.id === "mistral"
-        ? "https://api.mistral.ai/v1/models"
-        : `${provider.address}${provider.testPath}`);
-      expect(ctx.calls.map((call) => call.url)).toEqual(expected);
+      const addCalls = providerCall.mock.calls.slice();
+      for (const provider of SCREEN_PROVIDERS) {
+        expect(addCalls.some(([url]) => new URL(url).origin === new URL(provider.address).origin), provider.id).toBe(true);
+      }
       for (const provider of SCREEN_PROVIDERS) {
         expect(await json(await handleTestKey(ctx.learner, provider.id, ctx.options))).toEqual({ ok: true });
       }
-      expect(ctx.calls.map((call) => call.url)).toEqual([...expected, ...expected]);
+      expect(providerCall.mock.calls.length).toBeGreaterThan(addCalls.length);
 
-      ctx.setStatus(403);
+      vi.stubEnv("GLOSSY_MODEL_MOCK_FAULT", "invalid_key");
       expect(await json(await handleTestKey(ctx.learner, "groq", ctx.options)))
         .toEqual({ ok: false, message: "That key did not work." });
       expect((await handleTestKey(ctx.learner, "unknown-provider", ctx.options)).status).toBe(404);
-    } finally { ctx.temp.cleanup(); }
+    } finally { providerCall.mockRestore(); ctx.temp.cleanup(); }
   });
 
-  it("tests Mistral keys at the documented models endpoint when adding and rechecking", async () => {
+  it("checks Mistral keys at the documented chat endpoint when adding and rechecking", async () => {
     const ctx = setup();
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
     try {
       expect(await addKey(ctx, "mistral")).toEqual({ ok: true });
-      expect(ctx.calls).toEqual([{
-        url: "https://api.mistral.ai/v1/models",
-        auth: `Bearer ${FAKE_KEY}`,
-      }]);
+      expect(providerCall.mock.calls[0]?.[0]).toBe("https://api.mistral.ai/openai/v1/chat/completions");
 
       expect(await json(await handleTestKey(ctx.learner, "mistral", ctx.options))).toEqual({ ok: true });
-      expect(ctx.calls[1]).toEqual({
-        url: "https://api.mistral.ai/v1/models",
-        auth: `Bearer ${FAKE_KEY}`,
-      });
-    } finally { ctx.temp.cleanup(); }
+      expect(providerCall.mock.calls[1]?.[0]).toBe("https://api.mistral.ai/openai/v1/chat/completions");
+    } finally { providerCall.mockRestore(); ctx.temp.cleanup(); }
   });
 
   it("refuses unknown providers and unsafe custom addresses without any call", async () => {
@@ -262,8 +267,8 @@ describe("key secrecy", () => {
       const responses: string[] = [];
       const add = await handleAddKey(put({ key: FAKE_KEY }), ctx.learner, "groq", ctx.options);
       responses.push(await add.text());
-      ctx.setStatus(401);
-      responses.push(await (await handleAddKey(put({ key: OTHER_KEY }), ctx.learner, "openrouter", ctx.options)).text());
+      vi.stubEnv("GLOSSY_MODEL_MOCK_FAULT", "invalid_key");
+      responses.push(await (await handleAddKey(put({ key: OTHER_OPENROUTER_KEY }), ctx.learner, "openrouter", ctx.options)).text());
       responses.push(await (await handleTestKey(ctx.learner, "groq", ctx.options)).text());
       responses.push(JSON.stringify(await view(ctx.learner, ctx.options)));
       responses.push(await handleGetUsage(ctx.learner, ctx.options).text());
@@ -274,11 +279,11 @@ describe("key secrecy", () => {
       await addKey(ctx, "groq"); // stored again after the status change below
       for (const text of responses) {
         expect(text).not.toContain(FAKE_KEY);
-        expect(text).not.toContain(OTHER_KEY);
+        expect(text).not.toContain(OTHER_OPENROUTER_KEY);
       }
       for (const spy of spies) expect(JSON.stringify(spy.mock.calls)).not.toContain(FAKE_KEY);
 
-      ctx.setStatus(200);
+      vi.stubEnv("GLOSSY_MODEL_MOCK_FAULT", "none");
       await addKey(ctx, "groq");
       expect(JSON.stringify(exportLearningJournal(ctx.temp.db, ctx.learner.id))).not.toContain(FAKE_KEY);
       const rows = JSON.stringify(ctx.temp.db.prepare("SELECT * FROM learner_provider_keys").all());
@@ -296,17 +301,18 @@ describe("key secrecy", () => {
 
   it("sends the key only to the address of its own provider", async () => {
     const ctx = setup();
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
     try {
       await addKey(ctx, "groq");
       await addKey(ctx, "meta", OTHER_KEY);
       await handleTestKey(ctx.learner, "groq", ctx.options);
-      for (const call of ctx.calls) {
-        const key = call.auth?.replace("Bearer ", "");
-        const host = new URL(call.url).host;
+      for (const [url, init] of providerCall.mock.calls) {
+        const key = new Headers(init?.headers).get("authorization")?.replace("Bearer ", "");
+        const host = new URL(url).host;
         expect(host).toBe(key === FAKE_KEY ? "api.groq.com" : "api.meta.ai");
       }
-      expect(ctx.calls).toHaveLength(3);
-    } finally { ctx.temp.cleanup(); }
+      expect(providerCall).toHaveBeenCalledTimes(3);
+    } finally { providerCall.mockRestore(); ctx.temp.cleanup(); }
   });
 
   it("keeps each person's keys apart", async () => {

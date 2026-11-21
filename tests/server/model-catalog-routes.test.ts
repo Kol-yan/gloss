@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as mockProvider from "@/server/models/mock-provider";
 import { createByokSession } from "@/server/auth/byok";
 import { reserve, settle } from "@/server/budget";
@@ -47,7 +47,8 @@ function keyFor(provider: string): string {
   return provider === "openrouter" ? OPENROUTER_KEY : `model-route-test-${provider}-key-123456`;
 }
 
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GLOSSY_MODEL_MOCK", "true"));
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe("catalog text models on budgeted routes", () => {
   it("runs every listed writing and practice model through the mock provider", async () => {
@@ -136,6 +137,11 @@ describe("catalog text models on budgeted routes", () => {
       }), learner, "custom", options);
       expect(await added.json()).toEqual({ ok: true });
       expect(keyTestCalls).toEqual([`${baseUrl}/models|Bearer ${customKey}`]);
+      expect(mockCalls).toHaveBeenCalledTimes(1);
+      expect(mockCalls.mock.calls[0]?.[0]).toBe(`${baseUrl}/chat/completions`);
+      expect(JSON.parse(String(mockCalls.mock.calls[0]?.[1]?.body))).toMatchObject({
+        model, max_tokens: 1,
+      });
 
       const view = await handleGetSettings(learner, options).json() as {
         providers: Array<{ id: string; more: boolean }>;
@@ -173,7 +179,7 @@ describe("catalog text models on budgeted routes", () => {
           settle(reservation.id, 0, { db: temp.db, now: NOW, config: CONFIG });
         }
       }
-      expect(mockCalls).toHaveBeenCalledTimes(2);
+      expect(mockCalls).toHaveBeenCalledTimes(3);
     } finally {
       temp.cleanup();
     }
@@ -204,6 +210,11 @@ describe("catalog text models on budgeted routes", () => {
         method: "PUT", body: JSON.stringify({ key: customKey, name: "Private gateway", address: baseUrl }),
       }), learner, "custom", options);
       expect(await added.json()).toEqual({ ok: true });
+      expect(mockCalls).toHaveBeenCalledTimes(1);
+      expect(mockCalls.mock.calls[0]?.[0]).toBe(`${baseUrl}/chat/completions`);
+      expect(JSON.parse(String(mockCalls.mock.calls[0]?.[1]?.body))).toMatchObject({
+        model, max_tokens: 1,
+      });
 
       const access = resolveProviderAccess(learner.id,
         providerAccessForLearner(learner, { db: temp.db, secret: KEY_SECRET }), temp.db);
@@ -235,7 +246,7 @@ describe("catalog text models on budgeted routes", () => {
           settle(reservation.id, 0, { db: temp.db, now: NOW, config: CONFIG });
         }
       }
-      expect(mockCalls).toHaveBeenCalledTimes(2);
+      expect(mockCalls).toHaveBeenCalledTimes(3);
     } finally {
       temp.cleanup();
     }

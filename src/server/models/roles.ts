@@ -53,6 +53,22 @@ export const DICTATION_CLEANUP_ROLE = {
   maxTokens: number;
   temperature: number;
 };
+// A provider key check asks the same writing adapter for one boolean token.
+// The role reserves the normal minimum output budget; its dispatch contract
+// permits the check itself to cap the response at one token.
+export const KEY_CHECK_TEXT_ROLE = {
+  tier: "fast",
+  maxTokens: 2048,
+  temperature: 0,
+} as const satisfies {
+  tier: ModelTier;
+  maxTokens: number;
+  temperature: number;
+};
+
+export const KEY_CHECK_TEXT_ROLE_NAME = "key_check_text";
+export const KEY_CHECK_SPEECH_ROLE_NAME = "key_check_speech";
+
 export const EVALUATE_ATTEMPT_ROLE = {
   tier: "smart",
   maxTokens: 4096,
@@ -81,6 +97,8 @@ export const ROLE_DEFAULT_TASK: Readonly<Record<string, ModelTask>> = Object.fre
   evaluate_attempt: "practice",
   practice_output: "practice",
   dictation_cleanup: "writing",
+  [KEY_CHECK_TEXT_ROLE_NAME]: "writing",
+  [KEY_CHECK_SPEECH_ROLE_NAME]: "dictation",
   dictation_asr: "dictation",
   dictation_stream_asr: "dictation",
   practice_speech: "dictation",

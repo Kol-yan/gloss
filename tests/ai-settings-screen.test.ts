@@ -2,13 +2,15 @@
 // by the desktop renderers and read as a person would read it.
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createByokSession } from "@/server/auth/byok";
 import {
   handleAddKey, handleGetSettings, handleRemoveKey, handleSaveChoice, type HandlerOptions,
 } from "@/server/models/screen-handlers";
 import { createPinnedCustomFetcher, isNonPublicAddress, validateCustomAddress } from "@/server/models/key-test";
 import { SCREEN_PROVIDERS } from "@/server/models/screen-providers";
+import * as mockProvider from "@/server/models/mock-provider";
+import { readProviderKey } from "@/server/models/key-store";
 import type { AiSettingsView } from "@/shared/ai-settings";
 import { renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS } from "../desktop/src/ai-view";
 import { createTempDb } from "./server/helpers/db";
@@ -16,6 +18,13 @@ import { createTempDb } from "./server/helpers/db";
 const KEY = `fake-key-${"z".repeat(14)}`;
 const secret = randomBytes(32);
 const MODELS_BODY = JSON.stringify({ data: [{ id: "alpha-1" }, { id: "beta-2" }, { id: "bad id!" }] });
+
+function keyForProvider(provider: string): string {
+  return provider === "openrouter" ? `sk-or-v1-${"r".repeat(16)}` : KEY;
+}
+
+beforeEach(() => vi.stubEnv("GLOSSY_MODEL_MOCK", "true"));
+afterEach(() => vi.unstubAllEnvs());
 
 function put(body: unknown): Request {
   return new Request("http://localhost/api", { method: "PUT", body: JSON.stringify(body) });
@@ -54,7 +63,7 @@ async function realViews() {
   };
   const empty = await (handleGetSettings(learner, options)).json() as AiSettingsView;
   for (const provider of SCREEN_PROVIDERS) {
-    await handleAddKey(put({ key: KEY }), learner, provider.id, options);
+    await handleAddKey(put({ key: keyForProvider(provider.id) }), learner, provider.id, options);
   }
   await handleAddKey(put({ key: KEY, name: "Mine", address: "https://llm.example.com/v1" }), learner, "custom", options);
   const full = await (handleGetSettings(learner, options)).json() as AiSettingsView;
@@ -154,6 +163,23 @@ describe("custom address", () => {
     } finally { temp.cleanup(); }
   });
 
+  it("says a custom provider is unreachable and stores nothing when model discovery fails", async () => {
+    const temp = createTempDb();
+    const learner = createByokSession({ db: temp.db }).learner;
+    let calls = 0;
+    try {
+      const result = await (await handleAddKey(put({ key: KEY, name: "Mine", address: "https://llm.example.com/v1" }), learner, "custom", {
+        db: temp.db,
+        secret,
+        resolver: async () => ["93.184.216.34"],
+        fetcher: async () => { calls += 1; throw new TypeError("mock network outage"); },
+      })).json();
+      expect(result).toEqual({ ok: false, message: "This provider is unreachable right now." });
+      expect(calls).toBe(1);
+      expect(readProviderKey(learner.id, "custom", { db: temp.db, secret })).toBeNull();
+    } finally { temp.cleanup(); }
+  });
+
   it("blocks custom provider connections when DNS resolves any private address", async () => {
     const resolved: string[] = [];
     const fetcher = createPinnedCustomFetcher(async (host) => {
@@ -195,26 +221,25 @@ describe("custom address", () => {
     } finally { temp.cleanup(); }
   });
 
-  it("sends each fixed provider's key only to its own address", async () => {
+  it("sends each fixed provider's key only to its own model adapter", async () => {
     const temp = createTempDb();
     const learner = createByokSession({ db: temp.db }).learner;
-    const seen = new Map<string, string>();
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
     try {
       for (const provider of SCREEN_PROVIDERS) {
-        await handleAddKey(put({ key: KEY }), learner, provider.id, {
+        const key = provider.id === "openrouter" ? `sk-or-v1-${"r".repeat(16)}` : `fake-${provider.id}-${"z".repeat(14)}`;
+        const before = providerCall.mock.calls.length;
+        await handleAddKey(put({ key }), learner, provider.id, {
           db: temp.db, secret,
-          fetcher: async (url, init) => { seen.set(provider.id, `${url}|${new Headers(init.headers).get("authorization")}`); return new Response("{}"); },
         });
+        const calls = providerCall.mock.calls.slice(before);
+        expect(calls.length, provider.id).toBeGreaterThan(0);
+        for (const [url, init] of calls) {
+          expect(new URL(url).origin, provider.id).toBe(new URL(provider.address).origin);
+          expect(new Headers(init?.headers).get("authorization"), provider.id).toBe(`Bearer ${key}`);
+        }
       }
-      for (const provider of SCREEN_PROVIDERS) {
-        const expectedUrl = provider.id === "mistral"
-          ? "https://api.mistral.ai/v1/models"
-          : `${provider.address}${provider.testPath}`;
-        expect(seen.get(provider.id)!.split("|")[0]).toBe(expectedUrl);
-      }
-      const hosts = new Set([...seen.values()].map((v) => new URL(v.split("|")[0]!).host));
-      expect(hosts.size).toBe(new Set(SCREEN_PROVIDERS.map((p) => new URL(p.address).host)).size);
-    } finally { temp.cleanup(); }
+    } finally { providerCall.mockRestore(); temp.cleanup(); }
   });
 });
 
@@ -232,7 +257,7 @@ describe("wave 24 rework: new providers and custom transport", () => {
       for (const p of SCREEN_PROVIDERS) groups.set(p.id, new Set([...(groups.get(p.id) ?? []), p.group]));
       for (const [id, inGroups] of groups) {
         if (id === "groq") continue;
-        const added = await (await handleAddKey(put({ key: KEY }), learner, id, options)).json();
+        const added = await (await handleAddKey(put({ key: keyForProvider(id) }), learner, id, options)).json();
         expect(added, id).toMatchObject({ ok: true });
         const tasks = onlyTasks[id] ??
           [...(inGroups.has("Dictation") ? ["dictation"] : []), ...(inGroups.has("Text") ? ["writing", "practice"] : [])];

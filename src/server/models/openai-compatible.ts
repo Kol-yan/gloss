@@ -13,7 +13,8 @@ export async function openAiCompatibleChat(
   route: TextRoute,
   config: AppConfig,
 ): Promise<MetaChatResult> {
-  if (!Number.isInteger(input.maxTokens) || input.maxTokens < MIN_MAX_TOKENS) {
+  const oneTokenKeyCheck = input.jsonSchema.name === "key_check" && input.maxTokens === 1;
+  if (!Number.isInteger(input.maxTokens) || input.maxTokens < (oneTokenKeyCheck ? 1 : MIN_MAX_TOKENS)) {
     throw new RangeError("Output token budget is too small");
   }
   const descriptor = getProviderDescriptor(route.provider);
@@ -36,10 +37,14 @@ export async function openAiCompatibleChat(
   // calling service still validates the returned object. Checked Nov 21, 2026:
   // https://api-docs.deepseek.com/api/create-chat-completion/
   // https://docs.mistral.ai/inference/conversations/chat-completion
-  const messages = isDeepSeek ? [...input.messages, {
+  const messages = isDeepSeek && !oneTokenKeyCheck ? [...input.messages, {
     role: "system" as const,
     content: `Return a valid JSON object matching this JSON Schema (${input.jsonSchema.name}): ${JSON.stringify(input.jsonSchema.schema)}`,
   }] : input.messages;
+  const responseFormat = oneTokenKeyCheck ? undefined : isDeepSeek ? { type: "json_object" } : {
+    type: "json_schema",
+    json_schema: { name: input.jsonSchema.name, strict: true, schema: input.jsonSchema.schema },
+  };
   const body = {
     model: input.model,
     messages,
@@ -50,10 +55,7 @@ export async function openAiCompatibleChat(
       : !descriptor?.acceptsReasoningEffort || input.reasoningEffort === undefined
         ? {} : { reasoning_effort: input.reasoningEffort }),
     ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
-    response_format: isDeepSeek ? { type: "json_object" } : {
-      type: "json_schema",
-      json_schema: { name: input.jsonSchema.name, strict: true, schema: input.jsonSchema.schema },
-    },
+    ...(responseFormat ? { response_format: responseFormat } : {}),
     ...(isOpenRouter ? {
       provider: {
         require_parameters: true,
@@ -93,7 +95,10 @@ export async function openAiCompatibleChat(
     usagePriceForProviderModel(route.provider, input.model)) as TokenUsage | null;
   const choices = Array.isArray(envelope.choices) ? envelope.choices : [];
   const choice = isRecord(choices[0]) ? choices[0] : {};
-  if (choice.finish_reason === "length") throw new ModelOutputError("truncated", usage, response.latencyMs);
+  // The key-check caller validates its exact one-token sentinel.
+  if (choice.finish_reason === "length" && !oneTokenKeyCheck) {
+    throw new ModelOutputError("truncated", usage, response.latencyMs);
+  }
   const message = isRecord(choice.message) ? choice.message : {};
   const content = readContent(message.content);
   if (!content) throw new ModelOutputError("empty_content", usage, response.latencyMs);

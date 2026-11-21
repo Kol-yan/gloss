@@ -5,11 +5,22 @@ import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { AiKeyResult } from "@/shared/ai-settings";
 import { isConnectionKey } from "@/shared/provider-key";
+import { AiDisabledError, BudgetExhaustedError, QuotaExceededError } from "../errors";
+import {
+  ModelHttpError, ModelNotConfiguredError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
+} from "./errors";
 import { getProviderDescriptor } from "./catalog";
 import { screenProviderTestPath } from "./screen-providers";
 
 export const KEY_FAILED_MESSAGE = "That key did not work.";
-export const KEY_UNCHECKED_MESSAGE = "Could not check the key right now. Try again.";
+export const KEY_UNCHECKED_MESSAGE = "The provider could not complete the check right now.";
+export const KEY_MODEL_ACCESS_MESSAGE = "This key cannot access the model.";
+export const KEY_CREDIT_MESSAGE = "This provider has no credit available.";
+export const KEY_PROVIDER_UNREACHABLE_MESSAGE = "This provider is unreachable right now.";
+export const KEY_NO_MODEL_MESSAGE = "This provider has no model Gloss can test.";
+export const KEY_BYOK_REQUIRED_MESSAGE = "Switch to your provider keys to test this key.";
+export const KEY_BUDGET_MESSAGE = "The Gloss model check is currently out of budget.";
+export const KEY_AI_DISABLED_MESSAGE = "AI checks are turned off right now.";
 const TEST_TIMEOUT_MS = 10_000;
 const MAX_CUSTOM_MODELS = 8;
 
@@ -128,6 +139,24 @@ export interface TestOutcome {
   models?: string[];
 }
 
+// Provider response bodies are intentionally absent from the UI. Stable HTTP
+// classes give the person a short reason without exposing upstream details.
+export function keyCheckFailureMessage(error: unknown): string {
+  if (error instanceof ModelQuotaError || (error instanceof ModelHttpError && error.status === 402)) {
+    return KEY_CREDIT_MESSAGE;
+  }
+  if (error instanceof ModelHttpError && error.status === 503) return KEY_PROVIDER_UNREACHABLE_MESSAGE;
+  if (error instanceof ModelHttpError && error.status === 401) return KEY_FAILED_MESSAGE;
+  if (error instanceof ModelHttpError && (error.status === 403 || error.status === 404)) {
+    return KEY_MODEL_ACCESS_MESSAGE;
+  }
+  if (error instanceof ModelUnavailableError || error instanceof ModelNotConfiguredError) return KEY_MODEL_ACCESS_MESSAGE;
+  if (error instanceof ModelTimeoutError) return KEY_PROVIDER_UNREACHABLE_MESSAGE;
+  if (error instanceof AiDisabledError) return KEY_AI_DISABLED_MESSAGE;
+  if (error instanceof BudgetExhaustedError || error instanceof QuotaExceededError) return KEY_BUDGET_MESSAGE;
+  return KEY_UNCHECKED_MESSAGE;
+}
+
 function modelIds(body: unknown): string[] {
   const list = (body as { data?: unknown })?.data;
   if (!Array.isArray(list)) return [];
@@ -168,10 +197,12 @@ export async function testProviderKeyDetailed(provider: string, key: string, opt
       try { models = modelIds(await response.json()); } catch { models = []; }
       return { ok: true, models };
     }
-    if (response.status === 401 || response.status === 403) return { ok: false, message: KEY_FAILED_MESSAGE };
+    if (response.status === 401) return { ok: false, message: KEY_FAILED_MESSAGE };
+    if (response.status === 403 || response.status === 404) return { ok: false, message: KEY_MODEL_ACCESS_MESSAGE };
+    if (response.status === 402) return { ok: false, message: KEY_CREDIT_MESSAGE };
     return { ok: false, message: KEY_UNCHECKED_MESSAGE };
   } catch {
-    return { ok: false, message: KEY_UNCHECKED_MESSAGE };
+    return { ok: false, message: KEY_PROVIDER_UNREACHABLE_MESSAGE };
   }
 }
 
