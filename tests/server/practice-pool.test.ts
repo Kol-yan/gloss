@@ -26,8 +26,12 @@ afterEach(() => { vi.useRealTimers(); });
 
 function bundle(prefix = "first") {
   const make = (rung: number, sentence: string, prompt: string, options: string[] | null, answer: string) => ({
-    rung, sentence, prompt, options, answer, hint: "Think about the situation.",
+    rung,
+    sentence: rung === 4 ? `You can ___ for a later day, as in example ${sentence.length}.` : sentence,
+    context: rung === 4 ? sentence : "",
+    prompt, options, answer, hint: "Think about the situation.",
     acceptedAnswers: rung === 4 ? [answer] : null,
+    fillAnswers: rung === 4 ? [answer] : null,
     example: `A friend said they would ${TARGET} after work.`,
   });
   return { wordData: {
@@ -84,8 +88,12 @@ function installResponse(payload: unknown) {
 
 function starterBundle(target: string, meaning: string) {
   const make = (rung: number, sentence: string, prompt: string, options: string[] | null, answer: string) => ({
-    rung, sentence, prompt, options, answer, hint: "Think about the context.",
+    rung,
+    sentence: rung === 4 ? `You can ___ and arrange another date, in example ${sentence.length}.` : sentence,
+    context: rung === 4 ? sentence : "",
+    prompt, options, answer, hint: "Think about the context.",
     acceptedAnswers: rung === 4 ? [answer] : null,
+    fillAnswers: rung === 4 ? [answer] : null,
     example: `This sentence shows ${target} in a clear context for practice.`,
   });
   return { wordData: {
@@ -143,6 +151,146 @@ describe("practice exercise pool", () => {
         exercise,
       }, { db: state.db, now: AT, config: { ...state.config, modelMock: true } })).resolves.toBe(true);
     } finally { state.cleanup(); }
+  });
+
+  it("validates the real fill and typed-answer fixtures and rejects the ready/fine ambiguity", async () => {
+    const state = setup();
+    const config = { ...state.config, modelMock: true };
+    const fixtures = [
+      {
+        target: "meet up", taskType: "context_recall", sentence: "You suggest a casual meetup after work.",
+        prompt: "Type the phrase that describes this plan.", acceptedAnswers: ["meet up", "get together"],
+        answer: "meet up", example: "We can meet up after work.", expected: true,
+      },
+      {
+        target: "hard time", taskType: "collocation_fill", sentence: "He had a hard ___ finishing the report.",
+        prompt: "Complete the phrase.", acceptedAnswers: ["time"], answer: "time",
+        example: "He had a hard time finishing the report.", expected: true,
+      },
+      {
+        target: "remotely", taskType: "example_completion", sentence: "The designer can work ___ from home.",
+        prompt: "Complete the sentence.", acceptedAnswers: ["remotely"], answer: "remotely",
+        example: "The designer can work remotely from home.", expected: true,
+      },
+      {
+        target: "ready", taskType: "collocation_fill",
+        sentence: `It's ___ for the client to review. ${MOCK_AMBIGUITY_MARKER}`,
+        prompt: "Complete the sentence.", acceptedAnswers: ["ready", "fine"], answer: "ready",
+        example: "It's ready for the client to review.", expected: false,
+      },
+    ] as const;
+    try {
+      for (const fixture of fixtures) {
+        const exercise = {
+          id: newId(), expressionId: state.expressionId, rung: 4 as const,
+          sentence: fixture.sentence, prompt: fixture.prompt, options: null,
+          acceptedAnswers: [...fixture.acceptedAnswers], answer: fixture.answer,
+          hint: "A concise clue.", example: fixture.example, taskType: fixture.taskType,
+        };
+        await expect(practiceExercisePassesQuality({
+          learnerId: state.learnerId,
+          target: fixture.target,
+          meaning: "a concise English definition",
+          exercise,
+          taskType: fixture.taskType,
+        }, { db: state.db, now: AT, config })).resolves.toBe(fixture.expected);
+      }
+    } finally { state.cleanup(); }
+  });
+
+  it("rejects an example sentence offered as a definition and a definition with two fitting choices", async () => {
+    const state = setup();
+    const config = { ...state.config, modelMock: true };
+    const base = {
+      id: newId(), expressionId: state.expressionId, rung: 2 as const,
+      sentence: "The instructions were so vague that nobody could understand them.",
+      prompt: "Choose the expression that matches this definition.",
+      options: [TARGET, "make a reservation", "take a shortcut", "keep in touch"],
+      answer: TARGET, hint: "A concise clue.", example: `They decided to ${TARGET} after work.`,
+      taskType: "definition_match", qualityDefinition: "The instructions were so vague that nobody could understand them.",
+    };
+    try {
+      await expect(practiceExercisePassesQuality({
+        learnerId: state.learnerId, target: TARGET, meaning: MEANING, exercise: base,
+        taskType: "definition_match",
+      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+
+      const ambiguous = {
+        ...base,
+        sentence: `A plan is postponed until a later date. ${MOCK_AMBIGUITY_MARKER}`,
+        qualityDefinition: "A plan is postponed until a later date.",
+      };
+      await expect(practiceExercisePassesQuality({
+        learnerId: state.learnerId, target: TARGET, meaning: MEANING, exercise: ambiguous,
+        taskType: "definition_match",
+      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+    } finally { state.cleanup(); }
+  });
+
+  it.each([
+    ["placeholder", ["the answer (verb) + the answer (noun)"], "Try a useful clue."],
+    ["loss morphology error", ["loss: noun formed from the verb lose + -s suffix"], "Try a useful clue."],
+    ["owe morphology error", ["owe: past tense owes, owed"], "Try a useful clue."],
+    ["grammar error", ["Employees were encouraged work from home."], "Try a useful clue."],
+    ["repeated question", ["What does the expression mean in this situation?"], "What does the expression mean in this situation?"],
+    ["short repeated question", ["Common phrases: run an"], "run an"],
+  ])("rejects a %s hint before storing the exercise", async (_name, hintSteps, prompt) => {
+    const state = setup();
+    const config = { ...state.config, modelMock: true };
+    try {
+      await expect(practiceExercisePassesQuality({
+        learnerId: state.learnerId,
+        target: "resolve",
+        meaning: "find a solution to a problem",
+        taskType: "use_in_sentence",
+        exercise: {
+          id: newId(), expressionId: state.expressionId, rung: 4,
+          sentence: "A learner describes a useful action.", prompt,
+          options: null, acceptedAnswers: null, answer: "resolve", hint: "", example: "They resolved it today.",
+          hintSteps,
+        },
+      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+    } finally { state.cleanup(); }
+  });
+
+  it("rejects the ungrammatical work-from-home completion and card example", async () => {
+    const state = setup();
+    const config = { ...state.config, modelMock: true };
+    try {
+      await expect(practiceExercisePassesQuality({
+        learnerId: state.learnerId,
+        target: "work from home",
+        meaning: "do your job at home",
+        taskType: "example_completion",
+        exercise: {
+          id: newId(), expressionId: state.expressionId, rung: 4,
+          sentence: "Employees were encouraged ___ to improve retention.",
+          prompt: "Complete the sentence with a phrase that fits.",
+          options: null, acceptedAnswers: ["work from home"], answer: "work from home",
+          hint: "Try the phrase.", example: "Employees were encouraged work from home to improve retention.",
+        },
+      }, { db: state.db, now: AT, config })).resolves.toBe(false);
+    } finally { state.cleanup(); }
+  });
+
+  it("prints accepted-answer coverage for 200 simulated type-the-word tasks", () => {
+    const tasks = [] as Array<{ acceptedAnswers: string[] | null }>;
+    for (let batch = 0; batch < 100; batch += 1) {
+      const generated = bundle(`coverage-${batch}`);
+      generated.exercises[6] = {
+        ...generated.exercises[6], acceptedAnswers: batch % 4 === 0 ? [TARGET, "put it off"] : [TARGET],
+      };
+      const parsed = parseBundle(JSON.stringify(generated), TARGET, MEANING, new Set());
+      expect(parsed).not.toBeNull();
+      for (const exercise of parsed!.exercises.filter((item) => item.rung === 4)) {
+        tasks.push({ acceptedAnswers: exercise.acceptedAnswers ?? null });
+      }
+    }
+    expect(tasks).toHaveLength(200);
+    const multiple = tasks.filter((task) => (task.acceptedAnswers?.length ?? 0) > 1).length;
+    const share = multiple / tasks.length;
+    console.info(`Task T simulation: ${tasks.length} type-the-word tasks; ${multiple} (${(share * 100).toFixed(1)}%) have multiple accepted answers.`);
+    expect(share).toBeGreaterThan(0);
   });
 
   it("shuffles the mock provider's first-position answer across four positions", async () => {
