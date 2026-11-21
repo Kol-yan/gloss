@@ -62,6 +62,13 @@ struct ChangeObservation {
     after: String,
     changed_range: (usize, usize),
     program: ProgramKind,
+    event_time: UtcEventTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UtcEventTime {
+    day: String,
+    occurred_at: String,
 }
 
 static OBSERVATIONS: LazyLock<Mutex<HashMap<u64, ChangeObservation>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -102,6 +109,7 @@ pub fn suppress_program_write(token: u64) {
 /// Called only after an Accessibility value change in an enabled app.
 pub fn observe_text_change(token: u64, before: &str, after: &str, program_name: &str, disabled_programs: &[String]) {
     let now = Instant::now();
+    let event_time = utc_event_time(SystemTime::now());
     let suppressed = {
         let mut writes = lock(&SUPPRESSED_WRITES);
         match writes.remove(&token) {
@@ -135,6 +143,7 @@ pub fn observe_text_change(token: u64, before: &str, after: &str, program_name: 
             after,
             changed_range: (inserted_start, inserted_end),
             program: program_kind(program_name),
+            event_time,
         },
     );
 }
@@ -158,7 +167,7 @@ pub fn complete_local_check(app: &AppHandle, token: u64, text: &str, suggestions
         suggestions,
         &words,
         observation.program,
-        utc_day(),
+        &observation.event_time,
     );
     send_events(app, events);
 }
@@ -170,7 +179,8 @@ pub fn record_assisted(app: &AppHandle, replacements: &[String], program_name: &
         refresh_words(app);
         return;
     };
-    let events = events_for_assisted(replacements, &words, program_kind(program_name), utc_day());
+    let event_time = utc_event_time(SystemTime::now());
+    let events = events_for_assisted(replacements, &words, program_kind(program_name), &event_time);
     send_events(app, events);
 }
 
@@ -227,7 +237,7 @@ fn events_for_change(
     suggestions: &[Suggestion],
     words: &[OwnWord],
     program: ProgramKind,
-    day: String,
+    event_time: &UtcEventTime,
 ) -> Vec<WritingEvent> {
     let Some((start, end, inserted)) = changed_text(before, after) else {
         return Vec::new();
@@ -267,7 +277,13 @@ fn events_for_change(
         } else {
             WritingEventKind::IndependentWriting
         };
-        events.push(WritingEvent { word_id: word_id.clone(), kind, day: day.clone(), program_kind: program });
+        events.push(WritingEvent {
+            word_id: word_id.clone(),
+            kind,
+            day: event_time.day.clone(),
+            occurred_at: event_time.occurred_at.clone(),
+            program_kind: program,
+        });
     }
     events.sort_by(|left, right| left.word_id.cmp(&right.word_id));
     events
@@ -277,7 +293,7 @@ fn events_for_assisted(
     replacements: &[String],
     words: &[OwnWord],
     program: ProgramKind,
-    day: String,
+    event_time: &UtcEventTime,
 ) -> Vec<WritingEvent> {
     let mut ids = HashSet::new();
     for replacement in replacements {
@@ -290,7 +306,8 @@ fn events_for_assisted(
         .map(|word_id| WritingEvent {
             word_id,
             kind: WritingEventKind::AssistedUse,
-            day: day.clone(),
+            day: event_time.day.clone(),
+            occurred_at: event_time.occurred_at.clone(),
             program_kind: program,
         })
         .collect();
@@ -669,8 +686,21 @@ fn matched_word_ids(text: &str, words: &[OwnWord]) -> HashSet<String> {
     matches
 }
 
-fn utc_day() -> String {
-    let days = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64 / 86_400;
+fn utc_event_time(at: SystemTime) -> UtcEventTime {
+    let elapsed = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let seconds = elapsed.as_secs();
+    let day = utc_day_from_epoch_days((seconds / 86_400) as i64);
+    let seconds_of_day = seconds % 86_400;
+    let hour = seconds_of_day / 3_600;
+    let minute = (seconds_of_day % 3_600) / 60;
+    let second = seconds_of_day % 60;
+    UtcEventTime {
+        day: day.clone(),
+        occurred_at: format!("{day}T{hour:02}:{minute:02}:{second:02}.{:03}Z", elapsed.subsec_millis()),
+    }
+}
+
+fn utc_day_from_epoch_days(days: i64) -> String {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let day_of_era = z - era * 146_097;
@@ -692,6 +722,10 @@ mod tests {
         OwnWord { id: id.to_owned(), text: text.to_owned() }
     }
 
+    fn test_event_time(day: &str) -> UtcEventTime {
+        UtcEventTime { day: day.into(), occurred_at: format!("{day}T08:00:00.123Z") }
+    }
+
     fn suggestion(id: &str, start: usize, end: usize, original: &str, replacement: &str) -> Suggestion {
         Suggestion {
             id: id.into(),
@@ -711,6 +745,7 @@ mod tests {
     #[test]
     fn records_typed_accepted_and_mistaken_words_as_identity_only_events() {
         let words = [own_word("delay-id", "delay"), own_word("receive-id", "receive")];
+        let event_time = test_event_time("2026-11-19");
         assert!(matched_word_ids("We delaye", &words).is_empty(), "partial tokens are not evidence");
         let typed_before = "We have delaye the meeting";
         let typed_after = "We have delayed the meeting";
@@ -722,7 +757,7 @@ mod tests {
             &[],
             &words,
             ProgramKind::Documents,
-            "2026-11-19".into(),
+            &event_time,
         );
         assert!(
             written
@@ -730,13 +765,14 @@ mod tests {
                 .any(|event| event.word_id == "delay-id" && event.kind == WritingEventKind::IndependentWriting)
         );
 
-        let accepted = events_for_assisted(&["receive it".into()], &words, ProgramKind::Mail, "2026-11-19".into());
+        let accepted = events_for_assisted(&["receive it".into()], &words, ProgramKind::Mail, &event_time);
         assert_eq!(
             accepted,
             vec![WritingEvent {
                 word_id: "receive-id".into(),
                 kind: WritingEventKind::AssistedUse,
                 day: "2026-11-19".into(),
+                occurred_at: "2026-11-19T08:00:00.123Z".into(),
                 program_kind: ProgramKind::Mail,
             }]
         );
@@ -751,7 +787,7 @@ mod tests {
             &[suggestion("spell", 7, 15, "reiceive", "receive")],
             &words,
             ProgramKind::Chat,
-            "2026-11-19".into(),
+            &event_time,
         );
         assert_eq!(
             wrong,
@@ -759,10 +795,12 @@ mod tests {
                 word_id: "receive-id".into(),
                 kind: WritingEventKind::OwnWordWrong,
                 day: "2026-11-19".into(),
+                occurred_at: "2026-11-19T08:00:00.123Z".into(),
                 program_kind: ProgramKind::Chat,
             }]
         );
         let serialized = serde_json::to_string(&[written, accepted, wrong]).unwrap();
+        assert!(serialized.contains("\"occurredAt\":\"2026-11-19T08:00:00.123Z\""));
         assert!(!serialized.contains("We delayed the plan"));
         assert!(!serialized.contains("I will reiceive"));
     }
@@ -771,16 +809,14 @@ mod tests {
     fn a_large_paste_non_english_text_and_gloss_write_are_never_independent_writing() {
         let word = own_word("delay-id", "delay");
         let words = [word];
+        let event_time = test_event_time("2026-11-19");
         let pasted = "delay was pasted into this field";
         let paste = changed_text("", pasted).unwrap();
         assert!(paste.2.encode_utf16().count() > PASTE_THRESHOLD_UTF16);
         assert!(
-            events_for_change("", pasted, (paste.0, paste.1), &[], &words, ProgramKind::Other, "2026-11-19".into())
-                .is_empty()
+            events_for_change("", pasted, (paste.0, paste.1), &[], &words, ProgramKind::Other, &event_time).is_empty()
         );
-        assert!(
-            events_for_change("", "délais", (0, 6), &[], &words, ProgramKind::Other, "2026-11-19".into()).is_empty()
-        );
+        assert!(events_for_change("", "délais", (0, 6), &[], &words, ProgramKind::Other, &event_time).is_empty());
 
         let hotel = [own_word("hotel-id", "hotel")];
         let spanish_before = "Vamos al hote";
@@ -794,7 +830,7 @@ mod tests {
                 &[],
                 &hotel,
                 ProgramKind::Documents,
-                "2026-11-19".into(),
+                &event_time,
             )
             .is_empty()
         );
@@ -811,7 +847,7 @@ mod tests {
                 &[],
                 &hotel,
                 ProgramKind::Documents,
-                "2026-11-19".into(),
+                &event_time,
             )
             .is_empty()
         );
@@ -829,12 +865,13 @@ mod tests {
                 &[],
                 &hotel,
                 ProgramKind::Documents,
-                "2026-11-19".into(),
+                &event_time,
             ),
             vec![WritingEvent {
                 word_id: "hotel-id".into(),
                 kind: WritingEventKind::IndependentWriting,
                 day: "2026-11-19".into(),
+                occurred_at: "2026-11-19T08:00:00.123Z".into(),
                 program_kind: ProgramKind::Documents,
             }]
         );
@@ -861,8 +898,9 @@ mod tests {
     #[test]
     fn accepted_suggestions_match_only_the_replacement_and_map_program_kinds() {
         let words = [own_word("delay-id", "delay"), own_word("meeting-id", "meeting")];
+        let event_time = test_event_time("2026-11-19");
         let events =
-            events_for_assisted(&["delay after the meeting".into()], &words, ProgramKind::Browser, "2026-11-19".into());
+            events_for_assisted(&["delay after the meeting".into()], &words, ProgramKind::Browser, &event_time);
         assert_eq!(events.len(), 2);
         assert!(events.iter().all(|event| event.kind == WritingEventKind::AssistedUse));
         assert_eq!(program_kind("Apple Mail"), ProgramKind::Mail);
@@ -882,10 +920,11 @@ mod tests {
     }
 
     #[test]
-    fn day_conversion_returns_a_canonical_utc_day() {
-        let day = utc_day();
-        assert_eq!(day.len(), 10);
-        assert_eq!(day.chars().nth(4), Some('-'));
-        assert_eq!(day.chars().nth(7), Some('-'));
+    fn timestamp_conversion_returns_a_millisecond_utc_instant_and_matching_day() {
+        let at = UNIX_EPOCH + Duration::from_millis(8 * 60 * 60 * 1_000 + 123);
+        let event_time = utc_event_time(at);
+        assert_eq!(event_time.day, "1970-01-01");
+        assert_eq!(event_time.occurred_at, "1970-01-01T08:00:00.123Z");
+        assert_eq!(&event_time.occurred_at[..10], event_time.day);
     }
 }

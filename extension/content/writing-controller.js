@@ -33,8 +33,9 @@
   let enabled = false;
   let listening = false;
   const SETUP_PROMPT = Object.freeze({
-    line: "Add an API key to get AI suggestions",
-    note: "It takes a minute in gloss Settings.",
+    line: "AI needs gloss for Mac.",
+    link: "Get it",
+    url: "https://gloss.li",
     action: "Open Settings",
   });
   let sender = async () => EMPTY();
@@ -304,6 +305,7 @@
       analysisQueueRunning: false,
       analysisQueueRequested: false,
       learningTried: new Set(),
+      learningQuotaDay: null,
       remoteLearningCount: 0,
       learningGeneration: 0,
       evidenceTried: new Set(),
@@ -598,7 +600,12 @@
       const match = byId.get(id);
       if (!match) continue;
       const rects = Geometry.measure(state.field, state.snapshot, { start: match.start, end: match.end });
-      for (const rect of rects) marks.push({ rect, today: current.words.some((word) => word.id === id) });
+      const followingOffset = state.text.slice(match.end).search(/\S/u);
+      const nextRect = followingOffset < 0 ? null : Geometry.measure(state.field, state.snapshot, {
+        start: match.end + followingOffset,
+        end: match.end + followingOffset + 1,
+      })[0] ?? null;
+      for (const rect of rects) marks.push({ rect, nextRect, today: current.words.some((word) => word.id === id) });
     }
     return marks;
   }
@@ -698,6 +705,56 @@
     return { start, text: text.slice(start, start + MAX_LOCAL_LENGTH) };
   }
 
+  // Common suffix forms are not safe to assume they are present-tense verbs.
+  const UNSAFE_THIRD_PERSON_FORMS = new Set([
+    "afterwards", "always", "backwards", "besides", "forwards", "hers", "indoors", "inwards",
+    "its", "nowadays", "ours", "outdoors", "outwards", "perhaps", "series", "sideways",
+    "sometimes", "theirs", "this", "thus", "towards", "unless", "upwards", "was", "yours", "yes",
+  ]);
+
+  function thirdPersonBaseForm(word) {
+    const lower = word.toLocaleLowerCase("en");
+    if (UNSAFE_THIRD_PERSON_FORMS.has(lower)) return null;
+    const irregular = { dies: "die", has: "have", is: "be", lies: "lie", ties: "tie" };
+    if (irregular[lower]) return irregular[lower];
+    if (/[^aeiou]ies$/u.test(lower)) return `${lower.slice(0, -3)}y`;
+    if (/(?:ches|shes|sses|xes|zes|oes)$/u.test(lower)) return lower.slice(0, -2);
+    if (/^[a-z]{2,}s$/u.test(lower) && !/(?:ss|us|is)$/u.test(lower)) return lower.slice(0, -1);
+    return null;
+  }
+
+  // Harper flags "don't" here but does not also inflect the verb after it.
+  // Extend that local finding only when the third-person subject and a regular
+  // present-tense verb form make the complete correction unambiguous.
+  function completeThirdPersonNegativePair(text, suggestion) {
+    if (!/^(?:don't|do not)$/iu.test(suggestion.original)
+      || !/^(?:doesn't|does not)$/iu.test(suggestion.replacement.trim())
+      || text.slice(suggestion.start, suggestion.end) !== suggestion.original
+      || !/(?:^|[^A-Za-z])(?:he|she|it)\s+$/iu.test(text.slice(0, suggestion.start))) return suggestion;
+    const following = /^\s+([A-Za-z]+)\b/u.exec(text.slice(suggestion.end));
+    if (!following) return suggestion;
+    const base = thirdPersonBaseForm(following[1]);
+    if (!base) return suggestion;
+    const wordStart = suggestion.end + following[0].length - following[1].length;
+    const wordEnd = wordStart + following[1].length;
+    const preservedBase = following[1] === following[1].toLocaleUpperCase("en")
+      ? base.toLocaleUpperCase("en")
+      : /^\p{Lu}/u.test(following[1])
+        ? `${base[0].toLocaleUpperCase("en")}${base.slice(1)}`
+        : base;
+    const spacing = text.slice(suggestion.end, wordStart);
+    const paired = {
+      ...suggestion,
+      end: wordEnd,
+      original: text.slice(suggestion.start, wordEnd),
+      replacement: `${suggestion.replacement}${spacing}${preservedBase}`,
+      reason: `Use ${suggestion.replacement} with the base form of the verb.`,
+      meaningChange: false,
+    };
+    delete paired.candidates;
+    return paired;
+  }
+
   async function runLocal(state) {
     if (!fieldStillValid(state)) return;
     const snapshot = readCurrent(state);
@@ -728,12 +785,15 @@
       const suggestions = answer.suggestions
         .filter((suggestion) => Number.isInteger(suggestion.start) && Number.isInteger(suggestion.end)
           && suggestion.start >= 0 && suggestion.end >= suggestion.start && suggestion.end <= slice.text.length)
-        .map((suggestion) => ({
-          ...suggestion,
-          source: "local",
-          start: suggestion.start + slice.start,
-          end: suggestion.end + slice.start,
-        }));
+        .map((suggestion) => {
+          const completed = completeThirdPersonNegativePair(slice.text, suggestion);
+          return {
+            ...completed,
+            source: "local",
+            start: completed.start + slice.start,
+            end: completed.end + slice.start,
+          };
+        });
       state.doc = G.editorReducer(state.doc, {
         type: "receive", source: "local", forText: capturedText, suggestions,
       });
@@ -847,6 +907,7 @@
       state.personalKey = key;
       state.personalStatus = nextIdentity ? "ready" : "signed_out";
       state.learningStatus = "idle";
+      state.learningQuotaDay = null;
       state.doc = G.createDoc(state.text, locals);
     }
     requestRender();
@@ -1067,7 +1128,8 @@
     }
     if (!isLearningViewActive(state)) return;
     const viewGeneration = ++state.learningGeneration;
-    state.learningStatus = "pending";
+    const initialQuotaDay = new Date().toISOString().slice(0, 10);
+    state.learningStatus = state.learningQuotaDay === initialQuotaDay ? "quota" : "pending";
     requestRender();
     const expected = await refreshIdentity(state);
     if (!learningViewStillActive(state, viewGeneration)) return;
@@ -1080,10 +1142,18 @@
     if (!learningViewStillActive(state, viewGeneration)) return;
     const expectedKey = identityKey(expected);
     const identityEpochAtStart = identityGeneration;
+    const quotaDay = new Date().toISOString().slice(0, 10);
+    const quotaWasKnown = state.learningQuotaDay === quotaDay;
+    if (state.learningQuotaDay && !quotaWasKnown) {
+      state.learningQuotaDay = null;
+      state.learningTried.clear();
+    }
+    state.learningStatus = quotaWasKnown ? "quota" : "pending";
+    requestRender();
     const snapshot = readCurrent(state);
     if (!snapshot) return;
     if (state.remoteLearningCount >= MAX_LEARNING_SUGGESTIONS) {
-      state.learningStatus = "ready";
+      state.learningStatus = quotaWasKnown ? "quota" : "ready";
       requestRender();
       return;
     }
@@ -1091,6 +1161,8 @@
     const sentences = eligibleEvidenceSentences(state).filter((sentence) => sentence.text.length <= MAX_SENTENCE_LENGTH
       && hasFullyTypedToken(state.text, sentence, typedOnly));
     let anyFailure = false;
+    let quotaExhausted = false;
+    let quotaRefreshed = false;
     let anyRequest = false;
     for (const sentence of sentences) {
       if (!learningViewStillActive(state, viewGeneration)) return;
@@ -1111,9 +1183,14 @@
       if (!answer?.ok || !responseIdentityMatches(answer, expected) || !Array.isArray(answer.suggestions)
         || typeof answer.contextToken !== "string" || !answer.contextToken
         || typeof answer.textHash !== "string") {
+        if (answer?.error === "quota") {
+          quotaExhausted = true;
+          break;
+        }
         anyFailure = true;
         continue;
       }
+      quotaRefreshed = true;
       const remaining = Math.max(0, MAX_LEARNING_SUGGESTIONS - state.remoteLearningCount);
       const eligible = answer.suggestions.filter((suggestion) => Number.isInteger(suggestion.start)
         && Number.isInteger(suggestion.end) && suggestion.start >= 0 && suggestion.end > suggestion.start
@@ -1141,7 +1218,12 @@
     }
     if (!learningViewStillActive(state, viewGeneration) || !sameIdentity(identity, expected)
       || identityEpochAtStart !== identityGeneration) return;
-    state.learningStatus = anyFailure ? "failed" : anyRequest ? "ready" : state.expressions.length ? "ready" : "idle";
+    const currentQuotaDay = new Date().toISOString().slice(0, 10);
+    if (quotaExhausted) state.learningQuotaDay = currentQuotaDay;
+    else if (quotaRefreshed || state.learningQuotaDay !== currentQuotaDay) state.learningQuotaDay = null;
+    const quotaStillKnown = state.learningQuotaDay === currentQuotaDay;
+    state.learningStatus = quotaStillKnown ? "quota"
+      : anyFailure ? "failed" : anyRequest ? "ready" : state.expressions.length ? "ready" : "idle";
     refreshLearningMatches(state);
     requestRender();
   }
@@ -1217,8 +1299,13 @@
       status = "This AI check could not finish; try again or review your gloss server settings.";
       statusAction = "Try AI check again";
       retryFlag = failedFlag;
-    } else if (tab === "learning" && state.learningStatus === "pending") status = "Looking for matches in changed sentences…";
-    else if (tab === "learning" && state.learningStatus === "failed") {
+    } else if (tab === "learning" && state.learningStatus === "pending") {
+      status = "Looking for matches in changed sentences…";
+    } else if (tab === "learning" && state.learningStatus === "quota") {
+      status = "Today's AI checks are used up; open gloss to review your account.";
+      statusAction = "Open gloss";
+      statusActionTarget = "app";
+    } else if (tab === "learning" && state.learningStatus === "failed") {
       status = "Your gloss server could not load Learning suggestions; check its address in extension settings.";
       statusAction = "Open extension settings";
       statusActionTarget = "options";
@@ -1577,7 +1664,7 @@
     if (!/(?:^|\s)(?:does|doesn['\u2019]t)$/iu.test(suggestion.replacement.trim())
       && !/^(?:does|doesn['\u2019]t)$/iu.test(suggestion.replacement.trim())) return false;
     const next = /^\s*(?:not\s+)?([A-Za-z]+)/u.exec(text.slice(suggestion.end));
-    return Boolean(next) && /[a-z]{2,}(?:[^aeious]s|es|ies)$/iu.test(next[1]) && !/(?:ss|us|is)$/iu.test(next[1]);
+    return Boolean(next) && Boolean(thirdPersonBaseForm(next[1]));
   }
 
   async function replacementRaisesNewFinding(state, suggestion) {

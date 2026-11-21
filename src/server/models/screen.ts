@@ -180,13 +180,26 @@ export function settleChoices(learnerId: string, options: KeyStoreOptions = {}):
 
 export function buildUsageView(learnerId: string, now: Date = new Date(), db: DatabaseSync = getDb()): AiUsageView {
   const month = now.toISOString().slice(0, 7);
-  const totals = new Map<string, { cost: number; requests: number; unknown: boolean }>();
+  const totals = new Map<string, {
+    cost: number;
+    costUnknown: boolean;
+    requests: number;
+    priceUnknown: boolean;
+    unpricedRequests: number;
+    unpricedCountUnknown: boolean;
+  }>();
   for (const row of readDailyModelUsage(learnerId, { db })) {
     if (!row.day.startsWith(month)) continue;
-    const entry = totals.get(row.provider) ?? { cost: 0, requests: 0, unknown: false };
+    const entry = totals.get(row.provider) ?? {
+      cost: 0, costUnknown: false, requests: 0, priceUnknown: false,
+      unpricedRequests: 0, unpricedCountUnknown: false,
+    };
     entry.requests += row.requests;
-    if (row.costMicros === null) entry.unknown = true;
+    if (row.costMicros === null) entry.costUnknown = true;
     else entry.cost += row.costMicros;
+    if (row.priceStatus === "price unknown") entry.priceUnknown = true;
+    if (row.unpricedRequests === null) entry.unpricedCountUnknown = true;
+    else entry.unpricedRequests += row.unpricedRequests;
     totals.set(row.provider, entry);
   }
   return {
@@ -194,9 +207,10 @@ export function buildUsageView(learnerId: string, now: Date = new Date(), db: Da
     rows: [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([provider, entry]) => ({
       provider,
       providerName: providerName(provider),
-      costMicros: entry.unknown ? null : entry.cost,
+      costMicros: entry.costUnknown ? null : entry.cost,
       requests: entry.requests,
-      priceUnknown: entry.unknown,
+      priceUnknown: entry.priceUnknown || entry.unpricedCountUnknown || entry.unpricedRequests > 0,
+      unpricedRequests: entry.unpricedCountUnknown ? null : entry.unpricedRequests,
     })),
   };
 }

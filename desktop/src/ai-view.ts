@@ -55,6 +55,12 @@ export function renderModels(view: AiSettingsView, task: AiTask, testNote: strin
   const current = TASKS.find((item) => item.id === task)!;
   const data = view.tasks[task];
   const dictation = task === "dictation";
+  if (data.models.length === 0) {
+    return `<div class="head"><div class="htabs" role="tablist">${TASKS.map((item) =>
+      `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}</button>`).join("")}</div>
+      <div class="seg"><span class="on">API keys</span><span class="off" title="Later" aria-disabled="true">Local models</span></div></div>
+      <div class="card"><p class="sub">Add a provider key to see models.</p></div>`;
+  }
   const selectedKey = data.selected ? `${data.selected.provider}|${data.selected.model}` : "";
   const rows = data.models.map((model) =>
     modelRow(task, model, `${model.provider}|${model.model}` === selectedKey)).join("");
@@ -127,6 +133,11 @@ export interface AddKeyState {
   provider: string;
   error: string | null;
   busy: boolean;
+  key?: string;
+}
+
+export function failedAddKeyState(state: AddKeyState, key: string, error: string): AddKeyState {
+  return { ...state, key, error, busy: false };
 }
 
 const PLACEHOLDERS: Record<string, string> = { groq: "gsk_…", openrouter: "sk-or-…" };
@@ -141,7 +152,7 @@ export function renderAddKey(provider: AiProviderView, state: AddKeyState): stri
     <form id="ai-key-form" class="stack-form">
       ${custom ? `${field("ai-name", "Name", 'name="name"')}${field("ai-address", "Address", 'name="address" inputmode="url" placeholder="https://"')}` : ""}
       <label class="f" for="ai-key">API key</label>
-      <input id="ai-key" class="mono" type="password" name="key" autocomplete="off" spellcheck="false" placeholder="${esc(PLACEHOLDERS[provider.id] ?? "Paste the key")}" />
+      <input id="ai-key" class="mono" type="password" name="key" autocomplete="off" spellcheck="false" value="${esc(state.key ?? "")}" placeholder="${esc(PLACEHOLDERS[provider.id] ?? "Paste the key")}" />
       <p class="error" role="alert" id="ai-key-error">${state.error ? esc(state.error) : ""}</p>
       <div class="popfoot">${provider.keyPage
       ? `<button type="button" class="link" data-action="open-key-page" data-page="${esc(provider.keyPage)}">Get a key on ${esc(provider.keyPage.split("/")[0]!)} ↗</button>` : "<span></span>"}
@@ -213,9 +224,18 @@ export function formatSpent(costMicros: number): string {
 }
 
 export function renderUsage(view: AiUsageView): string {
-  const rows = view.rows.map((row) => `<div class="row urow"><div class="mi">${logo(row.provider)}<span class="mname">${esc(row.providerName)}</span></div>
-    <span class="amount">${row.priceUnknown || row.costMicros === null ? "price unknown" : formatSpent(row.costMicros)}</span>
-    <span class="amount muted">${row.requests.toLocaleString("en-US")}</span></div>`).join("");
+  if (view.rows.length === 0) {
+    return `<h2 class="title">Usage</h2><p class="sub">No provider spending yet.</p>`;
+  }
+  const rows = view.rows.map((row) => {
+    const knownSpend = row.costMicros === null ? "known total incomplete" : formatSpent(row.costMicros);
+    const unpriced = row.unpricedRequests === null
+      ? "Unpriced count unavailable"
+      : row.unpricedRequests > 0 ? `${row.unpricedRequests.toLocaleString("en-US")} unpriced` : "";
+    return `<div class="row urow"><div class="mi">${logo(row.provider)}<span class="mname">${esc(row.providerName)}</span></div>
+      <span class="amount">${knownSpend}${unpriced ? `<small class="usage-unpriced">${unpriced}</small>` : ""}</span>
+      <span class="amount muted">${row.requests.toLocaleString("en-US")}</span></div>`;
+  }).join("");
   return `<h2 class="title">Usage</h2><p class="sub">This month, counted from each provider’s prices.</p>
     <div class="card"><div class="thead urow"><span>Provider</span><span class="amount">Spent</span><span class="amount">Requests</span></div>${rows}</div>`;
 }

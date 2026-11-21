@@ -11,6 +11,7 @@ import { db, installApp, login, postJson, seedExpression } from "./helpers/app";
 installApp();
 const DAY = "2026-11-10";
 const FIELD_TEXT = "uniquefieldtextthatshouldneverbestored";
+const LEGACY_DAY_START = `${DAY}T00:00:00.000Z`;
 const NOON = `${DAY}T12:00:00.000Z`;
 
 afterEach(() => vi.restoreAllMocks());
@@ -22,8 +23,8 @@ async function ownWordIds(learnerId: string, texts: string[]): Promise<string[]>
   return ids;
 }
 
-function appEvent(wordId: string, kind: string, programKind = "browser", day = DAY) {
-  return { wordId, kind, day, programKind };
+function appEvent(wordId: string, kind: string, programKind = "browser", day = DAY, occurredAt?: string) {
+  return { wordId, kind, day, programKind, ...(occurredAt ? { occurredAt } : {}) };
 }
 
 function storedEvents(learnerId: string) {
@@ -40,7 +41,44 @@ describe("POST /api/expressions/writing app events", () => {
     expect((await postJson(writingRoute, { events: [appEvent("word", "independent_writing")] })).status).toBe(401);
   });
 
-  it("records all three kinds with the day, program kind and noon UTC time, without field text", async () => {
+  it("counts Mac writing at 08:00 UTC immediately in words of the day and progress", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(`${DAY}T08:00:00.000Z`));
+    try {
+      const { learner } = login();
+      const { expressionId: wordId } = seedExpression(learner.id, { text: "bottleneck" });
+      db().prepare("UPDATE expressions SET familiarity = 'known_unused' WHERE id = ?").run(wordId);
+
+      const beforeResponse = await todayRoute();
+      expect(beforeResponse.status).toBe(200);
+      const before = await beforeResponse.json();
+      expect(before.words.map((word: { id: string }) => word.id)).toContain(wordId);
+
+      const occurredAt = `${DAY}T08:00:00.000Z`;
+      const response = await postJson(writingRoute, {
+        events: [appEvent(wordId, "independent_writing", "documents", DAY, occurredAt)],
+      });
+      expect(response.status).toBe(200);
+      expect(storedEvents(learner.id).map((event) => event.created_at)).toEqual([occurredAt]);
+      expect(listLearningEvents(db(), learner.id)
+        .filter((event) => event.kind === "own_use" && event.wordId === wordId)
+        .map((event) => event.occurredAt)).toEqual([occurredAt]);
+
+      const after = await (await todayRoute()).json();
+      const progress = db().prepare(
+        "SELECT real_use_count, real_use_days FROM word_progress WHERE learner_id = ? AND expression_id = ?",
+      ).get(learner.id, wordId) as { real_use_count: number; real_use_days: number };
+      expect({
+        usedToday: after.words.find((word: { id: string }) => word.id === wordId)?.usedToday,
+        realUseCount: progress.real_use_count,
+        realUseDays: progress.real_use_days,
+      }).toEqual({ usedToday: true, realUseCount: 1, realUseDays: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("records legacy day-only events at UTC day start without field text", async () => {
     const { learner } = login();
     const [first, second] = await ownWordIds(learner.id, ["bottleneck", "reluctant"]);
     const events = [
@@ -54,9 +92,9 @@ describe("POST /api/expressions/writing app events", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ recorded: events });
     expect(storedEvents(learner.id)).toEqual([
-      { word_id: first, kind: "assisted_use", program_kind: "mail", document_id: `app:${DAY}:mail`, created_at: NOON },
-      { word_id: first, kind: "independent_writing", program_kind: "browser", document_id: `app:${DAY}:browser`, created_at: NOON },
-      { word_id: second, kind: "own_word_wrong", program_kind: "chat", document_id: `app:${DAY}:chat`, created_at: NOON },
+      { word_id: first, kind: "assisted_use", program_kind: "mail", document_id: `app:${DAY}:mail`, created_at: LEGACY_DAY_START },
+      { word_id: first, kind: "independent_writing", program_kind: "browser", document_id: `app:${DAY}:browser`, created_at: LEGACY_DAY_START },
+      { word_id: second, kind: "own_word_wrong", program_kind: "chat", document_id: `app:${DAY}:chat`, created_at: LEGACY_DAY_START },
     ]);
     const wordRows = JSON.stringify(storedEvents(learner.id));
     const journalRows = JSON.stringify(listLearningEvents(db(), learner.id));
@@ -74,6 +112,7 @@ describe("POST /api/expressions/writing app events", () => {
       { events: [appEvent(wordId, "independent_writing")], text: FIELD_TEXT },
       { events: [{ ...appEvent(wordId, "independent_writing"), kind: "written_attempt" }] },
       { events: [{ ...appEvent(wordId, "independent_writing"), day: "2026-02-30" }] },
+      { events: [{ ...appEvent(wordId, "independent_writing"), occurredAt: "2026-11-11T08:00:00.000Z" }] },
       { events: [appEvent(wordId, "independent_writing", "terminal")] },
     ];
     for (const body of badBodies) {
@@ -146,7 +185,7 @@ describe("POST /api/expressions/writing app events", () => {
     expect(assisted).toMatchObject({
       kind: "evidence",
       wordId,
-      occurredAt: NOON,
+      occurredAt: LEGACY_DAY_START,
       payload: {
         evidenceKind: "assisted_use",
         documentId: `app:${DAY}:documents`,

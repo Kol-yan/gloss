@@ -241,7 +241,7 @@ describe("learner-facing reasons", () => {
   it("uses one short sentence from the learner's current facts", () => {
     expect(reasonFor(word({ expressionId: "a", status: "ready", savedFamiliarity: "known_unused" })))
       .toBe("You know this word but have not used it on your own yet.");
-    expect(reasonFor(word({ expressionId: "a", wordCheckAnswer: "not_sure" })))
+    expect(reasonFor(word({ expressionId: "a", source: "word_check", wordCheckAnswer: "not_sure" })))
       .toBe("You were unsure about this word.");
     expect(reasonFor(word({ expressionId: "a", status: "active", realUseCount: 2 })))
       .toBe("You have used this word on your own, so a quick review is due.");
@@ -251,10 +251,14 @@ describe("learner-facing reasons", () => {
       .toBe("This word was tricky last time, so you can try it again.");
     expect(reasonFor(word({ expressionId: "a", answers: 1 })))
       .toBe("You are still learning this word, so a quick review is due.");
-    expect(reasonFor(word({ expressionId: "a", savedFamiliarity: "new" })))
-      .toBe("This word is new to you.");
-    expect(reasonFor(word({ expressionId: "a", savedFamiliarity: "used" })))
+    expect(reasonFor(word({ expressionId: "a", source: "saved", savedByUser: true, savedFamiliarity: "new" })))
+      .toBe("You saved this word to learn.");
+    expect(reasonFor(word({ expressionId: "a", source: "saved", savedByUser: true, savedFamiliarity: "used" })))
       .toBe("You said you already use this word.");
+    expect(reasonFor(word({ expressionId: "a", source: "word_check", wordCheckAnswer: "new" })))
+      .toBe("This word is new to you.");
+    expect(reasonFor(word({ expressionId: "a", source: "starter" })))
+      .toBe("This word was in your starting vocabulary set.");
     expect(reasonFor(word({ expressionId: "a", status: "hidden" }))).toBe("You hid this word for now.");
     expect(dailyReasonFor(word({ expressionId: "a", status: "active" }), true))
       .toBe("You have used this word on your own, so a quick review is due, and it stays on today's list.");

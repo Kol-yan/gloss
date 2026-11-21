@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { defaultMigrationsDir, migrate, openDatabase } from "@/server/db";
 import { newId } from "@/server/ids";
@@ -29,6 +30,7 @@ import {
 import { createTempDb, insertLearner, type TempDb } from "./helpers/db";
 
 const MIGRATION_FILE = "0027_learning_event_journal.sql";
+const DEVICE_MIGRATION_FILE = "0032_learning_journal_per_learner_identity.sql";
 const AT = "2026-11-17T09:00:00.000Z";
 const DAY = "2026-11-17";
 
@@ -57,6 +59,11 @@ function fresh(): TempDb {
 
 function settingValue(db: DatabaseSync, key: string): string {
   return (db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string }).value;
+}
+
+function learnerIdentity(db: DatabaseSync, learnerId: string): { deviceId: string; sequence: number } {
+  return db.prepare("SELECT learning_device_id AS deviceId, learning_event_sequence AS sequence FROM learners WHERE id = ?")
+    .get(learnerId) as { deviceId: string; sequence: number };
 }
 
 function journal(db: DatabaseSync): JournalRow[] {
@@ -147,14 +154,108 @@ function countByKind(rows: JournalRow[]): Record<string, number> {
 }
 
 describe("learning event journal (migration 0027)", () => {
-  it("gives each install its own random device id", () => {
+  it("gives each learner its own random device id", () => {
     const db = fresh().db;
     const other = createTempDb();
     try {
-      expect(settingValue(db, "learning_device_id")).toMatch(/^[0-9a-f]{32}$/);
-      expect(settingValue(other.db, "learning_device_id")).not.toBe(settingValue(db, "learning_device_id"));
+      const first = insertLearner(db, "pilot", "First learner");
+      const second = insertLearner(db, "pilot", "Second learner");
+      const firstOther = insertLearner(other.db, "pilot", "Other database learner");
+      expect(learnerIdentity(db, first).deviceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(learnerIdentity(db, first).deviceId).not.toBe(learnerIdentity(db, second).deviceId);
+      expect(learnerIdentity(db, first).deviceId).not.toBe(learnerIdentity(other.db, firstOther).deviceId);
     } finally {
       other.cleanup();
+    }
+  });
+
+  it("keeps a separate journal sequence for each learner in one database", () => {
+    const db = fresh().db;
+    const first = insertLearner(db, "pilot", "First learner");
+    const second = insertLearner(db, "pilot", "Second learner");
+    const firstA = appendLearningEvent(db, first, {
+      kind: "level_selected", occurredAt: AT, payload: { level: "B1" },
+    });
+    const firstB = appendLearningEvent(db, first, {
+      kind: "level_selected", occurredAt: AT, payload: { level: "B2" },
+    });
+    const secondA = appendLearningEvent(db, second, {
+      kind: "level_selected", occurredAt: AT, payload: { level: "B1" },
+    });
+    const secondB = appendLearningEvent(db, second, {
+      kind: "level_selected", occurredAt: AT, payload: { level: "B2" },
+    });
+
+    expect(firstA.deviceId).not.toBe(secondA.deviceId);
+    expect([firstA.deviceSeq, firstB.deviceSeq]).toEqual([1, 2]);
+    expect([secondA.deviceSeq, secondB.deviceSeq]).toEqual([1, 2]);
+    expect(learnerIdentity(db, first)).toMatchObject({ deviceId: firstA.deviceId, sequence: 2 });
+    expect(learnerIdentity(db, second)).toMatchObject({ deviceId: secondA.deviceId, sequence: 2 });
+
+    // Trigger-written events also use the identity of the learner that owns them.
+    addWord(db, first, "resolve");
+    addWord(db, second, "bottle");
+    const rows = journal(db);
+    for (const learnerId of [first, second]) {
+      const deviceId = learnerIdentity(db, learnerId).deviceId;
+      expect(new Set(rows.filter((row) => row.learner_id === learnerId).map((row) => row.device_id)))
+        .toEqual(new Set([deviceId]));
+    }
+  });
+
+  it("keeps the legacy journal exportable and importable after the per-learner identity migration", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "glossy-journal-device-migration-"));
+    const legacyMigrations = path.join(dir, "legacy-migrations");
+    const source = defaultMigrationsDir();
+    // Build the schema as it existed before the per-learner identity migration.
+    mkdirSync(legacyMigrations);
+    for (const file of readdirSync(source).filter((name) => Number.parseInt(name.slice(0, 4), 10) <= 31)) {
+      copyFileSync(path.join(source, file), path.join(legacyMigrations, file));
+    }
+    const db = new DatabaseSync(path.join(dir, "legacy.db"));
+    db.exec("PRAGMA foreign_keys = ON");
+    try {
+      migrate(db, legacyMigrations);
+      const first = insertLearner(db, "pilot", "First learner");
+      const second = insertLearner(db, "pilot", "Second learner");
+      const legacyDevice = settingValue(db, "learning_device_id");
+      const insert = db.prepare(`INSERT INTO learning_events
+        (event_id, learner_id, device_id, device_seq, kind, occurred_at, word_id, payload_json, replayable)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      insert.run(`${legacyDevice}:1`, first, legacyDevice, 1, "word_added", AT, "word-one",
+        JSON.stringify({ expressionId: "word-one", familiarity: "new" }), 0);
+      insert.run(`${legacyDevice}:2`, second, legacyDevice, 2, "level_selected", AT, null,
+        JSON.stringify({ level: "B1" }), 0);
+      const firstBefore = exportLearningJournal(db, first, new Date(AT));
+      const secondBefore = exportLearningJournal(db, second, new Date(AT));
+
+      expect(migrate(db, source)).toContain(DEVICE_MIGRATION_FILE);
+
+      // Existing events keep their original identity and text.
+      expect(exportLearningJournal(db, first, new Date(AT))).toEqual(firstBefore);
+      expect(exportLearningJournal(db, second, new Date(AT))).toEqual(secondBefore);
+      const rows = journal(db);
+      expect(rows.map((row) => row.device_id)).toEqual([legacyDevice, legacyDevice]);
+      expect(rows.map((row) => row.payload_json)).toEqual(
+        firstBefore.events.concat(secondBefore.events).map((event) => JSON.stringify(event.payload)),
+      );
+
+      // The old file still round-trips through disk and imports without loss.
+      const filePath = path.join(dir, "legacy-journal.json");
+      writeLearningJournalFile(filePath, firstBefore);
+      expect(readLearningJournalFile(filePath)).toEqual(firstBefore);
+      const destination = createTempDb();
+      try {
+        const destinationLearner = insertLearner(destination.db, "pilot", "Destination learner");
+        expect(importLearningJournal(destination.db, destinationLearner, firstBefore))
+          .toEqual({ imported: firstBefore.events.length, alreadyPresent: 0 });
+        expect(listLearningEvents(destination.db, destinationLearner)).toEqual(firstBefore.events);
+      } finally {
+        destination.cleanup();
+      }
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -228,8 +329,8 @@ describe("learning event journal (migration 0027)", () => {
 
   it("gives every journal event a device id, a positive sequence and an event id built from them", () => {
     const db = fresh().db;
-    exerciseTriggers(db);
-    const device = settingValue(db, "learning_device_id");
+    const ids = exerciseTriggers(db);
+    const device = learnerIdentity(db, ids.learnerId).deviceId;
     const rows = journal(db);
 
     expect(rows).toHaveLength(12);
@@ -242,7 +343,7 @@ describe("learning event journal (migration 0027)", () => {
     // Each trigger takes the next number, so the sequence has no gaps and the
     // stored counter equals the last one used.
     expect(rows.map((row) => row.device_seq)).toEqual(rows.map((_, index) => index + 1));
-    expect(settingValue(db, "learning_event_sequence")).toBe("12");
+    expect(learnerIdentity(db, ids.learnerId).sequence).toBe(12);
   });
 
   it("links every source row to the journal event it produced, on the same device and learner", () => {
@@ -286,7 +387,7 @@ describe("learning event journal (migration 0027)", () => {
   it("rejects journal rows that break the device, sequence or event id contract", () => {
     const db = fresh().db;
     const ids = exerciseTriggers(db);
-    const device = settingValue(db, "learning_device_id");
+    const device = learnerIdentity(db, ids.learnerId).deviceId;
     const before = journal(db);
     const insert = db.prepare(`INSERT INTO learning_events
       (event_id, learner_id, device_id, device_seq, kind, occurred_at, word_id, payload_json, replayable)
@@ -415,7 +516,7 @@ describe("learning event journal (migration 0027)", () => {
     const destination = createTempDb();
     try {
       const learnerId = insertLearner(destination.db, "pilot");
-      const localDevice = settingValue(destination.db, "learning_device_id");
+      const localDevice = learnerIdentity(destination.db, learnerId).deviceId;
       const localEvent = parseLearningEvent({
         eventId: `${localDevice}:50`, deviceId: localDevice, deviceSeq: 50,
         kind: "level_selected", occurredAt: AT, wordId: null, payload: { level: "B1" }, replayable: false,

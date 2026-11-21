@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { AiSettingsView, AiUsageView } from "@/shared/ai-settings";
 import {
-  formatSpent, renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS,
+  failedAddKeyState, formatSpent, renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS,
 } from "../desktop/src/ai-view";
 
 const view: AiSettingsView = {
@@ -39,8 +39,8 @@ const view: AiSettingsView = {
 const usage: AiUsageView = {
   month: "2026-11",
   rows: [
-    { provider: "groq", providerName: "Groq", costMicros: 0, requests: 1240, priceUnknown: false },
-    { provider: "openrouter", providerName: "OpenRouter", costMicros: null, requests: 3, priceUnknown: true },
+    { provider: "groq", providerName: "Groq", costMicros: 0, requests: 1240, priceUnknown: false, unpricedRequests: 0 },
+    { provider: "openrouter", providerName: "OpenRouter", costMicros: null, requests: 3, priceUnknown: true, unpricedRequests: null },
   ],
 };
 
@@ -48,7 +48,7 @@ function everyScreen(): string[] {
   return [
     ...TASKS.map((task) => renderModels(view, task.id)),
     renderProviders(view, { menu: "groq", notes: {} }),
-    renderAddKey(view.providers[1]!, { provider: "groq", error: "That key did not work.", busy: false }),
+    renderAddKey(view.providers[1]!, { provider: "groq", error: "That key did not work.", busy: false, key: "temporary-invalid-entry" }),
     renderAddKey(view.providers[4]!, { provider: "custom", error: null, busy: false }),
     renderMore(view, "Text"),
     renderUsage(usage),
@@ -92,6 +92,38 @@ describe("AI pages of the settings window", () => {
     expect(custom).toMatch(/for="ai-address"[^>]*>Address</);
   });
 
+  it("keeps the entered key visible in its field after the provider test fails", () => {
+    const failedState = failedAddKeyState({ provider: "groq", error: null, busy: true },
+      "temporary-invalid-entry", "That key did not work.");
+    const rendered = renderAddKey(view.providers[1]!, failedState);
+    expect(failedState).toMatchObject({ key: "temporary-invalid-entry", error: "That key did not work.", busy: false });
+    expect(rendered).toContain('type="password" name="key"');
+    expect(rendered).toContain('value="temporary-invalid-entry"');
+    expect(rendered).toContain("That key did not work.");
+  });
+
+  it("shows one short line when Models has no keys and Usage has no spending", () => {
+    const empty = structuredClone(view);
+    empty.tasks.dictation.models = [];
+    empty.tasks.dictation.selected = null;
+    const models = renderModels(empty, "dictation");
+    expect(models).toContain("Add a provider key to see models.");
+    expect(models).not.toContain('class="thead');
+    expect(models).not.toContain('role="radio"');
+
+    const noUsage = renderUsage({ month: "2026-11", rows: [] });
+    expect(noUsage).toContain("No provider spending yet.");
+    expect(noUsage).not.toContain('class="thead');
+  });
+
+  it("shows known spend beside the number of unpriced requests", () => {
+    const rendered = renderUsage({ month: "2026-11", rows: [{ provider: "meta", providerName: "Meta",
+      costMicros: 2_631, requests: 14, priceUnknown: true, unpricedRequests: 1 }] });
+    expect(rendered).toContain("<$0.01");
+    expect(rendered).toContain("1 unpriced");
+    expect(rendered).not.toContain("price unknown");
+  });
+
   it("builds Models like the picture: tabs, a disabled local switch, radio rows, mode, footer", () => {
     const dictation = renderModels(view, "dictation");
     expect(TASKS.map((task) => task.label)).toEqual(["Dictation", "Writing", "Practice"]);
@@ -114,7 +146,7 @@ describe("AI pages of the settings window", () => {
     // The backup list leaves out the main model.
     expect(writing).toContain("Groq · GPT-OSS 20B</option>");
     expect(writing).not.toContain("Groq · GPT-OSS 120B</option>");
-    expect(renderModels(view, "practice")).toContain("Model");
+    expect(renderModels(view, "practice")).toContain("Add a provider key to see models.");
   });
 
   it("builds Providers with groups, badges, key states, a key menu and the More link", () => {
@@ -137,10 +169,11 @@ describe("AI pages of the settings window", () => {
     expect(more).toContain("OpenAI-compatible");
   });
 
-  it("shows price unknown where the counter has no price", () => {
+  it("labels a legacy incomplete total and its unavailable unpriced count", () => {
     const html = renderUsage(usage);
     expect(html).toContain("$0.00");
-    expect(html).toContain("price unknown");
+    expect(html).toContain("known total incomplete");
+    expect(html).toContain("Unpriced count unavailable");
     expect(html).toContain("1,240");
     expect(formatSpent(380_000)).toBe("$0.38");
     expect(formatSpent(1_000)).toBe("<$0.01");

@@ -4,7 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { defaultMigrationsDir, migrate } from "@/server/db";
-import { pickWordCheckEntries, recordWordCheckAnswers } from "@/server/learning/onboarding/word-check";
+import { pickWordCheckEntries, recordChosenLevel, recordWordCheckAnswers } from "@/server/learning/onboarding/word-check";
 import { starterSet } from "@/server/learning/starter";
 import { estimateBand } from "@/server/learning/priority/intake";
 import {
@@ -119,6 +119,8 @@ describe("word engine migrations", () => {
         "0029_provider_keys.sql",
         "0030_local_quota_profile.sql",
         "0031_app_learning_events.sql",
+        "0032_learning_journal_per_learner_identity.sql",
+        "0033_usage_counter_unpriced_requests.sql",
       ]);
       expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ?").all(learnerId)).toEqual([
         { kind: "independent_writing" },
@@ -215,6 +217,8 @@ describe("word engine migrations", () => {
         "0029_provider_keys.sql",
         "0030_local_quota_profile.sql",
         "0031_app_learning_events.sql",
+        "0032_learning_journal_per_learner_identity.sql",
+        "0033_usage_counter_unpriced_requests.sql",
       ]);
       expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toMatchObject(before as object);
       expect(db.prepare("SELECT source_sentence FROM expressions WHERE id = 'expression'").get())
@@ -291,6 +295,8 @@ describe("word engine migrations", () => {
         "0029_provider_keys.sql",
         "0030_local_quota_profile.sql",
         "0031_app_learning_events.sql",
+        "0032_learning_journal_per_learner_identity.sql",
+        "0033_usage_counter_unpriced_requests.sql",
       ]);
       const picked = pickSessionWords("old", 8, { db, now: NOW });
       expect(picked.some((word) => word.expressionId === "expression")).toBe(false);
@@ -399,6 +405,28 @@ describe("pickSessionWords", () => {
       expect(word.reason.length).toBeLessThanOrEqual(250);
       expect(word.reason).not.toMatch(/\d/);
     }
+  });
+
+  it("starts an Advanced guest with available B2 starter words after a full Word check", () => {
+    temp = createTempDb();
+    const learner = insertLearner(temp.db);
+    recordChosenLevel(learner, "B2", { db: temp.db, now: NOW });
+    const round = pickWordCheckEntries(learner, { db: temp.db, now: NOW });
+    recordWordCheckAnswers(
+      learner,
+      round.entries.map(({ id }) => ({ id, answer: "know_unused" as const })),
+      { db: temp.db, now: NOW },
+    );
+
+    const firstSession = pickSessionWords(learner, 8, { db: temp.db, now: NOW });
+    const starterRows = temp.db.prepare(
+      "SELECT text, level FROM word_progress WHERE learner_id = ? AND source = 'starter' ORDER BY created_at, rowid",
+    ).all(learner) as { text: string; level: string | null }[];
+
+    expect(firstSession.length).toBeGreaterThan(0);
+    expect(starterRows.length).toBeGreaterThan(0);
+    expect(starterRows[0]?.level).toBe("B2");
+    expect(starterRows.every(({ level }) => level === "B2" || level === "B1")).toBe(true);
   });
 
   it("learns three brand-new words and no more, then works on started ones", () => {

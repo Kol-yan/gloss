@@ -2074,6 +2074,74 @@ async function captureQ(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: path.join(directory, name) });
 }
 
+async function captureE(page: Page, name: string): Promise<void> {
+  const directory = process.env.GLOSS_WAVE26_E_SHOTS_DIR?.trim();
+  if (!directory) return;
+  const resolved = path.resolve(directory);
+  await mkdir(resolved, { recursive: true });
+  await page.screenshot({ path: path.join(resolved, name), fullPage: false, animations: "disabled" });
+}
+
+async function installThirdPersonPairFixture(instance: Harness, includeSimpleSubjectVerb = false): Promise<void> {
+  const cdp = await instance.context.newCDPSession(instance.page);
+  let extensionContextId: number | null = null;
+  cdp.on("Runtime.executionContextCreated", ({ context }) => {
+    if (context.name === "gloss" && context.auxData?.type === "isolated") extensionContextId = context.id;
+  });
+  try {
+    await cdp.send("Runtime.enable");
+    if (extensionContextId === null) throw new Error("The extension content-script context is unavailable");
+    const waitResult = await cdp.send("Runtime.evaluate", {
+      contextId: extensionContextId,
+      expression: "typeof globalThis.glossWritingChecks",
+      returnByValue: true,
+    });
+    if (waitResult.exceptionDetails || waitResult.result?.value !== "object") {
+      throw new Error("Writing controller did not load in the fixture page");
+    }
+    const fixtureResult = await cdp.send("Runtime.evaluate", {
+      contextId: extensionContextId,
+      expression: `(() => {
+        const checks = globalThis.glossWritingChecks;
+        const nativeSend = (message) => chrome.runtime.sendMessage(message);
+        checks.setEnabled(true, async (message) => {
+          if (message?.type !== "local-check") return nativeSend(message);
+          const start = message.text.indexOf("don't");
+        const suggestions = [];
+        const go = message.text.indexOf("go to school every day");
+        if (${includeSimpleSubjectVerb ? "true" : "false"} && go >= 0) suggestions.push({
+                id: "fixture-simple-subject-verb",
+                category: "error",
+                start: go,
+                end: go + 2,
+                original: "go",
+                replacement: "goes",
+                reason: "Use the verb form that agrees with the subject.",
+                meaningChange: false,
+              });
+        if (start >= 0) suggestions.push({
+                id: "fixture-third-person-pair",
+                category: "error",
+                start,
+                end: start + 5,
+                original: "don't",
+                replacement: "doesn't",
+                reason: "The form of the verb must agree with the pronoun.",
+                meaningChange: false,
+              });
+          return { ok: true, fieldId: message.fieldId, text: message.text, suggestions };
+        }, {});
+        checks.refreshLocalChecks();
+        return true;
+      })()`,
+      returnByValue: true,
+    });
+    if (fixtureResult.exceptionDetails) throw new Error("The local grammar fixture could not be installed");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+}
+
 async function openGrammarPanel(instance: Harness): Promise<void> {
   const page = instance.page;
   await setInitialText(page, "#grammar", "");
@@ -2084,6 +2152,169 @@ async function openGrammarPanel(instance: Harness): Promise<void> {
   await expect(row).toBeVisible({ timeout: 10_000 });
   await row.hover();
 }
+
+test("shows one plain Learning message when the daily check allowance is used up", async () => {
+  const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(700), undefined, {
+    viewport: { width: 1280, height: 800 },
+  });
+  harness = instance;
+  responder = (request) => request.path === "/api/learning"
+    ? { status: 429, body: { error: { code: "quota_exceeded", message: "RAW SERVER DETAIL" } } }
+    : undefined;
+  const page = instance.page;
+  await setInitialText(page, "#grammar", "");
+  await typeAtEnd(page, "#grammar", "I like to keep my notes in one place.");
+  await openPanelWithMouse(page, "#grammar");
+  const dialog = page.getByRole("dialog", { name: "Writing suggestions" });
+  await page.getByRole("tab", { name: "Learning" }).click();
+  const line = dialog.locator(".status");
+  await expect(line).toHaveText("Today's AI checks are used up; open gloss to review your account.");
+  await expect(line).toHaveCount(1);
+  await expect(dialog.getByRole("button", { name: "Open gloss" })).toBeVisible();
+  await expect(dialog).not.toContainText("check its address");
+  await expect(dialog).not.toContainText("RAW SERVER DETAIL");
+  await captureE(page, "E-learning-quota-desktop.png");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(line).toHaveText("Today's AI checks are used up; open gloss to review your account.");
+  await captureE(page, "E-learning-quota-phone.png");
+  expectNoExternalRequests(instance);
+});
+
+test("keeps the Learning quota message across tab switches and panel reopen", async () => {
+  const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(700), undefined, {
+    viewport: { width: 1280, height: 800 },
+  });
+  harness = instance;
+  responder = (request) => request.path === "/api/learning"
+    ? { status: 429, body: { error: { code: "quota_exceeded", message: "RAW SERVER DETAIL" } } }
+    : undefined;
+  const page = instance.page;
+  const quota = "Today's AI checks are used up; open gloss to review your account.";
+  await setInitialText(page, "#grammar", "");
+  await typeAtEnd(page, "#grammar", "I like to keep my notes in one place.");
+  await openPanelWithMouse(page, "#grammar");
+  const dialog = page.getByRole("dialog", { name: "Writing suggestions" });
+  await page.getByRole("tab", { name: "Learning" }).click();
+  const line = dialog.locator(".status");
+  await expect(line).toHaveText(quota);
+  await expect(line).toHaveCount(1);
+  const learningCalls = countRequests("/api/learning");
+
+  await page.getByRole("tab", { name: "Checks" }).click();
+  await page.getByRole("tab", { name: "Learning" }).click();
+  await expect(line).toHaveText(quota);
+  await expect(line).toHaveCount(1);
+  await expect(dialog).not.toContainText("check its address");
+  await expect(dialog).not.toContainText("RAW SERVER DETAIL");
+  await expect(dialog.getByRole("button", { name: "Open gloss" })).toBeVisible();
+  expect(countRequests("/api/learning")).toBe(learningCalls);
+
+  await page.getByRole("button", { name: "Close writing suggestions" }).click();
+  await expect(dialog).toHaveCount(0);
+  await openPanel(page, "#grammar");
+  await page.getByRole("tab", { name: "Learning" }).click();
+  await expect(dialog.locator(".status")).toHaveText(quota);
+  await expect(dialog).not.toContainText("check its address");
+  await expect(dialog).not.toContainText("RAW SERVER DETAIL");
+  expect(countRequests("/api/learning")).toBe(learningCalls);
+  await captureE(page, "E-learning-quota-retained-desktop.png");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(dialog.locator(".status")).toHaveText(quota);
+  await captureE(page, "E-learning-quota-retained-phone.png");
+  expectNoExternalRequests(instance);
+});
+
+test("keeps a tall suggestion panel inside a 720px viewport beside a 760px field", async () => {
+  const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(760), undefined, {
+    viewport: { width: 1000, height: 720 },
+  });
+  harness = instance;
+  const page = instance.page;
+  const text = Array.from({ length: 30 }, () => "She go to school every day.").join(" ");
+  await setInitialText(page, "#grammar", "");
+  await typeAtEnd(page, "#grammar", text);
+  await openPanelWithMouse(page, "#grammar");
+  const dialog = page.getByRole("dialog", { name: "Writing suggestions" });
+  const rows = dialog.locator(".list .sl");
+  await expect.poll(() => rows.count(), { timeout: 15_000 }).toBeGreaterThan(10);
+
+  async function expectInside(width: number, height: number): Promise<void> {
+    const box = await dialog.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(height);
+  }
+
+  await expectInside(1000, 720);
+  await captureE(page, "E-panel-1000x720-desktop.png");
+  await page.setViewportSize({ width: 390, height: 720 });
+  await expectInside(390, 720);
+  await captureE(page, "E-panel-390x720-phone.png");
+  expectNoExternalRequests(instance);
+});
+
+test("offers the complete third-person verb pair and leaves no new local finding", async () => {
+  const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(760), undefined, {
+    viewport: { width: 1000, height: 720 },
+  });
+  harness = instance;
+  const page = instance.page;
+  await setInitialText(page, "#grammar", "");
+  await typeAtEnd(page, "#grammar", "He don't likes pizza.");
+  await openPanelWithMouse(page, "#grammar");
+  await installThirdPersonPairFixture(instance);
+  await page.locator("#grammar").focus();
+  const dialog = page.getByRole("dialog", { name: "Writing suggestions" });
+  const rows = dialog.locator(".list .sl");
+  const row = rows.filter({ hasText: "don't likes" }).first();
+  await expect(row).toBeVisible({ timeout: 10_000 });
+  await row.hover();
+  const pairFix = page.getByRole("button", { name: "Replace don't likes with doesn't like" });
+  await expect(pairFix).toBeVisible();
+  await captureE(page, "E-grammar-pair-desktop.png");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await row.hover();
+  await expect(pairFix).toBeVisible();
+  await captureE(page, "E-grammar-pair-phone.png");
+  await pairFix.click();
+  await expect(page.locator("#grammar")).toHaveValue("He doesn't like pizza.");
+  await expect(rows).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.getByText("No local suggestions on this field.")).toBeVisible();
+  await captureE(page, "E-grammar-pair-fixed-phone.png");
+
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await expect(rows).toHaveCount(0);
+  await captureE(page, "E-grammar-pair-fixed-desktop.png");
+
+  await page.locator("#grammar").fill("");
+  await typeAtEnd(page, "#grammar", "He don't always like pizza.");
+  const adverbRow = rows.filter({ hasText: "don't" }).first();
+  await expect(adverbRow).toBeVisible({ timeout: 10_000 });
+  await adverbRow.hover();
+  const contractionFix = page.getByRole("button", { name: "Replace don't with doesn't" });
+  await expect(contractionFix).toBeVisible();
+  await captureE(page, "E-review-rework3-adverb-desktop.png");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await adverbRow.hover();
+  await expect(contractionFix).toBeVisible();
+  await captureE(page, "E-review-rework3-adverb-phone.png");
+  await contractionFix.click();
+  await expect(page.locator("#grammar")).toHaveValue("He doesn't always like pizza.");
+  await expect(rows).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.getByText("No local suggestions on this field.")).toBeVisible();
+  await captureE(page, "E-review-rework3-adverb-fixed-phone.png");
+
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await expect(rows).toHaveCount(0);
+  await captureE(page, "E-review-rework3-adverb-fixed-desktop.png");
+  expectNoExternalRequests(instance);
+});
 
 test("wraps a long grammar reason onto a second line instead of cutting it with an ellipsis", async () => {
   const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(420), undefined, { viewport: { width: 1440, height: 900 } });
@@ -2147,8 +2378,8 @@ test("keeps the panel off the text being corrected when the window is too narrow
   }
 });
 
-test("Fix all with the real checker leaves a contraction and verb pair as an ordinary item", async () => {
-  const instance = await startPanelHarness("production", GRAMMAR_PAGE(700), undefined, { viewport: { width: 1000, height: 800 } });
+test("Fix all applies a complete contraction and verb pair from the local fixture", async () => {
+  const instance = await startPanelHarness("diagnostic", GRAMMAR_PAGE(700), undefined, { viewport: { width: 1000, height: 800 } });
   harness = instance;
   const page = instance.page;
   const cdp = await instance.context.newCDPSession(page);
@@ -2156,10 +2387,12 @@ test("Fix all with the real checker leaves a contraction and verb pair as an ord
     await setInitialText(page, "#grammar", "");
     await typeAtEnd(page, "#grammar", "She go to school every day. He don't likes pizza.");
     await openPanelWithMouse(page, "#grammar");
+    await installThirdPersonPairFixture(instance, true);
+    await page.locator("#grammar").focus();
     await expectAx(cdp, "button", (name) => name === "Fix all 2 grammar suggestions");
     await mouseClickAx(page, cdp, "button", (name) => name === "Fix all 2 grammar suggestions");
-    await expect(page.locator("#grammar")).toHaveValue("She goes to school every day. He don't likes pizza.", { timeout: 3000 });
-    await expectAx(cdp, "button", (name) => name === "Replace don't with doesn't");
+    await expect(page.locator("#grammar")).toHaveValue("She goes to school every day. He doesn't like pizza.", { timeout: 3000 });
+    await expect(page.getByText("No local suggestions on this field.")).toBeVisible({ timeout: 10_000 });
     await expectAx(cdp, "button", (name) => name === "Undo Fix all");
     expectNoExternalRequests(instance);
   } finally {

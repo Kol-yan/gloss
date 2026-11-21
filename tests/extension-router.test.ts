@@ -646,9 +646,13 @@ describe("extension toasts and status lines", () => {
     expect(accountLines({ ok: true, name: "Ana", aiEnabled: true, byok: false, checks: { used: 25, limit: 20 } }).text)
       .toBe("Connected to gloss · 0 of 20 checks left today");
     const websiteKey = accountLines({ ok: true, name: "", aiEnabled: true, byok: true, checks: null });
-    expect(websiteKey.text).toContain("provider key on website");
-    expect(websiteKey.note).toContain("cannot access or use that key");
-    expect(websiteKey.note).toContain("hosted access");
+    expect(websiteKey.text).toBe("Connected to gloss");
+    expect(websiteKey.note).toContain("gloss for Mac");
+    expect(`${websiteKey.text} ${websiteKey.note}`).not.toMatch(/website|hosted access|cannot access/i);
+    // Own-key mode never shows a daily hosted-checks counter, even with numbers present.
+    const ownKeyWithChecks = accountLines({ ok: true, name: "", aiEnabled: true, byok: true, checks: { used: 3, limit: 20 } });
+    expect(ownKeyWithChecks.text).toBe("Connected to gloss");
+    expect(ownKeyWithChecks.text).not.toMatch(/checks left today/);
     // Signed out is never a dead end: one button opens the site, which starts
     // a workspace, and no line ever asks for an invite.
     const signedOut = accountLines({ ok: false, error: "signed_out" });

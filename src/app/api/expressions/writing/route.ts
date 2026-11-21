@@ -25,8 +25,8 @@ export async function POST(request: Request) {
       body = JSON.parse(await readBoundedText(request, MAX_BODY_BYTES));
     } catch (error) { return requestBodyErrorResponse(error); }
 
-    // The Mac app sends only word ids, kinds, days and program kinds. The
-    // extension keeps its legacy document text path below.
+    // The Mac app sends word ids, kinds, UTC days, optional occurrence times
+    // and program kinds. The extension keeps its legacy document text path below.
     if (isAppEventsBody(body)) {
       let input: AppLearningEventsRequest;
       try { input = AppLearningEventsRequest.parse(body); }

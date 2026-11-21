@@ -230,7 +230,7 @@ export async function dictate(
   // same upload replayed keeps the same identity; a new recording differs.
   const documentId = speechDocumentId(createHash("sha256").update(info.canonical).digest("hex"));
   const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
-  const model = speechModel(access, config);
+  const model = speechModel(access, config, db);
   const units = Math.ceil(info.seconds);
   // Throws for a model without a price: no cost bound, no call.
   const maxCostMicros = asrCostMicros(model, units);

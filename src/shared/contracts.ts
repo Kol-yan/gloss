@@ -434,6 +434,8 @@ export const PracticeSessionExercise = z.object({
   taskType: PracticeTaskType,
   answerMode: z.enum(["choice", "typed", "output"]),
   isFallback: z.boolean().optional(),
+  isWordOfDay: z.boolean().optional(),
+  situation: z.string().max(320).nullable().optional(),
   sentence: z.string(),
   prompt: z.string(),
   instruction: z.string(),
@@ -643,8 +645,8 @@ export const OwnUseResponse = z.object({
 export type OwnUseResponse = z.infer<typeof OwnUseResponse>;
 
 // Learning events reported by the Mac app. The app matches the learner's own
-// words locally and sends only the word id, the event kind, the day and the
-// kind of program; no text, snippet or document identity leaves the device.
+// words locally and sends only the word id, the event kind, UTC day, occurrence
+// time and program kind; no text, snippet or document identity leaves the device.
 export const APP_LEARNING_EVENT_KINDS = ["independent_writing", "assisted_use", "own_word_wrong"] as const;
 export const AppLearningEventKind = z.enum(APP_LEARNING_EVENT_KINDS);
 export type AppLearningEventKind = z.infer<typeof AppLearningEventKind>;
@@ -662,12 +664,21 @@ const CanonicalUtcDay = UtcDay.refine((value) => {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 });
 
+const CanonicalUtcInstant = z.string().refine((value) =>
+  Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value,
+);
+
 export const AppLearningEvent = z.object({
   wordId: WordId,
   kind: AppLearningEventKind,
   day: CanonicalUtcDay,
+  // Older app versions identify a UTC day without an exact occurrence time.
+  occurredAt: CanonicalUtcInstant.optional(),
   programKind: AppProgramKind,
-}).strict();
+}).strict().refine((event) => !event.occurredAt || event.occurredAt.slice(0, 10) === event.day, {
+  message: "Event time must match event day",
+  path: ["occurredAt"],
+});
 export type AppLearningEvent = z.infer<typeof AppLearningEvent>;
 
 // POST /api/expressions/writing also accepts this shape. The legacy extension

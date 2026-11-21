@@ -774,8 +774,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     return result?.ok ? { ok: true } : fail(result?.error ?? "unavailable", identity);
   }
 
-  // The AI tab needs a key only for people who bring their own: hosted access
-  // has its own model access. A failed lookup never claims a key is missing.
+  // Check saved provider setup without turning a failed lookup into a missing-key warning.
   async function aiSetup(sender) {
     const identity = await currentIdentity(null, sender, false);
     if (!identity.ok) return identity;

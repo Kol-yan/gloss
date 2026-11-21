@@ -10,6 +10,9 @@ const runFile = promisify(execFile);
 const FIXTURE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Words of the day</title>
 <style>body{margin:24px;font:16px/1.5 system-ui,sans-serif;color:#203139;background:#fffdf9}textarea{box-sizing:border-box;width:min(560px,calc(100vw - 48px));height:120px;padding:12px;border:1px solid #7d8a8f;border-radius:8px;font:16px/1.5 system-ui,sans-serif}@media(prefers-color-scheme:dark){body{color:#e9efef;background:#14191b}textarea{color:#e9efef;background:#1f282b;border-color:#526462}}</style></head>
 <body><label for="study">Writing field</label><textarea id="study" aria-label="Writing field"></textarea></body></html>`;
+const OWN_USE_FIXTURE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Own use mark spacing</title>
+<style>body{margin:24px;font:16px/1.5 system-ui,sans-serif;color:#203139;background:#fffdf9}#study{box-sizing:border-box;width:min(560px,calc(100vw - 48px));height:120px;padding:12px;border:1px solid #7d8a8f;border-radius:8px;font:16px/1.5 system-ui,sans-serif;white-space:pre-wrap;overflow:auto}@media(prefers-color-scheme:dark){body{color:#e9efef;background:#14191b}#study{color:#e9efef;background:#1f282b;border-color:#526462}}</style></head>
+<body><div id="study" role="textbox" aria-label="Writing field" contenteditable="true"></div></body></html>`;
 const WORDS = [
   { id: "saved-id", text: "bottleneck", reason: "You saved this core word; you know it but have not used it yourself yet.", usedToday: false },
   { id: "starter-id", text: "take off", reason: "This common word is ready for independent use.", usedToday: false },
@@ -84,11 +87,12 @@ function response(request: ApiRequest): ApiResponse | undefined {
 async function start(options: {
   viewport?: { width: number; height: number };
   clockTime?: string;
+  fixtureHtml?: string;
   onApiRequest?: (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
 } = {}): Promise<Harness> {
   return startHarness({
     extensionPath: diagnosticPackage,
-    fixtureHtml: FIXTURE,
+    fixtureHtml: options.fixtureHtml ?? FIXTURE,
     ...options,
     onApiRequest: options.onApiRequest ?? response,
   });
@@ -106,6 +110,14 @@ async function capture(page: Page, state: string, beforeCapture?: () => Promise<
       animations: "disabled",
     });
   }
+}
+
+async function captureE(page: Page, name: string): Promise<void> {
+  const raw = process.env.GLOSS_WAVE26_E_SHOTS_DIR?.trim() ?? "";
+  if (!raw) return;
+  const directory = path.resolve(raw);
+  await mkdir(directory, { recursive: true });
+  await page.screenshot({ path: path.join(directory, name), fullPage: false, animations: "disabled" });
 }
 
 async function focus(page: Page) {
@@ -197,7 +209,9 @@ test("reminds once per UTC day, marks unassisted own use, reveals words on hover
   await reloadedWidget.hover();
   const reloadedList = page.locator("gloss-ui .today-tip[role='tooltip']");
   await expect(reloadedList).toBeVisible();
-  await expect(reloadedList).toContainText("bottleneck · take off · leave");
+  await expect(reloadedList.getByRole("listitem", { name: "bottleneck, not yet" })).toBeVisible();
+  await expect(reloadedList.getByRole("listitem", { name: "take off, not yet" })).toBeVisible();
+  await expect(reloadedList.getByRole("listitem", { name: "leave, not yet" })).toBeVisible();
   await page.mouse.move(4, 4);
   await pauseClock(page);
   await reloadedField.pressSequentially("bottlenecks ");
@@ -253,6 +267,41 @@ test("reminds once per UTC day, marks unassisted own use, reveals words on hover
     await widget.hover();
     await expect(hoverList).toBeVisible();
   });
+
+  // Wave 26E regression: after own use, the hovered Today's words tooltip must
+  // identify each word as used today or not yet. The fixture POST already
+  // flipped "bottleneck" (saved-id) to usedToday: true.
+  await widget.hover();
+  await expect(hoverList).toBeVisible();
+  await expect(hoverList.getByRole("listitem", { name: "bottleneck, used today" })).toBeVisible();
+  await expect(hoverList.getByRole("listitem", { name: "take off, not yet" })).toBeVisible();
+  await expect(hoverList.getByRole("listitem", { name: "leave, not yet" })).toBeVisible();
+  // The hover card stays compact: a narrow status card, not a full panel.
+  const hoverBox = await hoverList.boundingBox();
+  expect(hoverBox).not.toBeNull();
+  expect(hoverBox!.width).toBeLessThan(400);
+  const eShotsRaw = process.env.GLOSS_WAVE26_E_SHOTS_DIR?.trim() ?? "";
+  const eShotsDir = eShotsRaw ? path.resolve(eShotsRaw) : screenshotDirectory;
+  await mkdir(eShotsDir, { recursive: true });
+  await page.setViewportSize({ width: 1365, height: 900 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await widget.hover();
+  await expect(hoverList).toBeVisible();
+  await page.screenshot({
+    path: path.join(eShotsDir, "E-hover-desktop-light.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await widget.hover();
+  await expect(hoverList).toBeVisible();
+  await page.screenshot({
+    path: path.join(eShotsDir, "E-hover-phone-light.png"),
+    fullPage: false,
+    animations: "disabled",
+  });
+  await page.setViewportSize(CAPTURES[0].viewport);
 
   await page.mouse.move(4, 4);
   await widget.click();
@@ -325,6 +374,82 @@ test("counts reluctantly typed before the delayed daily-word response arrives", 
   } finally {
     releaseDailyResponse();
   }
+});
+
+test("keeps the own-use checkmark clear of the next letter without changing the field", async () => {
+  const word = {
+    id: "saved-bring-in",
+    text: "bring in",
+    reason: "You saved this word and have not used it yourself yet.",
+    usedToday: false,
+  };
+  const ownUseResponse = (request: ApiRequest): ApiResponse | undefined => {
+    if (request.path === "/api/words/today" && request.method === "GET") {
+      return { body: { day: "2026-11-17", words: [word], ownWords: [{ id: word.id, text: word.text }] } };
+    }
+    if (request.path === "/api/words/today" && request.method === "POST") {
+      const ids = (request.body as { wordIds?: unknown } | null)?.wordIds;
+      const used = Array.isArray(ids) && ids.includes(word.id);
+      return { body: { day: "2026-11-17", recorded: used ? [word.id] : [], words: [{ ...word, usedToday: used }] } };
+    }
+    return response(request);
+  };
+
+  instance = await start({
+    viewport: CAPTURES[0].viewport,
+    clockTime: "2026-11-17T10:00:00.000Z",
+    fixtureHtml: OWN_USE_FIXTURE,
+    onApiRequest: ownUseResponse,
+  });
+  const page = instance.page;
+  await page.emulateMedia({ colorScheme: "light" });
+  const field = page.getByRole("textbox", { name: "Writing field" });
+  await field.focus();
+  await expect.poll(() => instance?.apiRequests.filter((request) =>
+    request.path === "/api/words/today" && request.method === "GET").length ?? 0).toBeGreaterThan(0);
+  await pauseClock(page);
+  await field.pressSequentially("brought in a");
+  await expect.poll(() => instance?.apiRequests.filter((request) =>
+    request.path === "/api/words/today" && request.method === "POST").length ?? 0).toBe(1);
+
+  async function expectMarkClearOfNextLetter(): Promise<void> {
+    const mark = page.locator("gloss-ui .daily-mark").first();
+    await expect(mark).toBeVisible();
+    const markBox = await mark.boundingBox();
+    const nextLetter = await field.evaluate((element) => {
+      const text = element.textContent ?? "";
+      const index = text.lastIndexOf("a");
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let offset = 0;
+      let node = walker.nextNode();
+      while (node) {
+        const content = node.textContent ?? "";
+        if (index >= offset && index < offset + content.length) {
+          const range = document.createRange();
+          range.setStart(node, index - offset);
+          range.setEnd(node, index - offset + 1);
+          const rect = range.getBoundingClientRect();
+          return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+        }
+        offset += content.length;
+        node = walker.nextNode();
+      }
+      return null;
+    });
+    expect(markBox).not.toBeNull();
+    expect(nextLetter).not.toBeNull();
+    const overlaps = markBox!.x < nextLetter!.right && markBox!.x + markBox!.width > nextLetter!.left
+      && markBox!.y < nextLetter!.bottom && markBox!.y + markBox!.height > nextLetter!.top;
+    expect(overlaps).toBe(false);
+    expect(await field.textContent()).toBe("brought in a");
+  }
+
+  await expectMarkClearOfNextLetter();
+  await captureE(page, "E-own-use-desktop.png");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectMarkClearOfNextLetter();
+  await captureE(page, "E-own-use-phone.png");
+  await expectNoForeignRequests(instance);
 });
 
 test("measures actual keyboard input time with the feature and a baseline control", async () => {

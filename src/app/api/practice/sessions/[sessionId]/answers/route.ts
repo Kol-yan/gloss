@@ -8,7 +8,7 @@ import {
   submitPracticeAnswer,
 } from "@/server/practice/sessions";
 import { evaluatePracticeOutput, unavailablePracticeOutput } from "@/server/practice/output-evaluation";
-import { providerAccessFromRequest } from "@/server/models/access";
+import { providerAccessForLearner } from "@/server/models/access";
 import { QuotaExceededError } from "@/server/errors";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 
@@ -22,7 +22,7 @@ export async function POST(request: Request, context: { params: Promise<{ sessio
     } catch (error) {
       return requestBodyErrorResponse(error);
     }
-    const deps = { providerAccess: providerAccessFromRequest(request, learner) };
+    const deps = { providerAccess: providerAccessForLearner(learner) };
     let evaluation;
     const claim = claimPracticeOutputEvaluation(learner.id, sessionId, input);
     if (claim.kind === "busy") return jsonError("model_unavailable", 503);

@@ -3,6 +3,10 @@
 // falling back to its own settings page. No install flag is stored.
 export const MAC_APP_PROVIDERS_URL = "gloss://settings/providers";
 export const MAC_APP_PRESENCE_URL = "http://127.0.0.1:47931/";
+// Public page behind the "Get it" link shown when the Mac app is missing.
+// The repository has no dedicated Mac download URL; this reuses the existing
+// public homepage so the link is never invented. Confirm the final address.
+export const MAC_APP_DOWNLOAD_URL = "https://gloss.li";
 
 const MAC_APP_PRESENCE_TIMEOUT_MS = 800;
 const STARTUP_PROBE_TIMEOUT_MS = 250;
@@ -20,6 +24,14 @@ async function macAppPresence(fetchImpl, timeoutMs) {
 
 export function macAppResponding(fetchImpl = globalThis.fetch) {
   return macAppPresence(fetchImpl, MAC_APP_PRESENCE_TIMEOUT_MS);
+}
+
+// Where "Open Settings" should land. Returns "mac-app" only when the Mac app
+// answered its local listener; otherwise the caller must show the extension
+// settings page (which carries the one-line "gloss for Mac" note) and must
+// not leave the gloss:// handoff tab behind.
+export function resolveSettingsTarget({ appWasRunning, appStarted }) {
+  return appWasRunning || appStarted ? "mac-app" : "extension-page";
 }
 
 export async function waitForMacApp(fetchImpl = globalThis.fetch, {

@@ -191,16 +191,16 @@ function sweepStaleReservations(db: DatabaseSync, now: Date): void {
   ).run(staleBefore(now));
 }
 
-// Records the real cost from the provider's reported usage. Fractional
-// micro-dollars round up. Settling twice is a no-op: the first cost stands,
-// so a later zero never erases a recorded positive charge. A reservation
-// marked unknown can still be settled if the usage turns up later. A stored
-// zero stays on the row for audit, but spend accounting treats zero (or
-// missing) actuals as untrusted and keeps counting max cost (see spentMicros).
-export function settle(
+interface UsageCost {
+  reportedCostMicros?: number | null;
+  costMicros?: number | null;
+}
+
+function settleReservation(
   reservationId: string,
   actualCostMicros: number,
   deps: BudgetDeps = {},
+  trustedUsageCost = false,
 ): Reservation {
   if (!Number.isFinite(actualCostMicros) || actualCostMicros < 0) {
     throw new RangeError("actualCostMicros must be a non-negative number");
@@ -214,17 +214,46 @@ export function settle(
   return immediate((db) => {
     const row = findReservation(db, reservationId);
     if (row.status === "settled") return toReservation(row);
-    // Caller estimates are not provider evidence. Only the mandatory transport
-    // can persist a reported cost; without it a call keeps its full bound.
-    const charged = Number(row.reported_cost_micros) > 0
-      ? Number(row.reported_cost_micros)
-      : cost === 0 ? 0 : Number(row.max_cost_micros);
+    const reportedCost = Number(row.reported_cost_micros);
+    const charged = reportedCost > 0
+      ? reportedCost
+      : trustedUsageCost && cost > 0
+        ? cost
+        : cost === 0 ? 0 : Number(row.max_cost_micros);
     db.prepare(
       `UPDATE usage_reservations
        SET status = 'settled', actual_cost_micros = ?, settled_at = ? WHERE id = ?`,
     ).run(charged, now.toISOString(), reservationId);
+    if (trustedUsageCost && row.funding_source === "hosted" && charged > Number(row.max_cost_micros)) {
+      setAiEnabled(false, { db });
+    }
     return toReservation(findReservation(db, reservationId));
   }, deps.db ?? getDb());
+}
+
+// Direct callers cannot lower a reservation with an arbitrary estimate.
+// A trusted normalized usage record can release the unused bound after a call.
+export function settle(
+  reservationId: string,
+  actualCostMicros: number,
+  deps: BudgetDeps = {},
+): Reservation {
+  return settleReservation(reservationId, actualCostMicros, deps);
+}
+
+export function settleFromUsage(
+  reservationId: string,
+  usage: UsageCost | null,
+  deps: BudgetDeps = {},
+): Reservation {
+  const reported = usage?.reportedCostMicros;
+  const normalized = usage?.costMicros;
+  const cost = typeof reported === "number" && Number.isSafeInteger(reported) && reported > 0
+    ? reported
+    : typeof normalized === "number" && Number.isSafeInteger(normalized) && normalized > 0
+      ? normalized
+      : 0;
+  return settleReservation(reservationId, cost, deps, true);
 }
 
 // Only the budget transport may call this after reading the provider response.

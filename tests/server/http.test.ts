@@ -74,6 +74,11 @@ describe("errorResponse", () => {
       expect(ApiError.parse(await response.json()).error.code).toBe(code);
     }
   });
+  it("uses setup guidance without naming an obsolete provider", async () => {
+    const message = (await errorResponse(new UnauthorizedError()).json()).error.message;
+    expect(message).toBe("Open Settings to set up AI and keep going.");
+    expect(message).not.toContain("OpenRouter");
+  });
 
   it("treats operator misconfiguration as ai_disabled and logs it", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});

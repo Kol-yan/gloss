@@ -7,7 +7,7 @@ import {
 import { readBoundedJson } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
-import { providerAccessFromRequest } from "@/server/models/access";
+import { providerAccessForLearner } from "@/server/models/access";
 import {
   continuePracticePreparation,
   findActivePracticeSession,
@@ -15,12 +15,12 @@ import {
   preparePracticeSession,
 } from "@/server/practice/sessions";
 
-export async function GET(request: Request) {
+export async function GET(_request: Request) {
   try {
     const learner = await requireLearner();
     const session = findActivePracticeSession(learner.id);
     if (session && hasPreparationWork(learner.id, session.sessionId)) {
-      const providerAccess = providerAccessFromRequest(request, learner);
+      const providerAccess = providerAccessForLearner(learner);
       after(async () => continuePracticePreparation(learner.id, session.sessionId, providerAccess));
     }
     return jsonOk(PracticeSessionActiveResponse.parse({ session }));
@@ -38,7 +38,7 @@ export async function POST(request: Request) {
     } catch (error) {
       return requestBodyErrorResponse(error);
     }
-    const providerAccess = providerAccessFromRequest(request, learner);
+    const providerAccess = providerAccessForLearner(learner);
     const readiness = PracticeSessionReadiness.parse(preparePracticeSession(learner, input));
     if (readiness.status === "preparing" || (readiness.status === "ready" && readiness.ready < readiness.total)) {
       after(async () => continuePracticePreparation(learner.id, readiness.sessionId, providerAccess));

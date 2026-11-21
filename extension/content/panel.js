@@ -59,7 +59,7 @@
     .setup .spark { display: grid; place-items: center; width: 40px; height: 40px; margin: 0 auto 12px; border-radius: 12px; color: #0a665f; background: #d6efe8; }
     .setup .spark svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
     .setup .line { margin: 0 0 4px; font-weight: 600; }
-    .setup .note { margin: 0 0 16px; color: #51656e; font-size: 13px; }
+    .setup .note { display: block; margin: 0 0 16px; color: #51656e; font-size: 13px; }
     .learning { display: block; }
     .word { margin: 0; font-size: 15px; }
     .word strong { font-weight: 600; }
@@ -664,10 +664,11 @@
       const box = element("div", { class: "setup" });
       const spark = element("div", { class: "spark", "aria-hidden": "true" });
       spark.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>';
+      const getIt = element("a", { class: "note", href: model.setup.url, target: "_blank", rel: "noopener noreferrer" }, model.setup.link);
       const open = element("button", { class: "action", type: "button" }, model.setup.action);
       open.addEventListener("click", () => handlers.onSetup?.());
       box.append(spark, element("p", { class: "line", role: "status" }, model.setup.line),
-        element("p", { class: "note" }, model.setup.note), open);
+        getIt, open);
       body.append(box);
     } else if (model.status) {
       body.append(element("p", { class: "status", role: "status" }, model.status));

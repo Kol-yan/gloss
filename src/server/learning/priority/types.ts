@@ -10,6 +10,7 @@
 // has a single import.
 
 import type {
+  CefrLevel,
   FrequencyBand,
   SessionSlot,
   WordStatus,
@@ -74,6 +75,8 @@ export interface StoredWord {
   text: string;
   normalized: string;
   source: WordSource;
+  // Curated CEFR level when the word is in the starter set.
+  level?: CefrLevel | null;
   // Derived from this learner's saved expressions; source remains the stable
   // persisted identity/origin used by starter seeding.
   savedByUser?: boolean;

@@ -59,6 +59,7 @@ interface WordRow {
   text: string;
   normalized: string;
   source: string;
+  level: string | null;
   status: string;
   band: string | null;
   rung: number;
@@ -87,6 +88,7 @@ function toStored(row: WordRow): StoredWord {
     text: row.text,
     normalized: row.normalized,
     source: row.source as WordSource,
+    level: (row.level as StoredWord["level"]) ?? starterIndex().get(row.normalized)?.level ?? null,
     status: row.status as WordStatus,
     band: row.source === "saved"
       ? estimateBand(row.text, savedStarter?.tags)

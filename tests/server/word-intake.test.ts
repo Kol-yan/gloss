@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { estimateBand, estimateBandFromRule, entryRung, normalizeWord, wordCheckOutcome } from "@/server/learning/priority/intake";
-import { frequencyBandFromTable, frequencyTable } from "@/server/learning/priority/frequency-bands";
+import { baseFormForSavedExpression, frequencyBandFromTable, frequencyTable } from "@/server/learning/priority/frequency-bands";
 import { starterEntry } from "@/server/learning/starter";
+
+function withFrequencyRowRemoved<T>(word: string, run: () => T): T {
+  const table = frequencyTable();
+  const ownBand = table.get(word);
+  if (ownBand === undefined) return run();
+  table.delete(word);
+  try {
+    return run();
+  } finally {
+    table.set(word, ownBand);
+  }
+}
 
 describe("Word check mapping", () => {
   it('"I use it" is known vocabulary, not a My words entry', () => {
@@ -47,16 +59,19 @@ describe("band estimate for added words", () => {
   });
 
   it("takes a phrase from its rarest component word", () => {
-    // Plural phrase components use their base forms before the rarest band is
-    // selected, while a matching starter entry keeps its curated band.
-    expect(estimateBand("cut corners")).toBe(estimateBand("cut corner"));
-    expect(estimateBand("cut corners")).toBe("common");
+    // A component's own row wins. A base row supplies a band only when that
+    // component has no direct row, while a matching starter entry stays curated.
+    expect(estimateBand("cut corners")).toBe("uncommon");
+    withFrequencyRowRemoved("corners", () => {
+      expect(estimateBand("cut corners")).toBe(estimateBand("cut corner"));
+      expect(estimateBand("cut corners")).toBe("common");
+    });
     expect(starterEntry("cut corners")?.band).not.toBe("common");
     // A phrase with a component missing from the table falls back to the rule.
     expect(frequencyBandFromTable("talk it over qzxwv")).toBeUndefined();
   });
 
-  it("looks up saved word forms through their base forms", () => {
+  it("uses a base-form band only when the surface form has no table row", () => {
     const savedForms = [
       ["books", "book"],
       ["stories", "story"],
@@ -70,7 +85,9 @@ describe("band estimate for added words", () => {
     ] as const;
 
     for (const [savedForm, baseForm] of savedForms) {
-      expect(estimateBand(savedForm), savedForm).toBe(estimateBand(baseForm));
+      withFrequencyRowRemoved(savedForm, () => {
+        expect(estimateBand(savedForm), savedForm).toBe(estimateBand(baseForm));
+      });
     }
 
     const formsWithDifferentCorpusBands = [
@@ -85,7 +102,9 @@ describe("band estimate for added words", () => {
 
     for (const [savedForm, baseForm, expectedBand] of formsWithDifferentCorpusBands) {
       expect(estimateBand(baseForm), baseForm).toBe(expectedBand);
-      expect(estimateBand(savedForm), savedForm).toBe(expectedBand);
+      withFrequencyRowRemoved(savedForm, () => {
+        expect(estimateBand(savedForm), savedForm).toBe(expectedBand);
+      });
     }
 
     expect(estimateBand("RELUCTANT")).toBe("uncommon");
@@ -107,7 +126,9 @@ describe("band estimate for added words", () => {
 
     for (const [inflected, base, expectedBand] of doubledBaseForms) {
       expect(estimateBand(base), base).toBe(expectedBand);
-      expect(estimateBand(inflected), inflected).toBe(expectedBand);
+      withFrequencyRowRemoved(inflected, () => {
+        expect(estimateBand(inflected), inflected).toBe(expectedBand);
+      });
     }
     const doubledBasePhrases = [
       ["filled in", "fill in", "common"],
@@ -115,7 +136,9 @@ describe("band estimate for added words", () => {
     ] as const;
     for (const [inflected, base, expectedBand] of doubledBasePhrases) {
       expect(estimateBand(base), base).toBe(expectedBand);
-      expect(estimateBand(inflected), inflected).toBe(expectedBand);
+      withFrequencyRowRemoved(inflected.split(" ")[0] ?? "", () => {
+        expect(estimateBand(inflected), inflected).toBe(expectedBand);
+      });
     }
   });
 
@@ -138,22 +161,39 @@ describe("band estimate for added words", () => {
       ["axing", "ax"],
     ] as const;
     for (const [inflected, base] of strayTokenPairs) {
-      expect(estimateBand(inflected), inflected).toBe(estimateBand(base));
+      withFrequencyRowRemoved(inflected.split(" ")[0] ?? "", () => {
+        expect(estimateBand(inflected), inflected).toBe(estimateBand(base));
+      });
     }
-    expect(estimateBand("playing along")).toBe(estimateBand("play along"));
+    withFrequencyRowRemoved("playing", () => {
+      expect(estimateBand("playing along")).toBe(estimateBand("play along"));
+    });
   });
 
-  it("uses base forms for phrase components", () => {
-    expect(estimateBand("came across")).toBe(estimateBand("come across"));
-    expect(estimateBand("made a decision")).toBe(estimateBand("make a decision"));
-    expect(estimateBand("comes across")).toBe(estimateBand("come across"));
+  it("uses base forms for phrase components when their surface rows are missing", () => {
+    withFrequencyRowRemoved("came", () => {
+      expect(estimateBand("came across")).toBe(estimateBand("come across"));
+    });
+    withFrequencyRowRemoved("made", () => {
+      expect(estimateBand("made a decision")).toBe(estimateBand("make a decision"));
+    });
+    withFrequencyRowRemoved("comes", () => {
+      expect(estimateBand("comes across")).toBe(estimateBand("come across"));
+    });
     expect(estimateBand("COME ACROSS")).toBe(estimateBand("come across"));
-    expect(estimateBand("compared notes")).toBe(estimateBand("compare notes"));
-    expect(estimateBand("panicking about")).toBe(estimateBand("panic about"));
-    expect(estimateBand("played out")).toBe(estimateBand("play out"));
-    expect(estimateBand("shows up")).toBe(estimateBand("show up"));
-    expect(estimateBand("opened up")).toBe(estimateBand("open up"));
-    expect(estimateBand("fixing up")).toBe(estimateBand("fix up"));
+    for (const [surface, base, phraseTail] of [
+      ["compared", "compare", "notes"],
+      ["panicking", "panic", "about"],
+      ["played", "play", "out"],
+      ["shows", "show", "up"],
+      ["opened", "open", "up"],
+      ["fixing", "fix", "up"],
+    ] as const) {
+      withFrequencyRowRemoved(surface, () => {
+        expect(estimateBand(`${surface} ${phraseTail}`))
+          .toBe(estimateBand(`${base} ${phraseTail}`));
+      });
+    }
   });
 
   it("checks three hundred corpus-common words without rare labels", () => {
@@ -166,6 +206,37 @@ describe("band estimate for added words", () => {
     expect(commonWords).toHaveLength(300);
     for (const word of commonWords) {
       expect(estimateBand(word), word).toBe("common");
+    }
+  });
+
+  it("uses each frequent word's own table row before considering a stem", () => {
+    const words = [
+      "this", "his", "need", "morning", "bring", "during", "nothing",
+      "always", "hundred", "status", "speed", "analysis", "evening", "playing",
+    ];
+    for (const word of words) {
+      const ownBand = frequencyTable().get(word);
+      expect(ownBand, `${word} table row`).toBeDefined();
+      expect(frequencyBandFromTable(word), word).toBe(ownBand);
+    }
+    expect(frequencyBandFromTable("bring in")).toBe("core");
+  });
+
+  it("stores the accepted captured forms by their base while keeping direct words intact", () => {
+    for (const [surface, base] of [
+      ["came across", "come across"],
+      ["played", "play"],
+      ["shows", "show"],
+      ["opened", "open"],
+      ["playing along", "play along"],
+    ] as const) {
+      expect(baseFormForSavedExpression(surface), surface).toBe(base);
+    }
+    for (const word of [
+      "this", "his", "need", "during", "nothing", "morning", "thing", "series", "spring", "gas",
+      "red", "bed", "feed", "yes", "seed", "ring", "clothing",
+    ]) {
+      expect(baseFormForSavedExpression(word), word).toBe(word);
     }
   });
 

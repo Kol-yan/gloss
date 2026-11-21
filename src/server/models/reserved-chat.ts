@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { markUnknown, settle, type Reservation } from "../budget";
+import { markUnknown, settle, settleFromUsage, type Reservation } from "../budget";
 import type { AppConfig } from "../config";
 import { immediate } from "../db";
 import {
@@ -26,6 +26,8 @@ export interface ReservedChatArgs<T> {
   providerAccess?: ProviderAccess;
   // Returns null when the content is not usable.
   parse: (content: string) => T | null;
+  // Sentence grading settles known provider usage at the usage counter's cost.
+  settleUsageCost?: boolean;
 }
 
 // Runs one model call against an existing reservation and closes the
@@ -44,9 +46,24 @@ export async function runReservedChat<T>(args: ReservedChatArgs<T>): Promise<{
       if (cost === "unknown") markUnknown(reservation.id, { db: tx, now });
       else settle(reservation.id, cost, { db: tx, now });
     }, db);
+  const closeUsage = (usage: TokenUsage | null) =>
+    immediate((tx) => settleFromUsage(reservation.id, usage, { db: tx, now }), db);
   let route: TextRoute | undefined;
   const billed = (usage: TokenUsage | null) =>
     route ? settledTextCostMicros(route.price, usage, reservation.maxCostMicros) : reservation.maxCostMicros;
+  const closeUnusable = (usage: TokenUsage | null) => {
+    const usageCost = usage?.costMicros;
+    if (
+      args.settleUsageCost &&
+      typeof usageCost === "number" &&
+      Number.isSafeInteger(usageCost) &&
+      usageCost >= 0
+    ) {
+      closeUsage(usage);
+    } else {
+      close(billed(usage));
+    }
+  };
 
   let result;
   try {
@@ -54,7 +71,7 @@ export async function runReservedChat<T>(args: ReservedChatArgs<T>): Promise<{
     route = resolveTextRoute(access, config, args.tier);
     result = await chatWithRoute({ ...chat, model: route.model }, route, config, { reservation, db, now });
   } catch (error) {
-    if (error instanceof ModelOutputError) close(billed(error.usage));
+    if (error instanceof ModelOutputError) closeUnusable(error.usage);
     else if (
       error instanceof ModelHttpError ||
       error instanceof ModelNotConfiguredError ||
@@ -71,9 +88,10 @@ export async function runReservedChat<T>(args: ReservedChatArgs<T>): Promise<{
 
   const value = parse(result.content);
   if (value === null) {
-    close(billed(result.usage));
+    closeUnusable(result.usage);
     throw new ModelOutputError("invalid_output", result.usage, result.latencyMs);
   }
-  close(billed(result.usage));
+  if (args.settleUsageCost) closeUsage(result.usage);
+  else close(billed(result.usage));
   return { value, latencyMs: result.latencyMs };
 }

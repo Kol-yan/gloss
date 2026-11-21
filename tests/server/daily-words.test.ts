@@ -53,6 +53,44 @@ describe("words of the day", () => {
     expect(exclusionFor(newWord, undefined, undefined, 20_000)).toBe("not_understood_yet");
   });
 
+  it("prefers known-unused words at the learner's level and excludes words over one band below", () => {
+    const atLevel = word("at-level", {
+      source: "word_check",
+      wordCheckAnswer: "know_unused",
+      level: "B2",
+      band: "rare",
+    });
+    const oneAbove = word("one-above", {
+      source: "word_check",
+      wordCheckAnswer: "know_unused",
+      level: "C1",
+      band: "core",
+    });
+    const oneBelow = word("one-below", {
+      source: "word_check",
+      wordCheckAnswer: "know_unused",
+      level: "B1",
+      band: "core",
+    });
+    const twoBelow = word("two-below", {
+      source: "word_check",
+      wordCheckAnswer: "know_unused",
+      level: "A2",
+      band: "core",
+    });
+
+    const picks = chooseDailyWords({
+      words: [twoBelow, oneBelow, oneAbove, atLevel],
+      lastUsedDay: new Map(),
+      history: [],
+      today: "2026-11-17",
+      learnerLevel: "B2",
+      size: 4,
+    });
+
+    expect(picks.map(({ word: picked }) => picked.expressionId)).toEqual(["at-level", "one-above", "one-below"]);
+  });
+
   it("excludes a word used yesterday and lets an unused word stay for two days at most", () => {
     const usedYesterday = word("used-yesterday", { source: "saved", savedByUser: true });
     const unused = word("unused", { source: "saved", savedByUser: true });

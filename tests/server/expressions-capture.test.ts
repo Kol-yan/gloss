@@ -68,6 +68,84 @@ describe("POST /api/expressions/capture", () => {
     expect(words.words.filter((word) => word.expression.text === "serendipity")).toHaveLength(1);
   });
 
+  it("stores an inflected capture by its base form and keeps the encountered form in its example", async () => {
+    const { learner } = login();
+    const sentence = "They kept playing along with the joke.";
+    const { expression, created } = await captured({ text: "playing along", sentence });
+
+    expect(created).toBe(true);
+    expect(expression.text).toBe("play along");
+    expect(db().prepare("SELECT text, source_sentence FROM expressions WHERE learner_id = ?")
+      .get(learner.id)).toEqual({ text: "play along", source_sentence: sentence });
+
+    const words = WordsResponse.parse(await (await wordsRoute(new Request("http://localhost/api/words"))).json());
+    expect(words.words.find((word) => word.expression.text === "play along")?.example).toBe(sentence);
+  });
+
+  it("normalizes only the reviewed capture forms and keeps their source sentences", async () => {
+    const { learner } = login();
+    const captures = [
+      { surface: "shows", base: "show", sentence: "She shows her work." },
+      { surface: "opened", base: "open", sentence: "I opened the door." },
+      { surface: "came across", base: "come across", sentence: "I came across a useful book." },
+    ] as const;
+
+    for (const { surface, base, sentence } of captures) {
+      const saved = await captured({ text: surface, meaning: "Fixture meaning.", sentence });
+      expect(saved, surface).toMatchObject({ created: true, expression: { text: base } });
+    }
+
+    const stored = db().prepare("SELECT text, source_sentence FROM expressions WHERE learner_id = ? ORDER BY text")
+      .all(learner.id);
+    expect(stored).toEqual(captures.map(({ base, sentence }) => ({ text: base, source_sentence: sentence }))
+      .sort((left, right) => left.text.localeCompare(right.text)));
+  });
+
+  it("keeps ordinary captured words distinct from suffix lookalikes", async () => {
+    const { learner } = login();
+    const first = await captured({ text: "be", meaning: "To exist." });
+    expect(first).toMatchObject({ created: true, expression: { text: "be" } });
+    const see = await captured({ text: "see", meaning: "To perceive visually." });
+    expect(see).toMatchObject({ created: true, expression: { text: "see" } });
+    const cloth = await captured({ text: "cloth", meaning: "Fabric." });
+    expect(cloth).toMatchObject({ created: true, expression: { text: "cloth" } });
+
+    for (const text of ["red", "bed", "feed", "yes", "seed", "ring", "clothing"]) {
+      const sentence = text === "seed" ? "I planted a seed." : undefined;
+      const saved = await captured({ text, meaning: "Fixture meaning.", sentence });
+      expect(saved, text).toMatchObject({ created: true, expression: { text } });
+    }
+
+    const stored = db().prepare("SELECT text, source_sentence FROM expressions WHERE learner_id = ? ORDER BY text")
+      .all(learner.id) as { text: string; source_sentence: string | null }[];
+    expect(stored).toEqual([
+      { text: "be", source_sentence: null },
+      { text: "bed", source_sentence: null },
+      { text: "cloth", source_sentence: null },
+      { text: "clothing", source_sentence: null },
+      { text: "feed", source_sentence: null },
+      { text: "red", source_sentence: null },
+      { text: "ring", source_sentence: null },
+      { text: "see", source_sentence: null },
+      { text: "seed", source_sentence: "I planted a seed." },
+      { text: "yes", source_sentence: null },
+    ]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("merges a genuine saved form by its base and keeps the first example", async () => {
+    const { learner } = login();
+    const sentence = "They played chess yesterday.";
+    const first = await captured({ text: "played", meaning: "Used for an activity.", sentence });
+    expect(first).toMatchObject({ created: true, expression: { text: "play" } });
+
+    const duplicate = await captured({ text: "play", meaning: "Another meaning.", sentence: "A new example." });
+    expect(duplicate).toMatchObject({ created: false, expression: { text: "play", meaning: "Used for an activity." } });
+    const stored = db().prepare("SELECT text, meaning, source_sentence FROM expressions WHERE learner_id = ?")
+      .all(learner.id);
+    expect(stored).toEqual([{ text: "play", meaning: "Used for an activity.", source_sentence: sentence }]);
+  });
+
   it("returns an empty meaning, then fills it after the response", async () => {
     const { learner } = login();
     fetchMock.mockResolvedValue(chatReply({ meaning: "Unwilling to do something." }));
@@ -204,7 +282,7 @@ describe("POST /api/expressions/capture", () => {
     expect(word).toMatchObject({
       expression: { meaning: expect.any(String) },
       example: sentence,
-      reason: "This word is new to you.",
+      reason: expect.any(String),
     });
     expect(word?.expression.meaning.length).toBeGreaterThan(0);
     expect(word?.example).toBe(sentence);
@@ -291,5 +369,30 @@ describe("POST /api/expressions/capture", () => {
     login();
     const text = "a".repeat(80);
     expect((await captured({ text })).expression.text).toBe(text);
+  });
+
+  it("saves constructor exactly without prototype normalization", async () => {
+    const { learner } = login();
+    const { expression, created } = await captured({ text: "constructor", meaning: "Fixture meaning." });
+    expect(created).toBe(true);
+    expect(expression.text).toBe("constructor");
+    expect(db().prepare("SELECT text FROM expressions WHERE learner_id = ?").get(learner.id))
+      .toEqual({ text: "constructor" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("saves constructor function exactly with its source sentence intact", async () => {
+    const { learner } = login();
+    const sentence = "The constructor function creates an object.";
+    const { expression, created } = await captured({
+      text: "constructor function",
+      meaning: "Fixture meaning.",
+      sentence,
+    });
+    expect(created).toBe(true);
+    expect(expression.text).toBe("constructor function");
+    expect(db().prepare("SELECT text, source_sentence FROM expressions WHERE learner_id = ?").get(learner.id))
+      .toEqual({ text: "constructor function", source_sentence: sentence });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

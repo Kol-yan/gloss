@@ -5,7 +5,7 @@ import { BodyTooLargeError, readBoundedBody } from "@/server/bounded-body";
 import { dictate } from "@/server/dictation/service";
 import { recordDictationWordUses, recordSpeechEvidence } from "@/server/learning/service";
 import { errorResponse, jsonError, jsonOk } from "@/server/http";
-import { providerAccessFromRequest } from "@/server/models/access";
+import { providerAccessForLearner } from "@/server/models/access";
 import { MAX_WAV_BYTES } from "@/server/practice/wav";
 
 // The multipart envelope adds a little to the audio itself.
@@ -39,7 +39,7 @@ export async function POST(request: Request) {
     }
 
     const result = await dictate(learner, audio, {
-      providerAccess: providerAccessFromRequest(request, learner),
+      providerAccess: providerAccessForLearner(learner),
     });
     // Validate the public shape before registering deferred work, so an
     // invalid response can never leave evidence behind.

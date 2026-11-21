@@ -216,7 +216,18 @@ function practiceMeaningTranslation(user: string) {
 
 function practiceExerciseQuality(user: string) {
   const content = user.match(/<exercise_json>([\s\S]*?)<\/exercise_json>/)?.[1];
-  let exercise: { options?: string[] | null; acceptedAnswers?: string[] | null; answer?: string } = {};
+  let exercise: {
+    options?: string[] | null;
+    acceptedAnswers?: string[] | null;
+    target?: string;
+    meaning?: string;
+    taskType?: string;
+    candidateDefinition?: string;
+    sentence?: string;
+    prompt?: string;
+    example?: string;
+    hintSteps?: string[];
+  } = {};
   try {
     exercise = content ? JSON.parse(content) as typeof exercise : {};
   } catch {
@@ -225,14 +236,27 @@ function practiceExerciseQuality(user: string) {
   const acceptedAnswers = Array.isArray(exercise.acceptedAnswers) ? exercise.acceptedAnswers : null;
   const options = Array.isArray(exercise.options) ? exercise.options
     : acceptedAnswers ?? [];
-  const answerIndex = options.findIndex((option) => normalize(option) === normalize(String(exercise.answer ?? "")));
+  const answerIndex = options.findIndex((option) => normalize(option) === normalize(String(exercise.target ?? "")) ||
+    normalize(option) === normalize(String(exercise.meaning ?? "")));
   const ambiguous = user.includes(MOCK_AMBIGUITY_MARKER);
+  const normalizedQuestion = normalize(`${exercise.sentence ?? ""} ${exercise.prompt ?? ""}`);
+  const hints = Array.isArray(exercise.hintSteps) ? exercise.hintSteps.filter(Boolean) : [];
+  const hintsValid = hints.every((hint, index) => !/_{2,}|\bthe (?:answer|expression)\b/i.test(hint) &&
+    !/noun formed from the verb lose.*\+\s*-s suffix|past tense owes, owed|employees were encouraged work from home/i.test(hint) &&
+    !normalizedQuestion.includes(normalize(hint.replace(/^[^:]{1,40}:\s*/, ""))) &&
+    hints.slice(0, index).every((prior) => normalize(prior) !== normalize(hint)));
+  const definitionIsLexical = exercise.taskType !== "definition_match" ||
+    !/the instructions were so vague that nobody could understand them/i.test(exercise.candidateDefinition ?? exercise.sentence ?? "");
+  const taskText = `${exercise.sentence ?? ""} ${exercise.example ?? ""}`;
+  const natural = !/employees were encouraged work from home/i.test(taskText);
   return {
-    fittingOptionIndexes: ambiguous && options.length > 1
+    fits: ambiguous && options.length > 1
       ? [answerIndex < 0 ? 0 : answerIndex, (answerIndex < 0 ? 0 : answerIndex) === 1 ? 0 : 1]
       : acceptedAnswers ? options.map((_, index) => index) : answerIndex < 0 ? [] : [answerIndex],
-    targetUniquelyFits: !ambiguous,
-    natural: true,
+    unique: !ambiguous,
+    natural,
+    definition: definitionIsLexical,
+    hints: hintsValid,
   };
 }
 
@@ -289,8 +313,12 @@ function practicePool(user: string) {
   ]);
   const alternateMeanings = [meanings[0], ...meanings.slice(1).reverse()];
   const make = (rung: number, sentence: string, prompt: string, options: string[] | null, answer: string, hint: string) => ({
-    rung, sentence: `${sentence} (batch ${nonce})`, prompt, options, answer, hint,
+    rung,
+    sentence: rung === 4 ? `We can ___ it before the next meeting (batch ${nonce}).` : `${sentence} (batch ${nonce})`,
+    context: rung === 4 ? `${sentence} (batch ${nonce})` : "",
+    prompt, options, answer, hint,
     acceptedAnswers: rung === 4 ? [answer] : null,
+    fillAnswers: rung === 4 ? [answer] : null,
     example: `We used ${expression} in a short update for batch ${nonce}.`,
   });
   return {

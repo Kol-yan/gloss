@@ -129,6 +129,7 @@ pub struct WritingEvent {
     pub word_id: String,
     pub kind: WritingEventKind,
     pub day: String,
+    pub occurred_at: String,
     pub program_kind: ProgramKind,
 }
 

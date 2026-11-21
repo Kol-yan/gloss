@@ -4,11 +4,21 @@ import { PracticeSessionReadiness, WordsResponse } from "@/shared/contracts";
 const harness = vi.hoisted(() => ({
   afterTasks: [] as Array<() => Promise<void>>,
   failGeneration: false,
+  rejectOwnSentenceUniqueness: false,
   generationError: null as Error | null,
   fallbackRung: null as 1 | 2 | 3 | 4 | null,
   qualityChecks: [] as boolean[],
-  qualityInputs: [] as Array<{ sentence: string; prompt: string; options: string[] | null; acceptedAnswers: string[] | null; answer: string }>,
+  hintQualityChecks: [] as boolean[],
+  definitionQualityChecks: [] as boolean[],
+  qualityInputs: [] as Array<{
+    taskType: string; sentence: string; prompt: string; options: string[] | null; acceptedAnswers: string[] | null;
+    answer: string; example: string; candidateDefinition: string; hintSteps: string[];
+  }>,
   acceptedAnswerOverride: null as string[] | null,
+  fillAnswerOverride: null as string[] | null,
+  fillFrameOverride: null as string | null,
+  contextOverride: null as string | null,
+  definitionOverride: null as string | null,
   omitAcceptedAnswers: false,
   poolCalls: 0,
   blockPoolCall: null as number | null,
@@ -51,20 +61,32 @@ vi.mock("@/server/practice/exercise-pool", async () => {
         return curated ? { text: curated.text, meaning: curated.definition } : undefined;
       })();
       if (!word) throw new Error("Practice word is unavailable");
+      const curated = starterEntry(word.text);
+      db.prepare(`INSERT OR IGNORE INTO practice_word_data
+        (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json,
+         confusables_json, translation, source, updated_at)
+        VALUES (?, ?, 'A safe historical note.', 'A prefix and a separate base form.', 'verb', ?, ?, NULL, 'mock', ?)`)
+        .run(learnerId, expressionId, JSON.stringify(["work through a clear plan"]), JSON.stringify(["calculate"]), new Date().toISOString());
       rung = harness.fallbackRung ?? rung;
       const options = rung === 1
         ? [word.meaning, "a different idea", "another meaning", "a final meaning"]
         : [word.text, "another word", "a third word", "a fourth word"];
+      const example = curated?.example ?? `They can use ${word.text} naturally today.`;
+      const targetPosition = example.toLocaleLowerCase().indexOf(word.text.toLocaleLowerCase());
+      const derivedFrame = targetPosition < 0 ? "They can ___ in this situation today." :
+        `${example.slice(0, targetPosition)}___${example.slice(targetPosition + word.text.length)}`;
       return {
         id: crypto.randomUUID(), expressionId, rung,
-        sentence: rung === 4 ? "The clue describes this useful idea." : rung === 2 ? ""
+        sentence: rung === 4 ? harness.fillFrameOverride ?? derivedFrame : rung === 2 ? harness.definitionOverride ?? word.meaning
           : rung === 3 ? "We can ___ in a sentence today."
             : `We can use ${word.text} in a sentence today.`,
+        context: rung === 4 ? harness.contextOverride ?? (word.meaning || "A short everyday situation calls for this expression.") : "",
         prompt: rung === 4 || rung === 2 ? word.meaning : "Choose the best answer.",
         options: rung === 4 ? null : options,
         acceptedAnswers: rung === 4 ? (harness.omitAcceptedAnswers ? null : harness.acceptedAnswerOverride ?? [word.text]) : null,
+        fillAnswers: rung === 4 ? harness.fillAnswerOverride ?? [word.text] : null,
         answer: rung === 1 ? word.meaning : word.text,
-        hint: "A safe hint.", example: `Here is an example with ${word.text} in context.`,
+        hint: "A safe hint.", example,
       };
     },
   };
@@ -97,6 +119,7 @@ import { newId } from "@/server/ids";
 import {
   claimPracticeOutputEvaluation,
   continuePracticePreparation,
+  findActivePracticeSession,
   finishPracticeSession,
   getPracticeHint,
   nextPracticeExercise,
@@ -118,26 +141,38 @@ beforeEach(() => {
     }
     if (!user.includes("<exercise_json>")) return chatReply({});
     const payload = JSON.parse(user.match(/<exercise_json>([\s\S]*?)<\/exercise_json>/)?.[1] ?? "{}") as {
-      sentence?: string; prompt?: string; options?: string[] | null; acceptedAnswers?: string[] | null; answer?: string;
+      target?: string; meaning?: string; taskType?: string; sentence?: string; prompt?: string; options?: string[] | null;
+      acceptedAnswers?: string[] | null; example?: string;
+      candidateDefinition?: string; hintSteps?: string[];
     };
+    const options = Array.isArray(payload.options) ? payload.options
+      : Array.isArray(payload.acceptedAnswers) ? payload.acceptedAnswers : [];
+    const answer = options.find((option) => option.trim().toLowerCase() === String(payload.target ?? "").trim().toLowerCase() ||
+      option.trim().toLowerCase() === String(payload.meaning ?? "").trim().toLowerCase()) ?? payload.acceptedAnswers?.[0] ?? "";
     harness.qualityInputs.push({
+      taskType: String(payload.taskType ?? ""),
       sentence: String(payload.sentence ?? ""),
       prompt: String(payload.prompt ?? ""),
       options: Array.isArray(payload.options) ? payload.options : null,
       acceptedAnswers: Array.isArray(payload.acceptedAnswers) ? payload.acceptedAnswers : null,
-      answer: String(payload.answer ?? ""),
+      answer,
+      example: String(payload.example ?? ""),
+      candidateDefinition: payload.taskType === "definition_match" ? String(payload.sentence ?? "") : "",
+      hintSteps: Array.isArray(payload.hintSteps) ? payload.hintSteps : [],
     });
-    const options = Array.isArray(payload.options) ? payload.options
-      : Array.isArray(payload.acceptedAnswers) ? payload.acceptedAnswers : [];
-    const answerIndex = options.findIndex((option) => option.trim().toLowerCase() === String(payload.answer ?? "").trim().toLowerCase());
+    const answerIndex = options.findIndex((option) => option === answer);
     const passes = harness.qualityChecks.length === 0 ? true : harness.qualityChecks.shift()!;
     const fittingOptionIndexes = answerIndex < 0 ? [] : passes
       ? Array.isArray(payload.acceptedAnswers) ? options.map((_, index) => index) : [answerIndex]
       : [answerIndex, answerIndex === 0 ? 1 : 0];
     return chatReply({
-      fittingOptionIndexes,
-      targetUniquelyFits: passes,
+      fits: fittingOptionIndexes,
+      unique: harness.rejectOwnSentenceUniqueness && String(payload.prompt ?? "").startsWith("Write a sentence using")
+        ? false
+        : passes,
       natural: true,
+      definition: harness.definitionQualityChecks.length === 0 ? true : harness.definitionQualityChecks.shift()!,
+      hints: harness.hintQualityChecks.length === 0 ? true : harness.hintQualityChecks.shift()!,
     });
   });
 });
@@ -213,6 +248,10 @@ async function prepareOutputExercise() {
     .run(learner.learner.id, expressionId, now, now);
   const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
   await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+  db().prepare(`UPDATE practice_word_data SET origin = ?, morphology = ?, collocations_json = ?, confusables_json = '[]'
+    WHERE learner_id = ? AND expression_id = ?`)
+    .run("A safe historical note.", "A prefix and a separate base form.", JSON.stringify(["work through a clear plan"]),
+      learner.learner.id, expressionId);
   fetchMock.mockClear();
   const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
   if (!exercise || exercise.answerMode !== "output") throw new Error("expected a free-answer exercise");
@@ -222,11 +261,18 @@ async function prepareOutputExercise() {
 beforeEach(() => {
   harness.afterTasks = [];
   harness.failGeneration = false;
+  harness.rejectOwnSentenceUniqueness = false;
   harness.generationError = null;
   harness.fallbackRung = null;
   harness.qualityChecks = [];
+  harness.hintQualityChecks = [];
+  harness.definitionQualityChecks = [];
   harness.qualityInputs = [];
   harness.acceptedAnswerOverride = null;
+  harness.fillAnswerOverride = null;
+  harness.fillFrameOverride = null;
+  harness.contextOverride = null;
+  harness.definitionOverride = null;
   harness.omitAcceptedAnswers = false;
   harness.poolCalls = 0;
   harness.blockPoolCall = null;
@@ -299,7 +345,7 @@ describe("practice session API", () => {
     const session = preparePracticeSession(learner.learner, { requestId: newId(), size: 1 }, { now });
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" }, { now });
     const exercise = nextPracticeExercise(learner.learner.id, session.sessionId, { now }).exercise;
-    expect(exercise).toMatchObject({ reason: "This word is new to you." });
+    expect(exercise).toMatchObject({ reason: "You saved this word to learn." });
     const taskAt = (db().prepare("SELECT created_at FROM practice_sessions WHERE learner_id = ? AND id = ?")
       .get(learner.learner.id, session.sessionId) as { created_at: string }).created_at;
     expect(Date.parse(taskAt) - Date.parse(savedAt)).toBeGreaterThanOrEqual(0);
@@ -323,8 +369,8 @@ describe("practice session API", () => {
     db().prepare(`INSERT INTO practice_word_data
       (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json,
        confusables_json, translation, source, updated_at)
-      VALUES (?, ?, 'From Latin resolvere', 're- prefix plus solve base', 'verb', ?, ?, NULL, 'starter', ?)`)
-      .run(learner.learner.id, expressionId, JSON.stringify(["resolve an issue"]), JSON.stringify(["solve"]), new Date().toISOString());
+      VALUES (?, ?, 'From an old root meaning loosen', 're- prefix plus a neutral base', 'verb', ?, ?, NULL, 'starter', ?)`)
+      .run(learner.learner.id, expressionId, JSON.stringify(["address an issue"]), JSON.stringify(["solve"]), new Date().toISOString());
 
     const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
@@ -623,6 +669,59 @@ describe("practice session API", () => {
     expect(harness.qualityInputs).toHaveLength(0);
   });
 
+  it("falls back when the quality check finds a typed answer list incomplete", async () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, {
+      text: "adapt", meaning: "change to fit a new situation",
+    });
+    seedEngineWord(learner.learner.id, expressionId, "adapt", "learning", 1);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    db().prepare("UPDATE practice_session_items SET task_type = 'meaning_to_word' WHERE learner_id = ? AND session_id = ?")
+      .run(learner.learner.id, session.sessionId);
+    harness.acceptedAnswerOverride = ["adapt"];
+    harness.qualityChecks = [false, false, false];
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+
+    const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
+    expect(exercise).toMatchObject({ taskType: "define_in_own_words", answerMode: "output", isFallback: true });
+    expect(harness.qualityInputs).toHaveLength(3);
+    expect(harness.qualityInputs.every((input) => input.acceptedAnswers?.length === 1)).toBe(true);
+  });
+
+  it("does not reissue a hint rejected by quality checks after fallback or resume", async () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, {
+      text: "loss", meaning: "the fact of no longer having something",
+    });
+    seedEngineWord(learner.learner.id, expressionId, "loss", "learning", 1);
+    const morphology = "noun formed from the verb lose + -s suffix";
+    db().prepare(`INSERT OR REPLACE INTO practice_word_data
+      (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json,
+       confusables_json, translation, source, updated_at)
+      VALUES (?, ?, NULL, ?, 'noun', '[]', '[]', NULL, 'fallback', ?)`)
+      .run(learner.learner.id, expressionId, morphology, new Date().toISOString());
+    harness.qualityChecks = [true, true, true];
+    harness.hintQualityChecks = [false, false, false];
+
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+
+    expect(harness.qualityInputs).toHaveLength(3);
+    expect(harness.qualityInputs.every((input) =>
+      input.hintSteps.includes(`Word structure: ${morphology}`))).toBe(true);
+    const issued = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
+    expect(issued).toMatchObject({ taskType: "define_in_own_words", isFallback: true, hintStepCount: 0 });
+
+    const row = db().prepare(`SELECT exercise_json FROM practice_session_items
+      WHERE learner_id = ? AND session_id = ?`).get(learner.learner.id, session.sessionId) as { exercise_json: string };
+    expect(JSON.parse(row.exercise_json)).toMatchObject({ suppressDerivedHints: true });
+    const restored = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
+    expect(restored?.hintStepCount).toBe(0);
+
+    const hintResponse = await hintRoute(post({ exerciseId: issued?.exerciseId }), params(session.sessionId));
+    expect(hintResponse.status).toBe(409);
+  });
+
   it.each([
     ["adjust", true],
     ["solve", false],
@@ -675,6 +774,8 @@ describe("practice session API", () => {
       (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json, confusables_json, translation, source, updated_at)
       VALUES (?, ?, NULL, NULL, 'verb', ?, '[]', NULL, 'starter', ?)`)
       .run(learner.learner.id, expressionId, JSON.stringify(["resolve an issue"]), now);
+    harness.fillFrameOverride = "They can ___ this issue before Friday.";
+    harness.fillAnswerOverride = ["resolve"];
     harness.qualityChecks = [false, false, false];
 
     const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
@@ -683,15 +784,77 @@ describe("practice session API", () => {
     expect(harness.poolCalls).toBe(3);
     expect(harness.qualityInputs).toHaveLength(3);
     expect(harness.qualityInputs).toEqual(Array.from({ length: 3 }, () => ({
-      sentence: "___ an issue",
-      prompt: "Complete the common phrase.",
+      taskType: "collocation_fill",
+      sentence: "They can ___ this issue before Friday.",
+      prompt: "Complete the phrase with an answer that fits.",
       options: null,
-      acceptedAnswers: null,
+      acceptedAnswers: ["resolve"],
       answer: "resolve",
+      example: "They can resolve this issue before Friday.",
+      candidateDefinition: "",
+      hintSteps: [],
     })));
     const item = db().prepare(`SELECT task_type FROM practice_session_items
       WHERE learner_id = ? AND session_id = ?`).get(learner.learner.id, session.sessionId);
     expect(item).toEqual({ task_type: "define_in_own_words" });
+  });
+
+  it("stores and checks the full accepted list for a grammatical fill-in frame", async () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, {
+      text: "hard time", meaning: "a difficult period or experience",
+    });
+    seedEngineWord(learner.learner.id, expressionId, "hard time", "learning", 3);
+    harness.fillFrameOverride = "They had a hard ___ finishing the assignment.";
+    harness.fillAnswerOverride = ["time"];
+    harness.contextOverride = "The assignment was difficult and took extra effort.";
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    db().prepare("UPDATE practice_session_items SET task_type = 'collocation_fill' WHERE learner_id = ? AND session_id = ?")
+      .run(learner.learner.id, session.sessionId);
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+
+    const issued = nextPracticeExercise(learner.learner.id, session.sessionId).exercise!;
+    const stored = JSON.parse(String(db().prepare(`SELECT exercise_json FROM practice_session_items
+      WHERE learner_id = ? AND session_id = ?`).get(learner.learner.id, session.sessionId)?.exercise_json)) as {
+        sentence: string; acceptedAnswers: string[]; answer: string; example: string;
+      };
+    expect(issued).toMatchObject({
+      taskType: "collocation_fill", rung: 3, answerMode: "typed",
+      sentence: "They had a hard ___ finishing the assignment.",
+    });
+    expect(stored.acceptedAnswers).toEqual(["time"]);
+    expect(stored).toMatchObject({
+      answer: "time",
+      example: "They had a hard time finishing the assignment.",
+    });
+    const result = submitPracticeAnswer(learner.learner.id, session.sessionId, {
+      exerciseId: issued.exerciseId, answer: "time", usedHint: false,
+    });
+    expect(result.answer.correct).toBe(true);
+  });
+
+  it("shows the lexical definition that passed the definition quality check", async () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, {
+      text: "hard time", meaning: "a difficult period or experience",
+    });
+    seedEngineWord(learner.learner.id, expressionId, "hard time", "learning", 2);
+    harness.definitionOverride = "A difficult period during which someone needs extra effort.";
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    db().prepare("UPDATE practice_session_items SET task_type = 'definition_match' WHERE learner_id = ? AND session_id = ?")
+      .run(learner.learner.id, session.sessionId);
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+
+    const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise!;
+    expect(exercise).toMatchObject({
+      taskType: "definition_match",
+      sentence: "A difficult period during which someone needs extra effort.",
+      prompt: "Choose the expression that matches this definition.",
+    });
+    expect(harness.qualityInputs.at(-1)).toMatchObject({
+      taskType: "definition_match",
+      candidateDefinition: "A difficult period during which someone needs extra effort.",
+    });
   });
 
   it("keeps the issued choice order and item order on reload", async () => {
@@ -810,8 +973,8 @@ describe("practice session API", () => {
       VALUES (?, ?, 'actively_using', ?, ?)`).run(learner.learner.id, expressionId, now, now);
     db().prepare(`INSERT INTO practice_word_data
       (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json, confusables_json, translation, source, updated_at)
-      VALUES (?, ?, 'From Latin res and solvere', 'A base verb form', 'verb', ?, '[]', NULL, 'starter', ?)`)
-      .run(learner.learner.id, expressionId, JSON.stringify(["resolve an issue", "resolve a dispute"]), now);
+      VALUES (?, ?, 'From a root associated with loosening', 'A plain base verb form', 'verb', ?, '[]', NULL, 'starter', ?)`)
+      .run(learner.learner.id, expressionId, JSON.stringify(["address an issue", "handle a dispute"]), now);
     const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
     await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
     const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise!;
@@ -1204,8 +1367,8 @@ describe("practice session API", () => {
       .run(learner.learner.id, expressionId);
     db().prepare(`INSERT INTO practice_word_data
       (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json, translation, source, updated_at)
-      VALUES (?, ?, 'From Latin focus', 'A simple base form', 'verb', ?, NULL, 'starter', ?)`)
-      .run(learner.learner.id, expressionId, JSON.stringify(["focus on one task", "focus on the goal"]), new Date().toISOString());
+      VALUES (?, ?, 'From an old word for a hearth', 'A simple base form', 'verb', ?, NULL, 'starter', ?)`)
+      .run(learner.learner.id, expressionId, JSON.stringify(["pay close attention", "keep a goal in view"]), new Date().toISOString());
 
     const first = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
     await (await import("@/server/practice/sessions")).continuePracticePreparation(learner.learner.id, first.sessionId, { provider: "meta" });
@@ -1434,7 +1597,7 @@ describe("practice session API", () => {
 });
 
 describe("lesson around the words of the day", () => {
-  type LessonRow = { id: string; word: string; kind: string; answerMode: string };
+  type LessonRow = { id: string; word: string; kind: string; answerMode: string; isFallback: boolean; isWordOfDay: boolean; situation: string | null };
 
   // Three saved words the learner knows but does not use become today's words.
   // Three fresh saved words and two active words complete the eight places.
@@ -1472,12 +1635,20 @@ describe("lesson around the words of the day", () => {
       WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
       .all(learner.learner.id, session.sessionId) as Array<{
         expression_id: string; word_text: string; task_type: string; exercise_json: string | null;
-      }>).map((row): LessonRow => ({
-        id: row.expression_id,
-        word: row.word_text,
-        kind: effectiveTaskType(row),
-        answerMode: String((JSON.parse(String(row.exercise_json)) as { answerMode?: string }).answerMode),
-      }));
+      }>).map((row): LessonRow => {
+        const exercise = JSON.parse(String(row.exercise_json)) as {
+          answerMode?: string; isFallback?: boolean; isWordOfDay?: boolean; situation?: string | null;
+        };
+        return {
+          id: row.expression_id,
+          word: row.word_text,
+          kind: effectiveTaskType(row),
+          answerMode: String(exercise.answerMode),
+          isFallback: exercise.isFallback === true,
+          isWordOfDay: exercise.isWordOfDay === true,
+          situation: exercise.situation ?? null,
+        };
+      });
     return { sessionId: session.sessionId, rows };
   }
 
@@ -1507,8 +1678,8 @@ describe("lesson around the words of the day", () => {
       `  ${index + 1}. ${row.kind.padEnd(20)} ${row.word}${mark(row)}`)].join("\n"));
   }
 
-  function useToday(learner: ReturnType<typeof login>, wordIds: string[]) {
-    recordOwnUse(learner.learner, { wordIds, documentId: `own-text-${crypto.randomUUID()}` });
+  function useToday(learner: ReturnType<typeof login>, wordIds: string[], now = new Date()) {
+    recordOwnUse(learner.learner, { wordIds, documentId: `own-text-${crypto.randomUUID()}` }, { now });
   }
 
   it("gives each of three unused words of the day an own-sentence task at places 3, 6 and 8", async () => {
@@ -1537,6 +1708,19 @@ describe("lesson around the words of the day", () => {
       .toEqual(daily.slice(1).sort());
   });
 
+  it("gives one own-sentence task when one unused word of the day remains", async () => {
+    const { learner } = seedLearnerDay();
+    const daily = dailyIds(learner);
+    useToday(learner, daily.slice(0, 2));
+
+    const { rows } = await prepareLesson(learner);
+    printLesson("one unused word of the day", rows, daily, daily.slice(0, 2));
+    expectLessonShape(rows, 1);
+    expect(ownSentencePositions(rows)).toEqual([8]);
+    expect(rows[7]).toMatchObject({ isFallback: false, isWordOfDay: true });
+    expect(rows[7].situation).toBeTruthy();
+  });
+
   it("keeps every task quick when all words of the day were used today", async () => {
     const { learner } = seedLearnerDay();
     const daily = dailyIds(learner);
@@ -1546,6 +1730,47 @@ describe("lesson around the words of the day", () => {
     printLesson("all words of the day used today", rows, daily, daily);
     expectLessonShape(rows, 0);
     expect(rows.every((row) => row.answerMode !== "output")).toBe(true);
+  });
+
+  it("keeps daily own-sentence tasks instead of falling back when uniqueness cannot be proved", async () => {
+    const { learner } = seedLearnerDay();
+    harness.rejectOwnSentenceUniqueness = true;
+
+    const { rows } = await prepareLesson(learner);
+    printLesson("three daily own-sentence tasks with open-answer quality judgments", rows, dailyIds(learner), []);
+    expectLessonShape(rows, 3);
+    expect(ownSentencePositions(rows)).toEqual([3, 6, 8]);
+    const ownTasks = rows.filter((row) => row.kind === "use_in_sentence");
+    expect(ownTasks.every((row) => !row.isFallback && row.isWordOfDay && row.situation)).toBe(true);
+    const qualityCalls = harness.qualityInputs.filter((input) => input.prompt.startsWith("Write a sentence using"));
+    expect(qualityCalls).toHaveLength(3);
+  });
+
+  it("rebuilds an introduction-prepared lesson after a daily word is used", async () => {
+    const { learner } = seedLearnerDay();
+    const now = new Date();
+    const daily = dailyIds(learner);
+    const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID() }, { now });
+    const planned = db().prepare(`SELECT exercise_json FROM practice_session_items
+      WHERE learner_id = ? AND session_id = ?`).all(learner.learner.id, prepared.sessionId) as Array<{ exercise_json: string | null }>;
+
+    useToday(learner, [daily[0]], now);
+    expect(findActivePracticeSession(learner.learner.id, { db: db(), now })).toBeNull();
+    expect(planned.filter(({ exercise_json }) => exercise_json !== null
+      && JSON.parse(exercise_json).isWordOfDay === true)).toHaveLength(3);
+    expect(db().prepare("SELECT status FROM practice_sessions WHERE id = ? AND learner_id = ?")
+      .get(prepared.sessionId, learner.learner.id)).toEqual({ status: "failed" });
+
+    const rebuilt = await prepareLesson(learner, now);
+    printLesson("introduction-prepared after one daily word was used", rebuilt.rows, daily, [daily[0]]);
+    expect(rebuilt.rows.length).toBeGreaterThanOrEqual(2);
+    const ownRows = rebuilt.rows.filter((row) => row.kind === "use_in_sentence");
+    expect(ownRows.map((row) => row.id).sort()).toEqual(daily.slice(1).sort());
+    const positions = ownSentencePositions(rebuilt.rows);
+    expect(positions).toHaveLength(2);
+    expect(positions[1] - positions[0]).toBeGreaterThan(1);
+    expect(rebuilt.rows.at(-1)).toMatchObject({ kind: "use_in_sentence", answerMode: "output" });
+    expect(rebuilt.rows.filter((row) => row.kind !== "use_in_sentence").every((row) => row.answerMode !== "output")).toBe(true);
   });
 
   it("keeps the engine's lesson when there are no words of the day", async () => {

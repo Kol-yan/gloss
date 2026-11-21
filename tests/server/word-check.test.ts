@@ -87,6 +87,8 @@ describe("Word check migrations", () => {
         "0029_provider_keys.sql",
         "0030_local_quota_profile.sql",
         "0031_app_learning_events.sql",
+        "0032_learning_journal_per_learner_identity.sql",
+        "0033_usage_counter_unpriced_requests.sql",
       ]);
       expect(db.prepare("SELECT level FROM learners WHERE id = ?").get(learner)).toEqual({ level: null });
       expect(

@@ -118,9 +118,9 @@ export function recordWriting(learner: Learner, input: WritingEvidenceRequest, d
 }
 
 // The Mac app matches the learner's own words locally. Only the word id,
-// event kind, day and program kind arrive. The day and program kind also make
-// a stable internal document identity, so a repeated report of the same word
-// on the same day from the same program is stored once.
+// event kind, day, optional occurrence time and program kind arrive. The day
+// and program kind also make a stable internal document identity, so a repeated
+// report of the same word on the same day from the same program is stored once.
 export function recordAppLearningEvents(
   learner: Learner,
   input: AppLearningEventsRequest,
@@ -150,6 +150,8 @@ export function recordAppLearningEvents(
     const recorded: AppLearningEvent[] = [];
     for (const event of uniqueEvents) {
       if (!visible.has(event.wordId)) continue;
+      // Date-only clients identify a UTC day, so place their event at its start.
+      const occurredAt = event.occurredAt ?? `${event.day}T00:00:00.000Z`;
       insert.run(
         newId(),
         learner.id,
@@ -157,7 +159,7 @@ export function recordAppLearningEvents(
         event.kind,
         `app:${event.day}:${event.programKind}`,
         event.programKind,
-        `${event.day}T12:00:00.000Z`,
+        occurredAt,
       );
       recorded.push(event);
     }

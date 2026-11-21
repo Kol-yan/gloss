@@ -89,7 +89,11 @@
     .tip .label { color: #51656e; font-size: 12px; margin-top: 2px; }
     .today-tip { max-width: min(330px, calc(100vw - 16px)); padding: 9px 12px; }
     .today-tip .today-title { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #51656e; }
-    .today-tip .today-words { margin-top: 4px; font-weight: 600; overflow-wrap: anywhere; }
+    .today-word-list { display: grid; gap: 4px; margin-top: 4px; }
+    .today-word-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 12px; }
+    .today-word-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+    .today-word-status { flex: none; color: #51656e; font-size: 11px; }
+    .today-word-status.used { color: #087a69; font-weight: 600; }
     .today-reminder {
       position: fixed; display: flex; align-items: center; gap: 6px; height: 30px; max-width: min(330px, calc(100vw - 16px));
       padding: 0 11px; border: 1px solid #d6cec1; border-radius: 999px; background: #fffdf9; color: #51656e;
@@ -107,7 +111,8 @@
       button { background: #3fb8aa; border-color: #3fb8aa; color: #10201f; }
       button.quiet { background: transparent; color: #8fd9cf; border-color: #526462; }
       button.close, .tip .label { color: #9fb1b7; }
-      .today-tip .today-title { color: #9fb1b7; }
+      .today-tip .today-title, .today-word-status { color: #9fb1b7; }
+      .today-word-status.used { color: #69d7b4; }
       .today-reminder { color: #9fb1b7; background: #1f282b; border-color: #35444a; }
       .today-reminder .today-reminder-words { color: #e9efef; }
       .daily-word-highlight { background: rgb(63 184 170 / .18); border-bottom-color: #69d7b4; }
@@ -314,11 +319,24 @@
     hideDailyTip();
     hideTodayReminder();
     if (!anchor?.isConnected || anchor.hidden || !Array.isArray(words) || words.length === 0) return;
-    const names = words.map((word) => String(word?.text ?? "")).filter(Boolean);
-    if (!names.length) return;
+    const entries = words.map((word) => ({ word, text: String(word?.text ?? "") })).filter((item) => item.text);
+    if (!entries.length) return;
+    const list = el("div", { className: "today-word-list", role: "list", "aria-label": "Today’s words" });
+    for (const { word, text } of entries) {
+      const used = word?.usedToday === true;
+      const item = el("div", {
+        className: "today-word-row",
+        role: "listitem",
+        "aria-label": `${text}, ${used ? "used today" : "not yet"}`,
+      }, [
+        el("span", { className: "today-word-name", text }),
+        el("span", { className: `today-word-status${used ? " used" : ""}`, text: used ? "used today" : "not yet" }),
+      ]);
+      list.append(item);
+    }
     dailyTip = el("div", { className: "panel tip today-tip", role: "tooltip", "aria-label": "Today’s words" }, [
       el("p", { className: "today-title", text: "Today’s words" }),
-      el("p", { className: "today-words", text: names.join(" · ") }),
+      list,
     ]);
     root().append(dailyTip);
     place(dailyTip, anchor.getBoundingClientRect());
@@ -366,9 +384,16 @@
         title: mark.today ? "Word of the day · your own use" : "Your own use",
         text: "✓",
       });
-      check.style.left = `${Math.min(window.innerWidth - 18, mark.rect.right + 2)}px`;
+      check.style.left = `${Math.max(0, Math.min(window.innerWidth - 18, mark.rect.right + 2))}px`;
       check.style.top = `${Math.max(0, mark.rect.top + (mark.rect.height - 14) / 2)}px`;
       root().append(check);
+      const checkBox = check.getBoundingClientRect();
+      const overlaps = (first, second) => first && second
+        && first.left < second.right && first.right > second.left
+        && first.top < second.bottom && first.bottom > second.top;
+      if (overlaps(checkBox, mark.rect) || overlaps(checkBox, mark.nextRect)) {
+        check.style.top = `${Math.max(0, mark.rect.top - checkBox.height - 2)}px`;
+      }
       nodes.push(check);
     }
     if (nodes.length) ownUseMarks.set(owner, nodes);

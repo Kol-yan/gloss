@@ -69,6 +69,7 @@ export const DAILY_WORD_REST_AFTER_USE_DAYS = 14;
 // A word that gave way without being used ranks after words that have not been
 // on the list during this many recent days, so a long-waiting word comes first.
 export const DAILY_WORD_ROTATION_DAYS = 7;
+export const DAILY_WORD_MAX_LEVELS_BELOW = 1;
 // How far back the chooser reads its own earlier lists.
 export const DAILY_WORD_HISTORY_DAYS = 30;
 // Personal relevance order for the list: words the learner saved, then words

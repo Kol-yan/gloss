@@ -8,7 +8,8 @@ import {
   handleAddKey, handleGetSettings, handleGetUsage, handleRemoveKey, handleSaveChoice, handleTestKey,
   type HandlerOptions,
 } from "@/server/models/screen-handlers";
-import { readProviderKey } from "@/server/models/key-store";
+import { buildSettingsView } from "@/server/models/screen";
+import { readProviderKey, saveProviderKey } from "@/server/models/key-store";
 import { readModelPreferences } from "@/server/models/settings";
 import { recordModelUsage } from "@/server/usage/counter";
 import { createTempDb, type TempDb } from "./helpers/db";
@@ -68,6 +69,23 @@ describe("models offered by the settings screen", () => {
         backup: null,
       }), ctx.learner, ctx.options);
       expect(refused.status).toBe(400);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("lists discovered OpenAI-compatible models in Models for their saved key", () => {
+    const ctx = setup();
+    try {
+      saveProviderKey(ctx.learner.id, "custom", FAKE_KEY, {
+        label: "Private gateway",
+        address: "https://llm.example.com/v1",
+        models: ["private/model-one", "private/model-two"],
+      }, ctx.options);
+      const settings = buildSettingsView(ctx.learner.id, ctx.options);
+      expect(settings.tasks.writing.models.filter((model) => model.provider === "custom").map((model) => model.model))
+        .toEqual(["private/model-one", "private/model-two"]);
+      expect(settings.tasks.practice.models.filter((model) => model.provider === "custom").map((model) => model.model))
+        .toEqual(["private/model-one", "private/model-two"]);
+      expect(settings.tasks.dictation.models.some((model) => model.provider === "custom")).toBe(false);
     } finally { ctx.temp.cleanup(); }
   });
 
@@ -253,13 +271,15 @@ describe("usage page data", () => {
       recordModelUsage({ learnerId: ctx.learner.id, provider: "gemini-compatible", task: "practice", model: "gemini-3.8-flash",
         usage: null, now, db: ctx.temp.db });
       recordModelUsage({ learnerId: ctx.learner.id, provider: "groq", task: "writing", model: "openai/gpt-oss-120b",
+        usage: null, now, db: ctx.temp.db });
+      recordModelUsage({ learnerId: ctx.learner.id, provider: "groq", task: "writing", model: "openai/gpt-oss-120b",
         usage: null, now: new Date("2026-10-31T10:00:00.000Z"), db: ctx.temp.db });
       const body = await json<{ month: string; rows: Array<Record<string, unknown>> }>(
         handleGetUsage(ctx.learner, { ...ctx.options, now } as never));
       expect(body.month).toBe("2026-11");
       expect(body.rows).toEqual([
-        { provider: "gemini-compatible", providerName: "Google Gemini", costMicros: null, requests: 1, priceUnknown: true },
-        { provider: "groq", providerName: "Groq", costMicros: 1500, requests: 1, priceUnknown: false },
+        { provider: "gemini-compatible", providerName: "Google Gemini", costMicros: 0, requests: 1, priceUnknown: true, unpricedRequests: 1 },
+        { provider: "groq", providerName: "Groq", costMicros: 1500, requests: 2, priceUnknown: true, unpricedRequests: 1 },
       ]);
     } finally { ctx.temp.cleanup(); }
   });
