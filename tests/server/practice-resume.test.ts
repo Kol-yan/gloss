@@ -177,7 +177,7 @@ describe("practice resume", () => {
       morphology = 'A base form with no added ending', part_of_speech = 'adjective',
       collocations_json = ?, confusables_json = '[]', translation = NULL, updated_at = ?
       WHERE learner_id = ? AND expression_id = ?`)
-      .run(JSON.stringify(["careful planning", "careful review"]), new Date().toISOString(), learner.learner.id, item.expression_id);
+      .run(JSON.stringify(["exercise caution", "plan ahead"]), new Date().toISOString(), learner.learner.id, item.expression_id);
     db().prepare("UPDATE practice_session_items SET exercise_json = ? WHERE id = ? AND learner_id = ?")
       .run(JSON.stringify(snapshot), exerciseId, learner.learner.id);
 
@@ -198,7 +198,7 @@ describe("practice resume", () => {
 
   it.each([
     { taskType: "context_recall", storedType: "meaning_to_word", sentence: "The instructions used few words and left no doubt." },
-    { taskType: "example_completion", storedType: "cloze", sentence: "The instructions stayed ___ so everyone understood." },
+    { taskType: "example_completion", storedType: "cloze", sentence: "The team made a ___ decision." },
   ] as const)("resumes the saved $taskType format", ({ taskType, storedType, sentence }) => {
     const learner = login();
     const sessionId = prepareTwoReady(learner);
@@ -213,11 +213,13 @@ describe("practice resume", () => {
       taskType,
       answerMode: "typed",
       sentence,
+      context: taskType === "context_recall" ? sentence : null,
       prompt: taskType === "context_recall" ? "Which expression fits this context?" : "Complete the sentence.",
       options: null,
       answer: item.word_text,
+      acceptedAnswers: [item.word_text],
       hint: "A safe hint.",
-      example: "The team planned a careful review.",
+      example: `The team made a ${item.word_text} decision.`,
     }), item.id, learner.learner.id, sessionId);
 
     const resumed = nextPracticeExercise(learner.learner.id, sessionId);
@@ -239,6 +241,52 @@ describe("practice resume", () => {
     });
     expect(db().prepare("SELECT rung, task_type FROM word_practice_events WHERE id = ? AND learner_id = ?")
       .get(resumed.exercise.exerciseId, learner.learner.id)).toEqual({ rung: 4, task_type: storedType });
+  });
+
+  it("falls back when a saved typed task has duplicate accepted answers", () => {
+    const learner = login();
+    const sessionId = prepareTwoReady(learner);
+    const item = db().prepare(`SELECT id, expression_id, word_text FROM practice_session_items
+      WHERE learner_id = ? AND session_id = ? ORDER BY ordinal LIMIT 1`)
+      .get(learner.learner.id, sessionId) as { id: string; expression_id: string; word_text: string };
+    db().prepare(`UPDATE practice_session_items SET task_type = 'meaning_to_word', exercise_json = ?
+      WHERE id = ? AND learner_id = ? AND session_id = ?`).run(JSON.stringify({
+      id: crypto.randomUUID(), expressionId: item.expression_id, rung: 4, taskType: "context_recall",
+      answerMode: "typed", sentence: "The situation calls for this expression.",
+      context: "The situation calls for this expression.", prompt: "Write the expression that fits.",
+      options: null, answer: item.word_text, acceptedAnswers: [item.word_text, item.word_text],
+      example: `The team made a ${item.word_text} decision.`,
+    }), item.id, learner.learner.id, sessionId);
+
+    const resumed = nextPracticeExercise(learner.learner.id, sessionId);
+    expect(resumed.status).toBe("ready");
+    if (resumed.status !== "ready" || !resumed.exercise) throw new Error("expected a ready fallback");
+    expect(resumed.exercise).toMatchObject({ taskType: "define_in_own_words", answerMode: "output", isFallback: true });
+  });
+
+  it("grades an alternate validated answer when resuming a typed context task", () => {
+    const learner = login();
+    const sessionId = prepareTwoReady(learner);
+    const issued = nextPracticeExercise(learner.learner.id, sessionId);
+    if (issued.status !== "ready" || !issued.exercise) throw new Error("expected an issued exercise");
+    const item = db().prepare(`SELECT expression_id, word_text FROM practice_session_items
+      WHERE id = ? AND learner_id = ? AND session_id = ?`)
+      .get(issued.exercise.exerciseId, learner.learner.id, sessionId) as { expression_id: string; word_text: string };
+    db().prepare("UPDATE practice_session_items SET exercise_json = ? WHERE id = ? AND learner_id = ?")
+      .run(JSON.stringify({
+        id: issued.exercise.exerciseId, expressionId: item.expression_id, rung: 4,
+        taskType: "context_recall", answerMode: "typed",
+        sentence: "The person checked the details before sending the report.",
+        context: "The person checked the details before sending the report.",
+        prompt: "Write the expression that fits this situation.", options: null,
+        answer: item.word_text, acceptedAnswers: [item.word_text, "cautious"],
+        example: `The ${item.word_text} person reviewed the report.`,
+      }), issued.exercise.exerciseId, learner.learner.id);
+
+    const result = submitPracticeAnswer(learner.learner.id, sessionId, {
+      exerciseId: issued.exercise.exerciseId, answer: "cautious", usedHint: false,
+    });
+    expect(result.answer.correct).toBe(true);
   });
 
   it("invalidates a resumable session when a snapshotted meaning changes", () => {

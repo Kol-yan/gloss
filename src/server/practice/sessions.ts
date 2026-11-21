@@ -46,7 +46,7 @@ import {
 } from "./pedagogy";
 import { unavailablePracticeOutput, type PracticeOutputEvaluation } from "./output-evaluation";
 import { HIDDEN_CUE_AFTER_MS } from "./recall";
-import { containsPhrase } from "./text";
+import { containsPhrase, normalizeForMatch } from "./text";
 import { leaksExpression, templateSituation } from "./situation";
 import {
   pickSessionWords,
@@ -99,6 +99,7 @@ type ItemRow = Row & {
 interface StoredExercise extends PoolExercise {
   expressionId: string;
   taskType: PracticeTaskType;
+  qualityDefinition?: string;
   instruction: string;
   markedExpression: { start: number; end: number } | null;
   hintSteps: string[];
@@ -862,7 +863,7 @@ export function submitPracticeAnswer(
       answer,
       expected: exercise.answer,
       options: exercise.options ?? undefined,
-      acceptedAnswers: exercise.taskType === "meaning_to_word" ? exercise.acceptedAnswers ?? undefined : undefined,
+      acceptedAnswers: exercise.answerMode === "typed" ? exercise.acceptedAnswers ?? undefined : undefined,
       dontKnow,
     });
     const now = deps.now ?? new Date();
@@ -1186,7 +1187,7 @@ function readPlannedExercise(value: string | null): {
 function poolRungForTask(taskType: PracticeTaskType): 1 | 2 | 3 | 4 {
   if (taskType === "meaning_recognition") return 1;
   if (taskType === "definition_match") return 2;
-  if (taskType === "cloze" || taskType === "collocation_fill" || taskType === "example_completion") return 3;
+  if (taskType === "cloze") return 3;
   return 4;
 }
 
@@ -1199,6 +1200,13 @@ function taskTypeForPoolRung(rung: PoolExercise["rung"]): PracticeTaskType {
 
 function fallbackTaskType(_rejected: PracticeTaskType): PracticeTaskType {
   return "define_in_own_words";
+}
+
+function hasValidatedAnswerList(values: readonly string[] | null, expected: string): boolean {
+  if (!values || values.length < 1 || values.length > 4 || values.some((value) => !value.trim() || value.length > 120)) return false;
+  const normalized = values.map(normalizeForMatch);
+  return normalized.every(Boolean) && new Set(normalized).size === normalized.length &&
+    normalized.includes(normalizeForMatch(expected));
 }
 
 function fallbackExercise(expressionId: string, target: string, meaning: string, taskType: PracticeTaskType): PoolExercise {
@@ -1224,6 +1232,14 @@ function safePracticeExample(candidate: string | null | undefined, fallback: str
   }
   return "";
 }
+function fillPracticeExample(sentence: string, acceptedAnswers: readonly string[], target: string): { answer: string; example: string } | null {
+  if ((sentence.match(/___/g) ?? []).length !== 1) return null;
+  for (const answer of acceptedAnswers) {
+    const example = safePracticeExample(sentence.replace("___", answer), null, target);
+    if (example) return { answer, example };
+  }
+  return null;
+}
 
 function readPracticeWordData(db: DatabaseSync, learnerId: string, expressionId: string, word?: string, meaning?: string) {
   const row = db.prepare(`SELECT origin, morphology, part_of_speech, collocations_json, confusables_json
@@ -1245,13 +1261,6 @@ function readPracticeWordData(db: DatabaseSync, learnerId: string, expressionId:
         })
       : null,
   };
-}
-
-function maskExpression(value: string, word: string): string {
-  const parts = word.trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return value;
-  const escaped = parts.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
-  return value.replace(new RegExp(`(^|[^\\p{L}\\p{N}])(${escaped})(?=$|[^\\p{L}\\p{N}])`, "giu"), "$1___");
 }
 
 function findMarkedExpression(sentence: string, word: string): { start: number; end: number } | null {
@@ -1278,34 +1287,59 @@ function validateAndStoreExercise(input: {
   stuck: boolean;
 }): StoredExercise {
   const { exercise, taskType, word, meaning, data } = input;
-  const rung = poolRungForTask(taskType);
-  if (exercise.rung !== rung) throw new Error("invalid exercise rung");
+  const poolRung = poolRungForTask(taskType);
+  if (exercise.rung !== poolRung) throw new Error("invalid exercise rung");
   let sentence = exercise.sentence;
   let situation: string | null = exercise.situation ?? null;
   let prompt = exercise.prompt;
   let answer = exercise.answer;
+  let example = exercise.example;
+  let qualityDefinition: string | undefined;
+  let acceptedAnswers: string[] | null = null;
   let options = taskAnswerMode(taskType) === "choice" ? exercise.options : null;
   if (taskType === "collocation_fill") {
-    const frame = data.collocations.map((value) => maskExpression(value, word)).find((value) => value.includes("___"));
-    if (frame) sentence = frame;
-    answer = word;
-    prompt = "Complete the common phrase.";
+    const fillAnswers = exercise.fillAnswers ?? [];
+    const completed = fillPracticeExample(exercise.sentence, fillAnswers, word);
+    if (!completed) throw new Error("typed fill task needs a complete accepted answer list and a target example");
+    sentence = exercise.sentence;
+    answer = completed.answer;
+    example = completed.example;
+    acceptedAnswers = fillAnswers;
+    prompt = "Complete the phrase with an answer that fits.";
+  } else if (taskType === "definition_match") {
+    qualityDefinition = exercise.sentence;
+    // Show the exact candidate definition that passed the lexical-definition
+    // check so the learner sees the same content the checker evaluated.
+    sentence = exercise.sentence;
+    prompt = "Choose the expression that matches this definition.";
   } else if (taskType === "meaning_to_word") {
-    if (!exercise.acceptedAnswers?.length || !exercise.acceptedAnswers.some((value) => containsPhrase(value, word))) {
+    if (!exercise.acceptedAnswers?.length || !exercise.acceptedAnswers.some((value) => normalizeForMatch(value) === normalizeForMatch(word))) {
       throw new Error("typed meaning task needs a validated accepted answer list");
     }
+    acceptedAnswers = exercise.acceptedAnswers;
     prompt = meaning;
     sentence = "";
     answer = word;
   } else if (taskType === "context_recall") {
+    if (!exercise.acceptedAnswers?.length || !exercise.acceptedAnswers.some((value) => normalizeForMatch(value) === normalizeForMatch(word))) {
+      throw new Error("typed context task needs a validated accepted answer list");
+    }
+    if (!exercise.context) throw new Error("typed context task needs a separate context");
+    acceptedAnswers = exercise.acceptedAnswers;
     prompt = taskInstruction(taskType, word);
+    sentence = exercise.context;
     answer = word;
   } else if (taskType === "example_completion") {
-    if ((sentence.match(/___/g) ?? []).length !== 1 || containsWord(sentence.replace("___", ""), word)) {
-      throw new Error("typed completion needs one hidden target gap");
+    const fillAnswers = exercise.fillAnswers ?? [];
+    const completed = fillPracticeExample(exercise.sentence, fillAnswers, word);
+    if (!completed || containsWord(sentence.replace("___", ""), word)) {
+      throw new Error("typed completion needs one hidden target gap and a complete answer list");
     }
-    prompt = "Complete the sentence with the expression.";
-    answer = word;
+    sentence = exercise.sentence;
+    answer = completed.answer;
+    example = completed.example;
+    acceptedAnswers = fillAnswers;
+    prompt = "Complete the sentence with an answer that fits.";
   } else if (taskType === "define_in_own_words") {
     prompt = taskInstruction(taskType, word);
     answer = word;
@@ -1320,8 +1354,7 @@ function validateAndStoreExercise(input: {
     throw new Error("choice task needs four options");
   }
   if (taskAnswerMode(taskType) !== "choice") options = null;
-  const storedRung = taskType === "example_completion" ? 4 : rung;
-  const acceptedAnswers = taskType === "meaning_to_word" ? exercise.acceptedAnswers ?? null : null;
+  const storedRung = taskType === "collocation_fill" ? 3 : poolRung;
   if (["definition_match", "collocation_fill", "meaning_to_word", "context_recall", "example_completion"].includes(taskType) &&
     containsWord(`${sentence} ${prompt}`, word)) throw new Error("hidden exercise leaked target");
   const hintData = {
@@ -1329,6 +1362,8 @@ function validateAndStoreExercise(input: {
     answer,
     acceptedAnswers,
     meaning,
+    question: prompt,
+    sentence,
     origin: data.origin,
     morphology: data.morphology,
     collocations: data.collocations,
@@ -1374,6 +1409,8 @@ function validateAndStoreExercise(input: {
     sentence: publicExercise.sentence,
     prompt: publicExercise.prompt,
     answer,
+    example,
+    qualityDefinition,
     options: publicExercise.options,
     hintSteps,
     instruction,
@@ -1449,7 +1486,7 @@ function answerForCurrentTranslation(db: DatabaseSync, learnerId: string, item: 
 function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredExercise {
   if (!item.exercise_json) throw new ConflictError();
   const raw = JSON.parse(item.exercise_json) as Partial<StoredExercise>;
-  const rung = Math.min(4, Number(raw.rung)) as 1 | 2 | 3 | 4;
+  let rung = Math.min(4, Number(raw.rung)) as 1 | 2 | 3 | 4;
   const rawTaskType = raw.taskType ?? (raw.rung ? taskTypeForPoolRung(rung) : item.task_type);
   let taskType = isPracticeTaskType(String(rawTaskType)) ? String(rawTaskType) as PracticeTaskType : "meaning_recognition";
   const expression = String(item.word_text);
@@ -1457,21 +1494,49 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
   let answer = typeof raw.answer === "string" && raw.answer.trim()
     ? raw.answer
     : taskType === "meaning_recognition" ? meaning : expression;
-  const acceptedAnswers = Array.isArray(raw.acceptedAnswers) && raw.acceptedAnswers.every((value) => typeof value === "string")
+  let acceptedAnswers = Array.isArray(raw.acceptedAnswers) && raw.acceptedAnswers.every((value) => typeof value === "string")
     ? raw.acceptedAnswers as string[] : null;
   let sentence = String(raw.sentence ?? "");
+  let example = String(raw.example ?? "");
+  let context = typeof raw.context === "string" ? raw.context : null;
   const isWordOfDay = raw.isWordOfDay === true;
   let situation = typeof raw.situation === "string" ? raw.situation : null;
   let prompt = String(raw.prompt ?? "");
   let instruction = String(raw.instruction ?? taskInstruction(taskType, expression));
   let isFallback = raw.isFallback === true;
-  if (taskType === "meaning_to_word" && (!acceptedAnswers?.length || !acceptedAnswers.some((value) => containsPhrase(value, expression)))) {
+  const acceptedTask = ["meaning_to_word", "context_recall", "collocation_fill", "example_completion"].includes(taskType);
+  const targetAnswerTask = taskType === "meaning_to_word" || taskType === "context_recall";
+  const listIsValid = hasValidatedAnswerList(acceptedAnswers, targetAnswerTask ? expression : answer);
+  const fillFrameIsValid = taskType !== "collocation_fill" && taskType !== "example_completion"
+    ? true
+    : (sentence.match(/___/g) ?? []).length === 1 && !containsWord(sentence.replace("___", ""), expression) &&
+      Boolean(fillPracticeExample(sentence, acceptedAnswers ?? [], expression)) &&
+      normalizeForMatch(example) === normalizeForMatch(fillPracticeExample(sentence, acceptedAnswers ?? [], expression)?.example ?? "");
+  if (acceptedTask && (!listIsValid || !fillFrameIsValid)) {
     taskType = fallbackTaskType(taskType);
     isFallback = true;
+    rung = 4;
     answer = expression;
     sentence = "";
+    example = "";
+    context = null;
+    acceptedAnswers = null;
     prompt = taskInstruction(taskType, expression);
     instruction = prompt;
+  } else if (taskType === "definition_match") {
+    // Newly prepared items retain the checked definition. Older stored items
+    // have no qualityDefinition and fall back to the supplied lexical meaning.
+    sentence = typeof raw.qualityDefinition === "string" && raw.qualityDefinition.trim()
+      ? raw.qualityDefinition
+      : meaning;
+    prompt = "Choose the expression that matches this definition.";
+    instruction = taskInstruction(taskType, expression);
+  } else if (taskType === "meaning_to_word") {
+    sentence = "";
+    prompt = meaning;
+  } else if (taskType === "context_recall") {
+    sentence = context ?? "";
+    prompt = taskInstruction(taskType, expression);
   }
   if (taskType === "use_in_sentence" && isWordOfDay) {
     situation = safePracticeSituation(situation ?? "", expression);
@@ -1480,8 +1545,10 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
   const hintData = {
     expression,
     answer,
-    acceptedAnswers: taskType === "meaning_to_word" ? acceptedAnswers : null,
+    acceptedAnswers: taskAnswerMode(taskType) === "typed" ? acceptedAnswers : null,
     meaning,
+    question: prompt,
+    sentence,
     ...trustedWordData,
   };
   // Hints are rebuilt from trusted word data so old persisted placeholder
@@ -1494,12 +1561,13 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
     rung,
     taskType,
     sentence,
+    context,
     prompt,
-    acceptedAnswers: taskType === "meaning_to_word" ? acceptedAnswers : null,
+    acceptedAnswers: taskAnswerMode(taskType) === "typed" ? acceptedAnswers : null,
     instruction,
     markedExpression: raw.markedExpression ?? null,
     hintSteps,
-    example: safePracticeExample(raw.example, raw.sentence, expression),
+    example: safePracticeExample(example, raw.sentence, expression),
     teachingNote: raw.teachingNote ?? null,
     answerMode: taskAnswerMode(taskType),
     options: taskAnswerMode(taskType) === "choice" ? raw.options ?? null : null,

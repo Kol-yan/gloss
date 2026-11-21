@@ -126,8 +126,8 @@ describe("practice session UI", () => {
       answer: "resolve",
       meaning: "to find a solution to a problem",
       origin: null,
-      morphology: "re- prefix plus solve base",
-      collocations: ["resolve an issue", "resolve a concern"],
+      morphology: "a prefix joined to a verb base",
+      collocations: ["an issue with unclear ownership", "a concern raised in advance"],
       confusables: [],
       translation: null,
     });
