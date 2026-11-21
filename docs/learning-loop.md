@@ -16,7 +16,7 @@ or `new` starts it Learning.
 
 Onboarding asks for an English level and a language for practice meanings. The
 Word Check is a 24-entry self-report round, not a standardized CEFR assessment.
-Its level mix is A2 16/B1 8 for A2; A2 4/B1 12/B2 8 for B1; B1 6/B2 12/C1 6
+Its level mix is A2 16/B1 8 for A2; A2 4/B1 12/B2 8 for B1; B1 6/B2 8/C1 10
 for B2; and B2 6/C1 18 for C1. Previously answered or saved words are skipped.
 Answers refine the stored level estimate.
 
@@ -62,7 +62,35 @@ My words shows status, practice progress, and independent-use evidence. A word
 can later leave Active after repeated practice errors; the historical independent
 use remains visible.
 
-## 4. Translation language
+## 4. Daily words and lesson composition
+
+The daily list offers up to three words the learner understands but does not use
+yet. Saved words come first, then Word Check words, then starter words; the list
+also considers the learner's level, frequency and recent use. A word used today
+rests for 14 days, and an unused word stays on the list for at most two days.
+Today's choices are kept for that UTC day. In a full eight-task lesson, each
+daily word not used yet can receive one free-sentence task, separated by quick
+tasks, with the last free-sentence task at the end. A lesson answer is practice,
+not independent use. This composition is skipped when there are no daily words
+or the sentence-scoring model is unavailable; shorter sessions keep their usual
+composition.
+
+## 5. Dictation and the learning journal
+
+Batch speech counts the recording duration rounded up to whole seconds against
+the learner's `asrSeconds` quota. Realtime dictation reserves and counts audio
+in blocks of up to 10 seconds, capped by the remaining daily quota. Cleaning up
+the transcript counts as one `proofread` operation. When dictated words are
+accepted as independent spoken use, the learning record keeps the word, event
+type, document identity and time, not the transcript or audio.
+
+The learning journal is a JSON file a learner can download and later import to
+merge learning events into their workspace. It includes progress, practice,
+Word Check, daily-word and independent-use events, but not source text, audio,
+provider keys or example sentences. Imports merge by event identity; the file is
+limited to 8 MiB and 50,000 events. This is a file transfer, not automatic sync.
+
+## 6. Translation language
 
 The Level step lets the learner select a language for practice meanings or
 choose no translation. The choice is stored with the learner and can be changed
@@ -70,7 +98,7 @@ in Settings. When a practice word needs a translation, the server sends its
 English target word, English meaning, and selected language to the text provider.
 The result is cached and can appear as a meaning cue in practice.
 
-## 5. Text sent for learning features
+## 7. Text sent for learning features
 
 The web editor runs Harper checks locally. After a typing pause it can send
 changed sentence text, its hash, and local check ranges for detection. Proofreading
