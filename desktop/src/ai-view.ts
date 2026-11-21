@@ -56,10 +56,14 @@ export function renderModels(view: AiSettingsView, task: AiTask, testNote: strin
   const data = view.tasks[task];
   const dictation = task === "dictation";
   if (data.models.length === 0) {
+    const hasProviderKey = view.providers.some((provider) => provider.keyAdded);
+    const emptyMessage = hasProviderKey
+      ? "No models are available for this task with your current keys."
+      : "Add a provider key to see models.";
     return `<div class="head"><div class="htabs" role="tablist">${TASKS.map((item) =>
       `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}</button>`).join("")}</div>
       <div class="seg"><span class="on">API keys</span><span class="off" title="Later" aria-disabled="true">Local models</span></div></div>
-      <div class="card"><p class="sub">Add a provider key to see models.</p></div>`;
+      <div class="card"><p class="sub">${emptyMessage}</p></div>`;
   }
   const selectedKey = data.selected ? `${data.selected.provider}|${data.selected.model}` : "";
   const rows = data.models.map((model) =>

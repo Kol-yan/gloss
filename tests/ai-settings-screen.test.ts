@@ -7,7 +7,7 @@ import { createByokSession } from "@/server/auth/byok";
 import {
   handleAddKey, handleGetSettings, handleRemoveKey, handleSaveChoice, type HandlerOptions,
 } from "@/server/models/screen-handlers";
-import { isNonPublicAddress, validateCustomAddress } from "@/server/models/key-test";
+import { createPinnedCustomFetcher, isNonPublicAddress, validateCustomAddress } from "@/server/models/key-test";
 import { SCREEN_PROVIDERS } from "@/server/models/screen-providers";
 import type { AiSettingsView } from "@/shared/ai-settings";
 import { renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS } from "../desktop/src/ai-view";
@@ -97,21 +97,24 @@ describe("the real settings screen", () => {
     const { empty, full } = await realViews();
     const names = (group: string, more: boolean) => empty.providers
       .filter((p) => p.group === group && p.more === more).map((p) => p.name);
-    expect(names("Dictation", false)).toEqual(["Soniox", "Vercel AI Gateway", "Groq"]);
+    expect(names("Dictation", false)).toEqual(["Soniox", "Vercel AI Gateway"]);
     expect(names("Text", false)).toEqual(["Groq", "OpenRouter"]);
     expect(names("Text", true)).toEqual(["OpenAI", "Google Gemini", "Cerebras", "Mistral AI", "DeepSeek", "Meta", "OpenAI-compatible"]);
-    expect(names("Dictation", true)).toEqual(["Meta"]);
-    expect(empty.providers.find((p) => p.name === "Soniox")).toMatchObject({ recommended: true, phrase: "Fast and cheap" });
+    expect(names("Dictation", true)).toEqual([]);
+    expect(empty.providers.find((p) => p.name === "Soniox")).toMatchObject({ recommended: true, phrase: "Live + after-stop" });
     expect(full.providers.find((p) => p.id === "groq" && p.group === "Text")).toMatchObject({ recommended: true });
-    // Every key is added here, so Vercel sits between Soniox and Groq as in the provider list.
-    expect(full.tasks.dictation.models.slice(0, 6).map((m) => m.name)).toEqual([
-      "Soniox Real-time", "Soniox Async", "MAI-Transcribe 2 Streaming", "MAI-Transcribe 2",
+    expect(full.tasks.dictation.models.map((m) => m.name)).toEqual([
+      "Soniox Async", "Soniox Real-time", "MAI-Transcribe 2", "MAI-Transcribe 2 Streaming",
       "Whisper Large v3 Turbo", "Whisper Large v3",
+      "Muse Voice Transcribe", "Muse Voice Transcribe",
     ]);
     expect(full.tasks.dictation.models.find((m) => m.provider === "vercel")).toMatchObject({
-      model: "microsoft/mai-transcribe-2-streaming", mode: "Live",
+      model: "microsoft/mai-transcribe-2", mode: "After you stop",
     });
-    expect(full.tasks.dictation.models[0]).toMatchObject({ recommended: true, mode: "Live" });
+    expect(full.tasks.dictation.models.find((m) => m.model === "stt-rt-v6")).toMatchObject({ mode: "Live" });
+    expect(full.tasks.dictation.models.find((m) => m.model === "microsoft/mai-transcribe-2-streaming"))
+      .toMatchObject({ mode: "Live" });
+    expect(full.tasks.dictation.models[0]).toMatchObject({ recommended: false, mode: "After you stop" });
     expect(full.tasks.writing.models.map((m) => m.name).slice(0, 3)).toEqual(["GPT-OSS 120B", "GPT-OSS 20B", "Qwen 3.8 27B"]);
     expect(full.tasks.writing.models.find((m) => m.name === "Qwen 3.8 27B")).toMatchObject({ preview: true });
   });
@@ -151,7 +154,19 @@ describe("custom address", () => {
     } finally { temp.cleanup(); }
   });
 
-  it("makes the models of an added custom address selectable and saves the choice with a backup", async () => {
+  it("blocks custom provider connections when DNS resolves any private address", async () => {
+    const resolved: string[] = [];
+    const fetcher = createPinnedCustomFetcher(async (host) => {
+      resolved.push(host);
+      return ["93.184.216.34", "127.0.0.1"];
+    });
+    await expect(fetcher("https://llm.example.com/v1/chat/completions", {
+      method: "POST", headers: { Authorization: "Bearer test-key" }, body: "{}",
+    })).rejects.toThrow();
+    expect(resolved).toEqual(["llm.example.com"]);
+  });
+
+  it("shows and saves only the discovered custom text models", async () => {
     const temp = createTempDb();
     const learner = createByokSession({ db: temp.db }).learner;
     const options: HandlerOptions = {
@@ -162,19 +177,21 @@ describe("custom address", () => {
       const added = await (await handleAddKey(put({ key: KEY, name: "Mine", address: "https://llm.example.com/v1" }), learner, "custom", options)).json();
       expect(added).toEqual({ ok: true });
       const view = await (handleGetSettings(learner, options)).json() as AiSettingsView;
-      for (const task of ["writing", "practice"] as const) {
-        expect(view.tasks[task].models.map((m) => `${m.provider}:${m.model}`)).toEqual(["custom:alpha-1", "custom:beta-2"]);
-        expect(view.tasks[task].models[0]!.providerName).toBe("Mine");
-        const saved = await handleSaveChoice(put({
-          task, primary: { provider: "custom", model: "beta-2" }, backup: { provider: "custom", model: "alpha-1" },
-        }), learner, options);
-        expect(saved.status).toBe(200);
-        const after = await saved.json() as AiSettingsView;
-        expect(after.tasks[task]).toMatchObject({
-          selected: { provider: "custom", model: "beta-2" }, backup: { provider: "custom", model: "alpha-1" },
-        });
-      }
+      expect(view.tasks.writing.models.filter((model) => model.provider === "custom").map((model) => model.model))
+        .toEqual(["alpha-1", "beta-2"]);
+      expect(view.tasks.practice.models.filter((model) => model.provider === "custom").map((model) => model.model))
+        .toEqual(["alpha-1", "beta-2"]);
       expect(view.tasks.dictation.models).toEqual([]);
+      expect(view.providers.filter((provider) => provider.id === "custom")).toHaveLength(1);
+      expect(renderModels(view, "writing")).toContain("Mine · <span class=\"mono\">alpha-1</span>");
+      const refused = await handleSaveChoice(put({
+        task: "writing", primary: { provider: "custom", model: "not-listed" }, backup: null,
+      }), learner, options);
+      expect(refused.status).toBe(400);
+      const saved = await handleSaveChoice(put({
+        task: "practice", primary: { provider: "custom", model: "beta-2" }, backup: null,
+      }), learner, options);
+      expect(saved.status).toBe(200);
     } finally { temp.cleanup(); }
   });
 
@@ -190,7 +207,10 @@ describe("custom address", () => {
         });
       }
       for (const provider of SCREEN_PROVIDERS) {
-        expect(seen.get(provider.id)!.startsWith(provider.address)).toBe(true);
+        const expectedUrl = provider.id === "mistral"
+          ? "https://api.mistral.ai/v1/models"
+          : `${provider.address}${provider.testPath}`;
+        expect(seen.get(provider.id)!.split("|")[0]).toBe(expectedUrl);
       }
       const hosts = new Set([...seen.values()].map((v) => new URL(v.split("|")[0]!).host));
       expect(hosts.size).toBe(new Set(SCREEN_PROVIDERS.map((p) => new URL(p.address).host)).size);

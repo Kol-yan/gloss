@@ -104,12 +104,19 @@ describe("AI pages of the settings window", () => {
 
   it("shows one short line when Models has no keys and Usage has no spending", () => {
     const empty = structuredClone(view);
+    empty.providers.forEach((provider) => { provider.keyAdded = false; });
     empty.tasks.dictation.models = [];
     empty.tasks.dictation.selected = null;
     const models = renderModels(empty, "dictation");
     expect(models).toContain("Add a provider key to see models.");
     expect(models).not.toContain('class="thead');
     expect(models).not.toContain('role="radio"');
+
+    const withKey = structuredClone(view);
+    withKey.tasks.dictation.models = [];
+    withKey.tasks.dictation.selected = null;
+    expect(renderModels(withKey, "dictation"))
+      .toContain("No models are available for this task with your current keys.");
 
     const noUsage = renderUsage({ month: "2026-11", rows: [] });
     expect(noUsage).toContain("No provider spending yet.");
@@ -146,7 +153,14 @@ describe("AI pages of the settings window", () => {
     // The backup list leaves out the main model.
     expect(writing).toContain("Groq · GPT-OSS 20B</option>");
     expect(writing).not.toContain("Groq · GPT-OSS 120B</option>");
-    expect(renderModels(view, "practice")).toContain("Add a provider key to see models.");
+    expect(renderModels(view, "practice")).toContain("No models are available for this task with your current keys.");
+  });
+
+  it("routes Test it through the selected provider's key test", () => {
+    const dictation = renderModels(view, "dictation");
+    expect(dictation).toContain('data-action="test-model" data-provider="meta"');
+    const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
+    expect(settings).toMatch(/case "test-model"[\s\S]*?aiApi\.testKey\(owner\)/);
   });
 
   it("builds Providers with groups, badges, key states, a key menu and the More link", () => {

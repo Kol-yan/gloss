@@ -6,6 +6,7 @@ import type { AiKeyResult } from "@/shared/ai-settings";
 import { isConnectionKey } from "@/shared/provider-key";
 import type { Learner } from "../auth/sessions";
 import { readBoundedJson } from "../bounded-body";
+import { getConfig } from "../config";
 import { jsonError, jsonOk, requestBodyErrorResponse } from "../http";
 import { KEY_FAILED_MESSAGE, testProviderKey, testProviderKeyDetailed, validateCustomAddress, type HostResolver } from "./key-test";
 import { listStoredKeys, readProviderKey, removeProviderKey, saveProviderKey, type KeyStoreOptions } from "./key-store";
@@ -54,7 +55,7 @@ export async function handleSaveChoice(request: Request, learner: Learner, optio
   return jsonOk(buildSettingsView(learner.id, options));
 }
 
-// Adding a key tests it first; a key that does not work is never stored.
+// Adding a key tests it first outside mock mode; a refused key is never stored.
 export async function handleAddKey(
   request: Request, learner: Learner, provider: string, options: HandlerOptions = {},
 ): Promise<Response> {
@@ -68,7 +69,10 @@ export async function handleAddKey(
     if (!address || !body.name) return jsonOk<AiKeyResult>({ ok: false, message: "Enter a name and a public https address." });
   }
   if (!isConnectionKey(key)) return jsonOk<AiKeyResult>({ ok: false, message: KEY_FAILED_MESSAGE });
-  const result = await testProviderKeyDetailed(provider, key, { address, fetcher: options.fetcher, resolver: options.resolver });
+  // Mock environments store format-only keys without contacting public providers.
+  const result = getConfig().modelMock
+    ? { ok: true }
+    : await testProviderKeyDetailed(provider, key, { address, fetcher: options.fetcher, resolver: options.resolver });
   if (!result.ok) return jsonOk<AiKeyResult>({ ok: false, message: result.message ?? KEY_FAILED_MESSAGE });
   saveProviderKey(learner.id, provider, key, { label: body.name, address, models: result.models }, options);
   settleChoices(learner.id, options);

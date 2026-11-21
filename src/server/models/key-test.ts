@@ -6,7 +6,7 @@ import { isIP } from "node:net";
 import type { AiKeyResult } from "@/shared/ai-settings";
 import { isConnectionKey } from "@/shared/provider-key";
 import { getProviderDescriptor } from "./catalog";
-import { screenProviderAddress, screenProviderTestPath } from "./screen-providers";
+import { screenProviderTestPath } from "./screen-providers";
 
 export const KEY_FAILED_MESSAGE = "That key did not work.";
 export const KEY_UNCHECKED_MESSAGE = "Could not check the key right now. Try again.";
@@ -62,14 +62,19 @@ async function resolvesPublic(host: string, resolver: HostResolver): Promise<boo
   } catch { return false; }
 }
 
-// The default transport for a custom address. The connection is made to the
-// address that was checked: the lookup used for connecting is the checking one.
-function pinnedFetcher(resolver: HostResolver): Fetcher {
+// The connection uses the address checked by this resolver, and rejects the
+// request if any current DNS answer is private or reserved.
+export function createPinnedCustomFetcher(resolver: HostResolver = defaultResolver): Fetcher {
   return (url, init) => new Promise<Response>((resolve, reject) => {
     const target = new URL(url);
+    if (target.protocol !== "https:" || !["GET", "POST"].includes(init.method ?? "GET") ||
+      (init.body !== undefined && init.body !== null && typeof init.body !== "string")) {
+      reject(new TypeError("Unsupported custom provider request"));
+      return;
+    }
     const request = httpsRequest(target, {
-      method: "GET",
-      headers: init.headers as Record<string, string>,
+      method: init.method ?? "GET",
+      headers: Object.fromEntries(new Headers(init.headers).entries()),
       signal: init.signal ?? undefined,
       lookup: (host, lookupOptions, callback) => {
         resolver(host).then((addresses) => {
@@ -94,10 +99,18 @@ function pinnedFetcher(resolver: HostResolver): Fetcher {
         size += chunk.length;
         if (size <= 256_000) chunks.push(chunk);
       });
-      response.on("end", () => resolve(new Response(Buffer.concat(chunks), { status: response.statusCode ?? 502 })));
+      response.on("end", () => {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(response.headers ?? {})) {
+          if (Array.isArray(value)) for (const item of value) headers.append(name, item);
+          else if (value !== undefined) headers.set(name, String(value));
+        }
+        resolve(new Response(Buffer.concat(chunks), { status: response.statusCode ?? 502, headers }));
+      });
       response.on("error", reject);
     });
     request.on("error", reject);
+    if (typeof init.body === "string") request.write(init.body);
     request.end();
   });
 }
@@ -128,17 +141,22 @@ export async function testProviderKeyDetailed(provider: string, key: string, opt
   const custom = provider === "custom";
   const resolver = options.resolver ?? defaultResolver;
   let base: string | undefined;
+  let testUrl: string | undefined;
   if (custom) {
     base = options.address ? validateCustomAddress(options.address) ?? undefined : undefined;
     if (base && !(await resolvesPublic(new URL(base).hostname, resolver))) base = undefined;
+    if (base) testUrl = `${base}/models`;
   } else {
     const descriptor = getProviderDescriptor(provider);
-    base = descriptor?.enabled && descriptor.verified ? descriptor.baseUrl : screenProviderAddress(provider);
+    if (descriptor?.enabled && descriptor.verified && descriptor.baseUrl) {
+      base = descriptor.baseUrl;
+      testUrl = descriptor.keyTestUrl ?? `${base}${screenProviderTestPath(provider)}`;
+    }
   }
-  if (!base) return { ok: false, message: KEY_FAILED_MESSAGE };
-  const fetcher = options.fetcher ?? (custom ? pinnedFetcher(resolver) : fetch);
+  if (!base || !testUrl) return { ok: false, message: KEY_FAILED_MESSAGE };
+  const fetcher = options.fetcher ?? (custom ? createPinnedCustomFetcher(resolver) : fetch);
   try {
-    const response = await fetcher(`${base}${custom ? "/models" : screenProviderTestPath(provider)}`, {
+    const response = await fetcher(testUrl, {
       method: "GET",
       redirect: "error",
       headers: { Authorization: `Bearer ${key.trim()}`, Accept: "application/json" },

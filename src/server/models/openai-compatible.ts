@@ -7,7 +7,7 @@ import { usagePriceForProviderModel } from "../usage/prices";
 import type { TextRoute } from "./access";
 import { getProviderDescriptor } from "./catalog";
 
-/** Shared OpenAI chat-completions adapter used by Meta, OpenRouter, and Groq. */
+/** Shared OpenAI chat-completions adapter for providers with verified compatible routes. */
 export async function openAiCompatibleChat(
   input: MetaChatInput,
   route: TextRoute,
@@ -17,26 +17,40 @@ export async function openAiCompatibleChat(
     throw new RangeError("Output token budget is too small");
   }
   const descriptor = getProviderDescriptor(route.provider);
-  if (!descriptor?.enabled || !descriptor.verified ||
-    (descriptor.protocol !== "openai-compatible" && descriptor.protocol !== "openrouter-compatible")) {
+  const custom = route.provider === "custom" && Boolean(route.baseUrl && route.custom?.baseUrl === route.baseUrl);
+  if (!custom && (!descriptor?.enabled || !descriptor.verified ||
+    (descriptor.protocol !== "openai-compatible" && descriptor.protocol !== "openrouter-compatible"))) {
     throw new ModelNotConfiguredError();
   }
-  const baseUrl = route.provider === "meta" && !route.apiKey ? config.meta.baseUrl : descriptor.baseUrl;
+  const baseUrl = custom ? route.baseUrl
+    : route.provider === "meta" && !route.apiKey ? config.meta.baseUrl : descriptor?.baseUrl;
   if (!baseUrl) throw new ModelNotConfiguredError();
   const apiKey = route.provider === "meta" ? route.apiKey ?? config.meta.apiKey : route.apiKey;
   if (!apiKey) throw new ModelNotConfiguredError();
 
-  const isOpenRouter = descriptor.protocol === "openrouter-compatible";
+  const isOpenRouter = descriptor?.protocol === "openrouter-compatible";
+  const isDeepSeek = route.provider === "deepseek";
+  // DeepSeek Chat Completions documents JSON-object mode, while Mistral's
+  // OpenAI-compatible endpoint documents Chat Completions and custom outputs.
+  // The schema instruction lets DeepSeek follow the same app contract; the
+  // calling service still validates the returned object. Checked Nov 21, 2026:
+  // https://api-docs.deepseek.com/api/create-chat-completion/
+  // https://docs.mistral.ai/inference/conversations/chat-completion
+  const messages = isDeepSeek ? [...input.messages, {
+    role: "system" as const,
+    content: `Return a valid JSON object matching this JSON Schema (${input.jsonSchema.name}): ${JSON.stringify(input.jsonSchema.schema)}`,
+  }] : input.messages;
   const body = {
     model: input.model,
-    messages: input.messages,
+    messages,
     max_tokens: input.maxTokens,
     ...(isOpenRouter
       ? route.tier === "fast" ? { reasoning: { effort: "low" } }
         : input.reasoningEffort ? { reasoning_effort: input.reasoningEffort } : {}
-      : input.reasoningEffort === undefined ? {} : { reasoning_effort: input.reasoningEffort }),
+      : !descriptor?.acceptsReasoningEffort || input.reasoningEffort === undefined
+        ? {} : { reasoning_effort: input.reasoningEffort }),
     ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
-    response_format: {
+    response_format: isDeepSeek ? { type: "json_object" } : {
       type: "json_schema",
       json_schema: { name: input.jsonSchema.name, strict: true, schema: input.jsonSchema.schema },
     },
@@ -74,8 +88,8 @@ export async function openAiCompatibleChat(
   try { json = JSON.parse(response.bodyText); }
   catch { throw new ModelOutputError("envelope_not_json", null, response.latencyMs); }
   const envelope = isRecord(json) ? json : {};
-  const format = descriptor.usageFormat;
-  const usage = format === "unknown" ? null : normalizeProviderUsage(format, envelope,
+  const format = descriptor?.usageFormat;
+  const usage = !format || format === "unknown" ? null : normalizeProviderUsage(format, envelope,
     usagePriceForProviderModel(route.provider, input.model)) as TokenUsage | null;
   const choices = Array.isArray(envelope.choices) ? envelope.choices : [];
   const choice = isRecord(choices[0]) ? choices[0] : {};
