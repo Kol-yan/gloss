@@ -84,13 +84,11 @@ Browser                                   Server (Next.js route handlers)
 - **The model proposes, code decides.** Models return corrected sentences or
   facts about an answer. Positions, diffs, verdicts and schedules come from
   deterministic code.
-- **Hosted calls are reserved in advance.** `reserve()` checks the learner's
-  quota and instance daily and period caps before a hosted call. BYOK calls
-  have no daily Gloss quota or operator spending cap, but retain per-call cost
-  bounds and rate limits. `settle()` records the charge after a call.
-- **Hosted quotas or your own key.** Hosted-funded accounts use daily quotas
-  and instance spending ceilings. A visitor's OpenRouter key has no Gloss daily
-  quota or operator spending ceiling; rate and concurrency limits still apply.
+- **Hosted budgets and visitor keys.** Hosted calls reserve a worst-case cost
+  and check learner quotas and instance daily and period ceilings. BYOK calls
+  have no Gloss daily quota or operator spending ceiling; for unpriced BYOK
+  models there is no local per-call money bound. Gloss allows at most two active
+  calls per learner and provider connection, with no per-minute BYOK cap.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, API, budget and
 identity rules.

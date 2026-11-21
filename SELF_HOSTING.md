@@ -23,6 +23,7 @@ cp .env.example .env.production
 | `OPENROUTER_API_KEY` | OpenRouter API key for the hosted fast tier (proofreading, sentence detection, practice tasks and translations), funded by the operator. Without it those jobs answer that cloud checking is off; Meta is never used instead. |
 | `OPENROUTER_FAST_MODEL` | Optional hosted fast-tier text model from the local price table, or the supported `openai/gpt-oss-120b:floor` and `openai/gpt-oss-120b:nitro` routes; default `openai/gpt-oss-120b`. Unknown model IDs and unpriced presets are refused. The older name `OPENROUTER_PROOFREAD_MODEL` is read when this one is empty. |
 | `OPENROUTER_FAST_PRICE_IN_PER_M`, `OPENROUTER_FAST_PRICE_OUT_PER_M` | Optional USD-per-million input and output price overrides. Listed-model prices apply when omitted; each override must be at least its local table price. Price values do not enable an unknown model. |
+| `GLOSSY_KEY_SECRET` | Optional secret of at least 32 characters used to encrypt provider keys saved in AI Settings. If unset, gloss creates a random `.key-store-secret` file beside the database; keep that file with database backups. |
 | `GLOSSY_PUBLIC_URL` | The address people open, for example `https://gloss.li`. Used for invite links and to accept form posts from your own site only. |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile widget keys. Both are required for guest enrollment in production; optional `TURNSTILE_ACTION` and `TURNSTILE_HOSTNAME` narrow the check. |
 | `GLOSS_LOCAL_GUEST_ACCESS` | Leave unset by default. Set `true` only for your own computer when `GLOSSY_PUBLIC_URL` is a loopback address and neither Turnstile key is set. Never enable it when the server can be reached from another computer or through a proxy or tunnel. |
@@ -68,14 +69,20 @@ It prints `GLOSSY_PUBLIC_URL/join/<token>`. The token is shown once; only its ha
 
 | Profile | Proofreading operations per day | Detection and practice-generation operations per day | Practice task and answer operations per day | Speech per day |
 |---|---:|---:|---:|---:|
+| `guest` | 30 | 30 | 3 | 300 seconds |
+| `local` | 30 | 150 | 3 | 300 seconds |
 | `pilot` | 20 | 100 | 12 | 180 seconds |
 | `judge` | 30 | 30 | 30 | 300 seconds |
+| `owner` | 200 | 200 | 100 | 1800 seconds |
 
 The hosted daily profile counts `proofread` and dictation cleanup under
 proofreading; sentence detection, saved-expression suggestions, exercise-pool
 generation, practice quality checks and translations under detection; and
 practice situation construction and answer evaluation under practice task and
-answer operations. Speech usage is measured in audio seconds.
+answer operations. Batch speech rounds each recording up to whole seconds;
+realtime dictation reserves audio in blocks of up to 10 seconds. The `local`
+row applies only to guest access explicitly enabled for a loopback-only server;
+invites use the `pilot`, `judge` or `owner` profiles.
 
 Opening an invite link only shows a page with a **Continue** button; the invite is used when the button is pressed, so link previews do not spend it. A browser that is already signed in keeps its session and receives the higher allowance without spending a second invite use.
 
@@ -93,13 +100,18 @@ Every hosted-funded cloud call reserves its worst-case cost before it is sent (f
 
 Visitors who supply an OpenRouter key have no Gloss daily quota or hosted
 daily/period spending ceiling. Their requests still use the global AI switch,
-request-size and per-call cost bounds, and are limited to six reservations per
-minute and two pending calls per learner. The extension does not support
-visitor BYOK. See [model routing and quotas](docs/models.md#every-call-is-paid-for-in-advance).
+request-size and role limits, with at most two active calls per learner and
+provider connection. Gloss has no per-minute BYOK reservation cap, and unpriced
+BYOK models have no local per-call money bound. The extension does not support
+visitor BYOK. See [model routing and quotas](docs/models.md#reservations-quotas-and-settlement).
 
 ## 5. Back up
 
 Everything is in `data/glossy.db` (SQLite in WAL mode, so `-wal` and `-shm` files sit next to it). A check run stores the submitted text's hash and length, rather than the full submitted text. Saved suggestions contain the original and replacement fragments. Practice tasks, answers and feedback are also stored, so treat the database and its backups as learner data.
+
+If provider keys are saved in AI Settings, back up `GLOSSY_KEY_SECRET` or the
+`.key-store-secret` file alongside the database. Without the matching secret,
+the saved keys cannot be decrypted after restore.
 
 A consistent copy while the app is running, with `sqlite3` on the host:
 

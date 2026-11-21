@@ -17,7 +17,7 @@ Browser                                   Server (Next.js route handlers)
 - **Local first, cloud on request.** Stage 0 rule-based checking runs in the browser. The server supports detection of changed sentences after a typing pause; generation remains an explicit action.
 - **The model proposes, code decides.** Models return corrected sentences or replacement fragments; positions, diffs and validity checks are computed by deterministic code.
 - **Help is not knowledge.** An accepted suggestion is recorded as assisted use. Only an unprompted later attempt counts as the learner producing the expression.
-- **Every external call is paid for in advance.** A budget reservation is made before the call and settled after it.
+- **Hosted model calls are budgeted in advance.** A cost reservation is made before the call and settled after it. BYOK calls still use the reservation path, but unpriced models have no local money bound.
 
 The detector API returns category probabilities for changed sentences and creates no suggestion. An explicit generator action requests a whole-sentence correction; the existing deterministic diff then builds the suggestions.
 
@@ -38,9 +38,10 @@ desktop enrollments. The daily IP cap counts both web and desktop enrollments.
 Enrollment sources are persisted; existing rows default to web. Limits are recorded atomically in
 SQLite; only an explicitly trusted proxy can supply `CF-Connecting-IP`.
 
-Settings accepts a browser-held OpenRouter key through `POST /api/access/byok`.
-Adding a key upgrades the current learner without losing history. Funding can
-move only from hosted to BYOK; request headers cannot move it back to the
+`POST /api/access/byok` accepts a transient OpenRouter key header to create or
+upgrade a BYOK learner. That endpoint does not store the key. AI Settings tests
+provider keys before storing them encrypted per learner and provider. Funding
+can move only from hosted to BYOK; request headers cannot move it back to the
 operator's keys. Historic ledger rows retain their original funding source.
 `POST /api/access/signout` revokes the current session so an invite can be opened
 with a different account. Both access endpoints require a same-origin empty JSON
@@ -59,15 +60,28 @@ Three independent limits protect the operator's API credits:
 2. **A daily spend ceiling** for the whole instance (`DAILY_BUDGET_USD`, default $5, UTC).
 3. **A persistent period ceiling** (`PERIOD_BUDGET_USD`, default $25). All hosted ledger history counts, so a restart or UTC day change cannot reset it.
 
-Guests have 30 proofreading operations, 30 `detect` operations, three
-`evaluate` operations and 300 audio seconds per UTC day. Operator funding expires at
-`OWNER_FUNDED_UNTIL` when explicitly configured; there is no default expiry. After a quota, ceiling or
-expiry, the action points to Settings so a visitor can use their own key.
+The public `guest` profile has 30 proofreading operations, 30 `detect`
+operations, three `evaluate` operations and 300 audio seconds per UTC day. When
+the operator explicitly enables guest access on a loopback-only local server,
+new guest sessions use the `local` profile: the same limits except 150 `detect`
+operations. Operator funding expires at `OWNER_FUNDED_UNTIL` when explicitly
+configured; there is no default expiry. After a quota, ceiling or expiry, the
+action points to Settings so a visitor can use their own key.
 
-Before a model call, `reserve()` runs in one `BEGIN IMMEDIATE` transaction: it checks the kill switch, the learner quota and `reserved + actual + maxCost <= ceiling`, then inserts a reservation. `maxCost` is an upper bound from the bounded input size, the role's explicit
-`max_tokens`, and the configured price with a 1.25 safety margin, as defined in `src/server/models/prices.ts`. Batch audio is limited
-to 60 seconds per request. Realtime dictation reserves audio in 10-second blocks before opening or extending its Meta stream; unknown, cancelled or disconnected blocks remain counted at their bound.
-After a call, `settle()` lowers a charge only for a strictly positive provider-reported cost; missing or zero cost retains the bound. Retries are new reservations.
+Before a hosted model call, `reserve()` runs in one `BEGIN IMMEDIATE`
+transaction: it checks the kill switch, learner quota and
+`reserved + actual + maxCost <= ceiling`, then inserts a reservation. For hosted
+text, `maxCost` uses bounded input size, the role's explicit `max_tokens` and
+the configured price with a 1.25 safety margin, as defined in
+`src/server/models/prices.ts`. BYOK calls bypass hosted dollar ceilings, and
+unpriced BYOK models have no local money bound. Batch audio is limited to 60
+seconds per request. Realtime dictation reserves audio in 10-second blocks
+before opening or extending its Meta stream; unknown, cancelled or disconnected
+blocks remain counted at their bound.
+After a hosted text call, `settle()` uses a positive provider-reported cost
+when available; missing or zero cost retains the bound.
+Realtime speech blocks settle at their reserved bound. Retries are new
+reservations.
 
 When the ceiling is reached or `AI_ENABLED=false`, cloud features report `ai_disabled` or `budget_exhausted` and the editor keeps working with local checks.
 
@@ -92,12 +106,13 @@ UI hides the old usage counters. Numeric quota fields remain parseable by older
 clients and do not impose a server-side BYOK limit. Each ledger row records its
 immutable funding source, so hosted and visitor costs stay separate.
 
-Provider keys remain in the browser and are sent in transient request headers
-for the matching provider connection. They are never stored in the database,
-returned by an API, or written to application logs. Forgetting a key preserves
-the workspace and disables calls that need that connection. A missing key never
-falls back to the operator's credentials. Unexpected exceptions are logged
-without their message or stack, which could contain sensitive data.
+Provider keys added through AI Settings are sealed in the database with
+AES-256-GCM and bound to the learner and provider. The plaintext is read only by
+server code for a request to that provider; it is never returned by an API or
+written to application logs. Forgetting a key preserves the workspace and
+disables calls that need that connection. A missing key never falls back to the
+operator's credentials. Unexpected exceptions are logged without their message
+or stack, which could contain sensitive data.
 
 ## Data model (stage 1)
 
@@ -138,7 +153,7 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" 
 
 Request and response schemas are in `src/shared/contracts.ts`. Errors use `{ error: { code, message } }` with a short learner-safe message.
 
-`POST /api/detect` accepts 1–8 hashed sentences with at most 6,000 UTF-16 text units total and optional local-rule ranges. Its response contains probabilities only; `detect_runs` retains a fingerprint and decisions, not sentence text. Detector calls use their own `detect` quota. `/api/me` reports hosted AI disabled when the hosted OpenRouter key is missing or malformed; BYOK availability still uses the visitor's browser-held key and the global kill switch.
+`POST /api/detect` accepts 1–8 hashed sentences with at most 6,000 UTF-16 text units total and optional local-rule ranges. Its response contains probabilities only; `detect_runs` retains a fingerprint and decisions, not sentence text. Detector calls use their own `detect` quota. `/api/me` reports hosted AI disabled when the hosted OpenRouter key is missing or malformed; BYOK availability uses the learner's saved provider key and the global kill switch.
 
 ## Models
 
@@ -244,8 +259,8 @@ uses the reported amount as `costMicros`. It stores signed difference as
 If computed cost is zero, any nonzero reported amount is a mismatch and the ratio
 is null.
 
-The budget ledger keeps its existing fail-safe: only a positive provider-reported
-cost lowers the reservation; missing or zero reports retain the full reservation.
+The budget ledger uses a positive provider-reported cost when available; missing
+or zero reports retain the full reservation bound.
 The computed amount and mismatch flag stay in the normalized usage record for
 comparison. Reservation limits, safety margins and ledger semantics are defined
 by `src/server/models/prices.ts` and `src/server/budget/` and are independent of
@@ -263,9 +278,10 @@ For end-to-end tests only, `GLOSSY_MODEL_MOCK=true` replaces the network call in
 handling still run. It is off by default.
 
 BYOK task preferences choose the provider and model for each task, using only
-that learner's transient provider connections. Active-call caps are scoped to
-the learner's provider key; the database stores only a one-way connection
-fingerprint, never the key. The existing OpenRouter batch
+that learner's saved provider connections. Active-call caps are scoped to the
+learner's provider connection. The dispatch table stores a one-way connection
+fingerprint; provider keys themselves are sealed in `learner_provider_keys` as
+described above. The existing OpenRouter batch
 transcription route sends JSON `input_audio` with base64 WAV data; Meta keeps
 its existing batch and realtime speech paths. Speech adapters remain limited
 to those existing routes. The adapters request providers that deny data
@@ -294,12 +310,12 @@ OpenRouter is not supported here.
 
 The stream role, `dictation_stream_asr`, has an audio-time cost bound rather
 than a token limit: Meta's realtime handshake exposes no output-token setting.
-At $0.18 per audio hour, the 1.25 safety factor reserves $0.000625 per 10
-seconds. Guests can request up to 300 seconds per session, capped by their
-remaining 300-second daily ASR quota; other hosted profiles can request up to
-1800 seconds, also capped by quota. The resulting maximum bounds are $0.01875
-and $0.1125. The transcript cleanup role separately reserves 2048 output
-tokens.
+At the code's $0.003-per-minute rate, the 1.25 safety factor reserves $0.000625
+per 10 seconds. The server clamps a requested duration to the remaining daily
+`asrSeconds` quota: 300 seconds for guest, local and judge; 180 for pilot; and
+1800 for owner. Their maximum daily reservation bounds are $0.01875, $0.01125
+and $0.1125 respectively. The transcript cleanup role separately reserves
+2048 output tokens.
 
 Sessions, event cursors and audio queues live in a process-global registry so
 all Next route bundles in one Node process share them. A multi-process deployment

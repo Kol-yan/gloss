@@ -27,8 +27,8 @@ supported `openai/gpt-oss-120b:floor` and
 `openai/gpt-oss-120b:nitro` routes. Unknown model IDs and unpriced presets are
 refused. If price overrides are configured, each can raise but not lower the
 listed model's table price; a price override does not enable an unknown model.
-Visitors who bring their own key use OpenRouter for everything (see
-[Visitor keys](#visitor-keys)).
+Visitors who bring their own keys can choose a provider and model for each task
+in AI Settings (see [Visitor keys](#visitor-keys)).
 
 ## Muse Spark 1.3: evaluating practice responses
 
@@ -90,12 +90,13 @@ It is used for spoken answers on the separate saved-expression practice path
   `CUMULATIVE` partials (each replaces the last), then reads until close code
   1000 before emitting one `Final` event. The API key is inside the server's
   first handshake frame; it never reaches the desktop.
-- **Input.** The browser converts the recording to WAV (mono, 16-bit PCM,
+- **Batch input.** The browser converts the recording to WAV (mono, 16-bit PCM,
   16 or 24 kHz, at most 60 seconds and 3 MB). The server checks the WAV before
   it reserves any money.
-- **Cost.** Meta charges $0.18 per audio hour. Realtime reservations use 10
-  seconds per block at 1.25 safety margin: $0.000625 per block, $0.01875 for
-  the guest 300-second maximum, or $0.1125 for the hosted 1800-second maximum.
+- **Cost.** The code's Meta rate is $0.003 per minute ($0.18 per audio hour).
+  Realtime reservations use 10-second blocks with a 1.25 safety margin:
+  $0.000625 per block, $0.01875 for the 300-second guest or local maximum, or
+  $0.1125 for the 1800-second owner-profile maximum.
   The actual session limit is clamped to the learner's remaining `asrSeconds`
   quota. Because realtime does not report billable cost, successful blocks
   settle at their reserved bound; interrupted or uncertain blocks remain
@@ -128,35 +129,57 @@ The proofreading prompt is measured on its own corpus. In the committed run
 - 28 of 29 planted errors were found;
 - no correct sentence got a false error;
 - no meaning change went unflagged;
-- 40 calls cost $0.0035.
 
 A missing `OPENROUTER_API_KEY` switches the fast jobs off. Meta is never used
 in its place.
 
-## Every call is paid for in advance
+## Reservations, quotas and settlement
 
-Model calls go through `reserve()` and `settle()` in `src/server/budget`:
+Hosted-funded calls go through `reserve()` and `settle()` in
+`src/server/budget`. Before a provider request, one SQLite transaction checks
+the global AI switch, the learner's daily quota and the instance's daily and
+period spend ceilings. Hosted text reservations use the bounded input size,
+the role's `max_tokens` and the price; the reservation includes a 1.25 safety
+margin. Batch speech quota rounds audio duration up to whole seconds; realtime
+dictation reserves quota in blocks of up to 10 seconds.
 
-1. Before the call, one SQLite transaction checks the kill switch, the
-   learner's daily quota and the instance's daily spend ceiling
-   (`DAILY_BUDGET_USD`) against a worst-case cost. The worst case is computed
-   from the input size, the role's `max_tokens` and the price.
-2. After the call, the reservation is settled at the reported cost.
+For hosted text calls, the ledger settles to a positive integer
+provider-reported cost when available. If the provider reports no cost or
+reports zero, the full bound remains charged. Computed estimates are usage
+metrics, not settled charges.
+Realtime speech blocks also settle at their reserved bound because the protocol
+does not report billable cost. A hosted request whose outcome is unknown, such
+as a timeout, stays counted at its worst case.
 
-A call whose outcome is unknown, such as a timeout, stays counted at its worst
-case. A model without a known price is never called. Each adapter makes one
-call with no retries, and there is no fallback to another provider or tier.
+The operator's hosted fast model must be a priced table entry or one of the
+supported `gpt-oss-120b` routes using the table bound; configured price
+overrides may only raise that bound. BYOK text calls may use a verified catalog
+model without a local price entry. For these calls Gloss sends no OpenRouter
+`max_price` and has no local per-call money bound. BYOK still observes the
+global AI switch, request-size and role limits, and the cap of two active calls
+per learner and provider connection; Gloss has no per-minute BYOK reservation
+cap. BYOK bypasses hosted daily quotas and hosted spending ceilings.
+
+Adapters do not retry ordinary failures. A recognized provider credits or
+quota exhaustion answer can retry one BYOK call once on the learner's chosen
+backup for that task. Hosted fast-tier OpenRouter requests also allow
+OpenRouter's own throughput routing to fall back across providers.
 
 Current daily quotas per learner (`src/server/config.ts`):
 
 | Profile | `proofread` | `detect` | `evaluate` | `asrSeconds` |
 |---|---:|---:|---:|---:|
 | `guest` | 30 | 30 | 3 | 300 |
+| `local` | 30 | 150 | 3 | 300 |
 | `pilot` | 20 | 100 | 12 | 180 |
 | `judge` | 30 | 30 | 30 | 300 |
 | `owner` | 200 | 200 | 100 | 1800 |
 
-Daily limits count operations except `asrSeconds`, which counts audio seconds.
+The `local` profile applies only when the operator explicitly enables guest
+access on a loopback-only local server; it raises the `detect` allowance while
+keeping the other limits the same as `guest`. Daily limits count operations
+except `asrSeconds`: batch recordings round up to whole seconds, while realtime
+dictation reserves quota in blocks of up to 10 seconds.
 The role-to-quota mapping is:
 
 - `proofread` and dictation clean-up count as `proofread`;
@@ -170,6 +193,36 @@ The role-to-quota mapping is:
 When a limit is reached or AI is switched off, the editor keeps its local
 checks.
 
+## How AI settings choose models
+
+Each role in code keeps only its output contract (tier, token and sampling
+settings); the model itself comes from the task that the role maps to. There
+are three tasks: dictation (spoken input), writing (routine text work such as
+proofreading, detection and dictation clean-up), and practice (exercise
+building and answer evaluation).
+
+AI Settings groups providers into Dictation and Text. The screen lists Soniox,
+Vercel AI Gateway and Groq under Dictation, with Meta under More. Text lists
+Groq and OpenRouter, with OpenAI, Google Gemini, Cerebras, Mistral AI, DeepSeek
+and Meta under More; it also lets a learner add an OpenAI-compatible custom
+endpoint for Writing and Practice. These are screen choices, and the screen can
+save choices that the current model dispatcher cannot run.
+
+For BYOK text tasks, a saved choice runs only when its provider and model are in
+the verified execution catalog for that task. The custom endpoint and the
+screen-only text models (Groq Qwen 3.8, OpenAI GPT-4.1 mini, Cerebras
+GPT-OSS 120B, Mistral Small and DeepSeek Flash) are not in that catalog and are
+rejected before a model request.
+Dictation dispatch currently accepts verified Meta or OpenRouter models only;
+the Soniox, Vercel AI Gateway and Groq choices shown in Settings are not
+executable. For each task, a learner can save a main model and an optional
+different backup. The dispatcher maps each role to its task (one saved role
+override can change that mapping), then uses the task's main model. A BYOK
+backup is tried once only after a recognized provider credits or quota
+exhaustion error; other errors do not trigger it. Dictation main and backup
+choices are subject to the Meta/OpenRouter restriction above. Hosted-funded
+learners use the operator's configured Meta and OpenRouter routes.
+
 ## Learner text and model output
 
 - Learner text goes to the model as delimited data. Models have no tools.
@@ -181,21 +234,29 @@ checks.
 
 ## Visitor keys
 
-A visitor without an invite can start a separate workspace with their own
-OpenRouter key (`POST /api/access/byok`):
+A visitor without an invite can start a separate BYOK workspace with an
+OpenRouter key (`POST /api/access/byok`). The access request checks the key's
+format in the transient `X-Gloss-Provider-Key` header but does not test or store
+it. To use OpenRouter after creating the workspace, add its key in AI Settings.
+Keys added there are tested first, then stored per learner and provider,
+encrypted with AES-256-GCM. The server sends each plaintext key only to its
+matching provider; keys are not returned in API responses, logs or journal
+exports. The encryption secret is `GLOSSY_KEY_SECRET` or a generated file
+beside the database; see [Self-hosting](../SELF_HOSTING.md).
 
-- The key stays in their browser and is sent with each model request in
-  `X-Gloss-Provider-Key`. It is never stored or logged on the server.
-- Their jobs use `openai/gpt-oss-120b`, `meta/muse-spark-1.3` and
-  `meta/muse-voice-transcribe-1.0` on OpenRouter.
-- Requests ask for providers that deny data collection. This is a routing
-  preference, not verified zero retention.
-- There are no Gloss daily quotas or operator daily/period spending ceilings
-  for BYOK calls. All calls still pass the global AI switch, request-size and
-  per-call cost bounds, and are limited to six reservations per minute and two
-  pending calls per learner. BYOK usage does not count against hosted budgets.
-- A missing or failing visitor key never falls back to the operator's
-  credentials.
+A provider key can make rows appear in AI Settings, but a visible row is not
+necessarily executable. For BYOK text tasks, choose a provider/model pair in
+the verified execution catalog. Testing a custom endpoint only checks its
+`/models` listing; it does not enable task dispatch through that endpoint.
+OpenRouter requests ask it to prefer providers that deny data collection. This
+is a routing preference, not verified zero retention.
+
+BYOK calls have no Gloss daily quotas or operator daily/period spending
+ceilings. They still pass the global AI switch and request-size and role limits,
+with at most two active calls per learner/provider connection and no Gloss
+per-minute reservation cap. Unpriced BYOK models have no Gloss per-call money
+bound. BYOK usage does not count against hosted budgets. A missing or failing
+visitor key never falls back to the operator's credentials.
 
 ## Text sent for model work
 
