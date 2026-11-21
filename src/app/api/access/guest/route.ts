@@ -1,8 +1,6 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { createGuestSession, guestClientIpHash } from "@/server/auth/guest";
-import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session";
-import { isEmbeddedLocalLearner } from "@/server/auth/embedded-local-state";
 import { parseGuestAccessBody } from "@/server/auth/access-body";
 import { isSameOriginPost } from "@/server/auth/origin";
 import {
@@ -34,19 +32,16 @@ export async function POST(request: Request) {
     if (!isSameOriginPost(request)) return jsonError("invalid_request", 403);
     const { turnstileToken } = await parseGuestAccessBody(request);
     const config = getConfig();
+    if (isEmbeddedLocalModeActive(config)) {
+      return jsonError("ai_disabled", 503, UNAVAILABLE_MESSAGE);
+    }
     const cookieName = getSessionCookieName(request);
     const store = await cookies();
     const currentToken = store.get(cookieName)?.value;
     const current = findLearnerBySessionToken(currentToken);
-    const embeddedLocal = isEmbeddedLocalModeActive(config);
-    if (current && currentToken && (!embeddedLocal || isEmbeddedLocalLearner(current.id, getDb(), config))) {
+    if (current && currentToken) {
       const renewed = renewSessionExpiry(currentToken);
       if (renewed) return setSessionCookie(learnerStatus(current), currentToken, cookieName);
-    }
-
-    if (embeddedLocal) {
-      const redemption = createEmbeddedLocalSession({ config, now: new Date() });
-      return setSessionCookie(learnerStatus(redemption.learner, { config }), redemption.sessionToken, cookieName);
     }
 
     if (!guestAccessAvailability(config).available) {

@@ -502,40 +502,69 @@ describe("guest access without Turnstile in production", () => {
       ...extraHeaders,
     },
   });
+  const localRequest = (path: string, origin: string, host: string, extraHeaders: Record<string, string> = {}) =>
+    new Request(`${origin}${path}`, {
+      method: "POST",
+      body: "{}",
+      headers: {
+        "content-type": "application/json",
+        origin,
+        "sec-fetch-site": "same-origin",
+        host,
+        ...extraHeaders,
+      },
+    });
   const enrollmentCount = () => Number(getDb().prepare("SELECT COUNT(*) AS n FROM guest_enrollments").get()?.n);
 
-  it("uses one embedded learner without guest enrollment, captcha or guest limits", async () => {
+  it("issues an embedded session only with the launch secret and never through guest access", async () => {
     const origin = "http://127.0.0.1:4377";
     const host = "127.0.0.1:4377";
+    const launchSecret = "test-only-launch-secret";
     await withEnv({
       ...productionEnv(origin),
       GLOSSY_EMBEDDED_LOCAL_MODE: "true",
+      GLOSSY_EMBEDDED_LOCAL_SECRET: launchSecret,
       GUEST_DAILY_IP_LIMIT: "1",
       DESKTOP_GUEST_HOURLY_LIMIT: "1",
       DESKTOP_GUEST_HOURLY_IP_LIMIT: "1",
     }, async () => {
       expect(await (await availabilityRoute()).json()).toEqual({ siteKey: null, available: true });
 
-      const app = await localDesktopRoute(guestRequest("/api/access/local/desktop", origin, host)) as NextResponse;
+      const before = Number(getDb().prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n);
+      const missingSecret = await localDesktopRoute(localRequest("/api/access/local/desktop", origin, host));
+      expect(missingSecret.status).toBe(403);
+      expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n)).toBe(before);
+      const wrongSecret = await localDesktopRoute(localRequest("/api/access/local/desktop", origin, host, {
+        "x-gloss-local-secret": "wrong-launch-secret",
+      }));
+      expect(wrongSecret.status).toBe(403);
+      expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n)).toBe(before);
+
+      const app = await localDesktopRoute(localRequest("/api/access/local/desktop", origin, host, {
+        "x-gloss-local-secret": launchSecret,
+      })) as NextResponse;
       expect(app.status).toBe(200);
       const first = MeResponse.parse(await app.json());
       session.cookie = app.cookies.get("glossy_session")?.value;
-      const repeatedApp = await localDesktopRoute(guestRequest("/api/access/local/desktop", origin, host));
+      const repeatedApp = await localDesktopRoute(localRequest("/api/access/local/desktop", origin, host, {
+        "x-gloss-local-secret": launchSecret,
+      }));
       expect(repeatedApp.status).toBe(200);
       expect(MeResponse.parse(await repeatedApp.json()).learner.id).toBe(first.learner.id);
-      const legacyGuest = await desktopGuestRoute(guestRequest("/api/access/guest/desktop", origin, host));
+      const legacyGuest = await desktopGuestRoute(localRequest("/api/access/guest/desktop", origin, host));
       expect(legacyGuest.status).toBe(503);
       expect(ApiError.parse(await legacyGuest.json()).error.code).toBe("ai_disabled");
-      const web = await guestRoute(guestRequest("/api/access/guest", origin, host)) as NextResponse;
-      expect(web.status).toBe(200);
-      const second = MeResponse.parse(await web.json());
+      const sessionsBeforeGuestRoute = Number(getDb().prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n);
+      const web = await guestRoute(localRequest("/api/access/guest", origin, host)) as NextResponse;
+      expect(web.status).toBe(503);
+      expect(ApiError.parse(await web.json()).error.code).toBe("ai_disabled");
 
       expect(first).toMatchObject({ accessMode: "hosted", learner: { displayName: "You" } });
-      expect(second.learner.id).toBe(first.learner.id);
       expect(first.quotas.proofread.unlimited).toBe(true);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM learners WHERE quota_profile = 'local'").get()?.n)).toBe(1);
       expect(enrollmentCount()).toBe(0);
+      expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n)).toBe(sessionsBeforeGuestRoute);
     });
   });
 
