@@ -49,3 +49,12 @@ extension's `licenses/README.txt`.
 The Ngram attribution applies to the frequency data. It does not establish the
 origin or rights for the curated starter vocabulary, its manually assigned
 bands, or the extension list's supplemental target selection.
+
+## Lobe Icons provider logos
+
+The desktop app vendors selected SVG logos from `@lobehub/icons-static-svg`
+version `1.104.0`. Source: <https://github.com/lobehub/lobe-icons/tree/5c966bad55cda839d0db663e02a2df169003ff4e/packages/static-svg>.
+Package: <https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.104.0>.
+The package is licensed under the MIT License, Copyright (c) 2023 LobeHub.
+Its license text is retained at `desktop/public/provider-logos/lobe-icons/LICENSE`.
+These logos load from bundled local files; the app does not fetch them from a CDN.
