@@ -18,15 +18,11 @@ const accessibility = byId<HTMLButtonElement>("accessibility");
 const microphone = byId<HTMLButtonElement>("microphone");
 const keyLive = byId<HTMLParagraphElement>("key-live");
 const status = byId<HTMLParagraphElement>("status");
-const advanced = byId<HTMLDetailsElement>("advanced");
-const serverForm = byId<HTMLFormElement>("server-form");
 const server = byId<HTMLInputElement>("server");
-const serverError = byId<HTMLParagraphElement>("server-error");
 const openEditor = byId<HTMLButtonElement>("open-editor");
 const version = byId<HTMLSpanElement>("version");
 
 let os = "";
-let serverEdited = false;
 let latestOverview: Overview | null = null;
 // The button that is recording a new key.
 let recording: HTMLButtonElement | null = null;
@@ -115,12 +111,7 @@ function render(overview: Overview) {
   dictationLimit.textContent = `Up to ${overview.settings.dictationMaxDurationMinutes} minutes per recording. The server may set a shorter limit.`;
   dictationByokNote.hidden = overview.account.accessMode !== "byok";
   renderStatus(overview);
-  if (!serverEdited) server.value = overview.settings.serverUrl;
-  // A saved address that does not match the default goes to the top section,
-  // so a debug build is never mistaken for the public server without a word.
-  if (overview.settings.serverUrl !== "http://localhost:3000" && overview.settings.serverUrl !== "https://gloss.li") {
-    advanced.open = true;
-  }
+  server.value = overview.settings.serverUrl;
   // The permission rows are macOS-specific; elsewhere the system asks itself.
   accessibility.closest(".permission-row")?.toggleAttribute("hidden", !mac);
   microphone.closest(".permission-row")?.toggleAttribute("hidden", !mac);
@@ -248,16 +239,6 @@ async function run(button: HTMLButtonElement | null, error: HTMLElement | null, 
     if (button) button.disabled = false;
   }
 }
-
-server.addEventListener("input", () => {
-  serverEdited = true;
-});
-serverForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const submit = serverForm.querySelector<HTMLButtonElement>("button[type=submit]");
-  const ok = await run(submit, serverError, () => invoke<Overview>("save_server_url", { url: server.value }));
-  if (ok) serverEdited = false;
-});
 
 accessibility.addEventListener("click", () => {
   void run(accessibility, null, () => invoke<Overview>("request_accessibility"));

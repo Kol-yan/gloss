@@ -1,4 +1,4 @@
-# Builds the desktop app for macOS (universal: Apple silicon and Intel) and
+# Builds the desktop app for the runner's native macOS architecture and
 # uploads the .app and .dmg as workflow artifacts. When the release workflow
 # calls it with a release tag, it builds that tag and attaches the files to
 # the GitHub Release.
@@ -13,10 +13,24 @@ on:
     branches: [main]
     paths:
       - "desktop/**"
+      - "src/**"
+      - "db/**"
+      - "public/**"
+      - "next.config.ts"
+      - "package.json"
+      - "package-lock.json"
+      - "scripts/**"
       - ".github/workflows/desktop-macos.yml"
   pull_request:
     paths:
       - "desktop/**"
+      - "src/**"
+      - "db/**"
+      - "public/**"
+      - "next.config.ts"
+      - "package.json"
+      - "package-lock.json"
+      - "scripts/**"
       - ".github/workflows/desktop-macos.yml"
   workflow_dispatch:
   workflow_call:
@@ -37,6 +51,8 @@ concurrency:
 
 jobs:
   bundle:
+    outputs:
+      mac_arch: ${{ steps.target.outputs.mac_arch }}
     runs-on: macos-latest
     timeout-minutes: 60
     env:
@@ -62,7 +78,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -72,6 +90,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
+
+      - name: Select the runner's native architecture
+        id: target
+        run: |
+          case "$RUNNER_ARCH" in
+            ARM64) echo "rust_target=aarch64-apple-darwin" >> "$GITHUB_OUTPUT"; echo "mac_arch=arm64" >> "$GITHUB_OUTPUT" ;;
+            X64) echo "rust_target=x86_64-apple-darwin" >> "$GITHUB_OUTPUT"; echo "mac_arch=x64" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unsupported macOS runner architecture: $RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+
+      - name: Install server dependencies
+        working-directory: .
+        run: npm ci
 
       - name: Install frontend dependencies
         run: npm ci
@@ -89,11 +120,13 @@ jobs:
 
       - name: Build the bundle (ad-hoc signed)
         if: env.APPLE_CERTIFICATE == ''
-        run: npm run tauri -- build --ci --target universal-apple-darwin --bundles app,dmg
+        run: npm run tauri -- build --ci --target "${{ steps.target.outputs.rust_target }}" --bundles app,dmg
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
 
       - name: Build the bundle (Developer ID, notarized)
         if: env.APPLE_CERTIFICATE != ''
-        run: npm run tauri -- build --ci --target universal-apple-darwin --bundles app,dmg
+        run: npm run tauri -- build --ci --target "${{ steps.target.outputs.rust_target }}" --bundles app,dmg
         env:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -103,15 +136,15 @@ jobs:
 
       # A zip made with ditto keeps the bundle's permissions and signature.
       - name: Package the app
-        working-directory: desktop/src-tauri/target/universal-apple-darwin/release/bundle
-        run: ditto -c -k --keepParent macos/gloss.app gloss-macos-universal.app.zip
+        working-directory: desktop/src-tauri/target/${{ steps.target.outputs.rust_target }}/release/bundle
+        run: ditto -c -k --keepParent macos/gloss.app "gloss-macos-${{ steps.target.outputs.mac_arch }}.app.zip"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: gloss-macos-universal
+          name: gloss-macos-${{ steps.target.outputs.mac_arch }}
           path: |
-            desktop/src-tauri/target/universal-apple-darwin/release/bundle/gloss-macos-universal.app.zip
-            desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            desktop/src-tauri/target/${{ steps.target.outputs.rust_target }}/release/bundle/gloss-macos-${{ steps.target.outputs.mac_arch }}.app.zip
+            desktop/src-tauri/target/${{ steps.target.outputs.rust_target }}/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
 
@@ -129,7 +162,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v6
         with:
-          name: gloss-macos-universal
+          name: gloss-macos-${{ needs.bundle.outputs.mac_arch }}
           path: bundle
 
       - name: Name the files after the release
@@ -138,8 +171,8 @@ jobs:
           mkdir release
           dmg=$(find bundle -name '*.dmg' | head -n 1)
           test -n "$dmg"
-          cp "$dmg" "release/gloss-${version}-macos-universal.dmg"
-          cp bundle/gloss-macos-universal.app.zip "release/gloss-${version}-macos-universal.app.zip"
+          cp "$dmg" "release/gloss-${version}-macos-${{ needs.bundle.outputs.mac_arch }}.dmg"
+          cp "bundle/gloss-macos-${{ needs.bundle.outputs.mac_arch }}.app.zip" "release/gloss-${version}-macos-${{ needs.bundle.outputs.mac_arch }}.app.zip"
           (cd release && sha256sum -- *.dmg *.app.zip > SHA256SUMS.txt)
           cat release/SHA256SUMS.txt
 

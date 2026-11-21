@@ -1,6 +1,7 @@
 //! Everything the app keeps while it runs, plus the account view the
 //! settings window shows.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
@@ -17,6 +18,7 @@ use crate::shortcuts::Registered;
 use crate::tray::TrayHandles;
 
 pub struct AppState {
+    pub engine_ready: AtomicBool,
     pub store: SettingsStore,
     pub settings: Mutex<Settings>,
     pub credentials: Credentials,
@@ -74,6 +76,7 @@ impl AppState {
         let settings = store.load();
         let credentials = Credentials::new(store.directory());
         Self {
+            engine_ready: AtomicBool::new(false),
             store,
             settings: Mutex::new(settings),
             credentials,
@@ -109,7 +112,7 @@ impl AppState {
         // A development cookie name no longer fits a production server (and
         // the other way round): the session is read with the name the server
         // uses for this address, which `getSessionCookieName` derives the same
-        // way. A refusal then starts a fresh guest.
+        // way. A refusal then starts a fresh local session.
         let cookie_name = match (stored.cookie_name.as_str(), server.port()) {
             ("glossy_session_3000", Some(3000)) => "glossy_session".to_owned(),
             (name, _) => name.to_owned(),
@@ -117,32 +120,32 @@ impl AppState {
         Some(Session { server, token: stored.token, cookie_name, owned: stored.owned })
     }
 
-    /// The session, or a new guest when the stored one no longer works. A
+    /// The session, or a new local session when the stored one no longer works. A
     /// server that changes its cookie name (a production build without the
-    /// port suffix) or loses the guest must not leave the app stuck.
-    pub async fn session_or_guest(&self) -> Option<Session> {
+    /// port suffix) or loses the local session must not leave the app stuck.
+    pub async fn session_or_local_session(&self) -> Option<Session> {
         let Some(session) = self.session() else {
-            self.create_guest().await?;
+            self.create_local_session().await?;
             return self.session();
         };
         match self.client.me(&session).await {
             Err(error) if error.is_unauthorized() => {
-                log::info!("[gloss] stored session refused ({}); creating a guest", session.cookie_name);
+                log::info!("[gloss] stored session refused ({}); creating a local session", session.cookie_name);
                 self.credentials.delete(&settings::origin_string(&session.server));
-                self.create_guest().await?;
+                self.create_local_session().await?;
                 self.session()
             }
             _ => Some(session),
         }
     }
 
-    /// Creates this app's guest workspace and stores the session it sets.
-    pub async fn create_guest(&self) -> Option<Session> {
+    /// Creates this computer's local learner session and stores it.
+    pub async fn create_local_session(&self) -> Option<Session> {
         let server = self.server();
         let origin = settings::origin_string(&server);
-        match self.client.create_guest(&server).await {
+        match self.client.create_local_session(&server).await {
             Ok((cookie_name, token)) => {
-                log::info!("[gloss] guest workspace created (cookie {cookie_name})");
+                log::info!("[gloss] local learner session created (cookie {cookie_name})");
                 self.credentials.save(
                     &origin,
                     &crate::credentials::StoredSession {
@@ -154,7 +157,7 @@ impl AppState {
                 Some(Session { server, token, cookie_name, owned: true })
             }
             Err(error) => {
-                log::info!("[gloss] guest workspace not created: {}", error.learner_message(&origin));
+                log::info!("[gloss] local learner session not created: {}", error.learner_message(&origin));
                 None
             }
         }
@@ -189,6 +192,10 @@ pub fn publish(app: &AppHandle) {
 /// Asks the server who the stored session belongs to and updates the view.
 pub async fn refresh_account(app: &AppHandle) {
     let state = app.state::<AppState>();
+    if !state.engine_ready.load(Ordering::Acquire) {
+        publish(app);
+        return;
+    }
     let origin = state.origin();
     let view = match state.session() {
         None => AccountView { remembered: state.credentials.is_persistent(), ..AccountView::default() },
@@ -238,11 +245,14 @@ fn signed_in_view(me: &api::MeResponse, remembered: bool) -> AccountView {
     }
 }
 
-/// A session that works: the stored one, or a fresh guest when the server
-/// refused it (a cookie name changed by a production build, a guest that
-/// expired). `None` only when no workspace can be had at all.
+/// A session that works: the stored one, or a fresh local session when the
+/// engine refused it (for example, after a cookie name change). `None` only
+/// when the local engine cannot provide a session.
 pub async fn working_session(state: &AppState) -> Option<Session> {
-    let session = state.session_or_guest().await?;
+    if !state.engine_ready.load(Ordering::Acquire) {
+        return None;
+    }
+    let session = state.session_or_local_session().await?;
     state.credentials.save(
         &settings::origin_string(&session.server),
         &crate::credentials::StoredSession {

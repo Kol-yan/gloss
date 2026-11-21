@@ -4,6 +4,7 @@ import { getDb, immediate } from "../db";
 import { UnauthorizedError } from "../errors";
 import { hashToken, looksLikeToken } from "./tokens";
 import type { FundingSource } from "../models/access";
+import { isEmbeddedLocalLearner } from "./embedded-local-state";
 
 export const SESSION_COOKIE = "glossy_session";
 export const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
@@ -46,7 +47,9 @@ export function findLearnerBySessionToken(
   if (!row) return null;
   let quotaProfile = QuotaProfileNameSchema.parse(row.quota_profile);
   if (quotaProfile === "guest" || quotaProfile === "local") {
-    const localProfile = isLocalGuestAccessActive(getConfig()) ? "local" : "guest";
+    const config = getConfig();
+    const embeddedLocal = isEmbeddedLocalLearner(String(row.id), db, config);
+    const localProfile = embeddedLocal || isLocalGuestAccessActive(config) ? "local" : "guest";
     if (quotaProfile !== localProfile) {
       db.prepare("UPDATE learners SET quota_profile = ? WHERE id = ? AND quota_profile = ?")
         .run(localProfile, String(row.id), quotaProfile);

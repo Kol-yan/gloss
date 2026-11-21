@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
-// A release build talks to the public server; a debug build to this computer.
-pub const DEFAULT_SERVER_URL: &str = if cfg!(debug_assertions) { "http://localhost:3000" } else { "https://gloss.li" };
+// The embedded server prefers this loopback port in every build. If it is
+// occupied, the supervisor selects a free port and replaces this value.
+pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:43180";
 // Control+Option on macOS and Control+Alt elsewhere are rarely taken by
 // system or app shortcuts, and the same keys work on every platform.
 pub const DEFAULT_CHECK_SHORTCUT: &str = "Control+Alt+G";
@@ -42,7 +43,8 @@ pub const DEFAULT_DISABLED_PROGRAMS: &[&str] = EXTENSION_BROWSER_NAMES;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    /// Origin of the gloss server, without a trailing slash.
+    /// Current embedded engine origin. The live value is stored in app data;
+    /// this field remains for older settings files and frontend compatibility.
     pub server_url: String,
     pub check_shortcut: String,
     pub dictation_shortcut: String,
@@ -179,8 +181,8 @@ impl SettingsStore {
         if cfg!(target_os = "macos") && settings.dictation_shortcut == "Control+Alt+D" {
             settings.dictation_shortcut = RIGHT_COMMAND_DICTATION.to_owned();
         }
-        // An older file can hold the development server address; a release
-        // build starts on the public server instead.
+        // A pre-engine file can hold the old development server address; the
+        // embedded engine now owns the address in every build.
         if existed && !cfg!(debug_assertions) && settings.server_url == "http://localhost:3000" {
             settings.server_url = DEFAULT_SERVER_URL.to_owned();
         }
@@ -195,7 +197,9 @@ impl SettingsStore {
         let tmp = self.path.with_extension("json.tmp");
         {
             let mut file = fs::File::create(&tmp)?;
-            file.write_all(&serde_json::to_vec_pretty(settings)?)?;
+            let mut persisted = settings.clone();
+            persisted.server_url = DEFAULT_SERVER_URL.to_owned();
+            file.write_all(&serde_json::to_vec_pretty(&persisted)?)?;
             file.sync_all()?;
         }
         fs::rename(&tmp, &self.path)
@@ -324,7 +328,13 @@ mod tests {
             disabled_programs: vec!["Notes".into()],
         };
         store.save(&custom).unwrap();
-        assert_eq!(store.load(), custom);
+        let persisted = store.load();
+        assert_eq!(persisted.server_url, DEFAULT_SERVER_URL);
+        assert_eq!(persisted.check_shortcut, custom.check_shortcut);
+        assert_eq!(persisted.dictation_shortcut, custom.dictation_shortcut);
+        assert_eq!(persisted.dictation_max_duration_minutes, custom.dictation_max_duration_minutes);
+        assert_eq!(persisted.check_as_you_type, custom.check_as_you_type);
+        assert_eq!(persisted.disabled_programs, custom.disabled_programs);
         fs::remove_dir_all(&dir).unwrap();
     }
 

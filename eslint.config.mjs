@@ -9,6 +9,8 @@ const eslintConfig = defineConfig([
   globalIgnores([
     // Default ignores of eslint-config-next:
     ".next/**",
+    "desktop/src-tauri/engine/**",
+    "desktop/src-tauri/target/**",
     "out/**",
     "build/**",
     "next-env.d.ts",

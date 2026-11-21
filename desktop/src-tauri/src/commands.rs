@@ -22,29 +22,14 @@ pub async fn refresh_account(app: AppHandle) -> Overview {
     app.state::<AppState>().overview()
 }
 
-#[tauri::command]
-pub async fn save_server_url(app: AppHandle, url: String) -> CommandResult<Overview> {
-    let server = settings::parse_server_url(&url)?;
-    let state = app.state::<AppState>();
-    let next = Settings { server_url: settings::origin_string(&server), ..state.settings() };
-    crate::dictation::cancel(&app);
-    save(&state, next)?;
-    // The new server may not know this app yet, so it gets its own workspace.
-    ensure_guest(&app).await;
-    state::refresh_account(&app).await;
-    Ok(state.overview())
-}
-
-/// Creates this app's guest workspace on the server when there is no session
-/// for its address yet. There is no sign-in: the same guest learner the
-/// website gives a first visitor, under the same per-IP limit and caps.
-pub async fn ensure_guest(app: &AppHandle) {
+/// Creates this computer's local learner session when its stored session is missing.
+pub async fn ensure_local_session(app: &AppHandle) {
     let state = app.state::<AppState>();
     let origin = settings::origin_string(&state.server());
-    log::info!("[gloss] checking the workspace for {origin}");
+    log::info!("[gloss] checking the local learner session for {origin}");
     // A stored session is used when it still works; otherwise (a server that
-    // changed its cookie name, an expired guest) a new guest is created.
-    if state.session_or_guest().await.is_none() {
+    // changed its cookie name or the session expired) a new local session is created.
+    if state.session_or_local_session().await.is_none() {
         *lock(&state.account) = state::AccountView {
             notice: Some("Can't reach the gloss server. Check your connection and try again.".into()),
             remembered: state.credentials.is_persistent(),

@@ -1,6 +1,8 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { createGuestSession, guestClientIpHash } from "@/server/auth/guest";
+import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session";
+import { isEmbeddedLocalLearner } from "@/server/auth/embedded-local-state";
 import { parseGuestAccessBody } from "@/server/auth/access-body";
 import { isSameOriginPost } from "@/server/auth/origin";
 import {
@@ -11,7 +13,7 @@ import {
 } from "@/server/auth/sessions";
 import { guestAccessAvailability, verifyGuestTurnstile } from "@/server/auth/turnstile";
 import { notifyGuestCreation } from "@/server/budget/alerts";
-import { getConfig } from "@/server/config";
+import { getConfig, isEmbeddedLocalModeActive } from "@/server/config";
 import { RateLimitedError } from "@/server/errors";
 import { getDb } from "@/server/db";
 import { errorResponse, jsonError, jsonOk } from "@/server/http";
@@ -36,9 +38,15 @@ export async function POST(request: Request) {
     const store = await cookies();
     const currentToken = store.get(cookieName)?.value;
     const current = findLearnerBySessionToken(currentToken);
-    if (current && currentToken) {
+    const embeddedLocal = isEmbeddedLocalModeActive(config);
+    if (current && currentToken && (!embeddedLocal || isEmbeddedLocalLearner(current.id, getDb(), config))) {
       const renewed = renewSessionExpiry(currentToken);
       if (renewed) return setSessionCookie(learnerStatus(current), currentToken, cookieName);
+    }
+
+    if (embeddedLocal) {
+      const redemption = createEmbeddedLocalSession({ config, now: new Date() });
+      return setSessionCookie(learnerStatus(redemption.learner, { config }), redemption.sessionToken, cookieName);
     }
 
     if (!guestAccessAvailability(config).available) {

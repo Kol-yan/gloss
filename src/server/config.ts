@@ -97,6 +97,7 @@ const EnvSchema = z.object({
   ),
   GLOSSY_MODEL_MOCK: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
   GLOSS_LOCAL_GUEST_ACCESS: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
+  GLOSSY_EMBEDDED_LOCAL_MODE: z.preprocess(blankAsUndefined, z.stringbool().default(false)),
 });
 
 export interface AppConfig {
@@ -135,6 +136,9 @@ export interface AppConfig {
   publicUrl: string;
   // Explicit opt-in for single-user guest access on a loopback public URL.
   localGuestAccess: boolean;
+  // The desktop app's private, single-computer server mode. Unlike local
+  // guest access, this has one stable learner and no guest enrollment quotas.
+  embeddedLocalMode: boolean;
   // Test-only: simulated model providers answer instead of the real ones (see
   // models/mock-provider.ts). Off unless GLOSSY_MODEL_MOCK=true.
   modelMock: boolean;
@@ -142,6 +146,16 @@ export interface AppConfig {
 
 export function isLocalGuestAccessActive(config: AppConfig): boolean {
   if (!config.localGuestAccess || config.turnstile.siteKey || config.turnstile.secretKey) return false;
+  try {
+    const hostname = new URL(config.publicUrl).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return ["127.0.0.1", "localhost", "::1"].includes(hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isEmbeddedLocalModeActive(config: AppConfig): boolean {
+  if (!config.embeddedLocalMode) return false;
   try {
     const hostname = new URL(config.publicUrl).hostname.toLowerCase().replace(/^\[|\]$/g, "");
     return ["127.0.0.1", "localhost", "::1"].includes(hostname);
@@ -202,6 +216,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     databasePath: v.GLOSSY_DATABASE_PATH,
     publicUrl: v.GLOSSY_PUBLIC_URL.replace(/\/+$/, ""),
     localGuestAccess: v.GLOSS_LOCAL_GUEST_ACCESS,
+    embeddedLocalMode: v.GLOSSY_EMBEDDED_LOCAL_MODE,
     modelMock: v.GLOSSY_MODEL_MOCK,
   };
 }

@@ -6,6 +6,7 @@ export type Permission = "granted" | "missing" | "notRequired";
 export interface QuotaState {
   used: number;
   limit: number;
+  unlimited?: boolean;
 }
 
 export interface Settings {
@@ -65,5 +66,5 @@ export type PanelView =
   | { phase: "notice"; title: string; detail: string; action: PanelAction | null };
 
 export function remaining(quota: QuotaState | null): number | null {
-  return quota ? Math.max(0, Math.floor(quota.limit - quota.used)) : null;
+  return quota && !quota.unlimited ? Math.max(0, Math.floor(quota.limit - quota.used)) : null;
 }

@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:engine": "npm --prefix .. run build && node scripts/bundle-engine.mjs",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri"
   },

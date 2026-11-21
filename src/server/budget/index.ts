@@ -26,6 +26,7 @@ import { newId } from "../ids";
 import { staleBefore } from "../stale";
 import type { FundingSource } from "../models/access";
 import { queueSpendAlertCheck } from "./alerts";
+import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 
 export const DEFAULT_PERIOD_BUDGET_MICROS = 25_000_000;
 
@@ -108,7 +109,7 @@ export function reserve(input: ReserveInput, deps: BudgetDeps = {}): ReserveResu
     const { start, end } = utcDayBounds(now);
     if (learner.funding_source !== "hosted" && learner.funding_source !== "byok") throw new AiDisabledError();
     const hosted = learner.funding_source === "hosted";
-    if (hosted) {
+    if (hosted && !isEmbeddedLocalLearner(input.learnerId, db, config)) {
       const limit = quotaLimits(QuotaProfileNameSchema.parse(learner.quota_profile))[input.kind];
       const used = unitsUsed(db, input.learnerId, input.kind, start, end);
       if (safeAdd(used, input.units) > limit) throw new QuotaExceededError(input.kind, used, limit);
@@ -350,6 +351,10 @@ export function getQuotaUsage(
   const funding = db.prepare("SELECT funding_source FROM learners WHERE id = ? AND deleted_at IS NULL").get(learner.id);
   if (funding?.funding_source === "byok") {
     // Keep numeric fields parseable by existing clients; unlimited is authoritative.
+    const unlimited = () => ({ used: 0, limit: Number.MAX_SAFE_INTEGER, unlimited: true });
+    return { proofread: unlimited(), detect: unlimited(), evaluate: unlimited(), asrSeconds: unlimited() };
+  }
+  if (isEmbeddedLocalLearner(learner.id, db, deps.config ?? getConfig())) {
     const unlimited = () => ({ used: 0, limit: Number.MAX_SAFE_INTEGER, unlimited: true });
     return { proofread: unlimited(), detect: unlimited(), evaluate: unlimited(), asrSeconds: unlimited() };
   }

@@ -4,9 +4,9 @@
   "version": "1.0.0",
   "identifier": "gloss.desktop",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run build:engine && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build:engine && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -88,6 +88,7 @@
     "shortDescription": "Check selected text and dictate in any app",
     "longDescription": "gloss checks the English you select in any app and pastes the corrected text back, and turns push-to-talk speech into text in the field you are typing in.",
     "license": "AGPL-3.0-only",
+    "resources": ["engine/"],
     "icon": [
       "icons/icon.icns",
       "icons/icon.png",
@@ -99,7 +100,7 @@
     "macOS": {
       "minimumSystemVersion": "11.0",
       "entitlements": "./Entitlements.plist",
-      "signingIdentity": "-"
+      "signingIdentity": "Gloss Local Signing"
     }
   }
 }

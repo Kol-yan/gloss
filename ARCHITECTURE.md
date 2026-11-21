@@ -21,14 +21,23 @@ Browser                                   Server (Next.js route handlers)
 
 The detector API returns category probabilities for changed sentences and creates no suggestion. An explicit generator action requests a whole-sentence correction; the existing deterministic diff then builds the suggestions.
 
+## Portable learning logic
+
+New learning rules and state transitions must be pure TypeScript: they must not
+import Next.js or a database driver. Keep them in a portable learning core
+that accepts typed inputs and returns typed results. One thin persistence layer
+maps that core's data to SQLite; route handlers handle HTTP only and call that
+layer. Existing server logic can move toward this shape incrementally, but new
+learning behavior follows it from the start.
+
 ## Text and ranges
 
 The client normalizes text with `normalizeText` (NFC, `\n` line endings) before checking or sending it. Ranges are UTF-16 indices into that normalized text. A suggestion carries the original fragment and can be applied only if `text.slice(start, end) === original`; otherwise it is stale and discarded. Edits that change numbers, negation or names are flagged `meaningChange` and are never applied in bulk.
 
 ## Identity
 
-Every cloud action requires an authenticated learner; there is no default learner.
-The app opens immediately and automatically requests a guest session through
+Every API action requires an authenticated learner. Hosted and self-hosted web
+access have no default learner; their guest flow uses
 `POST /api/access/guest`. When configured, Turnstile is verified on the server
 before enrollment. Production enrollment refuses missing verification keys.
 The configurable daily guest cap (default three, maximum fifty) uses IPv4 addresses
@@ -38,13 +47,26 @@ desktop enrollments. The daily IP cap counts both web and desktop enrollments.
 Enrollment sources are persisted; existing rows default to web. Limits are recorded atomically in
 SQLite; only an explicitly trusted proxy can supply `CF-Connecting-IP`.
 
+The desktop app runs the server on loopback with
+`GLOSSY_EMBEDDED_LOCAL_MODE=true`. In this mode, SQLite stores one stable
+learner ID per app-data database. The local session route skips guest
+enrollment, Turnstile, IP/hourly enrollment limits and per-learner daily
+quotas. A separate computer has a separate database and learner. The engine
+database is stored in the operating system's application-data directory, never
+in the signed app bundle. The daily and period hosted-spend ceilings and AI
+switch still apply.
+
+The embedded server is bound to `127.0.0.1`; the desktop app waits for its
+health route before creating a session or opening the editor. A normal web
+server keeps the guest enrollment and quota rules above.
+
 Settings accepts a browser-held OpenRouter key through `POST /api/access/byok`.
 Adding a key upgrades the current learner without losing history. Funding can
 move only from hosted to BYOK; request headers cannot move it back to the
 operator's keys. Historic ledger rows retain their original funding source.
 `POST /api/access/signout` revokes the current session so an invite can be opened
-with a different account. Both access endpoints require a same-origin empty JSON
-object, and enrollment is rate limited.
+with a different account. Guest enrollment requires a same-origin request and is
+rate limited outside embedded local mode.
 
 - `GET /join/{token}` only shows a page with a Continue button, so link previews and scanners cannot spend an invite. The button posts to `/join/{token}/continue`, which redeems the invite, creates a learner and a session, sets a host-only session cookie (httpOnly, Secure in production, SameSite=Lax; development names include the port) and answers 303 to `/`. That POST must be same-origin (`Sec-Fetch-Site`, `Origin`), and an existing learner receives the upgraded allowance without losing history or changing BYOK funding.
 - Session and invite tokens are random 32-byte values; only their SHA-256 hashes are stored. Sessions renew for 365 days on use; `/api/me` refreshes the browser cookie.
@@ -63,6 +85,9 @@ Guests have 30 proofreading operations, 30 `detect` operations, three
 `evaluate` operations and 300 audio seconds per UTC day. Operator funding expires at
 `OWNER_FUNDED_UNTIL` when explicitly configured; there is no default expiry. After a quota, ceiling or
 expiry, the action points to Settings so a visitor can use their own key.
+
+The embedded desktop learner has no per-learner daily quota. It remains subject
+to the instance-wide daily and period spend ceilings and the AI switch.
 
 Before a model call, `reserve()` runs in one `BEGIN IMMEDIATE` transaction: it checks the kill switch, the learner quota and `reserved + actual + maxCost <= ceiling`, then inserts a reservation. `maxCost` is an upper bound from the bounded input size, the role's explicit
 `max_tokens`, and the configured price with a 1.25 safety margin, as defined in `src/server/models/prices.ts`. Batch audio is limited

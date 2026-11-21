@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, isLocalGuestAccessActive, loadConfig, QUOTA_PROFILES, quotaLimits } from "@/server/config";
+import { ConfigError, isEmbeddedLocalModeActive, isLocalGuestAccessActive, loadConfig, QUOTA_PROFILES, quotaLimits } from "@/server/config";
 
 describe("loadConfig", () => {
   it("applies defaults for an empty environment", () => {
@@ -10,6 +10,7 @@ describe("loadConfig", () => {
     expect(config.databasePath).toBe("./data/glossy.db");
     expect(config.publicUrl).toBe("http://localhost:3000");
     expect(config.localGuestAccess).toBe(false);
+    expect(config.embeddedLocalMode).toBe(false);
     expect(config.meta.apiKey).toBeUndefined();
     expect(config.periodBudgetMicros).toBe(25_000_000);
     expect(config.ownerFundedUntil).toBeUndefined();
@@ -142,5 +143,14 @@ describe("quota profiles", () => {
       ...config,
       turnstile: { ...config.turnstile, siteKey: "site" },
     })).toBe(false);
+  });
+
+  it("enables the embedded local mode only for loopback URLs", () => {
+    const config = loadConfig({
+      GLOSSY_EMBEDDED_LOCAL_MODE: "true",
+      GLOSSY_PUBLIC_URL: "http://127.0.0.1:43180",
+    });
+    expect(isEmbeddedLocalModeActive(config)).toBe(true);
+    expect(isEmbeddedLocalModeActive({ ...config, publicUrl: "https://example.com" })).toBe(false);
   });
 });

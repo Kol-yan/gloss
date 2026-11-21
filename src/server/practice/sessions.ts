@@ -27,6 +27,7 @@ import {
   RateLimitedError, UnauthorizedError,
 } from "../errors";
 import { utcDayBounds } from "../budget";
+import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 import { newId } from "../ids";
 import { starterEntry } from "../learning/starter";
 import type { StarterEntry } from "../learning/starter/entries";
@@ -190,7 +191,9 @@ export function preparePracticeSession(
 
     const current = tx.prepare("SELECT quota_profile, funding_source FROM learners WHERE id = ? AND deleted_at IS NULL").get(learner.id);
     if (!current) throw new UnauthorizedError();
-    if ((current.quota_profile === "guest" || current.quota_profile === "local") && current.funding_source === "hosted") {
+    if ((current.quota_profile === "guest" || current.quota_profile === "local")
+      && current.funding_source === "hosted"
+      && !isEmbeddedLocalLearner(learner.id, tx, config)) {
       const { start, end } = utcDayBounds(nowDate);
       const used = Number(tx.prepare(
         "SELECT COUNT(*) AS n FROM practice_sessions WHERE learner_id = ? AND created_at >= ? AND created_at < ?",

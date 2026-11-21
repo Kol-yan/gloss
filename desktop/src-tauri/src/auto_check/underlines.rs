@@ -196,7 +196,10 @@ mod tests {
         let text = "He go to school yesterday.";
         let fixes = [Fix::new(3, 5).unwrap(), Fix::new(6, 8).unwrap()];
         // "go" and "to" on the same line, 20 pt tall line box at the field top.
-        let rects = [Rect { x: 100.0, y: 200.0, width: 18.0, height: 20.0 }, Rect { x: 123.0, y: 200.0, width: 14.0, height: 20.0 }];
+        let rects = [
+            Rect { x: 100.0, y: 200.0, width: 18.0, height: 20.0 },
+            Rect { x: 123.0, y: 200.0, width: 14.0, height: 20.0 },
+        ];
         let mut index = 0;
         let layout = layout(&fixes, text, Some(field()), identity, |_| {
             let rect = rects[index];
@@ -204,7 +207,10 @@ mod tests {
             vec![rect]
         });
         assert_eq!(layout.lines.len(), 2);
-        assert_eq!(layout.lines[0].rect, Rect { x: 100.0, y: 200.0 + 20.0 - THICKNESS + BASELINE_GAP, width: 18.0, height: THICKNESS });
+        assert_eq!(
+            layout.lines[0].rect,
+            Rect { x: 100.0, y: 200.0 + 20.0 - THICKNESS + BASELINE_GAP, width: 18.0, height: THICKNESS }
+        );
         assert_eq!(layout.lines[1].fix, 1);
         assert_eq!(layout.bounds, Some(Rect { x: 100.0, y: 219.5, width: 37.0, height: 2.0 }));
     }
@@ -228,9 +234,8 @@ mod tests {
         let fixes = [Fix::new(0, 2).unwrap()];
         assert!(layout(&fixes, "abc", None, identity, |_| vec![]).lines.is_empty());
         // Zero or empty rectangles, the shapes apps return when unsupported.
-        let zero = layout(&fixes, "abc", Some(field()), identity, |_| {
-            vec![Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }]
-        });
+        let zero =
+            layout(&fixes, "abc", Some(field()), identity, |_| vec![Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }]);
         assert!(zero.lines.is_empty());
         assert_eq!(zero.bounds, None);
         // A line entirely outside the field is clipped away.
@@ -281,7 +286,8 @@ mod tests {
     fn redraws_only_when_something_moved() {
         let mut redrawer = Redrawer::default();
         let t0 = Instant::now();
-        let key = FrameKey { field_token: 1, frame: Some((0.0, 0.0, 10.0, 10.0)), scroll: Some((0.0, 0.0)), text_hash: 7 };
+        let key =
+            FrameKey { field_token: 1, frame: Some((0.0, 0.0, 10.0, 10.0)), scroll: Some((0.0, 0.0)), text_hash: 7 };
         assert!(redrawer.poll(key, t0), "first reading draws");
         assert!(!redrawer.poll(key, t0 + FRAME_POLL), "same frame, no redraw");
         let scrolled = FrameKey { scroll: Some((0.0, 12.0)), ..key };

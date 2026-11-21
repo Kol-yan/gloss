@@ -47,6 +47,7 @@ next-env.d.ts
 /data/
 *.db
 *.db-*
+/desktop/src-tauri/engine/
 
 # agent instructions are kept outside this repository
 CLAUDE.md

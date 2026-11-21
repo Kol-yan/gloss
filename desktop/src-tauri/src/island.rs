@@ -290,23 +290,28 @@ fn schedule_flush(app: &AppHandle) {
     }
     let scheduler = app.clone();
     let ui_app = app.clone();
-    if scheduler.run_on_main_thread(move || {
-        // Reset at callback entry. One more flush can be queued while this
-        // callback is drawing or emitting, and it will read the latest state.
-        UI_FLUSH_PENDING.store(false, Ordering::Release);
-        let mut store = lock(shared_store());
-        if let Some(snapshot) = store.current.clone().filter(|state| state.recording_id == store.highest_recording_id) {
-            if store.window_position_pending {
-                crate::windows::show_dictation_island(&ui_app, snapshot.anchor.as_ref());
-                store.window_position_pending = false;
+    if scheduler
+        .run_on_main_thread(move || {
+            // Reset at callback entry. One more flush can be queued while this
+            // callback is drawing or emitting, and it will read the latest state.
+            UI_FLUSH_PENDING.store(false, Ordering::Release);
+            let mut store = lock(shared_store());
+            if let Some(snapshot) =
+                store.current.clone().filter(|state| state.recording_id == store.highest_recording_id)
+            {
+                if store.window_position_pending {
+                    crate::windows::show_dictation_island(&ui_app, snapshot.anchor.as_ref());
+                    store.window_position_pending = false;
+                }
+                store.window_hide_pending = false;
+                let _ = ui_app.emit_to("dictation", EVENT_NAME, snapshot);
+            } else if store.window_hide_pending && store.terminal {
+                crate::windows::hide_dictation_island(&ui_app);
+                store.window_hide_pending = false;
             }
-            store.window_hide_pending = false;
-            let _ = ui_app.emit_to("dictation", EVENT_NAME, snapshot);
-        } else if store.window_hide_pending && store.terminal {
-            crate::windows::hide_dictation_island(&ui_app);
-            store.window_hide_pending = false;
-        }
-    }).is_err() {
+        })
+        .is_err()
+    {
         UI_FLUSH_PENDING.store(false, Ordering::Release);
     }
 }
@@ -341,7 +346,9 @@ pub fn dismiss(app: &AppHandle, recording_id: u64) -> bool {
 /// queued publish, even when no island state has been displayed yet.
 pub fn invalidate(app: &AppHandle, recording_id: u64) -> bool {
     let invalidated = lock(shared_store()).invalidate(recording_id);
-    if invalidated { schedule_flush(app); }
+    if invalidated {
+        schedule_flush(app);
+    }
     invalidated
 }
 

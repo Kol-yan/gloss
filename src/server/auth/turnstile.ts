@@ -1,10 +1,11 @@
-import { isLocalGuestAccessActive, type AppConfig } from "../config";
+import { isEmbeddedLocalModeActive, isLocalGuestAccessActive, type AppConfig } from "../config";
 import { guestClientIp } from "./guest";
 
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 function turnstileCanBeUnconfigured(config: AppConfig): boolean {
   return process.env.NODE_ENV === "test"
+    || isEmbeddedLocalModeActive(config)
     || isLocalGuestAccessActive(config);
 }
 
@@ -13,6 +14,7 @@ export function guestAccessAvailability(config: AppConfig): {
   available: boolean;
   action?: string;
 } {
+  if (isEmbeddedLocalModeActive(config)) return { siteKey: null, available: true };
   const hasSiteKey = Boolean(config.turnstile.siteKey);
   const hasSecretKey = Boolean(config.turnstile.secretKey);
   const unconfiguredAllowed = !hasSiteKey && !hasSecretKey && turnstileCanBeUnconfigured(config);
