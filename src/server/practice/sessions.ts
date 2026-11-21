@@ -100,6 +100,7 @@ interface StoredExercise extends PoolExercise {
   expressionId: string;
   taskType: PracticeTaskType;
   qualityDefinition?: string;
+  suppressDerivedHints?: boolean;
   instruction: string;
   markedExpression: { start: number; end: number } | null;
   hintSteps: string[];
@@ -454,6 +455,7 @@ export async function continuePracticePreparation(
         const taskChoice = readTaskChoice(db, learnerId, String(claim.expression_id));
         const stuck = choosePracticeTask(taskChoice).stuck;
         let stored: StoredExercise | null = null;
+        let qualityRejectedCandidate = false;
         const excludedSentenceHashes = new Set<string>();
         try {
           for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -491,6 +493,7 @@ export async function continuePracticePreparation(
                 stored = prepared;
                 break;
               }
+              qualityRejectedCandidate = true;
             } catch {
               // A checker failure is treated as an unusable item. The next
               // candidate is tried within the same strict two-retry bound.
@@ -507,6 +510,7 @@ export async function continuePracticePreparation(
             exercise: fallbackExercise(String(claim.expression_id), String(claim.word_text), String(claim.meaning), taskType),
             taskType,
             isFallback: true,
+            suppressDerivedHints: qualityRejectedCandidate,
             isWordOfDay,
             word: String(claim.word_text),
             meaning: String(claim.meaning),
@@ -1278,6 +1282,7 @@ function validateAndStoreExercise(input: {
   exercise: PoolExercise;
   taskType: PracticeTaskType;
   isFallback?: boolean;
+  suppressDerivedHints?: boolean;
   isWordOfDay?: boolean;
   word: string;
   meaning: string;
@@ -1364,14 +1369,14 @@ function validateAndStoreExercise(input: {
     meaning,
     question: prompt,
     sentence,
-    origin: data.origin,
-    morphology: data.morphology,
-    collocations: data.collocations,
-    confusables: data.confusables,
+    origin: input.suppressDerivedHints ? null : data.origin,
+    morphology: input.suppressDerivedHints ? null : data.morphology,
+    collocations: input.suppressDerivedHints ? [] : data.collocations,
+    confusables: input.suppressDerivedHints ? [] : data.confusables,
     translation: data.translation,
   };
   const hintSteps = buildPracticeHintSteps(hintData);
-  if (taskType === "meaning_to_word" && data.translation && hintSteps.length === 0) hintSteps.push("");
+  if (taskType === "meaning_to_word" && data.translation && hintSteps.length === 0 && !input.suppressDerivedHints) hintSteps.push("");
   if (hintSteps.some((hint) => practiceHintLeaks(hint, hintData))) {
     throw new Error("hint revealed answer");
   }
@@ -1403,6 +1408,7 @@ function validateAndStoreExercise(input: {
   return {
     ...exercise,
     acceptedAnswers,
+    ...(input.suppressDerivedHints ? { suppressDerivedHints: true } : {}),
     expressionId: exercise.expressionId,
     rung: storedRung,
     taskType,
@@ -1542,6 +1548,7 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
     situation = safePracticeSituation(situation ?? "", expression);
   }
   const trustedWordData = readPracticeWordData(db, item.learner_id, item.expression_id, expression, meaning);
+  const suppressDerivedHints = raw.suppressDerivedHints === true;
   const hintData = {
     expression,
     answer,
@@ -1550,11 +1557,12 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
     question: prompt,
     sentence,
     ...trustedWordData,
+    ...(suppressDerivedHints ? { origin: null, morphology: null, collocations: [], confusables: [] } : {}),
   };
   // Hints are rebuilt from trusted word data so old persisted placeholder
   // steps cannot survive a reload.
   const hintSteps = buildPracticeHintSteps(hintData);
-  if (taskType === "meaning_to_word" && trustedWordData.translation && hintSteps.length === 0) hintSteps.push("");
+  if (taskType === "meaning_to_word" && trustedWordData.translation && hintSteps.length === 0 && !suppressDerivedHints) hintSteps.push("");
   return {
     ...(raw as StoredExercise),
     expressionId: String(raw.expressionId ?? item.expression_id),

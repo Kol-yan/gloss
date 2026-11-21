@@ -688,6 +688,40 @@ describe("practice session API", () => {
     expect(harness.qualityInputs.every((input) => input.acceptedAnswers?.length === 1)).toBe(true);
   });
 
+  it("does not reissue a hint rejected by quality checks after fallback or resume", async () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, {
+      text: "loss", meaning: "the fact of no longer having something",
+    });
+    seedEngineWord(learner.learner.id, expressionId, "loss", "learning", 1);
+    const morphology = "noun formed from the verb lose + -s suffix";
+    db().prepare(`INSERT OR REPLACE INTO practice_word_data
+      (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json,
+       confusables_json, translation, source, updated_at)
+      VALUES (?, ?, NULL, ?, 'noun', '[]', '[]', NULL, 'fallback', ?)`)
+      .run(learner.learner.id, expressionId, morphology, new Date().toISOString());
+    harness.qualityChecks = [true, true, true];
+    harness.hintQualityChecks = [false, false, false];
+
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+
+    expect(harness.qualityInputs).toHaveLength(3);
+    expect(harness.qualityInputs.every((input) =>
+      input.hintSteps.includes(`Word structure: ${morphology}`))).toBe(true);
+    const issued = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
+    expect(issued).toMatchObject({ taskType: "define_in_own_words", isFallback: true, hintStepCount: 0 });
+
+    const row = db().prepare(`SELECT exercise_json FROM practice_session_items
+      WHERE learner_id = ? AND session_id = ?`).get(learner.learner.id, session.sessionId) as { exercise_json: string };
+    expect(JSON.parse(row.exercise_json)).toMatchObject({ suppressDerivedHints: true });
+    const restored = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
+    expect(restored?.hintStepCount).toBe(0);
+
+    const hintResponse = await hintRoute(post({ exerciseId: issued?.exerciseId }), params(session.sessionId));
+    expect(hintResponse.status).toBe(409);
+  });
+
   it.each([
     ["adjust", true],
     ["solve", false],
