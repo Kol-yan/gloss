@@ -530,7 +530,7 @@ describe("guest access without Turnstile in production", () => {
       expect(web.status).toBe(200);
       const second = MeResponse.parse(await web.json());
 
-      expect(first).toMatchObject({ accessMode: "hosted", learner: { displayName: "You" } });
+      expect(first).toMatchObject({ accessMode: "byok", learner: { displayName: "You" } });
       expect(second.learner.id).toBe(first.learner.id);
       expect(first.quotas.proofread.unlimited).toBe(true);
       expect(fetchMock).not.toHaveBeenCalled();

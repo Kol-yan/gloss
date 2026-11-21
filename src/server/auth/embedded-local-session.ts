@@ -14,7 +14,9 @@ export interface EmbeddedLocalRedemption {
 
 // The private engine has exactly one learner in its app-data database. The
 // setting and learner row are created in one write transaction so concurrent
-// first requests cannot create separate learners.
+// first requests cannot create separate learners. That learner always pays
+// with the provider keys saved in the app: the engine has no operator key, so
+// a learner left on operator funding would find every cloud call switched off.
 export function createEmbeddedLocalSession(
   deps: ServerDeps & { config: AppConfig },
 ): EmbeddedLocalRedemption {
@@ -37,7 +39,7 @@ export function createEmbeddedLocalSession(
       const id = newId();
       tx.prepare(
         `INSERT INTO learners (id, display_name, quota_profile, funding_source, created_at)
-         VALUES (?, 'You', 'local', 'hosted', ?)`,
+         VALUES (?, 'You', 'local', 'byok', ?)`,
       ).run(id, nowIso);
       tx.prepare(
         `INSERT INTO settings (key, value) VALUES (?, ?)
@@ -46,9 +48,9 @@ export function createEmbeddedLocalSession(
       row = { id };
     }
 
-    tx.prepare("UPDATE learners SET display_name = 'You', quota_profile = 'local' WHERE id = ?")
+    tx.prepare("UPDATE learners SET display_name = 'You', quota_profile = 'local', funding_source = 'byok' WHERE id = ?")
       .run(row.id);
-    const learner: Learner = { id: row.id, displayName: "You", quotaProfile: "local", fundingSource: "hosted" };
+    const learner: Learner = { id: row.id, displayName: "You", quotaProfile: "local", fundingSource: "byok" };
     const sessionToken = generateToken();
     tx.prepare("INSERT INTO sessions (token_hash, learner_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
       .run(hashToken(sessionToken), row.id, nowIso, expiresAt.toISOString());

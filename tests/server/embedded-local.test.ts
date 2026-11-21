@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session";
+import { EMBEDDED_LOCAL_LEARNER_SETTING } from "@/server/auth/embedded-local-state";
 import { getQuotaUsage, reserve } from "@/server/budget";
 import { isEmbeddedLocalModeActive, type AppConfig } from "@/server/config";
-import { BudgetExhaustedError } from "@/server/errors";
 import { preparePracticeSession } from "@/server/practice/sessions";
 import { createTempDb, testConfig, type TempDb } from "./helpers/db";
 
@@ -28,14 +28,33 @@ describe("embedded local learner", () => {
     const first = createEmbeddedLocalSession({ db: temp.db, config, now });
     const second = createEmbeddedLocalSession({ db: temp.db, config, now: new Date(now.getTime() + 1_000) });
 
-    expect(first.learner).toMatchObject({ id: second.learner.id, displayName: "You", quotaProfile: "local" });
+    expect(first.learner).toMatchObject({
+      id: second.learner.id, displayName: "You", quotaProfile: "local", fundingSource: "byok",
+    });
+    expect(temp.db.prepare("SELECT funding_source FROM learners").get()).toEqual({ funding_source: "byok" });
     expect(first.sessionToken).not.toBe(second.sessionToken);
     expect(Number(temp.db.prepare("SELECT COUNT(*) AS n FROM learners").get()?.n)).toBe(1);
     expect(Number(temp.db.prepare("SELECT COUNT(*) AS n FROM guest_enrollments").get()?.n)).toBe(0);
     expect(Number(temp.db.prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n)).toBe(2);
   });
 
-  it("removes per-learner and daily practice caps while keeping the shared budget path", () => {
+  it("moves a learner saved on operator funding to the app's own keys", () => {
+    const config = embeddedConfig();
+    // Engines released before this change saved the learner on operator funding.
+    const learner = { id: "embedded-learner-from-an-older-engine" };
+    temp.db.prepare(
+      "INSERT INTO learners (id, display_name, quota_profile, funding_source, created_at) VALUES (?, 'You', 'local', 'hosted', ?)",
+    ).run(learner.id, now.toISOString());
+    temp.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?)").run(EMBEDDED_LOCAL_LEARNER_SETTING, learner.id);
+
+    const again = createEmbeddedLocalSession({ db: temp.db, config, now });
+
+    expect(again.learner).toMatchObject({ id: learner.id, fundingSource: "byok" });
+    expect(temp.db.prepare("SELECT funding_source FROM learners WHERE id = ?").get(learner.id))
+      .toEqual({ funding_source: "byok" });
+  });
+
+  it("removes per-learner, daily practice and operator dollar caps", () => {
     const config = embeddedConfig();
     const { learner } = createEmbeddedLocalSession({ db: temp.db, config, now });
     const deps = { db: temp.db, config, now };
@@ -50,15 +69,15 @@ describe("embedded local learner", () => {
       }, deps)).not.toThrow();
     }
     expect(getQuotaUsage(learner, deps).proofread).toMatchObject({ unlimited: true });
+    // The learner pays its own provider, so the operator's daily ceiling does not apply.
     expect(() => reserve({
       learnerId: learner.id,
       kind: "proofread",
-      requestId: "embedded-over-shared-cap",
+      requestId: "embedded-over-operator-cap",
       units: 1,
       maxCostMicros: config.dailyBudgetMicros + 1,
-    }, deps)).toThrow(BudgetExhaustedError);
+    }, deps)).not.toThrow();
     expect(preparePracticeSession(learner, { requestId: "embedded-first-practice" }, deps).sessionId).toBeTruthy();
-    expect(config.dailyBudgetMicros).toBe(5_000_000);
   });
 
   it("does not activate beyond loopback", () => {
