@@ -80,14 +80,24 @@ describe("errorResponse", () => {
     expect(message).not.toContain("OpenRouter");
   });
 
-  it("treats operator misconfiguration as ai_disabled and logs it", async () => {
+  it("gives one actionable setup sentence for missing keys, unselected models, and refused keys", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    for (const error of [new ModelNotConfiguredError(), new UnknownModelError("x-1")]) {
+    const cases = [
+      [new ModelNotConfiguredError("missing_key"), "provider_key_missing", "Add the provider key in gloss Settings, Providers."],
+      [new ModelNotConfiguredError("model_not_selected"), "model_not_selected", "Choose a model in gloss Settings, Models."],
+      [new ModelHttpError(401, 80), "provider_key_rejected", "Check the provider key in gloss Settings, Providers."],
+      [new UnknownModelError("provider raw model name"), "model_not_selected", "Choose a model in gloss Settings, Models."],
+    ] as const;
+    for (const [error, code, message] of cases) {
       const response = errorResponse(error);
       expect(response.status).toBe(503);
-      expect((await response.json()).error.code).toBe("ai_disabled");
+      const body = ApiError.parse(await response.json());
+      expect(body.error.code).toBe(code);
+      expect(body.error.message).toBe(message);
+      expect(body.error.message).not.toContain("Cloud checking is switched off");
+      expect(JSON.stringify(body)).not.toContain("provider raw model name");
     }
-    expect(log).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledTimes(3);
   });
 
   it("never leaks internal error text", async () => {

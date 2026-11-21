@@ -5,6 +5,7 @@ import { z } from "zod";
 import { forgetProviderKey, getAccessSnapshot, getRequestProviderKey, isProviderKey, saveProviderKey, setCurrentSession } from "./access-store";
 import {
   ApiError,
+  modelSetupErrorMessage,
   CreateExpressionResponse,
   DetectResponse,
   DictationResponse,
@@ -91,7 +92,10 @@ async function call<S extends z.ZodType>(path: string, init: RequestInit, schema
 
   if (!response.ok) {
     const parsed = ApiError.safeParse(body);
-    if (parsed.success) return { ok: false, code: parsed.data.error.code, message: parsed.data.error.message };
+    if (parsed.success) {
+      const { code, message } = parsed.data.error;
+      return { ok: false, code, message: modelSetupErrorMessage(code) ?? message };
+    }
     return { ok: false, code: "internal", message: GENERIC_MESSAGE };
   }
 

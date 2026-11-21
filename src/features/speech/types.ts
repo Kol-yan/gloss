@@ -10,7 +10,12 @@ export type VoiceErrorReason =
   // Today's speaking time is used up.
   | "limit_reached"
   // Speech-to-text is switched off or paused for today.
-  | "service_off";
+  | "service_off"
+  // Model setup is incomplete: the learner must act in Settings. Mirrors the
+  // canonical setup codes from shared/contracts (never a provider message).
+  | "provider_key_missing"
+  | "model_not_selected"
+  | "provider_key_rejected";
 
 export type VoiceView =
   | { kind: "idle" }
@@ -27,7 +32,15 @@ export type VoiceView =
 
 export type TranscribeResult =
   | { ok: true; text: string }
-  | { ok: false; reason: "failed" | "limit_reached" | "service_off" };
+  | { ok: false; reason: "failed" | "limit_reached" | "service_off" | "provider_key_missing" | "model_not_selected" | "provider_key_rejected" };
+
+// Maps a server failure code to the voice setup reason, if it is one that the
+// learner fixes in Settings. Returns undefined for all other failures so the
+// caller falls back to its generic copy. Never carries provider text.
+export function setupVoiceReason(code: string): Extract<TranscribeResult, { ok: false }>["reason"] | undefined {
+  if (code === "provider_key_missing" || code === "model_not_selected" || code === "provider_key_rejected") return code;
+  return undefined;
+}
 
 // Sends a WAV recording for one attempt to speech-to-text. Must resolve with
 // { ok: false } on failure and stop work when the signal aborts. Empty text

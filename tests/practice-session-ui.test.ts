@@ -6,6 +6,7 @@ import {
   PracticeHintButton,
   PracticeHintList,
   PracticeSession,
+  friendlyFailure,
   noticeForAnswerFailure,
 } from "@/components/practice-session";
 import type { PracticeSessionAnswerView } from "@/shared/contracts";
@@ -307,6 +308,27 @@ describe("practice session UI", () => {
     });
     expect(notice).toBe("Today's free checks are used up. Your answer wasn't checked.");
     expect(notice).not.toContain("try again in a moment");
+  });
+
+  it("uses the same setup sentence when practice answers cannot reach their model", () => {
+    const cases = [
+      ["setup-key-missing", "provider_key_missing", "Add the provider key in gloss Settings, Providers."],
+      ["setup-model-unselected", "model_not_selected", "Choose a model in gloss Settings, Models."],
+      ["setup-key-rejected", "provider_key_rejected", "Check the provider key in gloss Settings, Providers."],
+    ] as const;
+    for (const [fixture, code, message] of cases) {
+      const notice = noticeForAnswerFailure({ ok: false, code, message: "raw provider error: key rejected" });
+      expect(notice).toBe(message);
+      expect(notice).not.toContain("Cloud checking is switched off");
+      expect(notice).not.toContain("raw provider error");
+      const pageFailure = friendlyFailure({ ok: false, code, message: "raw provider error: key rejected" }, "prepare");
+      expect(pageFailure.title).toBe(message);
+      expect(pageFailure.detail).toBeNull();
+      const page = renderFixture(fixture);
+      expect(page).toContain(message);
+      expect(page).not.toContain("Raw provider text");
+      expect(page).not.toContain("Cloud checking is switched off");
+    }
   });
 
   it("does not label a generated fallback exercise as an ungraded answer", () => {

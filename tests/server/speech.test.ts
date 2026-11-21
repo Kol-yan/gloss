@@ -367,7 +367,7 @@ describe("POST /api/speech/transcribe", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const response = await upload(attemptId, makeWav());
     expect(response.status).toBe(503);
-    expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
     expect(reservations(learner.id)).toHaveLength(0);
     vi.restoreAllMocks();
   });

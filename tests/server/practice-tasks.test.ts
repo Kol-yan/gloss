@@ -442,7 +442,7 @@ describe("POST /api/practice/tasks", () => {
     const id = requestId();
     const response = await create({ requestId: id, expressionId, kind: "written" });
     expect(response.status).toBe(503);
-    expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(reservationsFor(id)).toEqual([]);
     vi.restoreAllMocks();

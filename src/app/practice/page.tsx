@@ -21,6 +21,7 @@ const FIXTURES: PracticeFixtureName[] = [
   "voice-final",
   "hint-1", "hint-2", "hint-3", "no-hints", "one-hint", "two-hints", "sparse-answer", "first-ready",
   "resume-hints", "review", "new-word", "hidden-word", "reactions-open", "familiarity", "model-feedback", "quota-answer", "quota-error", "loading",
+  "setup-key-missing", "setup-model-unselected", "setup-key-rejected",
 ];
 
 function fixtureName(value: string | string[] | undefined): PracticeFixtureName | undefined {

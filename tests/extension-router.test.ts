@@ -38,9 +38,22 @@ describe("extension API client", () => {
     expect(errorFromResponse(429, { error: { code: "rate_limited" } })).toBe("rate_limited");
     expect(errorFromResponse(503, { error: { code: "budget_exhausted" } })).toBe("paused");
     expect(errorFromResponse(503, { error: { code: "ai_disabled" } })).toBe("paused");
+    expect(errorFromResponse(503, { error: { code: "provider_key_missing" } })).toBe("provider_key_missing");
+    expect(errorFromResponse(503, { error: { code: "model_not_selected" } })).toBe("model_not_selected");
+    expect(errorFromResponse(401, { error: { code: "provider_key_rejected" } })).toBe("provider_key_rejected");
     expect(errorFromResponse(400, { error: { code: "invalid_request" } })).toBe("invalid");
     expect(errorFromResponse(401, null)).toBe("signed_out");
     expect(errorFromResponse(404, "<html>")).toBe("unavailable");
+  });
+
+  it("preserves only the setup error code and never the server or provider message", async () => {
+    const cases = ["provider_key_missing", "model_not_selected", "provider_key_rejected"];
+    for (const code of cases) {
+      const { api } = setup(apiError(code, code === "provider_key_rejected" ? 401 : 503));
+      const result = await api.check("A sentence to check.");
+      expect(result).toEqual({ ok: false, error: code });
+      expect(JSON.stringify(result)).not.toContain("Server text never shown.");
+    }
   });
 
   it("checks text with a fresh request id and keeps only suggestions that fit the text", async () => {

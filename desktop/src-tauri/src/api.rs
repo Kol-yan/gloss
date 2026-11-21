@@ -153,6 +153,7 @@ pub enum SpeechStreamErrorCode {
     InvalidSequence,
     DurationLimit,
     AudioIncomplete,
+    ProviderKeyRejected,
     ProviderUnavailable,
     SessionExpired,
     Internal,
@@ -170,6 +171,7 @@ impl SpeechStreamErrorCode {
             Self::InvalidSequence => "invalid_sequence",
             Self::DurationLimit => "duration_limit",
             Self::AudioIncomplete => "audio_incomplete",
+            Self::ProviderKeyRejected => "provider_key_rejected",
             Self::ProviderUnavailable => "provider_unavailable",
             Self::SessionExpired => "session_expired",
             Self::Internal => "internal",
@@ -351,6 +353,15 @@ impl ApiError {
             }
             ApiError::Server { code, .. } if matches!(code.as_str(), "quota_exceeded" | "budget_exhausted") => {
                 "Today's free checks are used up. Try again tomorrow.".into()
+            }
+            ApiError::Server { code, .. } if code == "provider_key_missing" => {
+                "Add the provider key in gloss Settings, Providers.".into()
+            }
+            ApiError::Server { code, .. } if code == "model_not_selected" => {
+                "Choose a model in gloss Settings, Models.".into()
+            }
+            ApiError::Server { code, .. } if code == "provider_key_rejected" => {
+                "Check the provider key in gloss Settings, Providers.".into()
             }
             ApiError::Server { message, .. } => message.clone(),
             ApiError::Network => format!("Can't reach gloss at {origin}. Check that the server is running."),
@@ -1107,6 +1118,42 @@ mod tests {
                 "Today's free checks are used up. Try again tomorrow."
             );
         }
+    }
+
+    #[test]
+    fn model_setup_errors_use_the_shared_safe_guidance_for_the_island_and_check_popup() {
+        let cases = [
+            ("provider_key_missing", "Add the provider key in gloss Settings, Providers."),
+            ("model_not_selected", "Choose a model in gloss Settings, Models."),
+            ("provider_key_rejected", "Check the provider key in gloss Settings, Providers."),
+        ];
+        for (code, expected) in cases {
+            let error = ApiError::Server {
+                code: code.into(),
+                message: "raw provider response with credential sk-secret".into(),
+            };
+            assert_eq!(error.learner_message("https://gloss.li"), expected);
+            assert!(!error.learner_message("https://gloss.li").contains("sk-secret"));
+            assert!(!error.learner_message("https://gloss.li").contains("Cloud checking is switched off"));
+        }
+    }
+
+    #[test]
+    fn parses_safe_provider_key_rejection_from_live_dictation_events() {
+        let event: SpeechStreamEvent = serde_json::from_value(serde_json::json!({
+            "id": 1,
+            "type": "Error",
+            "code": "provider_key_rejected",
+            "message": "Check the provider key in gloss Settings, Providers."
+        })).unwrap();
+        assert!(matches!(
+            event,
+            SpeechStreamEvent::Error {
+                code: SpeechStreamErrorCode::ProviderKeyRejected,
+                ref message,
+                ..
+            } if message == "Check the provider key in gloss Settings, Providers."
+        ));
     }
 
     #[test]

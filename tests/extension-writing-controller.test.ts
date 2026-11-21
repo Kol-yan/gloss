@@ -766,6 +766,56 @@ describe("active writing controller", () => {
     expect(h.panel.model?.flags).toEqual([]);
   });
 
+  it("shows the same actionable setup sentence in the AI tab and drops provider text", async () => {
+    const cases = [
+      ["provider_key_missing", "Add the provider key in gloss Settings, Providers."],
+      ["model_not_selected", "Choose a model in gloss Settings, Models."],
+      ["provider_key_rejected", "Check the provider key in gloss Settings, Providers."],
+    ];
+    for (const [error, message] of cases) {
+      const h = harness({ handler: (request) => request.type === "analyze"
+        ? { ok: false, error, providerMessage: "raw provider error with key sk-secret" }
+        : undefined });
+      const input = h.field("A typed sentence.");
+      await h.flush();
+      h.change(input, "A typed sentence changed.");
+      await h.advance(800);
+      h.panel.openRail();
+      h.panel.tab("ai");
+      await h.flush();
+      await h.advance(16);
+
+      expect(h.panel.model?.status).toBe(message);
+      expect(h.panel.model?.status).not.toContain("Cloud checking is switched off");
+      expect(h.panel.model?.status).not.toContain("raw provider error");
+      expect(h.panel.model?.status).not.toContain("sk-secret");
+    }
+  });
+
+  it("keeps setup causes from detection in the AI tab without displaying provider text", async () => {
+    for (const [error, message] of [
+      ["provider_key_missing", "Add the provider key in gloss Settings, Providers."],
+      ["model_not_selected", "Choose a model in gloss Settings, Models."],
+      ["provider_key_rejected", "Check the provider key in gloss Settings, Providers."],
+    ]) {
+      const h = harness({ handler: (request) => request.type === "detect"
+        ? { ok: false, error, providerMessage: "provider raw error sk-secret" }
+        : undefined });
+      const input = h.field("A typed sentence.");
+      await h.flush();
+      h.change(input, "A typed sentence changed.");
+      await h.advance(800);
+      h.panel.openRail();
+      h.panel.tab("ai");
+      await h.flush();
+      await h.advance(16);
+
+      expect(h.panel.model?.status).toBe(message);
+      expect(h.panel.model?.status).not.toContain("provider raw error");
+      expect(h.panel.model?.status).not.toContain("sk-secret");
+    }
+  });
+
   it("does not accept an AI suggestion after the field changes to password", async () => {
     const h = harness();
     const input = h.field("A typed sentence.");

@@ -1,7 +1,7 @@
-import { PracticeSessionAnswerRequest, PracticeSessionAnswerResponse } from "@/shared/contracts";
+import { modelSetupErrorMessage, PracticeSessionAnswerRequest, PracticeSessionAnswerResponse } from "@/shared/contracts";
 import { readBoundedJson } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
-import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
+import { errorResponse, jsonError, jsonOk, modelSetupErrorCode, requestBodyErrorResponse } from "@/server/http";
 import {
   claimPracticeOutputEvaluation,
   savePracticeOutputEvaluation,
@@ -37,9 +37,12 @@ export async function POST(request: Request, context: { params: Promise<{ sessio
           requestId: `practice-output:${sessionId}:${input.exerciseId}`,
         }, deps);
       } catch (error) {
+        const setupCode = modelSetupErrorCode(error);
         result = error instanceof QuotaExceededError
           ? unavailablePracticeOutput(`${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`)
-          : unavailablePracticeOutput();
+          : setupCode
+            ? unavailablePracticeOutput(modelSetupErrorMessage(setupCode) ?? "We could not check this response just now.")
+            : unavailablePracticeOutput();
       }
       evaluation = savePracticeOutputEvaluation(learner.id, input.exerciseId, claim.requestHash, result);
     }

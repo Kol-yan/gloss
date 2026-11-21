@@ -20,8 +20,9 @@ import {
 import { VoicePractice } from "@/features/speech/voice-practice";
 import { useAccess } from "@/features/api/use-access";
 import { useLoad } from "@/features/api/use-load";
-import type { Transcribe } from "@/features/speech/types";
+import { setupVoiceReason, type Transcribe } from "@/features/speech/types";
 import type { PracticeKind } from "@/shared/contracts";
+import { modelSetupErrorMessage } from "@/shared/contracts";
 import { WrittenPractice } from "./written-practice";
 import type { Evaluation, PracticeTask, SubmitAnswer } from "./types";
 
@@ -33,12 +34,13 @@ type Stage =
 
 // The answer could not be judged. It is never counted, and the message says so.
 function unavailableEvaluation(attemptId: string, failure: ApiFailure, target: string): Evaluation {
-  const retryable = !isQuota(failure) && !isAiOff(failure);
-  const message = isQuota(failure) || failure.code === "budget_exhausted"
+  const setupMessage = modelSetupErrorMessage(failure.code);
+  const retryable = !isQuota(failure) && !isAiOff(failure) && !setupMessage;
+  const message = setupMessage ?? (isQuota(failure) || failure.code === "budget_exhausted"
     ? "The free demo is used up. Add your own OpenRouter key in Settings to keep going."
     : isAiOff(failure)
       ? "Checking isn't available today. Your answer wasn't counted."
-      : "We couldn't check this answer. It wasn't counted either way.";
+      : "We couldn't check this answer. It wasn't counted either way.");
   return {
     attemptId,
     target,
@@ -127,6 +129,8 @@ function PracticeForLearner({ expressionId }: { expressionId: string }) {
     const result = await transcribe(attemptId, wav, signal);
     if (result.ok) return { ok: true, text: result.data.text };
     if (isUnauthorized(result)) setSessionLost(true);
+    const setupReason = setupVoiceReason(result.code);
+    if (setupReason) return { ok: false, reason: setupReason };
     return { ok: false, reason: isQuota(result) ? "limit_reached" : isAiOff(result) ? "service_off" : "failed" };
   };
 
@@ -144,6 +148,8 @@ function PracticeForLearner({ expressionId }: { expressionId: string }) {
 
   if (stage.name === "error") {
     const { failure, kind } = stage;
+    const setupMessage = modelSetupErrorMessage(failure.code);
+    if (setupMessage) return <LoadError title={setupMessage}>{null}</LoadError>;
     if (isQuota(failure)) {
       return (
         <LoadError

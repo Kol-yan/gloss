@@ -38,6 +38,11 @@
     url: "https://gloss.li",
     action: "Open Settings",
   });
+  const SETUP_ERROR_MESSAGES = Object.freeze({
+    provider_key_missing: "Add the provider key in gloss Settings, Providers.",
+    model_not_selected: "Choose a model in gloss Settings, Models.",
+    provider_key_rejected: "Check the provider key in gloss Settings, Providers.",
+  });
   let sender = async () => EMPTY();
   let active = null;
   let fieldSerial = 0;
@@ -301,6 +306,8 @@
       cloudRanges: [],
       suggestionsContext: new Map(),
       analysisStatus: new Map(),
+      analysisErrors: new Map(),
+      aiSetupFailure: null,
       analysisQueueGeneration: 0,
       analysisQueueRunning: false,
       analysisQueueRequested: false,
@@ -384,6 +391,8 @@
     state.cloudRanges = [];
     state.suggestionsContext.clear();
     state.analysisStatus.clear();
+    state.analysisErrors.clear();
+    state.aiSetupFailure = null;
     state.learningTried.clear();
     state.remoteLearningCount = 0;
     state.evidenceTried.clear();
@@ -429,7 +438,11 @@
         if (!stateStillBound(state, expectedKey) || identityGeneration !== expectedGeneration) {
           return { ok: false, reason: "cancelled" };
         }
-        if (!answer?.ok) return { ok: false, reason: reasonOf(answer?.error) };
+        if (!answer?.ok) {
+          state.aiSetupFailure = setupFailureMessage(answer?.error) ? answer.error : null;
+          return { ok: false, reason: reasonOf(answer?.error) };
+        }
+        state.aiSetupFailure = null;
         if (!responseIdentityMatches(answer, expected)) return { ok: false, reason: "cancelled" };
         const results = Array.isArray(answer.sentences) ? answer.sentences : answer.results;
         return {
@@ -451,6 +464,10 @@
     if (error === "busy" || error === "rate_limited") return "busy";
     if (error === "stale" || error === "signed_out" || error === "settings" || error === "identity") return "cancelled";
     return "failed";
+  }
+
+  function setupFailureMessage(error) {
+    return SETUP_ERROR_MESSAGES[error] ?? null;
   }
 
   function responseIdentityMatches(answer, expected) {
@@ -641,6 +658,8 @@
       state.cloudRanges = [];
       state.suggestionsContext.clear();
       state.analysisStatus.clear();
+      state.analysisErrors.clear();
+      state.aiSetupFailure = null;
       state.analysisQueueGeneration += 1;
       state.learningTried.clear();
       state.remoteLearningCount = 0;
@@ -892,6 +911,8 @@
       state.typedRanges = [];
       state.suggestionsContext.clear();
       state.analysisStatus.clear();
+      state.analysisErrors.clear();
+      state.aiSetupFailure = null;
       state.analysisQueueGeneration += 1;
       state.learningTried.clear();
       state.remoteLearningCount = 0;
@@ -1036,6 +1057,7 @@
       || !responseIdentityMatches(answer, expected) || typeof answer.contextToken !== "string"
       || !answer.contextToken || typeof answer.textHash !== "string" || !Array.isArray(answer.suggestions)) {
       state.analysisStatus.set(key, "failed");
+      state.analysisErrors.set(key, setupFailureMessage(answer?.error) ? answer.error : null);
       requestRender();
       return false;
     }
@@ -1057,6 +1079,7 @@
       });
     }
     state.analysisStatus.set(key, "ready");
+    state.analysisErrors.delete(key);
     try { state.detector.markHandled(flag.id); } catch { /* The suggestion still appears in the AI tab. */ }
     requestRender();
     return true;
@@ -1291,14 +1314,20 @@
       status = "Today's AI checks are used up; open gloss to review your account.";
       statusAction = "Open gloss";
       statusActionTarget = "app";
+    } else if (tab === "ai" && state.aiSetupFailure) {
+      status = setupFailureMessage(state.aiSetupFailure) ?? "";
     } else if (tab === "ai" && state.detector.getStatus() === "unavailable") {
       status = "Your gloss server could not run AI checks; check its address in extension settings.";
       statusAction = "Open extension settings";
       statusActionTarget = "options";
     } else if (tab === "ai" && failedFlag) {
-      status = "This AI check could not finish; try again or review your gloss server settings.";
-      statusAction = "Try AI check again";
-      retryFlag = failedFlag;
+      const setupFailure = setupFailureMessage(state.analysisErrors.get(analysisKey(failedFlag)));
+      if (setupFailure) status = setupFailure;
+      else {
+        status = "This AI check could not finish; try again or review your gloss server settings.";
+        statusAction = "Try AI check again";
+        retryFlag = failedFlag;
+      }
     } else if (tab === "learning" && state.learningStatus === "pending") {
       status = "Looking for matches in changed sentences…";
     } else if (tab === "learning" && state.learningStatus === "quota") {

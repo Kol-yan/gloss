@@ -270,6 +270,7 @@ export const SpeechStreamErrorCode = z.enum([
   "invalid_sequence",
   "duration_limit",
   "audio_incomplete",
+  "provider_key_rejected",
   "provider_unavailable",
   "session_expired",
   "internal",
@@ -958,10 +959,25 @@ export const ApiErrorCode = z.enum([
   "rate_limited",
   "budget_exhausted",
   "ai_disabled",
+  "provider_key_missing",
+  "model_not_selected",
+  "provider_key_rejected",
   "model_unavailable",
   "internal",
 ]);
 export type ApiErrorCode = z.infer<typeof ApiErrorCode>;
+
+export const MODEL_SETUP_ERROR_MESSAGES = {
+  provider_key_missing: "Add the provider key in gloss Settings, Providers.",
+  model_not_selected: "Choose a model in gloss Settings, Models.",
+  provider_key_rejected: "Check the provider key in gloss Settings, Providers.",
+} as const satisfies Partial<Record<ApiErrorCode, string>>;
+
+export function modelSetupErrorMessage(code: string): string | undefined {
+  return Object.hasOwn(MODEL_SETUP_ERROR_MESSAGES, code)
+    ? MODEL_SETUP_ERROR_MESSAGES[code as keyof typeof MODEL_SETUP_ERROR_MESSAGES]
+    : undefined;
+}
 
 export const ApiError = z.object({
   error: z.object({

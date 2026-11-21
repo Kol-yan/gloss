@@ -1,7 +1,7 @@
 // Response helpers for route handlers. Messages are short and safe to show to
 // a learner; provider details and stack traces never reach them.
 import { unstable_rethrow } from "next/navigation";
-import type { ApiError, ApiErrorCode } from "@/shared/contracts";
+import { modelSetupErrorMessage, type ApiError, type ApiErrorCode } from "@/shared/contracts";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { BodyTooLargeError } from "./bounded-body";
 import {
@@ -32,6 +32,9 @@ const DEFAULT_STATUS: Record<ApiErrorCode, number> = {
   rate_limited: 429,
   budget_exhausted: 503,
   ai_disabled: 503,
+  provider_key_missing: 503,
+  model_not_selected: 503,
+  provider_key_rejected: 503,
   model_unavailable: 502,
   internal: 500,
 };
@@ -45,6 +48,9 @@ const MESSAGES: Record<ApiErrorCode, string> = {
   rate_limited: "Please wait a moment before trying again.",
   budget_exhausted: "The free demo is used up. Add your own OpenRouter key in Settings to keep going.",
   ai_disabled: "Cloud checking is switched off right now. Local checking still works.",
+  provider_key_missing: "Add the provider key in gloss Settings, Providers.",
+  model_not_selected: "Choose a model in gloss Settings, Models.",
+  provider_key_rejected: "Check the provider key in gloss Settings, Providers.",
   model_unavailable: "The cloud checker is not available right now. Please try again.",
   internal: "Something went wrong on our side. Please try again.",
 };
@@ -75,6 +81,21 @@ export function requestBodyErrorResponse(error: unknown): Response {
     : jsonError("invalid_request");
 }
 
+export function modelSetupErrorCode(error: unknown):
+  | "provider_key_missing"
+  | "model_not_selected"
+  | "provider_key_rejected"
+  | undefined {
+  if (error instanceof ModelNotConfiguredError) {
+    return error.reason === "model_not_selected" ? "model_not_selected" : "provider_key_missing";
+  }
+  if (error instanceof UnknownModelError) return "model_not_selected";
+  if (error instanceof ModelHttpError && (error.status === 401 || error.status === 403)) {
+    return "provider_key_rejected";
+  }
+  return undefined;
+}
+
 // Maps any thrown value to a response. Known errors get their own code;
 // framework control-flow errors are rethrown; everything else is logged (see
 // logUnexpected) and answered with a generic 500 `internal`, never with the
@@ -96,11 +117,10 @@ export function errorResponse(error: unknown): Response {
   if (error instanceof ConflictError) return jsonError("conflict");
   if (error instanceof InvalidRequestError) return jsonError("invalid_request");
 
-  // A missing key or an unpriced model is an operator problem: cloud features
-  // are off until it is fixed.
   if (error instanceof ModelNotConfiguredError || error instanceof UnknownModelError) {
     logUnexpected(error);
-    return jsonError("ai_disabled");
+    const code = modelSetupErrorCode(error)!;
+    return jsonError(code, DEFAULT_STATUS[code], modelSetupErrorMessage(code) ?? MESSAGES[code]);
   }
   if (error instanceof ModelTimeoutError) {
     console.warn("[gloss] model request incomplete:", error.reason, error.latencyMs);
@@ -108,6 +128,11 @@ export function errorResponse(error: unknown): Response {
   }
   if (error instanceof ModelHttpError) {
     console.warn("[gloss] model provider status:", error.status);
+    const code = modelSetupErrorCode(error);
+    if (code) {
+      return jsonError(code, DEFAULT_STATUS[code],
+        modelSetupErrorMessage(code) ?? MESSAGES[code]);
+    }
     return jsonError("model_unavailable", 503);
   }
   if (error instanceof ModelOutputError) {

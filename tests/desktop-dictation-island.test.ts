@@ -213,6 +213,16 @@ describe("dictation island state", () => {
     expect(calls.map(({ command }) => command)).toEqual(expect.arrayContaining([
       "dictation_island_state", "stop_dictation", "dismiss_dictation_island", "copy_dictation_text",
     ]));
+
+    const setupMessages = [
+      "Add the provider key in gloss Settings, Providers.",
+      "Choose a model in gloss Settings, Models.",
+      "Check the provider key in gloss Settings, Providers.",
+    ];
+    for (const [index, message] of setupMessages.entries()) {
+      receive(islandState(7 + index, "error", { text: message }));
+      expect(elements.get("island-status")?.textContent).toBe(message);
+    }
   });
 });
 

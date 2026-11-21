@@ -18,10 +18,11 @@ import {
 } from "@/features/api/client";
 import type { Evaluation, PracticeTask } from "@/features/practice/types";
 import { VoicePractice } from "@/features/speech/voice-practice";
-import type { Transcribe } from "@/features/speech/types";
+import { setupVoiceReason, type Transcribe } from "@/features/speech/types";
 import { useAccess } from "@/features/api/use-access";
 import { useLoad } from "@/features/api/use-load";
 import {
+  modelSetupErrorMessage,
   type PracticeSessionAnswerView,
   type PracticeFamiliarityRating,
   type PracticeFeedbackAction,
@@ -322,6 +323,25 @@ function answerForFixture(correct: boolean, fixture: PracticeFixtureName): Pract
 
 function initialState(fixture?: PracticeFixtureName): InitialState {
   const ready = { sessionId: fixtureSessionId, ready: 8, total: 8, status: "ready" as const, canStart: true };
+  const setupFailures: Partial<Record<PracticeFixtureName, ApiFailure>> = {
+    "setup-key-missing": { ok: false, code: "provider_key_missing", message: "Raw provider text." },
+    "setup-model-unselected": { ok: false, code: "model_not_selected", message: "Raw provider text." },
+    "setup-key-rejected": { ok: false, code: "provider_key_rejected", message: "Raw provider text." },
+  };
+  const setupFailure = fixture ? setupFailures[fixture] : undefined;
+  if (setupFailure) {
+    const copy = friendlyFailure(setupFailure, "prepare");
+    return {
+      screen: { name: "error", ...copy, retry: "prepare" },
+      readiness: blankReadiness(),
+      sessionId: null,
+      exercise: null,
+      answer: null,
+      summary: null,
+      completed: 0,
+      selected: null,
+    };
+  }
   const exerciseIndex: Partial<Record<PracticeFixtureName, number>> = {
     recognise: 0,
     meaning: 1,
@@ -543,7 +563,9 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
   };
 }
 
-function friendlyFailure(failure: ApiFailure, action: RetryAction): { title: ReactNode; detail: ReactNode } {
+export function friendlyFailure(failure: ApiFailure, action: RetryAction): { title: ReactNode; detail: ReactNode } {
+  const setupMessage = modelSetupErrorMessage(failure.code);
+  if (setupMessage) return { title: setupMessage, detail: null };
   if (isQuota(failure)) {
     return {
       title: TODAY_FREE_CHECKS_USED_UP,
@@ -566,6 +588,8 @@ function friendlyFailure(failure: ApiFailure, action: RetryAction): { title: Rea
 }
 
 export function noticeForAnswerFailure(failure: ApiFailure): string {
+  const setupMessage = modelSetupErrorMessage(failure.code);
+  if (setupMessage) return setupMessage;
   if (isQuota(failure)) return `${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`;
   if (isAiOff(failure)) return "Checking isn't available today. Your answer wasn't checked.";
   if (failure.code === "not_found") return "This practice has ended.";
@@ -623,16 +647,17 @@ function voiceEvaluationFromSessionAnswer(answer: PracticeSessionAnswerView, att
 }
 
 function unavailableVoiceEvaluation(attemptId: string, target: string, failure: ApiFailure | null): Evaluation {
-  const retryable = !failure || (!isQuota(failure) && !isAiOff(failure));
+  const setupMessage = failure ? modelSetupErrorMessage(failure.code) : undefined;
+  const retryable = !failure || (!isQuota(failure) && !isAiOff(failure) && !setupMessage);
   return {
     attemptId,
     target,
     verdict: "unavailable",
-    message: failure && isQuota(failure)
+    message: setupMessage ?? (failure && isQuota(failure)
       ? "Today's practice allowance is used up. Your answer wasn't checked."
       : failure && isAiOff(failure)
         ? "Checking isn't available today. Your answer wasn't checked."
-        : "We couldn't check this answer. It wasn't counted either way.",
+        : "We couldn't check this answer. It wasn't counted either way."),
     correction: null,
     targetUsed: false,
     transcriptEdited: false,
@@ -1111,6 +1136,8 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
     const result = await transcribe(attemptId, wav, signal);
     if (result.ok) return { ok: true, text: result.data.text };
     if (isUnauthorized(result)) markSessionLost();
+    const setupReason = setupVoiceReason(result.code);
+    if (setupReason) return { ok: false, reason: setupReason };
     return { ok: false, reason: isQuota(result) ? "limit_reached" : isAiOff(result) ? "service_off" : "failed" };
   };
 

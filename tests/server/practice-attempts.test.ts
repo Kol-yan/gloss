@@ -576,7 +576,7 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const response = await submit(attemptId, answer());
     expect(response.status).toBe(503);
-    expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
     expect(reservationsFor(attemptId)).toEqual([]);
     vi.restoreAllMocks();
   });

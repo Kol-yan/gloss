@@ -116,7 +116,7 @@ export async function runCheckJob(
   const route = resolveTextRoute(access, config, job.role.tier);
   // An opaque preset cannot guarantee that this operation never uses Spark.
   if (job.purpose === "learning" && (/spark/i.test(route.model) || route.model.startsWith("@preset/"))) {
-    throw new ModelNotConfiguredError();
+    throw new ModelNotConfiguredError("model_not_selected");
   }
   const messages = job.messages;
   const inputChars =

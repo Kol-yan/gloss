@@ -353,7 +353,7 @@ describe("POST /api/proofread", () => {
     const id = requestId();
     const response = await post({ requestId: id, text: "All good here." });
     expect(response.status).toBe(503);
-    expect(ApiError.parse(await json(response)).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await json(response)).error.code).toBe("model_not_selected");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(reservationFor(id)).toBeUndefined();
     expect(runFor(id)).toBeUndefined();
@@ -686,7 +686,7 @@ describe("POST /api/proofread", () => {
     const id = requestId();
     const response = await post({ requestId: id, text: "A short text." });
     expect(response.status).toBe(503);
-    expect(ApiError.parse(await json(response)).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await json(response)).error.code).toBe("provider_key_missing");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(reservationFor(id)).toBeUndefined();
     expect(runFor(id)).toBeUndefined();
@@ -707,7 +707,7 @@ describe("POST /api/proofread", () => {
     const id = requestId();
     const response = await post({ requestId: id, text: "A short text." });
     expect(response.status).toBe(503);
-    expect(ApiError.parse(await json(response)).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await json(response)).error.code).toBe("model_not_selected");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(reservationFor(id)).toBeUndefined();
     vi.restoreAllMocks();

@@ -146,7 +146,7 @@ describe("public BYOK access", () => {
     expect(MeResponse.parse(await (await meRoute(meRequest())).json()).aiEnabled).toBe(false);
     fetchMock.mockResolvedValueOnce(proofreadReply([]));
     const response = await proofreadRoute(request("/api/proofread", { requestId: requestId(), text: "A short sentence." }));
-    expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -155,7 +155,7 @@ describe("public BYOK access", () => {
     const operatorSpendBefore = getBudgetStatus().spentMicros;
     for (const key of [null, "invalid", visitorKey]) {
       const response = await proofreadRoute(request("/api/proofread", { requestId: requestId(), text: "A short sentence." }, key));
-      expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
+      expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
     }
     expect(() => resolveProviderAccess(body.learner.id, { provider: "meta" })).toThrow();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -170,7 +170,7 @@ describe("public BYOK access", () => {
     const operatorSpendBefore = getBudgetStatus().spentMicros;
     for (const key of [null, "invalid", visitorKey]) {
       const response = await prepareRoute(request("/api/practice/sessions", { requestId: requestId(), size: 4 }, key));
-      expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
+      expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
     }
     expect(fetchMock).not.toHaveBeenCalled();
     expect(getBudgetStatus().spentMicros).toBe(operatorSpendBefore);

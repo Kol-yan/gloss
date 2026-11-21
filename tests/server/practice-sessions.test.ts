@@ -1070,6 +1070,30 @@ describe("practice session API", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("returns the safe provider setup sentence when practice grading rejects the key", async () => {
+    const { sessionId, exercise } = await prepareOutputExercise();
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ error: { message: "raw provider error with key sk-secret" } }),
+      { status: 401, headers: { "content-type": "application/json" } },
+    ));
+
+    const response = await answerRoute(post({
+      exerciseId: exercise.exerciseId,
+      answer: "I resolve a difficult problem.",
+      usedHint: false,
+    }), params(sessionId));
+    const body = await responseJson<{ answer: { aiVerdict: string; feedback: string } }>(response);
+
+    expect(response.status).toBe(200);
+    expect(body.answer).toMatchObject({
+      aiVerdict: "unavailable",
+      feedback: "Check the provider key in gloss Settings, Providers.",
+    });
+    expect(JSON.stringify(body)).not.toContain("raw provider error");
+    expect(JSON.stringify(body)).not.toContain("sk-secret");
+    expect(body.answer.feedback).not.toContain("Cloud checking is switched off");
+  });
+
   it("does not let three unavailable evaluations force a stuck task on the next session", async () => {
     const { learner, expressionId, sessionId, exercise } = await prepareOutputExercise();
     fetchMock.mockRejectedValueOnce(new Error("provider transport failed"));

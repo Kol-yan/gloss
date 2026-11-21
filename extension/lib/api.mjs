@@ -20,6 +20,7 @@ const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
 // - signed_out: no gloss session in this browser.
 // - quota: today's allowance for checks is used up.
 // - paused: cloud checks are off or the server's daily budget is spent.
+// - setup error codes: add, choose, or replace the configured model credentials.
 // - rate_limited, invalid, unavailable: try again later, or never for this input.
 export function errorFromResponse(status, body) {
   const code = body?.error?.code;
@@ -29,6 +30,9 @@ export function errorFromResponse(status, body) {
     case "rate_limited": return "rate_limited";
     case "budget_exhausted":
     case "ai_disabled": return "paused";
+    case "provider_key_missing":
+    case "model_not_selected":
+    case "provider_key_rejected": return code;
     case "invalid_request": return "invalid";
     default: return status === 401 ? "signed_out" : "unavailable";
   }

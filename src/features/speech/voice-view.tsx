@@ -55,6 +55,18 @@ const ERROR_COPY: Record<VoiceErrorReason, { title: string; body: ReactNode }> =
     title: "Speech isn't available today",
     body: <>Speech is paused. Add your own OpenRouter key in <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going, or type your answer instead.</>,
   },
+  provider_key_missing: {
+    title: "Add the provider key in gloss Settings, Providers.",
+    body: <>Nothing was counted. Add the key, then record again — or type your answer instead.</>,
+  },
+  model_not_selected: {
+    title: "Choose a model in gloss Settings, Models.",
+    body: <>Nothing was counted. Choose the model, then record again — or type your answer instead.</>,
+  },
+  provider_key_rejected: {
+    title: "Check the provider key in gloss Settings, Providers.",
+    body: <>Nothing was counted. Fix the key, then record again — or type your answer instead.</>,
+  },
 };
 
 function formatTime(ms: number): string {
@@ -281,7 +293,12 @@ function VoiceTaskInner({
       );
       break;
     case "error": {
-      const typeOnly = view.reason === "limit_reached" || view.reason === "service_off";
+      const typeOnly =
+        view.reason === "limit_reached" ||
+        view.reason === "service_off" ||
+        view.reason === "provider_key_missing" ||
+        view.reason === "model_not_selected" ||
+        view.reason === "provider_key_rejected";
       rail = typeOnly ? (
         <>
           <span />

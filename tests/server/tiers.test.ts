@@ -204,11 +204,11 @@ describe("routing of operator-funded jobs", () => {
     start();
     vi.spyOn(console, "error").mockImplementation(() => {});
     process.env.OPENROUTER_FAST_MODEL = "vendor/expensive-model";
-    expect(ApiError.parse(await (await check()).json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await (await check()).json()).error.code).toBe("model_not_selected");
     process.env.OPENROUTER_FAST_PRICE_IN_PER_M = "1";
-    expect(ApiError.parse(await (await check()).json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await (await check()).json()).error.code).toBe("model_not_selected");
     process.env.OPENROUTER_FAST_PRICE_OUT_PER_M = "3";
-    expect(ApiError.parse(await (await check()).json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await (await check()).json()).error.code).toBe("model_not_selected");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(count("usage_reservations")).toEqual({ n: 0 });
 
@@ -216,7 +216,7 @@ describe("routing of operator-funded jobs", () => {
     process.env.OPENROUTER_FAST_MODEL = "@preset/unknown-routing";
     process.env.OPENROUTER_FAST_PRICE_IN_PER_M = "2";
     process.env.OPENROUTER_FAST_PRICE_OUT_PER_M = "10";
-    expect(ApiError.parse(await (await check()).json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await (await check()).json()).error.code).toBe("model_not_selected");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(count("usage_reservations")).toEqual({ n: 0 });
 
@@ -224,7 +224,7 @@ describe("routing of operator-funded jobs", () => {
     process.env.OPENROUTER_FAST_MODEL = "openai/gpt-oss-120b";
     process.env.OPENROUTER_FAST_PRICE_IN_PER_M = "0.2";
     process.env.OPENROUTER_FAST_PRICE_OUT_PER_M = "0.9";
-    expect(ApiError.parse(await (await check()).json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await (await check()).json()).error.code).toBe("model_not_selected");
     expect(fetchMock).not.toHaveBeenCalled();
 
     // Configured prices at or above the floor are accepted.
@@ -311,7 +311,7 @@ describe("a missing key or tier is refused, never replaced", () => {
     const body = { requestId: requestId(), expressionId, kind: "written" };
     for (const response of [await check(), await json(taskRoute, "/api/practice/tasks", body)]) {
       expect(response.status).toBe(503);
-      expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
+      expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
     }
     expect(fetchMock).not.toHaveBeenCalled();
     expect(count("usage_reservations")).toEqual({ n: 0 });
@@ -323,7 +323,7 @@ describe("a missing key or tier is refused, never replaced", () => {
     start();
     vi.spyOn(console, "error").mockImplementation(() => {});
     process.env.OPENROUTER_API_KEY = "not-a-key";
-    expect(ApiError.parse(await (await check()).json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await (await check()).json()).error.code).toBe("provider_key_missing");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(count("usage_reservations")).toEqual({ n: 0 });
     vi.restoreAllMocks();
@@ -342,7 +342,7 @@ describe("a missing key or tier is refused, never replaced", () => {
     delete process.env.META_API_KEY;
     const second = seedTask(learner.id, expressionId);
     const response = await evaluate(second.attemptId);
-    expect(ApiError.parse(await response.json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await response.json()).error.code).toBe("provider_key_missing");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
   });
@@ -352,7 +352,7 @@ describe("a missing key or tier is refused, never replaced", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     process.env.META_TEXT_MODEL = "unpriced-model-9";
     const { attemptId } = seedTask(learner.id, expressionId);
-    expect(ApiError.parse(await (await evaluate(attemptId)).json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await (await evaluate(attemptId)).json()).error.code).toBe("model_not_selected");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(count("usage_reservations")).toEqual({ n: 0 });
     vi.restoreAllMocks();
@@ -442,7 +442,7 @@ describe("routing of visitor-funded (BYOK) jobs", () => {
 
     removeProviderKey(learner.id, "openrouter");
     process.env.OPENROUTER_API_KEY = OWNER_OPENROUTER_KEY;
-    expect(ApiError.parse(await (await check("Another sentence.", key)).json()).error.code).toBe("ai_disabled");
+    expect(ApiError.parse(await (await check("Another sentence.", key)).json()).error.code).toBe("provider_key_missing");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

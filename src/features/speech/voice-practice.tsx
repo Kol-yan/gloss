@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { retryAttemptFor, type Evaluation, type PracticeTask, type SubmitAnswer } from "@/features/practice/types";
 import { startRecording, type RecordingSession } from "./recorder";
-import { MAX_RECORDING_MS, MIN_RECORDING_MS, type Transcribe, type VoiceView } from "./types";
+import { MAX_RECORDING_MS, MIN_RECORDING_MS, type Transcribe, type VoiceErrorReason, type VoiceView } from "./types";
 import { recordingToWav } from "./wav";
 import { VoiceTaskView } from "./voice-view";
 
@@ -82,8 +82,14 @@ export function VoicePractice({ task, transcribe, submit, onContinue }: VoicePra
     if (run !== runRef.current) return;
 
     if (!result.ok) {
-      const reason =
-        result.reason === "limit_reached" ? "limit_reached" : result.reason === "service_off" ? "service_off" : "transcribe_failed";
+      const reason: VoiceErrorReason =
+        result.reason === "limit_reached" ||
+        result.reason === "service_off" ||
+        result.reason === "provider_key_missing" ||
+        result.reason === "model_not_selected" ||
+        result.reason === "provider_key_rejected"
+          ? result.reason
+          : "transcribe_failed";
       setView({ kind: "error", reason, lastTranscript: lastTranscriptRef.current });
       return;
     }

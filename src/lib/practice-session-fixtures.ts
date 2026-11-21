@@ -58,6 +58,9 @@ export type PracticeFixtureName =
   | "model-feedback"
   | "quota-answer"
   | "quota-error"
+  | "setup-key-missing"
+  | "setup-model-unselected"
+  | "setup-key-rejected"
   | "hidden-word"
   | "round-wait"
   | "loading";
