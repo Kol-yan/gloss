@@ -1,9 +1,12 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AiSettingsView, AiUsageView } from "@/shared/ai-settings";
+import { PROVIDER_ICONS } from "../desktop/src/ai-icons";
 import {
-  failedAddKeyState, formatSpent, renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS,
+  failedAddKeyState, formatSpent, logo, renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS,
 } from "../desktop/src/ai-view";
+import { SCREEN_PROVIDERS } from "../src/server/models/screen-providers";
 
 const view: AiSettingsView = {
   providers: [
@@ -200,10 +203,30 @@ describe("AI pages of the settings window", () => {
     expect(renderProviders(hostile, { menu: null, notes: {} })).not.toContain("<img src=x");
   });
 
-  it("shows every provider as a monogram tile defined in the stylesheet", () => {
+  it("gives every listed provider a vendored logo or an explicit letter-tile fallback", () => {
     const css = readFileSync("desktop/src/styles.css", "utf8");
-    for (const provider of view.providers) expect(css).toContain(`.logo.p-${provider.id}`);
-    expect(readFileSync("desktop/src/ai-icons.ts", "utf8")).not.toMatch(/<svg|<img|data:image/);
+    const providerIds = [...SCREEN_PROVIDERS.map((provider) => provider.id), "custom"].sort();
+    expect(Object.keys(PROVIDER_ICONS).sort()).toEqual(providerIds);
+    for (const id of providerIds) {
+      const icon = PROVIDER_ICONS[id]!;
+      const markup = logo(id);
+      expect(markup, id).not.toMatch(/https?:\/\//);
+      if (icon.kind === "logo") {
+        expect(existsSync(join(process.cwd(), "desktop/public/provider-logos/lobe-icons", icon.file)), id).toBe(true);
+        if (icon.variant === "monochrome") {
+          expect(markup, id).toContain(`data-icon="${id}"`);
+          expect(css, id).toContain(`.settings .logo.lobe-mono[data-icon="${id}"]`);
+          expect(css, id).toContain(`url("/provider-logos/lobe-icons/${icon.file}")`);
+        } else {
+          expect(markup, id).toContain(`/provider-logos/lobe-icons/${icon.file}`);
+        }
+      } else {
+        expect(icon.glyph, id).not.toBe("");
+        expect(markup, id).toContain(icon.glyph);
+        expect(css, id).toContain(`.logo.p-${id}`);
+      }
+    }
+    expect(readFileSync("desktop/src/ai-icons.ts", "utf8")).not.toMatch(/<svg|data:image/);
   });
 
   it("keeps today's settings in General and Shortcuts under a five-item sidebar", () => {

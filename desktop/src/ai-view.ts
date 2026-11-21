@@ -18,6 +18,14 @@ export function esc(text: string): string {
 
 export function logo(provider: string): string {
   const icon = providerIcon(provider);
+  if (icon.kind === "logo") {
+    const variant = icon.variant === "color" ? "lobe-color" : "lobe-mono";
+    const content = icon.variant === "color"
+      ? `<img class="logo-image" src="/provider-logos/lobe-icons/${esc(icon.file)}" alt="" />`
+      : "";
+    const iconName = icon.variant === "monochrome" ? ` data-icon="${esc(provider)}"` : "";
+    return `<span class="logo p-${esc(provider)} ${variant}"${iconName} aria-hidden="true">${content}</span>`;
+  }
   return `<span class="logo p-${esc(provider)}${icon.small ? " sm" : ""}" aria-hidden="true">${esc(icon.glyph)}</span>`;
 }
 

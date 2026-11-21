@@ -1,28 +1,23 @@
-// Provider icons. Every provider is shown as a coloured monogram tile: the
-// letters are plain text, so no brand artwork is shipped. The colours live in
-// styles.css as `.logo.p-<provider>`.
+export type ProviderIcon =
+  | { kind: "logo"; file: string; variant: "color" | "monochrome" }
+  | { kind: "tile"; glyph: string; small: boolean };
 
-export interface ProviderIcon {
-  // Letters inside the tile.
-  glyph: string;
-  // A smaller type size for two-letter and symbol glyphs.
-  small: boolean;
-}
-
-const ICONS: Record<string, ProviderIcon> = {
-  groq: { glyph: "g", small: false },
-  openrouter: { glyph: "OR", small: true },
-  meta: { glyph: "M", small: false },
-  soniox: { glyph: "S", small: false },
-  vercel: { glyph: "\u25B2", small: true },
-  openai: { glyph: "\u25CE", small: false },
-  cerebras: { glyph: "C", small: false },
-  mistral: { glyph: "M", small: false },
-  deepseek: { glyph: "D", small: false },
-  "gemini-compatible": { glyph: "G", small: false },
-  custom: { glyph: "{ }", small: true },
+// A settings provider must have a deliberate local logo or letter-tile entry.
+// The coverage test compares these keys with the provider catalog.
+export const PROVIDER_ICONS: Readonly<Record<string, ProviderIcon>> = {
+  groq: { kind: "logo", file: "groq.svg", variant: "monochrome" },
+  openrouter: { kind: "logo", file: "openrouter.svg", variant: "monochrome" },
+  meta: { kind: "logo", file: "meta.svg", variant: "monochrome" },
+  soniox: { kind: "tile", glyph: "S", small: false },
+  vercel: { kind: "logo", file: "vercel.svg", variant: "monochrome" },
+  openai: { kind: "logo", file: "openai.svg", variant: "monochrome" },
+  cerebras: { kind: "logo", file: "cerebras.svg", variant: "monochrome" },
+  mistral: { kind: "logo", file: "mistral.svg", variant: "monochrome" },
+  deepseek: { kind: "logo", file: "deepseek-color.svg", variant: "color" },
+  "gemini-compatible": { kind: "logo", file: "gemini.svg", variant: "monochrome" },
+  custom: { kind: "tile", glyph: "{ }", small: true },
 };
 
 export function providerIcon(provider: string): ProviderIcon {
-  return ICONS[provider] ?? { glyph: provider.slice(0, 1).toUpperCase() || "?", small: false };
+  return PROVIDER_ICONS[provider] ?? { kind: "tile", glyph: provider.slice(0, 1).toUpperCase() || "?", small: false };
 }

@@ -1345,16 +1345,70 @@ button.icon:hover:not(:disabled) {
   letter-spacing: -0.02em;
 }
 
-.settings .logo.p-groq { background: #f55036; }
-.settings .logo.p-openrouter { background: #5b4fe9; }
-.settings .logo.p-meta { background: #0866ff; }
+.settings .logo.lobe-color {
+  background: transparent;
+  box-shadow: none;
+}
+
+.settings .logo-image {
+  display: block;
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+}
+
+.settings .logo.lobe-mono {
+  background: var(--ink);
+  box-shadow: none;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: 26px 26px;
+  mask-size: 26px 26px;
+}
+
+.settings .logo.lobe-mono[data-icon="groq"] {
+  -webkit-mask-image: url("/provider-logos/lobe-icons/groq.svg");
+  mask-image: url("/provider-logos/lobe-icons/groq.svg");
+}
+
+.settings .logo.lobe-mono[data-icon="openrouter"] {
+  -webkit-mask-image: url("/provider-logos/lobe-icons/openrouter.svg");
+  mask-image: url("/provider-logos/lobe-icons/openrouter.svg");
+}
+
+.settings .logo.lobe-mono[data-icon="meta"] {
+  -webkit-mask-image: url("/provider-logos/lobe-icons/meta.svg");
+  mask-image: url("/provider-logos/lobe-icons/meta.svg");
+}
+
+.settings .logo.lobe-mono[data-icon="vercel"] {
+  -webkit-mask-image: url("/provider-logos/lobe-icons/vercel.svg");
+  mask-image: url("/provider-logos/lobe-icons/vercel.svg");
+}
+
+.settings .logo.lobe-mono[data-icon="openai"] {
+  -webkit-mask-image: url("/provider-logos/lobe-icons/openai.svg");
+  mask-image: url("/provider-logos/lobe-icons/openai.svg");
+}
+
+.settings .logo.lobe-mono[data-icon="cerebras"] {
+  -webkit-mask-image: url("/provider-logos/lobe-icons/cerebras.svg");
+  mask-image: url("/provider-logos/lobe-icons/cerebras.svg");
+}
+
+.settings .logo.lobe-mono[data-icon="mistral"] {
+  -webkit-mask-image: url("/provider-logos/lobe-icons/mistral.svg");
+  mask-image: url("/provider-logos/lobe-icons/mistral.svg");
+}
+
+.settings .logo.lobe-mono[data-icon="gemini-compatible"] {
+  -webkit-mask-image: url("/provider-logos/lobe-icons/gemini.svg");
+  mask-image: url("/provider-logos/lobe-icons/gemini.svg");
+}
+
 .settings .logo.p-soniox { background: #1d2b64; }
-.settings .logo.p-vercel { background: #000; }
-.settings .logo.p-openai { background: #111; }
-.settings .logo.p-cerebras { background: #f05a28; }
-.settings .logo.p-mistral { background: linear-gradient(135deg, #ffd800, #ff8205 55%, #e10500); }
-.settings .logo.p-deepseek { background: #4d6bfe; }
-.settings .logo.p-gemini-compatible { background: #1a73e8; }
 .settings .logo.p-custom { background: var(--surface); color: var(--ink); }
 
 .settings .mname {
