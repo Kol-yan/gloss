@@ -42,6 +42,15 @@ const mutableModelPrices: Record<string, TextPrice | AsrPrice> = {
   "@preset/gpt-oss-120b-balanced": FAST_PRICE_DEFAULT,
   [FAST_MODEL_DEFAULT]: FAST_PRICE_DEFAULT,
   "muse-voice-transcribe-1.0": { kind: "asr", usdPerMinute: 0.003 },
+  // Provider rates checked 2026-11-20. These are used only to reserve a
+  // bounded hosted call; BYOK dispatches keep provider-reported cost separate.
+  // Groq: https://console.groq.com/docs/model/whisper-large-v3-turbo and
+  // https://console.groq.com/docs/model/whisper-large-v3. Soniox:
+  // https://soniox.com/pricing. Vercel: https://vercel.com/ai-gateway/models/microsoft/mai-transcribe-2.
+  "whisper-large-v3-turbo": { kind: "asr", usdPerMinute: 0.04 / 60 },
+  "whisper-large-v3": { kind: "asr", usdPerMinute: 0.111 / 60 },
+  "stt-async-v6": { kind: "asr", usdPerMinute: 0.10 / 60 },
+  "microsoft/mai-transcribe-2": { kind: "asr", usdPerMinute: 0.10 / 60 },
   "meta/muse-spark-1.3": { kind: "text", inputUsdPerMTok: 1.25, outputUsdPerMTok: 4.25 },
   "meta/muse-voice-transcribe-1.0": { kind: "asr", usdPerMinute: 0.003 },
 };

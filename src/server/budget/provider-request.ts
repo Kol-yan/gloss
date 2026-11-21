@@ -6,13 +6,15 @@ import {
   AiDisabledError,
   RateLimitedError,
 } from "../errors";
-import { ModelHttpError, ModelQuotaError, ModelTimeoutError } from "../models/errors";
+import { ModelHttpError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError } from "../models/errors";
 import { getModelDescriptor, getProviderDescriptor } from "../models/catalog";
 import type { BudgetDeps, Reservation } from "./index";
 import { getBudgetStatus, readFundedUntilMs, recordProviderReportedCost } from "./index";
 import { immediate } from "../db";
 import type { AppConfig } from "../config";
 import { mockProviderFetch } from "../models/mock-provider";
+import { createPinnedCustomFetcher, validateCustomAddress } from "../models/key-test";
+import { listStoredKeys } from "../models/key-store";
 import {
   asrCostMicros,
   asrPrice,
@@ -39,9 +41,11 @@ export interface ProviderCallPolicy {
   operation: ModelOperation;
   model: string;
   apiKey: string;
+  baseUrl?: string;
   price: TextPrice | AsrPrice;
   priceKnown?: boolean;
   task?: "dictation" | "writing" | "practice";
+  jsonSchema?: { name: string; schema: Record<string, unknown> };
 }
 
 export interface BudgetedCallDeps extends BudgetDeps {
@@ -58,6 +62,12 @@ interface BudgetedCallContext {
   configRef: AppConfig;
   deps: BudgetedCallDeps;
   dispatchKind: "primary" | "fallback";
+  sonioxFileId?: string;
+  sonioxTranscriptionId?: string;
+  sonioxStatus?: string;
+  sonioxTranscriptFetched?: boolean;
+  sonioxFileDeleted?: boolean;
+  sonioxTranscriptionDeleted?: boolean;
 }
 
 const calls = new AsyncLocalStorage<BudgetedCallContext>();
@@ -114,15 +124,14 @@ export function withBudgetedCall<T>(
 export async function sendProviderRequest(
   url: string,
   init: RequestInit,
-  options: { timeoutMs: number; signal?: AbortSignal; config: AppConfig },
+  options: { timeoutMs: number; signal?: AbortSignal; config: AppConfig; recordUsage?: boolean },
 ): Promise<{ bodyText: string; latencyMs: number }> {
   const context = calls.getStore();
   if (!context) throw new ProviderRequestBlockedError();
   if (options.config !== context.configRef) throw new ProviderRequestBlockedError();
 
   const request = snapshotRequest(init);
-  const outbound = await inspectRequest(url, request, context.deps.providerCall, context.deps.config,
-    context.deps.reservation.fundingSource);
+  const outbound = await inspectRequest(url, request, context);
   if (context.deps.reservation.fundingSource === "byok" && !context.deps.config.modelMock) {
     enforceProviderPause(context.deps.providerCall);
   }
@@ -132,30 +141,40 @@ export async function sendProviderRequest(
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
-  const send = context.deps.config.modelMock ? mockProviderFetch : fetch;
+  const send = context.deps.config.modelMock ? mockProviderFetch
+    : context.deps.providerCall.provider === "custom" ? createPinnedCustomFetcher() : fetch;
 
-  let status: number;
+  let response: Response;
+  try {
+    response = await send(url, { ...request, redirect: "error", signal });
+  } catch {
+    const reason = timeout.aborted ? "timeout" : options.signal?.aborted ? "aborted" : "network";
+    throw new ModelTimeoutError(reason, elapsed());
+  }
+
+  const status = response.status;
   let bodyText = "";
   let errorText = "";
   let retryAfter: string | null = null;
   let errorHeaders: Headers | undefined;
-  try {
-    const response = await send(url, { ...request, redirect: "error", signal });
-    status = response.status;
-    retryAfter = response.headers.get("retry-after");
-    if (response.ok) {
+  retryAfter = response.headers.get("retry-after");
+  if (response.ok) {
+    try {
       bodyText = await response.text();
+    }
+    catch {
+      const reason = timeout.aborted ? "timeout" : options.signal?.aborted ? "aborted" : "network";
+      throw new ModelTimeoutError(reason, elapsed());
+    }
+    if (outbound.sonioxStep) updateSonioxContext(context, outbound.sonioxStep, bodyText);
+    if (options.recordUsage !== false) {
       recordTransportCost(context, bodyText);
       recordTransportUsage(context, bodyText);
     }
-    else {
-      errorHeaders = response.headers;
-      errorText = await readLimitedText(response.body);
-      recordTransportUsage(context, "");
-    }
-  } catch {
-    const reason = timeout.aborted ? "timeout" : options.signal?.aborted ? "aborted" : "network";
-    throw new ModelTimeoutError(reason, elapsed());
+  } else {
+    errorHeaders = response.headers;
+    errorText = await readLimitedText(response.body);
+    if (options.recordUsage !== false) recordTransportUsage(context, "");
   }
 
   const latencyMs = elapsed();
@@ -164,12 +183,21 @@ export async function sendProviderRequest(
       !context.deps.config.modelMock) {
       rememberProviderPause(context.deps.providerCall, retryAfter);
     }
-    const quota = documentedQuotaAnswer(context.deps.providerCall.provider, status, errorText, errorHeaders);
+    const quota = documentedQuotaAnswer(
+      context.deps.providerCall.provider, status, errorText, errorHeaders, context.deps.providerCall.operation,
+    );
     if (quota) {
       if (context.dispatchKind === "primary" && context.deps.reservation.fundingSource === "byok") {
         markFallbackEligible(context, context.deps.providerCall.provider, new Date().toISOString());
       }
       throw new ModelQuotaError(context.deps.providerCall.provider, quota, status, latencyMs);
+    }
+    const unavailable = documentedAvailabilityAnswer(context.deps.providerCall.provider, status, errorText);
+    if (unavailable) {
+      if (context.dispatchKind === "primary" && context.deps.reservation.fundingSource === "byok") {
+        markFallbackEligible(context, context.deps.providerCall.provider, new Date().toISOString());
+      }
+      throw new ModelUnavailableError(context.deps.providerCall.provider, unavailable, status, latencyMs);
     }
     throw new ModelHttpError(status, latencyMs);
   }
@@ -241,14 +269,25 @@ export function documentedQuotaAnswer(
   status: number,
   bodyText: string,
   headers?: Headers,
+  operation?: ModelOperation,
 ): string | null {
+  if (provider === "groq" && operation === "asr" && status === 429) return "groq_audio_rate_limit";
   if (provider === "groq" && status === 429 && headers?.get("x-ratelimit-remaining-requests")?.trim() === "0") {
     return "groq_daily_request_quota";
   }
   let body: unknown;
   try { body = JSON.parse(bodyText); } catch { return null; }
-  if (!isRecord(body) || !isRecord(body.error)) return null;
-  const error = body.error;
+  if (!isRecord(body)) return null;
+  const error = isRecord(body.error) ? body.error : {};
+  if (provider === "soniox" && [402, 429].includes(status) &&
+    ["organization_balance_exhausted", "organization_monthly_budget_exhausted",
+      "project_monthly_budget_exhausted", "limit_exceeded"].includes(String(body.error_type ?? error.code))) {
+    return String(body.error_type ?? error.code);
+  }
+  if (provider === "vercel" && [402, 429].includes(status) &&
+    ["quota_for_entity_exceeded", "rate_limit_exceeded"].includes(String(error.code))) {
+    return String(error.code);
+  }
   if (provider === "openrouter" && status === 402 && error.code === 402 && isRecord(error.metadata)) {
     const source = error.metadata.limit_source;
     if (source === "openrouter_credits" && error.metadata.reason === "weight_exceeds_budget") return null;
@@ -266,6 +305,32 @@ export function documentedQuotaAnswer(
     return "groq_monthly_spend_limit";
   }
   return null;
+}
+
+function documentedAvailabilityAnswer(provider: ModelProvider, status: number, bodyText: string): string | null {
+  if (provider === "groq" && [498, 500, 502, 503].includes(status)) return `groq_http_${status}`;
+  if (status === 503) return `${provider}_service_unavailable`;
+  if (provider === "soniox") {
+    try {
+      const body: unknown = JSON.parse(bodyText);
+      if (isRecord(body)) {
+        const errorType = String(body.error_type);
+        if ((status === 500 && errorType === "internal_error") ||
+          ["model_not_available", "service_unavailable"].includes(errorType)) {
+          return errorType;
+        }
+      }
+    } catch { /* Use the generic provider failure for non-JSON answers. */ }
+  }
+  return null;
+}
+
+export function markCurrentProviderFallbackEligible(error: ModelQuotaError | ModelUnavailableError): void {
+  const context = calls.getStore();
+  if (!context || context.deps.providerCall.provider !== error.provider ||
+    context.deps.providerCall.operation !== "asr" || context.dispatchKind !== "primary" ||
+    context.deps.reservation.fundingSource !== "byok") return;
+  markFallbackEligible(context, error.provider, new Date().toISOString());
 }
 
 function snapshotRequest(init: RequestInit): RequestInit {
@@ -325,28 +390,33 @@ function recordTransportUsage(context: BudgetedCallContext, bodyText: string): v
 interface InspectedRequest {
   maxCostMicros: number;
   units: number;
+  sonioxStep?: SonioxStep;
 }
+
+type SonioxStep = "upload" | "create" | "poll" | "transcript" | "delete-transcription" | "delete-file";
 
 async function inspectRequest(
   urlValue: string,
   init: RequestInit,
-  policy: ProviderCallPolicy,
-  config: AppConfig,
-  fundingSource: string,
+  context: BudgetedCallContext,
 ): Promise<InspectedRequest> {
-  if (init.method !== "POST" || init.redirect !== "error") {
-    throw new ProviderRequestBlockedError();
-  }
+  const { providerCall: policy, config } = context.deps;
+  if (init.redirect !== "error") throw new ProviderRequestBlockedError();
+  if (policy.operation === "asr" && policy.provider === "soniox") return inspectSonioxRequest(urlValue, init, context);
+  if (init.method !== "POST") throw new ProviderRequestBlockedError();
   const url = new URL(urlValue);
-  const expectedUrl = expectedProviderUrl(policy, config, fundingSource);
+  const expectedUrl = expectedProviderUrl(policy, config, context.deps.reservation.fundingSource);
   if (url.href !== expectedUrl || url.username || url.password || url.search || url.hash) {
     throw new ProviderRequestBlockedError();
   }
   const headers = new Headers(init.headers);
   if (headers.get("authorization") !== `Bearer ${policy.apiKey}`) throw new ProviderRequestBlockedError();
-  if (policy.provider === "groq" && policy.operation !== "chat") throw new ProviderRequestBlockedError();
   const openRouterCompatible = getProviderDescriptor(policy.provider)?.protocol === "openrouter-compatible";
-  const allowedHeaders = new Set(openRouterCompatible
+  const groqAsr = policy.provider === "groq" && policy.operation === "asr";
+  const vercelAsr = policy.provider === "vercel" && policy.operation === "asr";
+  const allowedHeaders = new Set(groqAsr ? ["authorization", "accept"] : vercelAsr
+    ? ["authorization", "content-type", "ai-gateway-protocol-version",
+      "ai-transcription-model-specification-version", "ai-model-id"] : openRouterCompatible
     ? ["authorization", "accept", "content-type", "http-referer", "x-openrouter-title"]
     : policy.operation === "chat" ? ["authorization", "content-type"] : ["authorization", "accept"]);
   for (const [name, value] of headers) {
@@ -358,6 +428,10 @@ async function inspectRequest(
   }
   if (openRouterCompatible && policy.operation === "asr" &&
     headers.get("content-type") !== "application/json") throw new ProviderRequestBlockedError();
+  if (vercelAsr && (headers.get("content-type") !== "application/json" ||
+    headers.get("ai-gateway-protocol-version") !== "0.0.1" ||
+    headers.get("ai-transcription-model-specification-version") !== "4" ||
+    headers.get("ai-model-id") !== policy.model)) throw new ProviderRequestBlockedError();
 
   if (policy.operation === "chat") {
     if (typeof init.body !== "string" || headers.get("content-type") !== "application/json") {
@@ -366,12 +440,13 @@ async function inspectRequest(
     const payload = parseJsonRecord(init.body);
     validateChatPayload(payload, policy);
     const messages = payload.messages as { role: string; content: string }[];
-    const schemaObject = (payload.response_format as Record<string, unknown>).json_schema as Record<string, unknown>;
-    const schema = schemaObject.schema;
-    const name = schemaObject.name;
+    const responseFormat = payload.response_format as Record<string, unknown>;
+    const requestSchema = isRecord(responseFormat.json_schema) ? responseFormat.json_schema : undefined;
+    const schema = policy.jsonSchema?.schema ?? requestSchema?.schema;
+    const name = policy.jsonSchema?.name ?? requestSchema?.name;
     if (typeof name !== "string" || !isRecord(schema)) throw new ProviderRequestBlockedError();
     const inputChars = messages.reduce((n, message) => n + message.content.length, 0) +
-      JSON.stringify({ name, schema }).length;
+      (policy.provider === "deepseek" ? 0 : JSON.stringify({ name, schema }).length);
     if (!Number.isSafeInteger(inputChars) || inputChars < 1 || inputChars > config.modelMaxInputChars) {
       throw new ProviderRequestBlockedError();
     }
@@ -383,7 +458,9 @@ async function inspectRequest(
   const audio = openRouterCompatible
     ? await inspectOpenRouterAudio(init.body, policy)
     : policy.provider === "meta" && init.body instanceof FormData ? await inspectMetaAudio(init.body, policy)
-      : (() => { throw new ProviderRequestBlockedError(); })();
+      : groqAsr && init.body instanceof FormData ? await inspectGroqAudio(init.body, policy)
+        : vercelAsr ? await inspectVercelAudio(init.body)
+          : (() => { throw new ProviderRequestBlockedError(); })();
   const units = Math.ceil(audio.seconds);
   if (audio.seconds <= 0 || audio.seconds > MAX_AUDIO_SECONDS || units > MAX_AUDIO_SECONDS) {
     throw new ProviderRequestBlockedError();
@@ -392,6 +469,120 @@ async function inspectRequest(
     ? 0
     : asrCostMicros(policy.model, units, policy.price as AsrPrice);
   return { maxCostMicros, units };
+}
+
+async function inspectGroqAudio(body: FormData, policy: ProviderCallPolicy): Promise<AudioForm> {
+  const entries = [...body.entries()];
+  const values = new Map(entries.map(([key, value]) => [key, value]));
+  if (entries.length !== 3 || new Set(entries.map(([key]) => key)).size !== 3 ||
+    entries.some(([key]) => !["file", "model", "response_format"].includes(key)) ||
+    values.get("model") !== policy.model || values.get("response_format") !== "json") {
+    throw new ProviderRequestBlockedError();
+  }
+  return readAudio(values.get("file"));
+}
+
+async function inspectVercelAudio(body: BodyInit | null | undefined): Promise<AudioForm> {
+  if (typeof body !== "string") throw new ProviderRequestBlockedError();
+  const payload = parseJsonRecord(body);
+  if (Object.keys(payload).length !== 2 || Object.keys(payload).some((key) => key !== "audio" && key !== "mediaType") ||
+    payload.mediaType !== "audio/wav" || typeof payload.audio !== "string") throw new ProviderRequestBlockedError();
+  const encoded = payload.audio;
+  const bytes = Buffer.from(encoded, "base64");
+  if (!encoded || bytes.toString("base64") !== encoded) throw new ProviderRequestBlockedError();
+  return readAudioBytes(new Uint8Array(bytes));
+}
+
+async function inspectSonioxRequest(
+  urlValue: string,
+  init: RequestInit,
+  context: BudgetedCallContext,
+): Promise<InspectedRequest> {
+  const policy = context.deps.providerCall;
+  const url = new URL(urlValue);
+  const base = getProviderDescriptor("soniox")?.baseUrl;
+  if (!base || url.origin !== "https://api.soniox.com" || !url.pathname.startsWith("/v1/") ||
+    url.search || url.hash || url.username || url.password) {
+    throw new ProviderRequestBlockedError();
+  }
+  const headers = new Headers(init.headers);
+  if (headers.get("authorization") !== `Bearer ${policy.apiKey}`) throw new ProviderRequestBlockedError();
+  for (const [name, value] of headers) {
+    if (!["authorization", "accept", "content-type"].includes(name) ||
+      (name === "accept" && value !== "application/json") ||
+      (name === "content-type" && value !== "application/json")) throw new ProviderRequestBlockedError();
+  }
+  const path = url.pathname;
+  let step: SonioxStep;
+  if (init.method === "POST" && path === "/v1/files" && !context.sonioxFileId && !context.sonioxTranscriptionId) {
+    step = "upload";
+    if (!(init.body instanceof FormData)) throw new ProviderRequestBlockedError();
+    const entries = [...init.body.entries()];
+    if (entries.length !== 1 || entries[0][0] !== "file") throw new ProviderRequestBlockedError();
+    const audio = await readAudio(entries[0][1]);
+    return inspectedSoniox(step, audio.seconds, context);
+  }
+  if (init.method === "POST" && path === "/v1/transcriptions" && context.sonioxFileId && !context.sonioxTranscriptionId) {
+    step = "create";
+    if (headers.get("content-type") !== "application/json" || typeof init.body !== "string") {
+      throw new ProviderRequestBlockedError();
+    }
+    const payload = parseJsonRecord(init.body);
+    if (Object.keys(payload).length !== 2 || Object.keys(payload).some((key) => key !== "model" && key !== "file_id") ||
+      payload.model !== policy.model || payload.file_id !== context.sonioxFileId) throw new ProviderRequestBlockedError();
+    return inspectedSoniox(step, 0, context);
+  }
+  const id = context.sonioxTranscriptionId;
+  if (id && path === `/v1/transcriptions/${id}` && init.method === "GET" && !init.body &&
+    ["queued", "processing"].includes(context.sonioxStatus ?? "")) {
+    step = "poll";
+    return inspectedSoniox(step, 0, context);
+  }
+  if (id && path === `/v1/transcriptions/${id}/transcript` && init.method === "GET" && !init.body &&
+    context.sonioxStatus === "completed" && !context.sonioxTranscriptFetched) {
+    step = "transcript";
+    return inspectedSoniox(step, 0, context);
+  }
+  if (id && path === `/v1/transcriptions/${id}` && init.method === "DELETE" && !init.body &&
+    !context.sonioxTranscriptionDeleted) {
+    step = "delete-transcription";
+    return inspectedSoniox(step, 0, context);
+  }
+  if (context.sonioxFileId && path === `/v1/files/${context.sonioxFileId}` && init.method === "DELETE" && !init.body &&
+    !context.sonioxFileDeleted) {
+    step = "delete-file";
+    return inspectedSoniox(step, 0, context);
+  }
+  throw new ProviderRequestBlockedError();
+}
+
+function inspectedSoniox(step: SonioxStep, seconds: number, context: BudgetedCallContext): InspectedRequest {
+  const units = seconds > 0 ? Math.ceil(seconds) : Math.ceil(context.deps.reservation.units);
+  const maxCostMicros = context.deps.providerCall.priceKnown === false
+    ? 0
+    : asrCostMicros(context.deps.providerCall.model, units, context.deps.providerCall.price as AsrPrice);
+  return { maxCostMicros, units, sonioxStep: step };
+}
+
+function updateSonioxContext(context: BudgetedCallContext, step: SonioxStep, bodyText: string): void {
+  if (step === "upload" || step === "create" || step === "poll") {
+    let response: Record<string, unknown>;
+    try { response = parseJsonRecord(bodyText); } catch { return; }
+    if (step === "upload") {
+      if (typeof response.id !== "string" || !/^[A-Za-z0-9_-]{1,160}$/.test(response.id)) return;
+      context.sonioxFileId = response.id;
+    } else {
+      if (typeof response.status !== "string" ||
+        !["queued", "processing", "completed", "failed", "error"].includes(response.status)) return;
+      if (step === "create") {
+        if (typeof response.id !== "string" || !/^[A-Za-z0-9_-]{1,160}$/.test(response.id)) return;
+        context.sonioxTranscriptionId = response.id;
+      } else if (response.id !== context.sonioxTranscriptionId) return;
+      context.sonioxStatus = response.status;
+    }
+  } else if (step === "transcript") context.sonioxTranscriptFetched = true;
+  else if (step === "delete-file") context.sonioxFileDeleted = true;
+  else if (step === "delete-transcription") context.sonioxTranscriptionDeleted = true;
 }
 
 function validateChatPayload(payload: Record<string, unknown>, policy: ProviderCallPolicy): void {
@@ -419,12 +610,23 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
     throw new ProviderRequestBlockedError();
   }
   const format = payload.response_format;
-  if (!isRecord(format) || format.type !== "json_schema" || !isRecord(format.json_schema) ||
+  if (policy.provider === "deepseek") {
+    const schema = policy.jsonSchema;
+    const instruction = schema && `Return a valid JSON object matching this JSON Schema (${schema.name}): ${JSON.stringify(schema.schema)}`;
+    if (!isRecord(format) || format.type !== "json_object" || Object.keys(format).length !== 1 ||
+      typeof schema?.name !== "string" || !isRecord(schema.schema) ||
+      !(payload.messages as unknown[]).some((message) => isRecord(message) && message.role === "system" &&
+        message.content === instruction)) throw new ProviderRequestBlockedError();
+  } else if (!isRecord(format) || format.type !== "json_schema" || !isRecord(format.json_schema) ||
     Object.keys(format).length !== 2 || !Object.hasOwn(format, "type") || !Object.hasOwn(format, "json_schema") ||
     Object.keys(format.json_schema).length !== 3 || !Object.hasOwn(format.json_schema, "name") ||
     !Object.hasOwn(format.json_schema, "strict") || !Object.hasOwn(format.json_schema, "schema") ||
     format.json_schema.strict !== true || typeof format.json_schema.name !== "string" ||
-    !isRecord(format.json_schema.schema)) throw new ProviderRequestBlockedError();
+    !isRecord(format.json_schema.schema) || (policy.jsonSchema !== undefined &&
+      (format.json_schema.name !== policy.jsonSchema.name ||
+        JSON.stringify(format.json_schema.schema) !== JSON.stringify(policy.jsonSchema.schema)))) {
+    throw new ProviderRequestBlockedError();
+  }
   if (openRouterCompatible) {
     const provider = payload.provider;
     if (!isRecord(provider) || provider.require_parameters !== true || provider.data_collection !== "deny") {
@@ -529,8 +731,18 @@ function expectedProviderUrl(policy: ProviderCallPolicy, config: AppConfig, fund
     if (!baseUrl) throw new ProviderRequestBlockedError();
     return `${baseUrl}${policy.operation === "chat" ? "/chat/completions" : "/asr/transcribe"}`;
   }
+  if (policy.provider === "custom") {
+    const baseUrl = policy.baseUrl ? validateCustomAddress(policy.baseUrl) : null;
+    if (policy.operation !== "chat" || !baseUrl || baseUrl !== policy.baseUrl) {
+      throw new ProviderRequestBlockedError();
+    }
+    return `${baseUrl}/chat/completions`;
+  }
   const baseUrl = getProviderDescriptor(policy.provider)?.baseUrl;
   if (!baseUrl || !getProviderDescriptor(policy.provider)?.enabled) throw new ProviderRequestBlockedError();
+  if (policy.provider === "vercel" && policy.operation === "asr") {
+    return "https://ai-gateway.vercel.sh/v4/ai/transcription-model";
+  }
   return `${baseUrl}${policy.operation === "chat" ? "/chat/completions" : "/audio/transcriptions"}`;
 }
 
@@ -541,7 +753,7 @@ function claimReservation(context: BudgetedCallContext, outbound: InspectedReque
   immediate((tx) => {
     const row = tx.prepare("SELECT * FROM usage_reservations WHERE id = ?").get(context.reservationId);
     if (!row) throw new ProviderRequestBlockedError();
-    validateReservation(row, reservation, providerCall, outbound, config);
+    validateReservation(row, reservation, providerCall, outbound, config, db);
     const learner = tx.prepare("SELECT funding_source FROM learners WHERE id = ? AND deleted_at IS NULL").get(row.learner_id);
     if (!learner || learner.funding_source !== row.funding_source || row.funding_source !== reservation.fundingSource) {
       throw new ProviderRequestBlockedError();
@@ -570,10 +782,22 @@ function claimReservation(context: BudgetedCallContext, outbound: InspectedReque
           AND r.status = 'reserved' AND r.id <> ?`)
         .get(connection, connection, context.reservationId);
       const currentOnConnection = context.dispatchKind === "fallback" &&
-        previous?.provider_connection === connection ? 1 : 0;
+        (previous?.provider_connection === connection || previous?.fallback_connection === connection) ? 1 : 0;
       if (Number(active?.n ?? 0) + currentOnConnection >= 2) throw new RateLimitedError();
     }
-    if (context.dispatchKind === "primary") {
+    if (outbound.sonioxStep && outbound.sonioxStep !== "upload") {
+      if (!previous) throw new ProviderRequestBlockedError();
+      const connection = row.funding_source === "byok"
+        ? providerConnectionIdentity(String(row.learner_id), providerCall) : providerCall.provider;
+      if (context.dispatchKind === "primary") {
+        if (previous.provider_connection !== connection || previous.fallback_dispatched_at) {
+          throw new ProviderRequestBlockedError();
+        }
+      } else if (row.funding_source !== "byok" || previous.fallback_connection !== connection ||
+        !previous.fallback_dispatched_at) {
+        throw new ProviderRequestBlockedError();
+      }
+    } else if (context.dispatchKind === "primary") {
       if (previous) throw new ProviderRequestBlockedError();
       const connection = row.funding_source === "byok"
         ? providerConnectionIdentity(String(row.learner_id), providerCall) : providerCall.provider;
@@ -610,6 +834,7 @@ function validateReservation(
   policy: ProviderCallPolicy,
   outbound: InspectedRequest,
   config: AppConfig,
+  db: DatabaseSync,
 ): void {
   const learnerId = String(row.learner_id);
   const role = String(row.role);
@@ -633,7 +858,7 @@ function validateReservation(
   }
 
   const source = String(row.funding_source);
-  const canonicalPrice = resolveCanonicalPolicy(source, policy, config);
+  const canonicalPrice = resolveCanonicalPolicy(source, policy, config, db, learnerId);
   if (!samePrice(policy.price, canonicalPrice)) throw new ProviderRequestBlockedError();
 }
 
@@ -641,6 +866,8 @@ function resolveCanonicalPolicy(
   fundingSource: string,
   policy: ProviderCallPolicy,
   config: AppConfig,
+  db: DatabaseSync,
+  learnerId: string,
 ): TextPrice | AsrPrice {
   if (policy.provider === "meta") {
     if (fundingSource === "hosted") {
@@ -667,13 +894,30 @@ function resolveCanonicalPolicy(
     return route.price;
   }
 
+  if (policy.provider === "custom") {
+    const stored = listStoredKeys(learnerId, { db }).find((item) => item.provider === "custom");
+    const savedBaseUrl = stored?.address ? validateCustomAddress(stored.address) : null;
+    const requestBaseUrl = policy.baseUrl ? validateCustomAddress(policy.baseUrl) : null;
+    const zeroCost: TextPrice = { kind: "text", inputUsdPerMTok: 0, outputUsdPerMTok: 0 };
+    if (policy.operation !== "chat" || policy.priceKnown !== false || !stored ||
+      !savedBaseUrl || savedBaseUrl !== stored.address || requestBaseUrl !== savedBaseUrl ||
+      policy.model.length > 160 || !stored.models.includes(policy.model) ||
+      policy.apiKey === config.meta.apiKey || policy.apiKey === config.openRouter.apiKey) {
+      throw new ProviderRequestBlockedError();
+    }
+    providerKey(policy.apiKey, "custom");
+    return zeroCost;
+  }
+
   if (fundingSource !== "byok" || policy.apiKey === config.meta.apiKey || policy.apiKey === config.openRouter.apiKey) {
     throw new ProviderRequestBlockedError();
   }
   providerKey(policy.apiKey, policy.provider);
   const descriptor = getProviderDescriptor(policy.provider);
-  if (!descriptor?.enabled || !descriptor.verified || descriptor.protocol === "unknown" ||
-    (policy.operation === "asr" && descriptor.usageFormat === "unknown")) throw new ProviderRequestBlockedError();
+  if (!descriptor?.enabled || !descriptor.verified) throw new ProviderRequestBlockedError();
+  if (policy.operation === "chat" && descriptor.protocol === "unknown") {
+    throw new ProviderRequestBlockedError();
+  }
   if (policy.operation === "chat" && getModelDescriptor(policy.provider, policy.model)?.verified) {
     return policy.price as TextPrice;
   }

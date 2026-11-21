@@ -1,0 +1,282 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
+
+import { POST as dictateRoute } from "@/app/api/speech/dictate/route";
+import { createByokSession } from "@/server/auth/byok";
+import { MOCK_TRANSCRIPT, mockProviderFetch } from "@/server/models/mock-provider";
+import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
+import { db, fetchMock, installApp, makeWav, session } from "./helpers/app";
+
+installApp();
+
+// Regression coverage for Task V: dictation after you stop must work with
+// every provider listed on the Models screen. Each case saves a provider key,
+// selects the listed model for Dictation, and drives the real
+// POST /api/speech/dictate route with the repository mock provider standing
+// in for the network.
+const GROQ_KEY = "groq-test-credential-123456789";
+const GROQ_AVAILABILITY_KEY = "groq-availability-test-credential-123456789";
+const SONIOX_KEY = "soniox-test-credential-123456789";
+const VERCEL_KEY = "vercel-test-credential-123456789";
+const OPENROUTER_KEY = `sk-or-v1-${"a".repeat(64)}`;
+
+const AFTER_STOP_CASES = [
+  { provider: "groq", model: "whisper-large-v3-turbo", key: GROQ_KEY },
+  { provider: "groq", model: "whisper-large-v3", key: GROQ_KEY },
+  { provider: "soniox", model: "stt-async-v6", key: SONIOX_KEY },
+  { provider: "vercel", model: "microsoft/mai-transcribe-2", key: VERCEL_KEY },
+] as const;
+
+const TRANSCRIPTION_URLS: Record<string, string> = {
+  groq: "https://api.groq.com/openai/v1/audio/transcriptions",
+  soniox: "https://api.soniox.com/v1/files",
+  vercel: "https://ai-gateway.vercel.sh/v4/ai/transcription-model",
+};
+
+async function upload(audio: Uint8Array) {
+  const form = new FormData();
+  form.append("audio", new Blob([audio as Uint8Array<ArrayBuffer>], { type: "audio/wav" }), "a.wav");
+  const encoded = new Response(form);
+  const body = new Uint8Array(await encoded.arrayBuffer());
+  return dictateRoute(
+    new Request("http://localhost/api/speech/dictate", {
+      method: "POST",
+      body,
+      headers: {
+        "content-type": encoded.headers.get("content-type") ?? "",
+        "content-length": String(body.byteLength),
+      },
+    }),
+  );
+}
+
+function byokLearner() {
+  const { learner, sessionToken } = createByokSession({ db: db() });
+  session.cookie = sessionToken;
+  return learner;
+}
+
+function saveDictationChoice(learnerId: string,
+  primary: { provider: string; model: string },
+  fallback?: { provider: string; model: string },
+) {
+  const preferences = defaultModelPreferences();
+  preferences.tasks.dictation = fallback ? { primary, fallback } : { primary };
+  saveModelPreferences(learnerId, preferences, { db: db() });
+}
+
+beforeEach(() => {
+  delete process.env.GLOSSY_MODEL_MOCK;
+  fetchMock.mockImplementation((url: unknown, init?: RequestInit) =>
+    mockProviderFetch(String(url), init),
+  );
+});
+
+afterEach(() => {
+  delete process.env.GLOSSY_MODEL_MOCK;
+});
+
+describe("dictation after you stop with every listed provider", () => {
+  it.each(AFTER_STOP_CASES)(
+    "transcribes with $provider $model when its key is saved and selected",
+    async ({ provider, model, key }) => {
+      const { saveProviderKey } = await import("@/server/models/key-store");
+      const learner = byokLearner();
+      saveProviderKey(learner.id, provider, key);
+      saveDictationChoice(learner.id, { provider, model });
+
+      const response = await upload(makeWav({ seconds: 2 }));
+
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.rawText).toBe(MOCK_TRANSCRIPT);
+      const providerCall = fetchMock.mock.calls.find(([url]) => String(url) === TRANSCRIPTION_URLS[provider]);
+      expect(providerCall).toBeDefined();
+      const [, init] = providerCall!;
+      expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${key}`);
+      if (provider === "groq") {
+        expect((init.body as FormData).get("model")).toBe(model);
+      } else if (provider === "soniox") {
+        const createCall = fetchMock.mock.calls.find(([url]) => String(url) === "https://api.soniox.com/v1/transcriptions");
+        expect(createCall).toBeDefined();
+        expect(JSON.parse(String(createCall![1].body))).toMatchObject({ model, file_id: "mock-file" });
+      } else {
+        expect(new Headers(init.headers).get("ai-model-id")).toBe(model);
+      }
+    },
+  );
+
+  it("uses the backup model after a quota error on the first one", async () => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, "groq", GROQ_KEY);
+    saveProviderKey(learner.id, "openrouter", OPENROUTER_KEY);
+    saveDictationChoice(
+      learner.id,
+      { provider: "groq", model: "whisper-large-v3-turbo" },
+      { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" },
+    );
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: 429, message: "quota used" } }), {
+        status: 429,
+        headers: { "Retry-After": "1" },
+      }),
+    );
+
+    const response = await upload(makeWav({ seconds: 2 }));
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).rawText).toBe(MOCK_TRANSCRIPT);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(String(fetchMock.mock.calls[1][0])).toBe("https://openrouter.ai/api/v1/audio/transcriptions");
+    expect(new Headers(fetchMock.mock.calls[1][1].headers).get("authorization")).toBe(`Bearer ${OPENROUTER_KEY}`);
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1].body)).model).toBe("meta/muse-voice-transcribe-1.0");
+  });
+
+  it("uses the backup model after an availability error on the first one", async () => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, "groq", GROQ_AVAILABILITY_KEY);
+    saveProviderKey(learner.id, "openrouter", OPENROUTER_KEY);
+    saveDictationChoice(
+      learner.id,
+      { provider: "groq", model: "whisper-large-v3-turbo" },
+      { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" },
+    );
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: "service_unavailable" } }), { status: 503 }),
+    );
+
+    const response = await upload(makeWav({ seconds: 2 }));
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).rawText).toBe(MOCK_TRANSCRIPT);
+    expect(String(fetchMock.mock.calls[1][0])).toBe("https://openrouter.ai/api/v1/audio/transcriptions");
+  });
+
+  it("falls back to the saved Groq backup when Soniox returns HTTP 500", async () => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, "soniox", SONIOX_KEY);
+    saveProviderKey(learner.id, "groq", GROQ_AVAILABILITY_KEY);
+    saveDictationChoice(
+      learner.id,
+      { provider: "soniox", model: "stt-async-v6" },
+      { provider: "groq", model: "whisper-large-v3-turbo" },
+    );
+    let sonioxCalls = 0;
+    fetchMock.mockImplementation((url: unknown, init?: RequestInit) => {
+      if (String(url).startsWith("https://api.soniox.com/v1/")) {
+        sonioxCalls += 1;
+        return Promise.resolve(Response.json({ error_type: "internal_error" }, { status: 500 }));
+      }
+      return mockProviderFetch(String(url), init);
+    });
+
+    const response = await upload(makeWav({ seconds: 2 }));
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).rawText).toBe(MOCK_TRANSCRIPT);
+    expect(sonioxCalls).toBeGreaterThan(0);
+    const groqCall = fetchMock.mock.calls.find(([url]) => String(url) === TRANSCRIPTION_URLS.groq);
+    expect(groqCall).toBeDefined();
+    expect(new Headers(groqCall![1].headers).get("authorization")).toBe(`Bearer ${GROQ_AVAILABILITY_KEY}`);
+    expect((groqCall![1].body as FormData).get("model")).toBe("whisper-large-v3-turbo");
+    const firstSonioxIndex = fetchMock.mock.calls.findIndex(([url]) =>
+      String(url).startsWith("https://api.soniox.com/v1/"));
+    expect(firstSonioxIndex).toBeGreaterThanOrEqual(0);
+    expect(firstSonioxIndex).toBeLessThan(fetchMock.mock.calls.findIndex(([url]) =>
+      String(url) === TRANSCRIPTION_URLS.groq));
+  });
+
+  it("falls back to the saved Groq backup when the Soniox job fails with internal_error", async () => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, "soniox", SONIOX_KEY);
+    saveProviderKey(learner.id, "groq", GROQ_AVAILABILITY_KEY);
+    saveDictationChoice(
+      learner.id,
+      { provider: "soniox", model: "stt-async-v6" },
+      { provider: "groq", model: "whisper-large-v3-turbo" },
+    );
+    let pollCalls = 0;
+    fetchMock.mockImplementation((url: unknown, init?: RequestInit) => {
+      if (String(url) === "https://api.soniox.com/v1/transcriptions/mock-transcription" &&
+        init?.method === "GET") {
+        pollCalls += 1;
+        return Promise.resolve(Response.json({
+          id: "mock-transcription",
+          status: "failed",
+          error_type: "internal_error",
+        }));
+      }
+      return mockProviderFetch(String(url), init);
+    });
+
+    const response = await upload(makeWav({ seconds: 2 }));
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).rawText).toBe(MOCK_TRANSCRIPT);
+    expect(pollCalls).toBeGreaterThan(0);
+    const groqCall = fetchMock.mock.calls.find(([url]) => String(url) === TRANSCRIPTION_URLS.groq);
+    expect(groqCall).toBeDefined();
+    expect(new Headers(groqCall![1].headers).get("authorization")).toBe(`Bearer ${GROQ_AVAILABILITY_KEY}`);
+    expect((groqCall![1].body as FormData).get("model")).toBe("whisper-large-v3-turbo");
+    const pollIndex = fetchMock.mock.calls.findIndex(([url]) =>
+      String(url) === "https://api.soniox.com/v1/transcriptions/mock-transcription");
+    expect(pollIndex).toBeGreaterThanOrEqual(0);
+    expect(pollIndex).toBeLessThan(fetchMock.mock.calls.findIndex(([url]) =>
+      String(url) === TRANSCRIPTION_URLS.groq));
+  });
+
+  it("reports the provider as unavailable when transcription fails", async () => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, "soniox", SONIOX_KEY);
+    saveDictationChoice(learner.id, { provider: "soniox", model: "stt-async-v6" });
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: 500, message: "upstream broken" } }), {
+        status: 500,
+      }),
+    );
+
+    const response = await upload(makeWav({ seconds: 2 }));
+
+    expect(response.status).toBe(503);
+    expect((await response.json()).error.code).toBe("model_unavailable");
+  });
+
+  it("returns empty text without cleanup when nothing was heard", async () => {
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    const learner = byokLearner();
+    saveProviderKey(learner.id, "vercel", VERCEL_KEY);
+    saveDictationChoice(learner.id, { provider: "vercel", model: "microsoft/mai-transcribe-2" });
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ text: "   " }), { status: 200 }),
+    );
+
+    const response = await upload(makeWav({ seconds: 1 }));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      text: "",
+      rawText: "",
+      cleaned: false,
+      durationSeconds: 1,
+      countedWords: [],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for a key when the selected provider has none saved", async () => {
+    const learner = byokLearner();
+    saveDictationChoice(learner.id, { provider: "groq", model: "whisper-large-v3-turbo" });
+
+    const response = await upload(makeWav({ seconds: 2 }));
+
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect((await response.json()).error).toBeDefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

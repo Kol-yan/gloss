@@ -9,6 +9,7 @@ import {
   type HandlerOptions,
 } from "@/server/models/screen-handlers";
 import { buildSettingsView } from "@/server/models/screen";
+import { SCREEN_PROVIDERS } from "@/server/models/screen-providers";
 import { readProviderKey, saveProviderKey } from "@/server/models/key-store";
 import { readModelPreferences } from "@/server/models/settings";
 import { recordModelUsage } from "@/server/usage/counter";
@@ -53,6 +54,20 @@ async function addKey(ctx: ReturnType<typeof setup>, provider: string, key = FAK
 }
 
 describe("models offered by the settings screen", () => {
+  it("stores a format-only key without contacting a provider in mock mode", async () => {
+    const ctx = setup();
+    const key = ["sk", "or", "v1", "mock-placeholder-key-00000000"].join("-");
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    try {
+      expect(await addKey(ctx, "openrouter", key)).toEqual({ ok: true });
+      expect(ctx.calls).toEqual([]);
+      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(key);
+    } finally {
+      vi.unstubAllEnvs();
+      ctx.temp.cleanup();
+    }
+  });
+
   it("lists models only for providers whose keys are added and refuses other choices", async () => {
     const ctx = setup();
     try {
@@ -72,7 +87,26 @@ describe("models offered by the settings screen", () => {
     } finally { ctx.temp.cleanup(); }
   });
 
-  it("lists discovered OpenAI-compatible models in Models for their saved key", () => {
+  it("keeps the four after-stop catalog entries visible once alongside the screen rows", () => {
+    const ctx = setup();
+    try {
+      for (const provider of ["groq", "soniox", "vercel"]) {
+        saveProviderKey(ctx.learner.id, provider, FAKE_KEY, {}, ctx.options);
+      }
+      const models = buildSettingsView(ctx.learner.id, ctx.options).tasks.dictation.models;
+      const ids = models.map((item) => `${item.provider}:${item.model}`);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids).toEqual(expect.arrayContaining([
+        "groq:whisper-large-v3-turbo",
+        "groq:whisper-large-v3",
+        "soniox:stt-async-v6",
+        "vercel:microsoft/mai-transcribe-2",
+      ]));
+      expect(models.filter((item) => item.mode === "After you stop")).toHaveLength(4);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("offers saved custom text models while keeping dictation catalog-only", () => {
     const ctx = setup();
     try {
       saveProviderKey(ctx.learner.id, "custom", FAKE_KEY, {
@@ -86,6 +120,7 @@ describe("models offered by the settings screen", () => {
       expect(settings.tasks.practice.models.filter((model) => model.provider === "custom").map((model) => model.model))
         .toEqual(["private/model-one", "private/model-two"]);
       expect(settings.tasks.dictation.models.some((model) => model.provider === "custom")).toBe(false);
+      expect(settings.providers.filter((provider) => provider.id === "custom")).toHaveLength(1);
     } finally { ctx.temp.cleanup(); }
   });
 
@@ -161,15 +196,43 @@ describe("adding a key", () => {
     } finally { ctx.temp.cleanup(); }
   });
 
-  it("tests a stored key again and reports one plain line when it stopped working", async () => {
+  it("tests every fixed provider key at its documented address", async () => {
     const ctx = setup();
     try {
-      await addKey(ctx, "groq");
-      expect(await json(await handleTestKey(ctx.learner, "groq", ctx.options))).toEqual({ ok: true });
+      for (const provider of SCREEN_PROVIDERS) {
+        const key = provider.id === "openrouter" ? `sk-or-v1-${"r".repeat(16)}` : FAKE_KEY;
+        expect(await addKey(ctx, provider.id, key)).toEqual({ ok: true });
+      }
+      const expected = SCREEN_PROVIDERS.map((provider) => provider.id === "mistral"
+        ? "https://api.mistral.ai/v1/models"
+        : `${provider.address}${provider.testPath}`);
+      expect(ctx.calls.map((call) => call.url)).toEqual(expected);
+      for (const provider of SCREEN_PROVIDERS) {
+        expect(await json(await handleTestKey(ctx.learner, provider.id, ctx.options))).toEqual({ ok: true });
+      }
+      expect(ctx.calls.map((call) => call.url)).toEqual([...expected, ...expected]);
+
       ctx.setStatus(403);
       expect(await json(await handleTestKey(ctx.learner, "groq", ctx.options)))
         .toEqual({ ok: false, message: "That key did not work." });
-      expect((await handleTestKey(ctx.learner, "openrouter", ctx.options)).status).toBe(404);
+      expect((await handleTestKey(ctx.learner, "unknown-provider", ctx.options)).status).toBe(404);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("tests Mistral keys at the documented models endpoint when adding and rechecking", async () => {
+    const ctx = setup();
+    try {
+      expect(await addKey(ctx, "mistral")).toEqual({ ok: true });
+      expect(ctx.calls).toEqual([{
+        url: "https://api.mistral.ai/v1/models",
+        auth: `Bearer ${FAKE_KEY}`,
+      }]);
+
+      expect(await json(await handleTestKey(ctx.learner, "mistral", ctx.options))).toEqual({ ok: true });
+      expect(ctx.calls[1]).toEqual({
+        url: "https://api.mistral.ai/v1/models",
+        auth: `Bearer ${FAKE_KEY}`,
+      });
     } finally { ctx.temp.cleanup(); }
   });
 

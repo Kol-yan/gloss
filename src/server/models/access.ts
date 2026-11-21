@@ -6,15 +6,30 @@ import type { AppConfig } from "../config";
 import { getDb } from "../db";
 import { AiDisabledError, UnauthorizedError } from "../errors";
 import { ModelNotConfiguredError, UnknownModelError } from "./errors";
-import { listStoredKeys, readProviderKey, type KeyStoreOptions } from "./key-store";
+import { listStoredKeys, readProviderKey, type KeyStoreOptions, type StoredKeyInfo } from "./key-store";
+import { validateCustomAddress } from "./key-test";
 import { FAST_MODEL_DEFAULT, FAST_PRICE_DEFAULT, MODEL_PRICES, textPrice, type TextPrice } from "./prices";
 import { hasSavedModelPreferences, readModelPreferences } from "./settings";
 
 export type FundingSource = "hosted" | "byok";
 export type ByokProvider = ProviderId;
+export type LiveDictationProvider = "soniox" | "vercel";
+
+export interface LiveDictationSelection {
+  provider: LiveDictationProvider;
+  model: string;
+  credential: string;
+}
+
+export interface CustomProviderRoute {
+  baseUrl: string;
+  models: readonly string[];
+}
 export type ProviderAccess =
-  | { provider: "meta"; learnerId?: string; apiKey?: string; connections?: Partial<Record<ByokProvider, string>> }
-  | { provider: ByokProvider; apiKey: string; connections?: Partial<Record<ByokProvider, string>>; learnerId?: string };
+  | { provider: "meta"; learnerId?: string; apiKey?: string; connections?: Partial<Record<ByokProvider, string>>;
+      custom?: CustomProviderRoute }
+  | { provider: ByokProvider; apiKey: string; connections?: Partial<Record<ByokProvider, string>>;
+      learnerId?: string; custom?: CustomProviderRoute };
 
 export const PROVIDER_KEY_HEADER = "X-Gloss-Provider-Key";
 // BYOK models. A visitor's fast tier is the default fast model; the operator's
@@ -33,7 +48,7 @@ export function fundingSource(learnerId: string, db: DatabaseSync = getDb()): Fu
 export function providerKey(value: string | null | undefined, provider: ByokProvider = "openrouter"): string {
   const key = value?.trim() ?? "";
   const valid = provider === "openrouter" ? isProviderKey(key) : isConnectionKey(key);
-  if (!valid) throw new AiDisabledError();
+  if (!valid) throw new ModelNotConfiguredError("missing_key");
   return key;
 }
 
@@ -45,16 +60,25 @@ export function resolveProviderAccess(
   db: DatabaseSync = getDb(),
 ): ProviderAccess {
   if (fundingSource(learnerId, db) === "hosted") return { provider: "meta", learnerId };
-  if (!supplied || !getProviderDescriptor(supplied.provider)) throw new AiDisabledError();
+  const storedCustom = customRouteFromStored(learnerId, db);
+  if (!supplied) throw new ModelNotConfiguredError("missing_key");
+  if ((!getProviderDescriptor(supplied.provider) && supplied.provider !== "custom") ||
+    (supplied.provider === "custom" && !storedCustom)) {
+    throw new ModelNotConfiguredError("model_not_selected");
+  }
   const connections: Partial<Record<ByokProvider, string>> = {};
   for (const [provider, key] of Object.entries(supplied.connections ?? {})) {
-    if (!getProviderDescriptor(provider)) throw new AiDisabledError();
+    if (provider === "custom") continue;
+    if (!getProviderDescriptor(provider)) throw new ModelNotConfiguredError("model_not_selected");
     connections[provider] = providerKey(key, provider);
   }
-  if (!supplied.apiKey) throw new AiDisabledError();
+  if (!supplied.apiKey) throw new ModelNotConfiguredError("missing_key");
   const apiKey = providerKey(supplied.apiKey, supplied.provider);
   connections[supplied.provider] = apiKey;
-  return { provider: supplied.provider, apiKey, connections, learnerId };
+  const customKey = supplied.provider === "custom" ? apiKey : supplied.connections?.custom;
+  if (customKey && !storedCustom) throw new ModelNotConfiguredError("model_not_selected");
+  if (customKey && storedCustom) connections.custom = providerKey(customKey, "custom");
+  return { provider: supplied.provider, apiKey, connections, learnerId, ...(storedCustom ? { custom: storedCustom } : {}) };
 }
 
 export function providerAccessForLearner(
@@ -69,7 +93,7 @@ export function providerAccessForLearner(
   const stored = listStoredKeys(learner.id, { ...options, db });
   const connections: Partial<Record<ByokProvider, string>> = {};
   for (const item of stored) {
-    if (!getProviderDescriptor(item.provider)) continue;
+    if (item.provider !== "custom" && !getProviderDescriptor(item.provider)) continue;
     const key = readProviderKey(learner.id, item.provider, { ...options, db });
     if (!key) continue;
     try {
@@ -78,16 +102,54 @@ export function providerAccessForLearner(
       // A malformed or unreadable saved key is treated as missing.
     }
   }
-  const provider = Object.keys(connections).sort()[0] as ByokProvider | undefined;
-  if (!provider) throw new AiDisabledError();
+  const provider = (Object.keys(connections).filter((id) => id !== "custom").sort()[0] ??
+    (connections.custom ? "custom" : undefined)) as ByokProvider | undefined;
+  if (!provider) throw new ModelNotConfiguredError("missing_key");
   const apiKey = connections[provider];
-  if (!apiKey) throw new AiDisabledError();
+  if (!apiKey) throw new ModelNotConfiguredError("missing_key");
   return resolveProviderAccess(learner.id, {
     provider,
     apiKey,
     connections,
     learnerId: learner.id,
+    ...(customRouteFromStored(learner.id, db) ? { custom: customRouteFromStored(learner.id, db)! } : {}),
   }, db);
+}
+
+export function liveDictationSelection(
+  learnerId: string,
+  db: DatabaseSync = getDb(),
+): LiveDictationSelection | null {
+  if (fundingSource(learnerId, db) !== "byok" || !hasSavedModelPreferences(learnerId, db)) return null;
+  const choice = readModelPreferences(learnerId, db).tasks.dictation.primary;
+  if (choice.provider !== "soniox" && choice.provider !== "vercel") return null;
+
+  const provider = getProviderDescriptor(choice.provider);
+  const model = getModelDescriptor(choice.provider, choice.model);
+  const supportedLiveModel =
+    (choice.provider === "soniox" && choice.model === "stt-rt-v6") ||
+    (choice.provider === "vercel" && choice.model === "microsoft/mai-transcribe-2-streaming");
+  if (!supportedLiveModel || !provider?.enabled || !provider.verified || !model?.verified ||
+    !model.tasks.includes("Dictation") || !model.features.includes("live")) return null;
+
+  const savedKey = readProviderKey(learnerId, choice.provider, { db });
+  if (!savedKey) return null;
+  try {
+    return {
+      provider: choice.provider,
+      model: choice.model,
+      credential: providerKey(savedKey, choice.provider),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function customRouteFromStored(learnerId: string, db: DatabaseSync): CustomProviderRoute | undefined {
+  const stored = listStoredKeys(learnerId, { db }).find((item) => item.provider === "custom");
+  const baseUrl = stored?.address ? validateCustomAddress(stored.address) : null;
+  if (!stored || !baseUrl || baseUrl !== stored.address) return undefined;
+  return { baseUrl, models: stored.models };
 }
 
 // Text jobs run on one of two tiers. "fast" is a cheap open-weight model for
@@ -99,26 +161,61 @@ export type ModelTier = "fast" | "smart";
 // for the reservation and for settling when the provider reports no cost.
 export type TextRoute =
   | { tier: ModelTier; provider: "meta"; model: string; price: TextPrice; priceKnown?: boolean;
-      apiKey?: string; connections?: Partial<Record<ByokProvider, string>>; learnerId?: string }
+      apiKey?: string; connections?: Partial<Record<ByokProvider, string>>; learnerId?: string;
+      custom?: CustomProviderRoute; baseUrl?: string }
   | { tier: ModelTier; provider: ByokProvider; model: string; price: TextPrice; priceKnown?: boolean;
-      apiKey: string; connections?: Partial<Record<ByokProvider, string>>; learnerId?: string };
+      apiKey: string; connections?: Partial<Record<ByokProvider, string>>; learnerId?: string;
+      custom?: CustomProviderRoute; baseUrl?: string };
 
 // Funding decides who pays; hosted tiers retain their configured routes while
 // BYOK task preferences choose a model from the learner's own connections.
 export function resolveTextRoute(access: ProviderAccess, config: AppConfig, tier: ModelTier): TextRoute {
   if (access.apiKey) {
-    const descriptor = getProviderDescriptor(access.provider);
     const task = tier === "fast" ? "Writing" : "Practice";
-    const defaultOpenRouterModel = access.provider === "openrouter"
-      ? tier === "fast" ? OPENROUTER_FAST_MODEL : OPENROUTER_TEXT_MODEL
-      : undefined;
-    const model = (defaultOpenRouterModel
-      ? getModelDescriptor(access.provider, defaultOpenRouterModel)
-      : undefined) ?? MODEL_CATALOG.find((item) => item.provider === access.provider && item.tasks.includes(task)) ??
-      MODEL_CATALOG.find((item) => item.provider === access.provider);
-    if (!descriptor?.enabled || !descriptor.verified || !model?.verified) throw new ModelNotConfiguredError();
-    return { tier, provider: access.provider, model: model.model, ...byokPrice(model.model), apiKey: access.apiKey,
-      connections: access.connections, learnerId: access.learnerId };
+    const providers = [...new Set([
+      access.provider,
+      ...Object.keys(access.connections ?? {}),
+      "openrouter",
+      "meta",
+    ])];
+    for (const id of providers) {
+      const provider = id as ByokProvider;
+      const descriptor = getProviderDescriptor(provider);
+      const apiKey = access.connections?.[provider] ?? (access.provider === provider ? access.apiKey : undefined);
+      if (provider === "custom") {
+        const custom = access.custom;
+        const model = custom?.models[0];
+        if (!apiKey || !custom?.baseUrl || !model) continue;
+        return {
+          tier,
+          provider,
+          model,
+          ...byokPrice(model),
+          apiKey,
+          connections: access.connections,
+          learnerId: access.learnerId,
+          custom,
+          baseUrl: custom.baseUrl,
+        };
+      }
+      if (!apiKey || !descriptor?.enabled || !descriptor.verified) continue;
+      const defaultOpenRouterModel = provider === "openrouter"
+        ? tier === "fast" ? OPENROUTER_FAST_MODEL : OPENROUTER_TEXT_MODEL
+        : undefined;
+      const model = (defaultOpenRouterModel ? getModelDescriptor(provider, defaultOpenRouterModel) : undefined) ??
+        MODEL_CATALOG.find((item) => item.provider === provider && item.tasks.includes(task));
+      if (!model?.verified || !model.tasks.includes(task)) continue;
+      return {
+        tier,
+        provider,
+        model: model.model,
+        ...byokPrice(model.model),
+        apiKey,
+        connections: access.connections,
+        learnerId: access.learnerId,
+      };
+    }
+    throw new ModelNotConfiguredError();
   }
   if (tier === "smart") {
     if (!config.meta.apiKey) throw new ModelNotConfiguredError();
@@ -158,8 +255,12 @@ export function resolveByokTextRoute(
   apiKey: string,
   connections: Partial<Record<ByokProvider, string>> | undefined,
   learnerId: string | undefined,
+  custom?: CustomProviderRoute,
 ): TextRoute {
-  return { tier, provider, model, ...byokPrice(model), apiKey, connections, learnerId };
+  return {
+    tier, provider, model, ...byokPrice(model), apiKey, connections, learnerId,
+    ...(custom ? { custom, baseUrl: custom.baseUrl } : {}),
+  };
 }
 
 // Hosted OpenRouter routing must use a model or preset with a published local
@@ -183,14 +284,14 @@ export function speechModel(access: ProviderAccess, config: AppConfig, db: Datab
   if (access.learnerId && access.apiKey && hasSavedModelPreferences(access.learnerId, db)) {
     const choice = readModelPreferences(access.learnerId, db).tasks.dictation.primary;
     const provider = choice.provider;
-    if (provider !== "meta" && provider !== "openrouter") throw new ModelNotConfiguredError();
     const descriptor = getProviderDescriptor(provider);
     const model = getModelDescriptor(provider, choice.model);
     const apiKey = access.connections?.[provider] ?? (access.provider === provider ? access.apiKey : undefined);
     if (!descriptor?.enabled || !descriptor.verified || !descriptor.baseUrl || !model?.verified ||
-      !model.tasks.includes("Dictation") || !apiKey) {
-      throw new ModelNotConfiguredError();
+      !model.tasks.includes("Dictation")) {
+      throw new ModelNotConfiguredError("model_not_selected");
     }
+    if (!apiKey) throw new ModelNotConfiguredError("missing_key");
     return choice.model;
   }
   return resolveSpeechAccess(access, config).model;

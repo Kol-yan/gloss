@@ -1,9 +1,9 @@
 // Catalog of model providers and their models for the keys-and-models settings.
 // It is data only: no network call and no adapter code lives here.
 //
-// Visible model facts come from the verified provider facts sheet, read on
-// November 17, 2026. Unverified visible facts stay empty and their entries
-// carry verified: false.
+// Existing model facts come from the verified provider facts sheet, read on
+// November 17, 2026. New entries use their own verifiedAt date. Unverified
+// visible facts stay empty and their entries carry verified: false.
 // Recommendations are not written here. The sheet records that no model's
 // quality has been measured on gloss tasks, so the owner decides `recommended`
 // after a measurement.
@@ -30,16 +30,28 @@ export interface ProviderDescriptor {
   readonly group: ProviderGroup;
   readonly protocol: "openai-compatible" | "openrouter-compatible" | "unknown";
   readonly usageFormat: "openai" | "openrouter" | "unknown";
+  readonly acceptsReasoningEffort: boolean;
   readonly recommended: boolean;
   // A short label of at most four words; empty when unverified.
   readonly badge: string;
   // The fixed address the provider's API is called at. Absent until verified.
   readonly baseUrl?: string;
+  // Some providers expose their key-test endpoint outside the chat API base URL.
+  readonly keyTestUrl?: string;
   // False keeps the provider out of the selection until it is verified.
   readonly enabled: boolean;
   readonly sourceUrl: string;
   readonly verifiedAt: string;
   readonly verified: boolean;
+  readonly screen: ProviderScreenInfo;
+}
+
+export interface ProviderScreenInfo {
+  readonly visible: boolean;
+  readonly phrase: string;
+  readonly tooltip: string;
+  readonly keyPage: string;
+  readonly testPath: string;
 }
 
 export interface ModelDescriptor {
@@ -58,14 +70,21 @@ export interface ModelDescriptor {
   readonly verified: boolean;
 }
 
-export const PROVIDER_CATALOG: readonly ProviderDescriptor[] = [
+export interface ModelScreenInfo {
+  readonly name: string;
+  readonly preview?: boolean;
+  readonly recommendations?: Partial<Record<ModelTask, string>>;
+}
+
+const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
   {
     id: "groq",
     name: "Groq",
     group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
-    recommended: false,
+    acceptsReasoningEffort: true,
+    recommended: true,
     badge: "Fast text inference",
     baseUrl: "https://api.groq.com/openai/v1",
     enabled: true,
@@ -74,11 +93,42 @@ export const PROVIDER_CATALOG: readonly ProviderDescriptor[] = [
     verified: true,
   },
   {
+    id: "soniox",
+    name: "Soniox",
+    group: "Dictation",
+    protocol: "unknown",
+    usageFormat: "unknown",
+    acceptsReasoningEffort: false,
+    recommended: true,
+    badge: "Async transcription",
+    baseUrl: "https://api.soniox.com/v1",
+    enabled: true,
+    sourceUrl: "https://docs.soniox.com/stt/models",
+    verifiedAt: "2026-11-20",
+    verified: true,
+  },
+  {
+    id: "vercel",
+    name: "Vercel AI Gateway",
+    group: "Dictation",
+    protocol: "unknown",
+    usageFormat: "unknown",
+    acceptsReasoningEffort: false,
+    recommended: false,
+    badge: "Speech to text",
+    baseUrl: "https://ai-gateway.vercel.sh/v1",
+    enabled: true,
+    sourceUrl: "https://vercel.com/docs/ai-gateway/modalities/speech-to-text",
+    verifiedAt: "2026-11-20",
+    verified: true,
+  },
+  {
     id: "openrouter",
     name: "OpenRouter",
     group: "Text",
     protocol: "openrouter-compatible",
     usageFormat: "openrouter",
+    acceptsReasoningEffort: false,
     recommended: false,
     badge: "Routes to many providers",
     baseUrl: "https://openrouter.ai/api/v1",
@@ -90,9 +140,10 @@ export const PROVIDER_CATALOG: readonly ProviderDescriptor[] = [
   {
     id: "meta",
     name: "Meta",
-    group: "Dictation",
+    group: "Text",
     protocol: "openai-compatible",
     usageFormat: "openai",
+    acceptsReasoningEffort: true,
     recommended: false,
     badge: "Russia and Belarus prohibited",
     baseUrl: "https://api.meta.ai/v1",
@@ -107,6 +158,7 @@ export const PROVIDER_CATALOG: readonly ProviderDescriptor[] = [
     group: "Text",
     protocol: "openai-compatible",
     usageFormat: "unknown",
+    acceptsReasoningEffort: true,
     recommended: false,
     badge: "",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -115,9 +167,163 @@ export const PROVIDER_CATALOG: readonly ProviderDescriptor[] = [
     verifiedAt: "2026-11-18",
     verified: true,
   },
+  {
+    id: "openai",
+    name: "OpenAI",
+    group: "Text",
+    protocol: "openai-compatible",
+    usageFormat: "openai",
+    acceptsReasoningEffort: false,
+    recommended: false,
+    badge: "",
+    baseUrl: "https://api.openai.com/v1",
+    enabled: true,
+    sourceUrl: "https://platform.openai.com/docs/api-reference/chat/create",
+    verifiedAt: "2026-11-21",
+    verified: true,
+  },
+  {
+    id: "cerebras",
+    name: "Cerebras",
+    group: "Text",
+    protocol: "openai-compatible",
+    usageFormat: "openai",
+    acceptsReasoningEffort: false,
+    recommended: false,
+    badge: "",
+    baseUrl: "https://api.cerebras.ai/v1",
+    enabled: true,
+    sourceUrl: "https://inference-docs.cerebras.ai/resources/openai",
+    verifiedAt: "2026-11-21",
+    verified: true,
+  },
+  {
+    id: "mistral",
+    name: "Mistral AI",
+    group: "Text",
+    protocol: "openai-compatible",
+    usageFormat: "openai",
+    acceptsReasoningEffort: false,
+    recommended: false,
+    badge: "",
+    baseUrl: "https://api.mistral.ai/openai/v1",
+    keyTestUrl: "https://api.mistral.ai/v1/models",
+    enabled: true,
+    sourceUrl: "https://docs.mistral.ai/inference/conversations/chat-completion",
+    verifiedAt: "2026-11-21",
+    verified: true,
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    group: "Text",
+    protocol: "openai-compatible",
+    usageFormat: "openai",
+    acceptsReasoningEffort: true,
+    recommended: false,
+    badge: "",
+    baseUrl: "https://api.deepseek.com",
+    enabled: true,
+    sourceUrl: "https://api-docs.deepseek.com/api/create-chat-completion/",
+    verifiedAt: "2026-11-21",
+    verified: true,
+  },
 ];
 
+const PROVIDER_SCREEN: Readonly<Record<ProviderId, ProviderScreenInfo>> = {
+  groq: { visible: true, phrase: "Fast and cheap", tooltip: "Free plan without a card. Daily limits apply.", keyPage: "console.groq.com/keys", testPath: "/models" },
+  soniox: { visible: true, phrase: "Live + after-stop", tooltip: "Choose live dictation or transcribe after you stop speaking.", keyPage: "console.soniox.com", testPath: "/models" },
+  vercel: { visible: true, phrase: "Microsoft MAI", tooltip: "Vercel asks for a card, even for its monthly free credit.", keyPage: "vercel.com", testPath: "/models" },
+  openrouter: { visible: true, phrase: "Many models, one key", tooltip: "One key reaches many models. The price depends on which provider serves each request.", keyPage: "openrouter.ai/settings/keys", testPath: "/models" },
+  meta: { visible: false, phrase: "Muse models", tooltip: "Meta's usage policy prohibits use in Russia and Belarus.", keyPage: "dev.meta.ai", testPath: "/models" },
+  "gemini-compatible": { visible: false, phrase: "Gemini models", tooltip: "Google Gemini through its OpenAI-compatible address.", keyPage: "aistudio.google.com/apikey", testPath: "/models" },
+  openai: { visible: false, phrase: "GPT models", tooltip: "OpenAI's own models. Your key is sent only to OpenAI.", keyPage: "platform.openai.com/api-keys", testPath: "/models" },
+  cerebras: { visible: false, phrase: "Very fast open models", tooltip: "Very fast inference of open models. Your key is sent only to Cerebras.", keyPage: "cloud.cerebras.ai", testPath: "/models" },
+  mistral: { visible: false, phrase: "Mistral models", tooltip: "Mistral's own models. Your key is sent only to Mistral.", keyPage: "console.mistral.ai/api-keys", testPath: "/models" },
+  deepseek: { visible: false, phrase: "DeepSeek models", tooltip: "DeepSeek's own models. Your key is sent only to DeepSeek.", keyPage: "platform.deepseek.com/api_keys", testPath: "/models" },
+};
+
+const PROVIDER_ORDER = [
+  "soniox", "vercel", "groq", "openrouter", "openai", "gemini-compatible", "cerebras", "mistral", "deepseek", "meta",
+];
+
+export const PROVIDER_CATALOG: readonly ProviderDescriptor[] = PROVIDER_FACTS
+  .map((provider) => ({ ...provider, screen: PROVIDER_SCREEN[provider.id] }))
+  .sort((left, right) => PROVIDER_ORDER.indexOf(left.id) - PROVIDER_ORDER.indexOf(right.id));
+
 export const MODEL_CATALOG: readonly ModelDescriptor[] = [
+  {
+    provider: "groq",
+    model: "whisper-large-v3-turbo",
+    tasks: ["Dictation"],
+    recommended: false,
+    badge: "Multilingual transcription",
+    tooltip: "Groq lists Whisper Large v3 Turbo as a multilingual speech-to-text model.",
+    features: ["after-stop"],
+    sourceUrl: "https://console.groq.com/docs/model/whisper-large-v3-turbo",
+    verifiedAt: "2026-11-20",
+    verified: true,
+  },
+  {
+    provider: "groq",
+    model: "whisper-large-v3",
+    tasks: ["Dictation"],
+    recommended: false,
+    badge: "Multilingual transcription",
+    tooltip: "Groq lists Whisper Large v3 as a multilingual speech-to-text model.",
+    features: ["after-stop"],
+    sourceUrl: "https://console.groq.com/docs/model/whisper-large-v3",
+    verifiedAt: "2026-11-20",
+    verified: true,
+  },
+  {
+    provider: "soniox",
+    model: "stt-async-v6",
+    tasks: ["Dictation"],
+    recommended: false,
+    badge: "Async transcription",
+    tooltip: "Soniox lists stt-async-v6 as its active model for recorded audio.",
+    features: ["after-stop"],
+    sourceUrl: "https://docs.soniox.com/stt/models",
+    verifiedAt: "2026-11-20",
+    verified: true,
+  },
+  {
+    provider: "soniox",
+    model: "stt-rt-v6",
+    tasks: ["Dictation"],
+    recommended: false,
+    badge: "Live speech to text",
+    tooltip: "Soniox streams provisional and confirmed transcript tokens while audio arrives.",
+    features: ["live"],
+    sourceUrl: "https://docs.soniox.com/stt/models",
+    verifiedAt: "2026-11-21",
+    verified: true,
+  },
+  {
+    provider: "vercel",
+    model: "microsoft/mai-transcribe-2",
+    tasks: ["Dictation"],
+    recommended: false,
+    badge: "Multilingual transcription",
+    tooltip: "Vercel AI Gateway lists MAI-Transcribe 2 as a speech-to-text model.",
+    features: ["after-stop"],
+    sourceUrl: "https://vercel.com/ai-gateway/models/microsoft/mai-transcribe-2",
+    verifiedAt: "2026-11-20",
+    verified: true,
+  },
+  {
+    provider: "vercel",
+    model: "microsoft/mai-transcribe-2-streaming",
+    tasks: ["Dictation"],
+    recommended: false,
+    badge: "Live speech to text",
+    tooltip: "Vercel Gateway streams provisional and finalized transcript text while audio arrives.",
+    features: ["live"],
+    sourceUrl: "https://vercel.com/ai-gateway/models/microsoft/mai-transcribe-2-streaming",
+    verifiedAt: "2026-11-21",
+    verified: true,
+  },
   {
     provider: "groq",
     model: "openai/gpt-oss-20b",
@@ -171,7 +377,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
   {
     provider: "openrouter",
     model: "meta/muse-spark-1.3",
-    tasks: ["Practice"],
+    tasks: ["Writing", "Practice"],
     recommended: false,
     badge: "Meta Spark routing",
     tooltip: "OpenRouter exposes Meta Muse Spark through its model catalog and reports which upstream provider serves each request.",
@@ -195,7 +401,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
   {
     provider: "meta",
     model: "muse-spark-1.3",
-    tasks: ["Practice"],
+    tasks: ["Writing", "Practice"],
     recommended: false,
     badge: "High reasoning by default",
     tooltip: "Meta's model page labels it recommended for new work, and it reasons at high effort by default.",
@@ -207,7 +413,7 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
   {
     provider: "meta",
     model: "muse-ember-1.0",
-    tasks: ["Writing"],
+    tasks: ["Writing", "Practice"],
     recommended: false,
     badge: "For latency-sensitive turns",
     tooltip:
@@ -233,10 +439,10 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
   {
     provider: "gemini-compatible",
     model: "gemini-3.8-flash",
-    tasks: ["Practice"],
+    tasks: ["Writing", "Practice"],
     recommended: false,
     badge: "",
-    tooltip: "The verified provider facts sheet lists this model for smart text tasks.",
+    tooltip: "The verified provider facts sheet lists this model for text tasks.",
     features: [],
     sourceUrl: "https://ai.google.dev/gemini-api/docs/models",
     verifiedAt: CATALOG_VERIFIED_AT,
@@ -245,16 +451,105 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
   {
     provider: "gemini-compatible",
     model: "gemini-4-hydrogen",
-    tasks: ["Practice"],
+    tasks: ["Writing", "Practice"],
     recommended: false,
     badge: "",
-    tooltip: "The verified provider facts sheet lists this model for smart text tasks.",
+    tooltip: "The verified provider facts sheet lists this model for text tasks.",
     features: [],
     sourceUrl: "https://ai.google.dev/gemini-api/docs/models",
     verifiedAt: CATALOG_VERIFIED_AT,
     verified: true,
   },
+  {
+    provider: "groq",
+    model: "qwen/qwen3.8-27b",
+    tasks: ["Writing", "Practice"],
+    recommended: false,
+    badge: "",
+    tooltip: "Groq lists Qwen 3.8 27B as an available chat model.",
+    features: [],
+    sourceUrl: "https://console.groq.com/docs/models",
+    verifiedAt: "2026-11-21",
+    verified: true,
+  },
+  {
+    provider: "openai",
+    model: "gpt-4.1-mini",
+    tasks: ["Writing", "Practice"],
+    recommended: false,
+    badge: "",
+    tooltip: "OpenAI lists GPT-4.1 mini as an available text model.",
+    features: [],
+    sourceUrl: "https://platform.openai.com/docs/models/gpt-4.1-mini",
+    verifiedAt: "2026-11-21",
+    verified: true,
+  },
+  {
+    provider: "cerebras",
+    model: "gpt-oss-120b",
+    tasks: ["Writing", "Practice"],
+    recommended: false,
+    badge: "",
+    tooltip: "Cerebras lists GPT-OSS 120B and supports strict structured outputs for it.",
+    features: [],
+    sourceUrl: "https://inference-docs.cerebras.ai/models/overview",
+    verifiedAt: "2026-11-21",
+    verified: true,
+  },
+  {
+    provider: "mistral",
+    model: "mistral-small-latest",
+    tasks: ["Writing", "Practice"],
+    recommended: false,
+    badge: "",
+    tooltip: "Mistral lists Mistral Small as an available chat model.",
+    features: [],
+    sourceUrl: "https://docs.mistral.ai/inference/conversations/chat-completion",
+    verifiedAt: "2026-11-21",
+    verified: true,
+  },
+  {
+    provider: "deepseek",
+    model: "deepseek-flash",
+    tasks: ["Writing", "Practice"],
+    recommended: false,
+    badge: "",
+    tooltip: "DeepSeek lists deepseek-flash as an available chat model.",
+    features: [],
+    sourceUrl: "https://api-docs.deepseek.com/api/create-chat-completion/",
+    verifiedAt: "2026-11-21",
+    verified: true,
+  },
 ];
+
+export const MODEL_SCREEN: Readonly<Record<string, ModelScreenInfo>> = {
+  "groq:whisper-large-v3-turbo": { name: "Whisper Large v3 Turbo" },
+  "groq:whisper-large-v3": { name: "Whisper Large v3" },
+  "soniox:stt-async-v6": { name: "Soniox Async" },
+  "soniox:stt-rt-v6": { name: "Soniox Real-time" },
+  "vercel:microsoft/mai-transcribe-2": { name: "MAI-Transcribe 2" },
+  "vercel:microsoft/mai-transcribe-2-streaming": { name: "MAI-Transcribe 2 Streaming" },
+  "groq:openai/gpt-oss-20b": { name: "GPT-OSS 20B" },
+  "groq:openai/gpt-oss-120b": { name: "GPT-OSS 120B", recommendations: { Writing: "Fast and cheap", Practice: "Good quality" } },
+  "groq:qwen/qwen3.8-27b": { name: "Qwen 3.8 27B", preview: true },
+  "openrouter:openai/gpt-oss-120b": { name: "GPT-OSS 120B" },
+  "openrouter:openai/gpt-oss-20b": { name: "GPT-OSS 20B" },
+  "openrouter:meta/muse-spark-1.3": { name: "Muse Spark 1.3" },
+  "openrouter:meta/muse-voice-transcribe-1.0": { name: "Muse Voice Transcribe" },
+  "meta:muse-spark-1.3": { name: "Muse Spark 1.3" },
+  "meta:muse-ember-1.0": { name: "Muse Ember 1.0" },
+  "meta:muse-voice-transcribe-1.0": { name: "Muse Voice Transcribe" },
+  "gemini-compatible:gemini-3.8-flash": { name: "Gemini 3.8 Flash" },
+  "gemini-compatible:gemini-4-hydrogen": { name: "Gemini 4 Hydrogen" },
+  "openai:gpt-4.1-mini": { name: "GPT-4.1 mini" },
+  "cerebras:gpt-oss-120b": { name: "GPT-OSS 120B" },
+  "mistral:mistral-small-latest": { name: "Mistral Small" },
+  "deepseek:deepseek-flash": { name: "DeepSeek Flash" },
+};
+
+export function getModelScreenInfo(provider: ProviderId, model: string): ModelScreenInfo {
+  return MODEL_SCREEN[`${provider}:${model}`] ?? { name: model };
+}
 
 export function getProviderDescriptor(provider: ProviderId): ProviderDescriptor | undefined {
   return PROVIDER_CATALOG.find((descriptor) => descriptor.id === provider);

@@ -35,8 +35,11 @@ describe("provider budget architecture", () => {
       relative(file) !== "src/server/budget/provider-request.ts");
     expect(transportImports.map(relative).sort()).toEqual([
       "src/server/models/meta-asr.ts",
+      "src/server/models/openai-compatible-asr.ts",
       "src/server/models/openai-compatible.ts",
       "src/server/models/openrouter.ts",
+      "src/server/models/soniox-asr.ts",
+      "src/server/models/vercel-asr.ts",
     ]);
   });
 

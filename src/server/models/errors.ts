@@ -45,6 +45,20 @@ export class ModelQuotaError extends ModelHttpError {
   }
 }
 
+// A documented provider/model availability failure with no completed result.
+// It can use a configured BYOK backup without exposing provider response text.
+export class ModelUnavailableError extends ModelHttpError {
+  constructor(
+    readonly provider: string,
+    readonly answerCode: string,
+    status: number,
+    latencyMs: number,
+  ) {
+    super(status, latencyMs);
+    this.name = "ModelUnavailableError";
+  }
+}
+
 // The provider answered, but the content is unusable (not JSON, wrong shape,
 // truncated). The work was done and billed, so usage is kept for settling.
 export class ModelOutputError extends Error {
@@ -59,10 +73,12 @@ export class ModelOutputError extends Error {
   }
 }
 
-// The operator has not configured the provider (no API key).
+// The configured route cannot run because its key is missing or its model is not usable.
 export class ModelNotConfiguredError extends Error {
-  constructor() {
-    super("Model provider is not configured");
+  constructor(readonly reason: "missing_key" | "model_not_selected" = "missing_key") {
+    super(reason === "missing_key"
+      ? "Model provider key is missing"
+      : "No usable model is selected for this task");
     this.name = "ModelNotConfiguredError";
   }
 }

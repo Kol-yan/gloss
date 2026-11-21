@@ -77,6 +77,7 @@ export const MOCK_SITUATION =
 export const MOCK_TRANSCRIPT = "i will send the report tomorrow";
 
 let announced = false;
+let sonioxStatusReads = 0;
 
 export async function mockProviderFetch(url: string, init: RequestInit = {}): Promise<Response> {
   if (!announced) {
@@ -113,6 +114,26 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
   const path = new URL(url).pathname;
   if (path.endsWith("/asr/transcribe")) return Response.json({ transcript: MOCK_TRANSCRIPT });
   if (path.endsWith("/audio/transcriptions")) return Response.json({ text: MOCK_TRANSCRIPT });
+  if (path === "/v4/ai/transcription-model") {
+    return Response.json({ text: MOCK_TRANSCRIPT, language: "en", durationInSeconds: 2, segments: [], warnings: [] });
+  }
+  if (path === "/v1/files" && init.method === "POST") {
+    return Response.json({ id: "mock-file", filename: "audio.wav", size: 16, created_at: new Date().toISOString() }, { status: 201 });
+  }
+  if (path === "/v1/transcriptions" && init.method === "POST") {
+    sonioxStatusReads = 0;
+    return Response.json({ id: "mock-transcription", status: "queued" }, { status: 201 });
+  }
+  if (path === "/v1/transcriptions/mock-transcription" && init.method === "GET") {
+    sonioxStatusReads += 1;
+    return Response.json({ id: "mock-transcription", status: sonioxStatusReads === 1 ? "processing" : "completed" });
+  }
+  if (path === "/v1/transcriptions/mock-transcription/transcript" && init.method === "GET") {
+    return Response.json({ id: "mock-transcription", text: MOCK_TRANSCRIPT, tokens: [] });
+  }
+  if ((path === "/v1/files/mock-file" || path === "/v1/transcriptions/mock-transcription") && init.method === "DELETE") {
+    return new Response(null, { status: 204 });
+  }
   if (!path.endsWith("/chat/completions") || typeof init.body !== "string") {
     return new Response("Not found", { status: 404 });
   }
@@ -139,7 +160,8 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
     });
   }
 
-  const schema = String(record(record(request.response_format).json_schema).name ?? "");
+  const schema = String(record(record(request.response_format).json_schema).name ??
+    textOf("system").match(/(?:^|\n)Return a valid JSON object matching this JSON Schema \(([^)\n]{1,80})\): /)?.[1] ?? "");
   const answer = answerFor(schema, user, textOf("system"));
   if (answer === null) {
     console.warn("[gloss] model mock has no answer for schema", schema);

@@ -7,9 +7,14 @@ import type { MetaChatInput } from "../models/meta";
 import { metaTranscribe, type MetaTranscribeInput } from "../models/meta-asr";
 import { openRouterTranscribe } from "../models/openrouter";
 import { openAiCompatibleChat } from "../models/openai-compatible";
+import { openAiCompatibleTranscribe } from "../models/openai-compatible-asr";
+import { sonioxTranscribe } from "../models/soniox-asr";
+import { vercelTranscribe } from "../models/vercel-asr";
 import { asrPrice } from "../models/prices";
-import { ModelNotConfiguredError, ModelQuotaError } from "../models/errors";
+import { ModelNotConfiguredError, ModelQuotaError, ModelUnavailableError } from "../models/errors";
 import { getModelDescriptor, getProviderDescriptor, type ProviderId } from "../models/catalog";
+import { listStoredKeys } from "../models/key-store";
+import { validateCustomAddress } from "../models/key-test";
 import { defaultTaskForRole } from "../models/roles";
 import { hasSavedModelPreferences, readModelPreferences, type ModelTask } from "../models/settings";
 
@@ -26,7 +31,7 @@ interface RouteSelection {
 }
 
 interface SpeechRoute {
-  provider: "meta" | "openrouter";
+  provider: ProviderId;
   model: string;
   apiKey: string;
 }
@@ -49,7 +54,9 @@ export async function chatWithRoute(
       apiKey: candidate.apiKey ?? config.meta.apiKey ?? "",
       price: candidate.price,
       priceKnown: candidate.priceKnown,
+      ...(candidate.provider === "custom" ? { baseUrl: candidate.baseUrl } : {}),
       task: selection.task,
+      jsonSchema: input.jsonSchema,
     };
     return withBudgetedCall(budget.reservation.id, {
       ...budget,
@@ -74,7 +81,7 @@ function selectTaskRoute(route: TextRoute, budget: ModelCallReservationContext):
   if (budget.reservation.fundingSource !== "byok") {
     const model = getModelDescriptor(route.provider, route.model);
     if (defaultTask === "writing" && model && !model.tasks.includes("Writing")) {
-      throw new ModelNotConfiguredError();
+      throw new ModelNotConfiguredError("model_not_selected");
     }
     return { task: defaultTask, primary: route };
   }
@@ -83,7 +90,9 @@ function selectTaskRoute(route: TextRoute, budget: ModelCallReservationContext):
   }
   if (!route.learnerId || !hasSavedModelPreferences(route.learnerId, budget.db)) {
     const model = getModelDescriptor(route.provider, route.model);
-    if (!model?.verified || !model.tasks.includes(catalogTaskFor(defaultTask))) throw new ModelNotConfiguredError();
+    if (!model?.verified || !model.tasks.includes(catalogTaskFor(defaultTask))) {
+      throw new ModelNotConfiguredError("model_not_selected");
+    }
     return { task: defaultTask, primary: route };
   }
 
@@ -91,10 +100,12 @@ function selectTaskRoute(route: TextRoute, budget: ModelCallReservationContext):
   const savedRoleOverride = preferences.roleOverride;
   const task = savedRoleOverride && savedRoleOverride.role === budget.reservation.role
     ? savedRoleOverride.task : defaultTask;
-  const primary = routeForChoice(preferences.tasks[task].primary, route, task, defaultTask, false);
-  if (!primary) throw new ModelNotConfiguredError();
+  const primaryChoice = preferences.tasks[task]?.primary;
+  if (!primaryChoice) throw new ModelNotConfiguredError("model_not_selected");
+  const primary = routeForChoice(primaryChoice, route, task, defaultTask, false, budget.db);
+  if (!primary) throw new ModelNotConfiguredError("model_not_selected");
   const fallbackChoice = preferences.tasks[task].fallback;
-  const fallback = fallbackChoice ? routeForChoice(fallbackChoice, route, task, defaultTask, true) : undefined;
+  const fallback = fallbackChoice ? routeForChoice(fallbackChoice, route, task, defaultTask, true, budget.db) : undefined;
   return { task, primary, ...(fallback ? { fallback } : {}) };
 }
 
@@ -104,11 +115,28 @@ function routeForChoice(
   task: ModelTask,
   defaultTask: ModelTask,
   optional: boolean,
+  db: DatabaseSync,
 ): TextRoute | undefined {
   const provider = choice.provider as ProviderId;
   const currentByok = current as TextRoute & {
     provider: ByokProvider; apiKey: string; connections?: Partial<Record<ByokProvider, string>>;
   };
+  if (provider === "custom") {
+    const custom = currentByok.custom ?? storedCustomRoute(current.learnerId, db);
+    const key = currentByok.connections?.custom ??
+      (currentByok.provider === "custom" ? currentByok.apiKey : undefined);
+    if ((task !== "writing" && task !== "practice") || !custom?.baseUrl ||
+      !custom.models.includes(choice.model)) {
+      if (optional) return undefined;
+      throw new ModelNotConfiguredError("model_not_selected");
+    }
+    if (!key) {
+      if (optional) return undefined;
+      throw new ModelNotConfiguredError("missing_key");
+    }
+    return resolveByokTextRoute(provider, choice.model, current.tier, key,
+      currentByok.connections, currentByok.learnerId, custom);
+  }
   const descriptor = getProviderDescriptor(provider);
   const model = getModelDescriptor(provider, choice.model);
   const catalogTask = catalogTaskFor(task);
@@ -116,15 +144,23 @@ function routeForChoice(
   if (!descriptor?.enabled || !descriptor.verified || !descriptor.baseUrl || !model?.verified ||
     !model.tasks.includes(catalogTask) || (defaultTask === "writing" && !model.tasks.includes(defaultCatalogTask))) {
     if (optional) return undefined;
-    throw new ModelNotConfiguredError();
+    throw new ModelNotConfiguredError("model_not_selected");
   }
   const key = currentByok.connections?.[provider] ?? (currentByok.provider === provider ? currentByok.apiKey : undefined);
   if (!key) {
     if (optional) return undefined;
-    throw new ModelNotConfiguredError();
+    throw new ModelNotConfiguredError("missing_key");
   }
   return resolveByokTextRoute(provider as ByokProvider, choice.model, current.tier, key,
     currentByok.connections, current.learnerId);
+}
+
+function storedCustomRoute(learnerId: string | undefined, db: DatabaseSync) {
+  if (!learnerId) return undefined;
+  const stored = listStoredKeys(learnerId, { db }).find((item) => item.provider === "custom");
+  const baseUrl = stored?.address ? validateCustomAddress(stored.address) : null;
+  if (!stored || !baseUrl || baseUrl !== stored.address) return undefined;
+  return { baseUrl, models: stored.models };
 }
 
 function catalogTaskFor(task: ModelTask): "Dictation" | "Writing" | "Practice" {
@@ -167,11 +203,24 @@ export function transcribeWithAccess(
         apiKey: candidate.apiKey,
         baseUrl: access.apiKey ? getProviderDescriptor("meta")?.baseUrl : undefined,
       })
-      : openRouterTranscribe({ ...input, model: candidate.model }, candidate.apiKey, config));
+      : candidate.provider === "openrouter"
+        ? openRouterTranscribe({ ...input, model: candidate.model }, candidate.apiKey, config)
+        : candidate.provider === "groq"
+          ? openAiCompatibleTranscribe({ ...input, model: candidate.model }, {
+            apiKey: candidate.apiKey,
+            baseUrl: getProviderDescriptor("groq")!.baseUrl!,
+            config,
+          })
+          : candidate.provider === "soniox"
+            ? sonioxTranscribe({ ...input, model: candidate.model }, { apiKey: candidate.apiKey, config })
+            : candidate.provider === "vercel"
+              ? vercelTranscribe({ ...input, model: candidate.model }, { apiKey: candidate.apiKey, config })
+              : Promise.reject(new ModelNotConfiguredError("model_not_selected")));
     return { ...result, answeredBy: { provider: candidate.provider, model: candidate.model } };
   };
   return invoke(primary, "primary").catch((error: unknown) => {
-    if (!(error instanceof ModelQuotaError) || !fallback || budget.reservation.fundingSource !== "byok") throw error;
+    if (!(error instanceof ModelQuotaError || error instanceof ModelUnavailableError) ||
+      !fallback || budget.reservation.fundingSource !== "byok") throw error;
     return invoke(fallback, "fallback");
   });
 }
@@ -191,7 +240,7 @@ function selectSpeechRoute(
   }
   const preferences = readModelPreferences(access.learnerId, budget.db);
   const choice = selectSpeechChoice(preferences.tasks[task].primary, access, false);
-  if (!choice) throw new ModelNotConfiguredError();
+  if (!choice) throw new ModelNotConfiguredError("model_not_selected");
   return choice;
 }
 
@@ -200,20 +249,24 @@ function selectSpeechChoice(
   access: ProviderAccess,
   optional: boolean,
 ): SpeechRoute | undefined {
-  if (!choice || (choice.provider !== "meta" && choice.provider !== "openrouter")) {
+  if (!choice) {
     if (optional) return undefined;
-    throw new ModelNotConfiguredError();
+    throw new ModelNotConfiguredError("model_not_selected");
   }
-  const provider = choice.provider as "meta" | "openrouter";
+  const provider = choice.provider;
   const descriptor = getProviderDescriptor(provider);
   const model = getModelDescriptor(provider, choice.model);
   const apiKey = access.apiKey && access.provider === provider
     ? access.apiKey
     : access.connections?.[provider];
   if (!descriptor?.enabled || !descriptor.verified || !descriptor.baseUrl || !model?.verified ||
-    !model.tasks.includes("Dictation") || !apiKey) {
+    !model.tasks.includes("Dictation")) {
     if (optional) return undefined;
-    throw new ModelNotConfiguredError();
+    throw new ModelNotConfiguredError("model_not_selected");
+  }
+  if (!apiKey) {
+    if (optional) return undefined;
+    throw new ModelNotConfiguredError("missing_key");
   }
   return { provider, model: choice.model, apiKey };
 }

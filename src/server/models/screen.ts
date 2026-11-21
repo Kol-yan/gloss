@@ -1,80 +1,69 @@
-// What the settings screen shows and accepts. Facts come from the catalog; this
-// file adds the screen's own words and decides which providers and models
-// are offered. No call to a provider happens here.
+// The settings view combines catalog choices with this learner's saved keys.
+// No call to a provider happens here.
 import type { DatabaseSync } from "node:sqlite";
 import type {
   AiChoice, AiGroup, AiModelView, AiProviderView, AiSettingsView, AiTask, AiUsageView,
 } from "@/shared/ai-settings";
 import { getDb } from "../db";
 import { readDailyModelUsage } from "../usage/counter";
-import { MODEL_CATALOG, PROVIDER_CATALOG, type ModelDescriptor } from "./catalog";
+import { getModelScreenInfo, MODEL_CATALOG, PROVIDER_CATALOG } from "./catalog";
 import { listStoredKeys, type KeyStoreOptions, type StoredKeyInfo } from "./key-store";
-import { SCREEN_MODELS, SCREEN_PROVIDERS } from "./screen-providers";
+import { SCREEN_PROVIDERS } from "./screen-providers";
 import {
   defaultModelPreferences, hasSavedModelPreferences, MODEL_TASKS, readModelPreferences, saveModelPreferences,
   type LearnerModelPreferences,
 } from "./settings";
 
 export const CUSTOM_PROVIDER = "custom";
-const CATALOG_TASK: Record<AiTask, ModelDescriptor["tasks"][number]> = {
+const CATALOG_TASK = {
   dictation: "Dictation", writing: "Writing", practice: "Practice",
-};
-
-// The owner's recommendations from the approved picture. One place to change.
-export const RECOMMENDED_MODELS: Readonly<Record<string, string>> = {
-  "writing:groq:openai/gpt-oss-120b": "Fast and cheap",
-  "practice:groq:openai/gpt-oss-120b": "Good quality",
-};
-
-const MODEL_NAMES: Record<string, string> = {
-  "openai/gpt-oss-20b": "GPT-OSS 20B",
-  "openai/gpt-oss-120b": "GPT-OSS 120B",
-  "meta/muse-spark-1.3": "Muse Spark 1.3",
-  "muse-spark-1.3": "Muse Spark 1.3",
-  "muse-ember-1.0": "Muse Ember 1.0",
-  "meta/muse-voice-transcribe-1.0": "Muse Voice Transcribe",
-  "muse-voice-transcribe-1.0": "Muse Voice Transcribe",
-  "gemini-3.8-flash": "Gemini 3.8 Flash",
-  "gemini-4-hydrogen": "Gemini 4 Hydrogen",
-};
+} as const satisfies Record<AiTask, (typeof MODEL_CATALOG)[number]["tasks"][number]>;
 
 export function providerName(provider: string): string {
-  return SCREEN_PROVIDERS.find((item) => item.id === provider)?.name ??
-    PROVIDER_CATALOG.find((item) => item.id === provider)?.name ??
+  return PROVIDER_CATALOG.find((item) => item.id === provider)?.name ??
     (provider === CUSTOM_PROVIDER ? "OpenAI-compatible" : provider);
 }
 
-// What the person can choose for a task: the models of every provider whose
-// key is added, in the order the picture shows them.
+// What the person can choose for a task: verified catalog models whose
+// provider key is saved for this learner.
 function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[]): AiModelView[] {
   const added = new Set(stored.map((key) => key.provider));
   const catalogTask = CATALOG_TASK[task];
-  const offered = new Set(SCREEN_PROVIDERS.map((provider) => provider.id));
-  const view = (provider: string, model: string, name: string, extra: Partial<AiModelView> = {}): AiModelView => {
-    const phrase = RECOMMENDED_MODELS[`${task}:${provider}:${model}`];
-    return {
-      provider, providerName: providerName(provider), model, name,
-      recommended: phrase !== undefined, phrase: phrase ?? "", tooltip: "", mode: null, preview: false, ...extra,
-    };
-  };
-  const screen = (dictation: boolean) => SCREEN_MODELS
-    .filter((item) => item.task === task && (item.task === "dictation") === dictation && added.has(item.provider))
-    .map((item) => view(item.provider, item.model, item.name, {
-      recommended: item.recommended || RECOMMENDED_MODELS[`${task}:${item.provider}:${item.model}`] !== undefined,
-      phrase: item.phrase || RECOMMENDED_MODELS[`${task}:${item.provider}:${item.model}`] || "",
-      preview: item.preview, mode: item.mode,
-    }));
-  const catalog = MODEL_CATALOG
-    .filter((item) => item.verified && item.tasks.includes(catalogTask) && offered.has(item.provider) &&
-      added.has(item.provider))
-    .map((item) => view(item.provider, item.model, MODEL_NAMES[item.model] ?? item.model, {
-      tooltip: item.tooltip,
-      mode: task === "dictation" ? (item.features.includes("live") ? "Live" : "After you stop") : null,
-    }));
-  const custom = task === "dictation" ? [] : stored
+  const catalogModels = MODEL_CATALOG
+    .filter((item) => {
+      const provider = PROVIDER_CATALOG.find((candidate) => candidate.id === item.provider);
+      return item.verified && item.tasks.includes(catalogTask) && added.has(item.provider) &&
+        provider?.verified && provider.enabled;
+    })
+    .map((item): AiModelView => {
+      const info = getModelScreenInfo(item.provider, item.model);
+      const phrase = info.recommendations?.[catalogTask] ?? "";
+      return {
+        provider: item.provider,
+        providerName: providerName(item.provider),
+        model: item.model,
+        name: info.name,
+        recommended: item.recommended || phrase !== "",
+        phrase,
+        tooltip: item.tooltip,
+        mode: task === "dictation" ? (item.features.includes("live") ? "Live" : "After you stop") : null,
+        preview: info.preview ?? false,
+      };
+    });
+  const customModels = task === "dictation" ? [] : stored
     .filter((key) => key.provider === CUSTOM_PROVIDER)
-    .flatMap((key) => key.models.map((id) => view(CUSTOM_PROVIDER, id, id, { providerName: key.label || "OpenAI-compatible" })));
-  const rows = [...screen(true), ...catalog, ...screen(false), ...custom];
+    .flatMap((key) => key.models.map((model): AiModelView => ({
+      provider: CUSTOM_PROVIDER,
+      providerName: key.label || "OpenAI-compatible",
+      model,
+      name: model,
+      recommended: false,
+      phrase: "",
+      tooltip: "",
+      mode: null,
+      preview: false,
+    })));
+  const rows = cataloguedOrder([...catalogModels, ...customModels]);
   const rank = (row: AiModelView) => row.recommended ? 0 : 1;
   const place = (row: AiModelView) => {
     const at = SCREEN_PROVIDERS.findIndex((item) => item.id === row.provider);
@@ -83,6 +72,18 @@ function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[]): AiModelView[
   return rows.map((row, index) => ({ row, index }))
     .sort((x, y) => rank(x.row) - rank(y.row) || place(x.row) - place(y.row) || x.index - y.index)
     .map((entry) => entry.row);
+}
+
+function cataloguedOrder(rows: AiModelView[]): AiModelView[] {
+  return rows.sort((left, right) => {
+    const rank = (provider: string) => {
+      const index = PROVIDER_CATALOG.findIndex((item) => item.id === provider);
+      return index < 0 ? PROVIDER_CATALOG.length : index;
+    };
+    const leftRank = rank(left.provider);
+    const rightRank = rank(right.provider);
+    return leftRank - rightRank;
+  });
 }
 
 function providerViews(added: ReadonlySet<string>, custom: StoredKeyInfo | undefined): AiProviderView[] {
@@ -103,7 +104,7 @@ function providerViews(added: ReadonlySet<string>, custom: StoredKeyInfo | undef
     group: "Text",
     recommended: false,
     phrase: "Your own address",
-    tooltip: "Any service that speaks the OpenAI API. You choose its address and name.",
+    tooltip: "Your own address. Model selection is not available yet.",
     keyAdded: Boolean(custom),
     more: true,
     keyPage: "",

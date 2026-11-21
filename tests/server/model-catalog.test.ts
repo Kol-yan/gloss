@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  CATALOG_VERIFIED_AT,
   getModelDescriptor,
   getProviderDescriptor,
   MODEL_CATALOG,
@@ -9,8 +8,9 @@ import {
   type ProviderDescriptor,
 } from "@/server/models/catalog";
 
-// baseUrl is optional, so it is checked separately from the required fields.
+// baseUrl and keyTestUrl are optional, so they are checked separately from required fields.
 const PROVIDER_FIELDS = [
+  "acceptsReasoningEffort",
   "badge",
   "enabled",
   "group",
@@ -18,6 +18,7 @@ const PROVIDER_FIELDS = [
   "name",
   "protocol",
   "recommended",
+  "screen",
   "sourceUrl",
   "usageFormat",
   "verified",
@@ -61,13 +62,20 @@ function modelFor(provider: string, model: string): ModelDescriptor {
 describe("provider descriptors", () => {
   it("describes each provider with exactly the fields the catalog defines", () => {
     for (const provider of PROVIDER_CATALOG) {
-      const fields = Object.keys(provider).filter((key) => key !== "baseUrl");
+      const fields = Object.keys(provider).filter((key) => key !== "baseUrl" && key !== "keyTestUrl");
       expect(fields.sort()).toEqual(PROVIDER_FIELDS);
     }
   });
 
-  it("groups the live-speech provider under Dictation and text-first providers under Text", () => {
-    expect(providerById("meta").group).toBe("Dictation");
+  it("uses Mistral's documented models endpoint for key checks", () => {
+    expect(providerById("mistral")).toMatchObject({
+      baseUrl: "https://api.mistral.ai/openai/v1",
+      keyTestUrl: "https://api.mistral.ai/v1/models",
+    });
+  });
+
+  it("groups providers that serve speech and text once under Text", () => {
+    expect(providerById("meta").group).toBe("Text");
     expect(providerById("groq").group).toBe("Text");
     expect(providerById("openrouter").group).toBe("Text");
   });
@@ -123,11 +131,11 @@ describe("Gemini-compatible descriptor", () => {
     expect(gemini.usageFormat).toBe("unknown");
   });
 
-  it("offers only the verified practice models and leaves quality recommendations empty", () => {
+  it("offers verified Gemini models for both text tasks and leaves quality recommendations empty", () => {
     expect(MODEL_CATALOG.filter((model) => model.provider === "gemini-compatible").map((model) => model.model))
       .toEqual(["gemini-3.8-flash", "gemini-4-hydrogen"]);
     for (const model of MODEL_CATALOG.filter((item) => item.provider === "gemini-compatible")) {
-      expect(model.tasks).toEqual(["Practice"]);
+      expect(model.tasks).toEqual(["Writing", "Practice"]);
       expect(model.recommended).toBe(false);
       expect(model.badge).toBe("");
     }
@@ -142,7 +150,7 @@ describe("catalog lookups", () => {
 
   it("finds a model by provider and model id, and reports an unknown pair as absent", () => {
     expect(getModelDescriptor("groq", "openai/gpt-oss-120b")?.tasks).toEqual(["Writing", "Practice"]);
-    expect(getModelDescriptor("openrouter", "meta/muse-spark-1.3")?.tasks).toEqual(["Practice"]);
+    expect(getModelDescriptor("openrouter", "meta/muse-spark-1.3")?.tasks).toEqual(["Writing", "Practice"]);
     expect(getModelDescriptor("meta", "muse-voice-transcribe-1.0")?.tasks).toEqual(["Dictation"]);
     expect(getModelDescriptor("groq", "muse-spark-1.3")).toBeUndefined();
   });
@@ -168,10 +176,18 @@ describe("model entries", () => {
   it("dates and sources every verified model, and only verified models carry tooltip text", () => {
     for (const model of MODEL_CATALOG) {
       expect(model.verified).toBe(true);
-      expect(model.verifiedAt).toBe(CATALOG_VERIFIED_AT);
+      expect(model.verifiedAt).toMatch(/^2026-11-\d{2}$/);
       expect(model.sourceUrl).toMatch(/^https:\/\//);
       expect(model.tooltip).not.toBe("");
       expect(providerById(model.provider).verified).toBe(true);
+    }
+    for (const pair of [
+      ["groq", "whisper-large-v3-turbo"],
+      ["groq", "whisper-large-v3"],
+      ["soniox", "stt-async-v6"],
+      ["vercel", "microsoft/mai-transcribe-2"],
+    ]) {
+      expect(modelFor(pair[0], pair[1]).verifiedAt).toBe("2026-11-20");
     }
   });
 
