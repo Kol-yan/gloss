@@ -938,7 +938,7 @@ mod production_path_tests {
     /// and the keys are format-only placeholders (the mock sends nothing, and
     /// the base URL is unreachable on purpose). No real keys, no live models.
     fn mock_model_environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-        let placeholder_key = ["sk", "or", "v1", "e2e-placeholder-key"].join("-");
+        let hosted_placeholder = ["sk", "or", "v1", "hosted-placeholder-key"].join("-");
         [
             ("GLOSSY_MODEL_MOCK", "true"),
             ("GLOSSY_MODEL_MOCK_FAULT", "none"),
@@ -948,7 +948,7 @@ mod production_path_tests {
             ("DAILY_BUDGET_USD", "5"),
             ("META_API_KEY", "e2e-placeholder"),
             ("META_API_BASE_URL", "http://127.0.0.1:9/v1"),
-            ("OPENROUTER_API_KEY", placeholder_key.as_str()),
+            ("OPENROUTER_API_KEY", hosted_placeholder.as_str()),
             ("NEXT_TELEMETRY_DISABLED", "1"),
         ]
         .iter()
@@ -1000,6 +1000,21 @@ mod production_path_tests {
         let cookie = session_cookie(&session);
         let learner: serde_json::Value = json_body(&session);
         assert!(learner.get("learner").is_some() || learner.get("id").is_some(), "a learner: {learner}");
+
+        let placeholder_key = ["sk", "or", "v1", "e2e-placeholder-key"].join("-");
+        let key_body = format!(r#"{{"key":"{placeholder_key}"}}"#);
+        let key = raw_request(
+            &origin,
+            "PUT",
+            "/api/ai-settings/keys/openrouter",
+            &[
+                ("Origin", &origin_header(&origin)),
+                ("Cookie", cookie.as_str()),
+                ("Content-Type", "application/json"),
+            ],
+            Some(key_body.as_bytes()),
+        );
+        assert_eq!(key.status, 200, "mock provider key: {}", String::from_utf8_lossy(&key.body));
 
         // The real practice page renders for that learner once onboarding is
         // done. The onboarding HTTP flow below mirrors tests/e2e/fixtures.ts

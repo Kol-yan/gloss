@@ -21,28 +21,36 @@ import {
   UnauthorizedError,
 } from "../errors";
 import { newId } from "../ids";
-import { fundingSource } from "../models/access";
+import { fundingSource, liveDictationSelection } from "../models/access";
 import { errorResponse } from "../http";
+import { isProviderKeyRejected } from "../models/speech-stream-provider";
 import {
   MAX_STREAM_TRANSCRIPT_BYTES,
   metaRealtimeSpeechProvider,
   type MetaRealtimeSocketFactory,
 } from "../models/meta-realtime-asr";
+import { sonioxRealtimeSpeechProvider } from "../models/soniox-realtime-asr";
+import { vercelRealtimeSpeechProvider } from "../models/vercel-realtime-asr";
 import type {
+  SpeechStreamFundingSource,
   SpeechStreamProviderConnection,
   SpeechStreamProviderEvent,
+  SpeechStreamProviderOpenInput,
+  SpeechStreamProviderSelection,
 } from "../models/speech-stream-provider";
+import type { SpeechStreamProviderSocketFactory } from "../models/speech-stream-provider";
 import { asrCostMicros } from "../models/prices";
-import type {
-  SpeechStreamAudioEncoding,
-  SpeechStreamAudioResponse,
-  SpeechStreamControlResponse,
-  SpeechStreamErrorCode,
-  SpeechStreamEvent,
-  SpeechStreamEventsResponse,
-  SpeechStreamStartRequest,
-  SpeechStreamStartResponse,
-  SpeechStreamStopRequest,
+import {
+  modelSetupErrorMessage,
+  type SpeechStreamAudioEncoding,
+  type SpeechStreamAudioResponse,
+  type SpeechStreamControlResponse,
+  type SpeechStreamErrorCode,
+  type SpeechStreamEvent,
+  type SpeechStreamEventsResponse,
+  type SpeechStreamStartRequest,
+  type SpeechStreamStartResponse,
+  type SpeechStreamStopRequest,
 } from "@/shared/contracts";
 
 const REGISTRY_KEY = Symbol.for("gloss.speech.stream.registry.v1");
@@ -73,6 +81,7 @@ const ERROR_MESSAGES: Record<SpeechStreamErrorCode, string> = {
   invalid_sequence: "Audio arrived out of order. Please stop and try again.",
   duration_limit: "This dictation reached its time limit.",
   audio_incomplete: "Some audio did not reach the server. Please try again.",
+  provider_key_rejected: modelSetupErrorMessage("provider_key_rejected")!,
   provider_unavailable: "Live dictation is not available right now. Please try again.",
   session_expired: "Your session ended. Sign in again to continue dictation.",
   internal: "Dictation could not continue. Please try again.",
@@ -84,6 +93,9 @@ interface StreamState {
   sessionId: string;
   recordingId: string;
   learnerId: string;
+  fundingSource: SpeechStreamFundingSource;
+  provider: SpeechStreamProviderSelection["provider"];
+  model: string;
   sessionFingerprint: string;
   db: DatabaseSync;
   config: AppConfig;
@@ -97,6 +109,7 @@ interface StreamState {
   reservations: Array<{ id: string; status: string; maxCostMicros: number }>;
   inFlightAudio: boolean;
   status: StreamStatus;
+  failureCode: SpeechStreamErrorCode | null;
   connection: SpeechStreamProviderConnection | null;
   stopLastSequence: number | null;
   stopResolver: (() => void) | null;
@@ -126,6 +139,11 @@ interface StreamRegistry {
   byId: Map<string, StreamState>;
   byRecording: Map<string, string>;
   createSocket?: MetaRealtimeSocketFactory;
+  openProvider?: (
+    selection: SpeechStreamProviderSelection,
+    input: SpeechStreamProviderOpenInput,
+    options: { createSocket?: SpeechStreamProviderSocketFactory; mock?: boolean },
+  ) => Promise<SpeechStreamProviderConnection>;
   monotonicNow: () => number;
   cleanFinal?: (
     learnerId: string,
@@ -205,13 +223,17 @@ export async function startSpeechStream(
   const db = getDb();
   const config = getConfig();
   const now = new Date();
-  if (fundingSource(learner.id, db) === "byok") {
-    throw new SpeechStreamHttpError("batch_transcription_required", 409);
-  }
-  if (!config.meta.apiKey && !config.modelMock) throw new AiDisabledError();
+  const learnerFunding = fundingSource(learner.id, db);
+  if (learnerFunding === "hosted" && !config.meta.apiKey && !config.modelMock) throw new AiDisabledError();
   const budget = getBudgetStatus({ db, now, config });
   if (!budget.switchOn) throw new AiDisabledError();
-  if (budget.expired) throw new BudgetExhaustedError();
+  if (learnerFunding === "hosted" && budget.expired) throw new BudgetExhaustedError();
+
+  const selection: SpeechStreamProviderSelection = learnerFunding === "hosted"
+    ? { provider: "meta", model: SPEECH_STREAM_MODEL, credential: config.meta.apiKey ?? "" }
+    : liveDictationSelection(learner.id, db) ?? (() => {
+      throw new SpeechStreamHttpError("batch_transcription_required", 409);
+    })();
 
   const quota = getQuotaUsage(learner, { db, now, config }).asrSeconds;
   const remaining = Math.max(0, quota.limit - quota.used);
@@ -222,20 +244,28 @@ export async function startSpeechStream(
   const sessionId = newId();
   const startedMono = registry.monotonicNow();
   const initialUnits = Math.min(RESERVATION_CHUNK_SECONDS, maxDurationSeconds);
+  const initialMaxCostMicros = learnerFunding === "hosted"
+    ? asrCostMicros(selection.model, initialUnits)
+    : 0;
   const reservation = reserve({
     learnerId: learner.id,
     kind: "asrSeconds",
     role: SPEECH_STREAM_ROLE,
     requestId: streamRequestId(sessionId, 0),
     units: initialUnits,
-    maxCostMicros: asrCostMicros(SPEECH_STREAM_MODEL, initialUnits),
+    maxCostMicros: initialMaxCostMicros,
   }, { db, now, config });
-  const claim = claimSpeechStreamDispatch(reservation, sessionId, { db, config, now });
+  const claim = claimSpeechStreamDispatch(reservation, sessionId, {
+    db, config, now, provider: selection.provider, model: selection.model,
+  });
 
   const state: StreamState = {
     sessionId,
     recordingId: input.recordingId,
     learnerId: learner.id,
+    fundingSource: learnerFunding,
+    provider: selection.provider,
+    model: selection.model,
     sessionFingerprint: fingerprint,
     db,
     config,
@@ -249,6 +279,7 @@ export async function startSpeechStream(
     reservations: [{ id: reservation.id, status: reservation.status, maxCostMicros: reservation.maxCostMicros }],
     inFlightAudio: false,
     status: "starting",
+    failureCode: null,
     connection: null,
     stopLastSequence: null,
     stopResolver: null,
@@ -276,24 +307,31 @@ export async function startSpeechStream(
   startAuthMonitor(state);
 
   try {
-    const connection = await metaRealtimeSpeechProvider.open({
+    const providerInput: SpeechStreamProviderOpenInput = {
+      provider: selection.provider,
+      model: selection.model,
+      fundingSource: learnerFunding,
       sessionId,
       learnerId: learner.id,
-      credential: config.meta.apiKey ?? "",
+      credential: selection.credential,
       audioEncoding: input.audioEncoding,
       initialClaim: claim,
       beforeAudioSend: () => assertStreamCanContinue(state),
       onEvent: (event) => queueProviderEvent(state, event),
-    }, {
-      ...(registry.createSocket ? { createSocket: registry.createSocket } : {}),
-      mock: config.modelMock,
-    });
+    };
+    const providerOptions = {
+      ...(selection.provider === "meta" && registry.createSocket ? { createSocket: registry.createSocket } : {}),
+      ...(selection.provider === "meta" && config.modelMock ? { mock: true } : {}),
+    };
+    const connection = registry.openProvider && learnerFunding === "byok"
+      ? await registry.openProvider(selection, providerInput, providerOptions)
+      : await openSpeechProvider(selection, providerInput, providerOptions);
     state.connection = connection;
     state.startedMono = registry.monotonicNow();
     state.lastActivityMono = state.startedMono;
     await drainProviderEvents(state);
     if (state.status === "error" || state.status === "cancelled") {
-      throw new SpeechStreamHttpError("provider_unavailable", 503);
+      throw new SpeechStreamHttpError(state.failureCode ?? "provider_unavailable", 503);
     }
     state.status = "ready";
     appendEvent(state, {
@@ -304,12 +342,13 @@ export async function startSpeechStream(
     });
     scheduleActiveTimers(state);
     return startResponse(state);
-  } catch {
+  } catch (error) {
     markReservationsUnknown(state);
     stopTimers(state);
     state.connection?.close();
     removeState(registry, state);
-    throw new SpeechStreamHttpError("provider_unavailable", 503);
+    const code = state.failureCode ?? (isProviderKeyRejected(error) ? "provider_key_rejected" : "provider_unavailable");
+    throw new SpeechStreamHttpError(code, 503);
   }
 }
 
@@ -522,11 +561,13 @@ export function peekSpeechEvidence(
 
 export function installSpeechStreamTestRuntime(options: {
   createSocket?: MetaRealtimeSocketFactory;
+  openProvider?: StreamRegistry["openProvider"];
   monotonicNow?: () => number;
   cleanFinal?: StreamRegistry["cleanFinal"];
 }): void {
   const registry = getRegistry();
   registry.createSocket = options.createSocket;
+  registry.openProvider = options.openProvider;
   registry.monotonicNow = options.monotonicNow ?? (() => performance.now());
   registry.cleanFinal = options.cleanFinal;
 }
@@ -542,6 +583,7 @@ export function resetSpeechStreamRegistry(): void {
   registry.byId.clear();
   registry.byRecording.clear();
   registry.createSocket = undefined;
+  registry.openProvider = undefined;
   registry.cleanFinal = undefined;
   registry.monotonicNow = () => performance.now();
 }
@@ -579,12 +621,14 @@ async function ensureAudioCoverage(state: StreamState, projectedSeconds: number)
       role: SPEECH_STREAM_ROLE,
       requestId: streamRequestId(state.sessionId, blockIndex),
       units,
-      maxCostMicros: asrCostMicros(SPEECH_STREAM_MODEL, units),
+      maxCostMicros: state.fundingSource === "hosted" ? asrCostMicros(state.model, units) : 0,
     }, { db: state.db, now, config: state.config });
     const claim = claimSpeechStreamDispatch(reservation, state.sessionId, {
       db: state.db,
       config: state.config,
       now,
+      provider: state.provider,
+      model: state.model,
     });
     if (!state.connection) throw new Error("Speech provider is unavailable");
     state.connection.extendCoverage(claim);
@@ -603,15 +647,27 @@ function assertStreamCanContinue(state: StreamState): void {
     void failStream(state, "ai_disabled", true);
     throw new SpeechStreamHttpError("ai_disabled", 503);
   }
-  if (fundingSource(state.learnerId, state.db) !== "hosted") {
+  if (fundingSource(state.learnerId, state.db) !== state.fundingSource) {
     void failStream(state, "batch_transcription_required", true);
     throw new SpeechStreamHttpError("batch_transcription_required", 409);
   }
-  const status = getBudgetStatus({ db: state.db, now: new Date(), config: state.config });
-  if (status.expired) {
-    void failStream(state, "budget_exhausted", true);
-    throw new SpeechStreamHttpError("budget_exhausted", 503);
+  if (state.fundingSource === "hosted") {
+    const status = getBudgetStatus({ db: state.db, now: new Date(), config: state.config });
+    if (status.expired) {
+      void failStream(state, "budget_exhausted", true);
+      throw new SpeechStreamHttpError("budget_exhausted", 503);
+    }
   }
+}
+
+async function openSpeechProvider(
+  selection: SpeechStreamProviderSelection,
+  input: SpeechStreamProviderOpenInput,
+  options: { createSocket?: SpeechStreamProviderSocketFactory; mock?: boolean },
+): Promise<SpeechStreamProviderConnection> {
+  if (selection.provider === "meta") return metaRealtimeSpeechProvider.open(input, options);
+  if (selection.provider === "soniox") return sonioxRealtimeSpeechProvider.open(input, options);
+  return vercelRealtimeSpeechProvider.open(input, options);
 }
 
 function queueProviderEvent(state: StreamState, event: SpeechStreamProviderEvent): void {
@@ -633,7 +689,17 @@ function queueProviderEvent(state: StreamState, event: SpeechStreamProviderEvent
       state.providerQueue = state.providerQueue.filter((item) => item.type !== "transcript" || item.final);
     }
   }
-  if (event.type === "failure" && state.providerQueue.some((item) => item.type === "failure")) return;
+  if (event.type === "failure") {
+    const priorFailureIndex = state.providerQueue.findIndex((item) => item.type === "failure");
+    if (priorFailureIndex >= 0) {
+      const priorFailure = state.providerQueue[priorFailureIndex];
+      if (priorFailure?.type === "failure" && event.reason === "provider_key_rejected" &&
+        priorFailure.reason !== "provider_key_rejected") {
+        state.providerQueue[priorFailureIndex] = event;
+      }
+      return;
+    }
+  }
   if (state.providerQueue.length >= MAX_PENDING_PROVIDER_EVENTS) {
     void failStream(state, "provider_unavailable");
     return;
@@ -666,7 +732,7 @@ async function drainProviderEvents(state: StreamState): Promise<void> {
 async function handleProviderEvent(state: StreamState, event: SpeechStreamProviderEvent): Promise<void> {
   if (state.status === "cancelled" || state.status === "error") return;
   if (event.type === "failure") {
-    await failStream(state, "provider_unavailable");
+    await failStream(state, event.reason ?? "provider_unavailable");
     return;
   }
   if (event.type === "closed") {
@@ -807,6 +873,7 @@ async function failStream(
     return;
   }
   state.status = "error";
+  state.failureCode = code;
   state.evidenceText = null;
   stopActiveTimers(state);
   state.connection?.close();

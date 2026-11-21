@@ -5,6 +5,7 @@ import { immediate } from "../db";
 import type { AppConfig } from "../config";
 import { AiDisabledError, BudgetExhaustedError, ConflictError, UnauthorizedError } from "../errors";
 import { asrCostMicros } from "../models/prices";
+import type { SpeechStreamFundingSource, SpeechStreamProviderId } from "../models/speech-stream-provider";
 
 export const SPEECH_STREAM_ROLE = "dictation_stream_asr";
 export const SPEECH_STREAM_MODEL = "muse-voice-transcribe-1.0";
@@ -15,6 +16,9 @@ export interface SpeechStreamDispatchClaim {
   readonly streamId: string;
   readonly audioSeconds: number;
   readonly maxCostMicros: number;
+  readonly fundingSource: SpeechStreamFundingSource;
+  readonly provider: SpeechStreamProviderId;
+  readonly model: string;
 }
 
 const issuedClaims = new WeakSet<object>();
@@ -25,31 +29,50 @@ const issuedClaims = new WeakSet<object>();
 export function claimSpeechStreamDispatch(
   reservation: Reservation,
   streamId: string,
-  deps: { db: DatabaseSync; config: AppConfig; now: Date },
+  deps: {
+    db: DatabaseSync;
+    config: AppConfig;
+    now: Date;
+    provider?: SpeechStreamProviderId;
+    model?: string;
+  },
 ): SpeechStreamDispatchClaim {
   if (deps.db.isTransaction || !streamId) throw new ConflictError();
+
+  const provider = deps.provider ?? "meta";
+  const model = deps.model ?? SPEECH_STREAM_MODEL;
+  const fundingSource = reservation.fundingSource;
+  const hostedRoute = fundingSource === "hosted" && provider === "meta" && model === SPEECH_STREAM_MODEL &&
+    reservation.maxCostMicros === asrCostMicros(SPEECH_STREAM_MODEL, reservation.units);
+  const byokRoute = fundingSource === "byok" && reservation.maxCostMicros === 0 && (
+    (provider === "soniox" && model === "stt-rt-v6") ||
+    (provider === "vercel" && model === "microsoft/mai-transcribe-2-streaming")
+  );
+  if (!hostedRoute && !byokRoute) throw new ConflictError();
 
   const claim = immediate((tx) => {
     const row = tx.prepare("SELECT * FROM usage_reservations WHERE id = ?").get(reservation.id);
     if (!row || String(row.learner_id) !== reservation.learnerId ||
       String(row.kind) !== "asrSeconds" || String(row.role) !== SPEECH_STREAM_ROLE ||
-      String(row.funding_source) !== "hosted" || reservation.fundingSource !== "hosted" ||
+      String(row.funding_source) !== fundingSource ||
       !String(row.request_id).startsWith(`speech-stream:${streamId}:block:`) ||
       String(row.status) !== "reserved" || Number(row.units) !== reservation.units ||
       Number(row.max_cost_micros) !== reservation.maxCostMicros ||
-      Number(row.max_cost_micros) !== asrCostMicros(SPEECH_STREAM_MODEL, Number(row.units))) {
+      (fundingSource === "hosted" &&
+        Number(row.max_cost_micros) !== asrCostMicros(SPEECH_STREAM_MODEL, Number(row.units))) ||
+      (fundingSource === "byok" && Number(row.max_cost_micros) !== 0)) {
       throw new ConflictError();
     }
 
     const learner = tx.prepare(
       "SELECT funding_source FROM learners WHERE id = ? AND deleted_at IS NULL",
     ).get(reservation.learnerId);
-    if (!learner || learner.funding_source !== "hosted") throw new UnauthorizedError();
+    if (!learner || learner.funding_source !== fundingSource) throw new UnauthorizedError();
 
     const budget = getBudgetStatus({ db: tx, now: deps.now, config: deps.config });
     if (!budget.switchOn) throw new AiDisabledError();
-    if (budget.expired || budget.spentMicros > budget.ceilingMicros ||
-      budget.periodSpentMicros > budget.periodCeilingMicros || deps.now.getTime() >= readFundedUntilMs(deps.config)) {
+    if (fundingSource === "hosted" && (budget.expired || budget.spentMicros > budget.ceilingMicros ||
+      budget.periodSpentMicros > budget.periodCeilingMicros || deps.now.getTime() >= readFundedUntilMs(deps.config))) {
       throw new BudgetExhaustedError();
     }
 
@@ -64,6 +87,9 @@ export function claimSpeechStreamDispatch(
       streamId,
       audioSeconds: reservation.units,
       maxCostMicros: reservation.maxCostMicros,
+      fundingSource,
+      provider,
+      model,
     };
   }, deps.db);
 

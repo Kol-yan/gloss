@@ -204,24 +204,23 @@ describe("final dictation cleanup routing", () => {
       .toEqual({ role: "dictation_cleanup", status: "settled" });
   });
 
-  it("skips hosted cleanup when the configured model is Practice-only Spark", async () => {
+  it("runs hosted cleanup through Spark now that it supports Writing", async () => {
     const { learner } = login();
     const config = loadConfig({ ...ENV, OPENROUTER_FAST_MODEL: "meta/muse-spark-1.3" });
-    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const cleaned = await cleanDictationFinal(
-        learner.id,
-        "We do not ship today",
-        { provider: "meta" },
-        { config, db: db(), now: new Date() },
-      );
-      expect(cleaned).toBeNull();
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(db().prepare("SELECT role, status FROM usage_reservations WHERE learner_id = ?").get(learner.id))
-        .toEqual({ role: "dictation_cleanup", status: "settled" });
-    } finally {
-      warning.mockRestore();
-    }
+    fetchMock.mockResolvedValueOnce(chatReply({ text: "We do not ship today." }));
+
+    const cleaned = await cleanDictationFinal(
+      learner.id,
+      "We do not ship today",
+      { provider: "meta" },
+      { config, db: db(), now: new Date() },
+    );
+
+    expect(cleaned).toBe("We do not ship today.");
+    expect(sentBody().model).toBe("meta/muse-spark-1.3");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(db().prepare("SELECT role, status FROM usage_reservations WHERE learner_id = ?").get(learner.id))
+      .toEqual({ role: "dictation_cleanup", status: "settled" });
   });
 
   it("uses the selected Writing model for BYOK cleanup with no required price", async () => {

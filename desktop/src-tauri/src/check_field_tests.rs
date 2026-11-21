@@ -114,7 +114,7 @@ impl MockApi {
                     })
                     .to_string()
                 } else {
-                    assert!(request.starts_with("GET /api/me "));
+                    assert!(request.starts_with("GET /api/me "), "unexpected mock request: {request}");
                     serde_json::json!({
                         "learner": {"displayName": "Test"},
                         "accessMode": "hosted", "aiEnabled": true, "quotas": {}
@@ -130,6 +130,7 @@ impl MockApi {
 
     fn state(&self, platform: Arc<dyn Platform>) -> AppState {
         let mut state = AppState::new(crate::settings::SettingsStore::new(&self.directory));
+        state.engine_ready.store(true, Ordering::Release);
         state.settings.lock().unwrap().server_url = self.origin.clone();
         state.platform = platform;
         state.credentials.save(

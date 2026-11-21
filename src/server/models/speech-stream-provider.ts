@@ -1,9 +1,21 @@
 import type { SpeechStreamAudioEncoding } from "@/shared/contracts";
-import type { SpeechStreamDispatchClaim } from "../budget/speech-stream";
+import {
+  consumeSpeechStreamDispatchClaim,
+  type SpeechStreamDispatchClaim,
+} from "../budget/speech-stream";
+
+export type SpeechStreamProviderId = "meta" | "soniox" | "vercel";
+export type SpeechStreamFundingSource = "hosted" | "byok";
+
+export interface SpeechStreamProviderSelection {
+  provider: SpeechStreamProviderId;
+  model: string;
+  credential: string;
+}
 
 export type SpeechStreamProviderEvent =
   | { type: "transcript"; transcript: string; final: boolean }
-  | { type: "failure" }
+  | { type: "failure"; reason?: "provider_key_rejected" }
   | { type: "closed"; code: number };
 
 export interface SpeechStreamProviderConnection {
@@ -21,9 +33,18 @@ export interface SpeechStreamProviderSocket extends EventTarget {
   close(code?: number, reason?: string): void;
 }
 
-export type SpeechStreamProviderSocketFactory = (url: string) => SpeechStreamProviderSocket;
+export type SpeechStreamProviderSocketFactory = (url: string, protocols?: string[]) => SpeechStreamProviderSocket;
+
+export function isProviderKeyRejected(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const value = error as { status?: unknown; statusCode?: unknown };
+  return value.status === 401 || value.status === 403 || value.statusCode === 401 || value.statusCode === 403;
+}
 
 export interface SpeechStreamProviderOpenInput {
+  provider: SpeechStreamProviderId;
+  model: string;
+  fundingSource: SpeechStreamFundingSource;
   sessionId: string;
   learnerId: string;
   credential: string;
@@ -38,4 +59,18 @@ export interface SpeechStreamProvider {
     input: SpeechStreamProviderOpenInput,
     options?: { createSocket?: SpeechStreamProviderSocketFactory; mock?: boolean },
   ): Promise<SpeechStreamProviderConnection>;
+}
+
+export function consumeProviderDispatchClaim(
+  value: unknown,
+  expected: Pick<SpeechStreamProviderOpenInput,
+    "provider" | "model" | "fundingSource" | "sessionId" | "learnerId">,
+): SpeechStreamDispatchClaim {
+  const claim = consumeSpeechStreamDispatchClaim(value);
+  if (!claim || claim.streamId !== expected.sessionId || claim.learnerId !== expected.learnerId ||
+    claim.provider !== expected.provider || claim.model !== expected.model ||
+    claim.fundingSource !== expected.fundingSource) {
+    throw new Error("Speech stream dispatch claim is invalid or does not match the selected model");
+  }
+  return claim;
 }

@@ -1,7 +1,4 @@
-import {
-  consumeSpeechStreamDispatchClaim,
-  type SpeechStreamDispatchClaim,
-} from "../budget/speech-stream";
+import type { SpeechStreamDispatchClaim } from "../budget/speech-stream";
 import type { SpeechStreamAudioEncoding } from "@/shared/contracts";
 import type {
   SpeechStreamProvider,
@@ -10,7 +7,10 @@ import type {
   SpeechStreamProviderOpenInput,
   SpeechStreamProviderSocket,
   SpeechStreamProviderSocketFactory,
+  SpeechStreamFundingSource,
+  SpeechStreamProviderId,
 } from "./speech-stream-provider";
+import { consumeProviderDispatchClaim } from "./speech-stream-provider";
 
 export const META_REALTIME_MODEL = "muse-voice-transcribe-1.0";
 export const MAX_STREAM_TRANSCRIPT_BYTES = 256 * 1024;
@@ -32,6 +32,9 @@ export interface OpenMetaRealtimeInput {
   sessionId: string;
   learnerId: string;
   apiKey: string;
+  provider?: SpeechStreamProviderId;
+  model?: string;
+  fundingSource?: SpeechStreamFundingSource;
   audioEncoding: SpeechStreamAudioEncoding;
   initialClaim: SpeechStreamDispatchClaim;
   beforeAudioSend?(): void;
@@ -42,14 +45,16 @@ export async function openMetaRealtimeSession(
   input: OpenMetaRealtimeInput,
   options: { createSocket?: MetaRealtimeSocketFactory; mock?: boolean } = {},
 ): Promise<MetaRealtimeConnection> {
-  const initialClaim = consumeSpeechStreamDispatchClaim(input.initialClaim);
-  if (!initialClaim) throw new Error("Speech stream dispatch claim is invalid or already used");
-  if (initialClaim.streamId !== input.sessionId) {
-    throw new Error("Speech stream dispatch claim belongs to another stream");
-  }
-  if (initialClaim.learnerId !== input.learnerId) {
-    throw new Error("Speech stream dispatch claim belongs to another learner");
-  }
+  const selection = {
+    provider: input.provider ?? "meta",
+    model: input.model ?? META_REALTIME_MODEL,
+    fundingSource: input.fundingSource ?? "hosted",
+    sessionId: input.sessionId,
+    learnerId: input.learnerId,
+  } as const;
+  const initialClaim = consumeProviderDispatchClaim(input.initialClaim, selection);
+  if (selection.provider !== "meta" || selection.model !== META_REALTIME_MODEL ||
+    selection.fundingSource !== "hosted") throw new Error("Meta realtime selection is invalid");
   if ((!input.apiKey && !options.mock) || !input.sessionId) {
     throw new Error("Meta realtime configuration is incomplete");
   }
@@ -186,11 +191,7 @@ export async function openMetaRealtimeSession(
 
   return {
     extendCoverage(claim) {
-      const issued = consumeSpeechStreamDispatchClaim(claim);
-      if (!issued) throw new Error("Speech stream dispatch claim is invalid or already used");
-      if (issued.streamId !== input.sessionId || issued.learnerId !== initialClaim.learnerId) {
-        throw new Error("Speech stream dispatch claim belongs to another stream");
-      }
+      const issued = consumeProviderDispatchClaim(claim, selection);
       claims.push(issued);
     },
     sendAudio(frame) {
@@ -243,6 +244,9 @@ export const metaRealtimeSpeechProvider: SpeechStreamProvider = {
       sessionId: input.sessionId,
       learnerId: input.learnerId,
       apiKey: input.credential,
+      provider: input.provider,
+      model: input.model,
+      fundingSource: input.fundingSource,
       audioEncoding: input.audioEncoding,
       initialClaim: input.initialClaim,
       beforeAudioSend: input.beforeAudioSend,

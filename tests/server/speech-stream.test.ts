@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { installAfterResponseForTests, type AfterResponseTask } from "@/server/after-response";
 import { getSessionCookieName } from "@/server/auth/sessions";
-import { endSession, switchSessionToByok } from "@/server/auth/byok";
+import { createByokSession, endSession, switchSessionToByok } from "@/server/auth/byok";
 import { createGuestSession } from "@/server/auth/guest";
 import { hashToken } from "@/server/auth/tokens";
 import { setAiEnabled, reserve, settle } from "@/server/budget";
 import { claimSpeechStreamDispatch, SPEECH_STREAM_ROLE } from "@/server/budget/speech-stream";
 import { asrCostMicros } from "@/server/models/prices";
+import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { getConfig } from "@/server/config";
 import {
   installSpeechStreamTestRuntime,
@@ -14,6 +15,12 @@ import {
   sweepSpeechStreamSessions,
 } from "@/server/dictation/stream";
 import type { MetaRealtimeSocket } from "@/server/models/meta-realtime-asr";
+import type {
+  SpeechStreamProviderConnection,
+  SpeechStreamProviderOpenInput,
+  SpeechStreamProviderSelection,
+  SpeechStreamProviderSocket,
+} from "@/server/models/speech-stream-provider";
 import { SpeechStreamStartRequest } from "@/shared/contracts";
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
@@ -25,6 +32,9 @@ import { POST as stopRoute } from "@/app/api/speech/stream/[sessionId]/stop/rout
 import { POST as cancelRoute } from "@/app/api/speech/stream/[sessionId]/cancel/route";
 import { db, installApp, login, seedExpression, session } from "./helpers/app";
 import { openMetaRealtimeSession } from "@/server/models/meta-realtime-asr";
+import { vercelRealtimeSpeechProvider } from "@/server/models/vercel-realtime-asr";
+import { sonioxRealtimeSpeechProvider } from "@/server/models/soniox-realtime-asr";
+import { ModelHttpError } from "@/server/models/errors";
 
 installApp();
 
@@ -105,13 +115,139 @@ class FakeMetaSocket extends EventTarget implements MetaRealtimeSocket {
 const defaultPlan: SocketPlan = {};
 let plan: SocketPlan;
 let sockets: FakeMetaSocket[];
+
+// Fake AI Gateway transcription WebSocket for the real Vercel realtime
+// adapter. The server side of the protocol is documented in
+// node_modules/@ai-sdk/provider-utils (envelope rules above
+// parseTranscriptionStreamPart): every server frame is one JSON-serialized
+// transcription part, the audio end is a
+// "transcription-stream.audio-done" text frame, and the server closes with
+// code 1000 after the "finish" part.
+const MAI_FIRST_PHRASE = "The first sentence.";
+const MAI_SECOND_DELTA_1 = "The second ";
+const MAI_SECOND_DELTA_2 = "sentence!";
+const MAI_SECOND_PHRASE = "The second sentence!";
+const MAI_COMPLETE_TRANSCRIPT = `${MAI_FIRST_PHRASE} ${MAI_SECOND_PHRASE}`;
+
+class FakeMaiGatewaySocket extends EventTarget {
+  readyState = 0;
+  bufferedAmount = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: Event) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: ((event: { code?: number }) => void) | null = null;
+  readonly sent: unknown[] = [];
+  private audioFrames = 0;
+  private closed = false;
+
+  constructor(private readonly errorStatus?: number) {
+    super();
+    queueMicrotask(() => {
+      if (this.closed) return;
+      this.readyState = 1;
+      this.emit("open", new Event("open"));
+      this.onopen?.();
+    });
+  }
+
+  send(data: string | ArrayBuffer | ArrayBufferView): void {
+    if (this.readyState !== 1) throw new Error("Socket is closed");
+    this.sent.push(data);
+    if (typeof data !== "string") {
+      if (this.errorStatus !== undefined) {
+        setTimeout(() => this.emitText({
+          type: "error",
+          error: { statusCode: this.errorStatus, message: "raw provider response" },
+        }), 0);
+        return;
+      }
+      this.audioFrames += 1;
+      const frames = this.audioFrames;
+      setTimeout(() => {
+        if (frames === 1) this.emitText({ type: "transcript-final", text: MAI_FIRST_PHRASE });
+        if (frames === 2) {
+          this.emitText({ type: "transcript-delta", id: "segment-2", delta: MAI_SECOND_DELTA_1 });
+          this.emitText({ type: "transcript-delta", id: "segment-2", delta: MAI_SECOND_DELTA_2 });
+        }
+      }, 0);
+      return;
+    }
+    const message = JSON.parse(data) as Record<string, unknown>;
+    if (message.type === "transcription-stream.audio-done") {
+      setTimeout(() => {
+        this.emitText({ type: "finish", text: MAI_COMPLETE_TRANSCRIPT, segments: [] });
+        this.close(1000);
+      }, 0);
+    }
+  }
+
+  close(code = 1000): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = 3;
+    const event = new Event("close");
+    Object.defineProperty(event, "code", { value: code });
+    this.emit("close", event);
+    this.onclose?.({ code });
+  }
+
+  private emitText(value: unknown): void {
+    if (this.closed) return;
+    const event = new Event("message");
+    Object.defineProperty(event, "data", { value: JSON.stringify(value) });
+    this.dispatchEvent(event);
+    this.onmessage?.(event);
+  }
+
+  private emit(_type: string, event: Event): void {
+    this.dispatchEvent(event);
+  }
+}
+
+class RefusedSonioxSocket extends EventTarget implements SpeechStreamProviderSocket {
+  readyState = 0;
+  bufferedAmount = 0;
+
+  constructor(private readonly refuseOnOpen: boolean) {
+    super();
+    queueMicrotask(() => {
+      this.readyState = 1;
+      this.dispatchEvent(new Event("open"));
+    });
+  }
+
+  send(data: string | ArrayBuffer | ArrayBufferView): void {
+    if (this.refuseOnOpen !== (typeof data === "string")) return;
+    queueMicrotask(() => {
+      const event = new Event("message");
+      Object.defineProperty(event, "data", {
+        value: JSON.stringify({ error_code: 401, error_type: "unauthorized", error_message: "raw provider response" }),
+      });
+      this.dispatchEvent(event);
+    });
+  }
+
+  close(code = 1000): void {
+    if (this.readyState >= 2) return;
+    this.readyState = 3;
+    const event = new Event("close");
+    Object.defineProperty(event, "code", { value: code });
+    this.dispatchEvent(event);
+  }
+}
 let mono: number;
+let liveProviderCalls: Array<{
+  selection: SpeechStreamProviderSelection;
+  input: SpeechStreamProviderOpenInput;
+  connection: SpeechStreamProviderConnection;
+}>;
 type FinalCleaner = NonNullable<Parameters<typeof installSpeechStreamTestRuntime>[0]["cleanFinal"]>;
 let cleanFinal: Mock<FinalCleaner>;
 
 beforeEach(() => {
   plan = { ...defaultPlan };
   sockets = [];
+  liveProviderCalls = [];
   mono = 0;
   cleanFinal = vi.fn(async () => "We need to move the meeting.");
   installSpeechStreamTestRuntime({
@@ -119,6 +255,23 @@ beforeEach(() => {
       const socket = new FakeMetaSocket(url, plan);
       sockets.push(socket);
       return socket;
+    },
+    openProvider: async (selection, input) => {
+      const connection: SpeechStreamProviderConnection = {
+        extendCoverage: () => undefined,
+        sendAudio: async () => input.onEvent({
+          type: "transcript",
+          transcript: `${selection.provider} partial while recording`,
+          final: false,
+        }),
+        endStream: async () => {
+          input.onEvent({ type: "transcript", transcript: `${selection.provider} final transcript`, final: true });
+          input.onEvent({ type: "closed", code: 1000 });
+        },
+        close: () => undefined,
+      };
+      liveProviderCalls.push({ selection, input, connection });
+      return connection;
     },
     monotonicNow: () => mono,
     cleanFinal: (learnerId, transcript, deps) => cleanFinal(learnerId, transcript, deps),
@@ -144,6 +297,12 @@ const cookieHeader = (value = session.cookie): Record<string, string> => {
   const name = getSessionCookieName(undefined, "localhost:3000");
   return { cookie: `${name}=${encodeURIComponent(value)}` };
 };
+
+function saveDictationChoice(learnerId: string, provider: string, model: string): void {
+  const preferences = defaultModelPreferences();
+  preferences.tasks.dictation = { primary: { provider, model } };
+  saveModelPreferences(learnerId, preferences, { db: db() });
+}
 
 async function start(body: unknown = startInput(), headers: Record<string, string> = cookieHeader()) {
   const encoded = JSON.stringify(body);
@@ -250,6 +409,211 @@ describe("realtime speech stream bridge", () => {
     expect(sockets).toHaveLength(0);
     expect(db().prepare("SELECT COUNT(*) AS count FROM usage_reservations WHERE learner_id = ?").get(hosted.learner.id))
       .toMatchObject({ count: 0 });
+  });
+
+  it.each([
+    { provider: "soniox", model: "stt-rt-v6", key: "soniox-live-test-credential-123456789" },
+    { provider: "vercel", model: "microsoft/mai-transcribe-2-streaming", key: "vercel-live-test-credential-123456789" },
+  ])("starts live dictation with the saved $provider key and $model selection", async ({ provider, model, key }) => {
+    const { learner, sessionToken } = createByokSession({ db: db() });
+    session.cookie = sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(learner.id, provider, key, {}, { db: db() });
+    saveDictationChoice(learner.id, provider, model);
+
+    const response = await start();
+    expect(response.status).toBe(201);
+    const result = await response.json();
+    expect(JSON.stringify(result)).not.toContain(key);
+    expect(liveProviderCalls).toHaveLength(1);
+    expect(liveProviderCalls[0]!.selection).toMatchObject({ provider, model, credential: key });
+    expect(liveProviderCalls[0]!.input.credential).toBe(key);
+    expect((await sendAudio(result.sessionId, 0, new Uint8Array(3_200))).status).toBe(202);
+    const eventResponse = await poll(result.sessionId);
+    expect(eventResponse.status).toBe(200);
+    const events = await eventResponse.json();
+    expect(events.events).toContainEqual(expect.objectContaining({
+      type: "Partial",
+      text: `${provider} partial while recording`,
+    }));
+    expect(events.events.some((event: { type: string }) => event.type === "Final")).toBe(false);
+  });
+
+  it.each([
+    ["soniox", "stt-rt-v6", 401],
+    ["soniox", "stt-rt-v6", 403],
+    ["vercel", "microsoft/mai-transcribe-2-streaming", 401],
+    ["vercel", "microsoft/mai-transcribe-2-streaming", 403],
+  ] as const)("shows key guidance when the %s live provider refuses a saved key with HTTP %i", async (provider, model, status) => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, provider, `${provider}-live-test-credential-123456789`, {}, { db: db() });
+    saveDictationChoice(byok.learner.id, provider, model);
+    installSpeechStreamTestRuntime({
+      openProvider: async () => { throw new ModelHttpError(status, 10); },
+    });
+
+    const response = await start();
+    const body = await response.json();
+    expect(response.status).toBe(503);
+    expect(body).toMatchObject({
+      type: "Error",
+      code: "provider_key_rejected",
+      message: "Check the provider key in gloss Settings, Providers.",
+    });
+    expect(JSON.stringify(body)).not.toContain("raw provider response");
+  });
+
+  it("keeps a Soniox auth refusal from its provider event as safe setup guidance", async () => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, "soniox", "soniox-live-test-credential-123456789", {}, { db: db() });
+    saveDictationChoice(byok.learner.id, "soniox", "stt-rt-v6");
+    installSpeechStreamTestRuntime({
+      openProvider: (_selection, input) => sonioxRealtimeSpeechProvider.open(input, {
+        createSocket: () => new RefusedSonioxSocket(true),
+      }),
+    });
+
+    const response = await start();
+    const body = await response.json();
+    expect(response.status).toBe(503);
+    expect(body).toMatchObject({
+      type: "Error",
+      code: "provider_key_rejected",
+      message: "Check the provider key in gloss Settings, Providers.",
+    });
+    expect(JSON.stringify(body)).not.toContain("raw provider response");
+  });
+
+  it("keeps a delayed Soniox key refusal on the live event path", async () => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, "soniox", "soniox-live-test-credential-123456789", {}, { db: db() });
+    saveDictationChoice(byok.learner.id, "soniox", "stt-rt-v6");
+    installSpeechStreamTestRuntime({
+      openProvider: (_selection, input) => sonioxRealtimeSpeechProvider.open(input, {
+        createSocket: () => new RefusedSonioxSocket(false),
+      }),
+    });
+
+    const response = await start();
+    expect(response.status).toBe(201);
+    const { sessionId } = await response.json();
+    expect((await sendAudio(sessionId, 0, new Uint8Array(3_200))).status).toBe(202);
+    await waitFor(() => reservationRows(byok.learner.id).some((row) => row.status === "unknown"));
+
+    const events = await (await poll(sessionId)).json();
+    expect(events.events.at(-1)).toMatchObject({
+      type: "Error",
+      code: "provider_key_rejected",
+      message: "Check the provider key in gloss Settings, Providers.",
+    });
+    expect(JSON.stringify(events)).not.toContain("raw provider response");
+  });
+
+  it("keeps a Vercel streaming auth error on the live event path", async () => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, "vercel", "vercel-live-test-credential-123456789", {}, { db: db() });
+    saveDictationChoice(byok.learner.id, "vercel", "microsoft/mai-transcribe-2-streaming");
+    installSpeechStreamTestRuntime({
+      openProvider: (_selection, input) => vercelRealtimeSpeechProvider.open(input, {
+        createSocket: () => new FakeMaiGatewaySocket(401),
+      }),
+    });
+
+    const response = await start();
+    expect(response.status).toBe(201);
+    const { sessionId } = await response.json();
+    expect((await sendAudio(sessionId, 0, new Uint8Array(3_200))).status).toBe(202);
+    await waitFor(() => reservationRows(byok.learner.id).some((row) => row.status === "unknown"));
+
+    const events = await (await poll(sessionId)).json();
+    expect(events.events.at(-1)).toMatchObject({
+      type: "Error",
+      code: "provider_key_rejected",
+      message: "Check the provider key in gloss Settings, Providers.",
+    });
+    expect(JSON.stringify(events)).not.toContain("raw provider response");
+  });
+
+  it("keeps MAI speech after the first finalized segment", async () => {
+    const byok = createByokSession({ db: db() });
+    session.cookie = byok.sessionToken;
+    cleanFinal.mockResolvedValue(MAI_COMPLETE_TRANSCRIPT);
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(byok.learner.id, "vercel", "vercel-live-test-credential-123456789", {}, { db: db() });
+    saveDictationChoice(byok.learner.id, "vercel", "microsoft/mai-transcribe-2-streaming");
+    const gatewaySockets: FakeMaiGatewaySocket[] = [];
+    installSpeechStreamTestRuntime({
+      createSocket: (url) => {
+        const socket = new FakeMetaSocket(url, plan);
+        sockets.push(socket);
+        return socket;
+      },
+      openProvider: (_selection, input) =>
+        vercelRealtimeSpeechProvider.open(input, {
+          createSocket: function () {
+            const socket = new FakeMaiGatewaySocket();
+            gatewaySockets.push(socket);
+            return socket;
+          },
+        }),
+      monotonicNow: () => mono,
+      cleanFinal: (learnerId, transcript, deps) => cleanFinal(learnerId, transcript, deps),
+    });
+
+    const response = await start();
+    expect(response.status).toBe(201);
+    const { sessionId } = await response.json();
+    expect(gatewaySockets).toHaveLength(1);
+
+    mono = 1_000;
+    expect((await sendAudio(sessionId, 0, new Uint8Array(1024))).status).toBe(202);
+    expect((await sendAudio(sessionId, 1, new Uint8Array(1024))).status).toBe(202);
+
+    const pollDeadline = Date.now() + 2_000;
+    let partials: string[] = [];
+    for (;;) {
+      const events = await (await poll(sessionId)).json();
+      partials = (events.events ?? [])
+        .filter((event: { type: string }) => event.type === "Partial")
+        .map((event: { text: string }) => event.text);
+      if (partials.some((text) => text.includes("second sentence")) || Date.now() > pollDeadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const lastPoll = await (await poll(sessionId)).json();
+    partials = (lastPoll.events ?? [])
+      .filter((event: { type: string }) => event.type === "Partial")
+      .map((event: { text: string }) => event.text);
+    expect(partials.at(-1)).toBe(MAI_COMPLETE_TRANSCRIPT);
+    expect(lastPoll.events.some((event: { type: string }) => event.type === "Final")).toBe(false);
+
+    expect((await stop(sessionId, 1)).status).toBe(202);
+    await waitFor(() => reservationRows(byok.learner.id).some((row) => row.status === "settled"));
+    const completed = await (await poll(sessionId)).json();
+    const finals = (completed.events ?? []).filter((event: { type: string }) => event.type === "Final");
+    expect(finals).toHaveLength(1);
+    expect(finals[0]).toMatchObject({ rawText: MAI_COMPLETE_TRANSCRIPT });
+    expect(finals[0].text).toBe(MAI_COMPLETE_TRANSCRIPT);
+  });
+
+  it("keeps after-stop models on the batch transcription path", async () => {
+    const { learner, sessionToken } = createByokSession({ db: db() });
+    session.cookie = sessionToken;
+    const { saveProviderKey } = await import("@/server/models/key-store");
+    saveProviderKey(learner.id, "soniox", "soniox-after-stop-test-credential-123456789", {}, { db: db() });
+    saveDictationChoice(learner.id, "soniox", "stt-async-v6");
+
+    const response = await start();
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "batch_transcription_required" });
   });
 
   it("clamps guest duration and binds all operations to both learner and exact session cookie", async () => {

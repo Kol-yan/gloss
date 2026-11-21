@@ -5,6 +5,7 @@ import { documentedQuotaAnswer } from "@/server/budget/provider-request";
 import { chatWithRoute, transcribeWithAccess } from "@/server/budget/model-call";
 import { loadConfig } from "@/server/config";
 import { RateLimitedError } from "@/server/errors";
+import { errorResponse } from "@/server/http";
 import { ModelHttpError, ModelNotConfiguredError, ModelTimeoutError } from "@/server/models/errors";
 import { providerAccessForLearner, resolveTextRoute, speechModel } from "@/server/models/access";
 import { saveProviderKey } from "@/server/models/key-store";
@@ -486,10 +487,10 @@ describe("BYOK task routes and documented quota fallback", () => {
     }
   });
 
-  it("does not route Muse Spark to a Writing role through a Practice override", async () => {
+  it("does not route a Dictation-only model to a Writing role through a Practice override", async () => {
     const state = setup("openrouter", "groq");
     const preferences = defaultModelPreferences();
-    preferences.tasks.practice.primary = { provider: "openrouter", model: "meta/muse-spark-1.3" };
+    preferences.tasks.practice.primary = { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" };
     preferences.roleOverride = { role: "proofread", task: "practice" };
     saveModelPreferences(state.learner.id, preferences, { db: state.temp.db, now: NOW });
     const fetchMock = vi.fn();
@@ -501,6 +502,65 @@ describe("BYOK task routes and documented quota fallback", () => {
       settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
     } finally {
       state.temp.cleanup();
+    }
+  });
+
+  it("returns actionable safe setup errors for BYOK models with missing, unselected, or refused keys", async () => {
+    const cases = [
+      {
+        provider: "mistral",
+        model: "mistral-small-latest",
+        status: 503,
+        code: "provider_key_missing",
+        message: "Add the provider key in gloss Settings, Providers.",
+      },
+      {
+        provider: "openrouter",
+        model: "unlisted-selected-model",
+        status: 503,
+        code: "model_not_selected",
+        message: "Choose a model in gloss Settings, Models.",
+      },
+      {
+        provider: "openrouter",
+        model: "openai/gpt-oss-120b",
+        status: 503,
+        code: "provider_key_rejected",
+        message: "Check the provider key in gloss Settings, Providers.",
+      },
+    ] as const;
+    for (const item of cases) {
+      const state = setup("openrouter", "groq");
+      const preferences = defaultModelPreferences();
+      preferences.tasks.writing.primary = { provider: item.provider, model: item.model };
+      saveModelPreferences(state.learner.id, preferences, { db: state.temp.db, now: NOW });
+      if (item.code === "provider_key_rejected") {
+        vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(
+          JSON.stringify({ error: { message: "raw provider error with key sk-secret" } }), { status: 401 },
+        )));
+      } else {
+        vi.stubGlobal("fetch", vi.fn());
+      }
+      try {
+        let caught: unknown;
+        try {
+          await chatWithRoute(chat, state.route, config,
+            { reservation: state.reservation, db: state.temp.db, now: NOW });
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeDefined();
+        const response = errorResponse(caught);
+        expect(response.status).toBe(item.status);
+        const body = await response.json();
+        expect(body.error.code).toBe(item.code);
+        expect(body.error.message).toBe(item.message);
+        expect(JSON.stringify(body)).not.toContain("raw provider error");
+        expect(JSON.stringify(body)).not.toContain("sk-secret");
+        expect(body.error.message).not.toContain("Cloud checking is switched off");
+      } finally {
+        state.temp.cleanup();
+      }
     }
   });
 

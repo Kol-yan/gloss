@@ -21,6 +21,8 @@
     "test:extension:e2e": "tsx scripts/extension-e2e.ts"
   },
   "dependencies": {
+    "@ai-sdk/gateway": "4.0.152",
+    "ai": "7.0.179",
     "harper.js": "3.0.0",
     "next": "16.4.5",
     "react": "19.3.0",
