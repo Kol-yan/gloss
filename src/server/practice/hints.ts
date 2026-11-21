@@ -4,6 +4,8 @@ export interface PracticeHintData {
   expression: string;
   answer?: string | null;
   acceptedAnswers?: string[] | null;
+  question?: string | null;
+  sentence?: string | null;
   meaning: string;
   origin: string | null;
   morphology: string | null;
@@ -12,20 +14,13 @@ export interface PracticeHintData {
   translation: string | null;
 }
 
-function redactPhrase(value: string, phrase: string, replacement: string): string {
-  const parts = phrase.trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return value;
-  const escaped = parts.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
-  return value.replace(new RegExp(`(^|[^\\p{L}\\p{N}])(${escaped})(?=$|[^\\p{L}\\p{N}])`, "giu"), `$1${replacement}`);
-}
-
 function forbiddenPhrases(data: PracticeHintData): string[] {
   return [...new Set([
     data.expression,
     data.answer ?? "",
     ...(data.acceptedAnswers ?? []),
     ...[data.expression, data.answer ?? "", ...(data.acceptedAnswers ?? [])]
-      .flatMap((value) => value.split(/\s+/).filter(Boolean)),
+      .flatMap((value) => value.split(/\s+/).filter((token) => Array.from(token).length >= 4)),
     data.translation ?? "",
   ].map((item) => item.trim()).filter(Boolean))]
     .sort((left, right) => right.length - left.length);
@@ -56,13 +51,6 @@ function meaningAnswerIsDisclosed(value: string, data: PracticeHintData): boolea
   return meaningIsAnswer(data) && /\b(?:meaning|means)\b/i.test(value);
 }
 
-function redactStems(value: string, data: PracticeHintData): string {
-  const stems = forbiddenStems(data);
-  if (!stems.length) return value;
-  return value.replace(/[\p{L}\p{N}]+/gu, (word) =>
-    stems.some((stem) => word.toLocaleLowerCase().includes(stem)) ? "___" : word);
-}
-
 function containsForbiddenStem(value: string, data: PracticeHintData): boolean {
   const stems = forbiddenStems(data);
   return value.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
@@ -70,26 +58,34 @@ function containsForbiddenStem(value: string, data: PracticeHintData): boolean {
 }
 
 export function practiceHintLeaks(value: string, data: PracticeHintData): boolean {
-  return meaningAnswerIsDisclosed(value, data) ||
+  return containsPlaceholder(value) || repeatsQuestion(value, data) || meaningAnswerIsDisclosed(value, data) ||
     forbiddenPhrases(data).some((phrase) => containsPhrase(value, phrase)) || containsForbiddenStem(value, data);
 }
 
-function redactForAnswer(value: string, data: PracticeHintData): string {
-  let clean = value;
-  for (const phrase of forbiddenPhrases(data)) {
-    clean = redactPhrase(clean, phrase, phrase === data.expression ? "the expression" : "the answer");
-  }
-  return clean;
+function containsPlaceholder(value: string): boolean {
+  return /_{2,}/.test(value) || /\bthe (?:answer|expression)\b/i.test(value);
+}
+
+function repeatsQuestion(value: string, data: PracticeHintData): boolean {
+  const body = value.replace(/^[^:]{1,40}:\s*/, "");
+  const normalizedBody = normalizeForMatch(body);
+  if (!normalizedBody) return false;
+  return [data.question, data.sentence].some((question) => {
+    const normalizedQuestion = normalizeForMatch(question ?? "");
+    return Boolean(normalizedQuestion) && (normalizedBody === normalizedQuestion ||
+      (normalizedQuestion.length >= 12 &&
+        (normalizedBody.includes(normalizedQuestion) || normalizedQuestion.includes(normalizedBody))));
+  });
 }
 
 function safe(value: string, data: PracticeHintData): string | null {
-  const clean = redactStems(redactForAnswer(value.replace(/\s+/g, " ").trim(), data), data).slice(0, 200);
+  const clean = value.replace(/\s+/g, " ").trim().slice(0, 200);
   if (clean && !practiceHintLeaks(clean, data)) return clean;
   return null;
 }
 
-// A step whose payload was entirely the expression or the answer leaves only a
-// placeholder after redaction and teaches nothing, so it must not be shown.
+// A step made only from a blocked answer fragment has no useful teaching
+// content after unsafe clues are removed, so it must not be shown.
 function hasHintContent(hint: string): boolean {
   const body = hint.replace(/^[^:]{1,40}:\s*/, "");
   const meaningful = body
@@ -107,11 +103,7 @@ export function buildPracticeHintSteps(data: PracticeHintData): string[] {
     data.morphology?.trim() ? `Word structure: ${data.morphology.trim()}` : "",
     data.origin?.trim() ? `Origin: ${data.origin.trim()}` : "",
   ].filter(Boolean).join(" ");
-  const phrases = data.collocations.map((item) => {
-    let phrase = item.trim();
-    for (const forbidden of forbiddenPhrases(data)) phrase = redactPhrase(phrase, forbidden, "___");
-    return phrase;
-  }).filter(Boolean);
+  const phrases = data.collocations.map((item) => item.trim()).filter(Boolean);
   const confusables = data.confusables.map((item) => item.trim()).filter((item) => item &&
     !forbiddenPhrases(data).some((phrase) => containsPhrase(item, phrase)));
   const steps: string[] = [];
