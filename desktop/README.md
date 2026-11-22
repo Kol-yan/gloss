@@ -55,10 +55,9 @@ You need macOS 11 or later, the Xcode command line tools
    **Local engine** into the extension's server settings. The extension does
    not discover the app's port automatically yet.
 
-4. **Allow Accessibility.** gloss reads your selection and pastes text back
-   through the Accessibility API. Open **System Settings → Privacy & Security →
-   Accessibility** (the settings window has a button for it) and turn on gloss.
-   The development process may appear under the terminal instead.
+4. **Allow Accessibility.** Allow gloss to control your computer for checks
+   and the dictation key. The settings window opens the right place; the
+   development process may appear under the terminal instead.
 
 5. **Try it.** Select a sentence in any app, for example *He go to school
    yesterday.* in TextEdit or Notes, and press **⌃⌥G**. In the panel, tick the
@@ -122,7 +121,7 @@ hosted-spend ceilings and the AI switch still apply.
   replacement session; the local learner and saved work stay on this computer.
 - **Check as I type** is on by default and can be switched off in Settings.
 
-Assets the app needs on macOS (System Settings → Privacy & Security):
+Assets the app needs from macOS settings:
 
 - **Accessibility**: read the selection and paste the corrected text back, and
   notice the right Option key.
