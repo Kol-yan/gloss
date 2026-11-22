@@ -17,6 +17,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::credentials::looks_like_token;
+use crate::provider_keys::ProviderKeyCredential;
 
 pub const SESSION_COOKIE: &str = "glossy_session";
 
@@ -540,6 +541,7 @@ impl Client {
         method: &str,
         path: &str,
         body: Option<String>,
+        launch_secret: Option<&str>,
     ) -> ApiResult<String> {
         if !ai_settings_path_allowed(path) {
             return Err(ApiError::BadResponse);
@@ -556,6 +558,11 @@ impl Client {
             return Err(ApiError::BadResponse);
         }
         let mut request = self.http.request(method, url).header(COOKIE, session.cookie()?).timeout(MODEL_TIMEOUT);
+        if is_provider_key_path(path) && is_embedded_local_server(&session.server) {
+            if let Some(secret) = launch_secret.filter(|secret| (16..=512).contains(&secret.len())) {
+                request = request.header("X-Gloss-Local-Secret", secret);
+            }
+        }
         if let Some(body) = body {
             request = request.header(CONTENT_TYPE, "application/json").body(body);
         }
@@ -568,6 +575,74 @@ impl Client {
             return Err(ApiError::BadResponse);
         }
         String::from_utf8(bytes.to_vec()).map_err(|_| ApiError::BadResponse)
+    }
+
+    pub async fn export_legacy_provider_keys(
+        &self,
+        session: &Session,
+        launch_secret: &str,
+    ) -> ApiResult<Vec<ProviderKeyCredential>> {
+        let bytes = self.embedded_provider_key_request(
+            session, launch_secret, Method::GET, "api/desktop/provider-keys/migration", None,
+        ).await?;
+        #[derive(Deserialize)]
+        struct LegacyResponse { credentials: Vec<ProviderKeyCredential> }
+        serde_json::from_slice::<LegacyResponse>(&bytes).map(|response| response.credentials)
+            .map_err(|_| ApiError::BadResponse)
+    }
+
+    pub async fn complete_legacy_provider_key_migration(
+        &self,
+        session: &Session,
+        launch_secret: &str,
+        providers: &[String],
+    ) -> ApiResult<()> {
+        let body = serde_json::to_vec(&serde_json::json!({ "providers": providers }))
+            .map_err(|_| ApiError::BadResponse)?;
+        self.embedded_provider_key_request(
+            session, launch_secret, Method::PUT, "api/desktop/provider-keys/migration", Some(body),
+        ).await.map(|_| ())
+    }
+
+    pub async fn replace_embedded_provider_keys(
+        &self,
+        session: &Session,
+        launch_secret: &str,
+        credentials: &[ProviderKeyCredential],
+    ) -> ApiResult<()> {
+        let body = serde_json::to_vec(&serde_json::json!({ "credentials": credentials }))
+            .map_err(|_| ApiError::BadResponse)?;
+        self.embedded_provider_key_request(
+            session, launch_secret, Method::PUT, "api/desktop/provider-keys", Some(body),
+        ).await.map(|_| ())
+    }
+
+    async fn embedded_provider_key_request(
+        &self,
+        session: &Session,
+        launch_secret: &str,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> ApiResult<Vec<u8>> {
+        if !is_embedded_local_server(&session.server) || !(16..=512).contains(&launch_secret.len()) {
+            return Err(ApiError::BadResponse);
+        }
+        let mut request = self.http.request(method, session.url(path)?)
+            .header(COOKIE, session.cookie()?)
+            .header("X-Gloss-Local-Secret", launch_secret)
+            .header("Cache-Control", "no-store")
+            .timeout(QUICK_TIMEOUT);
+        if let Some(body) = body {
+            request = request.header(CONTENT_TYPE, "application/json").body(body);
+        }
+        let response = request.send().await.map_err(|_| ApiError::Network)?;
+        if !response.status().is_success() {
+            return Err(error_from_response(response).await);
+        }
+        let bytes = response.bytes().await.map_err(|_| ApiError::Network)?;
+        if bytes.len() > 256 * 1024 { return Err(ApiError::BadResponse); }
+        Ok(bytes.to_vec())
     }
 
     pub async fn proofread(&self, session: &Session, text: &str) -> ApiResult<ProofreadResponse> {
@@ -903,6 +978,22 @@ pub fn ai_settings_path_allowed(path: &str) -> bool {
         && !path.contains("..")
         && path.len() <= 128
         && path.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'/' | b'-' | b'_'))
+}
+
+fn is_provider_key_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/ai-settings/keys/") else { return false };
+    let mut segments = rest.split('/');
+    let provider = segments.next().unwrap_or_default();
+    let suffix = segments.next();
+    !provider.is_empty() && segments.next().is_none() && suffix.is_none_or(|part| part == "test")
+}
+
+pub fn is_embedded_local_server(server: &Url) -> bool {
+    server.scheme() == "http"
+        && server.port().is_some()
+        && matches!(server.host_str(), Some("127.0.0.1" | "localhost"))
+        && server.username().is_empty()
+        && server.password().is_none()
 }
 
 async fn parse<T: for<'de> Deserialize<'de>>(response: reqwest::Response) -> ApiResult<T> {
@@ -1686,5 +1777,22 @@ mod tests {
         ] {
             assert!(!ai_settings_path_allowed(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn embedded_key_sync_refuses_missing_secret_or_non_loopback_server_before_network_access() {
+        let client = Client::new();
+        let local = test_session(Url::parse("http://127.0.0.1:43180").unwrap());
+        assert!(matches!(
+            tauri::async_runtime::block_on(client.replace_embedded_provider_keys(&local, "", &[])),
+            Err(ApiError::BadResponse),
+        ));
+        let hosted = test_session(Url::parse("https://gloss.example").unwrap());
+        assert!(matches!(
+            tauri::async_runtime::block_on(client.replace_embedded_provider_keys(
+                &hosted, "test-only-launch-secret", &[],
+            )),
+            Err(ApiError::BadResponse),
+        ));
     }
 }

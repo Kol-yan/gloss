@@ -11,7 +11,7 @@ import {
   type ProviderCallPolicy,
 } from "../budget/provider-request";
 import { readBoundedJson } from "../bounded-body";
-import { getConfig } from "../config";
+import { getConfig, isEmbeddedLocalModeActive } from "../config";
 import { newId } from "../ids";
 import { jsonError, jsonOk, requestBodyErrorResponse } from "../http";
 import { getDb } from "../db";
@@ -258,6 +258,18 @@ export async function handleAddKey(
   const result = await checkProviderWithGloss(learner, provider, key, options,
     address && models ? { address, models } : undefined);
   if (!result.ok) return jsonOk<AiKeyResult>({ ok: false, message: result.message ?? KEY_FAILED_MESSAGE });
+  if (options.embeddedLocalMode ?? isEmbeddedLocalModeActive(getConfig())) {
+    return jsonOk<AiKeyResult>({
+      ok: true,
+      storedKey: {
+        provider,
+        label: body.name ?? null,
+        address: address ?? null,
+        models: models ?? [],
+        addedAt: (options.now ?? new Date()).toISOString(),
+      },
+    });
+  }
   saveProviderKey(learner.id, provider, key, { label: body.name, address, models }, options);
   settleChoices(learner.id, options);
   return jsonOk<AiKeyResult>({ ok: true });

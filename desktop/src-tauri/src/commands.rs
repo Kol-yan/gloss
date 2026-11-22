@@ -4,6 +4,7 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::check::{self, PanelAction, PanelView};
 use crate::platform::PrivacyPane;
+use crate::provider_keys::ProviderKeyStore;
 use crate::settings::{self, Settings};
 use crate::shortcuts;
 use crate::state::{self, AppState, Overview, lock};
@@ -276,13 +277,133 @@ pub async fn ai_settings_request(
     let Some(session) = state::working_session(&state).await else {
         return Err(crate::api::ApiError::Unauthorized.learner_message(&state.origin()));
     };
-    match state.client.ai_settings(&session, &method, &path, body).await {
-        Ok(text) => Ok(text),
+    let launch_secret = if crate::api::is_embedded_local_server(&session.server) {
+        lock(&state.embedded_local_secret).clone()
+    } else { None };
+    let embedded = launch_secret.is_some();
+    let mut removed_key: Option<(String, Option<crate::provider_keys::ProviderKeyCredential>)> = None;
+    if embedded && method == "DELETE" {
+        if let Some(provider) = provider_key_provider(&path) {
+            let store = crate::provider_keys::SystemProviderKeyStore;
+            let previous = store.get(&provider).map_err(|_| key_store_message())?;
+            let remaining = match crate::provider_keys::remove_and_sync(&store, &provider) {
+                Ok((_, credentials)) => credentials,
+                Err(_) => {
+                    restore_provider_key(&store, &provider, previous.as_ref());
+                    return Err(key_store_message());
+                }
+            };
+            if state.client.replace_embedded_provider_keys(
+                &session, launch_secret.as_deref().unwrap_or_default(), &remaining,
+            ).await.is_err() {
+                restore_provider_key(&store, &provider, previous.as_ref());
+                resync_provider_keys(&state.client, &session, launch_secret.as_deref().unwrap_or_default(), &store).await;
+                return Err(key_store_message());
+            }
+            removed_key = Some((provider, previous));
+        }
+    }
+
+    let result = state.client.ai_settings(&session, &method, &path, body.clone(), launch_secret.as_deref()).await;
+    match result {
+        Ok(text) => {
+            if embedded && method == "PUT" {
+                if let Some(provider) = provider_key_provider(&path) {
+                    match save_embedded_provider_key(
+                        &state.client, &session, launch_secret.as_deref().unwrap_or_default(), &provider, body.as_deref(), &text,
+                    ).await {
+                        Ok(()) => {}
+                        Err(()) => return Err(key_store_message()),
+                    }
+                }
+            }
+            Ok(text)
+        }
         Err(error) => {
+            if embedded && method == "DELETE" {
+                if let Some((provider, previous)) = removed_key.as_ref() {
+                    let store = crate::provider_keys::SystemProviderKeyStore;
+                    restore_provider_key(&store, provider, previous.as_ref());
+                    resync_provider_keys(&state.client, &session, launch_secret.as_deref().unwrap_or_default(), &store).await;
+                }
+            }
             state::forget_session_if_unauthorized(&app, &error);
             Err(error.learner_message(&state.origin()))
         }
     }
+}
+
+fn provider_key_provider(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/api/ai-settings/keys/")?;
+    let mut parts = rest.split('/');
+    let provider = parts.next()?;
+    matches!((parts.next(), parts.next()), (None, None))
+        .then(|| crate::provider_keys::is_known_provider(provider).then(|| provider.to_owned()))
+        .flatten()
+}
+
+fn key_store_message() -> String {
+    crate::provider_keys::learner_safe_store_error().learner_message("")
+}
+
+fn restore_provider_key(
+    store: &dyn crate::provider_keys::ProviderKeyStore,
+    provider: &str,
+    previous: Option<&crate::provider_keys::ProviderKeyCredential>,
+) {
+    match previous {
+        Some(credential) => { let _ = store.set(credential); }
+        None => { let _ = store.remove(provider); }
+    }
+}
+
+async fn resync_provider_keys(
+    client: &crate::api::Client,
+    session: &crate::api::Session,
+    launch_secret: &str,
+    store: &dyn crate::provider_keys::ProviderKeyStore,
+) {
+    if let Ok(credentials) = store.all() {
+        let _ = client.replace_embedded_provider_keys(session, launch_secret, &credentials).await;
+    }
+}
+
+async fn save_embedded_provider_key(
+    client: &crate::api::Client,
+    session: &crate::api::Session,
+    launch_secret: &str,
+    provider: &str,
+    request_body: Option<&str>,
+    response_body: &str,
+) -> Result<(), ()> {
+    let value: serde_json::Value = serde_json::from_str(response_body).map_err(|_| ())?;
+    if value.get("ok").and_then(serde_json::Value::as_bool) != Some(true) { return Ok(()); }
+    let Some(metadata) = value.get("storedKey") else {
+        return Err(());
+    };
+    let key = request_body.and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+        .and_then(|body| body.get("key").and_then(serde_json::Value::as_str).map(str::to_owned))
+        .ok_or(())?;
+    let mut credential_value = metadata.clone();
+    credential_value.as_object_mut().ok_or(())?.insert("key".into(), key.into());
+    let credential: crate::provider_keys::ProviderKeyCredential = serde_json::from_value(credential_value).map_err(|_| ())?;
+    if credential.provider != provider { return Err(()); }
+
+    let store = crate::provider_keys::SystemProviderKeyStore;
+    let previous = store.get(provider).map_err(|_| ())?;
+    let credentials = match crate::provider_keys::save_and_sync(&store, &credential) {
+        Ok(credentials) => credentials,
+        Err(_) => {
+            restore_provider_key(&store, provider, previous.as_ref());
+            return Err(());
+        }
+    };
+    if client.replace_embedded_provider_keys(session, launch_secret, &credentials).await.is_err() {
+        restore_provider_key(&store, provider, previous.as_ref());
+        resync_provider_keys(client, session, launch_secret, &store).await;
+        return Err(());
+    }
+    Ok(())
 }
 
 const KEY_PAGE_HOSTS: [&str; 4] = ["console.groq.com", "openrouter.ai", "dev.meta.ai", "aistudio.google.com"];

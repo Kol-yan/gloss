@@ -64,4 +64,12 @@ export interface AiUsageView {
   rows: AiUsageRow[];
 }
 
-export type AiKeyResult = { ok: true } | { ok: false; message: string };
+export interface AiStoredKeyInfo {
+  provider: string;
+  label: string | null;
+  address: string | null;
+  models: string[];
+  addedAt: string;
+}
+
+export type AiKeyResult = { ok: true; storedKey?: AiStoredKeyInfo } | { ok: false; message: string };

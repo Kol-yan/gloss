@@ -1195,11 +1195,27 @@ mod production_path_tests {
             &[
                 ("Origin", &origin_header(&origin)),
                 ("Cookie", cookie.as_str()),
+                ("X-Gloss-Local-Secret", &launch_secret),
                 ("Content-Type", "application/json"),
             ],
             Some(key_body.as_bytes()),
         );
         assert_eq!(key.status, 200, "mock provider key: {}", String::from_utf8_lossy(&key.body));
+        let mut credential = json_body(&key)["storedKey"].clone();
+        credential.as_object_mut().expect("stored key metadata is an object")
+            .insert("key".into(), serde_json::Value::String(placeholder_key));
+        let pushed = raw_request(
+            &origin,
+            "PUT",
+            "/api/desktop/provider-keys",
+            &[
+                ("Cookie", cookie.as_str()),
+                ("X-Gloss-Local-Secret", &launch_secret),
+                ("Content-Type", "application/json"),
+            ],
+            Some(serde_json::json!({ "credentials": [credential] }).to_string().as_bytes()),
+        );
+        assert_eq!(pushed.status, 200, "provider key sync: {}", String::from_utf8_lossy(&pushed.body));
 
         // The real practice page renders for that learner once onboarding is
         // done. The onboarding HTTP flow below mirrors tests/e2e/fixtures.ts

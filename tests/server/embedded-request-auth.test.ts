@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 
 import { GET as meRoute } from "@/app/api/me/route";
+import { PUT as providerKeysPut } from "@/app/api/desktop/provider-keys/route";
+import { PUT as aiKeyPut } from "@/app/api/ai-settings/keys/[provider]/route";
 import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session";
 import { requireLearner } from "@/server/auth/request";
 import { createGuestSession } from "@/server/auth/guest";
@@ -91,6 +93,46 @@ describe("embedded session header", () => {
       });
 
       await expect(requireLearner()).rejects.toBeInstanceOf(UnauthorizedError);
+    });
+  });
+});
+
+describe("embedded provider key channel", () => {
+  it("rejects key pushes and key writes without the current launch secret", async () => {
+    await withEnv({
+      GLOSSY_EMBEDDED_LOCAL_MODE: "true",
+      GLOSSY_PUBLIC_URL: "http://127.0.0.1:43180",
+      GLOSSY_EMBEDDED_LOCAL_SECRET: "test-only-launch-secret",
+    }, async () => {
+      const headers = { host: "127.0.0.1:43180", "content-type": "application/json" };
+      const push = await providerKeysPut(new Request("http://127.0.0.1:43180/api/desktop/provider-keys", {
+        method: "PUT", headers, body: JSON.stringify({ credentials: [] }),
+      }));
+      const add = await aiKeyPut(new Request("http://127.0.0.1:43180/api/ai-settings/keys/groq", {
+        method: "PUT", headers, body: JSON.stringify({ key: "test-only-not-a-provider-key" }),
+      }), { params: Promise.resolve({ provider: "groq" }) });
+      expect(push.status).toBe(403);
+      expect(add.status).toBe(403);
+    });
+  });
+
+  it("requires both the launch secret and learner session for an authorized push", async () => {
+    await withEnv({
+      GLOSSY_EMBEDDED_LOCAL_MODE: "true",
+      GLOSSY_PUBLIC_URL: "http://127.0.0.1:43180",
+      GLOSSY_EMBEDDED_LOCAL_SECRET: "test-only-launch-secret",
+    }, async () => {
+      requestHeaders.values = new Headers({ host: "127.0.0.1:43180" });
+      const response = await providerKeysPut(new Request("http://127.0.0.1:43180/api/desktop/provider-keys", {
+        method: "PUT",
+        headers: {
+          host: "127.0.0.1:43180",
+          "x-gloss-local-secret": "test-only-launch-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ credentials: [] }),
+      }));
+      expect(response.status).toBe(401);
     });
   });
 });

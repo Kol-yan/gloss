@@ -12,6 +12,7 @@ mod dictation_state;
 mod engine;
 mod island;
 mod platform;
+mod provider_keys;
 mod push_to_talk;
 mod selection;
 mod settings;
@@ -168,6 +169,18 @@ fn connect_local_session(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         commands::ensure_local_session(&app).await;
+        let state = app.state::<AppState>();
+        let session = state.session();
+        let secret = { lock(&state.embedded_local_secret).clone() };
+        if let (Some(session), Some(secret)) = (session, secret) {
+            if crate::api::is_embedded_local_server(&session.server)
+                && crate::provider_keys::sync_from_keychain(
+                    &state.client, &session, &secret, &crate::provider_keys::SystemProviderKeyStore,
+                ).await.is_err()
+            {
+                log::warn!("[gloss] provider keys could not be restored from the Mac Keychain");
+            }
+        }
         state::refresh_account(&app).await;
         auto_check::runtime::start(&app);
     });
