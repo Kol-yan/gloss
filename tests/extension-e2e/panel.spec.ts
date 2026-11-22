@@ -2636,6 +2636,93 @@ test("E.4 a dismissed suggestion can be restored from the panel during the same 
   expectNoExternalRequests(instance);
 });
 
+test("E.4 keeps a dismissed adjacent suggestion restorable after an earlier Apply shifts it", async () => {
+  const instance = await startPanelHarness();
+  harness = instance;
+  const page = instance.page;
+  await prepareLocalSpelling(page);
+  try {
+    await openPanel(page, "#apply");
+    await expect.poll(() => countRequests("/api/words/today"), { timeout: 10_000 }).toBeGreaterThan(0);
+    await revealPanelFinding(page, "Dismiss suggestion for wrd");
+    await page.getByRole("button", { name: "Dismiss suggestion for wrd" }).click();
+    const somthingRow = page.getByRole("listitem").filter({ hasText: "somthing" }).first();
+    await somthingRow.hover();
+    const applySomthing = page.getByRole("button", { name: "Replace somthing with something" });
+    await expect(applySomthing).toBeVisible();
+    await applySomthing.click();
+    await expect(page.locator("#apply")).toHaveValue("something wrd");
+
+    await waitForPanelToSettle(page);
+    const showDismissed = page.getByRole("button", { name: "Show dismissed" });
+    await expect(showDismissed,
+      "an earlier Apply must keep a later unchanged suggestion available to restore").toBeVisible();
+    await showDismissed.click();
+    const restore = page.getByRole("button", { name: "Restore suggestion for wrd" });
+    await expect(restore, "the shifted dismissed suggestion must remain recoverable").toBeVisible();
+    await restore.click();
+    await waitForPanelToSettle(page);
+    await page.getByRole("listitem").filter({ hasText: "wrd" }).first().hover();
+    const applyRestored = page.getByRole("button", { name: "Replace wrd with word" });
+    await expect(applyRestored, "restoring the shifted suggestion keeps its updated range").toBeVisible();
+    await waitForPanelToSettle(page);
+    await expect(applyRestored).toBeVisible();
+    await applyRestored.click();
+    await expect(page.locator("#apply")).toHaveValue("something word");
+  } finally {
+    await instance.close();
+    harness = null;
+  }
+  expectNoExternalRequests(instance);
+});
+
+test("E.4 screenshots show a shifted dismissed suggestion remains restorable", async () => {
+  const outputDirectory = process.env.GLOSS_WAVE37_E_SCREENSHOT_DIR?.trim()
+    ? path.resolve(process.env.GLOSS_WAVE37_E_SCREENSHOT_DIR)
+    : screenshotDirectory;
+  await mkdir(outputDirectory, { recursive: true });
+  for (const viewport of [
+    { name: "desktop", size: { width: 1440, height: 960 } },
+    { name: "phone", size: { width: 390, height: 844 } },
+  ]) {
+    const instance = await startPanelHarness("production", undefined, undefined, { viewport: viewport.size });
+    harness = instance;
+    const page = instance.page;
+    const cdp = await instance.context.newCDPSession(page);
+    try {
+      const field = page.locator("#apply");
+      await field.focus();
+      await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.type("somthing wrd");
+      await openPanelWithMouse(page, "#apply");
+      await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+      let rows = await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling");
+      expect(rows).toHaveLength(2);
+      await page.mouse.move(rows[1].x + rows[1].width / 2, rows[1].y + rows[1].height / 2);
+      await expectAx(cdp, "button", (name) => name === "Dismiss suggestion for wrd");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Dismiss suggestion for wrd");
+      await expectAx(cdp, "button", (name) => name === "Show dismissed");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Show dismissed");
+      await expectAx(cdp, "button", (name) => name === "Restore suggestion for wrd");
+      rows = await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling");
+      expect(rows).toHaveLength(2);
+      await page.mouse.move(rows[0].x + rows[0].width / 2, rows[0].y + rows[0].height / 2);
+      await mouseClickAx(page, cdp, "button", (name) => name === "Replace somthing with something");
+      await expect(field).toHaveValue("something wrd");
+      await expectAx(cdp, "button", (name) => name === "Restore suggestion for wrd");
+      await page.screenshot({
+        path: path.join(outputDirectory, `E-rework-${viewport.name}-dismissed-after-shift.png`),
+      });
+    } finally {
+      await cdp.detach().catch(() => undefined);
+      await instance.close();
+      harness = null;
+    }
+    expectNoExternalRequests(instance);
+  }
+});
+
 test("E screenshots capture the changed suggestion states on desktop and phone widths", async () => {
   const outputDirectory = process.env.GLOSS_WAVE37_E_SCREENSHOT_DIR?.trim()
     ? path.resolve(process.env.GLOSS_WAVE37_E_SCREENSHOT_DIR)

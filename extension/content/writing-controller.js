@@ -1598,6 +1598,28 @@
     if (entry.context) state.suggestionsContext.set(id, entry.context);
     requestRender();
   }
+
+  function shiftDismissedSuggestionsAfterApply(state, applied, beforeText, afterText) {
+    const delta = applied.replacement.length - applied.original.length;
+    for (const [id, entry] of state.dismissedSuggestions) {
+      const suggestion = entry?.suggestion;
+      if (!suggestion || beforeText.slice(suggestion.start, suggestion.end) !== suggestion.original) continue;
+      if (suggestion.end <= applied.start) continue;
+      if (suggestion.start >= applied.end) {
+        const shifted = { ...suggestion, start: suggestion.start + delta, end: suggestion.end + delta };
+        if (afterText.slice(shifted.start, shifted.end) === shifted.original) {
+          state.dismissedSuggestions.set(id, { ...entry, suggestion: shifted });
+        } else {
+          state.dismissedSuggestions.delete(id);
+        }
+        continue;
+      }
+      if (afterText.slice(suggestion.start, suggestion.end) !== suggestion.original) {
+        state.dismissedSuggestions.delete(id);
+      }
+    }
+  }
+
   function dismissSuggestion(state, id) {
     if (!fieldStillValid(state)) return;
     const suggestion = state.doc.suggestions.find((item) => item.id === id);
@@ -1698,6 +1720,7 @@
       ? pendingApply.cloudRanges
       : [];
     state.doc = next;
+    shiftDismissedSuggestionsAfterApply(state, suggestion, before.text, after.text);
     state.pendingApply = null;
     state.text = after.text;
     state.snapshot = after;
