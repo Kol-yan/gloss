@@ -2603,3 +2603,109 @@ test("E.3 the g button shows a dot while suggestions are open and clears it afte
   }
   expectNoExternalRequests(instance);
 });
+
+test("E.4 a dismissed suggestion can be restored from the panel during the same visit", async () => {
+  const instance = await startPanelHarness();
+  harness = instance;
+  responder = (request) => request.path === "/api/me"
+    ? { status: 401, body: { error: { code: "signed_out" } } }
+    : undefined;
+  const page = instance.page;
+  await prepareLocalSpelling(page);
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    await openPanel(page, "#apply");
+    await revealPanelFinding(page, "Dismiss suggestion for somthing");
+    await page.getByRole("button", { name: "Dismiss suggestion for somthing" }).click();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" })).toHaveCount(0);
+    const restore = page.getByRole("button", { name: /Show dismissed/u });
+    await expect(restore, "dismissed suggestions can be listed again from the panel").toBeVisible();
+    await restore.click();
+    const restoreSuggestion = page.getByRole("button", { name: "Restore suggestion for somthing" });
+    await expect(restoreSuggestion, "each dismissed suggestion has an explicit restore action").toBeVisible();
+    await restoreSuggestion.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("button", { name: /Show dismissed|Hide dismissed/u }),
+      "restoring removes the suggestion from the dismissed list").toHaveCount(0);
+    await page.getByRole("listitem").filter({ hasText: "somthing" }).first().hover();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" }),
+      "restoring brings the dismissed suggestion back").toBeVisible();
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+  expectNoExternalRequests(instance);
+});
+
+test("E screenshots capture the changed suggestion states on desktop and phone widths", async () => {
+  const outputDirectory = process.env.GLOSS_WAVE37_E_SCREENSHOT_DIR?.trim()
+    ? path.resolve(process.env.GLOSS_WAVE37_E_SCREENSHOT_DIR)
+    : screenshotDirectory;
+  await mkdir(outputDirectory, { recursive: true });
+  for (const viewport of [
+    { name: "desktop", size: { width: 1440, height: 960 } },
+    { name: "phone", size: { width: 390, height: 844 } },
+  ]) {
+    const instance = await startPanelHarness("production", undefined, undefined, { viewport: viewport.size });
+    harness = instance;
+    const page = instance.page;
+    const cdp = await instance.context.newCDPSession(page);
+    const capture = async (state: string) => page.screenshot({
+      path: path.join(outputDirectory, `E-${viewport.name}-${state}.png`),
+    });
+    try {
+      const field = page.locator("#apply");
+      await field.focus();
+      await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.type("I am writing somthing today.");
+      await openPanelWithMouse(page, "#apply");
+      await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Close writing suggestions");
+      await expectAx(cdp, "button", (name) => name === "Open gloss writing suggestions");
+      await expect.poll(() => widgetDotPresent(cdp), { timeout: 10_000 }).toBe(true);
+      await capture("dot-open");
+
+      await openCardAtText(page, "#apply", "somthing");
+      await expectAx(cdp, "dialog", (name) => name === "Writing suggestion");
+      await expectAx(cdp, "button", (name) => name === "Open gloss writing suggestions");
+      await capture("card-open-g-visible");
+      await page.keyboard.press("Escape");
+      await expectAx(cdp, "dialog", (name) => name === "Writing suggestion", false);
+
+      await openPanelWithMouse(page, "#apply");
+      await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+      await capture("panel-open");
+      const [row] = await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling");
+      expect(row).toBeDefined();
+      await page.mouse.move(row.x + row.width / 2, row.y + row.height / 2);
+      await expectAx(cdp, "button", (name) => name === "Dismiss suggestion for somthing");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Dismiss suggestion for somthing");
+      await expectAx(cdp, "button", (name) => name === "Replace somthing with something", false);
+      await expectAx(cdp, "button", (name) => name === "Show dismissed");
+      await capture("dismissed-collapsed");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Show dismissed");
+      await expectAx(cdp, "button", (name) => name === "Restore suggestion for somthing");
+      await capture("dismissed-expanded");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Restore suggestion for somthing");
+      await expectAx(cdp, "button", (name) => name === "Restore suggestion for somthing", false);
+      await expectAx(cdp, "button", (name) => /^(?:Show|Hide) dismissed$/u.test(name), false);
+      const [restoredRow] = await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling");
+      expect(restoredRow).toBeDefined();
+      await page.mouse.move(restoredRow.x + restoredRow.width / 2, restoredRow.y + restoredRow.height / 2);
+      await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+      await capture("dismissed-restored");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Replace somthing with something");
+      await expect(field).toHaveValue("I am writing something today.");
+      await expectAx(cdp, "button", (name) => name === "Replace somthing with something", false);
+      await mouseClickAx(page, cdp, "button", (name) => name === "Close writing suggestions");
+      await expectAx(cdp, "button", (name) => name === "Open gloss writing suggestions");
+      await expect.poll(() => widgetDotPresent(cdp), { timeout: 10_000 }).toBe(false);
+      await capture("dot-empty");
+      expectNoExternalRequests(instance);
+    } finally {
+      await cdp.detach().catch(() => undefined);
+      await instance.close();
+      harness = null;
+    }
+  }
+});

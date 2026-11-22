@@ -45,6 +45,8 @@
     .gl.flags { color: #51656e; }
     .gl h3 { margin: 0; font: inherit; }
     .lnk { flex: none; padding: 0; border: 0; background: none; color: #0a665f; font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+    .dismissed-toggle { display: block; margin: 8px 0; }
+    .restore { flex: none; align-self: center; padding: 0 0 0 8px; border: 0; background: none; color: #0a665f; font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
     .done { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; color: #51656e; font-size: 12px; }
     .list .sl { padding: 9px 0; border-bottom: 1px solid #e1dbd1; }
     .list .sl:last-child { border-bottom: 0; }
@@ -87,7 +89,7 @@
       .gl.style { color: #9cc3ec; }
       .gl.flags, .meaning, .meta, .status, .empty, .done, .speaker:disabled, .setup .note { color: #9fb1b7; }
       .setup .spark { color: #8fd9cf; background: #1e4744; }
-      .lnk, .speaker { color: #8fd9cf; }
+      .lnk, .restore, .speaker { color: #8fd9cf; }
       button:focus-visible { outline-color: #8fd9cf; }
       .list .sl.advice:focus-visible { outline-color: #8fd9cf; }
     }
@@ -495,6 +497,17 @@
     if (suggestion.origin === "learning") return learningLine(suggestion);
     return asListItem(globalThis.glossUi.suggestionLine(suggestion, lineHandlers(suggestion.id)), suggestion.id);
   }
+  function dismissedLine(suggestion) {
+    const line = globalThis.glossUi.suggestionLine(suggestion);
+    const target = String(suggestion.original || suggestion.replacement || "this text").slice(0, 80);
+    const restore = element("button", {
+      class: "restore", type: "button", "data-focus": "restore",
+      "aria-label": `Restore suggestion for ${target}`,
+    }, "Restore");
+    restore.addEventListener("click", () => handlers.onRestore?.(suggestion.id));
+    line.append(restore);
+    return asListItem(line, suggestion.id);
+  }
 
   function flagLine(flag) {
     const ui = globalThis.glossUi;
@@ -700,6 +713,7 @@
     }
     if (model.tab === "checks" && model.undoFixAll?.count > 0) body.append(undoLine(model.undoFixAll));
     const visible = Array.isArray(model.suggestions) ? model.suggestions : [];
+    const dismissed = Array.isArray(model.dismissedSuggestions) ? model.dismissedSuggestions : [];
     const flags = model.tab === "ai" && Array.isArray(model.flags) ? model.flags : [];
     if (model.tab === "learning") {
       const todayWords = Array.isArray(model.todayWords) ? model.todayWords : [];
@@ -733,6 +747,22 @@
     } else if (ui?.suggestionLine) {
       body.append(...groupedFindings(visible, model.tab === "checks"));
     }
+    if (dismissed.length) {
+      const toggle = element("button", {
+        class: "lnk dismissed-toggle", type: "button", "aria-expanded": String(model.showDismissed === true),
+      }, model.showDismissed ? "Hide dismissed" : "Show dismissed");
+      toggle.addEventListener("click", () => handlers.onToggleDismissed?.());
+      body.append(toggle);
+      if (model.showDismissed === true) {
+        const section = element("section", { class: "group", "aria-label": "Dismissed suggestions" });
+        const title = element("div", { class: "gl flags" });
+        title.append(element("h3", {}, "Dismissed suggestions"));
+        const list = element("div", { class: "list", role: "list", "aria-label": "Dismissed suggestions" });
+        list.append(...dismissed.map(dismissedLine));
+        section.append(title, list);
+        body.append(section);
+      }
+    }
     if (flags.length && ui?.adviceLine) {
       const list = element("div", { class: "list", role: "list" });
       list.append(...flags.map(flagLine));
@@ -742,7 +772,9 @@
       section.append(title, list);
       body.append(section);
     }
-    if (!(model.tab === "ai" && model.setup) && !visible.length && !flags.length && model.empty) body.append(element("p", { class: "empty" }, model.empty));
+    if (!(model.tab === "ai" && model.setup) && !visible.length && !dismissed.length && !flags.length && model.empty) {
+      body.append(element("p", { class: "empty" }, model.empty));
+    }
     rail.append(header, tabs, body);
     if (focused) {
       pendingFocus = null;
