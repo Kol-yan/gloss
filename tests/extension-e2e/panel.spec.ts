@@ -2485,6 +2485,25 @@ test("AI tab is unchanged once a key is added or with hosted access", async () =
   }
 });
 
+// Wave 37 task E regression coverage: the card keeps the way to the other
+// suggestions, dismiss is separate from closing, the g button carries a dot
+// while suggestions are open, and a dismissed suggestion can be restored.
+async function widgetDotPresent(cdp: CDPSession): Promise<boolean> {
+  const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpDomNode };
+  const hosts = [root, ...cdpDescendants(root)].filter((node) => node.nodeName === "GLOSS-WRITING-PANEL");
+  for (const host of hosts) {
+    for (const shadow of host.shadowRoots ?? []) {
+      const widget = [shadow, ...cdpDescendants(shadow)].find((node) => node.nodeName === "BUTTON"
+        && (cdpAttribute(node, "class")?.split(/\s+/u).includes("widget") ?? false));
+      if (!widget) continue;
+      const dot = [widget, ...cdpDescendants(widget)].some((node) =>
+        cdpAttribute(node, "class")?.split(/\s+/u).includes("dot") ?? false);
+      if (dot) return true;
+    }
+  }
+  return false;
+}
+
 async function prepareLocalSpelling(page: Page): Promise<void> {
   await setInitialText(page, "#apply", "");
   await typeAtEnd(page, "#apply", "somthing wrd");
@@ -2547,6 +2566,38 @@ test("E.2 the card has no dismiss control and outside click or Escape keeps the 
     await expect(page.getByRole("button", { name: "Replace somthing with something" }),
       "an outside click closes the card without dismissing the suggestion").toBeVisible();
     await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+  expectNoExternalRequests(instance);
+});
+
+test("E.3 the g button shows a dot while suggestions are open and clears it after the last one", async () => {
+  const instance = await startPanelHarness();
+  harness = instance;
+  responder = (request) => request.path === "/api/me"
+    ? { status: 401, body: { error: { code: "signed_out" } } }
+    : undefined;
+  const page = instance.page;
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    await setInitialText(page, "#apply", "");
+    await typeAtEnd(page, "#apply", "somthing");
+    await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBeGreaterThan(0);
+    await openPanel(page, "#apply");
+    await page.getByRole("listitem").filter({ hasText: "somthing" }).first().hover();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" })).toBeVisible();
+    await page.getByRole("button", { name: "Close writing suggestions" }).click();
+    await expect.poll(() => widgetDotPresent(cdp), { timeout: 10_000 })
+      .toBe(true);
+    await expect(page.getByRole("button", { name: "Open gloss writing suggestions" })).toBeVisible();
+    await openPanel(page, "#apply");
+    await page.getByRole("listitem").filter({ hasText: "somthing" }).first().hover();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" })).toBeVisible();
+    await page.getByRole("button", { name: "Replace somthing with something" }).click();
+    await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(0);
+    await expect.poll(() => widgetDotPresent(cdp), { timeout: 10_000 })
+      .toBe(false);
   } finally {
     await cdp.detach().catch(() => undefined);
   }

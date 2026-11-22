@@ -22,6 +22,7 @@
     .widget { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 10px; cursor: pointer; color: #fffdf8; background: #0d7a72; border-color: #0d7a72; }
     .widget[hidden] { display: none; }
     .widget svg { display: block; width: 16px; height: 23px; }
+    .widget .dot { position: absolute; top: 0; right: 0; width: 7px; height: 7px; border: 2px solid #fffdf8; border-radius: 50%; background: #b42318; pointer-events: none; }
     .rail { display: flex; flex-direction: column; width: min(342px, calc(100vw - 16px)); max-height: calc(100vh - 24px); overflow: hidden; pointer-events: auto; }
     .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px 0; }
     .title { font-size: 14px; font-weight: 600; }
@@ -76,6 +77,7 @@
       .widget, .rail { color: #e9efef; background: #1f282b; border-color: #526462; }
       .action { color: #10201f; background: #3fb8aa; border-color: #3fb8aa; }
       .widget { color: #fffdf8; background: #0d7a72; border-color: #0d7a72; }
+      .widget .dot { border-color: #1f282b; }
       .tab[aria-selected="true"] { color: #8fd9cf; border-bottom-color: #8fd9cf; }
       .tabs, .list .sl { border-color: #35444a; }
       .today-list, .today-row { border-color: #35444a; }
@@ -262,6 +264,17 @@
     }
   }
 
+  function syncWidgetDot() {
+    if (!widget) return;
+    const counts = model?.counts ?? {};
+    const hasOpenSuggestions = ["checks", "ai", "learning"].some((tab) => Number(counts[tab]) > 0);
+    const dot = widget.querySelector(".dot");
+    if (hasOpenSuggestions && !dot) {
+      widget.append(element("span", { class: "dot", "aria-hidden": "true" }));
+    } else if (!hasOpenSuggestions && dot) {
+      dot.remove();
+    }
+  }
   function getWidget() {
     if (widget) return widget;
     widget = element("button", {
@@ -292,6 +305,7 @@
       }
     });
     root().append(widget);
+    syncWidgetDot();
     return widget;
   }
 
@@ -839,6 +853,7 @@
     render(nextModel, nextHandlers = {}) {
       model = nextModel;
       handlers = nextHandlers;
+      syncWidgetDot();
       if (rail) render();
       if (widget) position();
     },
