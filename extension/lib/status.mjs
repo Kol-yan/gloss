@@ -7,6 +7,16 @@ const ACCOUNT_ERRORS = {
   signed_out: "Open gloss to start writing.",
 };
 
+// The Mac app's engine answers on this computer; any other server is remote.
+function isThisComputer(origin) {
+  try {
+    const host = new URL(origin).hostname;
+    return host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
 export function accountLines(status) {
   if (!status?.ok) {
     return {
@@ -15,12 +25,16 @@ export function accountLines(status) {
       openApp: status?.error === "signed_out",
     };
   }
-  const who = "Connected to gloss";
+  // An own-key learner on this computer is the Mac app's engine; a local
+  // server with daily checks is a self-hosted one.
+  const macApp = Boolean(status.byok) && isThisComputer(status.origin);
+  const who = macApp ? "Connected to gloss for Mac" : "Connected to gloss";
   const left = status.checks && !status.byok ? Math.max(0, status.checks.limit - status.checks.used) : null;
   const text = left === null ? who : `${who} · ${left} of ${status.checks.limit} checks left today`;
   let note = "";
-  // Keys live in the Mac app now; the website key text is gone.
-  if (status.byok) note = "AI needs gloss for Mac.";
+  // Keys live in the Mac app now; the website key text is gone. Through the
+  // Mac app's own engine the keys are already there.
+  if (status.byok && !macApp) note = "AI needs gloss for Mac.";
   else if (!status.aiEnabled) note = "Cloud checks are paused right now.";
   return { text, note, openApp: false };
 }
