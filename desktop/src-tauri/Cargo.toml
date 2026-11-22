@@ -54,6 +54,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 arboard = { version = "3.7", default-features = false }
 enigo = "0.6"
 
+# Unit tests only: enables `tauri::test` (mock runtime and IPC helpers) so
+# permission tests can invoke the real Tauri command handlers. Production
+# builds never see it: dev-dependencies are not compiled in.
+[dev-dependencies]
+tauri = { version = "2.12", default-features = false, features = ["test"] }
+
 [profile.release]
 codegen-units = 1
 lto = true

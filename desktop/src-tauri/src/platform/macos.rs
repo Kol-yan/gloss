@@ -1,9 +1,7 @@
 //! macOS: the Accessibility API reads selections, Quartz events send Copy and
 //! Paste, and NSPasteboard is saved and restored with every representation.
 //!
-//! Reading another app's selection and posting keystrokes both require the
-//! Accessibility permission (System Settings → Privacy & Security →
-//! Accessibility).
+//! Reading another app's selection and posting keystrokes require Accessibility.
 
 use std::ptr::NonNull;
 use std::thread::sleep;
@@ -225,7 +223,7 @@ impl Platform for MacPlatform {
             log::info!("[gloss] accessibility: granted");
             Permission::Granted
         } else {
-            log::info!("[gloss] accessibility: missing (System Settings, Privacy and Security, Accessibility)");
+            log::info!("[gloss] accessibility: missing");
             Permission::Missing
         }
     }

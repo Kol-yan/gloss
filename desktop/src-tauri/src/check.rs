@@ -341,8 +341,8 @@ fn run(app: AppHandle, generation: u64) {
             notice(
                 &app,
                 generation,
-                "Allow gloss to read your selection",
-                "Turn on gloss in System Settings → Privacy & Security → Accessibility, then try again.",
+                crate::accessibility::ACCESSIBILITY_NOTICE_TITLE,
+                crate::accessibility::ACCESSIBILITY_NOTICE_DETAIL,
                 Some(PanelAction::GrantAccessibility),
             );
             return;
@@ -449,6 +449,18 @@ pub fn standalone_notice(app: &AppHandle, title: &str, detail: &str, action: Opt
     let state = app.state::<AppState>();
     let generation = next_generation(&state, None);
     notice(app, generation, title, detail, action);
+}
+
+/// Closes only the stale permission panel when Accessibility becomes available.
+pub fn dismiss_accessibility_notice(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let is_permission_notice = matches!(
+        &lock(&state.panel).view,
+        PanelView::Notice { title, .. } if title == crate::accessibility::ACCESSIBILITY_NOTICE_TITLE
+    );
+    if is_permission_notice {
+        dismiss(app, false);
+    }
 }
 
 fn set_view(app: &AppHandle, generation: u64, view: PanelView) -> bool {
@@ -742,7 +754,7 @@ fn end_session(state: &AppState) {
 
 /// Closes the panel. With `return_focus`, the app the selection came from
 /// gets focus back, as if the panel had never opened.
-pub fn dismiss(app: &AppHandle, return_focus: bool) {
+pub fn dismiss<R: tauri::Runtime>(app: &AppHandle<R>, return_focus: bool) {
     let state = app.state::<AppState>();
     let focus = lock(&state.panel).focus.take();
     end_session(&state);
@@ -765,17 +777,17 @@ pub fn on_blur(app: &AppHandle) {
     }
 }
 
-pub fn run_action(app: &AppHandle, action: PanelAction) {
-    let state = app.state::<AppState>();
+pub fn run_action<R: tauri::Runtime>(app: &AppHandle<R>, action: PanelAction) {
     dismiss(app, false);
     match action {
         PanelAction::OpenSettings => windows::show_settings(app),
         PanelAction::GrantAccessibility => {
-            state.platform.request_accessibility();
-            state.platform.open_privacy_settings(PrivacyPane::Accessibility);
+            crate::accessibility::open_accessibility_settings(|| {
+                app.state::<AppState>().platform.open_privacy_settings(PrivacyPane::Accessibility)
+            });
         }
         PanelAction::OpenMicrophoneSettings => {
-            state.platform.open_privacy_settings(PrivacyPane::Microphone);
+            app.state::<AppState>().platform.open_privacy_settings(PrivacyPane::Microphone);
         }
     }
 }

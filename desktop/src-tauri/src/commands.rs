@@ -253,9 +253,10 @@ fn save(state: &AppState, next: Settings) -> CommandResult<()> {
 }
 
 #[tauri::command]
-pub fn request_accessibility(state: State<'_, AppState>) -> Overview {
-    state.platform.request_accessibility();
-    state.platform.open_privacy_settings(PrivacyPane::Accessibility);
+pub fn open_accessibility_settings(state: State<'_, AppState>) -> Overview {
+    crate::accessibility::open_accessibility_settings(|| {
+        state.platform.open_privacy_settings(PrivacyPane::Accessibility)
+    });
     state.overview()
 }
 
@@ -464,7 +465,7 @@ pub fn panel_dismiss(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn panel_action(app: AppHandle, action: PanelAction) {
+pub fn panel_action<R: tauri::Runtime>(app: AppHandle<R>, action: PanelAction) {
     check::run_action(&app, action);
 }
 

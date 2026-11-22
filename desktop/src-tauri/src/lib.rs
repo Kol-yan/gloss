@@ -2,6 +2,7 @@
 //! dictates into any text field, using a gloss server for both.
 
 mod api;
+mod accessibility;
 mod audio;
 mod auto_check;
 mod check;
@@ -163,6 +164,109 @@ fn set_engine_origin(app: &AppHandle, origin: &str) {
 
 fn mark_engine_offline(app: &AppHandle) {
     app.state::<AppState>().engine_ready.store(false, Ordering::Release);
+}
+
+#[cfg(target_os = "macos")]
+struct AppAccessibilityBackend {
+    app: AppHandle,
+}
+
+#[cfg(target_os = "macos")]
+impl accessibility::PermissionBackend for AppAccessibilityBackend {
+    fn permission(&self) -> accessibility::PermissionState {
+        match self.app.state::<AppState>().platform.accessibility() {
+            platform::Permission::Granted => accessibility::PermissionState::Granted,
+            platform::Permission::Missing | platform::Permission::NotRequired => {
+                accessibility::PermissionState::Missing
+            }
+        }
+    }
+
+    fn start_key_monitor(&self) {
+        let state = self.app.state::<AppState>();
+        let shortcut = state.settings().dictation_shortcut;
+        if let Err(error) = push_to_talk::restart(&self.app, &shortcut) {
+            log::warn!("[gloss] dictation keyboard monitor could not start: {error}");
+        }
+    }
+
+    fn stop_key_monitor(&self) {
+        dictation::cancel(&self.app);
+        push_to_talk::reset();
+    }
+
+    fn start_field_watcher(&self) {
+        let state = self.app.state::<AppState>();
+        if state.engine_ready.load(Ordering::Acquire) && state.session().is_some() {
+            auto_check::runtime::start(&self.app);
+        }
+    }
+
+    fn stop_field_watcher(&self) {
+        auto_check::runtime::stop_for_permission(&self.app);
+    }
+
+    fn permission_granted(&self) {
+        let state = self.app.state::<AppState>();
+        state.update_account(|account| {
+            if account.notice.as_deref() == Some(accessibility::ACCESSIBILITY_NOTICE_DETAIL) {
+                account.notice = None;
+            }
+        });
+        check::dismiss_accessibility_notice(&self.app);
+        state::publish(&self.app);
+    }
+
+    fn permission_revoked(&self) {
+        self.app.state::<AppState>().update_account(|account| {
+            account.notice = Some(accessibility::ACCESSIBILITY_NOTICE_DETAIL.to_owned());
+        });
+        check::standalone_notice(
+            &self.app,
+            accessibility::ACCESSIBILITY_NOTICE_TITLE,
+            accessibility::ACCESSIBILITY_NOTICE_DETAIL,
+            Some(check::PanelAction::GrantAccessibility),
+        );
+        state::publish(&self.app);
+    }
+
+    fn request_accessibility_prompt(&self) {
+        self.app.state::<AppState>().platform.request_accessibility();
+    }
+
+}
+
+#[cfg(target_os = "macos")]
+fn start_accessibility_monitor(app: &AppHandle, first_launch: bool) {
+    use accessibility::{PermissionMonitor, prompt_on_first_launch};
+
+    let backend = std::sync::Arc::new(AppAccessibilityBackend { app: app.clone() });
+    prompt_on_first_launch(backend.as_ref(), first_launch);
+
+    let monitor = std::sync::Arc::new(Mutex::new(PermissionMonitor::new(backend)));
+    lock(&monitor).refresh();
+
+    let handle = app.clone();
+    let monitor_for_thread = monitor.clone();
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(2));
+        if handle.try_state::<AppState>().is_none() {
+            return;
+        }
+        let monitor = monitor_for_thread.clone();
+        if let Err(error) = handle.run_on_main_thread(move || {
+            lock(&monitor).refresh();
+        }) {
+            log::debug!("[gloss] Accessibility refresh could not be scheduled: {error}");
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn start_accessibility_monitor(app: &AppHandle, _first_launch: bool) {
+    if let Err(error) = push_to_talk::start(app, &app.state::<AppState>().settings().dictation_shortcut) {
+        log::warn!("[gloss] dictation keyboard monitor could not start: {error}");
+    }
 }
 
 fn connect_local_session(app: &AppHandle) {
@@ -396,11 +500,6 @@ pub fn run() {
 
             let handle = app.handle().clone();
             tray::build(&handle)?;
-            // The native keyboard monitor handles bare right-side modifiers,
-            // Escape and system sleep; custom chords use the global plugin.
-            if let Err(error) = push_to_talk::start(&handle, &app.state::<AppState>().settings().dictation_shortcut) {
-                log::warn!("[gloss] dictation keyboard monitor could not start: {error}");
-            }
             shortcuts::register_saved(&handle);
 
             // The app is already on its one local learner. Open settings on
@@ -413,6 +512,7 @@ pub fn run() {
                 set_engine_origin(&handle, &origin);
                 connect_local_session(&handle);
             }
+            start_accessibility_monitor(&handle, first_launch);
             start_engine_monitor(handle.clone());
             Ok(())
         })
@@ -455,7 +555,7 @@ pub fn run() {
             #[cfg(debug_assertions)]
             commands::apply_last_fixes,
             commands::resume_shortcuts,
-            commands::request_accessibility,
+            commands::open_accessibility_settings,
             commands::open_microphone_settings,
             commands::open_editor,
             commands::ai_settings_request,
