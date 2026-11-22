@@ -349,6 +349,34 @@ label {
   font-weight: 600;
 }
 
+.settings .permission-status {
+  display: inline-block;
+  margin-left: 0.45rem;
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  vertical-align: baseline;
+  color: var(--ink-muted);
+  background: color-mix(in srgb, var(--line) 45%, transparent);
+}
+
+.settings .permission-status[data-state="on"] {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.settings .permission-status[data-state="off"] {
+  color: var(--caution);
+  background: var(--caution-soft);
+}
+
+@media (max-width: 560px) {
+  .settings .permission-row {
+    flex-wrap: wrap;
+  }
+}
+
 .settings .subtle {
   font-size: 0.82rem;
 }
