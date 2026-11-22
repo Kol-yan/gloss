@@ -974,7 +974,8 @@ export const MODEL_SETUP_ERROR_MESSAGES = {
 } as const satisfies Partial<Record<ApiErrorCode, string>>;
 
 export function modelSetupErrorMessage(code: string): string | undefined {
-  return Object.hasOwn(MODEL_SETUP_ERROR_MESSAGES, code)
+  // Shared with the Mac app, whose compiler targets ES2020 (no Object.hasOwn).
+  return Object.prototype.hasOwnProperty.call(MODEL_SETUP_ERROR_MESSAGES, code)
     ? MODEL_SETUP_ERROR_MESSAGES[code as keyof typeof MODEL_SETUP_ERROR_MESSAGES]
     : undefined;
 }
