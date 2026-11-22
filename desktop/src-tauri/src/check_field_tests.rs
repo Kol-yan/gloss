@@ -169,6 +169,7 @@ fn paragraph_for_ai_uses_only_the_caret_paragraph_and_utf16_offsets() {
 fn the_proofread_stub_is_not_called_until_the_panel_opens_and_receives_only_its_paragraph() {
     let api = MockApi::new();
     let state = api.state(Arc::new(TestPlatform(Mutex::new(None))));
+    state.engine_ready.store(true, Ordering::Release);
     let raw = "A quiet first paragraph.\n\nShe go to school.";
     let caret = raw.encode_utf16().count();
     let normalized = text::normalize(raw);
@@ -183,7 +184,8 @@ fn the_proofread_stub_is_not_called_until_the_panel_opens_and_receives_only_its_
     let opened = crate::auto_check::request_ai_if_panel_opened(true, || {
         tauri::async_runtime::block_on(proofread_with_session(&state, paragraph))
     });
-    assert!(opened.unwrap().is_ok());
+    let opened = opened.unwrap();
+    assert!(opened.is_ok(), "proofread request failed: {:?}", opened.err());
     assert_eq!(api.proofread_texts.lock().unwrap().as_slice(), &["She go to school."]);
 }
 

@@ -1,6 +1,7 @@
 import {
   ADD_MENU_ID,
   buildCaptureUrl,
+  DEFAULT_ORIGIN,
   MENU_ID,
   normalizeSelection,
   originPermission,
@@ -8,8 +9,14 @@ import {
   parseAppOrigin,
   prepareWord,
 } from "./capture.mjs";
-import { createApi } from "./lib/api.mjs";
-import { MAC_APP_PROVIDERS_URL, macAppResponding, resolveSettingsTarget, waitForMacApp } from "./lib/open-settings.mjs";
+import { createApi, isLoopbackOrigin } from "./lib/api.mjs";
+import {
+  discoverLocalEngine,
+  MAC_APP_PROVIDERS_URL,
+  macAppResponding,
+  resolveSettingsTarget,
+  waitForMacApp,
+} from "./lib/open-settings.mjs";
 import { createRouter, saveToast, selectionToast } from "./lib/router.mjs";
 import {
   DEFAULT_SETTINGS,
@@ -26,21 +33,101 @@ const ext = globalThis.browser ?? globalThis.chrome;
 const TEST_RUNTIME = globalThis.__GLOSS_TEST_RUNTIME__ === true;
 const TEST_BOOT_ID = TEST_RUNTIME ? crypto.randomUUID() : null;
 
-async function getSettings() {
+// The app's engine lives on this computer and starts and stops with the app.
+// Its address and session token stay in this service worker's memory only,
+// never in storage. A short lifetime makes a stopped engine fall back to the
+// configured server at the next operation.
+const ENGINE_TTL_MS = 5_000;
+// { at, origin, sessionToken }; origin is null when no engine answered.
+let engineCache = { at: 0, origin: null, sessionToken: null };
+let engineProbe = null;
+let engineGeneration = 0;
+
+async function readStoredSettings() {
   return readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [] }));
+}
+
+// Only the default hosted setting and an already-loopback choice look for the
+// embedded engine. An explicit non-loopback custom server is left alone.
+function engineDiscoveryAllowed(origin) {
+  return origin === DEFAULT_ORIGIN || isLoopbackOrigin(origin);
+}
+
+async function currentEngine() {
+  if (Date.now() - engineCache.at < ENGINE_TTL_MS) return engineCache;
+  if (!engineProbe) {
+    const generation = engineGeneration;
+    const probe = discoverLocalEngine()
+      .then((found) => {
+        // A settings change while the probe was running wins: never publish
+        // an address or token for a server the learner already replaced.
+        if (generation === engineGeneration) {
+          engineCache = found
+            ? { at: Date.now(), origin: found.origin, sessionToken: found.sessionToken }
+            : { at: Date.now(), origin: null, sessionToken: null };
+        }
+        return engineCache;
+      })
+      .finally(() => {
+        if (engineProbe === probe) engineProbe = null;
+      });
+    engineProbe = probe;
+  }
+  return engineProbe;
+}
+
+function forgetEngine() {
+  engineGeneration += 1;
+  engineCache = { at: 0, origin: null, sessionToken: null };
+  engineProbe = null;
+}
+
+// The router talks to `appOrigin`, so a discovered engine is presented as the
+// effective server for this and later operations. Only a fresh answer is used
+// here; an expired one is re-checked by resolveOrigin before the next request.
+async function getSettings(stored) {
+  const settings = stored ?? await readStoredSettings();
+  const fresh = Date.now() - engineCache.at < ENGINE_TTL_MS ? engineCache.origin : null;
+  if (settings.appOrigin && engineDiscoveryAllowed(settings.appOrigin) && fresh) {
+    return { ...settings, appOrigin: fresh };
+  }
+  return settings;
+}
+
+// A click that only opens a page still needs the current engine address;
+// otherwise a stopped engine would be opened from the last known answer.
+async function getSettingsWithDiscovery() {
+  const stored = await readStoredSettings();
+  if (engineDiscoveryAllowed(stored.appOrigin)) await currentEngine();
+  return getSettings(stored);
 }
 
 async function resolveOrigin(expectedOrigin) {
   try {
-    const { appOrigin } = await getSettings();
-    if (!appOrigin) return { error: "settings" };
-    // A request started for one server must never follow a settings change to
-    // another server while retaining the identity context from the first.
-    if (expectedOrigin && appOrigin !== expectedOrigin) return { error: "settings" };
-    const granted = await ext.permissions.contains({ origins: [originPermission(appOrigin)] });
-    return granted && (!expectedOrigin || appOrigin === expectedOrigin)
-      ? { origin: appOrigin }
-      : { error: granted ? "settings" : "not_allowed" };
+    const settings = await readStoredSettings();
+    const configured = settings.appOrigin;
+    if (!configured) return { error: "settings" };
+
+    let target = configured;
+    let sessionToken = null;
+
+    if (engineDiscoveryAllowed(configured)) {
+      // Without access to the configured address there is nothing to try; do
+      // not probe the app's bridge either.
+      const configuredGranted = await ext.permissions.contains({ origins: [originPermission(configured)] });
+      if (!configuredGranted) return { error: "not_allowed" };
+      const engine = await currentEngine();
+      const effective = engine.origin ?? configured;
+      // A request started for one server keeps that server for the operation.
+      if (expectedOrigin && expectedOrigin !== effective) return { error: "settings" };
+      target = effective;
+      if (engine.origin && target === engine.origin) sessionToken = engine.sessionToken;
+    } else if (expectedOrigin && expectedOrigin !== configured) {
+      return { error: "settings" };
+    }
+
+    const granted = await ext.permissions.contains({ origins: [originPermission(target)] });
+    return granted ? { origin: target, sessionToken } : { error: "not_allowed" };
   } catch {
     return { error: "settings" };
   }
@@ -106,7 +193,7 @@ async function openSettings() {
 }
 
 async function openApp(path) {
-  const { appOrigin } = await getSettings();
+  const { appOrigin } = await getSettingsWithDiscovery();
   if (!appOrigin) return showOptions();
   await ext.tabs.create({ url: `${appOrigin}${path}` });
 }
@@ -114,8 +201,8 @@ async function openApp(path) {
 async function openSelection(info) {
   if (normalizeSelection(info.selectionText) === null) return;
   try {
-    const settings = await ext.storage.local.get({ appOrigin: DEFAULT_SETTINGS.appOrigin });
-    const origin = parseAppOrigin(settings.appOrigin);
+    const { appOrigin } = await getSettingsWithDiscovery();
+    const origin = parseAppOrigin(appOrigin);
     if (!origin) {
       await showOptions();
       return;
@@ -304,6 +391,10 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 ext.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
+  if (Object.hasOwn(changes ?? {}, "appOrigin")) {
+    // A new server choice must not keep a token or address from the old one.
+    forgetEngine();
+  }
   if (["appOrigin", "checksEnabled", "checksOffSites"].some((key) => Object.hasOwn(changes ?? {}, key))) {
     router.reset();
   }

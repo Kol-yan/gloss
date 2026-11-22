@@ -206,19 +206,22 @@ describe("extension background wiring", () => {
   });
 
   it("opens only the encoded selection for Check with gloss", async () => {
+    fetchMock.mockRejectedValue(new Error("no app"));
     clicked({ menuItemId: MENU_ID, selectionText: "A sample", pageUrl: tab.url }, tab);
     await vi.waitFor(() => expect(createTab).toHaveBeenCalledOnce());
     expect(createTab.mock.calls[0][0]).toEqual({ url: "http://localhost:13320/#text=A+sample" });
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => !url.startsWith("http://127.0.0.1:47931/"))).toEqual([]);
   });
 
   it("saves a selected word with its sentence from the same frame, then shows a toast", async () => {
-    fetchMock.mockResolvedValue(json({ expression: { id: "e1", text: "serendipity", meaning: "", familiarity: "new" }, created: true }));
+    fetchMock.mockImplementation(async (input: string) => String(input).startsWith("http://127.0.0.1:47931/")
+      ? Promise.reject(new Error("no app"))
+      : json({ expression: { id: "e1", text: "serendipity", meaning: "", familiarity: "new" }, created: true }));
     sendToTab.mockResolvedValueOnce({ sentence: "The selected word belongs here." });
     clicked({ menuItemId: ADD_MENU_ID, selectionText: " serendipity, ", pageUrl: tab.url, frameId: 4 }, tab);
     await vi.waitFor(() => expect(sendToTab).toHaveBeenCalledTimes(2));
 
-    const [url, init] = fetchMock.mock.calls[0];
+    const [url, init] = fetchMock.mock.calls.find(([input]) => String(input).endsWith("/api/expressions/capture"))!;
     expect(url).toBe("http://localhost:13320/api/expressions/capture");
     expect(init).toMatchObject({ method: "POST", credentials: "include", referrerPolicy: "no-referrer", redirect: "error" });
     expect(JSON.parse(init.body)).toEqual({ text: "serendipity", sentence: "The selected word belongs here." });
@@ -266,11 +269,14 @@ describe("extension background wiring", () => {
   });
 
   it("falls back to a toolbar badge where the page has no content script", async () => {
-    fetchMock.mockResolvedValue(json({ expression: { id: "e1", text: "word", meaning: "m", familiarity: "new" }, created: false }));
+    fetchMock.mockImplementation(async (input: string) => String(input).startsWith("http://127.0.0.1:47931/")
+      ? Promise.reject(new Error("no app"))
+      : json({ expression: { id: "e1", text: "word", meaning: "m", familiarity: "new" }, created: false }));
     sendToTab.mockRejectedValue(new Error("Receiving end does not exist."));
     clicked({ menuItemId: ADD_MENU_ID, selectionText: "word" }, tab);
     await vi.waitFor(() => expect(setBadgeText).toHaveBeenCalledWith({ tabId: 7, text: "✓" }));
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ text: "word" });
+    const [, init] = fetchMock.mock.calls.find(([input]) => String(input).endsWith("/api/expressions/capture"))!;
+    expect(JSON.parse(init.body)).toEqual({ text: "word" });
   });
 
   it("ignores unrelated actions and empty selections", async () => {
@@ -292,9 +298,12 @@ describe("extension background wiring", () => {
   });
 
   it("answers messages asynchronously and only from this extension", async () => {
-    fetchMock.mockImplementation(async (input: string) => input.endsWith("/api/me")
-      ? json({ learner: { id: "learner-1", displayName: "Ana" }, accessMode: "hosted", aiEnabled: true })
-      : json({ expressions: [{ expression: { id: "e1", text: "ubiquitous", meaning: "everywhere" } }] }));
+    fetchMock.mockImplementation(async (input: string) => {
+      if (input.startsWith("http://127.0.0.1:47931/")) throw new Error("no app");
+      return input.endsWith("/api/me")
+        ? json({ learner: { id: "learner-1", displayName: "Ana" }, accessMode: "hosted", aiEnabled: true })
+        : json({ expressions: [{ expression: { id: "e1", text: "ubiquitous", meaning: "everywhere" } }] });
+    });
     const respond = vi.fn();
     expect(onMessage({ type: "words" }, { id: "gloss-extension" }, respond)).toBe(true);
     await vi.waitFor(() => expect(respond).toHaveBeenCalledWith({
@@ -306,8 +315,8 @@ describe("extension background wiring", () => {
     const stranger = vi.fn();
     onMessage({ type: "words" }, { id: "another-extension" }, stranger);
     await vi.waitFor(() => expect(stranger).toHaveBeenCalledWith({ ok: false, error: "invalid" }));
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith("http://127.0.0.1:47931/"))).toHaveLength(1);
+    expect(fetchMock.mock.calls.map(([url]) => url).filter((url) => !String(url).startsWith("http://127.0.0.1:47931/"))).toEqual([
       "http://localhost:13320/api/me",
       "http://localhost:13320/api/expressions",
       "http://localhost:13320/api/me",

@@ -5,6 +5,17 @@
 import { prepareCaptureSentence } from "../capture.mjs";
 
 export const MAX_CHECK_LENGTH = 6000;
+// A session token from the Mac app's bridge belongs only to an engine on this
+// computer. It is a header, never a cookie or a stored setting.
+export function isLoopbackOrigin(origin) {
+  try {
+    const url = new URL(origin);
+    return (url.protocol === "http:" || url.protocol === "https:")
+      && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
+  } catch {
+    return false;
+  }
+}
 const DEFAULT_TIMEOUT_MS = 10_000;
 // A cloud check waits for a model; the editor allows it the same patience.
 const CHECK_TIMEOUT_MS = 45_000;
@@ -141,6 +152,11 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       : { Accept: "application/json", "Content-Type": "application/json" };
     if (learnerBound && isText(context?.learnerId) && context.learnerId.trim()) {
       headers["X-Gloss-Learner"] = context.learnerId;
+    }
+    // Only an engine on this computer gets the app's session token. A custom
+    // non-loopback server, or a hosted request, must never see it.
+    if (isLoopbackOrigin(target.origin) && isText(target.sessionToken) && target.sessionToken) {
+      headers["X-Gloss-Session"] = target.sessionToken;
     }
 
     let response;

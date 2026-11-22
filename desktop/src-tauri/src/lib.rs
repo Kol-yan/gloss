@@ -160,13 +160,8 @@ fn set_engine_origin(app: &AppHandle, origin: &str) {
     state.engine_ready.store(true, Ordering::Release);
 }
 
-fn clear_engine_origin(app: &AppHandle) {
-    let control = app.state::<EngineControl>();
-    if let Err(error) = fs::remove_file(&control.address_file) {
-        if error.kind() != io::ErrorKind::NotFound {
-            log::warn!("could not clear the local engine address: {error}");
-        }
-    }
+fn mark_engine_offline(app: &AppHandle) {
+    app.state::<AppState>().engine_ready.store(false, Ordering::Release);
 }
 
 fn connect_local_session(app: &AppHandle) {
@@ -192,8 +187,7 @@ fn start_engine_monitor(app: AppHandle) {
                 if engine.is_running() {
                     continue;
                 }
-                clear_engine_origin(&app);
-                app.state::<AppState>().engine_ready.store(false, Ordering::Release);
+                mark_engine_offline(&app);
                 match engine::monitor_once(engine, &mut |notice| {
                     app.state::<AppState>().update_account(|account| account.notice = Some(notice.into()));
                 }) {
@@ -230,8 +224,7 @@ fn start_engine_monitor(app: AppHandle) {
 fn stop_engine(app: &AppHandle) {
     if let Some(control) = app.try_state::<EngineControl>() {
         control.stopping.store(true, Ordering::Release);
-        app.state::<AppState>().engine_ready.store(false, Ordering::Release);
-        clear_engine_origin(app);
+        mark_engine_offline(app);
         if let Some(engine) = lock(&control.engine).as_mut() {
             engine::shutdown_for_exit(engine);
         }
@@ -344,34 +337,36 @@ pub fn run() {
             #[cfg(all(target_os = "macos", debug_assertions))]
             start_test_hook(app.handle().clone());
 
-            windows::start_presence_listener();
             let app_data_dir = app.path().app_data_dir()?;
             let engine_address_file = app_data_dir.join("engine-origin.txt");
-            let _ = fs::remove_file(&engine_address_file);
+            let preferred_port = engine::preferred_port_from_address_file(&engine_address_file, ENGINE_PREFERRED_PORT);
             let config_dir = app.path().app_config_dir()?;
             let store = SettingsStore::new(&config_dir);
-            let (engine, engine_origin, startup_error) = match engine_paths(app.handle(), &app_data_dir) {
+            let (engine, engine_origin, startup_error, engine_secret) = match engine_paths(app.handle(), &app_data_dir)
+            {
                 Ok(paths) => {
                     let mut engine = EmbeddedEngine::new(
                         paths,
                         EngineOptions {
-                            preferred_port: ENGINE_PREFERRED_PORT,
+                            preferred_port,
                             startup_timeout: Duration::from_secs(15),
                             shutdown_grace: Duration::from_secs(5),
                         },
                     );
+                    let secret = engine.local_secret().to_owned();
                     match engine.start() {
-                        Ok(origin) => (Some(engine), Some(origin), None),
-                        Err(error) => (Some(engine), None, Some(error.to_string())),
+                        Ok(origin) => (Some(engine), Some(origin), None, Some(secret)),
+                        Err(error) => (Some(engine), None, Some(error.to_string()), Some(secret)),
                     }
                 }
-                Err(error) => (None, None, Some(error)),
+                Err(error) => (None, None, Some(error), None),
             };
             let mut initial_settings = store.load();
             initial_settings.server_url =
                 engine_origin.clone().unwrap_or_else(|| settings::DEFAULT_SERVER_URL.to_owned());
             let app_state = AppState::new(store);
             *lock(&app_state.settings) = initial_settings;
+            app_state.set_embedded_local_secret(engine_secret);
             if startup_error.is_some() {
                 app_state.update_account(|account| account.notice = Some(engine::learner_notice().into()));
             }
@@ -381,6 +376,7 @@ pub fn run() {
                 stopping: AtomicBool::new(false),
                 address_file: engine_address_file,
             });
+            windows::start_presence_listener(app.handle().clone());
             if let Some(error) = startup_error {
                 log::warn!("embedded engine not ready: {error}");
             }

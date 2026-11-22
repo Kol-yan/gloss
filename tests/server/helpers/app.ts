@@ -16,6 +16,7 @@ import { closeDb, getDb } from "@/server/db";
 import { newId } from "@/server/ids";
 
 export const session: { cookie?: string } = {};
+export const requestHeaders: { values: Headers } = { values: new Headers({ host: "localhost:3000" }) };
 
 export const nextHeadersMock = {
   cookies: async () => ({
@@ -24,7 +25,7 @@ export const nextHeadersMock = {
         ? { name, value: session.cookie }
         : undefined,
   }),
-  headers: async () => new Headers({ host: "localhost:3000" }),
+  headers: async () => new Headers(requestHeaders.values),
 };
 
 export const fetchMock = vi.fn();
@@ -80,6 +81,7 @@ export function installApp(): void {
     vi.stubGlobal("fetch", fetchMock);
     setAiEnabled(true);
     session.cookie = undefined;
+    requestHeaders.values = new Headers({ host: "localhost:3000" });
   });
 
   afterEach(() => vi.unstubAllGlobals());

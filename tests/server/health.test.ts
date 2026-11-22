@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createHmac } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/server", async (importOriginal) => ({
@@ -12,17 +13,25 @@ import { GET } from "@/app/api/health/route";
 import { closeDb, getDb } from "@/server/db";
 
 let dir: string;
-let previous: string | undefined;
+let previous = new Map<string, string | undefined>();
+const ENV_KEYS = [
+  "GLOSSY_DATABASE_PATH",
+  "GLOSSY_EMBEDDED_LOCAL_MODE",
+  "GLOSSY_EMBEDDED_LOCAL_SECRET",
+  "GLOSSY_PUBLIC_URL",
+];
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "glossy-health-"));
-  previous = process.env.GLOSSY_DATABASE_PATH;
+  previous = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
 });
 
 afterEach(() => {
   closeDb();
-  if (previous === undefined) delete process.env.GLOSSY_DATABASE_PATH;
-  else process.env.GLOSSY_DATABASE_PATH = previous;
+  for (const [key, value] of previous) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   rmSync(dir, { recursive: true, force: true });
   vi.restoreAllMocks();
 });
@@ -84,5 +93,21 @@ describe("GET /api/health", () => {
     expect(await response.json()).toEqual({ ok: false });
     expect(log).toHaveBeenCalledTimes(1);
     expect(String(log.mock.calls[0][0])).not.toContain(blocker);
+  });
+
+  it("proves embedded-engine health with an HMAC over the fresh challenge", async () => {
+    const secret = "test-only-engine-secret";
+    const challenge = "0123456789abcdef".repeat(4);
+    process.env.GLOSSY_DATABASE_PATH = path.join(dir, "embedded.db");
+    process.env.GLOSSY_EMBEDDED_LOCAL_MODE = "true";
+    process.env.GLOSSY_EMBEDDED_LOCAL_SECRET = secret;
+    process.env.GLOSSY_PUBLIC_URL = "http://127.0.0.1:43180";
+
+    const response = await GET(new Request(`http://127.0.0.1:43180/api/health?challenge=${challenge}`));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      proof: createHmac("sha256", secret).update(challenge).digest("base64"),
+    });
   });
 });

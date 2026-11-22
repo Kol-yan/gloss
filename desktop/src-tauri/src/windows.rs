@@ -42,23 +42,165 @@ pub fn open_settings_link(app: &AppHandle, link: &str) {
 
 /// The port the extension asks on this Mac to find out the app is installed.
 pub const PRESENCE_PORT: u16 = 47931;
+const PRESENCE_HOST: &str = "127.0.0.1:47931";
+const PRESENCE_HEADER_LIMIT: usize = 8_192;
 
-/// Answers `GET http://127.0.0.1:47931/` with "gloss" so the browser
-/// extension knows the app is here. Local only; it reveals nothing else.
-pub fn start_presence_listener() {
-    use std::io::{Read, Write};
+/// Answers the extension's local presence check and hands it the running
+/// engine session. Extension workers may omit Origin; a supplied origin must
+/// be an extension origin, and the connection request must carry the extension
+/// marker. The bridge never enables credentialed CORS.
+pub fn start_presence_listener(app: AppHandle) {
+    use std::io::Write;
     let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", PRESENCE_PORT)) else { return };
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
-            let mut buffer = [0u8; 512];
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-            let _ = stream.read(&mut buffer);
-            let _ = stream.write_all(
-                b"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\ngloss",
+            let request = read_presence_request(&mut stream);
+            let connection = app_connection(&app);
+            let response = presence_response(
+                request.as_deref(),
+                connection.as_ref().map(|(origin, token)| (origin.as_str(), token.as_str())),
             );
+            let _ = stream.write_all(&response);
         }
     });
+}
+
+fn read_presence_request(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    let mut buffer = [0u8; 512];
+    while raw.len() < PRESENCE_HEADER_LIMIT && !raw.windows(4).any(|part| part == b"\r\n\r\n") {
+        let read = stream.read(&mut buffer).ok()?;
+        if read == 0 {
+            return None;
+        }
+        raw.extend_from_slice(&buffer[..read]);
+    }
+    raw.windows(4).any(|part| part == b"\r\n\r\n").then_some(raw)
+}
+
+fn app_connection(app: &AppHandle) -> Option<(String, String)> {
+    let state = app.state::<crate::state::AppState>();
+    if !state.engine_ready.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    let session = state.session()?;
+    let host = session.server.host_str()?;
+    if host != "127.0.0.1" || session.server.scheme() != "http" || session.server.port().is_none() {
+        return None;
+    }
+    Some((crate::settings::origin_string(&session.server), session.token))
+}
+
+fn presence_response(request: Option<&[u8]>, connection: Option<(&str, &str)>) -> Vec<u8> {
+    let Some(request) = request.and_then(parse_presence_request) else {
+        return http_response(400, "text/plain", b"bad request", None);
+    };
+    if request.host.as_deref() != Some(PRESENCE_HOST) || request.forwarded_host {
+        return http_response(403, "text/plain", b"forbidden", None);
+    }
+    let extension_origin = request.origin.as_deref().filter(|origin| is_extension_origin(origin));
+    let invalid_origin =
+        request.origin_count > 1 || request.origin.as_deref().is_some_and(|origin| !is_extension_origin(origin));
+
+    match (request.method.as_str(), request.target.as_str()) {
+        ("GET", "/") => http_response(200, "text/plain", b"gloss", extension_origin),
+        ("OPTIONS", "/connection") => http_response(403, "application/json", br#"{"error":"forbidden"}"#, None),
+        ("GET", "/connection") => {
+            if invalid_origin || !request.extension_client {
+                return http_response(403, "application/json", br#"{"error":"forbidden"}"#, None);
+            }
+            let Some((engine_origin, session_token)) = connection else {
+                return http_response(503, "application/json", br#"{"error":"not_ready"}"#, extension_origin);
+            };
+            let body = serde_json::json!({ "origin": engine_origin, "sessionToken": session_token }).to_string();
+            http_response(200, "application/json", body.as_bytes(), extension_origin)
+        }
+        _ => http_response(404, "text/plain", b"not found", extension_origin),
+    }
+}
+
+struct PresenceRequest {
+    method: String,
+    target: String,
+    host: Option<String>,
+    origin: Option<String>,
+    origin_count: usize,
+    extension_client: bool,
+    forwarded_host: bool,
+}
+
+fn parse_presence_request(raw: &[u8]) -> Option<PresenceRequest> {
+    let text = std::str::from_utf8(raw).ok()?;
+    let mut lines = text.split("\r\n");
+    let mut request = lines.next()?.split_whitespace();
+    let method = request.next()?.to_owned();
+    let target = request.next()?.to_owned();
+    if request.next()? != "HTTP/1.1" {
+        return None;
+    }
+    let mut hosts = Vec::new();
+    let mut origins = Vec::new();
+    let mut extension_clients = Vec::new();
+    let mut forwarded_host = false;
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        let (name, value) = line.split_once(':')?;
+        match name.trim().to_ascii_lowercase().as_str() {
+            "host" => hosts.push(value.trim().to_owned()),
+            "origin" => origins.push(value.trim().to_owned()),
+            "x-gloss-extension-client" => extension_clients.push(value.trim().to_owned()),
+            "x-forwarded-host" => forwarded_host = true,
+            _ => {}
+        }
+    }
+    let origin_count = origins.len();
+    Some(PresenceRequest {
+        method,
+        target,
+        host: (hosts.len() == 1).then(|| hosts.remove(0)),
+        origin: (origin_count == 1).then(|| origins.remove(0)),
+        origin_count,
+        extension_client: extension_clients.len() == 1 && extension_clients[0] == "gloss",
+        forwarded_host,
+    })
+}
+
+fn is_extension_origin(origin: &str) -> bool {
+    let Ok(url) = url::Url::parse(origin) else { return false };
+    matches!(url.scheme(), "chrome-extension" | "moz-extension")
+        && url.host_str().is_some_and(|host| !host.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && (url.path().is_empty() || url.path() == "/")
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+fn http_response(status: u16, content_type: &str, body: &[u8], origin: Option<&str>) -> Vec<u8> {
+    let status_text = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        503 => "Service Unavailable",
+        _ => "Error",
+    };
+    let mut headers = format!(
+        "HTTP/1.1 {status} {status_text}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\nVary: Origin\r\n",
+        body.len()
+    );
+    if let Some(origin) = origin {
+        headers.push_str(&format!("Access-Control-Allow-Origin: {origin}\r\n"));
+    }
+    headers.push_str("\r\n");
+    let mut response = headers.into_bytes();
+    response.extend_from_slice(body);
+    response
 }
 
 pub fn show_settings(app: &AppHandle) {
@@ -279,5 +421,104 @@ mod link_tests {
         assert_eq!(settings_page_from_url("gloss://other/providers"), None);
         assert_eq!(settings_page_from_url("https://settings/providers"), None);
         assert_eq!(settings_page_from_url("not a url"), None);
+    }
+}
+
+#[cfg(test)]
+mod presence_tests {
+    use super::{parse_presence_request, presence_response};
+
+    fn request(path: &str, host: &str, origin: Option<&str>, forwarded: Option<&str>, client: Option<&str>) -> Vec<u8> {
+        let mut headers = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n");
+        if let Some(origin) = origin {
+            headers.push_str(&format!("Origin: {origin}\r\n"));
+        }
+        if let Some(forwarded) = forwarded {
+            headers.push_str(&format!("X-Forwarded-Host: {forwarded}\r\n"));
+        }
+        if let Some(client) = client {
+            headers.push_str(&format!("X-Gloss-Extension-Client: {client}\r\n"));
+        }
+        headers.push_str("Connection: close\r\n\r\n");
+        headers.into_bytes()
+    }
+
+    #[test]
+    fn bridge_hands_the_engine_session_to_extension_clients() {
+        let raw = request("/connection", "127.0.0.1:47931", Some("chrome-extension://abc"), None, Some("gloss"));
+        let parsed = parse_presence_request(&raw).expect("valid extension request");
+        let response = presence_response(Some(&raw), Some(("http://127.0.0.1:43180", "session-value")));
+        let response = String::from_utf8(response).expect("text response");
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert!(response.contains("Access-Control-Allow-Origin: chrome-extension://abc"));
+        assert!(response.contains("\"origin\":\"http://127.0.0.1:43180\""));
+        assert!(response.contains("\"sessionToken\":\"session-value\""));
+        assert!(!response.contains("Access-Control-Allow-Credentials"));
+        assert_eq!(parsed.host.as_deref(), Some("127.0.0.1:47931"));
+    }
+
+    #[test]
+    fn bridge_allows_an_originless_extension_worker_without_granting_cors() {
+        let raw = request("/connection", "127.0.0.1:47931", None, None, Some("gloss"));
+        let response =
+            String::from_utf8(presence_response(Some(&raw), Some(("http://127.0.0.1:43180", "session-value"))))
+                .expect("text response");
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert!(response.contains("\"sessionToken\":\"session-value\""));
+        assert!(!response.contains("Access-Control-Allow-Origin"));
+        assert!(!response.contains("Access-Control-Allow-Credentials"));
+    }
+
+    #[test]
+    fn bridge_requires_its_extension_marker_without_origin() {
+        for raw in [
+            request("/connection", "127.0.0.1:47931", None, None, None),
+            request("/connection", "127.0.0.1:47931", None, None, Some("other")),
+            b"GET /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nX-Gloss-Extension-Client: gloss\r\nX-Gloss-Extension-Client: gloss\r\n\r\n".to_vec(),
+        ] {
+            let response =
+                String::from_utf8(presence_response(Some(&raw), Some(("http://127.0.0.1:43180", "session-value"))))
+                    .expect("text response");
+            assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
+            assert!(!response.contains("session-value"));
+        }
+    }
+
+    #[test]
+    fn bridge_rejects_web_preflight_for_the_extension_marker() {
+        let raw = b"OPTIONS /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nOrigin: https://evil.example\r\nAccess-Control-Request-Method: GET\r\nAccess-Control-Request-Headers: x-gloss-extension-client\r\n\r\n";
+        let response =
+            String::from_utf8(presence_response(Some(raw), Some(("http://127.0.0.1:43180", "session-value"))))
+                .expect("text response");
+        assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
+        assert!(!response.contains("session-value"));
+        assert!(!response.contains("Access-Control-Allow-Origin"));
+    }
+
+    #[test]
+    fn bridge_rejects_web_origins_forwarded_hosts_and_wrong_ports() {
+        for raw in [
+            request("/connection", "127.0.0.1:47931", Some("https://evil.example"), None, Some("gloss")),
+            request("/connection", "127.0.0.1:47931", Some("chrome-extension://abc"), Some("evil.example"), Some("gloss")),
+            request("/connection", "evil.example", Some("chrome-extension://abc"), None, Some("gloss")),
+            request("/connection", "evil.example", None, None, Some("gloss")),
+            request("/connection", "127.0.0.1:47931", None, Some("evil.example"), Some("gloss")),
+            request("/connection", "127.0.0.1:47932", Some("chrome-extension://abc"), None, Some("gloss")),
+            b"GET /connection HTTP/1.1\r\nHost: 127.0.0.1:47931\r\nOrigin: chrome-extension://abc\r\nOrigin: https://evil.example\r\nX-Gloss-Extension-Client: gloss\r\n\r\n".to_vec(),
+        ] {
+            let response =
+                String::from_utf8(presence_response(Some(&raw), Some(("http://127.0.0.1:43180", "session-value"))))
+                    .expect("text response");
+            assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
+            assert!(!response.contains("session-value"));
+        }
+    }
+
+    #[test]
+    fn root_presence_check_still_answers_the_extension() {
+        let raw = request("/", "127.0.0.1:47931", Some("moz-extension://abc"), None, None);
+        let response = String::from_utf8(presence_response(Some(&raw), None)).expect("text response");
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert!(response.ends_with("gloss"));
     }
 }
