@@ -6,15 +6,15 @@ export type ProviderIcon =
 // The coverage test compares these keys with the provider catalog.
 export const PROVIDER_ICONS: Readonly<Record<string, ProviderIcon>> = {
   groq: { kind: "logo", file: "groq.svg", variant: "monochrome" },
-  openrouter: { kind: "logo", file: "openrouter.svg", variant: "monochrome" },
-  meta: { kind: "logo", file: "meta.svg", variant: "monochrome" },
+  openrouter: { kind: "logo", file: "openrouter-color.svg", variant: "color" },
+  meta: { kind: "logo", file: "meta-color.svg", variant: "color" },
   soniox: { kind: "tile", glyph: "S", small: false },
   vercel: { kind: "logo", file: "vercel.svg", variant: "monochrome" },
   openai: { kind: "logo", file: "openai.svg", variant: "monochrome" },
-  cerebras: { kind: "logo", file: "cerebras.svg", variant: "monochrome" },
-  mistral: { kind: "logo", file: "mistral.svg", variant: "monochrome" },
+  cerebras: { kind: "logo", file: "cerebras-color.svg", variant: "color" },
+  mistral: { kind: "logo", file: "mistral-color.svg", variant: "color" },
   deepseek: { kind: "logo", file: "deepseek-color.svg", variant: "color" },
-  "gemini-compatible": { kind: "logo", file: "gemini.svg", variant: "monochrome" },
+  "gemini-compatible": { kind: "logo", file: "gemini-color.svg", variant: "color" },
   custom: { kind: "tile", glyph: "{ }", small: true },
 };
 
