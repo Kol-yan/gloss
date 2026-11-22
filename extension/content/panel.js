@@ -368,6 +368,12 @@
     }
   }
 
+  function widgetBounds() {
+    if (!widget?.isConnected || widget.hidden) return null;
+    const { left, top, right, bottom } = widget.getBoundingClientRect();
+    return { left, top, right, bottom };
+  }
+
   function openRail() {
     if (!enabled || !activeField) return;
     const tree = root();
@@ -828,6 +834,7 @@
       attachLayoutListeners();
     },
     setField,
+    widgetBounds,
     widgetElement: () => widget,
     render(nextModel, nextHandlers = {}) {
       model = nextModel;

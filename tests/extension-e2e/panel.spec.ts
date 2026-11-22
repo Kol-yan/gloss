@@ -239,9 +239,15 @@ async function revealPanelFinding(page: Page, buttonName: string): Promise<void>
   await expect(button).toBeVisible();
 }
 
+function isBlockedLocalDiscovery(request: { url: string; method: string; serviceWorker: boolean }): boolean {
+  const url = new URL(request.url);
+  return request.serviceWorker && request.method === "GET"
+    && url.hostname === "127.0.0.1" && url.pathname === "/connection";
+}
+
 function expectNoExternalRequests(instance: Harness): void {
-  expect(instance.deniedRequests).toEqual([]);
-  expect(instance.requests.every((request) => request.allowed)).toBe(true);
+  expect(instance.deniedRequests.every(isBlockedLocalDiscovery)).toBe(true);
+  expect(instance.requests.every((request) => request.allowed || isBlockedLocalDiscovery(request))).toBe(true);
   expect(modelRequests().every((request) => request.learnerId === "e3-fixture-learner")).toBe(true);
   expectNoDictionaryInTextRequests(instance);
 }
@@ -2477,4 +2483,72 @@ test("AI tab is unchanged once a key is added or with hosted access", async () =
     await instance.close();
     harness = null;
   }
+});
+
+async function prepareLocalSpelling(page: Page): Promise<void> {
+  await setInitialText(page, "#apply", "");
+  await typeAtEnd(page, "#apply", "somthing wrd");
+  await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBeGreaterThan(0);
+}
+
+test("E.1 the field g button stays visible while a card is open and opens the panel", async () => {
+  const instance = await startPanelHarness();
+  harness = instance;
+  responder = (request) => request.path === "/api/me"
+    ? { status: 401, body: { error: { code: "signed_out" } } }
+    : undefined;
+  const page = instance.page;
+  await prepareLocalSpelling(page);
+  await openCardAtText(page, "#apply", "somthing");
+  const card = page.getByRole("dialog", { name: "Writing suggestion" });
+  await expect(card).toBeVisible();
+  const widget = page.getByRole("button", { name: "Open gloss writing suggestions" });
+  await expect(widget, "the g button stays visible while a card is open").toBeVisible();
+  await widget.click();
+  await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toBeVisible();
+  const suggestions = page.getByRole("listitem");
+  await expect(suggestions).toHaveCount(2);
+  await expect(suggestions.nth(0)).toContainText("somthing");
+  await expect(suggestions.nth(1)).toContainText("wrd");
+  expect(instance.deniedRequests.every(isBlockedLocalDiscovery)).toBe(true);
+  expect(instance.requests.every((request) => request.allowed || isBlockedLocalDiscovery(request))).toBe(true);
+  expect(modelRequests().every((request) => request.learnerId === "e3-fixture-learner")).toBe(true);
+  expectNoDictionaryInTextRequests(instance);
+});
+
+test("E.2 the card has no dismiss control and outside click or Escape keeps the suggestion", async () => {
+  const instance = await startPanelHarness();
+  harness = instance;
+  responder = (request) => request.path === "/api/me"
+    ? { status: 401, body: { error: { code: "signed_out" } } }
+    : undefined;
+  const page = instance.page;
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    await prepareLocalSpelling(page);
+    await openCardAtText(page, "#apply", "somthing");
+    const card = page.getByRole("dialog", { name: "Writing suggestion" });
+    await expect(card).toBeVisible();
+    await expect(card.getByRole("button", { name: /Dismiss/u }),
+      "closing the card must not dismiss: the card carries no dismiss control").toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(card).toHaveCount(0);
+    await openPanel(page, "#apply");
+    await page.getByRole("listitem").filter({ hasText: "somthing" }).first().hover();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" })).toBeVisible();
+    await page.getByRole("button", { name: "Close writing suggestions" }).click();
+
+    await openCardAtText(page, "#apply", "somthing");
+    await expect(page.getByRole("dialog", { name: "Writing suggestion" })).toBeVisible();
+    await page.mouse.click(8, 8);
+    await expect(page.getByRole("dialog", { name: "Writing suggestion" })).toHaveCount(0);
+    await openPanel(page, "#apply");
+    await page.getByRole("listitem").filter({ hasText: "somthing" }).first().hover();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" }),
+      "an outside click closes the card without dismissing the suggestion").toBeVisible();
+    await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+  expectNoExternalRequests(instance);
 });

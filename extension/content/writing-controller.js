@@ -1464,9 +1464,9 @@
     return null;
   }
 
-  function closeCard() {
+  function closeCard({ restoreFocus = true } = {}) {
     applyCard = null;
-    ui.hideCard();
+    ui.hideCard({ restoreFocus });
     panel.setWidgetSuppressed?.(false);
   }
 
@@ -1477,21 +1477,19 @@
       return;
     }
     applyCard = { state, suggestion };
-    panel.setWidgetSuppressed?.(true);
     ui.showCard(rect, suggestion, {
       apply: (replacement) => {
         if (!state.fixingAll) void applySuggestion(state, suggestion.id, replacement);
       },
-      dismiss: () => dismissSuggestion(state, suggestion.id),
       addToDictionary: () => void addToDictionary(state, suggestion.id),
       hover: () => undefined,
-      close: () => closeCard(),
+      close: (options) => closeCard(options),
       // A card closed from the keyboard hands focus back to its field.
       returnFocus: () => {
         if (!fieldStillValid(state)) return;
         try { state.element.focus({ preventScroll: true }); } catch { /* The page may refuse focus. */ }
       },
-    }, { focus });
+    }, { focus, avoid: () => panel.widgetBounds?.() });
   }
 
   // Alt+Enter in a field opens the card for the finding at the caret and moves
