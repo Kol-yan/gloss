@@ -6,6 +6,7 @@ import type { AiKeyResult } from "@/shared/ai-settings";
 import { isConnectionKey } from "@/shared/provider-key";
 import type { Learner } from "../auth/sessions";
 import { markUnknown, reserve, settle } from "../budget";
+import { claimSpeechStreamDispatch, SPEECH_STREAM_ROLE } from "../budget/speech-stream";
 import {
   KEY_CHECK_SPEECH_MAX_COST_MICROS, KEY_CHECK_TEXT_MAX_COST_MICROS, withBudgetedCall,
   type ProviderCallPolicy,
@@ -15,8 +16,16 @@ import { getConfig } from "../config";
 import { newId } from "../ids";
 import { jsonError, jsonOk, requestBodyErrorResponse } from "../http";
 import { getDb } from "../db";
+import { transcribeWithRoute } from "./dispatch";
 import { fundingSource, resolveByokTextRoute, type ByokProvider, type CustomProviderRoute } from "./access";
-import { getProviderDescriptor, MODEL_CATALOG } from "./catalog";
+import { getProviderDescriptor, MODEL_CATALOG, type ProviderId } from "./catalog";
+import { openSonioxRealtimeSession, SONIOX_REALTIME_MODEL } from "./soniox-realtime-asr";
+import { openVercelRealtimeSession, VERCEL_REALTIME_MODEL } from "./vercel-realtime-asr";
+import type {
+  SpeechStreamProviderConnection,
+  SpeechStreamProviderEvent,
+  SpeechStreamProviderSocketFactory,
+} from "./speech-stream-provider";
 import {
   KEY_BYOK_REQUIRED_MESSAGE, KEY_FAILED_MESSAGE, KEY_NO_MODEL_MESSAGE,
   keyCheckFailureMessage, testProviderKeyDetailed, validateCustomAddress, type HostResolver,
@@ -30,12 +39,15 @@ import {
 import { SCREEN_MODELS } from "./screen-providers";
 import { sonioxTranscribe } from "./soniox-asr";
 import { vercelTranscribe } from "./vercel-asr";
-import { ModelTimeoutError } from "./errors";
+import { ModelHttpError, ModelTimeoutError } from "./errors";
 import type { MetaTranscribeInput } from "./meta-asr";
 
 export interface HandlerOptions extends KeyStoreOptions {
   fetcher?: (url: string, init: RequestInit) => Promise<Response>;
   resolver?: HostResolver;
+  // Test-only transport for the live key check: production opens the real
+  // provider WebSocket, tests inject a fake socket and no network happens.
+  realtimeSocketFactory?: SpeechStreamProviderSocketFactory;
 }
 
 const Choice = z.object({ provider: z.string().max(32), model: z.string().max(160) }).strict();
@@ -76,7 +88,7 @@ export async function handleSaveChoice(request: Request, learner: Learner, optio
 
 type KeyCheckTarget =
   | { operation: "chat"; model: string; task: "writing" | "practice"; customModels?: string[] }
-  | { operation: "asr"; model: string; task: "dictation" };
+  | { operation: "asr"; provider: ProviderId; model: string; task: "dictation" };
 
 function recommendedModel(provider: string, task: "Writing" | "Practice" | "Dictation") {
   const models = MODEL_CATALOG.filter((model) => model.provider === provider && model.verified &&
@@ -86,7 +98,12 @@ function recommendedModel(provider: string, task: "Writing" | "Practice" | "Dict
   return recommended ?? models[0];
 }
 
-function keyCheckTarget(provider: string, models: string[] = []): KeyCheckTarget | null {
+function keyCheckTarget(provider: string, models: string[] = [], selectedModel?: string): KeyCheckTarget | null {
+  if (selectedModel) {
+    const model = MODEL_CATALOG.find((item) => item.provider === provider && item.model === selectedModel &&
+      item.verified && item.tasks.includes("Dictation"));
+    return model ? { operation: "asr", provider: model.provider, model: model.model, task: "dictation" } : null;
+  }
   if (provider === CUSTOM_PROVIDER) return models[0]
     ? { operation: "chat", model: models[0], task: "writing", customModels: models }
     : null;
@@ -99,7 +116,7 @@ function keyCheckTarget(provider: string, models: string[] = []): KeyCheckTarget
     if (practice) return { operation: "chat", model: practice.model, task: "practice" };
   }
   const speech = recommendedModel(provider, "Dictation");
-  return speech ? { operation: "asr", model: speech.model, task: "dictation" } : null;
+  return speech ? { operation: "asr", provider: provider as ProviderId, model: speech.model, task: "dictation" } : null;
 }
 
 function silentWav(): Buffer {
@@ -123,12 +140,119 @@ function silentWav(): Buffer {
   return wav;
 }
 
+function isLiveOnlyModel(provider: string, model: string): boolean {
+  const entry = MODEL_CATALOG.find((item) => item.provider === provider && item.model === model &&
+    item.verified && item.tasks.includes("Dictation"));
+  return !!entry && entry.features.includes("live") && !entry.features.includes("after-stop");
+}
+
+const LIVE_KEY_CHECK_TIMEOUT_MS = 10_000;
+
+function silentPcmFrame(): Uint8Array {
+  // Raw 16 kHz PCM silence for the streaming adapters (no WAV header: the
+  // realtime sockets take audio frames, not files). 3 200 bytes fit in one
+  // reserved audio second for either adapter.
+  return new Uint8Array(Buffer.alloc(3200));
+}
+
+// A Live-only selected model has no batch endpoint, so its key check opens
+// the same realtime streaming adapter the dictation stream uses, through the
+// same reservation and dispatch-claim budget path, and probes it with one
+// silent audio frame. The socket factory is the only seam tests replace.
+async function checkLiveSelectedModelWithStream(
+  learner: Learner,
+  provider: "soniox" | "vercel",
+  model: string,
+  key: string,
+  options: HandlerOptions,
+): Promise<AiKeyResult> {
+  const db = options.db ?? getDb();
+  const now = options.now ?? new Date();
+  const config = getConfig();
+  const streamId = `key-check-${newId()}`;
+  let reservation: ReturnType<typeof reserve>;
+  try {
+    reservation = reserve({
+      learnerId: learner.id,
+      kind: "asrSeconds",
+      requestId: `speech-stream:${streamId}:block:0`,
+      units: 1,
+      maxCostMicros: 0,
+      role: SPEECH_STREAM_ROLE,
+    }, { db, now, config });
+  } catch (error) {
+    return { ok: false, message: keyCheckFailureMessage(error) };
+  }
+  const reservationDeps = { db, now, config, reservation };
+  let connection: SpeechStreamProviderConnection | null = null;
+  try {
+    const claim = claimSpeechStreamDispatch(reservation, streamId, {
+      db, config, now, provider, model,
+    });
+    const events: SpeechStreamProviderEvent[] = [];
+    const socketOptions = options.realtimeSocketFactory
+      ? { createSocket: options.realtimeSocketFactory }
+      : {};
+    const openInput = {
+      provider,
+      model,
+      fundingSource: "byok" as const,
+      sessionId: streamId,
+      learnerId: learner.id,
+      credential: key,
+      audioEncoding: "PCM_16KHZ" as const,
+      initialClaim: claim,
+      onEvent: (event: SpeechStreamProviderEvent) => { events.push(event); },
+    };
+    connection = provider === "soniox"
+      ? await openSonioxRealtimeSession(openInput, socketOptions)
+      : await openVercelRealtimeSession(openInput, socketOptions);
+    await connection.sendAudio(silentPcmFrame());
+    await connection.endStream();
+    await waitForLiveKeyOutcome(events);
+    // Only an explicit key rejection blames the key. Any other stream failure
+    // (transport error, provider hiccup) is a definite failure with no billed
+    // work, reported as the provider being unreachable.
+    const keyRejected = events.some((event) => event.type === "failure" &&
+      event.reason === "provider_key_rejected");
+    if (keyRejected) throw new ModelHttpError(401, 0);
+    if (events.some((event) => event.type === "failure")) throw new ModelHttpError(503, 0);
+    settle(reservation.id, 0, reservationDeps);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof ModelTimeoutError) markUnknown(reservation.id, reservationDeps);
+    else settle(reservation.id, 0, reservationDeps);
+    return { ok: false, message: keyCheckFailureMessage(error) };
+  } finally {
+    connection?.close();
+  }
+}
+
+async function waitForLiveKeyOutcome(
+  events: SpeechStreamProviderEvent[],
+): Promise<void> {
+  const startedAt = Date.now();
+  for (;;) {
+    const failure = events.some((event) => event.type === "failure");
+    // A partial proves only that the stream started. Require its final result
+    // or a clean close so a later stream failure cannot be reported as success.
+    const done = failure || events.some((event) => event.type === "transcript" && event.final) ||
+      events.some((event) => event.type === "closed" && event.code === 1000);
+    if (done) return;
+    if (Date.now() - startedAt >= LIVE_KEY_CHECK_TIMEOUT_MS) {
+      throw new ModelTimeoutError("timeout", Date.now() - startedAt);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 async function checkProviderWithGloss(
   learner: Learner,
   provider: string,
   key: string,
   options: HandlerOptions,
   custom?: { address: string; models: string[] },
+  selectedModel?: string,
 ): Promise<AiKeyResult> {
   const db = options.db ?? getDb();
   const now = options.now ?? new Date();
@@ -136,8 +260,15 @@ async function checkProviderWithGloss(
   if (fundingSource(learner.id, db) !== "byok") {
     return { ok: false, message: KEY_BYOK_REQUIRED_MESSAGE };
   }
-  const target = keyCheckTarget(provider, custom?.models);
+  const target = keyCheckTarget(provider, custom?.models, selectedModel);
   if (!target) return { ok: false, message: KEY_NO_MODEL_MESSAGE };
+
+  // A Live-only selected model is checked through its realtime streaming
+  // adapter, not a recorded-audio batch endpoint.
+  if (selectedModel && target.operation === "asr" && isLiveOnlyModel(target.provider, target.model) &&
+    (target.provider === "soniox" || target.provider === "vercel")) {
+    return checkLiveSelectedModelWithStream(learner, target.provider, target.model, key, options);
+  }
 
   const text = target.operation === "chat";
   let reservation: ReturnType<typeof reserve>;
@@ -197,7 +328,7 @@ async function checkProviderWithGloss(
     } else {
       const audio: MetaTranscribeInput = { model: target.model, audio: silentWav() };
       const providerCall: ProviderCallPolicy = {
-        provider,
+        provider: target.provider,
         operation: "asr",
         model: target.model,
         apiKey: key,
@@ -205,11 +336,17 @@ async function checkProviderWithGloss(
         priceKnown: false,
         task: target.task,
       };
-      await withBudgetedCall(reservation.id, { ...reservationDeps, providerCall }, () => {
-        if (provider === "soniox") return sonioxTranscribe(audio, { apiKey: key, config });
-        if (provider === "vercel") return vercelTranscribe(audio, { apiKey: key, config });
-        throw new Error("No speech adapter is available for this provider");
-      });
+      if (selectedModel) {
+        const baseUrl = provider === "meta" ? getProviderDescriptor(provider)?.baseUrl : undefined;
+        await transcribeWithRoute(audio, { provider: target.provider, model: target.model, apiKey: key },
+          config, { ...reservationDeps, reservation }, { dispatchKind: "primary", ...(baseUrl ? { baseUrl } : {}) });
+      } else {
+        await withBudgetedCall(reservation.id, { ...reservationDeps, providerCall }, () => {
+          if (provider === "soniox") return sonioxTranscribe(audio, { apiKey: key, config });
+          if (provider === "vercel") return vercelTranscribe(audio, { apiKey: key, config });
+          throw new Error("No speech adapter is available for this provider");
+        });
+      }
     }
     settle(reservation.id, 0, reservationDeps);
     return { ok: true };
@@ -263,14 +400,19 @@ export async function handleAddKey(
   return jsonOk<AiKeyResult>({ ok: true });
 }
 
-export async function handleTestKey(learner: Learner, provider: string, options: HandlerOptions = {}): Promise<Response> {
+export async function handleTestKey(
+  learner: Learner, provider: string, options: HandlerOptions = {}, selectedModel?: string,
+): Promise<Response> {
   if (!isKnownProvider(provider)) return jsonError("not_found");
+  if (selectedModel && !keyCheckTarget(provider, [], selectedModel)) {
+    return jsonOk<AiKeyResult>({ ok: false, message: "Choose a Dictation model from this provider." });
+  }
   const key = readProviderKey(learner.id, provider, options);
   if (!key) return jsonError("not_found");
   const stored = listStoredKeys(learner.id, options).find((item) => item.provider === provider);
   const address = stored?.address;
   const result = await checkProviderWithGloss(learner, provider, key, options,
-    address ? { address, models: stored?.models ?? [] } : undefined);
+    address ? { address, models: stored?.models ?? [] } : undefined, selectedModel);
   return jsonOk(result);
 }
 

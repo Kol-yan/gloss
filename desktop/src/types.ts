@@ -32,6 +32,7 @@ export interface Account {
 
 export interface Overview {
   settings: Settings;
+  currentProgram: string | null;
   account: Account;
   os: string;
   accessibility: Permission;

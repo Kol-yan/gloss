@@ -28,8 +28,8 @@ const MAX_BODY_BYTES = 4_000;
 
 const CaptureExpressionRequest = z.object({
   text: z.string(),
-  // Optional short meaning typed by the learner. It fills an empty meaning of
-  // an existing expression but never replaces one.
+  // Optional short meaning typed by the learner. When supplied, it replaces a
+  // meaning already stored for an existing expression.
   meaning: z.string().optional(),
   // The source sentence gives the learner's own context in My words.
   sentence: z.string().optional(),
@@ -79,7 +79,7 @@ export async function POST(request: Request) {
       if (existing) {
         const existingMeaning = String(existing.meaning).trim();
         const existingSentence = String(existing.source_sentence ?? "").trim();
-        const nextMeaning = existingMeaning || meaning;
+        const nextMeaning = meaning || existingMeaning;
         const nextSentence = existingSentence || sentence;
         if (nextMeaning !== existingMeaning || nextSentence !== existingSentence) {
           db.prepare("UPDATE expressions SET meaning = ?, source_sentence = ? WHERE id = ? AND learner_id = ?")

@@ -230,7 +230,7 @@
         className: "quiet",
         type: "button",
         text: "Add a meaning",
-        onClick: () => showMeaningForm(data.word, message, actions, handlers),
+        onClick: () => showMeaningForm(data.word, message, actions, handlers, toast),
       }));
     }
     if (!actions.childElementCount) actions.remove();
@@ -238,7 +238,7 @@
     scheduleHide(5000);
   }
 
-  function showMeaningForm(word, message, actions, handlers) {
+  function showMeaningForm(word, message, actions, handlers, toast) {
     const input = el("input", {
       type: "text",
       maxlength: "200",
@@ -257,6 +257,8 @@
         save.disabled = true;
         const saved = await handlers.saveMeaning(word, meaning);
         message.textContent = saved ? "Meaning saved." : "Could not save the meaning. Please try again.";
+        toast.className = `panel toast ${saved ? "success" : "error"}`;
+        toast.setAttribute("role", saved ? "status" : "alert");
         form.remove();
         scheduleHide(2500);
       },

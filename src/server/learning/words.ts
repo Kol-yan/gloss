@@ -125,6 +125,8 @@ function readProgress(db: DatabaseSync, learnerId: string): ProgressRow[] {
     .all(learnerId) as unknown as ProgressRow[];
 }
 
+const INTERNAL_EXAMPLE_MARKER = /\bbatch\s+[0-9a-f]{8}\b/i;
+
 function readPracticeDetails(db: DatabaseSync, learnerId: string): Map<string, PracticeDetailsRow> {
   const rows = db.prepare(`SELECT wp.expression_id,
       (SELECT pool.example FROM practice_exercise_pool AS pool
@@ -133,7 +135,10 @@ function readPracticeDetails(db: DatabaseSync, learnerId: string): Map<string, P
        ORDER BY pool.created_at DESC, pool.id DESC LIMIT 1) AS example
     FROM word_progress AS wp
     WHERE wp.learner_id = ?`).all(learnerId) as unknown as PracticeDetailsRow[];
-  return new Map(rows.map((row) => [row.expression_id, row]));
+  return new Map(rows.map((row) => [row.expression_id, {
+    ...row,
+    example: row.example && INTERNAL_EXAMPLE_MARKER.test(row.example) ? null : row.example,
+  }]));
 }
 
 function readSavedSentences(db: DatabaseSync, learnerId: string): Map<string, string> {

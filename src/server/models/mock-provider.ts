@@ -348,6 +348,15 @@ function practicePool(user: string) {
     "to ask another person for helpful advice", "to bring a difficult discussion to a close",
   ]);
   const alternateMeanings = [meanings[0], ...meanings.slice(1).reverse()];
+  // The variation nonce stays in the exercise sentence so repeated generations
+  // remain distinct. Examples are shown in the learner's word list, so they use
+  // natural wording without any internal marker.
+  const examples = [
+    `We used ${expression} in the update we sent to the team.`,
+    `The note used ${expression} to explain the next step.`,
+    `Their message used ${expression} when describing the plan.`,
+    `I used ${expression} in my reply to the customer.`,
+  ];
   const make = (rung: number, sentence: string, prompt: string, options: string[] | null, answer: string, hint: string) => ({
     rung,
     sentence: rung === 4 ? `We can ___ it before the next meeting (batch ${nonce}).` : `${sentence} (batch ${nonce})`,
@@ -355,7 +364,7 @@ function practicePool(user: string) {
     prompt, options, answer, hint,
     acceptedAnswers: rung === 4 ? [answer] : null,
     fillAnswers: rung === 4 ? [answer] : null,
-    example: `We used ${expression} in a short update for batch ${nonce}.`,
+    example: examples[rung - 1],
   });
   return {
     wordData: {

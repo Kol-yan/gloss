@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CefrLevel, OnboardingCompletionResponse, WordCheckAnswersResponse, WordCheckResponse, type OnboardingLevelGroup, type WordCheckAnswerInput } from "@/shared/contracts";
+import { ApiError, CefrLevel, modelSetupErrorMessage, OnboardingCompletionResponse, WordCheckAnswersResponse, WordCheckResponse, type OnboardingLevelGroup, type WordCheckAnswerInput } from "@/shared/contracts";
 import type { ApiResult } from "@/features/api/client";
 import { getRequestProviderKey } from "@/features/api/access-store";
 import { livePracticeSessionClient } from "@/lib/practice-session-client";
@@ -22,9 +22,17 @@ async function request<S extends z.ZodType>(path: string, schema: S, body?: unkn
     if (providerKey && JSON.stringify(content)?.includes(providerKey)) {
       return { ok: false, code: "bad_response", message: "We couldn't save that. Please try again." };
     }
+    if (!response.ok) {
+      const failure = ApiError.safeParse(content);
+      if (failure.success) {
+        const { code, message } = failure.data.error;
+        return { ok: false, code, message: modelSetupErrorMessage(code) ?? message };
+      }
+      return { ok: false, code: response.status === 401 ? "unauthorized" : "bad_response", message: "We couldn't save that. Please try again." };
+    }
     const parsed = schema.safeParse(content);
-    if (response.ok && parsed.success) return { ok: true, data: parsed.data };
-    return { ok: false, code: response.status === 401 ? "unauthorized" : "bad_response", message: "We couldn't save that. Please try again." };
+    if (parsed.success) return { ok: true, data: parsed.data };
+    return { ok: false, code: "bad_response", message: "We couldn't save that. Please try again." };
   } catch {
     return { ok: false, code: "network", message: "We couldn't connect. Check your connection and try again." };
   }

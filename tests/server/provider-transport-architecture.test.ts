@@ -53,7 +53,7 @@ describe("provider budget architecture", () => {
     });
     expect(clientImports).toEqual([]);
     expect(readFileSync(path.join(serverRoot, "models/dispatch.ts"), "utf8"))
-      .toContain('export { chatWithRoute, transcribeWithAccess } from "../budget/model-call";');
+      .toContain('export { chatWithRoute, transcribeWithAccess, transcribeWithRoute } from "../budget/model-call";');
   });
 
   it("removes the custom detect benchmark's direct OpenRouter bypass", () => {

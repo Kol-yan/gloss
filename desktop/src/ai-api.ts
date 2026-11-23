@@ -1,4 +1,4 @@
-import type { AiKeyResult, AiSettingsView, AiTask, AiUsageView } from "../../src/shared/ai-settings";
+import type { AiKeyResult, AiSettingsView, AiTask, AiTestKeyRequest, AiUsageView } from "../../src/shared/ai-settings";
 import { invoke } from "./bridge";
 
 // The page has no network access of its own; the app forwards these calls to
@@ -19,7 +19,10 @@ export const aiApi = {
     call<AiSettingsView>("PUT", "/api/ai-settings/choice", { task, primary, backup }),
   addKey: (provider: string, fields: { key: string; name?: string; address?: string }) =>
     call<AiKeyResult>("PUT", `/api/ai-settings/keys/${provider}`, fields),
-  testKey: (provider: string) => call<AiKeyResult>("POST", `/api/ai-settings/keys/${provider}/test`),
+  testKey: (provider: string, model?: string) => {
+    const body: AiTestKeyRequest | undefined = model ? { model } : undefined;
+    return call<AiKeyResult>("POST", `/api/ai-settings/keys/${provider}/test`, body);
+  },
   removeKey: (provider: string) => call<AiSettingsView>("DELETE", `/api/ai-settings/keys/${provider}`),
   openKeyPage: (page: string) => invoke<boolean>("open_key_page", { page }),
 };

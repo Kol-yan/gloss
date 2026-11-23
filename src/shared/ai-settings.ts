@@ -65,3 +65,7 @@ export interface AiUsageView {
 }
 
 export type AiKeyResult = { ok: true } | { ok: false; message: string };
+
+export interface AiTestKeyRequest {
+  model?: string;
+}

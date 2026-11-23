@@ -161,9 +161,9 @@ describe("AI pages of the settings window", () => {
 
   it("routes Test it through the selected provider's key test", () => {
     const dictation = renderModels(view, "dictation");
-    expect(dictation).toContain('data-action="test-model" data-provider="meta"');
+    expect(dictation).toMatch(/data-action="test-model" data-provider="meta" data-model="[^"]+"/);
     const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
-    expect(settings).toMatch(/case "test-model"[\s\S]*?aiApi\.testKey\(owner\)/);
+    expect(settings).toMatch(/case "test-model"[\s\S]*?const model = target\.dataset\.model \?\? ""[\s\S]*?aiApi\.testKey\(owner, model\)/);
   });
 
   it("builds Providers with groups, badges, key states, a key menu and the More link", () => {

@@ -54,7 +54,7 @@ describe("first-launch keys step", () => {
     expect(text).not.toContain("Vercel");
     expect(html.match(/data-action="add-key"/g)).toHaveLength(2);
     expect(html).toContain('data-action="more-all"');
-    expect(html).toContain('data-action="onb-back"');
+    expect(html).toContain('<button type="button" class="btn ghost" disabled>Back</button>');
     expect(html).toContain('data-action="onb-continue"');
     expect(html).not.toMatch(/\sstyle=/);
   });
@@ -86,9 +86,15 @@ describe("first-launch keys step", () => {
     expect(text).not.toMatch(/\b(free|paid|card|connect|disconnect)\b/i);
   });
 
-  it("leaves the step with either button, records it, and shows it only once", () => {
+  it("keeps Back unavailable on the first key setup step while Continue completes it", () => {
+    const html = renderOnboarding(view(), { menu: null, notes: {} });
+    expect(html.match(/<i class="on"><\/i>/g)).toHaveLength(1);
+    expect(html).toContain('<button type="button" class="btn ghost" disabled>Back</button>');
+    expect(html).not.toContain('data-action="onb-back"');
+
     const source = readFileSync("desktop/src/ai-settings.ts", "utf8");
-    expect(source).toMatch(/case "onb-back":\s*case "onb-continue": leaveStep\(\)/);
+    expect(source).not.toMatch(/case "onb-back"/);
+    expect(source).toMatch(/case "onb-continue": leaveStep\(\)/);
     expect(source).toMatch(/function leaveStep\(\) \{\s*markStepSeen\(\);[\s\S]*?show\("general"\)/);
     // A key already added, or a step already seen, skips it.
     expect(source).toMatch(/if \(stepSeen\(\)\) return;/);

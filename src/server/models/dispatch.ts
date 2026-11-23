@@ -1,2 +1,2 @@
-export { chatWithRoute, transcribeWithAccess } from "../budget/model-call";
-export type { ModelCallReservationContext } from "../budget/model-call";
+export { chatWithRoute, transcribeWithAccess, transcribeWithRoute } from "../budget/model-call";
+export type { ModelCallReservationContext, SpeechRoute } from "../budget/model-call";

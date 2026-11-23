@@ -205,6 +205,14 @@ fn http_response(status: u16, content_type: &str, body: &[u8], origin: Option<&s
 
 pub fn show_settings(app: &AppHandle) {
     let Some(window) = app.get_webview_window(SETTINGS) else { return };
+    let state = app.state::<crate::state::AppState>();
+    if let Some(focused) = state.platform.focused_app()
+        && !state.platform.is_own_app(focused)
+    {
+        *crate::state::lock(&state.current_program) = state.platform.app_name(focused)
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
+    }
     // A menu-bar app's windows cannot take keyboard focus from another app
     // while it stays an accessory, so the settings window brings the app
     // forward like a normal window does.

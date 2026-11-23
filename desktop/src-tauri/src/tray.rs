@@ -1,9 +1,6 @@
 //! The menu-bar (macOS) or tray (Windows, Linux) icon and its menu. It is the
 //! app's only permanent surface; there is no Dock icon.
 
-use std::thread;
-use std::time::Duration;
-
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -109,20 +106,6 @@ pub fn set_activity(app: &AppHandle, activity: Activity) {
     };
     show(app, title, icon);
     refresh(app);
-}
-
-/// A short status next to the icon that clears itself.
-pub fn flash(app: &AppHandle, message: &'static str) {
-    show(app, Some(message), ICON);
-    refresh(app);
-    let app = app.clone();
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(2500));
-        let state = app.state::<AppState>();
-        if !dictation::is_recording(&state) {
-            show(&app, None, ICON);
-        }
-    });
 }
 
 fn handles(app: &AppHandle) -> Option<TrayHandles> {

@@ -35,6 +35,9 @@ const DECISIONS = new Set(["accepted", "rejected"]);
 const HASH = /^[a-f0-9]{64}$/;
 
 const isText = (value, max) => typeof value === "string" && value.length > 0 && value.length <= max;
+const normalizeMeaning = (value) => typeof value === "string"
+  ? value.normalize("NFC").replace(/\s+/gu, " ").trim()
+  : "";
 
 function nextUtcMidnight(now) {
   const date = new Date(now);
@@ -816,7 +819,15 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
         }
         const result = await api.saveWord(message.text, message.meaning);
         if (result.ok) wordsCache = null;
-        return { ...result, toast: message.meaning ? null : saveToast(result, message.text) };
+        const meaningMatches = message.meaning === undefined ||
+          normalizeMeaning(result.word?.meaning ?? "") === normalizeMeaning(message.meaning);
+        const confirmed = result.ok && meaningMatches;
+        return {
+          ...result,
+          ok: confirmed,
+          ...(result.ok && !meaningMatches ? { error: "unavailable" } : {}),
+          toast: message.meaning ? null : saveToast(result, message.text),
+        };
       }
       case "status":
         return currentIdentity(null, sender, false);

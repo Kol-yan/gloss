@@ -26,8 +26,8 @@ let modelNote: string | null = null;
 let dialog: { kind: "add"; state: AddKeyState } | { kind: "more"; group: "Dictation" | "Text" } | { kind: "more-all" } | null = null;
 let loadError: string | null = null;
 
-// The keys step of the first launch. It shows once: leaving it by either
-// button, or finding a key already added, records that it has been seen.
+// The first-launch keys step. Continue or finding an existing key records that
+// it has been seen; there is no previous desktop step to return to from here.
 const STEP_SEEN = "gloss.keys-step-seen";
 let onboarding = false;
 
@@ -242,13 +242,26 @@ function onClick(event: Event) {
       break;
     }
     case "more-all": if (view) { dialog = { kind: "more-all" }; render(); } break;
-    case "onb-back":
     case "onb-continue": leaveStep(); break;
     case "close": closeDialog(); render(); break;
-    case "open-key-page": void aiApi.openKeyPage(pageAttr ?? ""); break;
+    case "open-key-page": {
+      if (dialog?.kind !== "add") break;
+      const state = dialog.state;
+      const page = pageAttr ?? "";
+      state.linkError = undefined;
+      void aiApi.openKeyPage(page).then((opened) => {
+        if (!opened) state.linkError = `Could not open this page. Copy https://${page} into your browser.`;
+        render();
+      }, () => {
+        state.linkError = `Could not open this page. Copy https://${page} into your browser.`;
+        render();
+      });
+      break;
+    }
     case "test-model": {
       const owner = target.dataset.provider ?? "";
-      void aiApi.testKey(owner).then((result) => { modelNote = result.ok ? "Key works" : result.message; render(); },
+      const model = target.dataset.model ?? "";
+      void aiApi.testKey(owner, model).then((result) => { modelNote = result.ok ? "Key works" : result.message; render(); },
         (failure) => { modelNote = errorMessage(failure); render(); });
       break;
     }

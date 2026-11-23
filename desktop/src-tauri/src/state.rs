@@ -34,6 +34,8 @@ pub struct AppState {
     pub tray: Mutex<Option<TrayHandles>>,
     /// The settings page a `gloss://` link asked for, until the window takes it.
     pub pending_page: Mutex<Option<&'static str>>,
+    /// App that had focus before Settings opened, for the General page shortcut.
+    pub current_program: Mutex<Option<String>>,
 }
 
 /// Locks a mutex even if a thread panicked while holding it: the data is
@@ -63,6 +65,7 @@ pub struct AccountView {
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
     pub settings: Settings,
+    pub current_program: Option<String>,
     pub account: AccountView,
     pub os: &'static str,
     pub accessibility: Permission,
@@ -92,6 +95,7 @@ impl AppState {
             shortcuts: Mutex::new(Registered::default()),
             tray: Mutex::new(None),
             pending_page: Mutex::new(None),
+            current_program: Mutex::new(None),
         }
     }
 
@@ -179,6 +183,7 @@ impl AppState {
     pub fn overview(&self) -> Overview {
         Overview {
             settings: self.settings(),
+            current_program: lock(&self.current_program).clone(),
             account: lock(&self.account).clone(),
             os: platform::os_name(),
             accessibility: self.platform.accessibility(),

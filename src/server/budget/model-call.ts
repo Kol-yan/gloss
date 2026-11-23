@@ -30,7 +30,7 @@ interface RouteSelection {
   fallback?: TextRoute;
 }
 
-interface SpeechRoute {
+export interface SpeechRoute {
   provider: ProviderId;
   model: string;
   apiKey: string;
@@ -182,47 +182,61 @@ export function transcribeWithAccess(
     ? selectSpeechChoice(preferences.tasks[task].fallback, access, true)
     : undefined;
   const invoke = async (candidate: SpeechRoute, dispatchKind: "primary" | "fallback") => {
-    const priceKnown = access.apiKey === undefined;
-    const providerCall: ProviderCallPolicy = {
-      provider: candidate.provider,
-      operation: "asr",
-      model: candidate.model,
-      apiKey: candidate.apiKey,
-      price: priceKnown ? asrPrice(candidate.model) : UNKNOWN_ASR_PRICE_BOUND,
-      priceKnown,
-      task,
-    };
-    const result = await withBudgetedCall(budget.reservation.id, {
-      ...budget,
-      config,
-      providerCall,
+    return transcribeWithRoute(input, candidate, config, budget, {
+      priceKnown: access.apiKey === undefined,
       dispatchKind,
-    }, () => candidate.provider === "meta"
-      ? metaTranscribe({ ...input, model: candidate.model }, {
-        config,
-        apiKey: candidate.apiKey,
-        baseUrl: access.apiKey ? getProviderDescriptor("meta")?.baseUrl : undefined,
-      })
-      : candidate.provider === "openrouter"
-        ? openRouterTranscribe({ ...input, model: candidate.model }, candidate.apiKey, config)
-        : candidate.provider === "groq"
-          ? openAiCompatibleTranscribe({ ...input, model: candidate.model }, {
-            apiKey: candidate.apiKey,
-            baseUrl: getProviderDescriptor("groq")!.baseUrl!,
-            config,
-          })
-          : candidate.provider === "soniox"
-            ? sonioxTranscribe({ ...input, model: candidate.model }, { apiKey: candidate.apiKey, config })
-            : candidate.provider === "vercel"
-              ? vercelTranscribe({ ...input, model: candidate.model }, { apiKey: candidate.apiKey, config })
-              : Promise.reject(new ModelNotConfiguredError("model_not_selected")));
-    return { ...result, answeredBy: { provider: candidate.provider, model: candidate.model } };
+      ...(candidate.provider === "meta" && access.apiKey ? { baseUrl: getProviderDescriptor("meta")?.baseUrl } : {}),
+    });
   };
   return invoke(primary, "primary").catch((error: unknown) => {
     if (!(error instanceof ModelQuotaError || error instanceof ModelUnavailableError) ||
       !fallback || budget.reservation.fundingSource !== "byok") throw error;
     return invoke(fallback, "fallback");
   });
+}
+
+export function transcribeWithRoute(
+  input: MetaTranscribeInput,
+  route: SpeechRoute,
+  config: AppConfig,
+  budget: ModelCallReservationContext,
+  options: { priceKnown?: boolean; dispatchKind?: "primary" | "fallback"; baseUrl?: string } = {},
+) {
+  const priceKnown = options.priceKnown ?? false;
+  const providerCall: ProviderCallPolicy = {
+    provider: route.provider,
+    operation: "asr",
+    model: route.model,
+    apiKey: route.apiKey,
+    price: priceKnown ? asrPrice(route.model) : UNKNOWN_ASR_PRICE_BOUND,
+    priceKnown,
+    task: "dictation",
+  };
+  return withBudgetedCall(budget.reservation.id, {
+    ...budget,
+    config,
+    providerCall,
+    dispatchKind: options.dispatchKind ?? "primary",
+  }, () => route.provider === "meta"
+    ? metaTranscribe({ ...input, model: route.model }, {
+      config,
+      apiKey: route.apiKey,
+      ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
+    })
+    : route.provider === "openrouter"
+      ? openRouterTranscribe({ ...input, model: route.model }, route.apiKey, config)
+      : route.provider === "groq"
+        ? openAiCompatibleTranscribe({ ...input, model: route.model }, {
+          apiKey: route.apiKey,
+          baseUrl: getProviderDescriptor("groq")!.baseUrl!,
+          config,
+        })
+        : route.provider === "soniox"
+          ? sonioxTranscribe({ ...input, model: route.model }, { apiKey: route.apiKey, config })
+          : route.provider === "vercel"
+            ? vercelTranscribe({ ...input, model: route.model }, { apiKey: route.apiKey, config })
+            : Promise.reject(new ModelNotConfiguredError("model_not_selected")))
+    .then((result) => ({ ...result, answeredBy: { provider: route.provider, model: route.model } }));
 }
 
 const UNKNOWN_ASR_PRICE_BOUND = Object.freeze({ kind: "asr" as const, usdPerMinute: 0 });

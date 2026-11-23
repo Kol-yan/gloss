@@ -121,7 +121,7 @@ function render(overview: Overview) {
   renderDisabledPrograms({
     container: disabledPrograms,
     disabledPrograms: overview.settings.disabledPrograms,
-    currentProgram: null,
+    currentProgram: overview.currentProgram,
     onChange: (programs) => {
       if (savingDisabledPrograms) return;
       savingDisabledPrograms = true;

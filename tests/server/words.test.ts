@@ -224,6 +224,17 @@ describe("GET /api/words", () => {
     expect(word).toMatchObject({ expressionId: saved.expressionId, example: "Saved example sentence." });
   });
 
+  it("does not expose saved examples carrying an internal variation marker", async () => {
+    const learner = login("pilot").learner.id;
+    const { engineWordId } = seedSavedPracticeDetailsWithDistinctEngineId(learner, "custom marker phrase");
+    db().prepare("UPDATE practice_exercise_pool SET example = ? WHERE learner_id = ? AND expression_id = ?")
+      .run("We used custom marker phrase in a short update for batch abcdef12.", learner, engineWordId);
+
+    const body = WordsResponse.parse(await (await get()).json());
+    const word = body.words.find((entry) => entry.expression.text === "custom marker phrase");
+    expect(word?.example ?? "").not.toMatch(/\bbatch\s+[0-9a-f]{8}\b/i);
+  });
+
   it("never invents active for a saved word the learner already uses", async () => {
     const learner = login("pilot").learner.id;
     const seeded = seedExpression(learner, { text: "chat", meaning: "to talk" });

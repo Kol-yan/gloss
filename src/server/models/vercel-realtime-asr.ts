@@ -1,5 +1,5 @@
 import { createGateway } from "@ai-sdk/gateway";
-import { experimental_streamTranscribe as streamTranscribe } from "ai";
+import { NoTranscriptGeneratedError, experimental_streamTranscribe as streamTranscribe } from "ai";
 import type { SpeechStreamAudioEncoding } from "@/shared/contracts";
 import type { SpeechStreamDispatchClaim } from "../budget/speech-stream";
 import {
@@ -117,6 +117,12 @@ export async function openVercelRealtimeSession(
           removePartialSegment(part.id);
           sendCumulative();
         } else if (part.type === "error") {
+          if (NoTranscriptGeneratedError.isInstance(part.error)) {
+            // The SDK reports a clean, empty transcription as this error when
+            // the provider finishes without recognizing speech.
+            finishWithoutTranscript();
+            break;
+          }
           input.onEvent({
             type: "failure",
             ...(isProviderKeyRejected(part.error) ? { reason: "provider_key_rejected" as const } : {}),
@@ -131,11 +137,15 @@ export async function openVercelRealtimeSession(
       input.onEvent({ type: "closed", code: 1000 });
     } catch (error) {
       if (!closed) {
-        input.onEvent({
-          type: "failure",
-          ...(isProviderKeyRejected(error) ? { reason: "provider_key_rejected" as const } : {}),
-        });
-        input.onEvent({ type: "closed", code: 1011 });
+        if (NoTranscriptGeneratedError.isInstance(error)) {
+          finishWithoutTranscript();
+        } else {
+          input.onEvent({
+            type: "failure",
+            ...(isProviderKeyRejected(error) ? { reason: "provider_key_rejected" as const } : {}),
+          });
+          input.onEvent({ type: "closed", code: 1011 });
+        }
       }
     }
   };
@@ -219,6 +229,12 @@ export async function openVercelRealtimeSession(
       return;
     }
     input.onEvent({ type: "transcript", transcript, final });
+  }
+
+  function finishWithoutTranscript(): void {
+    sendTranscript("", true);
+    closed = true;
+    input.onEvent({ type: "closed", code: 1000 });
   }
 
   return {

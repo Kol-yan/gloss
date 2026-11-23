@@ -635,13 +635,18 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
         if let Some(focus) = focus
             && !platform.activate(focus)
         {
+            let copied = copy_to_clipboard(&state, &corrected);
+            let detail = if copied {
+                "The corrected text is on the clipboard. Paste it where you need it."
+            } else {
+                "Couldn't return to your app or copy the corrected text. Nothing was changed."
+            };
             standalone_notice(
                 &app,
                 "Couldn't return to your app",
-                "The corrected text is on the clipboard instead. Paste it where you need it.",
+                detail,
                 None,
             );
-            copy_to_clipboard(&state, &corrected);
             return;
         }
         // When the app exposes its whole value, make sure nothing changed in
@@ -678,11 +683,16 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
         }
         if selection::insert(platform.as_ref(), &corrected).is_err() {
             log::info!("[gloss] apply: pasting failed, the text went to the clipboard");
-            copy_to_clipboard(&state, &corrected);
+            let copied = copy_to_clipboard(&state, &corrected);
+            let detail = if copied {
+                "The corrected text is on the clipboard. Paste it with Command-V or Ctrl+V."
+            } else {
+                "Couldn't paste or copy the corrected text. Nothing was changed."
+            };
             standalone_notice(
                 &app,
                 "Couldn't paste the text",
-                "The corrected text is on the clipboard. Paste it with Command-V or Ctrl+V.",
+                detail,
                 None,
             );
             return;

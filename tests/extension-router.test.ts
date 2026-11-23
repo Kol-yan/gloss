@@ -391,6 +391,41 @@ describe("extension message router", () => {
     expect(api.saveWord).not.toHaveBeenCalled();
   });
 
+  it("does not confirm a learner meaning the server did not save", async () => {
+    const { router, api } = setup();
+    api.saveWord.mockResolvedValue({
+      ok: true,
+      created: false,
+      word: { text: "serendipity", meaning: "A happy chance discovery." },
+    });
+
+    const result = await router.handle({
+      type: "save",
+      text: "serendipity",
+      meaning: "Meeting someone by luck.",
+    }, me);
+
+    expect(api.saveWord).toHaveBeenCalledWith("serendipity", "Meeting someone by luck.");
+    expect(result).toMatchObject({ ok: false, error: "unavailable", toast: null });
+  });
+
+  it("confirms a learner meaning when the server returns the saved text", async () => {
+    const { router, api } = setup();
+    api.saveWord.mockResolvedValue({
+      ok: true,
+      created: false,
+      word: { text: "serendipity", meaning: "Meeting someone by luck." },
+    });
+
+    const result = await router.handle({
+      type: "save",
+      text: "serendipity",
+      meaning: "Meeting someone by luck.",
+    }, me);
+
+    expect(result).toMatchObject({ ok: true, toast: null });
+  });
+
   it("checks each text once and reuses the answer", async () => {
     const { router, api } = setup();
     const [first, second] = await Promise.all([

@@ -961,7 +961,10 @@ mod tests {
 /// `node` on `PATH` and the worktree `.next/standalone` next to this crate.
 /// When the standalone bundle is absent they return early instead of failing,
 /// so a missing web build never breaks the desktop suite: the focused check
-/// for this task runs them explicitly after a clean `npm run build`.
+/// for this task runs them explicitly after a clean `npm run build`. When the
+/// bundle exists they always run: Node is resolved to an absolute executable
+/// path before the engine clears the child environment, and a Node that
+/// cannot be found is a loud failure rather than a quiet skip.
 ///
 /// Branch one starts the engine through the shared [`EmbeddedEngine::start`]
 /// path with the mock provider, creates the local learner through the real
@@ -974,10 +977,11 @@ mod tests {
 #[cfg(test)]
 mod production_path_tests {
     use std::env;
+    use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
     use super::{
@@ -1081,9 +1085,25 @@ mod production_path_tests {
     }
 
     /// Returns `(node, server_dir)` or `None` when the standalone bundle is
-    /// absent; the caller returns early so a missing web build skips loudly.
+    /// absent; the caller returns early only for that deliberate skip. A
+    /// bundle that exists but cannot run is a panic, never a quiet pass.
     fn production_layout() -> Option<(PathBuf, PathBuf)> {
-        let server_dir = env::var_os("GLOSS_ENGINE_TEST_SERVER_DIR").map(PathBuf::from).unwrap_or_else(|| {
+        match production_layout_from(
+            env::var_os("GLOSS_ENGINE_TEST_SERVER_DIR").map(PathBuf::from),
+            env::var_os("GLOSS_ENGINE_TEST_NODE").map(PathBuf::from),
+            env::var_os("PATH"),
+        ) {
+            Ok(layout) => layout,
+            Err(reason) => panic!("the production engine bundle exists but cannot run: {reason}"),
+        }
+    }
+
+    fn production_layout_from(
+        configured_server_dir: Option<PathBuf>,
+        configured_node: Option<PathBuf>,
+        path_var: Option<OsString>,
+    ) -> Result<Option<(PathBuf, PathBuf)>, String> {
+        let server_dir = configured_server_dir.unwrap_or_else(|| {
             // `CARGO_MANIFEST_DIR` is `desktop/src-tauri`, so the worktree
             // root is two ancestors up: `desktop/src-tauri` -> `desktop` ->
             // worktree root, which holds `.next/standalone`.
@@ -1096,10 +1116,158 @@ mod production_path_tests {
         });
         if !server_dir.join("server.js").is_file() {
             eprintln!("skipping production engine test: no standalone server at {}", server_dir.display());
-            return None;
+            return Ok(None);
         }
-        let node = env::var_os("GLOSS_ENGINE_TEST_NODE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("node"));
-        Some((node, server_dir))
+        // `EmbeddedEngine::spawn` clears the child environment, so a bare
+        // `node` would no longer be found on `PATH` at spawn time. Resolve it
+        // to an absolute executable path while the test process still has its
+        // own environment.
+        let node = resolve_node_executable(configured_node, path_var.as_deref())?;
+        Ok(Some((node, server_dir)))
+    }
+
+    fn resolve_node_executable(configured: Option<PathBuf>, path_var: Option<&OsStr>) -> Result<PathBuf, String> {
+        let candidate = configured.unwrap_or_else(|| PathBuf::from("node"));
+        if candidate.is_absolute() {
+            return if is_executable_file(&candidate) {
+                Ok(candidate)
+            } else {
+                Err(format!("configured Node executable {} is not an executable file", candidate.display()))
+            };
+        }
+        if candidate.components().count() > 1 {
+            let absolute = env::current_dir()
+                .map_err(|error| {
+                    format!("could not read the working directory for Node {}: {error}", candidate.display())
+                })?
+                .join(&candidate);
+            return if is_executable_file(&absolute) {
+                Ok(absolute)
+            } else {
+                Err(format!("configured Node executable {} is not an executable file", absolute.display()))
+            };
+        }
+        let path_var = path_var.ok_or_else(|| "the test process has no PATH to locate Node".to_owned())?;
+        let current_dir = env::current_dir().map_err(|error| format!("could not read the working directory for PATH: {error}"))?;
+        for dir in env::split_paths(path_var) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            let dir = if dir.is_absolute() { dir } else { current_dir.join(dir) };
+            if let Some(node) = executable_in_dir(&dir, &candidate) {
+                return Ok(node);
+            }
+        }
+        Err(format!("could not find the Node executable `{}` on PATH", candidate.display()))
+    }
+
+    fn executable_in_dir(dir: &Path, name: &Path) -> Option<PathBuf> {
+        let direct = dir.join(name);
+        if is_executable_file(&direct) {
+            return Some(direct);
+        }
+        #[cfg(windows)]
+        {
+            if name.extension().is_none() {
+                let with_extension = direct.with_extension("exe");
+                if is_executable_file(&with_extension) {
+                    return Some(with_extension);
+                }
+            }
+        }
+        None
+    }
+
+    fn is_executable_file(path: &Path) -> bool {
+        let Ok(metadata) = fs::metadata(path) else { return false };
+        if !metadata.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_nanos();
+        env::temp_dir().join(format!("gloss-engine-{label}-{}-{nanos}", std::process::id()))
+    }
+
+    fn fake_node(dir: &Path) -> PathBuf {
+        fs::create_dir_all(dir).expect("create the fake Node directory");
+        let node = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+        fs::write(&node, b"").expect("write the fake Node executable");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).expect("mark the fake Node executable");
+        }
+        node
+    }
+
+    #[test]
+    fn node_resolution_returns_an_absolute_path_before_the_child_env_is_cleared() {
+        let dir = unique_temp_dir("node-resolution");
+        let expected = fake_node(&dir);
+        let path_var = env::join_paths([dir.as_path()]).expect("a valid PATH");
+        let resolved = resolve_node_executable(Some(PathBuf::from("node")), Some(path_var.as_os_str()))
+            .expect("Node resolves from the test process PATH");
+        assert!(
+            resolved.is_absolute(),
+            "the engine child runs with a cleared environment, so Node must be absolute: {}",
+            resolved.display()
+        );
+        assert_eq!(resolved, expected);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn production_layout_runs_when_the_bundle_exists_and_node_resolves() {
+        let root = unique_temp_dir("layout-present");
+        let node_dir = root.join("bin");
+        fake_node(&node_dir);
+        let server_dir = root.join("standalone");
+        fs::create_dir_all(&server_dir).expect("create the bundle directory");
+        fs::write(server_dir.join("server.js"), b"// test bundle\n").expect("write the server entry");
+        let path_var = env::join_paths([node_dir.as_path()]).expect("a valid PATH");
+        let (node, resolved_server_dir) =
+            production_layout_from(Some(server_dir.clone()), Some(PathBuf::from("node")), Some(path_var))
+                .expect("a present bundle resolves Node")
+                .expect("a present bundle is not skipped");
+        assert!(node.is_absolute(), "the engine child env is cleared: {}", node.display());
+        assert!(node.starts_with(&node_dir));
+        assert_eq!(resolved_server_dir, server_dir);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn production_layout_skips_only_when_the_standalone_bundle_is_absent() {
+        let dir = unique_temp_dir("layout-absent");
+        fs::create_dir_all(&dir).expect("create a directory without the bundle");
+        let layout = production_layout_from(Some(dir.clone()), Some(PathBuf::from("node")), env::var_os("PATH"))
+            .expect("a missing web build is a deliberate skip, not an error");
+        assert!(layout.is_none(), "the absent bundle is the only reason to skip");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn production_layout_fails_when_the_bundle_exists_but_node_is_missing() {
+        let root = unique_temp_dir("layout-missing-node");
+        let server_dir = root.join("standalone");
+        fs::create_dir_all(&server_dir).expect("create the bundle directory");
+        fs::write(server_dir.join("server.js"), b"// test bundle\n").expect("write the server entry");
+        let empty_path = root.join("empty-bin");
+        fs::create_dir_all(&empty_path).expect("create an empty PATH directory");
+        let path_var = env::join_paths([empty_path.as_path()]).expect("a valid PATH");
+        let result =
+            production_layout_from(Some(server_dir), Some(PathBuf::from("node-does-not-exist")), Some(path_var));
+        assert!(result.is_err(), "a present bundle with a missing Node must fail loudly instead of skipping");
+        let _ = fs::remove_dir_all(root);
     }
 
     /// Mock-only model environment for the real practice routes. It mirrors

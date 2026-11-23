@@ -133,17 +133,17 @@ describe("POST /api/expressions/capture", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("merges a genuine saved form by its base and keeps the first example", async () => {
+  it("merges a genuine saved form by its base and keeps the first example while updating its meaning", async () => {
     const { learner } = login();
     const sentence = "They played chess yesterday.";
     const first = await captured({ text: "played", meaning: "Used for an activity.", sentence });
     expect(first).toMatchObject({ created: true, expression: { text: "play" } });
 
     const duplicate = await captured({ text: "play", meaning: "Another meaning.", sentence: "A new example." });
-    expect(duplicate).toMatchObject({ created: false, expression: { text: "play", meaning: "Used for an activity." } });
+    expect(duplicate).toMatchObject({ created: false, expression: { text: "play", meaning: "Another meaning." } });
     const stored = db().prepare("SELECT text, meaning, source_sentence FROM expressions WHERE learner_id = ?")
       .all(learner.id);
-    expect(stored).toEqual([{ text: "play", meaning: "Used for an activity.", source_sentence: sentence }]);
+    expect(stored).toEqual([{ text: "play", meaning: "Another meaning.", source_sentence: sentence }]);
   });
 
   it("returns an empty meaning, then fills it after the response", async () => {
@@ -229,7 +229,7 @@ describe("POST /api/expressions/capture", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it("keeps one entry per word, ignoring case and spacing, and fills only an empty meaning", async () => {
+  it("keeps one entry per word, updates explicit meanings, and keeps the first example", async () => {
     const { learner } = login();
     const sentence = "We should get the ball rolling before the meeting.";
     const first = await captured({ text: "Get the ball  rolling", familiarity: "known_unused", sentence });
@@ -243,7 +243,7 @@ describe("POST /api/expressions/capture", () => {
     expect(again).toEqual({ created: false, expression: { ...first.expression, meaning: "start something" } });
 
     const kept = await captured({ text: "get the ball rolling", meaning: "another meaning" });
-    expect(kept.expression.meaning).toBe("start something");
+    expect(kept.expression.meaning).toBe("another meaning");
     expect(count("expressions", learner.id)).toBe(1);
     expect(count("check_runs", learner.id)).toBe(1);
     const words = WordsResponse.parse(await (await wordsRoute(new Request("http://localhost/api/words"))).json());
@@ -313,10 +313,10 @@ describe("POST /api/expressions/capture", () => {
     expect(words.words.find((word) => word.expression.text === "recoverable phrase")?.example).toBe(sentence);
   });
 
-  it("finds expressions saved from the editor too", async () => {
+  it("recognizes an expression saved from the editor without changing its meaning", async () => {
     const { learner } = login();
     const seeded = seedExpression(learner.id, { text: "unlikely to happen", meaning: "not likely" });
-    const { expression, created } = await captured({ text: "Unlikely to happen", meaning: "ignored" });
+    const { expression, created } = await captured({ text: "Unlikely to happen" });
     expect(created).toBe(false);
     expect(expression).toMatchObject({ id: seeded.expressionId, meaning: "not likely" });
   });

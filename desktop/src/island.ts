@@ -40,6 +40,7 @@ const copyError = byId<HTMLParagraphElement>("island-copy-error");
 const stop = byId<HTMLButtonElement>("island-stop");
 const cancel = byId<HTMLButtonElement>("island-cancel");
 const copy = byId<HTMLButtonElement>("island-copy");
+const microphoneSettings = byId<HTMLButtonElement>("island-mic-settings");
 const close = byId<HTMLButtonElement>("island-close");
 
 let current: IslandState | null = null;
@@ -132,6 +133,7 @@ function render(state: IslandState) {
   stop.hidden = !isRecording;
   cancel.hidden = !["starting", "recording", "processing"].includes(state.phase);
   copy.hidden = state.phase !== "ready";
+  microphoneSettings.hidden = !(state.phase === "error" && /microphone/i.test(state.text));
 
   if (state.phase === "inserted") {
     clearTimeout(insertedTimer);
@@ -183,6 +185,12 @@ copy.addEventListener("click", () => {
 close.addEventListener("click", () => {
   if (!current) return;
   void tauri().core.invoke("dismiss_dictation_island", { recordingId: current.recordingId });
+});
+
+microphoneSettings.addEventListener("click", () => {
+  void tauri().core.invoke("open_microphone_settings").catch((failure) => {
+    copyError.textContent = errorMessage(failure);
+  });
 });
 
 const activeWindow = tauri().webviewWindow.getCurrentWebviewWindow();

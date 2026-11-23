@@ -21,6 +21,20 @@ describe("onboarding requests", () => {
     expect(result.ok).toBe(false);
     expect(JSON.stringify(result)).not.toContain("private failure");
   });
+  it("keeps the safe provider setup instruction when practice cannot start without a key", async () => {
+    vi.stubGlobal("fetch", fetchMock.mockResolvedValueOnce(Response.json({
+      error: { code: "provider_key_missing", message: "internal provider detail" },
+    }, { status: 503 })));
+
+    const result = await onboardingClient.complete();
+
+    expect(result).toEqual({
+      ok: false,
+      code: "provider_key_missing",
+      message: "Add the provider key in gloss Settings, Providers.",
+    });
+    expect(JSON.stringify(result)).not.toContain("internal provider detail");
+  });
   it("saves exactly the served entry answer and finishes with an empty body", async () => {
     vi.stubGlobal("fetch", fetchMock
       .mockResolvedValueOnce(Response.json({ level: "B1", answered: 1, counts: { active: 0, ready: 1, learning: 0 } }))

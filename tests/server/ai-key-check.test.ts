@@ -239,3 +239,347 @@ describe("checking a provider key with gloss", () => {
     }
   });
 });
+
+function liveSocketUrls() {
+  return {
+    soniox: "wss://stt-rt.soniox.com/transcribe-websocket",
+  };
+}
+
+// Fake Soniox realtime socket for the key check: opens, accepts the JSON
+// session config, then answers one binary audio frame with provisional tokens
+// and a finished stream, mirroring the documented WebSocket protocol.
+class FakeSonioxLiveSocket extends EventTarget {
+  readyState = 0;
+  bufferedAmount = 0;
+  readonly url: string;
+  readonly protocols: string[];
+  readonly sent: unknown[] = [];
+
+  constructor(url: string, protocols?: string[]) {
+    super();
+    this.url = url;
+    this.protocols = protocols ?? [];
+    queueMicrotask(() => {
+      this.readyState = 1;
+      this.dispatchEvent(new Event("open"));
+    });
+  }
+
+  send(data: string | ArrayBuffer | ArrayBufferView): void {
+    if (this.readyState !== 1) throw new Error("Socket is closed");
+    this.sent.push(data);
+    if (typeof data === "string") return;
+    queueMicrotask(() => {
+      this.emit({ tokens: [{ text: "hello ", is_final: false }] });
+      this.emit({ tokens: [{ text: "hello", is_final: true }], finished: true });
+    });
+  }
+
+  close(): void {
+    if (this.readyState >= 2) return;
+    this.readyState = 3;
+    const event = new Event("close");
+    Object.defineProperty(event, "code", { value: 1000 });
+    this.dispatchEvent(event);
+  }
+
+  protected emit(value: unknown): void {
+    const event = new Event("message");
+    Object.defineProperty(event, "data", { value: JSON.stringify(value) });
+    this.dispatchEvent(event);
+  }
+}
+
+class RefusedSonioxLiveSocket extends FakeSonioxLiveSocket {
+  override send(data: string | ArrayBuffer | ArrayBufferView): void {
+    if (this.readyState !== 1) throw new Error("Socket is closed");
+    this.sent.push(data);
+    if (typeof data === "string") return;
+    queueMicrotask(() => {
+      this.emit({ error_code: 401, error_type: "unauthorized", error_message: "raw provider response" });
+    });
+  }
+}
+
+// A transport failure with no key-rejection reason: the adapter reports a
+// generic failure event, which must not blame the user's key.
+class FailingSonioxLiveSocket extends FakeSonioxLiveSocket {
+  override send(data: string | ArrayBuffer | ArrayBufferView): void {
+    if (this.readyState !== 1) throw new Error("Socket is closed");
+    this.sent.push(data);
+    if (typeof data === "string") return;
+    queueMicrotask(() => {
+      this.emit({ type: "error" });
+    });
+  }
+}
+
+class PartialThenFailingSonioxLiveSocket extends FakeSonioxLiveSocket {
+  override send(data: string | ArrayBuffer | ArrayBufferView): void {
+    if (this.readyState !== 1) throw new Error("Socket is closed");
+    this.sent.push(data);
+    if (typeof data === "string") return;
+    queueMicrotask(() => this.emit({ tokens: [{ text: "partial", is_final: false }] }));
+    setTimeout(() => this.emit({ type: "error" }), 20);
+  }
+}
+
+class FakeMaiLiveSocket extends EventTarget {
+  readyState = 0;
+  bufferedAmount = 0;
+  readonly sent: unknown[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((event: Event) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: ((event: { code?: number }) => void) | null = null;
+  private closed = false;
+
+  constructor() {
+    super();
+    queueMicrotask(() => {
+      if (this.closed) return;
+      this.readyState = 1;
+      const event = new Event("open");
+      this.dispatchEvent(event);
+      this.onopen?.();
+    });
+  }
+
+  send(data: string | ArrayBuffer | ArrayBufferView): void {
+    if (this.readyState !== 1) throw new Error("Socket is closed");
+    this.sent.push(data);
+    if (typeof data !== "string") {
+      setTimeout(() => this.emitText({ type: "transcript-final", text: "hello" }), 0);
+      return;
+    }
+    const message = JSON.parse(data) as Record<string, unknown>;
+    if (message.type === "transcription-stream.audio-done") {
+      setTimeout(() => {
+        this.emitText({ type: "finish", text: "hello", segments: [] });
+        this.close(1000);
+      }, 0);
+    }
+  }
+
+  close(code = 1000): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = 3;
+    const event = new Event("close");
+    Object.defineProperty(event, "code", { value: code });
+    this.dispatchEvent(event);
+    this.onclose?.({ code });
+  }
+
+  protected emitText(value: unknown): void {
+    if (this.closed) return;
+    const event = new Event("message");
+    Object.defineProperty(event, "data", { value: JSON.stringify(value) });
+    this.dispatchEvent(event);
+    this.onmessage?.(event);
+  }
+}
+
+// Fake AI Gateway socket that finishes cleanly without any recognized
+// speech: no transcript parts, only an empty finish part and a clean close.
+class FakeMaiEmptySocket extends FakeMaiLiveSocket {
+  override send(data: string | ArrayBuffer | ArrayBufferView): void {
+    if (this.readyState !== 1) throw new Error("Socket is closed");
+    this.sent.push(data);
+    if (typeof data !== "string") return;
+    const message = JSON.parse(data) as Record<string, unknown>;
+    if (message.type === "transcription-stream.audio-done") {
+      setTimeout(() => {
+        this.emitText({ type: "finish", text: "", segments: [] });
+        this.close(1000);
+      }, 0);
+    }
+  }
+}
+
+describe("testing a Live-only selected model", () => {
+  it("checks Soniox stt-rt-v6 through its realtime stream, not the batch upload", async () => {
+    const ctx = setup();
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    const sockets: FakeSonioxLiveSocket[] = [];
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    saveProviderKey(ctx.learner.id, "soniox", KEY, {}, ctx.options);
+    try {
+      const response = await handleTestKey(ctx.learner, "soniox", {
+        ...ctx.options,
+        realtimeSocketFactory: (url, protocols) => {
+          const socket = new FakeSonioxLiveSocket(url, protocols);
+          sockets.push(socket);
+          return socket;
+        },
+      }, "stt-rt-v6");
+
+      expect(await response.json()).toEqual({ ok: true });
+      expect(sockets).toHaveLength(1);
+      expect(sockets[0]!.url).toBe(liveSocketUrls().soniox);
+      expect(sockets[0]!.protocols).toContain("soniox-api-key");
+      expect(sockets[0]!.sent.some((item) => typeof item !== "string")).toBe(true);
+      // No recorded-audio batch endpoint is touched for the Live-only model.
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(ctx.temp.db.prepare("SELECT role, status, max_cost_micros FROM usage_reservations").all()).toEqual([
+        { role: "dictation_stream_asr", status: "settled", max_cost_micros: 0 },
+      ]);
+      expect(ctx.temp.db.prepare("SELECT COUNT(*) AS count FROM budget_dispatches").get()).toMatchObject({ count: 1 });
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
+  it("checks Vercel MAI Streaming through its realtime adapter, not the batch endpoint", async () => {
+    const ctx = setup();
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    const sockets: FakeMaiLiveSocket[] = [];
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    saveProviderKey(ctx.learner.id, "vercel", KEY, {}, ctx.options);
+    try {
+      const response = await handleTestKey(ctx.learner, "vercel", {
+        ...ctx.options,
+        realtimeSocketFactory: () => {
+          const socket = new FakeMaiLiveSocket();
+          sockets.push(socket);
+          return socket;
+        },
+      }, "microsoft/mai-transcribe-2-streaming");
+
+      expect(await response.json()).toEqual({ ok: true });
+      expect(sockets).toHaveLength(1);
+      expect(sockets[0]!.sent.some((item) => typeof item !== "string")).toBe(true);
+      // The batch transcription endpoint is not used for the streaming model.
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(ctx.temp.db.prepare("SELECT role, status, max_cost_micros FROM usage_reservations").all()).toEqual([
+        { role: "dictation_stream_asr", status: "settled", max_cost_micros: 0 },
+      ]);
+      expect(ctx.temp.db.prepare("SELECT COUNT(*) AS count FROM budget_dispatches").get()).toMatchObject({ count: 1 });
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
+  it("treats a clean finish without transcript as a successful model check", async () => {
+    const ctx = setup();
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    const sockets: FakeMaiEmptySocket[] = [];
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    saveProviderKey(ctx.learner.id, "vercel", KEY, {}, ctx.options);
+    try {
+      const response = await handleTestKey(ctx.learner, "vercel", {
+        ...ctx.options,
+        realtimeSocketFactory: () => {
+          const socket = new FakeMaiEmptySocket();
+          sockets.push(socket);
+          return socket;
+        },
+      }, "microsoft/mai-transcribe-2-streaming");
+
+      // Silence is a valid probe: the stream authenticated and finished
+      // cleanly, so the model check passes even with no recognized speech.
+      expect(await response.json()).toEqual({ ok: true });
+      expect(sockets).toHaveLength(1);
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(ctx.temp.db.prepare("SELECT role, status FROM usage_reservations").all()).toEqual([
+        { role: "dictation_stream_asr", status: "settled" },
+      ]);
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
+  it("reports a refused Live-only key without provider internals", async () => {
+    const ctx = setup();
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    saveProviderKey(ctx.learner.id, "soniox", KEY, {}, ctx.options);
+    try {
+      const result = await (await handleTestKey(ctx.learner, "soniox", {
+        ...ctx.options,
+        realtimeSocketFactory: (url, protocols) => new RefusedSonioxLiveSocket(url, protocols),
+      }, "stt-rt-v6")).json() as { ok: boolean; message?: string };
+
+      expect(result).toEqual({ ok: false, message: "That key did not work." });
+      expect(JSON.stringify(result)).not.toContain("raw provider response");
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(ctx.temp.db.prepare("SELECT role, status FROM usage_reservations").all()).toEqual([
+        { role: "dictation_stream_asr", status: "settled" },
+      ]);
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
+  it("reports a generic Live transport failure as unreachable, not as a bad key", async () => {
+    const ctx = setup();
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    saveProviderKey(ctx.learner.id, "soniox", KEY, {}, ctx.options);
+    try {
+      const result = await (await handleTestKey(ctx.learner, "soniox", {
+        ...ctx.options,
+        // A transport failure carries no reason, unlike an explicit key
+        // rejection, so the user must not be told their key is bad.
+        realtimeSocketFactory: (url, protocols) => new FailingSonioxLiveSocket(url, protocols),
+      }, "stt-rt-v6")).json() as { ok: boolean; message?: string };
+
+      expect(result).toEqual({ ok: false, message: "This provider is unreachable right now." });
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(ctx.temp.db.prepare("SELECT role, status FROM usage_reservations").all()).toEqual([
+        { role: "dictation_stream_asr", status: "settled" },
+      ]);
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
+  it("does not treat a provisional Live transcript as a completed model check", async () => {
+    const ctx = setup();
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    saveProviderKey(ctx.learner.id, "soniox", KEY, {}, ctx.options);
+    try {
+      const result = await (await handleTestKey(ctx.learner, "soniox", {
+        ...ctx.options,
+        realtimeSocketFactory: (url, protocols) => new PartialThenFailingSonioxLiveSocket(url, protocols),
+      }, "stt-rt-v6")).json() as { ok: boolean; message?: string };
+
+      expect(result).toEqual({ ok: false, message: "This provider is unreachable right now." });
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(ctx.temp.db.prepare("SELECT role, status FROM usage_reservations").all()).toEqual([
+        { role: "dictation_stream_asr", status: "settled" },
+      ]);
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
+  it("keeps checking an after-stop model through the batch adapter", async () => {
+    const ctx = setup();
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    saveProviderKey(ctx.learner.id, "soniox", KEY, {}, ctx.options);
+    try {
+      const result = await (await handleTestKey(ctx.learner, "soniox", ctx.options, "stt-async-v6")).json();
+
+      expect(result).toEqual({ ok: true });
+      const urls = providerCall.mock.calls.map(([url]) => String(url));
+      expect(urls.some((url) => url.includes("/v1/files"))).toBe(true);
+      expect(urls.some((url) => url.includes("/v1/transcriptions"))).toBe(true);
+      expect(ctx.temp.db.prepare("SELECT role, status FROM usage_reservations").all()).toEqual([
+        { role: "key_check_speech", status: "settled" },
+      ]);
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+});

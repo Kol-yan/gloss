@@ -609,6 +609,7 @@ export function EditorScreen({
     const text = normalizeText(doc.text);
     if (text.trim() === "") return;
     if (text !== doc.text) dispatch({ type: "edit", text });
+    setSampleNotice("");
     setStatus("pending");
     setActiveTab("ai");
     let outcome: ProofreadOutcome;

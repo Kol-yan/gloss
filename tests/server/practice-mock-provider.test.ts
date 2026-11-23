@@ -14,7 +14,7 @@ async function generatedBundle(expression: string, meaning: string) {
     choices: Array<{ message: { content: string } }>;
   };
   return JSON.parse(payload.choices[0].message.content) as {
-    exercises: Array<{ rung: number; answer: string; options: string[] | null }>;
+    exercises: Array<{ rung: number; answer: string; options: string[] | null; example: string }>;
   };
 }
 
@@ -36,4 +36,15 @@ describe("practice generation mock", () => {
       expect(exercise.options).toContain(exercise.answer);
     }
   });
+
+  it("keeps internal variation markers out of learner-facing examples", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const bundle = await generatedBundle("follow up", "contact someone again about progress");
+
+    for (const exercise of bundle.exercises) {
+      expect(exercise.example).not.toMatch(/\(?\bbatch\b/i);
+      expect(exercise.example).not.toContain("abcdef12");
+    }
+  });
+
 });

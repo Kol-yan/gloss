@@ -44,7 +44,7 @@ function modelRow(task: AiTask, model: AiModelView, selected: boolean): string {
   const dictation = task === "dictation";
   const key = `${model.provider}|${model.model}`;
   const test = dictation && selected
-    ? `<button type="button" class="test" data-action="test-model" data-provider="${esc(model.provider)}">` +
+    ? `<button type="button" class="test" data-action="test-model" data-provider="${esc(model.provider)}" data-model="${esc(model.model)}">` +
       `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Test it</button>`
     : "";
   const mode = dictation
@@ -146,6 +146,7 @@ export interface AddKeyState {
   error: string | null;
   busy: boolean;
   key?: string;
+  linkError?: string;
 }
 
 export function failedAddKeyState(state: AddKeyState, key: string, error: string): AddKeyState {
@@ -170,6 +171,7 @@ export function renderAddKey(provider: AiProviderView, state: AddKeyState): stri
       ? `<button type="button" class="link" data-action="open-key-page" data-page="${esc(provider.keyPage)}">Get a key on ${esc(provider.keyPage.split("/")[0]!)} ↗</button>` : "<span></span>"}
         <span class="popbtns"><button type="button" class="btn ghost" data-action="close">Cancel</button>
         <button type="submit" class="btn pri"${state.busy ? " disabled" : ""}>Add</button></span></div>
+      ${state.linkError ? `<p class="error" role="status">${esc(state.linkError)}</p>` : ""}
     </form></div></div>`;
 }
 
@@ -219,12 +221,12 @@ export function renderOnboarding(view: AiSettingsView, state: ProvidersState): s
       providerRow(provider, state.menu === provider.id, state.notes[provider.id] ?? null)).join("")}</div>`;
   }).join("");
   const more = onboardingMore(view).length > 0;
-  return `<div class="onb"><div class="steps" aria-hidden="true"><i class="on"></i><i class="on"></i><i></i></div>
+  return `<div class="onb"><div class="steps" aria-hidden="true"><i class="on"></i><i></i><i></i></div>
     <h2 class="title">Add your API keys</h2><p class="sub">Keys stay on this Mac. You can change them later in Settings.</p>
     ${groups}
     <div class="popfoot onb-foot">${more
       ? `<button type="button" class="link" data-action="more-all">More providers <span class="chev">›</span></button>` : "<span></span>"}
-      <span class="popbtns"><button type="button" class="btn ghost" data-action="onb-back">Back</button>
+      <span class="popbtns"><button type="button" class="btn ghost" disabled>Back</button>
       <button type="button" class="btn pri" data-action="onb-continue">Continue</button></span></div></div>`;
 }
 

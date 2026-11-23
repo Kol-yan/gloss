@@ -16,6 +16,8 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
   const [message, setMessage] = useState<string | null>(null);
   const access = useAccess();
 
+  const visibleMessage = message === "Your key is ready." && !access.hasKey ? null : message;
+
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pending) return;
@@ -59,7 +61,7 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
       <Button type="submit" variant="primary" disabled={!draft.trim()} pending={pending}>
         {pending ? "Connecting…" : access.session?.accessMode === "byok" ? "Use this key" : "Start with my key"}
       </Button>
-      {message ? <p role="status" className="text-sm leading-snug text-ink-muted"><BrandedText text={message} /></p> : null}
+      {visibleMessage ? <p role="status" className="text-sm leading-snug text-ink-muted"><BrandedText text={visibleMessage} /></p> : null}
       {access.storageNotice ? <p role="status" className="text-sm leading-snug text-caution">{access.storageNotice}</p> : null}
     </form>
   );

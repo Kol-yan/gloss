@@ -285,7 +285,18 @@ pub async fn ai_settings_request(
     }
 }
 
-const KEY_PAGE_HOSTS: [&str; 4] = ["console.groq.com", "openrouter.ai", "dev.meta.ai", "aistudio.google.com"];
+const KEY_PAGE_HOSTS: [&str; 10] = [
+    "console.groq.com",
+    "console.soniox.com",
+    "vercel.com",
+    "openrouter.ai",
+    "dev.meta.ai",
+    "aistudio.google.com",
+    "platform.openai.com",
+    "cloud.cerebras.ai",
+    "console.mistral.ai",
+    "platform.deepseek.com",
+];
 
 /// Opens a provider's key page in the browser. `page` is a host and path
 /// without a scheme, and only the known providers' hosts are opened.

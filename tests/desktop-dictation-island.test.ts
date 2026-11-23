@@ -88,7 +88,7 @@ describe("dictation island state", () => {
     const ids = [
       "app-icon", "app-icon-fallback", "app-name", "island-status", "island-mode", "island-recording-meta",
       "island-own-uses", "island-elapsed", "island-limit", "island-wave", "island-transcript", "island-copy-error",
-      "island-stop", "island-cancel", "island-copy", "island-close",
+      "island-stop", "island-cancel", "island-copy", "island-mic-settings", "island-close",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
     const bars = Array.from({ length: 5 }, mockElement);
@@ -181,7 +181,10 @@ describe("dictation island state", () => {
     expect(body.dataset.phase).toBe("ready");
     receive(islandState(3, "error", { text: "Microphone unavailable" }));
     expect(elements.get("island-status")?.textContent).toBe("Microphone unavailable");
+    expect(elements.get("island-mic-settings")?.hidden).toBe(false);
     expect(elements.get("island-cancel")?.hidden).toBe(true);
+    elements.get("island-mic-settings")?.dispatch("click");
+    expect(calls).toContainEqual({ command: "open_microphone_settings", args: undefined });
     receive(islandState(4, "cancelled"));
     expect(elements.get("island-status")?.textContent).toBe("Cancelled");
     receive(islandState(5, "inserted", {
@@ -222,6 +225,7 @@ describe("dictation island state", () => {
     for (const [index, message] of setupMessages.entries()) {
       receive(islandState(7 + index, "error", { text: message }));
       expect(elements.get("island-status")?.textContent).toBe(message);
+      expect(elements.get("island-mic-settings")?.hidden).toBe(true);
     }
   });
 });
