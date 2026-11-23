@@ -265,6 +265,15 @@ pub fn open_microphone_settings(state: State<'_, AppState>) {
     state.platform.open_privacy_settings(PrivacyPane::Microphone);
 }
 
+#[tauri::command]
+pub fn open_settings_page(app: AppHandle, page: String) {
+    let page = match page.as_str() {
+        "models" => "models",
+        _ => "providers",
+    };
+    crate::windows::open_settings_link(&app, &format!("gloss://settings/{page}"));
+}
+
 /// One call to the server's settings routes for the settings page, which has no
 /// network access of its own. The answer is JSON text; keys stay on the server.
 #[tauri::command]

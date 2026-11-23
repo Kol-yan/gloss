@@ -2,6 +2,7 @@
 //! on the platform traits. The clipboard is borrowed only for a moment and
 //! restored afterwards.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -22,6 +23,7 @@ pub enum CopyReason {
     Cancelled,
     AlreadyDelivered,
     ClipboardChanged,
+    ClipboardUnavailable,
     PasteFailed,
     EmptyText,
 }
@@ -29,8 +31,9 @@ pub enum CopyReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveryOutcome {
     Inserted,
+    Copied { reason: CopyReason },
+    CopyFailed { reason: CopyReason },
     Suppressed { reason: CopyReason },
-    ReadyForCopy { text: String, reason: CopyReason },
 }
 
 #[derive(Default)]
@@ -86,6 +89,10 @@ impl DeliveryTarget {
         state.claimed = true;
         Ok(())
     }
+
+    fn is_cancelled(&self) -> bool {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).cancelled
+    }
 }
 
 /// Captures a delivery target only when the current external field is
@@ -112,35 +119,63 @@ fn valid_target_selection(field: &TextField) -> bool {
 
 /// Inserts only into the field and caret/selection captured for this recording.
 /// The final target check follows the modifier wait and runs immediately before
-/// the paste keystroke. A failed check returns the text for explicit Copy.
+/// the paste keystroke. A failed check copies the text to the clipboard instead.
+#[cfg(test)]
 pub fn deliver_to_target(platform: &dyn Platform, target: Option<&DeliveryTarget>, text: &str) -> DeliveryOutcome {
+    deliver_to_target_cancellable(platform, target, text, None)
+}
+
+pub fn deliver_to_target_cancellable(
+    platform: &dyn Platform,
+    target: Option<&DeliveryTarget>,
+    text: &str,
+    cancelled: Option<&AtomicBool>,
+) -> DeliveryOutcome {
     if text.trim().is_empty() {
         return DeliveryOutcome::Suppressed { reason: CopyReason::EmptyText };
     }
-    let Some(target) = target else { return ready_for_copy(text, CopyReason::NoSafeTarget) };
+    if is_cancelled(target, cancelled) {
+        return DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled };
+    }
+    let Some(target) = target else {
+        return copy_fallback(platform, None, cancelled, text, CopyReason::NoSafeTarget);
+    };
     platform.wait_for_modifier_release();
+    if is_cancelled(Some(target), cancelled) {
+        return DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled };
+    }
     if let Err(reason) = target.claim() {
         return DeliveryOutcome::Suppressed { reason };
     }
 
     let mut clipboard = match platform.clipboard() {
         Ok(clipboard) => clipboard,
-        Err(_) => return ready_for_copy(text, CopyReason::PasteFailed),
+        Err(_) => return copy_fallback(platform, Some(target), cancelled, text, CopyReason::PasteFailed),
     };
     let saved = clipboard.snapshot();
     let wrote = clipboard.write_text(text, true);
     let written = clipboard.change_count();
     if !wrote {
         restore_if_unchanged(clipboard.as_mut(), saved, written, text);
-        return ready_for_copy(text, CopyReason::PasteFailed);
+        return copy_fallback(platform, Some(target), cancelled, text, CopyReason::PasteFailed);
     }
 
     if !target_is_current(platform, target) {
-        restore_if_unchanged(clipboard.as_mut(), saved, written, text);
-        return ready_for_copy(text, CopyReason::TargetChanged);
+        if is_cancelled(Some(target), cancelled) {
+            restore_if_unchanged(clipboard.as_mut(), saved, written, text);
+            return DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled };
+        }
+        return if clipboard_still_contains(clipboard.as_mut(), written, text) {
+            // The final text is already available to paste. Keep it instead
+            // of restoring and rewriting the clipboard, which could erase a
+            // newer copy made while the target was changing.
+            DeliveryOutcome::Copied { reason: CopyReason::TargetChanged }
+        } else {
+            DeliveryOutcome::CopyFailed { reason: CopyReason::ClipboardChanged }
+        };
     }
     if !clipboard_still_contains(clipboard.as_mut(), written, text) {
-        return ready_for_copy(text, CopyReason::ClipboardChanged);
+        return DeliveryOutcome::CopyFailed { reason: CopyReason::ClipboardChanged };
     }
 
     let pasted = {
@@ -153,7 +188,13 @@ pub fn deliver_to_target(platform: &dyn Platform, target: Option<&DeliveryTarget
     };
     sleep(PASTE_SETTLE);
     restore_if_unchanged(clipboard.as_mut(), saved, written, text);
-    if pasted.is_err() { ready_for_copy(text, CopyReason::PasteFailed) } else { DeliveryOutcome::Inserted }
+    if is_cancelled(Some(target), cancelled) {
+        DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled }
+    } else if pasted.is_err() {
+        copy_fallback(platform, Some(target), cancelled, text, CopyReason::PasteFailed)
+    } else {
+        DeliveryOutcome::Inserted
+    }
 }
 
 fn target_is_current(platform: &dyn Platform, target: &DeliveryTarget) -> bool {
@@ -193,8 +234,42 @@ fn restore_if_unchanged(
     }
 }
 
-fn ready_for_copy(text: &str, reason: CopyReason) -> DeliveryOutcome {
-    DeliveryOutcome::ReadyForCopy { text: text.to_owned(), reason }
+fn is_cancelled(target: Option<&DeliveryTarget>, cancelled: Option<&AtomicBool>) -> bool {
+    cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) || target.is_some_and(DeliveryTarget::is_cancelled)
+}
+
+fn copy_fallback(
+    platform: &dyn Platform,
+    target: Option<&DeliveryTarget>,
+    cancelled: Option<&AtomicBool>,
+    text: &str,
+    reason: CopyReason,
+) -> DeliveryOutcome {
+    if is_cancelled(target, cancelled) {
+        return DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled };
+    }
+    let mut clipboard = match platform.clipboard() {
+        Ok(clipboard) => clipboard,
+        Err(_) => return DeliveryOutcome::CopyFailed { reason: CopyReason::ClipboardUnavailable },
+    };
+    let saved = clipboard.snapshot();
+    if is_cancelled(target, cancelled) {
+        return DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled };
+    }
+    let wrote = clipboard.write_text(text, false);
+    let written = clipboard.change_count();
+    if !wrote {
+        restore_if_unchanged(clipboard.as_mut(), saved, written, text);
+        return DeliveryOutcome::CopyFailed { reason: CopyReason::ClipboardUnavailable };
+    }
+    if is_cancelled(target, cancelled) {
+        restore_if_unchanged(clipboard.as_mut(), saved, written, text);
+        return DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled };
+    }
+    if !clipboard_still_contains(clipboard.as_mut(), written, text) {
+        return DeliveryOutcome::CopyFailed { reason: CopyReason::ClipboardChanged };
+    }
+    DeliveryOutcome::Copied { reason }
 }
 
 /// The selected part of `value`, by UTF-16 range. None when the range is
@@ -324,7 +399,12 @@ mod tests {
         pasted: Vec<String>,
     }
 
-    struct FakeClipboard(Arc<Mutex<Board>>, Arc<Mutex<Option<String>>>, Arc<Mutex<Option<DeliveryTarget>>>);
+    struct FakeClipboard(
+        Arc<Mutex<Board>>,
+        Arc<Mutex<Option<String>>>,
+        Arc<Mutex<Option<DeliveryTarget>>>,
+        Arc<Mutex<bool>>,
+    );
 
     #[derive(Default)]
     struct FocusState {
@@ -356,6 +436,9 @@ mod tests {
             String::from_utf8(item.representations.first()?.1.clone()).ok()
         }
         fn write_text(&mut self, text: &str, _transient: bool) -> bool {
+            if *self.3.lock().unwrap() {
+                return false;
+            }
             let mut board = self.0.lock().unwrap();
             board.items = vec![text_item(text)];
             board.count += 1;
@@ -381,6 +464,7 @@ mod tests {
         after_wait: Mutex<Option<FocusState>>,
         copy_after_write: Arc<Mutex<Option<String>>>,
         cancel_after_write: Arc<Mutex<Option<DeliveryTarget>>>,
+        fail_writes: Arc<Mutex<bool>>,
     }
 
     impl FakePlatform {
@@ -398,6 +482,7 @@ mod tests {
                 after_wait: Mutex::new(None),
                 copy_after_write: Arc::new(Mutex::new(None)),
                 cancel_after_write: Arc::new(Mutex::new(None)),
+                fail_writes: Arc::new(Mutex::new(false)),
             }
         }
 
@@ -456,6 +541,7 @@ mod tests {
                 self.board.clone(),
                 self.copy_after_write.clone(),
                 self.cancel_after_write.clone(),
+                self.fail_writes.clone(),
             )))
         }
         fn accessibility(&self) -> Permission {
@@ -507,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn changed_app_or_field_after_modifier_wait_returns_copy_and_restores_clipboard() {
+    fn changed_app_or_field_after_modifier_wait_copies_transcript_to_clipboard() {
         let platform = FakePlatform::new("kept", None);
         let app = FocusedApp { pid: 20 };
         platform.set_target(app, target_field("draft", Some((5, 0)), true, 1));
@@ -516,12 +602,9 @@ mod tests {
 
         let result = deliver_to_target(&platform, Some(&target), "finished text");
 
-        assert_eq!(
-            result,
-            DeliveryOutcome::ReadyForCopy { text: "finished text".into(), reason: CopyReason::TargetChanged }
-        );
+        assert_eq!(result, DeliveryOutcome::Copied { reason: CopyReason::TargetChanged });
         assert!(platform.board.lock().unwrap().pasted.is_empty());
-        assert_eq!(clipboard_text(&platform).as_deref(), Some("kept"));
+        assert_eq!(clipboard_text(&platform).as_deref(), Some("finished text"));
     }
 
     #[test]
@@ -534,9 +617,10 @@ mod tests {
 
         assert!(matches!(
             deliver_to_target(&platform, Some(&target), "finished text"),
-            DeliveryOutcome::ReadyForCopy { reason: CopyReason::TargetChanged, .. }
+            DeliveryOutcome::Copied { reason: CopyReason::TargetChanged }
         ));
         assert!(platform.board.lock().unwrap().pasted.is_empty());
+        assert_eq!(clipboard_text(&platform).as_deref(), Some("finished text"));
 
         let changed_value = FakePlatform::new("kept", None);
         changed_value.set_target(app, target_field("draft", Some((5, 0)), true, 2));
@@ -544,7 +628,7 @@ mod tests {
         changed_value.set_target(app, target_field("edited draft", Some((5, 0)), true, 2));
         assert!(matches!(
             deliver_to_target(&changed_value, Some(&value_target), "finished text"),
-            DeliveryOutcome::ReadyForCopy { reason: CopyReason::TargetChanged, .. }
+            DeliveryOutcome::Copied { reason: CopyReason::TargetChanged }
         ));
         assert!(changed_value.board.lock().unwrap().pasted.is_empty());
 
@@ -554,7 +638,7 @@ mod tests {
         changed_field.set_target(app, target_field("draft", Some((5, 0)), true, 4));
         assert!(matches!(
             deliver_to_target(&changed_field, Some(&field_target), "finished text"),
-            DeliveryOutcome::ReadyForCopy { reason: CopyReason::TargetChanged, .. }
+            DeliveryOutcome::Copied { reason: CopyReason::TargetChanged }
         ));
         assert!(changed_field.board.lock().unwrap().pasted.is_empty());
     }
@@ -569,7 +653,60 @@ mod tests {
 
         assert_eq!(
             deliver_to_target(&platform, Some(&target), "finished text"),
-            DeliveryOutcome::ReadyForCopy { text: "finished text".into(), reason: CopyReason::ClipboardChanged }
+            DeliveryOutcome::CopyFailed { reason: CopyReason::ClipboardChanged }
+        );
+        assert!(platform.board.lock().unwrap().pasted.is_empty());
+        assert_eq!(clipboard_text(&platform).as_deref(), Some("newer copy"));
+    }
+
+    #[test]
+    fn a_newer_copy_survives_when_the_delivery_target_changes() {
+        let platform = FakePlatform::new("kept", None);
+        let app = FocusedApp { pid: 20 };
+        platform.set_target(app, target_field("draft", Some((5, 0)), true, 1));
+        let target = capture_delivery_target(&platform).unwrap();
+        platform.change_target_after_wait(FocusedApp { pid: 21 }, target_field("other", Some((5, 0)), true, 2));
+        *platform.copy_after_write.lock().unwrap() = Some("newer copy".into());
+
+        assert_eq!(
+            deliver_to_target(&platform, Some(&target), "finished text"),
+            DeliveryOutcome::CopyFailed { reason: CopyReason::ClipboardChanged }
+        );
+        assert!(platform.board.lock().unwrap().pasted.is_empty());
+        assert_eq!(clipboard_text(&platform).as_deref(), Some("newer copy"));
+    }
+
+    #[test]
+    fn cancellation_during_target_change_restores_the_original_clipboard() {
+        let platform = FakePlatform::new("kept", None);
+        let app = FocusedApp { pid: 20 };
+        platform.set_target(app, target_field("draft", Some((5, 0)), true, 1));
+        let target = capture_delivery_target(&platform).unwrap();
+        platform.change_target_after_wait(FocusedApp { pid: 21 }, target_field("other", Some((5, 0)), true, 2));
+        *platform.cancel_after_write.lock().unwrap() = Some(target.clone());
+        let original = platform.board.lock().unwrap().items.clone();
+
+        assert_eq!(
+            deliver_to_target(&platform, Some(&target), "cancelled text"),
+            DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled }
+        );
+        assert!(platform.board.lock().unwrap().pasted.is_empty());
+        assert_eq!(platform.board.lock().unwrap().items, original);
+    }
+
+    #[test]
+    fn cancellation_during_target_change_preserves_a_newer_clipboard_copy() {
+        let platform = FakePlatform::new("kept", None);
+        let app = FocusedApp { pid: 20 };
+        platform.set_target(app, target_field("draft", Some((5, 0)), true, 1));
+        let target = capture_delivery_target(&platform).unwrap();
+        platform.change_target_after_wait(FocusedApp { pid: 21 }, target_field("other", Some((5, 0)), true, 2));
+        *platform.copy_after_write.lock().unwrap() = Some("newer copy".into());
+        *platform.cancel_after_write.lock().unwrap() = Some(target.clone());
+
+        assert_eq!(
+            deliver_to_target(&platform, Some(&target), "cancelled text"),
+            DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled }
         );
         assert!(platform.board.lock().unwrap().pasted.is_empty());
         assert_eq!(clipboard_text(&platform).as_deref(), Some("newer copy"));
@@ -582,7 +719,12 @@ mod tests {
         assert!(capture_delivery_target(&protected).is_none());
         assert_eq!(
             deliver_to_target(&protected, None, "finished text"),
-            DeliveryOutcome::ReadyForCopy { text: "finished text".into(), reason: CopyReason::NoSafeTarget }
+            DeliveryOutcome::Copied { reason: CopyReason::NoSafeTarget }
+        );
+        assert_eq!(
+            clipboard_text(&protected).as_deref(),
+            Some("finished text"),
+            "the no-target completion path must copy the final text before reporting success"
         );
 
         let mut no_permission = FakePlatform::new("kept", None);
@@ -596,7 +738,7 @@ mod tests {
             assert!(capture_delivery_target(&unknown_caret).is_none());
             assert!(matches!(
                 deliver_to_target(&unknown_caret, None, "finished text"),
-                DeliveryOutcome::ReadyForCopy { .. }
+                DeliveryOutcome::Copied { reason: CopyReason::NoSafeTarget }
             ));
         }
 
@@ -620,6 +762,14 @@ mod tests {
         ));
         assert!(cancelled_during_delivery.board.lock().unwrap().pasted.is_empty());
         assert_eq!(clipboard_text(&cancelled_during_delivery).as_deref(), Some("kept"));
+
+        let cancelled_without_target = FakePlatform::new("kept", None);
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(
+            deliver_to_target_cancellable(&cancelled_without_target, None, "cancelled text", Some(&cancelled)),
+            DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled }
+        );
+        assert_eq!(clipboard_text(&cancelled_without_target).as_deref(), Some("kept"));
 
         let delivered = FakePlatform::new("kept", None);
         delivered.set_target(FocusedApp { pid: 20 }, target_field("draft", Some((5, 0)), true, 3));
@@ -645,6 +795,18 @@ mod tests {
             DeliveryOutcome::Suppressed { reason: CopyReason::EmptyText }
         );
         assert!(platform.board.lock().unwrap().pasted.is_empty());
+        assert_eq!(clipboard_text(&platform).as_deref(), Some("kept"));
+    }
+
+    #[test]
+    fn clipboard_failure_never_reports_a_copy() {
+        let platform = FakePlatform::new("kept", None);
+        *platform.fail_writes.lock().unwrap() = true;
+
+        assert_eq!(
+            deliver_to_target(&platform, None, "finished text"),
+            DeliveryOutcome::CopyFailed { reason: CopyReason::ClipboardUnavailable }
+        );
         assert_eq!(clipboard_text(&platform).as_deref(), Some("kept"));
     }
 

@@ -720,7 +720,12 @@ impl runtime::StreamSink for AppStreamSink {
             return DeliveryOutcome::Suppressed { reason: selection::CopyReason::Cancelled };
         }
         let state = self.app.state::<AppState>();
-        let outcome = selection::deliver_to_target(state.platform.as_ref(), self.target.as_ref(), text);
+        let outcome = selection::deliver_to_target_cancellable(
+            state.platform.as_ref(),
+            self.target.as_ref(),
+            text,
+            Some(&self.cancellation),
+        );
         match &outcome {
             DeliveryOutcome::Inserted => {
                 self.ui.phase = IslandPhase::Inserted;
@@ -729,9 +734,21 @@ impl runtime::StreamSink for AppStreamSink {
                 self.ui.level = 0.0;
                 self.publish_current();
             }
-            DeliveryOutcome::ReadyForCopy { text, .. } => {
-                self.ui.phase = IslandPhase::Ready;
-                self.ui.text = text.clone();
+            DeliveryOutcome::Copied { .. } => {
+                self.ui.phase = IslandPhase::Copied;
+                self.ui.text = text.to_owned();
+                self.ui.level = 0.0;
+                self.publish_current();
+            }
+            DeliveryOutcome::CopyFailed { reason } => {
+                self.ui.phase = IslandPhase::Error;
+                self.ui.text = match reason {
+                    selection::CopyReason::ClipboardChanged => {
+                        "The clipboard changed before dictation could be copied."
+                    }
+                    _ => "The clipboard is not available.",
+                }
+                .to_owned();
                 self.ui.level = 0.0;
                 self.publish_current();
             }

@@ -557,6 +557,7 @@ pub fn run() {
             commands::resume_shortcuts,
             commands::open_accessibility_settings,
             commands::open_microphone_settings,
+            commands::open_settings_page,
             commands::open_editor,
             commands::ai_settings_request,
             commands::open_key_page,
