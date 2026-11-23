@@ -224,6 +224,7 @@ export function renderOnboarding(view: AiSettingsView, state: ProvidersState): s
   return `<div class="onb"><div class="steps" aria-hidden="true"><i class="on"></i><i></i><i></i></div>
     <h2 class="title">Add your API keys</h2><p class="sub">Keys stay on this Mac. You can change them later in Settings.</p>
     ${groups}
+    <p class="sub">Dictation: tap your shortcut to start or stop, or hold it while speaking and release to finish.</p>
     <div class="popfoot onb-foot">${more
       ? `<button type="button" class="link" data-action="more-all">More providers <span class="chev">›</span></button>` : "<span></span>"}
       <span class="popbtns"><button type="button" class="btn ghost" disabled>Back</button>

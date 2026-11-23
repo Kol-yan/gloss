@@ -91,9 +91,9 @@ pub fn refresh(app: &AppHandle) {
     // Shown at the right edge of the menu; it is not registered from here.
     let _ = handles.check.set_accelerator(Some(settings.check_shortcut.as_str()));
     let dictate = if recording {
-        "Stop dictation".to_string()
+        format!("Stop dictation (tap or hold {})", shortcuts::label(&settings.dictation_shortcut))
     } else {
-        format!("Start dictation (or hold {})", shortcuts::label(&settings.dictation_shortcut))
+        format!("Start dictation (tap or hold {})", shortcuts::label(&settings.dictation_shortcut))
     };
     let _ = handles.dictate.set_text(dictate);
 }

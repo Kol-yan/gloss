@@ -65,8 +65,9 @@ You need macOS 11 or later, the Xcode command line tools
    corrected text on the clipboard instead; **Esc** closes the panel and returns
    you to your app.
 
-6. **Dictate.** Click into a text field, hold the **right Option** key, speak,
-   and let go. macOS asks for microphone access the first time.
+6. **Dictate.** Click into a text field and tap the **right Option** key to
+   start or stop, or hold it while speaking and let go to finish. macOS asks
+   for microphone access the first time.
 
 The engine starts with a clean environment; it does not read `.env.local` or
 inherit provider keys from the build terminal. Model-backed actions remain

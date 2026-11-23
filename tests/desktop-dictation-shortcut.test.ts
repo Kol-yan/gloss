@@ -1,0 +1,18 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+describe("dictation shortcut guidance", () => {
+  it("D.8 explains tap and hold in the tray, settings, onboarding, and first-use steps", () => {
+    const tray = readFileSync("desktop/src-tauri/src/tray.rs", "utf8").toLowerCase();
+    const settings = readFileSync("desktop/settings.html", "utf8").toLowerCase();
+    const onboarding = readFileSync("desktop/src/ai-view.ts", "utf8").toLowerCase();
+    const readme = readFileSync("desktop/README.md", "utf8").toLowerCase();
+
+    for (const copy of [tray, settings, onboarding, readme]) {
+      expect(copy).toContain("tap");
+      expect(copy).toContain("hold");
+    }
+    expect(tray).toContain("tap or hold");
+    expect(onboarding).toContain("tap your shortcut to start or stop");
+  });
+});
