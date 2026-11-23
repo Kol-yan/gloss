@@ -680,6 +680,18 @@ mod tests {
     }
 
     #[test]
+    fn check_capture_uses_accessibility_granted_while_gloss_runs() {
+        let mut platform = FakePlatform::new("kept", Some("clipboard text"));
+        platform.permission = Permission::Missing;
+        platform.accessible_selection = Some("selected text".into());
+        assert_eq!(capture(&platform, None), Err(CaptureError::PermissionNeeded));
+
+        platform.permission = Permission::Granted;
+        assert_eq!(capture(&platform, None).unwrap(), "selected text");
+        assert_eq!(platform.board.lock().unwrap().count, 0);
+    }
+
+    #[test]
     fn pastes_and_restores_the_clipboard() {
         let platform = FakePlatform::new("kept", None);
         insert_with(&platform, "He went home.", Duration::ZERO).unwrap();

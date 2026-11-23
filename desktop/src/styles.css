@@ -349,6 +349,34 @@ label {
   font-weight: 600;
 }
 
+.settings .permission-status {
+  display: inline-block;
+  margin-left: 0.45rem;
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  vertical-align: baseline;
+  color: var(--ink-muted);
+  background: color-mix(in srgb, var(--line) 45%, transparent);
+}
+
+.settings .permission-status[data-state="on"] {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.settings .permission-status[data-state="off"] {
+  color: var(--caution);
+  background: var(--caution-soft);
+}
+
+@media (max-width: 560px) {
+  .settings .permission-row {
+    flex-wrap: wrap;
+  }
+}
+
 .settings .subtle {
   font-size: 0.82rem;
 }
@@ -1350,10 +1378,20 @@ button.icon:hover:not(:disabled) {
   box-shadow: none;
 }
 
+.settings .logo.p-openrouter.lobe-color {
+  background: #101a1c;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.settings .logo.p-cerebras.lobe-color {
+  background: #fff;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
 .settings .logo-image {
   display: block;
-  width: 34px;
-  height: 34px;
+  width: 24px;
+  height: 24px;
   object-fit: contain;
 }
 
@@ -1373,16 +1411,6 @@ button.icon:hover:not(:disabled) {
   mask-image: url("/provider-logos/lobe-icons/groq.svg");
 }
 
-.settings .logo.lobe-mono[data-icon="openrouter"] {
-  -webkit-mask-image: url("/provider-logos/lobe-icons/openrouter.svg");
-  mask-image: url("/provider-logos/lobe-icons/openrouter.svg");
-}
-
-.settings .logo.lobe-mono[data-icon="meta"] {
-  -webkit-mask-image: url("/provider-logos/lobe-icons/meta.svg");
-  mask-image: url("/provider-logos/lobe-icons/meta.svg");
-}
-
 .settings .logo.lobe-mono[data-icon="vercel"] {
   -webkit-mask-image: url("/provider-logos/lobe-icons/vercel.svg");
   mask-image: url("/provider-logos/lobe-icons/vercel.svg");
@@ -1391,21 +1419,6 @@ button.icon:hover:not(:disabled) {
 .settings .logo.lobe-mono[data-icon="openai"] {
   -webkit-mask-image: url("/provider-logos/lobe-icons/openai.svg");
   mask-image: url("/provider-logos/lobe-icons/openai.svg");
-}
-
-.settings .logo.lobe-mono[data-icon="cerebras"] {
-  -webkit-mask-image: url("/provider-logos/lobe-icons/cerebras.svg");
-  mask-image: url("/provider-logos/lobe-icons/cerebras.svg");
-}
-
-.settings .logo.lobe-mono[data-icon="mistral"] {
-  -webkit-mask-image: url("/provider-logos/lobe-icons/mistral.svg");
-  mask-image: url("/provider-logos/lobe-icons/mistral.svg");
-}
-
-.settings .logo.lobe-mono[data-icon="gemini-compatible"] {
-  -webkit-mask-image: url("/provider-logos/lobe-icons/gemini.svg");
-  mask-image: url("/provider-logos/lobe-icons/gemini.svg");
 }
 
 .settings .logo.p-soniox { background: #1d2b64; }

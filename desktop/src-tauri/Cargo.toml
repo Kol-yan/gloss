@@ -38,6 +38,7 @@ url = "2.5"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
 security-framework = "3.7"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "block2", "NSEvent", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSScreen", "NSWorkspace"] }
@@ -52,6 +53,12 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 arboard = { version = "3.7", default-features = false }
 enigo = "0.6"
+
+# Unit tests only: enables `tauri::test` (mock runtime and IPC helpers) so
+# permission tests can invoke the real Tauri command handlers. Production
+# builds never see it: dev-dependencies are not compiled in.
+[dev-dependencies]
+tauri = { version = "2.12", default-features = false, features = ["test"] }
 
 [profile.release]
 codegen-units = 1

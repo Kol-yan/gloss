@@ -1,4 +1,5 @@
 import { byId, errorMessage, invoke, listen } from "./bridge";
+import { accessibilityStatus as permissionStatusFor } from "./accessibility-status";
 import { renderDisabledPrograms } from "./disabled-programs";
 import { remaining, type Overview } from "./types";
 
@@ -15,6 +16,7 @@ const checkAsYouType = byId<HTMLInputElement>("check-as-you-type");
 const disabledPrograms = byId<HTMLDivElement>("disabled-programs");
 const disabledProgramsError = byId<HTMLParagraphElement>("disabled-programs-error");
 const accessibility = byId<HTMLButtonElement>("accessibility");
+const accessibilityStatus = byId<HTMLSpanElement>("accessibility-status");
 const microphone = byId<HTMLButtonElement>("microphone");
 const keyLive = byId<HTMLParagraphElement>("key-live");
 const status = byId<HTMLParagraphElement>("status");
@@ -115,6 +117,10 @@ function render(overview: Overview) {
   // The permission rows are macOS-specific; elsewhere the system asks itself.
   accessibility.closest(".permission-row")?.toggleAttribute("hidden", !mac);
   microphone.closest(".permission-row")?.toggleAttribute("hidden", !mac);
+  // Live, visible Accessibility status driven by the latest overview.
+  const permissionStatus = permissionStatusFor(overview.accessibility);
+  accessibilityStatus.dataset.state = permissionStatus.state;
+  accessibilityStatus.textContent = permissionStatus.label;
   keyLive.hidden = !overview.account.shortcutPressed;
   // Checking as you type needs the same Accessibility permission anyway.
   checkAsYouType.checked = overview.settings.checkAsYouType;
@@ -241,7 +247,7 @@ async function run(button: HTMLButtonElement | null, error: HTMLElement | null, 
 }
 
 accessibility.addEventListener("click", () => {
-  void run(accessibility, null, () => invoke<Overview>("request_accessibility"));
+  void run(accessibility, null, () => invoke<Overview>("open_accessibility_settings"));
 });
 microphone.addEventListener("click", () => void invoke("open_microphone_settings"));
 openEditor.addEventListener("click", () => void invoke("open_editor"));

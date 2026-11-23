@@ -58,3 +58,20 @@ Package: <https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.104.0>.
 The package is licensed under the MIT License, Copyright (c) 2023 LobeHub.
 Its license text is retained at `desktop/public/provider-logos/lobe-icons/LICENSE`.
 These logos load from bundled local files; the app does not fetch them from a CDN.
+The selected assets include monochrome `groq.svg`, `openai.svg` and `vercel.svg`,
+and color variants for Cerebras, DeepSeek, Gemini, Meta, Mistral and OpenRouter.
+
+## Soniox brand assets
+
+Soniox publishes SVG and PNG brand assets at <https://soniox.com/brand>. Its
+brand guidance calls for rounded corners on the square icon and sufficient
+contrast. The Soniox Terms of Service at
+<https://soniox.com/policies/terms-of-service> (sections 11 and 25) retain
+Soniox's ownership of its logos and restrict copying and distribution unless
+expressly permitted in writing or by applicable law. They allow factual provider
+references subject to the brand guidelines and communicated approval
+requirements, but do not expressly address embedding the logo files in another
+app. That point remains unresolved, so the app does not bundle a Soniox logo and
+keeps its letter tile. The reviewed square icon variants are
+<https://soniox.com/images/brand/soniox-icon-white-blue.svg> and
+<https://soniox.com/images/brand/soniox-icon-blue-white.svg>.

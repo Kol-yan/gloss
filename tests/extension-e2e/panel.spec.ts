@@ -239,9 +239,15 @@ async function revealPanelFinding(page: Page, buttonName: string): Promise<void>
   await expect(button).toBeVisible();
 }
 
+function isBlockedLocalDiscovery(request: { url: string; method: string; serviceWorker: boolean }): boolean {
+  const url = new URL(request.url);
+  return request.serviceWorker && request.method === "GET"
+    && url.hostname === "127.0.0.1" && url.pathname === "/connection";
+}
+
 function expectNoExternalRequests(instance: Harness): void {
-  expect(instance.deniedRequests).toEqual([]);
-  expect(instance.requests.every((request) => request.allowed)).toBe(true);
+  expect(instance.deniedRequests.every(isBlockedLocalDiscovery)).toBe(true);
+  expect(instance.requests.every((request) => request.allowed || isBlockedLocalDiscovery(request))).toBe(true);
   expect(modelRequests().every((request) => request.learnerId === "e3-fixture-learner")).toBe(true);
   expectNoDictionaryInTextRequests(instance);
 }
@@ -2476,5 +2482,317 @@ test("AI tab is unchanged once a key is added or with hosted access", async () =
     await expect(page.getByText(SETUP_LINE)).toHaveCount(0);
     await instance.close();
     harness = null;
+  }
+});
+
+// Wave 37 task E regression coverage: the card keeps the way to the other
+// suggestions, dismiss is separate from closing, the g button carries a dot
+// while suggestions are open, and a dismissed suggestion can be restored.
+async function widgetDotPresent(cdp: CDPSession): Promise<boolean> {
+  const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpDomNode };
+  const hosts = [root, ...cdpDescendants(root)].filter((node) => node.nodeName === "GLOSS-WRITING-PANEL");
+  for (const host of hosts) {
+    for (const shadow of host.shadowRoots ?? []) {
+      const widget = [shadow, ...cdpDescendants(shadow)].find((node) => node.nodeName === "BUTTON"
+        && (cdpAttribute(node, "class")?.split(/\s+/u).includes("widget") ?? false));
+      if (!widget) continue;
+      const dot = [widget, ...cdpDescendants(widget)].some((node) =>
+        cdpAttribute(node, "class")?.split(/\s+/u).includes("dot") ?? false);
+      if (dot) return true;
+    }
+  }
+  return false;
+}
+
+async function prepareLocalSpelling(page: Page): Promise<void> {
+  await setInitialText(page, "#apply", "");
+  await typeAtEnd(page, "#apply", "somthing wrd");
+  await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBeGreaterThan(0);
+}
+
+test("E.1 the field g button stays visible while a card is open and opens the panel", async () => {
+  const instance = await startPanelHarness();
+  harness = instance;
+  responder = (request) => request.path === "/api/me"
+    ? { status: 401, body: { error: { code: "signed_out" } } }
+    : undefined;
+  const page = instance.page;
+  await prepareLocalSpelling(page);
+  await openCardAtText(page, "#apply", "somthing");
+  const card = page.getByRole("dialog", { name: "Writing suggestion" });
+  await expect(card).toBeVisible();
+  const widget = page.getByRole("button", { name: "Open gloss writing suggestions" });
+  await expect(widget, "the g button stays visible while a card is open").toBeVisible();
+  await widget.click();
+  await expect(page.getByRole("dialog", { name: "Writing suggestions" })).toBeVisible();
+  const suggestions = page.getByRole("listitem");
+  await expect(suggestions).toHaveCount(2);
+  await expect(suggestions.nth(0)).toContainText("somthing");
+  await expect(suggestions.nth(1)).toContainText("wrd");
+  expect(instance.deniedRequests.every(isBlockedLocalDiscovery)).toBe(true);
+  expect(instance.requests.every((request) => request.allowed || isBlockedLocalDiscovery(request))).toBe(true);
+  expect(modelRequests().every((request) => request.learnerId === "e3-fixture-learner")).toBe(true);
+  expectNoDictionaryInTextRequests(instance);
+});
+
+test("E.2 the card has no dismiss control and outside click or Escape keeps the suggestion", async () => {
+  const instance = await startPanelHarness();
+  harness = instance;
+  responder = (request) => request.path === "/api/me"
+    ? { status: 401, body: { error: { code: "signed_out" } } }
+    : undefined;
+  const page = instance.page;
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    await prepareLocalSpelling(page);
+    await openCardAtText(page, "#apply", "somthing");
+    const card = page.getByRole("dialog", { name: "Writing suggestion" });
+    await expect(card).toBeVisible();
+    await expect(card.getByRole("button", { name: /Dismiss/u }),
+      "closing the card must not dismiss: the card carries no dismiss control").toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(card).toHaveCount(0);
+    await openPanel(page, "#apply");
+    await page.getByRole("listitem").filter({ hasText: "somthing" }).first().hover();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" })).toBeVisible();
+    await page.getByRole("button", { name: "Close writing suggestions" }).click();
+
+    await openCardAtText(page, "#apply", "somthing");
+    await expect(page.getByRole("dialog", { name: "Writing suggestion" })).toBeVisible();
+    await page.mouse.click(8, 8);
+    await expect(page.getByRole("dialog", { name: "Writing suggestion" })).toHaveCount(0);
+    await openPanel(page, "#apply");
+    await page.getByRole("listitem").filter({ hasText: "somthing" }).first().hover();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" }),
+      "an outside click closes the card without dismissing the suggestion").toBeVisible();
+    await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+  expectNoExternalRequests(instance);
+});
+
+test("E.3 the g button shows a dot while suggestions are open and clears it after the last one", async () => {
+  const instance = await startPanelHarness();
+  harness = instance;
+  responder = (request) => request.path === "/api/me"
+    ? { status: 401, body: { error: { code: "signed_out" } } }
+    : undefined;
+  const page = instance.page;
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    await setInitialText(page, "#apply", "");
+    await typeAtEnd(page, "#apply", "somthing");
+    await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBeGreaterThan(0);
+    await openPanel(page, "#apply");
+    await page.getByRole("listitem").filter({ hasText: "somthing" }).first().hover();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" })).toBeVisible();
+    await page.getByRole("button", { name: "Close writing suggestions" }).click();
+    await expect.poll(() => widgetDotPresent(cdp), { timeout: 10_000 })
+      .toBe(true);
+    await expect(page.getByRole("button", { name: "Open gloss writing suggestions" })).toBeVisible();
+    await openPanel(page, "#apply");
+    await page.getByRole("listitem").filter({ hasText: "somthing" }).first().hover();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" })).toBeVisible();
+    await page.getByRole("button", { name: "Replace somthing with something" }).click();
+    await expect.poll(() => page.locator("gloss-ui .line").count(), { timeout: 30_000 }).toBe(0);
+    await expect.poll(() => widgetDotPresent(cdp), { timeout: 10_000 })
+      .toBe(false);
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+  expectNoExternalRequests(instance);
+});
+
+test("E.4 a dismissed suggestion can be restored from the panel during the same visit", async () => {
+  const instance = await startPanelHarness();
+  harness = instance;
+  responder = (request) => request.path === "/api/me"
+    ? { status: 401, body: { error: { code: "signed_out" } } }
+    : undefined;
+  const page = instance.page;
+  await prepareLocalSpelling(page);
+  const cdp = await instance.context.newCDPSession(page);
+  try {
+    await openPanel(page, "#apply");
+    await revealPanelFinding(page, "Dismiss suggestion for somthing");
+    await page.getByRole("button", { name: "Dismiss suggestion for somthing" }).click();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" })).toHaveCount(0);
+    const restore = page.getByRole("button", { name: /Show dismissed/u });
+    await expect(restore, "dismissed suggestions can be listed again from the panel").toBeVisible();
+    await restore.click();
+    const restoreSuggestion = page.getByRole("button", { name: "Restore suggestion for somthing" });
+    await expect(restoreSuggestion, "each dismissed suggestion has an explicit restore action").toBeVisible();
+    await restoreSuggestion.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("button", { name: /Show dismissed|Hide dismissed/u }),
+      "restoring removes the suggestion from the dismissed list").toHaveCount(0);
+    await page.getByRole("listitem").filter({ hasText: "somthing" }).first().hover();
+    await expect(page.getByRole("button", { name: "Replace somthing with something" }),
+      "restoring brings the dismissed suggestion back").toBeVisible();
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+  expectNoExternalRequests(instance);
+});
+
+test("E.4 keeps a dismissed adjacent suggestion restorable after an earlier Apply shifts it", async () => {
+  const instance = await startPanelHarness();
+  harness = instance;
+  const page = instance.page;
+  await prepareLocalSpelling(page);
+  try {
+    await openPanel(page, "#apply");
+    await expect.poll(() => countRequests("/api/words/today"), { timeout: 10_000 }).toBeGreaterThan(0);
+    await revealPanelFinding(page, "Dismiss suggestion for wrd");
+    await page.getByRole("button", { name: "Dismiss suggestion for wrd" }).click();
+    const somthingRow = page.getByRole("listitem").filter({ hasText: "somthing" }).first();
+    await somthingRow.hover();
+    const applySomthing = page.getByRole("button", { name: "Replace somthing with something" });
+    await expect(applySomthing).toBeVisible();
+    await applySomthing.click();
+    await expect(page.locator("#apply")).toHaveValue("something wrd");
+
+    await waitForPanelToSettle(page);
+    const showDismissed = page.getByRole("button", { name: "Show dismissed" });
+    await expect(showDismissed,
+      "an earlier Apply must keep a later unchanged suggestion available to restore").toBeVisible();
+    await showDismissed.click();
+    const restore = page.getByRole("button", { name: "Restore suggestion for wrd" });
+    await expect(restore, "the shifted dismissed suggestion must remain recoverable").toBeVisible();
+    await restore.click();
+    await waitForPanelToSettle(page);
+    await page.getByRole("listitem").filter({ hasText: "wrd" }).first().hover();
+    const applyRestored = page.getByRole("button", { name: "Replace wrd with word" });
+    await expect(applyRestored, "restoring the shifted suggestion keeps its updated range").toBeVisible();
+    await waitForPanelToSettle(page);
+    await expect(applyRestored).toBeVisible();
+    await applyRestored.click();
+    await expect(page.locator("#apply")).toHaveValue("something word");
+  } finally {
+    await instance.close();
+    harness = null;
+  }
+  expectNoExternalRequests(instance);
+});
+
+test("E.4 screenshots show a shifted dismissed suggestion remains restorable", async () => {
+  const outputDirectory = process.env.GLOSS_WAVE37_E_SCREENSHOT_DIR?.trim()
+    ? path.resolve(process.env.GLOSS_WAVE37_E_SCREENSHOT_DIR)
+    : screenshotDirectory;
+  await mkdir(outputDirectory, { recursive: true });
+  for (const viewport of [
+    { name: "desktop", size: { width: 1440, height: 960 } },
+    { name: "phone", size: { width: 390, height: 844 } },
+  ]) {
+    const instance = await startPanelHarness("production", undefined, undefined, { viewport: viewport.size });
+    harness = instance;
+    const page = instance.page;
+    const cdp = await instance.context.newCDPSession(page);
+    try {
+      const field = page.locator("#apply");
+      await field.focus();
+      await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.type("somthing wrd");
+      await openPanelWithMouse(page, "#apply");
+      await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+      let rows = await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling");
+      expect(rows).toHaveLength(2);
+      await page.mouse.move(rows[1].x + rows[1].width / 2, rows[1].y + rows[1].height / 2);
+      await expectAx(cdp, "button", (name) => name === "Dismiss suggestion for wrd");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Dismiss suggestion for wrd");
+      await expectAx(cdp, "button", (name) => name === "Show dismissed");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Show dismissed");
+      await expectAx(cdp, "button", (name) => name === "Restore suggestion for wrd");
+      rows = await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling");
+      expect(rows).toHaveLength(2);
+      await page.mouse.move(rows[0].x + rows[0].width / 2, rows[0].y + rows[0].height / 2);
+      await mouseClickAx(page, cdp, "button", (name) => name === "Replace somthing with something");
+      await expect(field).toHaveValue("something wrd");
+      await expectAx(cdp, "button", (name) => name === "Restore suggestion for wrd");
+      await page.screenshot({
+        path: path.join(outputDirectory, `E-rework-${viewport.name}-dismissed-after-shift.png`),
+      });
+    } finally {
+      await cdp.detach().catch(() => undefined);
+      await instance.close();
+      harness = null;
+    }
+    expectNoExternalRequests(instance);
+  }
+});
+
+test("E screenshots capture the changed suggestion states on desktop and phone widths", async () => {
+  const outputDirectory = process.env.GLOSS_WAVE37_E_SCREENSHOT_DIR?.trim()
+    ? path.resolve(process.env.GLOSS_WAVE37_E_SCREENSHOT_DIR)
+    : screenshotDirectory;
+  await mkdir(outputDirectory, { recursive: true });
+  for (const viewport of [
+    { name: "desktop", size: { width: 1440, height: 960 } },
+    { name: "phone", size: { width: 390, height: 844 } },
+  ]) {
+    const instance = await startPanelHarness("production", undefined, undefined, { viewport: viewport.size });
+    harness = instance;
+    const page = instance.page;
+    const cdp = await instance.context.newCDPSession(page);
+    const capture = async (state: string) => page.screenshot({
+      path: path.join(outputDirectory, `E-${viewport.name}-${state}.png`),
+    });
+    try {
+      const field = page.locator("#apply");
+      await field.focus();
+      await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.type("I am writing somthing today.");
+      await openPanelWithMouse(page, "#apply");
+      await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Close writing suggestions");
+      await expectAx(cdp, "button", (name) => name === "Open gloss writing suggestions");
+      await expect.poll(() => widgetDotPresent(cdp), { timeout: 10_000 }).toBe(true);
+      await capture("dot-open");
+
+      await openCardAtText(page, "#apply", "somthing");
+      await expectAx(cdp, "dialog", (name) => name === "Writing suggestion");
+      await expectAx(cdp, "button", (name) => name === "Open gloss writing suggestions");
+      await capture("card-open-g-visible");
+      await page.keyboard.press("Escape");
+      await expectAx(cdp, "dialog", (name) => name === "Writing suggestion", false);
+
+      await openPanelWithMouse(page, "#apply");
+      await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+      await capture("panel-open");
+      const [row] = await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling");
+      expect(row).toBeDefined();
+      await page.mouse.move(row.x + row.width / 2, row.y + row.height / 2);
+      await expectAx(cdp, "button", (name) => name === "Dismiss suggestion for somthing");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Dismiss suggestion for somthing");
+      await expectAx(cdp, "button", (name) => name === "Replace somthing with something", false);
+      await expectAx(cdp, "button", (name) => name === "Show dismissed");
+      await capture("dismissed-collapsed");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Show dismissed");
+      await expectAx(cdp, "button", (name) => name === "Restore suggestion for somthing");
+      await capture("dismissed-expanded");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Restore suggestion for somthing");
+      await expectAx(cdp, "button", (name) => name === "Restore suggestion for somthing", false);
+      await expectAx(cdp, "button", (name) => /^(?:Show|Hide) dismissed$/u.test(name), false);
+      const [restoredRow] = await axBoxesByAttribute(cdp, "listitem", "data-kind", "spelling");
+      expect(restoredRow).toBeDefined();
+      await page.mouse.move(restoredRow.x + restoredRow.width / 2, restoredRow.y + restoredRow.height / 2);
+      await expectAx(cdp, "button", (name) => name === "Replace somthing with something");
+      await capture("dismissed-restored");
+      await mouseClickAx(page, cdp, "button", (name) => name === "Replace somthing with something");
+      await expect(field).toHaveValue("I am writing something today.");
+      await expectAx(cdp, "button", (name) => name === "Replace somthing with something", false);
+      await mouseClickAx(page, cdp, "button", (name) => name === "Close writing suggestions");
+      await expectAx(cdp, "button", (name) => name === "Open gloss writing suggestions");
+      await expect.poll(() => widgetDotPresent(cdp), { timeout: 10_000 }).toBe(false);
+      await capture("dot-empty");
+      expectNoExternalRequests(instance);
+    } finally {
+      await cdp.detach().catch(() => undefined);
+      await instance.close();
+      harness = null;
+    }
   }
 });

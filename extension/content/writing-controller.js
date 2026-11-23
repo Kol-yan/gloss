@@ -305,6 +305,8 @@
       typedRanges: [],
       cloudRanges: [],
       suggestionsContext: new Map(),
+      dismissedSuggestions: new Map(),
+      showDismissed: false,
       analysisStatus: new Map(),
       analysisErrors: new Map(),
       aiSetupFailure: null,
@@ -390,6 +392,8 @@
     state.typedRanges = [];
     state.cloudRanges = [];
     state.suggestionsContext.clear();
+    state.dismissedSuggestions.clear();
+    state.showDismissed = false;
     state.analysisStatus.clear();
     state.analysisErrors.clear();
     state.aiSetupFailure = null;
@@ -657,6 +661,8 @@
       state.typedRanges = [];
       state.cloudRanges = [];
       state.suggestionsContext.clear();
+      state.dismissedSuggestions.clear();
+      state.showDismissed = false;
       state.analysisStatus.clear();
       state.analysisErrors.clear();
       state.aiSetupFailure = null;
@@ -910,6 +916,8 @@
       state.cloudRanges = [];
       state.typedRanges = [];
       state.suggestionsContext.clear();
+      state.dismissedSuggestions.clear();
+      state.showDismissed = false;
       state.analysisStatus.clear();
       state.analysisErrors.clear();
       state.aiSetupFailure = null;
@@ -1293,6 +1301,12 @@
     const counts = G.railIndicators(all, flags.length, 0);
     const tab = state.activeTab;
     const suggestions = all.filter((suggestion) => G.tabForSuggestion(suggestion) === tab);
+    const dismissedSuggestions = [...state.dismissedSuggestions.values()]
+      .map((entry) => entry.suggestion)
+      .filter((suggestion) => G.tabForSuggestion(suggestion) === tab
+        && state.text.slice(suggestion.start, suggestion.end) === suggestion.original)
+      .sort((left, right) => left.start - right.start || left.end - right.end);
+    if (!dismissedSuggestions.length) state.showDismissed = false;
     const failedFlag = tab === "ai" ? flags.find((flag) => flag.failed) : null;
     const setup = tab === "ai" && state.personalStatus === "ready" && state.aiSetup === "needed" ? SETUP_PROMPT : null;
     let status = "";
@@ -1353,13 +1367,15 @@
       tab,
       counts,
       suggestions,
+      dismissedSuggestions,
+      showDismissed: state.showDismissed,
       flags: tab === "ai" && !retryFlag ? flags : [],
       todayWords: todayFor(identity)?.words ?? [],
       todayStatus: todayFor(identity) ? "ready" : "unavailable",
       status,
       statusAction,
       setup,
-      empty: statusAction || suggestions.length || (tab === "ai" && flags.length) ? "" : empty,
+      empty: statusAction || suggestions.length || dismissedSuggestions.length || (tab === "ai" && flags.length) ? "" : empty,
       canUndo: G.canUndo?.(state.doc) === true,
       undoFixAll: state.fixAllUndo ? { count: state.fixAllUndo.count } : null,
       applying: Boolean(state.applying || state.fixingAll),
@@ -1402,6 +1418,11 @@
           });
         }
       },
+      onToggleDismissed: () => {
+        state.showDismissed = !state.showDismissed;
+        requestRender();
+      },
+      onRestore: (id) => restoreDismissedSuggestion(state, id),
       onApply: (id, replacement) => {
         if (!state.fixingAll) void applySuggestion(state, id, replacement);
       },
@@ -1464,9 +1485,9 @@
     return null;
   }
 
-  function closeCard() {
+  function closeCard({ restoreFocus = true } = {}) {
     applyCard = null;
-    ui.hideCard();
+    ui.hideCard({ restoreFocus });
     panel.setWidgetSuppressed?.(false);
   }
 
@@ -1477,21 +1498,19 @@
       return;
     }
     applyCard = { state, suggestion };
-    panel.setWidgetSuppressed?.(true);
     ui.showCard(rect, suggestion, {
       apply: (replacement) => {
         if (!state.fixingAll) void applySuggestion(state, suggestion.id, replacement);
       },
-      dismiss: () => dismissSuggestion(state, suggestion.id),
       addToDictionary: () => void addToDictionary(state, suggestion.id),
       hover: () => undefined,
-      close: () => closeCard(),
+      close: (options) => closeCard(options),
       // A card closed from the keyboard hands focus back to its field.
       returnFocus: () => {
         if (!fieldStillValid(state)) return;
         try { state.element.focus({ preventScroll: true }); } catch { /* The page may refuse focus. */ }
       },
-    }, { focus });
+    }, { focus, avoid: () => panel.widgetBounds?.() });
   }
 
   // Alt+Enter in a field opens the card for the finding at the caret and moves
@@ -1558,11 +1577,55 @@
     }, () => undefined);
   }
 
+  function restoreDismissedSuggestion(state, id) {
+    if (!fieldStillValid(state)) return;
+    const entry = state.dismissedSuggestions.get(id);
+    const suggestion = entry?.suggestion;
+    if (!suggestion || state.doc.suggestions.some((item) => item.id === id)) return;
+    if (state.doc.text.slice(suggestion.start, suggestion.end) !== suggestion.original) return;
+    const sourceSuggestions = state.doc.suggestions.filter((item) => item.source === suggestion.source);
+    const dismissedKey = G.suggestionKey(suggestion);
+    state.doc = G.editorReducer({
+      ...state.doc,
+      dismissed: state.doc.dismissed.filter((key) => key !== dismissedKey),
+    }, {
+      type: "receive",
+      source: suggestion.source,
+      forText: state.doc.text,
+      suggestions: [...sourceSuggestions, suggestion],
+    });
+    state.dismissedSuggestions.delete(id);
+    if (entry.context) state.suggestionsContext.set(id, entry.context);
+    requestRender();
+  }
+
+  function shiftDismissedSuggestionsAfterApply(state, applied, beforeText, afterText) {
+    const delta = applied.replacement.length - applied.original.length;
+    for (const [id, entry] of state.dismissedSuggestions) {
+      const suggestion = entry?.suggestion;
+      if (!suggestion || beforeText.slice(suggestion.start, suggestion.end) !== suggestion.original) continue;
+      if (suggestion.end <= applied.start) continue;
+      if (suggestion.start >= applied.end) {
+        const shifted = { ...suggestion, start: suggestion.start + delta, end: suggestion.end + delta };
+        if (afterText.slice(shifted.start, shifted.end) === shifted.original) {
+          state.dismissedSuggestions.set(id, { ...entry, suggestion: shifted });
+        } else {
+          state.dismissedSuggestions.delete(id);
+        }
+        continue;
+      }
+      if (afterText.slice(suggestion.start, suggestion.end) !== suggestion.original) {
+        state.dismissedSuggestions.delete(id);
+      }
+    }
+  }
+
   function dismissSuggestion(state, id) {
     if (!fieldStillValid(state)) return;
     const suggestion = state.doc.suggestions.find((item) => item.id === id);
     if (!suggestion) return;
     const context = state.suggestionsContext.get(id);
+    state.dismissedSuggestions.set(id, { suggestion, context });
     state.doc = G.editorReducer(state.doc, { type: "dismiss", id });
     state.suggestionsContext.delete(id);
     if (applyCard?.suggestion.id === id) closeCard();
@@ -1657,6 +1720,7 @@
       ? pendingApply.cloudRanges
       : [];
     state.doc = next;
+    shiftDismissedSuggestionsAfterApply(state, suggestion, before.text, after.text);
     state.pendingApply = null;
     state.text = after.text;
     state.snapshot = after;

@@ -204,11 +204,25 @@ describe("AI pages of the settings window", () => {
   });
 
   it("gives every listed provider a vendored logo or an explicit letter-tile fallback", () => {
+    const expectedIcons: Record<string, (typeof PROVIDER_ICONS)[string]> = {
+      "cerebras": { kind: "logo", variant: "color", file: "cerebras-color.svg" },
+      "custom": { kind: "tile", glyph: "{ }", small: true },
+      "deepseek": { kind: "logo", variant: "color", file: "deepseek-color.svg" },
+      "gemini-compatible": { kind: "logo", variant: "color", file: "gemini-color.svg" },
+      "groq": { kind: "logo", variant: "monochrome", file: "groq.svg" },
+      "meta": { kind: "logo", variant: "color", file: "meta-color.svg" },
+      "mistral": { kind: "logo", variant: "color", file: "mistral-color.svg" },
+      "openai": { kind: "logo", variant: "monochrome", file: "openai.svg" },
+      "openrouter": { kind: "logo", variant: "color", file: "openrouter-color.svg" },
+      "soniox": { kind: "tile", glyph: "S", small: false },
+      "vercel": { kind: "logo", variant: "monochrome", file: "vercel.svg" },
+    };
     const css = readFileSync("desktop/src/styles.css", "utf8");
     const providerIds = [...SCREEN_PROVIDERS.map((provider) => provider.id), "custom"].sort();
     expect(Object.keys(PROVIDER_ICONS).sort()).toEqual(providerIds);
     for (const id of providerIds) {
       const icon = PROVIDER_ICONS[id]!;
+      expect(icon, id).toEqual(expectedIcons[id]);
       const markup = logo(id);
       expect(markup, id).not.toMatch(/https?:\/\//);
       if (icon.kind === "logo") {

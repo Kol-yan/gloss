@@ -154,7 +154,7 @@
   }
 
   // Keeps a panel next to its anchor (below when there is room) and inside the viewport.
-  function place(panel, anchor) {
+  function place(panel, anchor, avoid = null) {
     const margin = 8;
     panel.style.removeProperty("max-height");
     panel.style.removeProperty("overflow-y");
@@ -168,16 +168,34 @@
     const above = anchor.top - box.height - 6;
     const fitsBelow = below + box.height + margin <= window.innerHeight;
     const fitsAbove = above >= margin && above + box.height + margin <= window.innerHeight;
-    const top = fitsBelow ? below : fitsAbove ? above : margin;
-    const left = fitsBelow || fitsAbove
+    let top = fitsBelow ? below : fitsAbove ? above : margin;
+    let left = fitsBelow || fitsAbove
       ? Math.min(Math.max(margin, anchor.left), Math.max(margin, window.innerWidth - box.width - margin))
       : margin;
+    panel.style.top = `${top}px`;
+    panel.style.left = `${left}px`;
+    const avoidRect = typeof avoid === "function" ? avoid() : avoid;
+    if (avoidRect) {
+      const overlaps = (candidate) => candidate.left < avoidRect.right && candidate.left + box.width > avoidRect.left
+        && candidate.top < avoidRect.bottom && candidate.top + box.height > avoidRect.top;
+      const fits = (candidate) => candidate.left >= margin && candidate.top >= margin
+        && candidate.left + box.width <= window.innerWidth - margin
+        && candidate.top + box.height <= window.innerHeight - margin;
+      const candidates = [
+        { left: avoidRect.right + margin, top },
+        { left: avoidRect.left - box.width - margin, top },
+        { left, top: avoidRect.bottom + margin },
+        { left, top: avoidRect.top - box.height - margin },
+      ];
+      const clear = candidates.find((candidate) => fits(candidate) && !overlaps(candidate));
+      if (clear) ({ left, top } = clear);
+    }
     panel.style.top = `${top}px`;
     panel.style.left = `${left}px`;
   }
 
   function repositionCard() {
-    if (card && cardAnchor) place(card, cardAnchor);
+    if (card && cardAnchor) place(card, cardAnchor, cardAvoid);
   }
 
   // --- Toast -------------------------------------------------------------
@@ -581,16 +599,15 @@
   let card = null;
   let cardHandlers = null;
   let cardAnchor = null;
+  let cardAvoid = null;
 
-  // `handlers`: apply(replacement?), dismiss(), addToDictionary(), hover(inside)
-  // for keeping the card open, and returnFocus() for when the card closes
-  // while it holds keyboard focus.
-  function showCard(anchor, suggestion, handlers, { focus = false } = {}) {
+  // `handlers`: apply(replacement?), optional addToDictionary(), and
+  // returnFocus() when the card closes while holding keyboard focus.
+  function showCard(anchor, suggestion, handlers, { focus = false, avoid = null } = {}) {
     hideCard();
     cardHandlers = handlers;
     const line = suggestionLine(suggestion, {
       apply: (replacement) => handlers.apply(replacement),
-      dismiss: () => handlers.dismiss(),
       ...(typeof handlers.addToDictionary === "function" ? { addToDictionary: () => handlers.addToDictionary() } : {}),
     });
     card = el("div", {
@@ -599,17 +616,13 @@
       "aria-label": "Writing suggestion",
       onMouseenter: () => handlers.hover?.(true),
       onMouseleave: () => handlers.hover?.(false),
-      onKeydown: (event) => {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (typeof handlers.close === "function") handlers.close();
-        else hideCard();
-      },
     }, [line]);
     root().append(card);
     cardAnchor = { left: anchor.left, top: anchor.top, right: anchor.right, bottom: anchor.bottom };
-    place(card, cardAnchor);
+    cardAvoid = avoid;
+    place(card, cardAnchor, cardAvoid);
+    document.addEventListener("pointerdown", onCardOutsidePointerDown, true);
+    document.addEventListener("keydown", onCardKeyDown, true);
     // An iframe can shrink while the suggestion stays open; recalculate using
     // that frame's viewport so the card's width and position follow it.
     window.addEventListener("resize", repositionCard);
@@ -621,17 +634,34 @@
     card?.querySelector(".sl-fix, button")?.focus();
   }
 
-  function hideCard() {
+  function onCardOutsidePointerDown(event) {
+    if (!card) return;
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    if (host && path.includes(host)) return;
+    if (typeof cardHandlers?.close === "function") cardHandlers.close({ restoreFocus: false });
+    else hideCard({ restoreFocus: false });
+  }
+  function onCardKeyDown(event) {
+    if (!card || event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (typeof cardHandlers?.close === "function") cardHandlers.close({ restoreFocus: true });
+    else hideCard();
+  }
+  function hideCard({ restoreFocus = true } = {}) {
     const hadFocus = Boolean(card && shadow && card.contains(shadow.activeElement));
     const handlers = cardHandlers;
+    document.removeEventListener("pointerdown", onCardOutsidePointerDown, true);
+    document.removeEventListener("keydown", onCardKeyDown, true);
     window.removeEventListener("resize", repositionCard);
     window.visualViewport?.removeEventListener("resize", repositionCard);
     card?.remove();
     card = null;
     cardHandlers = null;
     cardAnchor = null;
+    cardAvoid = null;
     // Focus would otherwise fall to the page body.
-    if (hadFocus) handlers?.returnFocus?.();
+    if (hadFocus && restoreFocus) handlers?.returnFocus?.();
   }
 
   // --- Underlines and measuring -----------------------------------------

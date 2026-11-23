@@ -122,6 +122,22 @@ pub fn stop() {
     set_state(MonitorState::Off);
 }
 
+/// Removes native monitors so a later permission grant installs fresh ones.
+pub fn reset() {
+    #[cfg(target_os = "macos")]
+    {
+        macos::set_target(None);
+        MONITOR.with(|monitor| *monitor.borrow_mut() = None);
+    }
+    set_state(MonitorState::Off);
+}
+
+/// Reinstalls the native monitors after Accessibility changes while gloss runs.
+pub fn restart(app: &AppHandle, accelerator: &str) -> Result<(), String> {
+    reset();
+    start(app, accelerator)
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::cell::Cell;

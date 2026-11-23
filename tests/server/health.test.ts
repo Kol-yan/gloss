@@ -79,6 +79,7 @@ describe("GET /api/health", () => {
         "0031_app_learning_events.sql",
         "0032_learning_journal_per_learner_identity.sql",
         "0033_usage_counter_unpriced_requests.sql",
+        "0034_embedded_provider_keys.sql",
     ]);
   });
 

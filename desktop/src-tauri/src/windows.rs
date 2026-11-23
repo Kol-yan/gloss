@@ -1,7 +1,7 @@
 //! The settings window and the floating panel. Both are declared in
 //! `tauri.conf.json`, created hidden at start-up and reused.
 
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition};
+use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Runtime};
 
 const SETTINGS: &str = "settings";
 const PANEL: &str = "panel";
@@ -203,7 +203,7 @@ fn http_response(status: u16, content_type: &str, body: &[u8], origin: Option<&s
     response
 }
 
-pub fn show_settings(app: &AppHandle) {
+pub fn show_settings<R: Runtime>(app: &AppHandle<R>) {
     let Some(window) = app.get_webview_window(SETTINGS) else { return };
     let state = app.state::<crate::state::AppState>();
     if let Some(focused) = state.platform.focused_app()
@@ -337,7 +337,7 @@ pub fn settings_closed(app: &AppHandle) {
     let _ = app;
 }
 
-pub fn hide_panel(app: &AppHandle) {
+pub fn hide_panel<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(PANEL) {
         let _ = window.hide();
     }

@@ -90,6 +90,9 @@ fn poll(app: &AppHandle) {
             if !handle.state::<AppState>().settings().check_as_you_type {
                 continue;
             }
+            if handle.state::<AppState>().platform.accessibility() != platform::Permission::Granted {
+                continue;
+            }
             let due = with_watcher(|watcher| watcher.due(Instant::now()));
             if ticker % 25 == 0 {
                 let armed = with_watcher(|watcher| watcher.due_at.is_some());
@@ -121,6 +124,10 @@ fn watch_after_eligible_focus(eligible: bool, watch: impl FnOnce()) {
 #[cfg(target_os = "macos")]
 fn focus_changed(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
+    if state.platform.accessibility() != platform::Permission::Granted {
+        clear_watched_field(app);
+        return false;
+    }
     let Some(frontmost) = state.platform.focused_app() else { return false };
     if state.platform.is_own_app(frontmost) {
         // The panel or a settings window has focus: nothing to watch.
@@ -208,6 +215,10 @@ fn update_focus(watcher: &mut Watcher, value: Option<(String, u64)>, now: Instan
 /// A value notification: re-reads the field and restarts the debounce.
 fn watch_typing(app: &AppHandle) {
     let state = app.state::<AppState>();
+    if state.platform.accessibility() != platform::Permission::Granted {
+        clear_watched_field(app);
+        return;
+    }
     let Some(frontmost) = state.platform.focused_app() else {
         clear_current_field(app);
         return;
@@ -438,6 +449,13 @@ pub fn settings_changed(app: &AppHandle) {
         stop();
         windows::hide_badge(app);
     }
+}
+
+/// Stops Accessibility reads and removes the badge after permission is revoked.
+pub fn stop_for_permission(app: &AppHandle) {
+    stop();
+    clear_current_field(app);
+    *OBSERVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
 #[cfg(test)]

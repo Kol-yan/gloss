@@ -235,7 +235,7 @@ describe("dictation settings", () => {
     const ids = [
       "check-key", "dictation-key", "dictation-shortcut", "dictation-max-duration", "dictation-limit",
       "dictation-error", "dictation-byok-note", "reset-shortcuts", "shortcut-error", "check-as-you-type",
-      "disabled-programs", "disabled-programs-error", "accessibility", "microphone", "key-live", "status",
+      "disabled-programs", "disabled-programs-error", "accessibility", "accessibility-status", "microphone", "key-live", "status",
       "advanced", "server-form", "server",
       "server-error", "open-editor", "version",
     ];
@@ -259,14 +259,20 @@ describe("dictation settings", () => {
     });
     let current = overview("RightCommand", 15);
     let failNextSave = false;
+    let overviewHandler: ((value: ReturnType<typeof overview>) => void) | undefined;
     const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
     const source = readFileSync("desktop/src/settings.ts", "utf8")
       .replace(/^import .* from "\.\/bridge";\n/m, "")
+      .replace(/^import \{ accessibilityStatus as permissionStatusFor \} from "\.\/accessibility-status";\n/m, "")
       .replace(/^import \{ renderDisabledPrograms \} from "\.\/disabled-programs";\n/m, "")
       .replace(/^import \{ remaining, type Overview \} from "\.\/types";\n/m, "")
       .replaceAll("import.meta.url", '"http://localhost"');
     runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
       byId: (id: string) => elements.get(id),
+      permissionStatusFor: (permission: string) => ({
+        label: permission === "granted" ? "On" : "Off",
+        state: permission === "granted" ? "on" : "off",
+      }),
       remaining: () => null,
       renderDisabledPrograms: () => undefined,
       errorMessage: (failure: unknown) => typeof failure === "string" ? failure : "Failed",
@@ -283,11 +289,19 @@ describe("dictation settings", () => {
         }
         return current;
       },
-      listen: async () => () => undefined,
+      listen: async (name: string, handler: (value: ReturnType<typeof overview>) => void) => {
+        if (name === "overview") overviewHandler = handler;
+        return () => undefined;
+      },
       window: { addEventListener() {} },
       document: { createElement: () => mockElement() },
     });
     await flushMicrotasks();
+    expect(elements.get("accessibility-status")?.textContent).toBe("On");
+    expect(elements.get("accessibility-status")?.dataset.state).toBe("on");
+    overviewHandler?.({ ...current, accessibility: "missing" });
+    expect(elements.get("accessibility-status")?.textContent).toBe("Off");
+    expect(elements.get("accessibility-status")?.dataset.state).toBe("off");
 
     const shortcut = elements.get("dictation-shortcut")!;
     shortcut.value = "RightOption";
