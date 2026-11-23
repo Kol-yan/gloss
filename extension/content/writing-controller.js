@@ -547,7 +547,7 @@
   }
 
   function storageLocal() {
-    return globalThis.browser?.storage?.local ?? globalThis.chrome?.storage?.local ?? null;
+    return globalThis.GlossExtensionApi?.api?.storage?.local ?? null;
   }
 
   function maybeShowDailyReminder(state) {

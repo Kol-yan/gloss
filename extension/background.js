@@ -27,9 +27,10 @@ import {
   writeSettingsOperation,
 } from "./lib/settings.mjs";
 import { getHarperInitializationCount, handleLocalCheck } from "./writing-local-checker.js";
+import { extensionApi } from "./lib/extension-api.mjs";
 
 // Firefox exposes promise-based APIs as `browser`; Chrome as `chrome`.
-const ext = globalThis.browser ?? globalThis.chrome;
+const ext = extensionApi.api;
 const TEST_RUNTIME = globalThis.__GLOSS_TEST_RUNTIME__ === true;
 const TEST_BOOT_ID = TEST_RUNTIME ? crypto.randomUUID() : null;
 
@@ -146,10 +147,8 @@ async function createMenus() {
   } catch {
     return;
   }
-  // Reading lastError consumes a platform error without logging selection data.
-  const done = () => { void ext.runtime.lastError; };
-  ext.contextMenus.create({ id: ADD_MENU_ID, title: "Add to My words", contexts: ["selection"] }, done);
-  ext.contextMenus.create({ id: MENU_ID, title: "Check with gloss", contexts: ["selection"] }, done);
+  await extensionApi.createContextMenu({ id: ADD_MENU_ID, title: "Add to My words", contexts: ["selection"] });
+  await extensionApi.createContextMenu({ id: MENU_ID, title: "Check with gloss", contexts: ["selection"] });
 }
 
 async function showOptions() {

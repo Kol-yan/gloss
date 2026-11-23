@@ -1,7 +1,5 @@
-// Builds the Chrome Web Store package of the browser extension. The folder in
-// `extension/` stays loadable as it is ("Load unpacked"); the store package is
-// a copy of it without documentation and store material, with a manifest
-// variant generated here rather than edited by hand.
+// Builds browser-specific manifests and deterministic ZIP entries for the
+// extension. Store packages omit documentation and use a generated manifest.
 import { deflateRawSync, crc32 } from "node:zlib";
 
 // Paths (relative to `extension/`) that never ship to the store.
@@ -22,12 +20,31 @@ export function isPackaged(path: string): boolean {
 
 type Manifest = Record<string, unknown> & { version?: unknown; name?: unknown };
 
-// The store manifest drops keys Chrome does not use. The Firefox block stays
-// in the development manifest for a future Firefox build; host permissions are
-// unchanged, because the checks run in text fields on every http and https page.
+// The Chrome store manifest drops Firefox metadata; host permissions stay
+// unchanged because checks run in text fields on every HTTP and HTTPS page.
 export function storeManifest(manifest: Manifest): Manifest {
   const copy = { ...manifest };
   delete copy.browser_specific_settings;
+  return copy;
+}
+
+export function firefoxManifest(manifest: Manifest): Manifest {
+  const copy = { ...manifest };
+  const background = copy.background as Record<string, unknown> | undefined;
+  const serviceWorker = background?.service_worker;
+  if (typeof serviceWorker !== "string") {
+    throw new Error("Firefox manifest requires a service worker entry to build its background scripts");
+  }
+
+  const settings = copy.browser_specific_settings as Record<string, unknown> | undefined;
+  const gecko = settings?.gecko as Record<string, unknown> | undefined;
+  if (!gecko) throw new Error("Firefox manifest requires browser_specific_settings.gecko");
+
+  copy.background = { ...background, scripts: [serviceWorker] };
+  copy.browser_specific_settings = {
+    ...settings,
+    gecko: { ...gecko, strict_min_version: "140.0" },
+  };
   return copy;
 }
 
@@ -47,6 +64,7 @@ export function referencedFiles(manifest: Manifest): string[] {
   const add = (value: unknown) => { if (typeof value === "string") files.add(value); };
   const background = manifest.background as { service_worker?: unknown } | undefined;
   add(background?.service_worker);
+  ((manifest.background as { scripts?: unknown[] } | undefined)?.scripts ?? []).forEach(add);
   const action = manifest.action as { default_popup?: unknown; default_icon?: Record<string, unknown> } | undefined;
   add(action?.default_popup);
   Object.values(action?.default_icon ?? {}).forEach(add);

@@ -1,4 +1,5 @@
 import { DEFAULT_ORIGIN, parseAppOrigin } from "../capture.mjs";
+import { extensionApi } from "./extension-api.mjs";
 
 // Everything the extension stores, all in storage.local on this device:
 // - appOrigin: the learner's gloss server.
@@ -35,7 +36,7 @@ export function normalizeDictionaryWords(value) {
     .slice(0, MAX_DICTIONARY_WORDS);
 }
 
-export async function readDictionaryWords(storage = globalThis.browser?.storage?.local ?? globalThis.chrome?.storage?.local) {
+export async function readDictionaryWords(storage = extensionApi.api?.storage?.local) {
   if (!storage || typeof storage.get !== "function") throw new Error("Storage is unavailable");
   const stored = await storage.get({ dictionaryWords: [] });
   return normalizeDictionaryWords(stored?.dictionaryWords);
@@ -44,7 +45,7 @@ export async function readDictionaryWords(storage = globalThis.browser?.storage?
 export function writeDictionaryWordOperation(
   value,
   operation,
-  storage = globalThis.browser?.storage?.local ?? globalThis.chrome?.storage?.local,
+  storage = extensionApi.api?.storage?.local,
 ) {
   const word = normalizeDictionaryWord(value);
   if (!word || (operation !== "add" && operation !== "remove")) {
@@ -143,7 +144,7 @@ function validateSettingsPatch(patch) {
 // concurrent settings mutations cannot overwrite one another.
 export function writeSettingsOperation(
   patch,
-  storage = globalThis.browser?.storage?.local ?? globalThis.chrome?.storage?.local,
+  storage = extensionApi.api?.storage?.local,
 ) {
   const checked = validateSettingsPatch(patch);
   if (!checked.ok) return Promise.resolve(checked);

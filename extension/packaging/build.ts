@@ -4,18 +4,27 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
-import { checkVersion, referencedFiles, storeManifest } from "../../scripts/extension-package";
+import { checkVersion, firefoxManifest, referencedFiles, storeManifest } from "../../scripts/extension-package";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SOURCE_EXTENSION = path.join(ROOT, "extension");
 const HARPER_DIST = path.join(ROOT, "node_modules/harper.js/dist");
 const PUBLIC_FILES = new Set([".js", ".mjs", ".html", ".css", ".json", ".png", ".svg"]);
-const REPLACE_OUTPUT_DIRECTORY = path.join(path.parse(ROOT).root, "Volumes", "ExtSSD", "Projects", "Gloss", "tmp", "gloss-extension");
+const CHROME_FIXED_OUTPUT_DIRECTORY = path.join(path.parse(ROOT).root, "Volumes", "ExtSSD", "Projects", "Gloss", "tmp", "gloss-extension");
+const FIREFOX_FIXED_OUTPUT_DIRECTORY = path.join(path.dirname(CHROME_FIXED_OUTPUT_DIRECTORY), "gloss-extension-firefox");
 // A public key fixes Chromium's unpacked local ID. It is added only to the
 // owner-approved fixed-output build; the store package keeps its source manifest.
 const FIXED_OUTPUT_EXTENSION_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA57uKGxGh18/lHbuwERAH4GO/vKnbdkOPTdej663X5AeXYFVNtvRiJe3/rdQx3VztvbVzabj1amhOW10Gjfr7B57gJ8jggjBoulG5ZlWx4eioFCiPq27+O7f+foRzWX7y0BE7mJPMnAMc2Qh0F/tqkrB1QF6MBkcpdeTdlqIGJXPV90ZmtFEG4cJXgP87Vw8rOKee/2LdLosKdKDNZksiHtc5O/t0Fb2CpMzyh2QA7HAp25FUBxkoIhiPtQYFs7x9JjzqSciMe/HxLsk6lWrLB+y128XhL2GRwyuwfcdPebrTgIJVqCWSjD9/AtFnpLopnVTD101nWF+AfZ28xToXRQIDAQAB";
 
-export type BuildPackageOptions = { outputDirectory?: string; replaceFixedOutput?: boolean; testHarness?: boolean; testRuntime?: boolean };
+export type ExtensionBrowser = "chrome" | "firefox";
+export type BuildPackageOptions = {
+  outputDirectory?: string;
+  replaceFixedOutput?: boolean;
+  testHarness?: boolean;
+  testRuntime?: boolean;
+  browser?: ExtensionBrowser;
+};
+export type BuildPackagesOptions = Omit<BuildPackageOptions, "browser"> & { firefoxOutputDirectory?: string };
 
 function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
@@ -52,33 +61,38 @@ async function assertEmptyDirectory(target: string): Promise<void> {
   if ((await readdir(target)).length > 0) throw new Error(`Extension output directory must be empty: ${target}`);
 }
 
-async function prepareOutputDirectory(target: string | undefined, replaceFixedOutput: boolean): Promise<string> {
+async function prepareOutputDirectory(
+  target: string | undefined,
+  replaceFixedOutput: boolean,
+  browser: ExtensionBrowser,
+): Promise<string> {
   if (!replaceFixedOutput) {
     const outputDirectory = await canonicalOutputPath(target ?? await mkdtemp(path.join(tmpdir(), "gloss-extension-package-")));
     await assertEmptyDirectory(outputDirectory);
     return outputDirectory;
   }
 
-  const replacementTarget = target ?? REPLACE_OUTPUT_DIRECTORY;
-  if (path.resolve(replacementTarget) !== REPLACE_OUTPUT_DIRECTORY) {
+  const fixedOutputDirectory = browser === "firefox" ? FIREFOX_FIXED_OUTPUT_DIRECTORY : CHROME_FIXED_OUTPUT_DIRECTORY;
+  const replacementTarget = target ?? fixedOutputDirectory;
+  if (path.resolve(replacementTarget) !== fixedOutputDirectory) {
     throw new Error("Replacement is allowed only for the fixed extension output directory");
   }
-  const parent = path.dirname(REPLACE_OUTPUT_DIRECTORY);
+  const parent = path.dirname(fixedOutputDirectory);
   if (await realpath(parent) !== parent) {
     throw new Error(`Fixed extension output parent must not be a symlink: ${parent}`);
   }
-  await assertOutsideWorktrees(REPLACE_OUTPUT_DIRECTORY);
+  await assertOutsideWorktrees(fixedOutputDirectory);
   try {
-    const existing = await lstat(REPLACE_OUTPUT_DIRECTORY);
+    const existing = await lstat(fixedOutputDirectory);
     if (existing.isSymbolicLink() || !existing.isDirectory()) {
-      throw new Error(`Fixed extension output must be a real directory: ${REPLACE_OUTPUT_DIRECTORY}`);
+      throw new Error(`Fixed extension output must be a real directory: ${fixedOutputDirectory}`);
     }
-    await rm(REPLACE_OUTPUT_DIRECTORY, { recursive: true });
+    await rm(fixedOutputDirectory, { recursive: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  await mkdir(REPLACE_OUTPUT_DIRECTORY, { recursive: false });
-  return REPLACE_OUTPUT_DIRECTORY;
+  await mkdir(fixedOutputDirectory, { recursive: false });
+  return fixedOutputDirectory;
 }
 
 async function copyRuntimeFiles(source: string, destination: string): Promise<void> {
@@ -99,9 +113,14 @@ async function copyRuntimeFiles(source: string, destination: string): Promise<vo
   }
 }
 
-export function packageManifest(source: Record<string, unknown>, testHarness: boolean, fixedOutput = false) {
-  const manifest = storeManifest(source) as Record<string, unknown>;
-  if (fixedOutput) manifest.key = FIXED_OUTPUT_EXTENSION_KEY;
+export function packageManifest(
+  source: Record<string, unknown>,
+  testHarness: boolean,
+  fixedOutput = false,
+  browser: ExtensionBrowser = "chrome",
+) {
+  const manifest = (browser === "firefox" ? firefoxManifest(source) : storeManifest(source)) as Record<string, unknown>;
+  if (fixedOutput && browser === "chrome") manifest.key = FIXED_OUTPUT_EXTENSION_KEY;
   const contentScripts = manifest.content_scripts as { js?: string[] }[];
   if (contentScripts?.[0]) {
     const scripts = contentScripts[0].js ?? [];
@@ -109,14 +128,18 @@ export function packageManifest(source: Record<string, unknown>, testHarness: bo
   }
   manifest.content_security_policy = { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';" };
   if (testHarness) {
-    manifest.background = { service_worker: "writing-test-worker.js", type: "module" };
+    manifest.background = browser === "firefox"
+      ? { service_worker: "writing-test-worker.js", scripts: ["writing-test-worker.js"], type: "module" }
+      : { service_worker: "writing-test-worker.js", type: "module" };
   }
   return manifest;
 }
 
 export async function buildExtensionPackage(options: BuildPackageOptions = {}): Promise<string> {
-  const explicit = options.outputDirectory ?? process.env.GLOSS_EXTENSION_PACKAGE_OUT;
-  const outputDirectory = await prepareOutputDirectory(explicit, options.replaceFixedOutput === true);
+  const browser = options.browser ?? "chrome";
+  const explicit = options.outputDirectory
+    ?? (options.replaceFixedOutput ? undefined : process.env.GLOSS_EXTENSION_PACKAGE_OUT);
+  const outputDirectory = await prepareOutputDirectory(explicit, options.replaceFixedOutput === true, browser);
 
   await copyRuntimeFiles(SOURCE_EXTENSION, outputDirectory);
   const rawManifest = JSON.parse(await readFile(path.join(SOURCE_EXTENSION, "manifest.json"), "utf8")) as Record<string, unknown>;
@@ -124,6 +147,7 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
     rawManifest,
     Boolean(options.testHarness),
     options.replaceFixedOutput === true,
+    browser,
   );
   manifest.version = checkVersion(manifest.version);
   await writeFile(path.join(outputDirectory, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
@@ -135,7 +159,7 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
     minify: true,
     platform: "browser" as const,
     sourcemap: false,
-    target: "chrome128",
+    target: browser === "firefox" ? "firefox140" : "chrome128",
     metafile: true,
   };
   const browserFsGuard: Plugin = {
@@ -226,14 +250,58 @@ export async function buildExtensionPackage(options: BuildPackageOptions = {}): 
   return outputDirectory;
 }
 
+export async function buildExtensionPackages(options: BuildPackagesOptions = {}): Promise<{
+  chromeDirectory: string;
+  firefoxDirectory: string;
+}> {
+  const replaceFixedOutput = options.replaceFixedOutput === true;
+  if (replaceFixedOutput && (options.outputDirectory || options.firefoxOutputDirectory)) {
+    throw new Error("Fixed extension outputs cannot be combined with custom output directories");
+  }
+
+  const requestedChromeDirectory = replaceFixedOutput
+    ? undefined
+    : options.outputDirectory ?? process.env.GLOSS_EXTENSION_PACKAGE_OUT;
+  const defaultParent = replaceFixedOutput || requestedChromeDirectory
+    ? null
+    : await mkdtemp(path.join(tmpdir(), "gloss-extension-package-"));
+  const chromeOutputDirectory = requestedChromeDirectory
+    ?? (defaultParent ? path.join(defaultParent, "gloss-extension") : undefined);
+  const firefoxOutputDirectory = replaceFixedOutput
+    ? undefined
+    : options.firefoxOutputDirectory
+      ?? (chromeOutputDirectory
+        ? path.join(path.dirname(chromeOutputDirectory), `${path.basename(chromeOutputDirectory)}-firefox`)
+        : defaultParent ? path.join(defaultParent, "gloss-extension-firefox") : undefined);
+
+  const common = {
+    replaceFixedOutput,
+    testHarness: options.testHarness,
+    testRuntime: options.testRuntime,
+  };
+  const chromeDirectory = await buildExtensionPackage({
+    ...common,
+    ...(chromeOutputDirectory ? { outputDirectory: chromeOutputDirectory } : {}),
+    browser: "chrome",
+  });
+  const firefoxDirectory = await buildExtensionPackage({
+    ...common,
+    ...(firefoxOutputDirectory ? { outputDirectory: firefoxOutputDirectory } : {}),
+    browser: "firefox",
+  });
+  return { chromeDirectory, firefoxDirectory };
+}
+
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
 if (invokedPath === fileURLToPath(import.meta.url)) {
-  buildExtensionPackage({
+  buildExtensionPackages({
     replaceFixedOutput: process.argv.includes("--replace-fixed-output"),
     testHarness: process.argv.includes("--test-harness"),
     testRuntime: process.argv.includes("--test-runtime"),
   }).then(
-    (directory) => process.stdout.write(`Extension package: ${directory}\n`),
+    ({ chromeDirectory, firefoxDirectory }) => process.stdout.write(
+      `Chrome extension package: ${chromeDirectory}\nFirefox extension package: ${firefoxDirectory}\n`,
+    ),
     (error: unknown) => {
       process.stderr.write(`Extension package failed: ${error instanceof Error ? error.message : "unavailable"}\n`);
       process.exitCode = 1;

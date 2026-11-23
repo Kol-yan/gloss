@@ -37,6 +37,7 @@
       ],
       "all_frames": true,
       "js": [
+        "lib/extension-api.js",
         "content/words.js",
         "content/field-policy.js",
         "content/ui.js",

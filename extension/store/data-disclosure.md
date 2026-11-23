@@ -11,10 +11,10 @@ self-hosted server the user sets up.
 | Text from an eligible writing field | On focus and after an edit pause for local checks; after trusted typing for remote detection; for AI only when the AI tab is open; for Learning only when the Learning tab is open | Local checks go to Harper in the extension service worker. Remote detection, AI, and Learning use `POST /api/detect`, `/api/proofread`, `/api/learning`, or `/api/expressions/writing` on the configured gloss server | Field text and results remain in page and worker memory. The worker's bounded caches are lost when it stops |
 | Selected word or phrase and an optional meaning | Only after the user chooses **Add to My words** or adds a meaning | `POST /api/expressions/capture` on the configured gloss server | Not stored in extension settings |
 | AI suggestion decision | When the user applies or dismisses an AI suggestion | `POST /api/suggestions/{id}` with the decision and suggestion context, not the full field text | Not stored in extension settings |
-| My words list | When highlighting or Learning needs the list | `GET /api/expressions` on the configured gloss server | Service worker memory for up to two minutes; locally saved dictionary words use `chrome.storage.local` |
+| My words list | When highlighting or Learning needs the list | `GET /api/expressions` on the configured gloss server | Background memory for up to two minutes; locally saved dictionary words use the browser's local extension storage |
 | Account and connection status | When a content frame, popup, or settings page requests status | `GET /api/me` on the configured gloss server | Identity is held in service worker memory for the current work |
 | Selected text for **Check with gloss** | Only after the user chooses it | Opens a new tab at `<server>/#text=…`; the fragment is read by the gloss page and is not part of an HTTP request | The browser may retain that URL in history |
-| Settings and local dictionary | When the user changes settings or adds/removes a local word | `chrome.storage.local` on this device | Until changed or the extension is removed |
+| Settings and local dictionary | When the user changes settings or adds/removes a local word | Local extension storage on this device | Until changed or the extension is removed |
 | Frame URL and top-level site host | When the extension checks site settings or routes a field operation | Content script to service worker only; these values are not sent to the gloss server | In-memory request context only |
 
 Device-local checks run after a short pause and use at most 6,000 characters
@@ -78,5 +78,5 @@ Privacy policy URL: `https://gloss.li/privacy`
 | Word capture and selection URL fragment | `background.js`, `capture.mjs` |
 | On-device settings and dictionary | `lib/settings.mjs`, `background.js` |
 
-The manifest declares Firefox data-collection metadata for website content and
-personal communications. Firefox remains unsupported.
+The Firefox package also declares data-collection metadata for website content
+and personal communications. It supports desktop Firefox 140 and later.
