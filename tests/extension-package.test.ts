@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { crc32, inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { buildExtensionPackage, packageManifest } from "../extension/packaging/build";
+import { buildExtensionPackage, buildExtensionPackages, packageManifest } from "../extension/packaging/build";
 import {
   checkVersion,
   createZip,
@@ -60,6 +60,42 @@ describe("extension store package", () => {
     expect(manifest).toHaveProperty("browser_specific_settings");
   });
 
+  it("keeps distinct Chrome and Firefox manifest contracts", () => {
+    const chrome = packageManifest(manifest, false);
+    const fixedChrome = packageManifest(manifest, false, true);
+    const firefox = packageManifest(manifest, false, false, "firefox");
+    const fixedFirefox = packageManifest(manifest, false, true, "firefox");
+    const firefoxTestHarness = packageManifest(manifest, true, false, "firefox");
+
+    expect(chrome.background).toEqual({ service_worker: "background.js", type: "module" });
+    expect(chrome).not.toHaveProperty("browser_specific_settings");
+    expect(fixedChrome.key).toBeTruthy();
+
+    expect(firefox.background).toEqual({
+      service_worker: "background.js",
+      type: "module",
+      scripts: ["background.js"],
+    });
+    expect(firefox.browser_specific_settings).toMatchObject({
+      gecko: {
+        id: "{e29035ac-6fe1-400e-9267-aadecd6a5123}",
+        strict_min_version: "140.0",
+        data_collection_permissions: manifest.browser_specific_settings.gecko.data_collection_permissions,
+      },
+    });
+    expect(firefox).not.toHaveProperty("key");
+    expect(fixedFirefox).not.toHaveProperty("key");
+    expect(firefox.permissions).toEqual(chrome.permissions);
+    expect(firefox.host_permissions).toEqual(chrome.host_permissions);
+    expect(firefoxTestHarness.background).toEqual({
+      service_worker: "writing-test-worker.js",
+      type: "module",
+      scripts: ["writing-test-worker.js"],
+    });
+    expect(referencedFiles({ ...firefox, background: { scripts: ["firefox-background.js"] } }))
+      .toContain("firefox-background.js");
+  });
+
   it("adds a stable local ID key only to the fixed-output build", () => {
     const storeBuild = packageManifest(manifest, false);
     const fixedBuild = packageManifest(manifest, false, true);
@@ -94,7 +130,37 @@ describe("extension store package", () => {
     expect(files).toContain("content/field-policy.js");
     expect(files).toContain("options.html");
     expect(files).toContain("icons/icon-128.png");
+    expect(files).toContain("lib/extension-api.js");
+    expect(manifest.content_scripts[0].js[1]).toBe("lib/extension-api.js");
     for (const file of files) expect(isPackaged(file), file).toBe(true);
+  });
+
+  it("builds Chrome and Firefox folders beside each other", async () => {
+    const parent = await mkdtemp(path.join(tmpdir(), "gloss-package-pair-"));
+    const chromeOutput = path.join(parent, "gloss-extension");
+    try {
+      const { chromeDirectory, firefoxDirectory } = await buildExtensionPackages({ outputDirectory: chromeOutput });
+      const chromeManifest = JSON.parse(await readFile(path.join(chromeDirectory, "manifest.json"), "utf8"));
+      const firefoxManifest = JSON.parse(await readFile(path.join(firefoxDirectory, "manifest.json"), "utf8"));
+
+      expect(path.basename(chromeDirectory)).toBe("gloss-extension");
+      expect(path.basename(firefoxDirectory)).toBe("gloss-extension-firefox");
+      expect(path.dirname(firefoxDirectory)).toBe(path.dirname(chromeDirectory));
+      expect(chromeManifest).not.toHaveProperty("browser_specific_settings");
+      expect(chromeManifest.background).toEqual({ service_worker: "background.js", type: "module" });
+      expect(firefoxManifest.background).toEqual({
+        service_worker: "background.js",
+        type: "module",
+        scripts: ["background.js"],
+      });
+      expect(firefoxManifest.browser_specific_settings.gecko.strict_min_version).toBe("140.0");
+      expect(firefoxManifest.browser_specific_settings.gecko.data_collection_permissions).toEqual(
+        manifest.browser_specific_settings.gecko.data_collection_permissions,
+      );
+      expect(await readFile(path.join(firefoxDirectory, "lib/extension-api.js"), "utf8")).toContain("GlossExtensionApi");
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
   });
 
   it("writes a deterministic archive with checksummed entries", () => {

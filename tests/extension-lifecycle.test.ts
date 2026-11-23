@@ -106,7 +106,7 @@ function createMainHarness() {
     storage: { onChanged: { addListener(listener: NonNullable<typeof listeners.onChanged>) { listeners.onChanged = listener; } } },
   };
   runInNewContext(readFileSync("extension/content/main.js", "utf8"), {
-    browser: extension,
+    GlossExtensionApi: { api: extension },
     location: { hostname: "site.invalid", origin: "https://site.invalid" },
     glossUi: { showToast() {} },
     glossHighlight: { stop() { stopCount++; }, state: () => ({ on: false }) },
@@ -197,6 +197,7 @@ function createPopupHarness(
     .replace("void init();", "globalThis.__popupInit = init();");
   const realm: Record<string, unknown> = {
     browser: extension,
+    extensionApi: { api: extension },
     document: { getElementById: (id: string) => elements.get(id) },
     window: { close() {} },
     DEFAULT_SETTINGS,

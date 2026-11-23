@@ -93,6 +93,7 @@ async function createOptionsHarness(initialSites: string[] = [], initialWords: s
     .replace("void Promise.all([loadSettings(), loadDictionary()]);", "globalThis.__optionsInit = Promise.all([loadSettings(), loadDictionary()]);");
   const realm: Record<string, unknown> = {
     browser: extension,
+    extensionApi: { api: extension },
     document: {
       querySelector: (selector: string) => elements.get(selector),
       createElement: () => new OptionsElement(),

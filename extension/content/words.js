@@ -214,7 +214,7 @@
     }
   }
 
-  const extension = globalThis.browser ?? globalThis.chrome;
+  const extension = globalThis.GlossExtensionApi?.api;
   extension?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
     if (sender?.id !== extension.runtime.id || message?.type !== "capture-sentence") return false;
     sendResponse({ sentence: sentenceForSelection(message.selectionText) });

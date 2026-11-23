@@ -1,8 +1,9 @@
 import { MAX_OFF_SITES } from "./lib/settings.mjs";
 import { accountLines, checksLine, highlightLine } from "./lib/status.mjs";
 import { brandFragment } from "./lib/brand.mjs";
+import { extensionApi } from "./lib/extension-api.mjs";
 
-const ext = globalThis.browser ?? globalThis.chrome;
+const ext = extensionApi.api;
 const $ = (id) => document.getElementById(id);
 
 let tab = null;

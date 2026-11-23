@@ -6,7 +6,7 @@
   if (globalThis.glossStarted) return;
   globalThis.glossStarted = true;
 
-  const ext = globalThis.browser ?? globalThis.chrome;
+  const ext = globalThis.GlossExtensionApi?.api;
   const ui = globalThis.glossUi;
   const highlight = globalThis.glossHighlight;
   // A missing writing controller disables checks instead of falling back to

@@ -1,8 +1,9 @@
 import { DEFAULT_ORIGIN, originPermission, parseAppOrigin } from "./capture.mjs";
 import { DEFAULT_SETTINGS, MAX_OFF_SITES, readSettings } from "./lib/settings.mjs";
 import { accountLines } from "./lib/status.mjs";
+import { extensionApi } from "./lib/extension-api.mjs";
 
-const ext = globalThis.browser ?? globalThis.chrome;
+const ext = extensionApi.api;
 const form = document.querySelector("#settings");
 const controls = document.querySelector("#controls");
 const input = document.querySelector("#app-origin");

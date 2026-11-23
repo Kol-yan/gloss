@@ -122,12 +122,13 @@ describe("extension manifest", () => {
     }
   });
 
-  it("runs content scripts in matching frames of web pages, with pure helpers loaded first", () => {
+  it("runs content scripts in matching frames of web pages, with browser helpers loaded first", () => {
     expect(manifest.content_scripts).toHaveLength(1);
     const [script] = manifest.content_scripts;
     expect(script.matches).toEqual(["http://*/*", "https://*/*"]);
     expect(script.all_frames).toBe(true);
-    expect(script.js[0]).toBe("content/words.js");
+    expect(script.js[0]).toBe("lib/extension-api.js");
+    expect(script.js[1]).toBe("content/words.js");
     expect(script.js.at(-1)).toBe("content/main.js");
     for (const file of [...script.js, ...(script.css ?? [])]) expect(() => readFileSync(`extension/${file}`)).not.toThrow();
   });

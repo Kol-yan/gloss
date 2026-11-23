@@ -28,13 +28,21 @@ Load the extension, then visit `https://gloss.li` to start your workspace.
 **Chrome, Edge and other Chromium browsers**
 
 1. From the repository root, run `npm run extension:package`. The command prints
-   the generated package folder. It bundles the shared writing code and Harper
-   WebAssembly locally; the extension does not load its checker from a CDN.
+   the Chrome and Firefox package folders. It bundles the shared writing code
+   and Harper WebAssembly locally; the extension does not load its checker from
+   a CDN.
 2. Open `chrome://extensions` and turn on **Developer mode**.
 3. Choose **Load unpacked** and select the generated package folder.
 
-**Firefox is not supported yet.** This manifest uses Chrome's service worker;
-a Firefox build needs a separate background-script manifest and verification.
+**Firefox**
+
+1. Run `npm run extension:package` from the repository root and use the printed
+   Firefox package folder.
+2. Open `about:debugging#/runtime/this-firefox`, choose **This Firefox**, then
+   choose **Load Temporary Add-on…**.
+3. Select `manifest.json` inside the printed Firefox package folder. For the
+   fixed output, this is `gloss-extension-firefox`, beside `gloss-extension`.
+   The temporary add-on is removed when that Firefox session ends.
 
 ## Set up
 
@@ -166,7 +174,7 @@ request shape and observed learner identity before cloud dispatch. It uses the
 top-level tab host for site policy and keeps the frame URL in local extension
 state. Text-bound requests carry the expected learner fence, while the server
 still authenticates the session cookie. The bundled Harper checker handles
-local checks in one serialized service-worker instance. Local-check errors are
+local checks in the browser's background context. Local-check errors are
 returned to the panel and are never retried through a cloud route.
 
 | Server route | Used for |
@@ -184,8 +192,9 @@ Files:
 
 | File | Role |
 |---|---|
-| `manifest.json` | Chrome service worker, `background.js`, and content-script registration. |
+| `manifest.json` | Shared permissions and content-script registration. The package builder creates browser-specific background entries. |
 | `background.js` | Context menus, toasts, message routing. |
+| `lib/extension-api.js`, `lib/extension-api.mjs` | Shared browser API selection and context-menu creation behavior. |
 | `capture.mjs` | Server address rules, words for **Add to My words**, the editor capture URL. |
 | `lib/api.mjs` | Requests to the server and reading their answers. |
 | `lib/router.mjs` | Background message handling, caches, pauses, toast wording. |
@@ -222,19 +231,22 @@ test newer app code. The extension tests cover shared writing
 logic, message routing, settings, field safety and panel behavior. The capture
 route has its own tests in `tests/server/expressions-capture.test.ts`.
 
-To replace the unpacked package at the shared development path, run this from
-the repository root:
+To replace both unpacked packages at their shared development paths, run this
+from the repository root:
 
 ```bash
 npm run extension:package -- --replace-fixed-output
 ```
 
-This command clears and rebuilds only the owner-approved fixed output folder.
-The ordinary package command still requires its selected output folder to be
-empty, and the replacement flag refuses every other path. Reload the extension
-from `chrome://extensions` after the build. Rebuilding at this fixed path keeps
-the local extension ID and browser settings. The store ZIP remains a separate
-package.
+This command clears and rebuilds the two owner-approved sibling output folders.
+The ordinary package command requires both selected output folders to be empty,
+and the replacement flag refuses every other fixed path. Reload Chrome from
+`chrome://extensions`. In Firefox, open
+`about:debugging#/runtime/this-firefox`, choose **This Firefox**, choose
+**Load Temporary Add-on…**, then select `manifest.json` in the Firefox output
+folder. The temporary add-on ends with that Firefox session. Rebuilding at the
+fixed paths keeps the Chrome extension ID and browser settings. The Chrome Web
+Store ZIP remains a separate package.
 
 ## Store package
 
@@ -243,17 +255,21 @@ npm run extension:package
 npm run extension:zip
 ```
 
-The first command builds an unpacked package in a temporary directory and
-prints its path. `npm run extension:zip` builds the same production package,
+The first command builds Chrome and Firefox unpacked packages in sibling
+folders under a temporary directory and prints both paths.
+`npm run extension:zip` builds the Chrome production package,
 then writes a versioned ZIP to a temporary directory and prints its path.
 Both outputs default outside the repository; set `GLOSS_EXTENSION_PACKAGE_OUT`
 or `GLOSS_EXTENSION_ZIP_OUT` to choose another empty package directory or new
 ZIP path outside a Git worktree. The package includes the local Harper engine,
 its WebAssembly file, the shared content API and required license notices. It
 excludes packaging source, tests, `README.md`, `CHANGELOG` and `store/`. The
-build checks that every file named by the manifest is present
-and keeps the default server at `https://gloss.li`. The store manifest removes only the
-Firefox-specific `browser_specific_settings` block; permissions are unchanged.
+build checks that every file named by each manifest is present and keeps the
+default server at `https://gloss.li`. The Chrome store manifest removes only
+the Firefox-specific `browser_specific_settings` block; permissions are
+unchanged. The Firefox package keeps its Gecko metadata and uses Firefox's
+background scripts alongside the service-worker entry Chrome uses. Its minimum
+Firefox version is 140 for the built-in data-collection consent.
 The listing text, permission justifications, data disclosure and shot list
 are in `store/`.
 
@@ -273,9 +289,13 @@ or an owner-installed browser.
 
 ## Known limits
 
-- The extension targets Chromium only. Firefox and owner-installed Chrome or
-  Edge behavior have not been verified; automated coverage does not exercise
-  the real browser context menu.
+- The Firefox package is loaded temporarily through `about:debugging` and is
+  not signed. Firefox behavior for the Mac app bridge, external `gloss://`
+  links, and long-running AI checks still needs an integration check. The
+  current automated extension-loading coverage targets Chromium, so Firefox
+  integration remains a manual check.
+- Owner-installed Chrome, Firefox and Edge behavior has not been verified;
+  automated Chromium coverage does not exercise the real browser context menu.
 - Content scripts run in matching HTTP and HTTPS frames. Site settings follow
   the top-level tab. Fields inside page-owned closed shadow roots, Ace, Monaco,
   CodeMirror and canvas editors are unsupported.
