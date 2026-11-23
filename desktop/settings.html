@@ -65,6 +65,25 @@
 
       <p id="status" class="status" aria-live="polite"></p>
 
+      <section id="learning-journal" class="tile learning-journal" aria-labelledby="learning-journal-heading">
+        <h2 id="learning-journal-heading">Learning history</h2>
+        <p class="hint">Save your words, progress and practice to a file, or bring them back from one.</p>
+        <div class="learning-journal-actions">
+          <button id="export-learning-journal" type="button" class="secondary">Export history</button>
+          <button id="import-learning-journal" type="button" class="secondary" aria-haspopup="dialog">Import history</button>
+        </div>
+        <p id="learning-journal-status" class="learning-journal-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <dialog id="learning-import-confirmation" class="learning-dialog" aria-labelledby="learning-import-title" aria-describedby="learning-import-summary">
+        <h2 id="learning-import-title">Import history?</h2>
+        <p id="learning-import-summary">The file adds new words, progress and practice to this history; existing history stays.</p>
+        <div class="learning-dialog-actions">
+          <button id="learning-import-cancel" type="button" class="secondary">Cancel</button>
+          <button id="learning-import-confirm" type="button">Import history</button>
+        </div>
+      </dialog>
+
       <details id="advanced" class="advanced" open>
         <summary>Local engine</summary>
         <div class="advanced-body">

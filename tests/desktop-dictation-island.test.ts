@@ -293,7 +293,8 @@ describe("dictation settings", () => {
       "check-key", "dictation-key", "dictation-shortcut", "dictation-max-duration", "dictation-limit",
       "dictation-error", "dictation-byok-note", "reset-shortcuts", "shortcut-error", "check-as-you-type",
       "disabled-programs", "disabled-programs-error", "accessibility", "accessibility-status", "microphone", "key-live", "status",
-      "advanced", "server-form", "server",
+      "advanced", "server-form", "server", "learning-journal", "export-learning-journal", "import-learning-journal",
+      "learning-journal-status", "learning-import-confirmation", "learning-import-confirm", "learning-import-cancel",
       "server-error", "open-editor", "version",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
@@ -322,6 +323,7 @@ describe("dictation settings", () => {
       .replace(/^import .* from "\.\/bridge";\n/m, "")
       .replace(/^import \{ accessibilityStatus as permissionStatusFor \} from "\.\/accessibility-status";\n/m, "")
       .replace(/^import \{ renderDisabledPrograms \} from "\.\/disabled-programs";\n/m, "")
+      .replace(/^import \{\n[\s\S]*?\} from "\.\/learning-journal";\n/m, "")
       .replace(/^import \{ remaining, type Overview \} from "\.\/types";\n/m, "")
       .replaceAll("import.meta.url", '"http://localhost"');
     runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
@@ -332,6 +334,10 @@ describe("dictation settings", () => {
       }),
       remaining: () => null,
       renderDisabledPrograms: () => undefined,
+      learningJournalExportFailureMessage: () => "Export failed.",
+      learningJournalExportMessage: () => "Saved.",
+      learningJournalImportFailureMessage: () => "Import failed.",
+      learningJournalImportMessage: () => "Imported.",
       errorMessage: (failure: unknown) => typeof failure === "string" ? failure : "Failed",
       invoke: async (command: string, args?: Record<string, unknown>) => {
         calls.push({ command, args });

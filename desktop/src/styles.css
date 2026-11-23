@@ -600,6 +600,80 @@ label {
   overflow-wrap: anywhere;
 }
 
+/* Settings: learning history export and import. */
+
+.settings .learning-journal {
+  gap: 0.5rem;
+}
+
+.settings .learning-journal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.settings .learning-journal-actions button {
+  padding: 0.35rem 0.85rem;
+  font-size: 0.92rem;
+}
+
+.settings .learning-journal-status {
+  color: var(--ink-muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.settings .learning-journal-status:empty {
+  display: none;
+}
+
+.settings .learning-dialog {
+  width: min(26rem, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  margin: auto;
+  padding: 1.1rem 1.2rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 24px 60px rgba(32, 49, 57, 0.28);
+}
+
+.settings .learning-dialog::backdrop {
+  background: rgba(32, 49, 57, 0.3);
+}
+
+.settings .learning-dialog h2 {
+  margin-bottom: 0.4rem;
+  font-size: 1.02rem;
+  font-weight: 600;
+}
+
+.settings .learning-dialog p {
+  color: var(--ink-muted);
+  font-size: 0.92rem;
+}
+
+.settings .learning-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+@media (max-width: 380px) {
+  .settings .learning-journal-actions button {
+    flex: 1 1 auto;
+  }
+
+  .settings .learning-dialog-actions button {
+    flex: 1 1 auto;
+  }
+}
+
 /* Badge: a small gloss tile with the number of fixes. */
 
 .badge {
