@@ -12,6 +12,7 @@ mod dictation;
 mod dictation_state;
 mod engine;
 mod island;
+mod learning_journal;
 mod platform;
 mod provider_keys;
 mod push_to_talk;
@@ -547,6 +548,12 @@ pub fn run() {
             commands::save_disabled_programs,
             #[cfg(target_os = "macos")]
             commands::complete_auto_check,
+            #[cfg(target_os = "macos")]
+            commands::export_learning_journal,
+            #[cfg(target_os = "macos")]
+            commands::choose_learning_journal,
+            #[cfg(target_os = "macos")]
+            commands::import_learning_journal,
             commands::badge_click,
             #[cfg(debug_assertions)]
             commands::simulate_typing,

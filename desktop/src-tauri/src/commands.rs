@@ -12,6 +12,61 @@ use crate::tray;
 
 type CommandResult<T> = Result<T, String>;
 
+const LEARNING_JOURNAL_IMPORT_FAILURE: &str =
+    "That file could not be imported, so your learning history was not changed.";
+const LEARNING_JOURNAL_EXPORT_FAILURE: &str = "Your learning history could not be saved. Try again.";
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn export_learning_journal(app: AppHandle) -> CommandResult<Option<String>> {
+    let state = app.state::<AppState>();
+    let Some(session) = state::working_session(&state).await else {
+        return Err(LEARNING_JOURNAL_EXPORT_FAILURE.into());
+    };
+    let export = match state.client.export_learning_journal(&session).await {
+        Ok(export) => export,
+        Err(error) => {
+            state::forget_session_if_unauthorized(&app, &error);
+            return Err(LEARNING_JOURNAL_EXPORT_FAILURE.into());
+        }
+    };
+    let path = match crate::learning_journal::choose_save_path(&app, export.file_name).map_err(|_| LEARNING_JOURNAL_EXPORT_FAILURE)? {
+        Some(path) => path,
+        None => return Ok(None),
+    };
+    std::fs::write(&path, export.contents).map_err(|_| LEARNING_JOURNAL_EXPORT_FAILURE)?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn choose_learning_journal(app: AppHandle) -> CommandResult<Option<String>> {
+    let path = crate::learning_journal::choose_open_path(&app).map_err(|_| LEARNING_JOURNAL_IMPORT_FAILURE)?;
+    let Some(path) = path else { return Ok(None) };
+    crate::learning_journal::read_journal_file(&path)
+        .map(Some)
+        .map_err(|_| LEARNING_JOURNAL_IMPORT_FAILURE.into())
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn import_learning_journal(app: AppHandle, contents: String) -> CommandResult<crate::api::LearningJournalImportResult> {
+    if contents.len() as u64 > crate::learning_journal::MAX_LEARNING_JOURNAL_BYTES {
+        return Err(LEARNING_JOURNAL_IMPORT_FAILURE.into());
+    }
+    let state = app.state::<AppState>();
+    let Some(session) = state::working_session(&state).await else {
+        return Err(LEARNING_JOURNAL_IMPORT_FAILURE.into());
+    };
+    match state.client.import_learning_journal(&session, contents.as_bytes()).await {
+        Ok(result) => Ok(result),
+        Err(error) => {
+            state::forget_session_if_unauthorized(&app, &error);
+            Err(LEARNING_JOURNAL_IMPORT_FAILURE.into())
+        }
+    }
+}
+
 #[tauri::command]
 pub fn get_overview(state: State<'_, AppState>) -> Overview {
     state.overview()

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use reqwest::{Method, RequestBuilder, StatusCode, redirect};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -20,6 +20,19 @@ use crate::credentials::looks_like_token;
 use crate::provider_keys::ProviderKeyCredential;
 
 pub const SESSION_COOKIE: &str = "glossy_session";
+const MAX_LEARNING_JOURNAL_BYTES: usize = 8 * 1024 * 1024;
+
+pub struct LearningJournalDownload {
+    pub file_name: String,
+    pub contents: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LearningJournalImportResult {
+    pub imported: usize,
+    pub already_present: usize,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -496,6 +509,47 @@ impl Client {
             .http
             .get(session.url("api/me")?)
             .header(COOKIE, session.cookie()?)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        parse(response).await
+    }
+
+    pub async fn export_learning_journal(&self, session: &Session) -> ApiResult<LearningJournalDownload> {
+        let response = self
+            .http
+            .get(session.url("api/learning/journal")?)
+            .header(COOKIE, session.cookie()?)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        if !response.status().is_success() {
+            return Err(error_from_response(response).await);
+        }
+        let file_name = response.headers().get(CONTENT_DISPOSITION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(learning_journal_file_name)
+            .ok_or(ApiError::BadResponse)?;
+        let contents = read_bounded_body(response, MAX_LEARNING_JOURNAL_BYTES).await?;
+        Ok(LearningJournalDownload { file_name, contents })
+    }
+
+    pub async fn import_learning_journal(
+        &self,
+        session: &Session,
+        contents: &[u8],
+    ) -> ApiResult<LearningJournalImportResult> {
+        if contents.len() > MAX_LEARNING_JOURNAL_BYTES {
+            return Err(ApiError::BadResponse);
+        }
+        let response = self
+            .http
+            .post(session.url("api/learning/journal")?)
+            .header(COOKIE, session.cookie()?)
+            .header(CONTENT_TYPE, "application/json")
+            .body(contents.to_vec())
             .timeout(QUICK_TIMEOUT)
             .send()
             .await
@@ -1004,6 +1058,30 @@ async fn parse<T: for<'de> Deserialize<'de>>(response: reqwest::Response) -> Api
     serde_json::from_slice(&bytes).map_err(|_| ApiError::BadResponse)
 }
 
+fn learning_journal_file_name(header: &str) -> Option<String> {
+    let file_name = header.split(';').skip(1).find_map(|parameter| {
+        let (key, value) = parameter.trim().split_once('=')?;
+        key.trim().eq_ignore_ascii_case("filename").then(|| value.trim())
+    })?;
+    let file_name = file_name.strip_prefix('"').and_then(|value| value.strip_suffix('"')).unwrap_or(file_name);
+    let date = file_name.strip_prefix("gloss-learning-")?.strip_suffix(".json")?;
+    let bytes = date.as_bytes();
+    (bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' &&
+        bytes.iter().enumerate().all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit()))
+        .then(|| file_name.to_owned())
+}
+
+async fn read_bounded_body(mut response: reqwest::Response, maximum: usize) -> ApiResult<Vec<u8>> {
+    let mut contents = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| ApiError::Network)? {
+        if contents.len().saturating_add(chunk.len()) > maximum {
+            return Err(ApiError::BadResponse);
+        }
+        contents.extend_from_slice(&chunk);
+    }
+    Ok(contents)
+}
+
 async fn error_from_response(response: reqwest::Response) -> ApiError {
     let status = response.status();
     let body = response.bytes().await.ok();
@@ -1141,6 +1219,15 @@ mod tests {
 
     fn test_session(server: Url) -> Session {
         Session { server, token: TOKEN.into(), cookie_name: SESSION_COOKIE.into(), owned: true }
+    }
+
+    #[test]
+    fn accepts_only_engine_learning_journal_export_names() {
+        assert_eq!(learning_journal_file_name("attachment; filename=\"gloss-learning-2026-11-23.json\""),
+            Some("gloss-learning-2026-11-23.json".into()));
+        assert_eq!(learning_journal_file_name("attachment; filename=../journal.json"), None);
+        assert_eq!(learning_journal_file_name("attachment; filename=gloss-learning-today.json"), None);
+        assert_eq!(learning_journal_file_name("attachment; filename*=UTF-8''gloss-learning-2026-11-23.json"), None);
     }
 
     #[test]
