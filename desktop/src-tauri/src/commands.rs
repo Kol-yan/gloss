@@ -309,9 +309,11 @@ fn save(state: &AppState, next: Settings) -> CommandResult<()> {
 
 #[tauri::command]
 pub fn open_accessibility_settings(state: State<'_, AppState>) -> Overview {
-    crate::accessibility::open_accessibility_settings(|| {
-        state.platform.open_privacy_settings(PrivacyPane::Accessibility)
-    });
+    crate::accessibility::open_accessibility_settings(
+        crate::accessibility::permission_state(state.platform.accessibility()),
+        || state.platform.request_accessibility(),
+        || state.platform.open_privacy_settings(PrivacyPane::Accessibility),
+    );
     state.overview()
 }
 

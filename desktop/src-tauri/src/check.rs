@@ -792,9 +792,13 @@ pub fn run_action<R: tauri::Runtime>(app: &AppHandle<R>, action: PanelAction) {
     match action {
         PanelAction::OpenSettings => windows::show_settings(app),
         PanelAction::GrantAccessibility => {
-            crate::accessibility::open_accessibility_settings(|| {
-                app.state::<AppState>().platform.open_privacy_settings(PrivacyPane::Accessibility)
-            });
+            crate::accessibility::open_accessibility_settings(
+                crate::accessibility::permission_state(
+                    app.state::<AppState>().platform.accessibility(),
+                ),
+                || app.state::<AppState>().platform.request_accessibility(),
+                || app.state::<AppState>().platform.open_privacy_settings(PrivacyPane::Accessibility),
+            );
         }
         PanelAction::OpenMicrophoneSettings => {
             app.state::<AppState>().platform.open_privacy_settings(PrivacyPane::Microphone);
