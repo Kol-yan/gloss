@@ -86,7 +86,7 @@
     if (Object.prototype.hasOwnProperty.call(changes ?? {}, "dictionaryWords")) {
       checks.refreshLocalChecks();
     }
-    if (!["appOrigin", "checksEnabled", "checksOffSites"].some((key) => Object.hasOwn(changes ?? {}, key))) return;
+    if (!["appOrigin", "checksEnabled", "checksOffSites", "checksPausedSites"].some((key) => Object.hasOwn(changes ?? {}, key))) return;
     if (Object.prototype.hasOwnProperty.call(changes ?? {}, "appOrigin")) highlight.stop();
     void refreshChecks();
   });

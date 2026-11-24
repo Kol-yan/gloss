@@ -61,30 +61,41 @@ async function hashText(text) {
 // Keeps only suggestions that can be placed in the checked text. Ranges are
 // UTF-16 indices into the normalized text the server checked, and a
 // suggestion applies only where that text still reads `original`.
+//
+// Older engines answer the same hunks without an `id`, a `category` or a
+// `reason`, and without a top-level `textHash` on the response. Dropping
+// those answers leaves the learner with only the local guess and an empty
+// badge, so the reader fills the gaps: a stable derived id, the `error`
+// category, an empty reason (the sentence UI never shows it), and a locally
+// computed text hash. A derived id cannot be decided server-side; reporting
+// it is still attempted and the server ignores what it does not know.
 export function readSuggestions(text, list) {
   if (!Array.isArray(list)) return [];
-  return list.filter((s) =>
-    s && isText(s.id) && s.id.length <= 100 && CATEGORIES.has(s.category)
-    && (s.source === undefined || SOURCES.has(s.source))
-    && (s.origin === undefined || s.origin === "learning")
-    && (s.ipa === undefined || s.ipa === null || isText(s.ipa))
-    && isIndex(s.start) && isIndex(s.end) && s.end >= s.start && s.end <= text.length
-    && isText(s.original) && isText(s.replacement) && isText(s.reason)
-    && text.slice(s.start, s.end) === s.original,
-  ).map((s) => ({
-    id: s.id,
-    source: SOURCES.has(s.source) ? s.source : "ai",
-    ...(s.origin === "learning" ? { origin: "learning" } : {}),
-    category: s.category,
-    start: s.start,
-    end: s.end,
-    original: s.original,
-    replacement: s.replacement,
-    reason: s.reason,
-    meaningChange: s.meaningChange === true,
-    meaning: isText(s.meaning) ? s.meaning : null,
-    ...(isText(s.ipa) || s.ipa === null ? { ipa: s.ipa } : {}),
-  }));
+  return list
+    .filter((s) =>
+      s && (s.id === undefined || (isText(s.id) && s.id.length <= 100))
+      && (s.category === undefined || CATEGORIES.has(s.category))
+      && (s.source === undefined || SOURCES.has(s.source))
+      && (s.origin === undefined || s.origin === "learning")
+      && (s.ipa === undefined || s.ipa === null || isText(s.ipa))
+      && isIndex(s.start) && isIndex(s.end) && s.end >= s.start && s.end <= text.length
+      && isText(s.original) && isText(s.replacement)
+      && (s.reason === undefined || isText(s.reason))
+      && text.slice(s.start, s.end) === s.original,
+    ).map((s, index) => ({
+      id: isText(s.id) && s.id.length <= 100 ? s.id : `ai-${s.start}-${s.end}-${index}`,
+      source: SOURCES.has(s.source) ? s.source : "ai",
+      ...(s.origin === "learning" ? { origin: "learning" } : {}),
+      category: CATEGORIES.has(s.category) ? s.category : "error",
+      start: s.start,
+      end: s.end,
+      original: s.original,
+      replacement: s.replacement,
+      reason: isText(s.reason) ? s.reason : "",
+      meaningChange: s.meaningChange === true,
+      meaning: isText(s.meaning) ? s.meaning : null,
+      ...(isText(s.ipa) || s.ipa === null ? { ipa: s.ipa } : {}),
+    }));
 }
 
 export function readWords(body) {
@@ -275,10 +286,20 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
         learnerBound: true,
       });
       if (!result.ok) return result;
-      if (!isText(result.data.textHash)) return { ok: false, error: "unavailable" };
+      // Older engines omit the text hash; fall back to hashing the checked
+      // text the same way, so their hunks still reach the sentence grouping
+      // instead of failing the whole check.
+      let textHash = isText(result.data.textHash) ? result.data.textHash : "";
+      if (!textHash) {
+        try {
+          textHash = await hashText(text);
+        } catch {
+          return { ok: false, error: "unavailable" };
+        }
+      }
       return {
         ok: true,
-        textHash: result.data.textHash,
+        textHash,
         suggestions: readSuggestions(text, result.data.suggestions),
       };
     },

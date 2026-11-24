@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { accountLines, checksLine, highlightLine } from "../extension/lib/status.mjs";
-import { DEFAULT_SETTINGS, MAX_OFF_SITES, pageChecks, readSettings } from "../extension/lib/settings.mjs";
+import { DEFAULT_SETTINGS, MAX_OFF_SITES, displaySite, pageChecks, readSettings } from "../extension/lib/settings.mjs";
 import { describe, expect, it } from "vitest";
 
 type Deferred<T> = {
@@ -147,6 +147,25 @@ class PopupElement {
   replaceChildren(...children: unknown[]): void {
     this.children = children;
   }
+
+  append(...children: unknown[]): void {
+    this.children.push(...children);
+  }
+}
+
+class PopupButton {
+  type = "";
+  textContent = "";
+  disabled = false;
+  listeners = new Map<string, (event?: unknown) => unknown>();
+
+  addEventListener(type: string, listener: (event?: unknown) => unknown): void {
+    this.listeners.set(type, listener);
+  }
+
+  click(): unknown {
+    return this.listeners.get("click")?.();
+  }
 }
 
 function createPopupHarness(
@@ -156,13 +175,15 @@ function createPopupHarness(
 ) {
   const elements = new Map<string, PopupElement>();
   for (const id of [
-    "controls-section", "site", "site-off", "checks-status", "highlight", "highlight-status",
+    "controls-section", "site-buttons", "checks-status", "highlight", "highlight-status",
     "account", "account-note", "open-app-row", "settings", "open-app",
   ]) elements.set(id, new PopupElement());
+  const createdButtons: PopupButton[] = [];
+  let currentChecks = { on: !initiallyOff, offHere: initiallyOff, pausedHere: false, globalOff: false, isApp: false };
   const page = {
     ok: true,
     host: "site.invalid",
-    checks: { on: !initiallyOff, offHere: initiallyOff, globalOff: false, isApp: false },
+    get checks() { return { ...currentChecks }; },
     highlight: { on: false },
     editor: null,
   };
@@ -198,10 +219,18 @@ function createPopupHarness(
   const realm: Record<string, unknown> = {
     browser: extension,
     extensionApi: { api: extension },
-    document: { getElementById: (id: string) => elements.get(id) },
+    document: {
+      getElementById: (id: string) => elements.get(id),
+      createElement: () => {
+        const button = new PopupButton();
+        createdButtons.push(button);
+        return button;
+      },
+    },
     window: { close() {} },
     DEFAULT_SETTINGS,
     MAX_OFF_SITES,
+    displaySite,
     readSettings,
     accountLines,
     checksLine,
@@ -212,14 +241,16 @@ function createPopupHarness(
   return (async () => {
     await (realm.__popupInit as Promise<void>);
     await turn();
+    const siteButtons = () => (elements.get("site-buttons")?.children ?? []) as PopupButton[];
     return {
       page,
       elements,
       saved,
       save,
-      siteToggle: elements.get("site-off") as PopupElement,
+      setChecks(next: typeof currentChecks) { currentChecks = { ...next }; },
+      siteButtons,
+      buttonByText: (text: string) => siteButtons().find((button) => button.textContent === text),
       checksStatus: elements.get("checks-status") as PopupElement,
-      change: elements.get("site-off")?.listeners.get("change") as () => Promise<void>,
     };
   })();
 }
@@ -309,60 +340,68 @@ describe("extension lifecycle boundaries", () => {
   });
 
   it.each([
-    { initiallyOff: false, nextChecked: false, label: "turning checks off" },
-    { initiallyOff: true, nextChecked: true, label: "turning checks on" },
-  ])("restores the previous site switch after a rejected background write while $label", async ({ initiallyOff, nextChecked }) => {
+    { initiallyOff: false, label: "turning checks off" },
+    { initiallyOff: true, label: "turning checks on" },
+  ])("keeps the previous site buttons after a rejected background write while $label", async ({ initiallyOff }) => {
     const popup = await createPopupHarness(initiallyOff);
-    const previousChecked = !initiallyOff;
-    expect(popup.siteToggle.checked).toBe(previousChecked);
+    const before = popup.siteButtons().map((button) => button.textContent);
+    expect(before).toContain(initiallyOff ? "Turn on on site.invalid" : "Turn off on site.invalid");
 
-    popup.siteToggle.checked = nextChecked;
-    const saving = popup.change();
-    expect(popup.siteToggle.disabled).toBe(true);
+    const clicking = popup.buttonByText(before[0])?.click();
     await turn();
     expect(popup.saved).toHaveLength(1);
     expect(popup.saved[0]).toMatchObject({
       type: "settings.write",
-      patch: { checksOffSite: { host: "site.invalid", off: initiallyOff ? false : true } },
+      patch: initiallyOff
+        ? { checksOffSite: { host: "site.invalid", off: false } }
+        : { checksOffSite: { host: "site.invalid", off: true } },
     });
     popup.save.reject(new Error("synthetic storage failure"));
-    await saving;
+    await clicking;
 
-    expect(popup.siteToggle.checked).toBe(previousChecked);
-    expect(popup.siteToggle.disabled).toBe(false);
-    expect(popup.page.checks.offHere).toBe(initiallyOff);
-    expect(popup.page.checks.on).toBe(!initiallyOff);
+    expect(popup.siteButtons().map((button) => button.textContent)).toEqual(before);
     expect(popup.checksStatus.textContent).toBe("The setting could not be saved. Please try again.");
   });
 
   it("updates the current page after the background confirms the site setting", async () => {
     const popup = await createPopupHarness(false);
-    popup.siteToggle.checked = false;
-    const saving = popup.change();
+    const clicking = popup.buttonByText("Turn off on site.invalid")?.click();
     await turn();
     popup.save.resolve({
       ok: true,
       settings: readSettings({ ...DEFAULT_SETTINGS, checksOffSites: ["site.invalid"] }),
     });
-    await saving;
+    popup.setChecks({ on: false, offHere: true, pausedHere: false, globalOff: false, isApp: false });
+    await clicking;
 
-    expect(popup.siteToggle.checked).toBe(false);
-    expect(popup.page.checks.offHere).toBe(true);
-    expect(popup.page.checks.on).toBe(false);
+    expect(popup.siteButtons().map((button) => button.textContent)).toEqual(["Turn on on site.invalid"]);
+  });
+
+  it("pauses checks for one hour from the toolbar window", async () => {
+    const popup = await createPopupHarness(false);
+    const clicking = popup.buttonByText("Turn off on site.invalid for 1 hour")?.click();
+    await turn();
+    expect(popup.saved).toHaveLength(1);
+    expect(popup.saved[0]).toMatchObject({
+      type: "settings.write",
+      patch: { checksPauseSite: { host: "site.invalid", hours: 1 } },
+    });
+    popup.save.resolve({ ok: true, settings: readSettings({ ...DEFAULT_SETTINGS }) });
+    popup.setChecks({ on: false, offHere: false, pausedHere: true, globalOff: false, isApp: false });
+    await clicking;
+
+    expect(popup.siteButtons().map((button) => button.textContent)).toEqual(["Turn on on site.invalid"]);
   });
 
   it("shows a visible refusal when a new site would exceed the 500-site limit", async () => {
     const sites = Array.from({ length: 500 }, (_, index) => `a${String(index).padStart(3, "0")}.invalid`);
     const popup = await createPopupHarness(false, sites);
-    popup.siteToggle.checked = false;
 
-    const saving = popup.change();
+    const clicking = popup.buttonByText("Turn off on site.invalid")?.click();
     await turn();
     popup.save.resolve({ ok: false, error: "limit" });
-    await saving;
+    await clicking;
 
-    expect(popup.siteToggle.checked).toBe(true);
-    expect(popup.siteToggle.disabled).toBe(false);
     expect(popup.saved).toHaveLength(1);
     expect(popup.checksStatus.textContent).toContain("maximum of 500 sites");
   });
@@ -372,7 +411,7 @@ describe("extension lifecycle boundaries", () => {
     await turn();
 
     expect(popup.elements.get("controls-section")?.hidden).toBe(false);
-    expect(popup.siteToggle.disabled).toBe(false);
+    expect(popup.buttonByText("Turn off on site.invalid")?.disabled).toBe(false);
     expect(popup.elements.get("highlight")?.disabled).toBe(true);
     expect(popup.elements.get("highlight-status")?.textContent).toContain("Open gloss");
     expect(popup.elements.get("open-app-row")?.hidden).toBe(false);

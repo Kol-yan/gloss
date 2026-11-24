@@ -47,6 +47,42 @@ describe("sentence groups", () => {
     expect(groupSentenceHunks(S1, [])).toEqual([]);
   });
 
+  it("joins adjacent removed and inserted words into phrases with single spaces", () => {
+    const parts = diffSentenceWords(
+      "She go to work yesterday and buyed a apple.",
+      "She went to work yesterday and bought an apple.",
+    );
+    expect(parts).toEqual([
+      { text: "She ", kind: "same" },
+      { text: "go", kind: "removed" },
+      { text: " ", kind: "same" },
+      { text: "went", kind: "inserted" },
+      { text: " to work yesterday and ", kind: "same" },
+      { text: "buyed a", kind: "removed" },
+      { text: " ", kind: "same" },
+      { text: "bought an", kind: "inserted" },
+      { text: " apple.", kind: "same" },
+    ]);
+    expect(parts.map((part) => part.text).join(""))
+      .toBe("She go went to work yesterday and buyed a bought an apple.");
+  });
+
+  it("keeps single spaces for a pure insertion and a pure removal", () => {
+    const inserted = diffSentenceWords("I like tea ", "I like tea very much");
+    expect(inserted).toEqual([
+      { text: "I like tea ", kind: "same" },
+      { text: "very much", kind: "inserted" },
+    ]);
+    expect(inserted.map((part) => part.text).join("")).toBe("I like tea very much");
+
+    const removed = diffSentenceWords("She reads books and notes ", "She reads books ");
+    expect(removed).toEqual([
+      { text: "She reads books ", kind: "same" },
+      { text: "and notes", kind: "removed" },
+    ]);
+    expect(removed.map((part) => part.text).join("")).toBe("She reads books and notes");
+  });
+
   it("marks removed words as removed and inserted words as inserted", () => {
     const parts = diffSentenceWords("She go to work", "She went to work");
     expect(parts).toContainEqual({ text: "go", kind: "removed" });

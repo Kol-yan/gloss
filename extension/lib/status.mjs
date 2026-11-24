@@ -65,6 +65,7 @@ export function checksLine(checks, editor = null) {
   if (checks.isApp) return "The gloss editor checks your writing itself.";
   if (checks.globalOff) return "Writing checks are off on all sites. Turn them on in Settings.";
   if (checks.offHere) return "gloss does not check text fields on this site.";
+  if (checks.pausedHere) return "Checks are paused on this site for a while. They turn back on by themselves.";
   if (["Ace", "Monaco", "CodeMirror"].includes(editor)) return "This kind of editor is not supported yet";
   return "Text fields are checked after you pause typing.";
 }

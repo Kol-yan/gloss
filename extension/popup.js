@@ -1,4 +1,4 @@
-import { MAX_OFF_SITES } from "./lib/settings.mjs";
+import { MAX_OFF_SITES, displaySite } from "./lib/settings.mjs";
 import { accountLines, checksLine, highlightLine } from "./lib/status.mjs";
 import { brandFragment } from "./lib/brand.mjs";
 import { extensionApi } from "./lib/extension-api.mjs";
@@ -34,13 +34,64 @@ function showHighlight(state) {
   $("highlight-status").replaceChildren(brandFragment(highlightLine(state)));
 }
 
+function siteButton(label, run) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const answer = await run();
+      if (answer && answer.ok === false) {
+        $("checks-status").textContent = answer.error === "limit"
+          ? `You have turned checks off on the maximum of ${MAX_OFF_SITES} sites. Turn checks on for one site in Settings before adding another.`
+          : "The setting could not be saved. Please try again.";
+        return;
+      }
+      await refreshSite();
+    } catch {
+      $("checks-status").textContent = "The setting could not be saved. Please try again.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
+async function refreshSite() {
+  page = await tabMessage({ type: "page-state" });
+  if (!page?.ok) page = null;
+  showChecks(page?.checks ?? null);
+}
+
 function showChecks(checks) {
   $("controls-section").hidden = !page?.ok;
   const host = page?.host ?? null;
-  $("site").textContent = host ?? "";
-  $("site-off").checked = Boolean(host && checks && !checks.offHere);
-  $("site-off").disabled = !checks || !host || Boolean(checks.isApp);
+  const site = displaySite(host);
+  const buttons = $("site-buttons");
+  buttons.replaceChildren();
   $("checks-status").replaceChildren(brandFragment(checksLine(checks, page?.editor ?? null)));
+  if (!checks || !host || !site || checks.isApp) return;
+  if (checks.on) {
+    buttons.append(
+      siteButton(`Turn off on ${site}`, () => send({ type: "settings.write", patch: { checksOffSite: { host, off: true } } })),
+      siteButton(`Turn off on ${site} for 1 hour`, () => send({ type: "settings.write", patch: { checksPauseSite: { host, hours: 1 } } })),
+    );
+  } else if (checks.offHere || checks.pausedHere) {
+    buttons.append(
+      siteButton(`Turn on on ${site}`, async () => {
+        if (checks.offHere) {
+          const cleared = await send({ type: "settings.write", patch: { checksOffSite: { host, off: false } } });
+          if (!cleared?.ok) return cleared;
+        }
+        if (checks.pausedHere) {
+          const resumed = await send({ type: "settings.write", patch: { checksPauseSite: { host, hours: 0 } } });
+          if (!resumed?.ok) return resumed;
+        }
+        return { ok: true };
+      }),
+    );
+  }
 }
 
 // There is no sign-in screen anywhere: a browser without a gloss session gets
@@ -87,32 +138,6 @@ $("highlight").addEventListener("change", async () => {
   const answer = await tabMessage({ type: "highlight", on });
   showHighlight(answer?.ok ? answer.highlight : { on: false, error: "unavailable" });
   $("highlight").disabled = false;
-});
-
-$("site-off").addEventListener("change", async () => {
-  const siteToggle = $("site-off");
-  const previousChecked = !siteToggle.checked;
-  const off = !siteToggle.checked;
-  const host = page?.host;
-  if (!host) return;
-  siteToggle.disabled = true;
-  try {
-    const answer = await send({ type: "settings.write", patch: { checksOffSite: { host, off } } });
-    if (!answer?.ok) {
-      siteToggle.checked = previousChecked;
-      $("checks-status").textContent = answer?.error === "limit"
-        ? `You have turned checks off on the maximum of ${MAX_OFF_SITES} sites. Turn checks on for one site in Settings before adding another.`
-        : "The setting could not be saved. Please try again.";
-      return;
-    }
-    if (page) page.checks = { ...page.checks, offHere: off, on: !off && !page.checks.globalOff && !page.checks.isApp };
-    showChecks(page?.checks ?? null);
-  } catch {
-    siteToggle.checked = previousChecked;
-    $("checks-status").textContent = "The setting could not be saved. Please try again.";
-  } finally {
-    siteToggle.disabled = !page?.checks || !host || Boolean(page.checks.isApp);
-  }
 });
 
 $("settings").addEventListener("click", async () => {

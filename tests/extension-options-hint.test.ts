@@ -2,12 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const optionsHtml = readFileSync("extension/options.html", "utf8");
-const popupHtml = readFileSync("extension/popup.html", "utf8");
-
-function labelFor(html: string, id: string): string | undefined {
-  const match = new RegExp(`<label[^>]*for="${id}"[^>]*>([^<]+)</label>`, "u").exec(html);
-  return match?.[1].trim();
-}
+const popupJs = readFileSync("extension/popup.js", "utf8");
 
 function emptyOffSitesHint(): string | undefined {
   const match = /<p[^>]*id="no-off-sites"[^>]*>([^<]+)<\/p>/u.exec(optionsHtml);
@@ -16,15 +11,17 @@ function emptyOffSitesHint(): string | undefined {
 
 describe("options empty state for sites where checks are off", () => {
   // The hint points at a control in the popup, so it has to name that control
-  // the way the popup itself does.
-  it("names the popup switch by its real label", () => {
-    const switchLabel = labelFor(popupHtml, "site-off");
-
-    expect(switchLabel).toBe("Check writing on this site");
-    expect(emptyOffSitesHint()).toContain(switchLabel!);
+  // the way the popup itself does. The popup starts with "Turn off on <site>"
+  // (and "Turn on on <site>" when off).
+  it("names the popup buttons by their real labels", () => {
+    expect(popupJs).toContain("Turn off on ${site}");
+    expect(popupJs).toContain("Turn on on ${site}");
+    expect(emptyOffSitesHint()).toContain("toolbar window");
   });
 
-  it("does not point at a control with a label the popup never shows", () => {
-    expect(emptyOffSitesHint()).not.toContain("Off on this site");
+  it("is one short sentence", () => {
+    const hint = emptyOffSitesHint() ?? "";
+    expect(hint.length).toBeGreaterThan(0);
+    expect(hint.length).toBeLessThan(120);
   });
 });

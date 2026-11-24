@@ -39,7 +39,9 @@
     .sl-link { flex: none; color: #0a665f; font-size: 12px; font-weight: 600; text-underline-offset: 3px; }
     .sl-link:disabled { cursor: default; color: #51656e; text-decoration: none; }
     .sl-warn { color: #7a4708; background: #fbefd9; border-radius: 6px; padding: 2px 8px; }
-    .sl-cat { flex-basis: 100%; font-size: 12px; font-weight: 600; color: #51656e; }
+    .sl-cat { flex-basis: 100%; font-size: 12px; font-weight: 600; color: #51656e; display: flex; align-items: center; gap: 4px; }
+    .sl-cat-ic { width: 14px; height: 14px; flex: none; }
+    .sl-cat-info { color: #8a9aa0; font-weight: 400; }
     .sl-sentfix { display: inline; }
     .sl-sentfix del { color: #a03a26; text-decoration: line-through; }
     .sl-sentfix ins { color: #0b5a43; font-weight: 700; text-decoration: none; }
@@ -185,17 +187,21 @@
     if (avoidRect) {
       const overlaps = (candidate) => candidate.left < avoidRect.right && candidate.left + box.width > avoidRect.left
         && candidate.top < avoidRect.bottom && candidate.top + box.height > avoidRect.top;
-      const fits = (candidate) => candidate.left >= margin && candidate.top >= margin
-        && candidate.left + box.width <= window.innerWidth - margin
-        && candidate.top + box.height <= window.innerHeight - margin;
-      const candidates = [
-        { left: avoidRect.right + margin, top },
-        { left: avoidRect.left - box.width - margin, top },
-        { left, top: avoidRect.bottom + margin },
-        { left, top: avoidRect.top - box.height - margin },
-      ];
-      const clear = candidates.find((candidate) => fits(candidate) && !overlaps(candidate));
-      if (clear) ({ left, top } = clear);
+      // The badge is only a reason to move when the card would cover it;
+      // otherwise the card stays under the hovered word.
+      if (overlaps({ left, top })) {
+        const fits = (candidate) => candidate.left >= margin && candidate.top >= margin
+          && candidate.left + box.width <= window.innerWidth - margin
+          && candidate.top + box.height <= window.innerHeight - margin;
+        const candidates = [
+          { left: avoidRect.right + margin, top },
+          { left: avoidRect.left - box.width - margin, top },
+          { left, top: avoidRect.bottom + margin },
+          { left, top: avoidRect.top - box.height - margin },
+        ];
+        const clear = candidates.find((candidate) => fits(candidate) && !overlaps(candidate));
+        if (clear) ({ left, top } = clear);
+      }
     }
     panel.style.top = `${top}px`;
     panel.style.left = `${left}px`;
@@ -433,6 +439,7 @@
   const ICONS = {
     dictionary: { width: "1.8", paths: ["M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z", "M5 17a3 3 0 0 1 3-3h11", "M12 7v4M10 9h4"] },
     dismiss: { width: "2", paths: ["M6 6l12 12M18 6L6 18"] },
+    shield: { width: "1.8", paths: ["M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z", "M9.5 12l2 2 3.5-4"] },
   };
   const KIND_LABELS = {
     spelling: "Spelling",
@@ -618,7 +625,7 @@
     sentenceMark.style.width = `${Math.max(8, rect.width)}px`;
     sentenceMark.style.height = `${Math.max(4, rect.height)}px`;
     sentenceMark.style.padding = "0";
-    sentenceMark.style.background = "rgb(13 122 114 / .12)";
+    sentenceMark.style.background = "rgb(184 32 24 / .10)";
     sentenceMark.style.border = "0";
     sentenceMark.style.boxShadow = "none";
     sentenceMark.style.pointerEvents = "none";
@@ -636,7 +643,13 @@
   function sentenceLine(suggestion, handlers = {}) {
     const parts = Array.isArray(suggestion.sentenceParts) ? suggestion.sentenceParts : null;
     const line = el("div", { className: "sl", "data-kind": "correction" });
-    line.append(el("p", { className: "sl-cat", text: "Correctness · Correct the sentence" }));
+    const cat = el("p", { className: "sl-cat" });
+    const shield = icon("shield");
+    shield.setAttribute("class", "sl-cat-ic");
+    cat.append(shield, document.createTextNode("Correctness · Correct the sentence "));
+    const info = el("span", { className: "sl-cat-info", title: "One suggestion per sentence", "aria-hidden": "true", text: "ⓘ" });
+    cat.append(info);
+    line.append(cat);
     const fix = el("button", {
       className: "sl-fix sl-sentfix",
       type: "button",

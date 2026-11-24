@@ -19,17 +19,20 @@
       box-shadow: 0 18px 40px -22px rgb(32 49 57 / .45), 0 2px 8px rgb(32 49 57 / .12);
       font: 14px/1.4 system-ui, sans-serif;
     }
-    .widget { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 50%; cursor: pointer; color: #fffdf8; background: #0d7a72; border-color: #0d7a72; }
+    .widget { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 50%; cursor: pointer; color: #0d7a72; background: #fffdf9; border: 2px solid #0d7a72; }
     .widget[hidden] { display: none; }
-    .widget svg { display: block; width: 16px; height: 23px; }
-    .widget .count-badge { position: absolute; inset: -4px; border-radius: 50%; border: 2px solid #b42318; pointer-events: none; display: grid; place-items: center; }
-    .widget .count-badge span { position: absolute; top: -9px; right: -9px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: #b42318; color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
-    .widget .count-badge.scanning { border-color: #8a9aa0; animation: gloss-pulse 1.2s ease-in-out infinite; }
-    .widget .count-badge.scanning span { background: #8a9aa0; }
+    .widget svg { display: block; width: 14px; height: 20px; }
+    .widget .count { font-size: 13px; font-weight: 700; line-height: 1; color: #b42318; }
+    .widget.has-count { border-color: #b42318; }
+    .widget.scanning { border-color: #8a9aa0; animation: gloss-pulse 1.2s ease-in-out infinite; }
     @keyframes gloss-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
     .compact { display: flex; flex-direction: column; gap: 10px; width: min(300px, calc(100vw - 16px)); padding: 12px 14px; }
     .compact .chead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .compact .ctitle { font-size: 14px; font-weight: 600; }
+    .compact .clogo { display: block; width: 24px; height: 24px; flex: none; }
+    .compact .ctitlerow { display: flex; align-items: center; gap: 8px; }
+    .compact .ctitle { font-size: 14px; font-weight: 700; }
+    .compact .ccount { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: #e4e0d8; color: #51656e; font-size: 12px; font-weight: 700; }
+    .compact .ctitlerow .lnk { margin-left: auto; }
     .compact .cicons { display: flex; align-items: center; gap: 4px; }
     .compact .cnav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .compact .caccept { flex: 1; border: 1px solid #0a665f; border-radius: 999px; padding: 6px 12px; color: #fff; background: #0a665f; font-weight: 650; }
@@ -89,8 +92,8 @@
     @media (prefers-color-scheme: dark) {
       .widget, .rail { color: #e9efef; background: #1f282b; border-color: #526462; }
       .action { color: #10201f; background: #3fb8aa; border-color: #3fb8aa; }
-      .widget { color: #fffdf8; background: #0d7a72; border-color: #0d7a72; }
-      .widget .count-badge span { border-color: #1f282b; }
+      .widget { color: #0d7a72; background: #fffdf9; border-color: #0d7a72; }
+      .widget .count { color: #b42318; }
       .tab[aria-selected="true"] { color: #8fd9cf; border-bottom-color: #8fd9cf; }
       .tabs, .list .sl { border-color: #35444a; }
       .today-list, .today-row { border-color: #35444a; }
@@ -279,20 +282,43 @@
     }
   }
 
+  function hasBadgeClass(node, name) {
+    try {
+      return node?.classList?.contains(name) === true;
+    } catch {
+      return false;
+    }
+  }
+
   function syncWidgetDot() {
     if (!widget) return;
     const counts = model?.counts ?? {};
     const total = Array.isArray(model?.compactItems)
       ? model.compactItems.length
       : ["checks", "ai", "learning"].reduce((sum, tab) => sum + Number(counts[tab] ?? 0), 0);
-    widget.querySelector(".count-badge")?.remove();
+    const scanning = model?.scanning === true;
+    if (total > 0) widget.classList.add("has-count");
+    else widget.classList.remove("has-count");
+    if (scanning) widget.classList.add("scanning");
+    else widget.classList.remove("scanning");
+    for (const child of [...widget.children]) {
+      if (hasBadgeClass(child, "count") || hasBadgeClass(child, "brand-mark")) child.remove();
+    }
     if (total > 0) {
-      const badge = element("span", { class: "count-badge", "aria-hidden": "true" });
-      if (model?.scanning === true) badge.classList.add("scanning");
-      badge.append(element("span", {}, String(total)));
-      widget.append(badge);
+      const count = element("span", { class: "count", "aria-hidden": "true" }, String(total));
+      widget.append(count);
       widget.setAttribute("aria-label", `Open gloss writing suggestions, ${total} open`);
     } else {
+      const fresh = document.createElementNS(SVG_NAMESPACE, "svg");
+      fresh.setAttribute("class", "brand-mark");
+      fresh.setAttribute("viewBox", "0 0 60.5441 87.04");
+      fresh.setAttribute("aria-hidden", "true");
+      fresh.setAttribute("focusable", "false");
+      const glyph = document.createElementNS(SVG_NAMESPACE, "path");
+      glyph.setAttribute("d", BRAND_MARK_PATH);
+      glyph.setAttribute("fill", "#0d7a72");
+      fresh.append(glyph);
+      widget.append(fresh);
       widget.setAttribute("aria-label", "Open gloss writing suggestions");
     }
   }
@@ -310,7 +336,7 @@
     mark.setAttribute("focusable", "false");
     const glyph = document.createElementNS(SVG_NAMESPACE, "path");
     glyph.setAttribute("d", BRAND_MARK_PATH);
-    glyph.setAttribute("fill", "#fffdf8");
+    glyph.setAttribute("fill", "#0d7a72");
     mark.append(glyph);
     widget.append(mark);
     widget.addEventListener("mouseenter", () => handlers.onWidgetHover?.(widget));
@@ -354,7 +380,7 @@
     if (widget?.isConnected) {
       const box = activeField.getBoundingClientRect();
       const margin = 8;
-      const width = 34;
+      const width = 28;
       let left = box.right - width;
       let top = box.height < 38 ? box.bottom + 4 : box.bottom - width;
       if (top + width > window.innerHeight - margin) top = box.top - width - 4;
@@ -708,12 +734,13 @@
       .map((suggestion) => ({ id: suggestion.id, tab: model?.tab, group: false, suggestion }));
   }
 
+  // The compact window shows one row only: the row carries Apply, the nav
+  // carries the single Dismiss, so Dismiss appears exactly once.
   function compactLine(item) {
     const ui = globalThis.glossUi;
     if (item.group && typeof ui?.sentenceLine === "function") {
       const line = ui.sentenceLine(item.suggestion, {
         apply: () => handlers.onApply?.(item.id),
-        dismiss: () => handlers.onDismiss?.(item.id),
       });
       line.setAttribute("role", "listitem");
       line.setAttribute("data-id", item.id);
@@ -723,11 +750,31 @@
     return asListItem(ui.suggestionLine(item.suggestion, lineHandlers(item.id)), item.id);
   }
 
+  // Round green gloss mark for the compact header, white glyph on green.
+  function compactLogo() {
+    const logo = document.createElementNS(SVG_NAMESPACE, "svg");
+    logo.setAttribute("class", "clogo");
+    logo.setAttribute("viewBox", "0 0 32 32");
+    logo.setAttribute("aria-hidden", "true");
+    logo.setAttribute("focusable", "false");
+    const disc = document.createElementNS(SVG_NAMESPACE, "circle");
+    disc.setAttribute("cx", "16");
+    disc.setAttribute("cy", "16");
+    disc.setAttribute("r", "16");
+    disc.setAttribute("fill", "#0d7a72");
+    const glyph = document.createElementNS(SVG_NAMESPACE, "path");
+    glyph.setAttribute("d", BRAND_MARK_PATH);
+    glyph.setAttribute("fill", "#fffdf9");
+    glyph.setAttribute("transform", "translate(8.6, 4.8) scale(0.27)");
+    logo.append(disc, glyph);
+    return logo;
+  }
+
   function renderCompact() {
     const ui = globalThis.glossUi;
     rail.replaceChildren();
     const header = element("header", { class: "chead" });
-    header.append(element("span", { class: "ctitle" }, "Writing suggestions"));
+    header.append(compactLogo());
     const icons = element("div", { class: "cicons" });
     const gear = element("button", { class: "close", type: "button", "aria-label": "Open extension settings", title: "Settings" }, "⚙");
     gear.addEventListener("click", () => handlers.onSetup?.());
@@ -739,7 +786,15 @@
     header.append(icons);
     rail.append(header);
     const visible = compactList();
-    rail.append(element("p", { class: "status", role: "status" }, `Review suggestions ${visible.length}`));
+    const titleRow = element("div", { class: "ctitlerow" });
+    titleRow.append(element("span", { class: "ctitle" }, "Review suggestions"));
+    if (visible.length) {
+      titleRow.append(element("span", { class: "ccount", "aria-label": `${visible.length} suggestions` }, String(visible.length)));
+    }
+    const more = element("button", { class: "lnk", type: "button" }, "Show more");
+    more.addEventListener("click", () => { compactView = false; render(); });
+    titleRow.append(more);
+    rail.append(titleRow);
     if (!visible.length) {
       rail.append(element("p", { class: "empty" }, model.empty || "No suggestions."));
     } else {
@@ -764,9 +819,6 @@
       nav.append(prev, accept, dismiss, next);
       rail.append(nav);
     }
-    const more = element("button", { class: "lnk", type: "button" }, "Show more");
-    more.addEventListener("click", () => { compactView = false; render(); });
-    rail.append(more);
     rail.classList.add("compact");
     position();
   }
