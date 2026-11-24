@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { expect, it } from "vitest";
-import { BADGE_CSS } from "@/shared/suggestions/ui/badge";
+import { BADGE_CSS, BADGE_MARK_FILL_UNAVAILABLE, NO_TEXT_LABEL } from "@/shared/suggestions/ui/badge";
 import { badgeAccessibleName } from "@/shared/suggestions/view-model";
 
 function transpileCjs(source: string): string {
@@ -18,17 +18,20 @@ function loadCjs(file: string): Record<string, unknown> {
 
 void loadCjs;
 
-it("draws the shared round badge with the count from the shared view model", () => {
+function loadBadge() {
   const classes = new Set<string>();
   const attributes: Record<string, string> = {};
   const overlays: Array<{ kind: string; text: string }> = [];
+  const clicks: Array<() => void> = [];
+  const invoked: string[] = [];
   const badge = {
     dataset: {} as Record<string, string>,
+    title: "",
     classList: {
       add: (name: string) => { classes.add(name); },
       remove: (name: string) => { classes.delete(name); },
     },
-    addEventListener() {},
+    addEventListener: (_event: string, handler: () => void) => { clicks.push(handler); },
     setAttribute: (name: string, value: string) => { attributes[name] = value; },
     querySelectorAll: (selector: string) => {
       const kinds = selector.split(",").map((part) => part.trim().replace(/^\./, ""));
@@ -49,13 +52,12 @@ it("draws the shared round badge with the count from the shared view model", () 
       };
     },
   };
-  let receive: ((fixes: number) => void) | undefined;
+  const handlers = new Map<string, (payload: unknown) => void>();
   const bridge = {
     byId: () => badge,
-    invoke: async () => undefined,
-    listen: (event: string, handler: (fixes: number) => void) => {
-      expect(event).toBe("badge");
-      receive = handler;
+    invoke: async (command: string) => { invoked.push(command); },
+    listen: (event: string, handler: (payload: unknown) => void) => {
+      handlers.set(event, handler);
       return Promise.resolve(() => undefined);
     },
   };
@@ -81,16 +83,44 @@ it("draws the shared round badge with the count from the shared view model", () 
   context.module = appModule;
   context.exports = appModule.exports;
   runInNewContext(transpileCjs(readFileSync("desktop/src/badge.ts", "utf8")), context);
+  const click = () => clicks.forEach((handler) => handler());
+  return { badge, classes, attributes, overlays, handlers, invoked, click };
+}
 
-  receive!(3);
+it("draws the shared round badge with the count from the shared view model", () => {
+  const { badge, classes, attributes, overlays, handlers } = loadBadge();
+  expect([...handlers.keys()].sort()).toEqual(["badge", "badge-unavailable"]);
+  const receive = handlers.get("badge")!;
+  receive(3);
   expect(overlays).toEqual([{ kind: "count", text: "3" }]);
   expect(classes.has("has-count")).toBe(true);
   expect(badge.dataset.fixes).toBe("3");
   expect(attributes["aria-label"]).toBe(badgeAccessibleName(3));
   expect(attributes["aria-label"]).toBe("Open gloss writing suggestions, 3 open");
-  receive!(0);
+  receive(0);
   expect(classes.has("has-count")).toBe(false);
   expect(overlays.some((overlay) => overlay.kind === "brand-mark")).toBe(true);
+});
+
+it("shows a gray badge that only says No text available where text cannot be read", async () => {
+  const { badge, classes, attributes, overlays, handlers, invoked, click } = loadBadge();
+  handlers.get("badge-unavailable")!(null);
+  expect(classes.has("unavailable")).toBe(true);
+  expect(classes.has("has-count")).toBe(false);
+  expect(attributes["aria-label"]).toBe(NO_TEXT_LABEL);
+  expect(badge.title).toBe("No text available");
+  expect(overlays).toHaveLength(1);
+  expect(overlays[0].text).toContain(`fill="${BADGE_MARK_FILL_UNAVAILABLE}"`);
+  click();
+  await Promise.resolve();
+  expect(invoked).toEqual([]);
+  // A readable field brings the normal badge back.
+  handlers.get("badge")!(2);
+  expect(classes.has("unavailable")).toBe(false);
+  expect(badge.title).toBe("Open gloss writing suggestions");
+  click();
+  await Promise.resolve();
+  expect(invoked).toEqual(["badge_click"]);
 });
 
 it("keeps the desktop badge stylesheet in sync with the shared badge CSS", () => {

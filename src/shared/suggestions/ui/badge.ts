@@ -8,10 +8,19 @@ export const BADGE_CSS = [
   "  border-radius: 50%; cursor: pointer; color: #0d7a72; background: #fffdf9; border: 2px solid #0d7a72; }",
   ".gloss-badge.has-count { border-color: #b42318; }",
   ".gloss-badge.scanning { border-color: #8a9aa0; animation: gloss-badge-pulse 1.2s ease-in-out infinite; }",
+  ".gloss-badge.unavailable { border-color: #8a9aa0; color: #8a9aa0; cursor: default; }",
   "@keyframes gloss-badge-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }",
   ".gloss-badge svg { display: block; }",
   ".gloss-badge .count { font-size: 13px; font-weight: 700; line-height: 1; color: #b42318; }",
 ].join("\n");
+
+/** What the gray badge says where an app does not let gloss read its text
+ * (the Mac app's level C). No other text is shown there. */
+export const NO_TEXT_LABEL = "No text available";
+
+/** Fill of the brand mark: teal normally, gray on the unavailable badge. */
+export const BADGE_MARK_FILL = "#0d7a72";
+export const BADGE_MARK_FILL_UNAVAILABLE = "#8a9aa0";
 
 export const BADGE_BRAND_MARK_PATH =
   "M35.5841 69.1198V48.6398H32.0001C28.501 48.64 24.875 48.17 21.12 47.232C17.451 46.208 13.995 44.714 " +
