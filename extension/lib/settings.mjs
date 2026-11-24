@@ -5,17 +5,19 @@ import { extensionApi } from "./extension-api.mjs";
 // - appOrigin: the learner's gloss server.
 // - checksEnabled: writing checks in text fields, on unless switched off.
 // - checksOffSites: host names where the learner turned writing checks off.
+// - checksPausedSites: host names paused for a while, { host: resumeAtMs }.
 // - dictionaryWords: the learner's device-local personal spelling dictionary.
 // No page text, page address or credential is ever stored.
 export const DEFAULT_SETTINGS = Object.freeze({
   appOrigin: DEFAULT_ORIGIN,
   checksEnabled: true,
   checksOffSites: Object.freeze([]),
+  checksPausedSites: Object.freeze({}),
 });
 
 export const MAX_OFF_SITES = 500;
 export const MAX_DICTIONARY_WORDS = 5000;
-const WRITABLE_SETTINGS = new Set(["appOrigin", "checksEnabled", "checksOffSite", "checksOffSites"]);
+const WRITABLE_SETTINGS = new Set(["appOrigin", "checksEnabled", "checksOffSite", "checksOffSites", "checksPauseSite"]);
 let settingsWriteQueue = Promise.resolve();
 // Host names as `location.hostname` reports them: lower-case ASCII (IDN in
 // punycode), or a bracketed IPv6 address.
@@ -82,6 +84,21 @@ export function normalizeSite(value) {
 
 // Stored values are checked again on every read: a broken or hand-edited
 // value must fail closed (no server) rather than reach another address.
+// Pauses whose resume time has passed read as absent; the stale entry is
+// dropped on the next write.
+export function readPausedSites(raw, now = Date.now()) {
+  const stored = raw && typeof raw === "object" && raw.checksPausedSites !== null
+    && typeof raw.checksPausedSites === "object" && !Array.isArray(raw.checksPausedSites)
+    ? raw.checksPausedSites : {};
+  const out = {};
+  for (const [host, resumeAt] of Object.entries(stored)) {
+    const name = normalizeSite(host);
+    if (!name || !Number.isFinite(resumeAt) || resumeAt <= now) continue;
+    out[name] = resumeAt;
+  }
+  return out;
+}
+
 export function readSettings(stored) {
   const raw = stored && typeof stored === "object" ? stored : {};
   const sites = Array.isArray(raw.checksOffSites) ? raw.checksOffSites : [];
@@ -89,6 +106,7 @@ export function readSettings(stored) {
     appOrigin: raw.appOrigin === undefined ? DEFAULT_ORIGIN : parseAppOrigin(raw.appOrigin),
     checksEnabled: raw.checksEnabled !== false,
     checksOffSites: [...new Set(sites.map(normalizeSite).filter(Boolean))].slice(0, MAX_OFF_SITES),
+    checksPausedSites: readPausedSites(raw),
   };
 }
 
@@ -103,6 +121,31 @@ export function withSiteChecks(settings, site, off) {
     return { ok: false, error: "limit" };
   }
   return { ok: true, checksOffSites: off ? [...rest, host].sort() : rest };
+}
+
+// A pause hides checks on one site until `hours` pass; `hours: 0` clears it.
+// Expired entries never block and are dropped on write.
+export function withSitePause(settings, site, hours, now = Date.now()) {
+  const host = normalizeSite(site);
+  if (!host || !Number.isFinite(hours) || hours < 0 || hours > 24) return { ok: false, error: "invalid" };
+  const stored = settings?.checksPausedSites && typeof settings.checksPausedSites === "object"
+    ? settings.checksPausedSites : {};
+  const paused = readPausedSites({ checksPausedSites: stored }, now);
+  if (hours === 0) {
+    delete paused[host];
+  } else {
+    if (!paused[host] && Object.keys(paused).length >= MAX_OFF_SITES) return { ok: false, error: "limit" };
+    paused[host] = now + Math.round(hours * 3600_000);
+  }
+  return { ok: true, checksPausedSites: paused };
+}
+
+// The site name shown in UI: the host without a leading `www.`, as the
+// reference product shortens it.
+export function displaySite(site) {
+  const host = normalizeSite(site);
+  if (!host) return "";
+  return host.startsWith("www.") ? host.slice(4) : host;
 }
 
 function validateSettingsPatch(patch) {
@@ -137,6 +180,14 @@ function validateSettingsPatch(patch) {
     }
     normalized.checksOffSite = { host, off: operation.off };
   }
+  if (Object.hasOwn(patch, "checksPauseSite")) {
+    const operation = patch.checksPauseSite;
+    const host = normalizeSite(operation?.host);
+    if (!host || !Number.isFinite(operation?.hours) || keys.length !== 1) {
+      return { ok: false, error: "invalid" };
+    }
+    normalized.checksPauseSite = { host, hours: operation.hours };
+  }
   return { ok: true, patch: normalized };
 }
 
@@ -152,7 +203,7 @@ export function writeSettingsOperation(
     return Promise.resolve({ ok: false, error: "unavailable" });
   }
 
-  const operation = settingsWriteQueue.then(async () => {
+    const operation = settingsWriteQueue.then(async () => {
     try {
       const stored = await storage.get({ ...DEFAULT_SETTINGS, checksOffSites: [], dictionaryWords: null });
       const current = readSettings(stored);
@@ -161,6 +212,10 @@ export function writeSettingsOperation(
         const update = withSiteChecks(current, checked.patch.checksOffSite.host, checked.patch.checksOffSite.off);
         if (!update.ok) return update;
         settings = { ...current, checksOffSites: update.checksOffSites };
+      } else if (Object.hasOwn(checked.patch, "checksPauseSite")) {
+        const update = withSitePause(current, checked.patch.checksPauseSite.host, checked.patch.checksPauseSite.hours);
+        if (!update.ok) return update;
+        settings = { ...current, checksPausedSites: update.checksPausedSites };
       } else {
         settings = readSettings({ ...current, ...checked.patch });
       }
@@ -179,13 +234,16 @@ export function writeSettingsOperation(
 
 // Whether writing checks run on a page. The gloss editor has its own checks,
 // so the extension stays out of the configured server's own pages.
-export function pageChecks(settings, page) {
+export function pageChecks(settings, page, now = Date.now()) {
   const host = normalizeSite(page?.host);
   const offHere = host !== null && settings.checksOffSites.includes(host);
+  const pausedUntil = host !== null ? readPausedSites({ checksPausedSites: settings.checksPausedSites }, now)[host] ?? null : null;
   const isApp = settings.appOrigin !== null && page?.origin === settings.appOrigin;
   return {
-    on: settings.checksEnabled && host !== null && !offHere && !isApp,
+    on: settings.checksEnabled && host !== null && !offHere && pausedUntil === null && !isApp,
     offHere,
+    pausedHere: pausedUntil !== null,
+    pausedUntil,
     globalOff: !settings.checksEnabled,
     isApp,
   };

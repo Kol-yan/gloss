@@ -45,7 +45,7 @@ let engineProbe = null;
 let engineGeneration = 0;
 
 async function readStoredSettings() {
-  return readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [] }));
+  return readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [], checksPausedSites: {} }));
 }
 
 // Only the default hosted setting and an already-loopback choice look for the
@@ -354,14 +354,15 @@ async function writeSettings(message, sender) {
   const privileged = Object.hasOwn(patch, "appOrigin") || Object.hasOwn(patch, "checksEnabled") || Object.hasOwn(patch, "checksOffSites");
   if (privileged && !extensionPage(sender)) return { ok: false, error: "invalid" };
 
-  if (Object.hasOwn(patch, "checksOffSite") && !extensionPage(sender)) {
+  if ((Object.hasOwn(patch, "checksOffSite") || Object.hasOwn(patch, "checksPauseSite")) && !extensionPage(sender)) {
     if (Object.keys(patch).length !== 1 || sender?.frameId !== 0 || typeof sender.url !== "string") {
       return { ok: false, error: "invalid" };
     }
+    const siteOp = patch.checksOffSite ?? patch.checksPauseSite;
     try {
       const url = new URL(sender.url);
       if ((url.protocol !== "http:" && url.protocol !== "https:")
-        || normalizeSite(patch.checksOffSite?.host) !== normalizeSite(url.hostname)) {
+        || normalizeSite(siteOp?.host) !== normalizeSite(url.hostname)) {
         return { ok: false, error: "invalid" };
       }
     } catch {
@@ -394,7 +395,7 @@ ext.storage.onChanged.addListener((changes, area) => {
     // A new server choice must not keep a token or address from the old one.
     forgetEngine();
   }
-  if (["appOrigin", "checksEnabled", "checksOffSites"].some((key) => Object.hasOwn(changes ?? {}, key))) {
+  if (["appOrigin", "checksEnabled", "checksOffSites", "checksPausedSites"].some((key) => Object.hasOwn(changes ?? {}, key))) {
     router.reset();
   }
 });

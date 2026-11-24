@@ -79,5 +79,53 @@ export function diffSentenceWords(original: string, corrected: string): WordPart
   }
   while (i < n) { push(a[i], "removed"); i++; }
   while (j < m) { push(b[j], "inserted"); j++; }
-  return parts;
+  return joinAdjacentChanges(parts);
+}
+
+// Adjacent word changes read as one phrase: runs of removed/inserted parts
+// separated only by whitespace collapse into a single removed phrase and a
+// single inserted phrase with one space between the words, and one space
+// between the phrases. Without this the shared space sticks to the next
+// unchanged word and the fix reads as one glued word ("gowent").
+function joinAdjacentChanges(parts: WordPart[]): WordPart[] {
+  const out: WordPart[] = [];
+  const isBlank = (part: WordPart) => part.kind === "same" && /^\s*$/u.test(part.text);
+  const wordsOf = (text: string) => text.split(/\s+/u).filter(Boolean);
+  let cursor = 0;
+  const flush = (removed: string[], inserted: string[]) => {
+    if (!removed.length && !inserted.length) return;
+    if (removed.length) out.push({ text: removed.join(" "), kind: "removed" });
+    if (removed.length && inserted.length) out.push({ text: " ", kind: "same" });
+    if (inserted.length) out.push({ text: inserted.join(" "), kind: "inserted" });
+  };
+  while (cursor < parts.length) {
+    const part = parts[cursor];
+    if (part.kind === "same" && !isBlank(part)) {
+      out.push(part);
+      cursor += 1;
+      continue;
+    }
+    if (part.kind !== "removed" && part.kind !== "inserted" && !isBlank(part)) {
+      out.push(part);
+      cursor += 1;
+      continue;
+    }
+    const removed: string[] = [];
+    const inserted: string[] = [];
+    let changed = false;
+    while (cursor < parts.length) {
+      const current = parts[cursor];
+      if (current.kind === "removed") { removed.push(...wordsOf(current.text)); changed = true; cursor += 1; }
+      else if (current.kind === "inserted") { inserted.push(...wordsOf(current.text)); changed = true; cursor += 1; }
+      else if (isBlank(current)) { cursor += 1; }
+      else break;
+    }
+    if (!changed) {
+      if (isBlank(part)) out.push({ text: " ", kind: "same" });
+      else out.push(part);
+      continue;
+    }
+    flush(removed, inserted);
+  }
+  return out;
 }

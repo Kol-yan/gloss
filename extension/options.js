@@ -34,14 +34,19 @@ function writeError(error) {
 }
 
 async function currentSettings() {
-  return readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [] }));
+  return readSettings(await ext.storage.local.get({ ...DEFAULT_SETTINGS, checksOffSites: [], checksPausedSites: {} }));
 }
 
-function showOffSites(sites) {
-  offSites.replaceChildren(...sites.map((site) => {
+function showOffSites(sites, paused = {}) {
+  const pausedHosts = Object.keys(paused);
+  const rows = [
+    ...sites.map((site) => ({ site, paused: false })),
+    ...pausedHosts.filter((site) => !sites.includes(site)).map((site) => ({ site, paused: true })),
+  ];
+  offSites.replaceChildren(...rows.map(({ site, paused: isPaused }) => {
     const item = document.createElement("li");
     const name = document.createElement("span");
-    name.textContent = site;
+    name.textContent = isPaused ? `${site} (paused for a while)` : site;
     const button = document.createElement("button");
     button.type = "button";
     button.className = "secondary small";
@@ -50,12 +55,22 @@ function showOffSites(sites) {
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
-        const answer = await send({ type: "settings.write", patch: { checksOffSite: { host: site, off: false } } });
-        if (!answer?.ok) {
-          status.textContent = writeError(answer?.error);
-          return;
+        if (isPaused) {
+          const answer = await send({ type: "settings.write", patch: { checksPauseSite: { host: site, hours: 0 } } });
+          if (!answer?.ok) {
+            status.textContent = writeError(answer?.error);
+            return;
+          }
+          const settings = await currentSettings();
+          showOffSites(settings.checksOffSites, settings.checksPausedSites);
+        } else {
+          const answer = await send({ type: "settings.write", patch: { checksOffSite: { host: site, off: false } } });
+          if (!answer?.ok) {
+            status.textContent = writeError(answer?.error);
+            return;
+          }
+          showOffSites(answer.settings.checksOffSites, answer.settings.checksPausedSites ?? {});
         }
-        showOffSites(answer.settings.checksOffSites);
         status.textContent = `Writing checks are on for ${site}.`;
       } catch {
         status.textContent = writeError("unavailable");
@@ -66,8 +81,8 @@ function showOffSites(sites) {
     item.append(name, button);
     return item;
   }));
-  noOffSites.hidden = sites.length > 0;
-  offSitesHelp.textContent = sites.length >= MAX_OFF_SITES
+  noOffSites.hidden = rows.length > 0;
+  offSitesHelp.textContent = rows.length >= MAX_OFF_SITES
     ? `All ${MAX_OFF_SITES} site exceptions are in use. Turn checks on for one before adding another.`
     : `Exact hostnames, up to ${MAX_OFF_SITES} sites.`;
 }
@@ -127,7 +142,7 @@ async function loadSettings() {
     const settings = await currentSettings();
     status.textContent = settings.appOrigin ? "" : "Choose and save a valid server address.";
     checksEnabled.checked = settings.checksEnabled;
-    showOffSites(settings.checksOffSites);
+    showOffSites(settings.checksOffSites, settings.checksPausedSites);
   } catch {
     status.textContent = "Settings could not be loaded. Save the address you want to use.";
   } finally {

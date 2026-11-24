@@ -46,8 +46,11 @@ section[aria-label="Extension controls"][hidden] { display: none; }
 .switch-row { display: flex; align-items: center; gap: 12px; }
 .switch-row.separated { margin-top: 14px; }
 .switch-row label { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; }
-.switch-site { color: var(--ink-muted); font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
-.switch-site:empty { display: none; }
+.site-buttons { display: grid; gap: 8px; }
+.site-buttons:empty { display: none; }
+.site-buttons button { width: 100%; border-color: var(--line); color: var(--ink); background: var(--card); font-weight: 600; }
+.site-buttons button:hover:not(:disabled) { border-color: var(--accent); }
+.site-buttons button:disabled { cursor: default; opacity: 0.55; }
 
 button { border: 1px solid transparent; border-radius: 999px; padding: 8px 16px; font: inherit; font-weight: 650; cursor: pointer; }
 button.primary { width: 100%; color: var(--on-accent); background: var(--accent); }

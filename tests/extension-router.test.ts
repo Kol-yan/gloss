@@ -251,6 +251,33 @@ describe("extension API client", () => {
     expect(readSuggestions("abc", "nope")).toEqual([]);
   });
 
+  it("reads older engine answers without ids, categories, reasons or a text hash", async () => {
+    // The real Mac engine returns bare hunks: several chunks per sentence,
+    // no ids, no categories, no reasons. They must still become one sentence
+    // suggestion downstream instead of vanishing and leaving the local guess.
+    const text = "She go to work.";
+    const bare = [
+      { start: 4, end: 6, original: "go", replacement: "went" },
+    ];
+    expect(readSuggestions(text, bare)).toEqual([
+      expect.objectContaining({
+        id: "ai-4-6-0",
+        source: "ai",
+        category: "error",
+        start: 4,
+        end: 6,
+        original: "go",
+        replacement: "went",
+        reason: "",
+      }),
+    ]);
+    const { api } = setup(json({ suggestions: bare }));
+    const checked = await api.check(text, { learnerId: "learner-a" });
+    if (!checked.ok || !("textHash" in checked)) throw new Error("Bare check answer was unavailable");
+    expect(checked.textHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(checked.suggestions).toHaveLength(1);
+  });
+
   it("loads today’s words and reports own use with only a document ID and word IDs", async () => {
     const words = [{ id: "word-1", text: "bottleneck", reason: "You saved it; you know it but have not used it yourself yet.", usedToday: false }];
     const fetch = vi.fn()
@@ -668,7 +695,7 @@ describe("extension message router", () => {
     expect(await router.handle({ type: "page", host: "mail.example", origin: "https://mail.example" }, {
       ...me, url: "https://news.example/article", tab: { id: 2, url: "https://news.example/article" }, documentId: "news-doc",
     })).toEqual({
-      ok: true, checks: { on: false, offHere: true, globalOff: false, isApp: false },
+      ok: true, checks: { on: false, offHere: true, pausedHere: false, pausedUntil: null, globalOff: false, isApp: false },
     });
     expect((await router.handle({ type: "page", host: "news.example", origin: "https://news.example" }, {
       ...me, url: "http://localhost:3000/editor", tab: { id: 3, url: "http://localhost:3000/editor" }, documentId: "app-doc",
@@ -743,7 +770,7 @@ describe("extension settings", () => {
   });
 
   it("fails closed on a stored address that is not valid", () => {
-    expect(readSettings(undefined)).toEqual({ appOrigin: DEFAULT_SETTINGS.appOrigin, checksEnabled: true, checksOffSites: [] });
+    expect(readSettings(undefined)).toEqual({ appOrigin: DEFAULT_SETTINGS.appOrigin, checksEnabled: true, checksOffSites: [], checksPausedSites: {} });
     expect(readSettings({ appOrigin: "http://remote.example" }).appOrigin).toBeNull();
     expect(readSettings({ checksEnabled: "false" }).checksEnabled).toBe(true);
     expect(readSettings({ checksEnabled: false }).checksEnabled).toBe(false);
@@ -858,7 +885,7 @@ describe("extension settings", () => {
     expect(pageChecks(settings, { host: "gloss.example", origin: "https://gloss.example" }).on).toBe(false);
     expect(pageChecks(settings, { host: "docs.example", origin: "https://docs.example" }).on).toBe(true);
     expect(pageChecks({ ...settings, checksEnabled: false }, { host: "docs.example", origin: "https://docs.example" }))
-      .toEqual({ on: false, offHere: false, globalOff: true, isApp: false });
+      .toEqual({ on: false, offHere: false, pausedHere: false, pausedUntil: null, globalOff: true, isApp: false });
     expect(pageChecks(settings, { host: "", origin: "null" }).on).toBe(false);
   });
 });

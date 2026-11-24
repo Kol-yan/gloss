@@ -197,19 +197,43 @@ function sentenceSuggestion() {
     sentenceParts: [
       { text: "She ", kind: "same" },
       { text: "go", kind: "removed" },
+      { text: " ", kind: "same" },
       { text: "went", kind: "inserted" },
       { text: " to work yesterday and ", kind: "same" },
-      { text: "buyed", kind: "removed" },
-      { text: "bought", kind: "inserted" },
+      { text: "buyed a", kind: "removed" },
       { text: " ", kind: "same" },
-      { text: "a", kind: "removed" },
-      { text: "an", kind: "inserted" },
+      { text: "bought an", kind: "inserted" },
       { text: " apple.", kind: "same" },
     ],
   };
 }
 
 describe("sentence hover card", () => {
+  it("highlights the sentence light red while the card is open", () => {
+    const h = loadScripts();
+    (h.ui.showSentenceHighlight as (rect: unknown) => void)({ left: 10, top: 20, right: 200, bottom: 40, width: 190, height: 20 });
+    const marks = h.nodes().filter((node) => h.hasClass(node, "card") && node.style.pointerEvents === "none");
+    expect(marks.length).toBeGreaterThan(0);
+    expect(String(marks[0].style.background)).toContain("184 32 24");
+  });
+
+  it("keeps the card under the word unless it would cover the badge", () => {
+    const showAt = (avoid: unknown) => {
+      const h = loadScripts();
+      (h.ui.showCard as unknown as (anchor: unknown, suggestion: unknown, handlers: unknown, options?: unknown) => void)(
+        { left: 100, top: 200, right: 140, bottom: 216 },
+        sentenceSuggestion(),
+        { apply: () => undefined },
+        { avoid },
+      );
+      return h.nodes().find((node) => h.hasClass(node, "card"));
+    };
+    // Badge far away: the card stays under the hovered word.
+    expect(showAt(() => ({ left: 1000, top: 700, right: 1028, bottom: 728 }))?.style.left).toBe("100px");
+    // Badge under the card: the card moves right of it.
+    expect(showAt(() => ({ left: 50, top: 200, right: 150, bottom: 260 }))?.style.left).toBe("158px");
+  });
+
   it("opens under the word with highlight, Dismiss and See more; fix click applies", () => {
     const h = loadScripts();
     const anchor = { left: 100, top: 200, right: 140, bottom: 216 };
@@ -225,18 +249,25 @@ describe("sentence hover card", () => {
     );
     const card = h.nodes().find((node) => h.hasClass(node, "card"));
     expect(card).toBeDefined();
+    // The card anchors to the hovered word: right under the underline rect,
+    // its left edge near the word, never at the badge.
     expect(Number(card?.style.top?.toString().replace("px", ""))).toBeGreaterThanOrEqual(anchor.bottom);
-    const texts = h.nodes().map((node) => node.textContent);
-    expect(texts).toContain("Correctness · Correct the sentence");
+    expect(card?.style.left).toBe(`${anchor.left}px`);
+    const texts = h.nodes().map((node) => h.textOf(node));
+    expect(texts.some((text) => text.includes("Correctness · Correct the sentence"))).toBe(true);
     expect(h.buttonByText("Dismiss")).toBeDefined();
     expect(h.buttonByText("See more")).toBeDefined();
     const dels = h.nodes().filter((node) => node.tagName === "DEL").map((node) => node.textContent);
     const inss = h.nodes().filter((node) => node.tagName === "INS").map((node) => node.textContent);
     expect(dels).toContain("go");
     expect(inss).toContain("went");
+    // Adjacent changes join into phrases with normal spacing, never glued.
+    const fix = h.buttons().find((node) => (node.attributes.get("aria-label") ?? "").startsWith("Apply fix for sentence"));
+    expect(fix).toBeDefined();
+    expect(h.textOf(fix as El)).toContain("go went");
+    expect(h.textOf(fix as El)).toContain("buyed a bought an");
     h.buttonByText("See more")?.click();
     expect(calls).toEqual(["seemore"]);
-    const fix = h.buttons().find((node) => (node.attributes.get("aria-label") ?? "").startsWith("Apply fix for sentence"));
     expect(fix).toBeDefined();
     fix?.click();
     expect(calls).toEqual(["seemore", "apply"]);
@@ -331,34 +362,44 @@ describe("badge and compact window", () => {
     return { h, suggestions, calls, field };
   }
 
-  it("shows a round badge with the count, quiet when empty, no red dot", () => {
+  it("shows a round badge with the count inside a red ring, logo when empty, gray while pending", () => {
     const { h } = openPanel(false, 3);
     const widget = (h.panel.widgetElement as () => El)();
-    const badge = widget.children.find((child) => h.hasClass(child, "count-badge"));
-    expect(badge).toBeDefined();
-    expect(badge?.children.map((child) => child.textContent)).toContain("3");
+    // With suggestions: the number sits inside the badge, no letter, no
+    // corner bubble; the ring reads red.
+    const count = widget.children.find((child) => h.hasClass(child, "count"));
+    expect(count?.textContent).toBe("3");
+    expect(h.hasClass(widget, "has-count")).toBe(true);
+    expect(widget.children.some((child) => h.hasClass(child, "brand-mark"))).toBe(false);
     expect(h.nodes().some((node) => h.hasClass(node, "dot"))).toBe(false);
+    expect(h.nodes().some((node) => h.hasClass(node, "count-badge"))).toBe(false);
+    // While the answer is pending the ring is gray.
     const scanning = openPanel(true, 3);
-    const scanningBadge = (scanning.h.panel.widgetElement as () => El)().children
-      .find((child) => scanning.h.hasClass(child, "count-badge"));
-    expect(scanningBadge?.attributes.get("class")).toContain("scanning");
-    const empty = openPanel(false, 0);
-    expect((empty.h.panel.widgetElement as () => El)().children
-      .some((child) => empty.h.hasClass(child, "count-badge"))).toBe(false);
+    expect(h.hasClass((scanning.h.panel.widgetElement as () => El)(), "scanning")).toBe(true);
+    expect(h.hasClass((scanning.h.panel.widgetElement as () => El)(), "has-count")).toBe(true);
+    // With none: a small round logo, no number.
+    const emptyWidget = (openPanel(false, 0).h.panel.widgetElement as () => El)();
+    expect(emptyWidget.children.some((child) => h.hasClass(child, "count"))).toBe(false);
+    expect(emptyWidget.children.some((child) => h.hasClass(child, "brand-mark"))).toBe(true);
   });
 
-  it("opens a compact window with one suggestion, Accept/Dismiss/nav, gear and close", () => {
+  it("opens a compact window with title, counter, one suggestion, Accept, one Dismiss, nav", () => {
     const { h, calls } = openPanel(false, 3);
     (h.panel.widgetElement as () => El)().click();
-    expect(h.nodes().map((node) => node.textContent)).toContain("Review suggestions 3");
+    // Bold title with a gray round counter, Show more at the right of it.
+    const title = h.nodes().find((node) => h.hasClass(node, "ctitle"));
+    expect(title?.textContent).toBe("Review suggestions");
+    const counter = h.nodes().find((node) => h.hasClass(node, "ccount"));
+    expect(counter?.textContent).toBe("3");
     const accept = h.buttonByText("Accept");
-    const dismiss = h.buttonByText("Dismiss");
+    const dismisses = h.buttons().filter((node) => node.textContent === "Dismiss");
     const prev = h.buttons().find((node) => node.textContent === "‹");
     const next = h.buttons().find((node) => node.textContent === "›");
     expect(accept).toBeDefined();
-    expect(dismiss).toBeDefined();
+    expect(dismisses).toHaveLength(1);
     expect(prev).toBeDefined();
     expect(next).toBeDefined();
+    expect(h.nodes().some((node) => h.hasClass(node, "chead"))).toBe(true);
     accept?.click();
     expect(calls).toContainEqual({ type: "apply", id: "ai-0" });
     const gear = h.buttons().find((node) => node.attributes.get("aria-label") === "Open extension settings");
@@ -487,14 +528,16 @@ describe("sentence groups in the compact window", () => {
   it("counts one item per sentence in the badge, not per hunk", () => {
     const { h } = openGrouped(3);
     const widget = (h.panel.widgetElement as () => El)();
-    const badge = widget.children.find((child) => h.hasClass(child, "count-badge"));
-    expect(badge?.children.map((child) => child.textContent)).toEqual(["3"]);
+    const count = widget.children.find((child) => h.hasClass(child, "count"));
+    expect(count?.textContent).toBe("3");
   });
 
   it("renders the sentence fix with group Accept/Dismiss, nav, preview and Show more tabs", () => {
     const { h, calls, previews } = openGrouped(3);
     (h.panel.widgetElement as () => El)().click();
-    expect(h.nodes().map((node) => node.textContent)).toContain("Review suggestions 3");
+    expect(h.nodes().filter((node) => h.hasClass(node, "ctitle")).map((node) => node.textContent))
+      .toContain("Review suggestions");
+    expect(h.nodes().find((node) => h.hasClass(node, "ccount"))?.textContent).toBe("3");
     const shown = h.nodes().find((node) => h.hasClass(node, "sl"));
     expect(shown ? h.textOf(shown) : "").toContain("Correctness · Correct the sentence");
     const dels = h.nodes().filter((node) => node.tagName === "DEL").map((node) => node.textContent);
@@ -521,10 +564,10 @@ describe("sentence groups in the compact window", () => {
     // The controller re-renders with the remaining items.
     const { h, previews } = openGrouped(2);
     (h.panel.widgetElement as () => El)().click();
-    expect(h.nodes().map((node) => node.textContent)).toContain("Review suggestions 2");
+    expect(h.nodes().find((node) => h.hasClass(node, "ccount"))?.textContent).toBe("2");
     // See more from a card opens the compact window on that suggestion.
     (h.panel.showCompact as (id: string) => void)("sentence:50:94");
-    expect(h.nodes().map((node) => node.textContent)).toContain("Review suggestions 2");
+    expect(h.nodes().find((node) => h.hasClass(node, "ccount"))?.textContent).toBe("2");
     expect(previews.at(-1)).toBe("sentence:50:94");
     const shown = h.nodes().find((node) => h.hasClass(node, "sl"));
     expect(shown ? h.textOf(shown) : "").toContain("Sentence 1 is right.");

@@ -19,6 +19,7 @@ class FakeElement {
   readOnly = false;
   disabled = false;
   isContentEditable = false;
+  height = 40;
 
   constructor(tagName = "DIV") { this.tagName = tagName; }
   getAttribute(name: string): string | null { return this.attributes[name] ?? null; }
@@ -29,7 +30,7 @@ class FakeElement {
     if (selector.includes("data-gloss") && this.attributes["data-gloss"] === "off") return this;
     return this.parentElement?.closest(selector) ?? null;
   }
-  getBoundingClientRect() { return { left: 30, top: 40, right: 300, bottom: 80, width: 270, height: 40 }; }
+  getBoundingClientRect() { return { left: 30, top: 40, right: 300, bottom: 80, width: 270, height: this.height }; }
   focus(): void { /* Focus is controlled by the test document. */ }
 }
 
@@ -37,7 +38,7 @@ class FakeInput extends FakeElement {
   value: string;
   selectionStart = 0;
   selectionEnd = 0;
-  constructor(value: string) { super("INPUT"); this.value = value; }
+  constructor(value: string, height = 40) { super("INPUT"); this.value = value; this.height = height; }
   setSelectionRange(start: number, end: number): void { this.selectionStart = start; this.selectionEnd = end; }
 }
 
@@ -271,8 +272,8 @@ function harness(options: {
     isEnabled(): boolean;
     unsupportedEditorOnPage(): string | null;
   };
-  const field = (value: string) => {
-    const element = new FakeInput(value);
+  const field = (value: string, height = 40) => {
+    const element = new FakeInput(value, height);
     element.parentElement = document.documentElement;
     document.activeElement = element;
     fire("focusin", element);
@@ -397,6 +398,19 @@ describe("active writing controller", () => {
     expect(h.ownUseMarks.at(-1)).toEqual([]);
     expect(input.value).toBe(text);
     expect(input.selectionStart).toBe(text.length);
+  });
+
+  it("never tracks a field shorter than the 38px minimum", async () => {
+    const h = harness();
+    const input = h.field("A short single-line field.", 28);
+    await h.flush();
+    h.change(input, "A short single-line field changed.");
+    await h.advance(2000);
+
+    expect(h.panel.field).toBeNull();
+    expect(h.panel.model).toBeNull();
+    expect(h.messages).toEqual([]);
+    expect(h.resizeObservers.every((observer) => observer.targets.size === 0)).toBe(true);
   });
 
   it("limits the first-typing reminder to long-form writing fields", async () => {

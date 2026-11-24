@@ -19,6 +19,9 @@
 
   const MAX_LOCAL_LENGTH = 6000;
   const MAX_SENTENCE_LENGTH = 6000;
+  // Fields shorter than this are never checked and get no badge, as in the
+  // reference product: single-line inputs have no room for the badge.
+  const MIN_FIELD_HEIGHT = 38;
   const OWN_USE_BATCH_SIZE = 50;
   const LOCAL_PAUSE_MS = 280;
   const DETECT_PAUSE_MS = 800;
@@ -266,6 +269,17 @@
     }
   }
 
+  // Short fields (single-line inputs) are never checked: no underlines,
+  // no badge, no model calls for them.
+  function fieldTallEnough(element) {
+    try {
+      const height = element?.getBoundingClientRect?.().height;
+      return typeof height === "number" && height >= MIN_FIELD_HEIGHT;
+    } catch {
+      return false;
+    }
+  }
+
   function fieldStillValid(state) {
     if (!enabled || document.hidden || !state || state.removed || state.fieldId === null || !state.element?.isConnected) return false;
     try {
@@ -274,7 +288,7 @@
         const style = getComputedStyle(element);
         if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return false;
       }
-      return F.resolve(state.element) === state.field;
+      return F.resolve(state.element) === state.field && fieldTallEnough(state.element);
     } catch {
       return false;
     }
@@ -300,6 +314,7 @@
     let field;
     try { field = F.resolve(target); } catch { field = null; }
     if (!field) return null;
+    if (!fieldTallEnough(field.element)) return null;
     const existing = fields.get(field.element);
     if (existing) return fieldStillValid(existing) ? existing : null;
     const snapshot = F.snapshot(field);
