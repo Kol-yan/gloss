@@ -386,18 +386,32 @@ pub fn hide_badge(app: &AppHandle) {
     }
 }
 
-/// Shows the badge at the bottom-right corner of the field at
-/// `(x, y, width, height)` in global points. The position is logical
-/// (points): Tauri maps it to the monitor's pixels, so mixed-DPI setups
-/// need no manual scale math. The window never takes focus.
+/// Shows the badge with the number of fixes at the bottom-right corner of
+/// the visible part of the field.
 pub fn show_badge(app: &AppHandle, fixes: usize) {
     let Some(window) = app.get_webview_window(BADGE) else { return };
     let _ = fixes;
-    if let Some(field) = crate::auto_check::runtime::last_field() {
-        log::info!("[gloss] as-you-type: badge at frame {:?}", field.frame);
-    }
-    if let Some(field) = crate::auto_check::runtime::last_field()
-        && let Some((x, y, width, height)) = field.frame
+    place_badge(app, &window);
+    let _ = window.show();
+}
+
+/// Shows the gray badge of a field whose text gloss cannot read; it says
+/// `No text available` on hover and does nothing else.
+#[cfg(target_os = "macos")]
+pub fn show_unavailable_badge(app: &AppHandle) {
+    use tauri::Emitter;
+    let Some(window) = app.get_webview_window(BADGE) else { return };
+    place_badge(app, &window);
+    let _ = app.emit_to(BADGE, "badge-unavailable", ());
+    let _ = window.show();
+}
+
+fn place_badge(app: &AppHandle, window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    let frame = crate::auto_check::runtime::badge_frame();
+    #[cfg(not(target_os = "macos"))]
+    let frame: Option<(f64, f64, f64, f64)> = None;
+    if let Some((x, y, width, height)) = frame
         && let Some(monitor) = app.monitor_from_point(x, y).ok().flatten()
     {
         let scale = monitor.scale_factor();
@@ -410,7 +424,6 @@ pub fn show_badge(app: &AppHandle, fixes: usize) {
         let top = (y + height - badge_h - BADGE_GAP).clamp(ay, (ay + ah - badge_h).max(ay));
         let _ = window.set_position(Position::Logical(LogicalPosition::new(left, top)));
     }
-    let _ = window.show();
 }
 
 fn position_near_pointer(app: &AppHandle) -> Option<PhysicalPosition<i32>> {

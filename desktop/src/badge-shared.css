@@ -5,6 +5,7 @@
   border-radius: 50%; cursor: pointer; color: #0d7a72; background: #fffdf9; border: 2px solid #0d7a72; }
 .gloss-badge.has-count { border-color: #b42318; }
 .gloss-badge.scanning { border-color: #8a9aa0; animation: gloss-badge-pulse 1.2s ease-in-out infinite; }
+.gloss-badge.unavailable { border-color: #8a9aa0; color: #8a9aa0; cursor: default; }
 @keyframes gloss-badge-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 .gloss-badge svg { display: block; }
 .gloss-badge .count { font-size: 13px; font-weight: 700; line-height: 1; color: #b42318; }

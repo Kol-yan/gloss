@@ -5,7 +5,13 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+pub mod events;
+#[cfg(target_os = "macos")]
 pub mod observer;
+#[cfg(target_os = "macos")]
+pub mod overlay;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::text_geometry;
 #[cfg(not(target_os = "macos"))]
 mod portable;
 
@@ -91,6 +97,11 @@ pub struct TextField {
     pub editable: bool,
     /// Placeholder for the platform to keep the element handle; opaque here.
     pub token: u64,
+    /// `Some(start)` when only the part of a long text around what is on
+    /// screen was read: `value` then begins at this UTF-16 offset of the
+    /// field's text. Such a value must never be written back as the whole
+    /// field.
+    pub slice: Option<usize>,
     /// Shared native ownership keeps cloned watcher and panel targets alive.
     #[cfg(target_os = "macos")]
     pub(crate) lease: Option<Arc<macos::FieldLease>>,

@@ -420,7 +420,7 @@ unsafe fn read_field(element: CFRetained<AXUIElement>) -> Option<TextField> {
             .map(|((x, y), (width, height))| (x, y, width, height));
         let editable = is_true(&element, "AXEditable") || value_is_settable(&element);
         let lease = register(element);
-        Some(TextField { value, selection, frame, editable, token: lease.token, lease: Some(lease) })
+        Some(TextField { value, selection, frame, editable, token: lease.token, slice: None, lease: Some(lease) })
     }
 }
 
@@ -478,6 +478,10 @@ unsafe fn ax_range_value(range: CFRange) -> Option<CFRetained<AXValue>> {
 /// Sets `AXValue` (or `AXSelectedText`) on the element to `text`, keeping
 /// the caret at the end. True when the app accepted it.
 unsafe fn write_field(field: &TextField, text: &str) -> bool {
+    // Part of a long text is never written back as the whole field.
+    if field.slice.is_some() {
+        return false;
+    }
     let Some(element) = element_for(field.token) else { return false };
     // Refuse a stale replacement before selecting or modifying any text.
     let current = unsafe { read_field(element.clone()) };
@@ -518,6 +522,348 @@ unsafe fn copy_attribute(element: &AXUIElement, name: &'static str) -> Option<CF
     let value = NonNull::new(value.cast_mut())?;
     // SAFETY: the Copy rule gives us ownership of the returned reference.
     Some(unsafe { CFRetained::from_raw(value) })
+}
+
+/// Reading a field's text and where its words are on screen, for the
+/// underline overlay. Every rectangle is in Accessibility screen points:
+/// origin at the top left of the main screen, y growing down.
+pub(crate) mod text_geometry {
+    use std::path::Path;
+
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+    use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
+    use objc2_core_foundation::{CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
+    use objc2_core_graphics::{CGDisplayBounds, CGGetActiveDisplayList, CGMainDisplayID};
+    use objc2_foundation::{NSBundle, NSString};
+    use std::ptr::NonNull;
+
+    use super::{ax_range, ax_range_value, copy_attribute, element_for, is_secure_field, is_true, register, text_subtree};
+    use crate::auto_check::underlines::{Rect, intersect};
+    use crate::platform::TextField;
+
+    /// Text up to this many UTF-16 units is read whole and marked.
+    pub const READ_LIMIT: usize = 20_000;
+    /// Longer text is read around its visible part, this much on each side.
+    pub const SLICE_MARGIN: usize = 2_000;
+    /// One app gets this long to answer before gloss moves on, so a hung app
+    /// cannot hang the reader.
+    const MESSAGING_TIMEOUT: f32 = 0.25;
+
+    /// What has keyboard focus in the frontmost app.
+    pub enum Focus {
+        Field(TextField),
+        /// A typing place whose text cannot be read.
+        Unreadable { frame: Option<Rect>, text_role: bool },
+        /// No element, a password field, or the app does not answer.
+        Nothing,
+    }
+
+    /// Where the focused field is on screen right now.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct FieldGeometry {
+        /// The field, its scroll area and its window intersected: the part
+        /// of the text a person can see.
+        pub visible: Option<Rect>,
+        /// `(location, length)` of the text on screen, when the app says.
+        pub visible_range: Option<(usize, usize)>,
+    }
+
+    /// Name, bundle, version and toolkit of a running app.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct AppIdentity {
+        pub name: String,
+        pub bundle: String,
+        pub version: String,
+        pub electron: bool,
+    }
+
+    /// Reads the focused element of the frontmost app.
+    pub fn read_focus() -> Focus {
+        // SAFETY: every AX call uses retained elements and checks its status.
+        unsafe {
+            let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else {
+                return Focus::Nothing;
+            };
+            let application = AXUIElement::new_application(frontmost.processIdentifier());
+            let _ = application.set_messaging_timeout(MESSAGING_TIMEOUT);
+            let Some(focused) = ["AXFocusedUIElement", "AXFocusedWindow"]
+                .iter()
+                .find_map(|name| copy_attribute(&application, name))
+                .and_then(|value| value.downcast::<AXUIElement>().ok())
+            else {
+                return Focus::Nothing;
+            };
+            read_element(text_subtree(focused))
+        }
+    }
+
+    unsafe fn read_element(element: CFRetained<AXUIElement>) -> Focus {
+        // SAFETY: the caller passes a retained element; attributes are checked.
+        unsafe {
+            let role = string_attribute(&element, "AXRole").unwrap_or_default();
+            let subrole = string_attribute(&element, "AXSubrole");
+            // Password fields are never read and never marked.
+            if is_secure_field(&role, subrole.as_deref()) {
+                return Focus::Nothing;
+            }
+            let frame = frame_of(&element);
+            let text_role =
+                matches!(role.as_str(), "AXTextArea" | "AXTextField" | "AXComboBox") || is_true(&element, "AXEditable");
+            let Some((value, slice)) = read_text(&element) else {
+                return Focus::Unreadable { frame, text_role };
+            };
+            let selection = copy_attribute(&element, "AXSelectedTextRange")
+                .and_then(|value| value.downcast::<AXValue>().ok())
+                .and_then(|value| ax_range(&value))
+                .map(|range| (range.location.max(0) as usize, range.length.max(0) as usize));
+            let editable = is_true(&element, "AXEditable") || super::value_is_settable(&element);
+            let lease = register(element);
+            Focus::Field(TextField {
+                value,
+                selection,
+                frame: frame.map(|rect| (rect.x, rect.y, rect.width, rect.height)),
+                editable,
+                token: lease.token,
+                slice,
+                lease: Some(lease),
+            })
+        }
+    }
+
+    /// The whole text up to `READ_LIMIT`; beyond it, the visible part with
+    /// `SLICE_MARGIN` on each side and the offset where it starts.
+    unsafe fn read_text(element: &AXUIElement) -> Option<(String, Option<usize>)> {
+        // SAFETY: attribute reads on a retained element.
+        unsafe {
+            let count = copy_attribute(element, "AXNumberOfCharacters")
+                .and_then(|value| value.downcast::<CFNumber>().ok())
+                .and_then(|number| number.as_i64())
+                .map(|count| count.max(0) as usize);
+            if let Some(count) = count
+                && count > READ_LIMIT
+                && let Some((start, length)) = visible_range_of(element)
+            {
+                let (from, to) = slice_bounds(start, length, count);
+                if let Some(text) = string_for_range(element, from, to - from) {
+                    return Some((text, Some(from)));
+                }
+            }
+            let value = copy_attribute(element, "AXValue")
+                .or_else(|| copy_attribute(element, "AXStringValue"))
+                .and_then(|value| value.downcast::<CFString>().ok())
+                .map(|value| value.to_string())?;
+            let units = value.encode_utf16().count();
+            if units <= READ_LIMIT {
+                return Some((value, None));
+            }
+            let (start, length) = visible_range_of(element).unwrap_or((0, 0));
+            let (from, to) = slice_bounds(start, length, units);
+            let (text, from) = utf16_slice(&value, from, to)?;
+            Some((text, Some(from)))
+        }
+    }
+
+    /// The UTF-16 bounds read around a visible range of a long text.
+    pub fn slice_bounds(start: usize, length: usize, total: usize) -> (usize, usize) {
+        let start = start.min(total);
+        let from = start.saturating_sub(SLICE_MARGIN);
+        let to = start.saturating_add(length).saturating_add(SLICE_MARGIN).min(total);
+        (from, to.min(from + READ_LIMIT).max(from))
+    }
+
+    /// The text between two UTF-16 offsets, moved inward so a surrogate pair
+    /// is never cut; returns the text and its real start.
+    pub fn utf16_slice(text: &str, from: usize, to: usize) -> Option<(String, usize)> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut from = from.min(units.len());
+        let mut to = to.min(units.len());
+        if from < to && (0xDC00..=0xDFFF).contains(&units[from]) {
+            from += 1;
+        }
+        if from < to && (0xD800..=0xDBFF).contains(&units[to - 1]) {
+            to -= 1;
+        }
+        if from > to {
+            return None;
+        }
+        String::from_utf16(&units[from..to]).ok().map(|text| (text, from))
+    }
+
+    /// Visible part and visible text range of the field.
+    pub fn geometry(field: &TextField) -> Option<FieldGeometry> {
+        let element = element_for(field.token)?;
+        // SAFETY: attribute reads on the retained element of this field.
+        unsafe {
+            let _ = element.set_messaging_timeout(MESSAGING_TIMEOUT);
+            let own = frame_of(&element);
+            // TextEdit's text area is as tall as the whole document; its
+            // scroll area is what is on screen.
+            let scroll = copy_attribute(&element, "AXParent")
+                .and_then(|value| value.downcast::<AXUIElement>().ok())
+                .filter(|parent| string_attribute(parent, "AXRole").as_deref() == Some("AXScrollArea"))
+                .and_then(|parent| frame_of(&parent));
+            let window = copy_attribute(&element, "AXWindow")
+                .and_then(|value| value.downcast::<AXUIElement>().ok())
+                .and_then(|window| frame_of(&window));
+            let mut visible = own;
+            for frame in [scroll, window].into_iter().flatten() {
+                visible = visible.and_then(|visible| intersect(visible, frame));
+            }
+            Some(FieldGeometry { visible, visible_range: visible_range_of(&element) })
+        }
+    }
+
+    /// `AXBoundsForRange` for one UTF-16 range of the field.
+    pub fn bounds_for_range(field: &TextField, start: usize, length: usize) -> Option<Rect> {
+        let element = element_for(field.token)?;
+        // SAFETY: the range value outlives the call; the answer is checked.
+        unsafe {
+            let range = ax_range_value(CFRange { location: start as isize, length: length as isize })?;
+            let value = parameterized(&element, "AXBoundsForRange", range.as_ref())?;
+            let value = value.downcast::<AXValue>().ok()?;
+            let mut rect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 0.0, height: 0.0 } };
+            value
+                .value(AXValueType::CGRect, NonNull::from(&mut rect).cast())
+                .then_some(Rect { x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height })
+        }
+    }
+
+    /// `AXLineForIndex`: the visual line that holds a UTF-16 index.
+    pub fn line_for_index(field: &TextField, index: usize) -> Option<usize> {
+        let element = element_for(field.token)?;
+        // SAFETY: the number outlives the call; the answer is checked.
+        unsafe {
+            let number = CFNumber::new_isize(index as isize);
+            let value = parameterized(&element, "AXLineForIndex", number.as_ref())?;
+            value.downcast::<CFNumber>().ok()?.as_i64().filter(|line| *line >= 0).map(|line| line as usize)
+        }
+    }
+
+    /// `AXRangeForLine`: the UTF-16 `(location, length)` of a visual line.
+    pub fn range_for_line(field: &TextField, line: usize) -> Option<(usize, usize)> {
+        let element = element_for(field.token)?;
+        // SAFETY: the number outlives the call; the answer is checked.
+        unsafe {
+            let number = CFNumber::new_isize(line as isize);
+            let value = parameterized(&element, "AXRangeForLine", number.as_ref())?;
+            let value = value.downcast::<AXValue>().ok()?;
+            let range = ax_range(&value)?;
+            Some((range.location.max(0) as usize, range.length.max(0) as usize))
+        }
+    }
+
+    /// Frames of all active screens, in the same coordinates as Accessibility.
+    pub fn screens() -> Vec<Rect> {
+        let mut ids = [0u32; 16];
+        let mut count = 0u32;
+        // SAFETY: both out pointers are valid for the given capacity.
+        let status = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+        if status.0 != 0 {
+            return Vec::new();
+        }
+        ids[..(count as usize).min(ids.len())]
+            .iter()
+            .map(|id| {
+                let bounds = CGDisplayBounds(*id);
+                Rect { x: bounds.origin.x, y: bounds.origin.y, width: bounds.size.width, height: bounds.size.height }
+            })
+            .collect()
+    }
+
+    /// Height of the main screen (the one with the menu bar), which turns
+    /// Accessibility coordinates into AppKit ones.
+    pub fn main_screen_height() -> f64 {
+        CGDisplayBounds(CGMainDisplayID()).size.height
+    }
+
+    /// The app behind a process: name, bundle id, version and whether it is
+    /// built on Electron.
+    pub fn app_identity(pid: i32) -> AppIdentity {
+        let Some(running) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
+            return AppIdentity::default();
+        };
+        let name = running.localizedName().map(|name| name.to_string()).unwrap_or_default();
+        let bundle = running.bundleIdentifier().map(|id| id.to_string()).unwrap_or_else(|| name.clone());
+        let path = running.bundleURL().and_then(|url| url.path()).map(|path| path.to_string());
+        let version = path
+            .as_deref()
+            .and_then(|path| NSBundle::bundleWithPath(&NSString::from_str(path)))
+            .and_then(|bundle| {
+                ["CFBundleShortVersionString", "CFBundleVersion"].iter().find_map(|key| {
+                    bundle
+                        .objectForInfoDictionaryKey(&NSString::from_str(key))
+                        .and_then(|value| value.downcast::<NSString>().ok())
+                        .map(|value| value.to_string())
+                        .filter(|value| !value.trim().is_empty())
+                })
+            })
+            .unwrap_or_default();
+        let electron = path
+            .as_deref()
+            .is_some_and(|path| Path::new(path).join("Contents/Frameworks/Electron Framework.framework").exists());
+        AppIdentity { name, bundle, version, electron }
+    }
+
+    /// Asks an Electron app to build its accessibility tree, the way its
+    /// documentation tells assistive apps to. True when the app accepted.
+    pub fn enable_manual_accessibility(pid: i32) -> bool {
+        // SAFETY: a boolean attribute on the application element.
+        unsafe {
+            let application = AXUIElement::new_application(pid);
+            let _ = application.set_messaging_timeout(MESSAGING_TIMEOUT);
+            application.set_attribute_value(&CFString::from_static_str("AXManualAccessibility"), CFBoolean::new(true))
+                == AXError::Success
+        }
+    }
+
+    unsafe fn visible_range_of(element: &AXUIElement) -> Option<(usize, usize)> {
+        // SAFETY: attribute read on a retained element.
+        unsafe {
+            copy_attribute(element, "AXVisibleCharacterRange")
+                .and_then(|value| value.downcast::<AXValue>().ok())
+                .and_then(|value| ax_range(&value))
+                .map(|range| (range.location.max(0) as usize, range.length.max(0) as usize))
+        }
+    }
+
+    unsafe fn string_for_range(element: &AXUIElement, start: usize, length: usize) -> Option<String> {
+        // SAFETY: the range value outlives the call; the answer is checked.
+        unsafe {
+            let range = ax_range_value(CFRange { location: start as isize, length: length as isize })?;
+            let value = parameterized(element, "AXStringForRange", range.as_ref())?;
+            value.downcast::<CFString>().ok().map(|text| text.to_string())
+        }
+    }
+
+    unsafe fn parameterized(element: &AXUIElement, name: &'static str, parameter: &CFType) -> Option<CFRetained<CFType>> {
+        let attribute = CFString::from_static_str(name);
+        let mut value: *const CFType = std::ptr::null();
+        // SAFETY: `value` is a valid out pointer; on success it holds a +1 reference.
+        let status = unsafe { element.copy_parameterized_attribute_value(&attribute, parameter, NonNull::from(&mut value)) };
+        if status != AXError::Success {
+            return None;
+        }
+        // SAFETY: the Copy rule hands over the returned reference.
+        Some(unsafe { CFRetained::from_raw(NonNull::new(value.cast_mut())?) })
+    }
+
+    unsafe fn string_attribute(element: &AXUIElement, name: &'static str) -> Option<String> {
+        // SAFETY: attribute read on a retained element.
+        unsafe { copy_attribute(element, name).and_then(|value| value.downcast::<CFString>().ok()).map(|value| value.to_string()) }
+    }
+
+    unsafe fn frame_of(element: &AXUIElement) -> Option<Rect> {
+        // SAFETY: attribute reads on a retained element.
+        unsafe {
+            let (x, y) = copy_attribute(element, "AXPosition")
+                .and_then(|value| value.downcast::<AXValue>().ok())
+                .and_then(|value| super::ax_point(&value))?;
+            let (width, height) = copy_attribute(element, "AXSize")
+                .and_then(|value| value.downcast::<AXValue>().ok())
+                .and_then(|value| super::ax_size(&value))?;
+            Some(Rect { x, y, width, height })
+        }
+    }
 }
 
 struct MacClipboard {
@@ -589,6 +935,26 @@ impl Clipboard for MacClipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_text_is_read_around_its_visible_part() {
+        use text_geometry::{READ_LIMIT, SLICE_MARGIN, slice_bounds};
+        assert_eq!(slice_bounds(30_000, 3_000, 50_000), (30_000 - SLICE_MARGIN, 33_000 + SLICE_MARGIN));
+        assert_eq!(slice_bounds(500, 3_000, 50_000), (0, 3_500 + SLICE_MARGIN), "the margin stops at the start");
+        assert_eq!(slice_bounds(48_000, 3_000, 50_000), (46_000, 50_000), "and at the end");
+        let (from, to) = slice_bounds(10_000, 40_000, 60_000);
+        assert_eq!(to - from, READ_LIMIT, "a huge visible part is still capped");
+    }
+
+    #[test]
+    fn a_slice_never_cuts_a_surrogate_pair() {
+        use text_geometry::utf16_slice;
+        let text = "a\u{1F600}b\u{1F600}c";
+        // Units: a, high, low, b, high, low, c.
+        assert_eq!(utf16_slice(text, 2, 5), Some(("b".to_owned(), 3)));
+        assert_eq!(utf16_slice(text, 0, 3), Some(("a\u{1F600}".to_owned(), 0)));
+        assert_eq!(utf16_slice(text, 3, 7), Some(("b\u{1F600}c".to_owned(), 3)));
+    }
 
     #[test]
     fn secure_field_never_calls_the_value_reader() {

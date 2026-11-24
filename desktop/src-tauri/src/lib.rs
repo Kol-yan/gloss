@@ -41,6 +41,14 @@ use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 use crate::engine::{EmbeddedEngine, EngineError, EngineOptions, EnginePaths};
+
+/// Debug harness: renders the underline overlay over a test text window into
+/// PNG files in `dir` (see `examples/overlay_harness.rs`).
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[doc(hidden)]
+pub fn render_overlay_harness(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    auto_check::harness::run(dir)
+}
 use crate::settings::SettingsStore;
 use crate::state::{AppState, lock};
 
