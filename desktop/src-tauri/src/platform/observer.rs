@@ -16,10 +16,32 @@ pub enum Notice {
     ValueChanged,
 }
 
+impl Notice {
+    /// The SDK notification value (`AXNotificationConstants.h`): the
+    /// `kAX…Notification` constants expand to these strings, without a
+    /// `Notification` suffix. Subscribing to the suffixed names silently
+    /// receives nothing.
+    pub fn notification_name(self) -> &'static str {
+        match self {
+            Notice::FocusChanged => "AXFocusedUIElementChanged",
+            Notice::ValueChanged => "AXValueChanged",
+        }
+    }
+
+    fn from_notification_name(name: &str) -> Option<Notice> {
+        match name {
+            "AXFocusedUIElementChanged" => Some(Notice::FocusChanged),
+            "AXValueChanged" => Some(Notice::ValueChanged),
+            _ => None,
+        }
+    }
+}
+
 /// One installed observer for one application process.
 pub struct Observation {
     observer: CFRetained<AXObserver>,
     run_loop_source: CFRetained<CFRunLoopSource>,
+    context: *mut std::ffi::c_void,
 }
 
 // The observer is only touched on the main thread where it was created.
@@ -39,19 +61,26 @@ pub fn observe(pid: i32, handler: impl Fn(Notice) + Send + 'static) -> Option<Ob
         return None;
     }
     let observer = unsafe { CFRetained::from_raw(NonNull::new(out)?) };
-    let focus = CFString::from_static_str("AXFocusedUIElementChangedNotification");
-    let value = CFString::from_static_str("AXValueChangedNotification");
     // SAFETY: the observer, element and notification strings outlive the calls;
-    // the refcon box is freed when the observation is booked.
+    // the refcon box is freed when the observation is dropped below.
     let run_loop_source = unsafe {
         let application = AXUIElement::new_application(pid);
-        let _ = observer.add_notification(&application, &focus, context);
-        let _ = observer.add_notification(&application, &value, context);
+        let focus = CFString::from_static_str(Notice::FocusChanged.notification_name());
+        let value = CFString::from_static_str(Notice::ValueChanged.notification_name());
+        if observer.add_notification(&application, &focus, context) != AXError::Success {
+            drop(Box::from_raw(context.cast::<Context>()));
+            return None;
+        }
+        if observer.add_notification(&application, &value, context) != AXError::Success {
+            let _ = observer.remove_notification(&application, &focus);
+            drop(Box::from_raw(context.cast::<Context>()));
+            return None;
+        }
         observer.run_loop_source()
     };
     let modes = unsafe { kCFRunLoopCommonModes };
     CFRunLoop::main()?.add_source(Some(&run_loop_source), modes);
-    Some(Observation { observer, run_loop_source })
+    Some(Observation { observer, run_loop_source, context })
 }
 
 impl Drop for Observation {
@@ -60,7 +89,8 @@ impl Drop for Observation {
         if let Some(run_loop) = CFRunLoop::main() {
             run_loop.remove_source(Some(&self.run_loop_source), modes);
         }
-        // The observer's refcon is freed with the context box by the caller.
+        // Free the callback context handed to the observer in `observe`.
+        drop(unsafe { Box::from_raw(self.context.cast::<Context>()) });
         let _ = self.observer.clone();
     }
 }
@@ -82,10 +112,33 @@ extern "C-unwind" fn callback(
     let context = unsafe { &*(refcon.cast::<Context>()) };
     // SAFETY: the notification name is a live string for the call.
     let name = unsafe { notification.as_ref() }.to_string();
-    let notice = match name.as_str() {
-        "AXFocusedUIElementChanged" => Notice::FocusChanged,
-        "AXValueChanged" => Notice::ValueChanged,
-        _ => return,
+    let Some(notice) = Notice::from_notification_name(name.as_str()) else {
+        return;
     };
     (context.handler)(notice);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Notice;
+
+    #[test]
+    fn subscriptions_use_the_sdk_notification_names() {
+        assert_eq!(Notice::FocusChanged.notification_name(), "AXFocusedUIElementChanged");
+        assert_eq!(Notice::ValueChanged.notification_name(), "AXValueChanged");
+        assert_eq!(
+            Notice::from_notification_name("AXFocusedUIElementChanged"),
+            Some(Notice::FocusChanged)
+        );
+        assert_eq!(
+            Notice::from_notification_name("AXValueChanged"),
+            Some(Notice::ValueChanged)
+        );
+        // The suffixed names the observer used before never arrive.
+        assert_eq!(
+            Notice::from_notification_name("AXFocusedUIElementChangedNotification"),
+            None
+        );
+        assert_eq!(Notice::from_notification_name("AXValueChangedNotification"), None);
+    }
 }
