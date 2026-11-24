@@ -63,6 +63,66 @@ pub fn key_event_is_modifier_chord(target_down: bool, keycode: u16) -> bool {
     target_down && !MODIFIER_KEYCODES.contains(&keycode)
 }
 
+const CAPS_LOCK_KEYCODE: u16 = 57;
+
+/// Device-dependent bits (IOKit `NX_DEVICE*KEYMASK`) that macOS puts into the
+/// modifier flags of every keyboard event. They tell the left and right keys
+/// apart from the event itself. Reading the system-wide key state instead
+/// needs Input Monitoring, which gloss does not ask for, and returned "up" for
+/// every press, so the right-side dictation key never started.
+const DEVICE_MASK_ALL: u64 = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x2000;
+
+fn device_mask(keycode: u16) -> Option<u64> {
+    match keycode {
+        54 => Some(0x10),   // right Command
+        55 => Some(0x08),   // left Command
+        56 => Some(0x02),   // left Shift
+        58 => Some(0x20),   // left Option
+        59 => Some(0x01),   // left Control
+        60 => Some(0x04),   // right Shift
+        61 => Some(0x40),   // right Option
+        62 => Some(0x2000), // right Control
+        _ => None,
+    }
+}
+
+/// The device-independent flag of the modifier family a key belongs to.
+fn family_mask(keycode: u16) -> u64 {
+    match keycode {
+        54 | 55 => 1 << 20, // Command
+        56 | 60 => 1 << 17, // Shift
+        58 | 61 => 1 << 19, // Option
+        59 | 62 => 1 << 18, // Control
+        57 => 1 << 16,      // Caps Lock
+        63 => 1 << 23,      // Function
+        _ => 0,
+    }
+}
+
+/// Whether `keycode` is held according to an event's raw modifier flags.
+/// Some virtual keyboards and remote sessions send no device bits; then the
+/// family flag is the best answer the event can give.
+pub fn modifier_down(keycode: u16, flags: u64) -> bool {
+    match device_mask(keycode) {
+        Some(mask) if flags & DEVICE_MASK_ALL != 0 => flags & mask != 0,
+        _ => flags & family_mask(keycode) != 0,
+    }
+}
+
+/// Whether a modifier other than the target is held. Caps Lock is a toggle,
+/// not a held key, so it never turns a press into a chord. Without device
+/// bits the target's own family flag cannot tell the two sides apart, so that
+/// family is left out rather than reported as a second key.
+pub fn other_modifier_down(target: u16, flags: u64) -> bool {
+    let has_device_bits = flags & DEVICE_MASK_ALL != 0;
+    MODIFIER_KEYCODES
+        .iter()
+        .copied()
+        .filter(|&keycode| keycode != target && keycode != CAPS_LOCK_KEYCODE)
+        .filter(|&keycode| has_device_bits || family_mask(keycode) != family_mask(target))
+        .any(|keycode| modifier_down(keycode, flags))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MonitorState {
@@ -175,7 +235,6 @@ mod macos {
         NSEvent, NSEventMask, NSEventType, NSWorkspace, NSWorkspaceDidWakeNotification,
         NSWorkspaceWillSleepNotification,
     };
-    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
     use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol};
     use tauri::{AppHandle, Manager};
 
@@ -336,12 +395,9 @@ mod macos {
                     super::dictation::cancel(app);
                     return;
                 }
-                if super::target().is_some_and(|target| {
-                    key_event_is_modifier_chord(
-                        CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, target),
-                        keycode,
-                    )
-                }) && !own_window_focused(app)
+                if super::target().is_some()
+                    && key_event_is_modifier_chord(super::target_down(), keycode)
+                    && !own_window_focused(app)
                 {
                     super::dictation::on_chord(app);
                 }
@@ -357,17 +413,16 @@ mod macos {
         if !MODIFIER_KEYCODES.contains(&keycode) {
             return;
         }
-        let key_down = CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, keycode);
-        let other_down = target.is_some_and(|target| {
-            MODIFIER_KEYCODES
-                .iter()
-                .copied()
-                .filter(|candidate| *candidate != target)
-                .any(|candidate| CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, candidate))
-        });
+        // The event carries its own modifier state; see `DEVICE_MASK_ALL`.
+        let flags = event.modifierFlags().0 as u64;
+        let key_down = super::modifier_down(keycode, flags);
+        let other_down = target.is_some_and(|target| super::other_modifier_down(target, flags));
         let (transition, next_down) =
             modifier_transition(target, keycode, key_down, other_down, super::target_down());
         super::set_target_down(next_down);
+        if target == Some(keycode) {
+            log::info!("[gloss] dictation key event: down {key_down}, flags {flags:#x}, {transition:?}");
+        }
         let own_window = own_window_focused(app);
         if matches!(transition, Transition::Pressed) {
             log::info!("[gloss] dictation key pressed: target keycode {target:?}");
@@ -458,6 +513,52 @@ mod tests {
             modifier_transition(Some(RIGHT_COMMAND_KEYCODE), RIGHT_COMMAND_KEYCODE, false, true, right_down);
         assert_eq!(release, Transition::Released, "release of right Command is seen while left Command remains held");
         assert!(!right_down);
+    }
+
+    // Raw flags as macOS reports them: family flag, device bit, and the
+    // non-coalesced bit 0x100 that most events carry.
+    const RIGHT_CONTROL_HELD: u64 = (1 << 18) | 0x2000 | 0x100;
+    const LEFT_CONTROL_HELD: u64 = (1 << 18) | 0x01 | 0x100;
+    const NOTHING_HELD: u64 = 0x100;
+
+    #[test]
+    fn right_control_press_and_release_come_from_the_event_flags() {
+        assert!(modifier_down(RIGHT_CONTROL_KEYCODE, RIGHT_CONTROL_HELD));
+        assert!(!other_modifier_down(RIGHT_CONTROL_KEYCODE, RIGHT_CONTROL_HELD));
+        let (press, down) = modifier_transition(Some(RIGHT_CONTROL_KEYCODE), RIGHT_CONTROL_KEYCODE, true, false, false);
+        assert_eq!(press, Transition::Pressed);
+        assert!(!modifier_down(RIGHT_CONTROL_KEYCODE, NOTHING_HELD));
+        let (release, _) = modifier_transition(Some(RIGHT_CONTROL_KEYCODE), RIGHT_CONTROL_KEYCODE, false, false, down);
+        assert_eq!(release, Transition::Released);
+    }
+
+    #[test]
+    fn left_control_does_not_pass_for_right_control() {
+        assert!(!modifier_down(RIGHT_CONTROL_KEYCODE, LEFT_CONTROL_HELD));
+        assert!(modifier_down(59, LEFT_CONTROL_HELD));
+        assert!(other_modifier_down(RIGHT_CONTROL_KEYCODE, LEFT_CONTROL_HELD | 0x2000));
+    }
+
+    #[test]
+    fn caps_lock_on_does_not_turn_a_press_into_a_chord() {
+        let caps_lock_on = RIGHT_CONTROL_HELD | (1 << 16);
+        assert!(!other_modifier_down(RIGHT_CONTROL_KEYCODE, caps_lock_on));
+    }
+
+    #[test]
+    fn events_without_device_bits_fall_back_to_the_family_flag() {
+        let family_only = (1 << 18) | 0x100;
+        assert!(modifier_down(RIGHT_CONTROL_KEYCODE, family_only));
+        assert!(!other_modifier_down(RIGHT_CONTROL_KEYCODE, family_only), "the target's own family is not a second key");
+        assert!(other_modifier_down(RIGHT_CONTROL_KEYCODE, family_only | (1 << 17)), "Shift held is a chord");
+    }
+
+    #[test]
+    fn right_command_and_option_use_their_own_device_bits() {
+        assert!(modifier_down(RIGHT_COMMAND_KEYCODE, (1 << 20) | 0x10));
+        assert!(!modifier_down(RIGHT_COMMAND_KEYCODE, (1 << 20) | 0x08));
+        assert!(modifier_down(RIGHT_OPTION_KEYCODE, (1 << 19) | 0x40));
+        assert!(!modifier_down(RIGHT_OPTION_KEYCODE, (1 << 19) | 0x20));
     }
 
     #[test]
