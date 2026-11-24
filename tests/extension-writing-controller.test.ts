@@ -494,7 +494,12 @@ describe("active writing controller", () => {
     await h.advance(800);
     const detect = h.messages.find((message) => message.type === "detect");
     expect(detect?.sentences.map((sentence: Message) => sentence.text)).toEqual(["Second sentence changed."]);
-    expect(h.messages.some((message) => message.type === "analyze")).toBe(false);
+    // A likely correction is proofread on its own while the panel stays closed.
+    const analyzed = h.messages.find((message) => message.type === "analyze");
+    expect(analyzed?.text).toBe("Second sentence changed.");
+    expect(h.panel.open).toBe(false);
+    await h.advance(16);
+    expect(h.panel.model?.counts?.ai).toBe(1);
   });
 
   it("bounds local checks to 6,000 characters and reports local failure without cloud fallback", async () => {
@@ -712,17 +717,20 @@ describe("active writing controller", () => {
     await h.flush();
     h.change(input, "First sentence changed. Second sentence changed.");
     await h.advance(800);
+    // The first flagged sentence is proofread on its own; the panel stays closed.
+    expect(h.panel.open).toBe(false);
+    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(1);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
-    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(1);
+    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(2);
     h.panel.close();
     firstAnalysis.resolve({
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
       textHash: "hash", contextToken: "token", suggestions: [],
     });
     await h.flush();
-    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(1);
+    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(2);
   });
 
   it("checks identity again before applying cached AI help and never accepts a rejected apply", async () => {

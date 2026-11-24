@@ -26,6 +26,10 @@
   const LOCAL_PAUSE_MS = 280;
   const DETECT_PAUSE_MS = 800;
   const MAX_REMOTE_SENTENCES = 8;
+  // A flagged sentence is proofread on its own, without opening the panel:
+  // only a likely correction starts the request, the same way the reference
+  // product underlines a mistake as soon as it is typed.
+  const PREFETCH_MIN_CORRECTION = 0.5;
   const MAX_LEARNING_SUGGESTIONS = 2;
   // How much text on each side of a finding Fix all re-checks before it applies the finding.
   const FIX_ALL_FRAGMENT_CHARS = 200;
@@ -387,6 +391,7 @@
     state.detectorUnsubscribe = state.detector.subscribe(() => {
       requestRender();
       if (state.activeTab === "ai") requestAnalysisQueue(state);
+      else maybePrefetch(state);
     });
   }
 
@@ -1066,8 +1071,33 @@
     queueAnalyze(state);
   }
 
+  // The next flagged sentence worth a proofread on its own: a likely
+  // correction that no analysis has looked at yet. Runs with the panel
+  // closed, so typing alone reaches the sentence check and the badge.
+  function prefetchCandidate(state) {
+    if (!identity || !fieldStillValid(state)) return null;
+    try {
+      return flagsFor(state).find((flag) => flag.scores.correction >= PREFETCH_MIN_CORRECTION
+        && !["pending", "ready", "failed"].includes(state.analysisStatus.get(analysisKey(flag)))) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function maybePrefetch(state) {
+    if (state.prefetchRunning || !identity || !fieldStillValid(state)) return;
+    const next = prefetchCandidate(state);
+    if (!next) return;
+    state.prefetchRunning = true;
+    void analyze(state, next, { prefetch: true }).finally(() => {
+      state.prefetchRunning = false;
+      if (prefetchCandidate(state)) maybePrefetch(state);
+    });
+  }
+
   async function analyze(state, flag, options = {}) {
-    if (!isAIViewActive(state) || !identity || !flag
+    const prefetch = options.prefetch === true;
+    if ((!prefetch && !isAIViewActive(state)) || !identity || !flag
       || !eligibleSentences(state).some((sentence) => sentence.text === flag.text)) return;
     const expected = { learnerId: identity.learnerId, origin: identity.origin };
     const expectedKey = identityKey(expected);
@@ -1529,7 +1559,7 @@
     if (applyCard && !applyCard.state.marks.some((mark) => applyCard.suggestion.sentenceGroup
       ? applyCard.suggestion.memberIds.includes(mark.suggestion.id)
       : mark.suggestion.id === applyCard.suggestion.id)) closeCard();
-    if (active && panel.isOpen()) updatePanel(active);
+    if (active) updatePanel(active);
     panel.position?.();
   }
 
