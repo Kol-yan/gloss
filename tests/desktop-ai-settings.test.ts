@@ -250,22 +250,35 @@ describe("AI pages of the settings window", () => {
     expect(settings).toMatch(/notes\[provider\] = "Key works"/);
   });
 
-  it("keeps today's settings in General and Shortcuts under a five-item sidebar", () => {
+  it("keeps today's settings in General and Shortcuts under a six-item sidebar with a Block list", () => {
     const html = readFileSync("desktop/settings.html", "utf8");
     const labels = [...html.matchAll(/data-nav="(\w+)">[\s\S]*?<\/svg>([^<]+)</g)].map((match) => match[2]);
-    expect(labels).toEqual(["General", "Shortcuts", "Models", "Providers", "Usage"]);
+    expect(labels).toEqual(["General", "Shortcuts", "Models", "Providers", "Usage", "Block list"]);
     const [, general = "", rest = ""] = html.split(/<main data-page="general">|<main data-page="shortcuts" hidden>/);
     const shortcuts = rest.split('<div id="ai-root"')[0]!;
     for (const id of [
-      "check-as-you-type", "disabled-programs-heading", "disabled-programs", "disabled-programs-error",
+      "check-as-you-type",
       "accessibility", "microphone", "status", "advanced", "server", "open-editor", "version",
     ]) {
       expect(general).toContain(`id="${id}"`);
     }
+    // The old "Where gloss is off" group is gone from General: the Block list
+    // page owns it, with browsers covered silently (no browser names shown).
+    for (const id of ["disabled-programs", "disabled-programs-error"]) {
+      expect(general).not.toContain(`id="${id}"`);
+    }
+    expect(html).not.toContain("Where gloss is off");
+    const [, blocklist = ""] = html.split('<main data-page="blocklist" hidden>');
+    expect(blocklist).toContain("Block list");
+    expect(blocklist).toContain("Blocked by you:");
+    for (const id of ["disabled-programs", "disabled-programs-error"]) {
+      expect(blocklist).toContain(`id="${id}"`);
+    }
+    expect(blocklist).not.toContain("Add a program");
     expect(general).toContain('id="server" type="text" inputmode="url" autocomplete="off" spellcheck="false" readonly');
     expect(general).toContain("copy this address into its server settings");
-    expect(general.indexOf('id="check-as-you-type"')).toBeLessThan(general.indexOf('id="disabled-programs-heading"'));
-    expect(general.indexOf('id="disabled-programs-heading"')).toBeLessThan(general.indexOf('id="permissions-heading"'));
+    expect(general.indexOf('id="check-as-you-type"')).toBeLessThan(general.indexOf('id="permissions-heading"'));
+    expect(blocklist.indexOf("Blocked by you:")).toBeLessThan(blocklist.indexOf('id="disabled-programs"'));
     for (const id of ["dictation-shortcut", "dictation-key", "dictation-max-duration", "check-key", "reset-shortcuts", "shortcut-error", "key-live"]) {
       expect(shortcuts).toContain(`id="${id}"`);
     }

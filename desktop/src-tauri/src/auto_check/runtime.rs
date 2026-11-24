@@ -134,7 +134,15 @@ fn focus_changed(app: &AppHandle) -> bool {
         return false;
     }
     let app_name = state.platform.app_name(frontmost).unwrap_or_default();
-    if super::read_if_enabled(&app_name, &state.settings().disabled_programs, || ()).is_none() {
+    // The menu bar menu and the settings Block list show this app.
+    if !app_name.trim().is_empty() {
+        let changed = crate::state::lock(&state.current_program).clone() != Some(app_name.clone());
+        *crate::state::lock(&state.current_program) = Some(app_name.clone());
+        if changed {
+            crate::tray::refresh(app);
+        }
+    }
+    if super::read_if_enabled(&app_name, &state.settings(), || ()).is_none() {
         clear_watched_field(app);
         log::info!("[gloss] as-you-type: skipped switched-off program {app_name:?}");
         return false;
@@ -186,7 +194,7 @@ fn focus_changed(app: &AppHandle) -> bool {
             &previous,
             &field.value,
             &app_name,
-            &state.settings().disabled_programs,
+            &state.settings(),
         );
     }
     for action in actions {
@@ -228,7 +236,7 @@ fn watch_typing(app: &AppHandle) {
     }
     let app_name = state.platform.app_name(frontmost).unwrap_or_default();
     let settings = state.settings();
-    if crate::settings::program_is_disabled(&app_name, &settings.disabled_programs) {
+    if crate::settings::checking_suppressed(&app_name, &settings) {
         clear_watched_field(app);
         return;
     }
@@ -253,7 +261,7 @@ fn watch_typing(app: &AppHandle) {
             &previous,
             &field.value,
             &app_name,
-            &settings.disabled_programs,
+            &settings,
         );
     }
     for action in actions {
@@ -308,7 +316,7 @@ fn check(app: &AppHandle) {
     // Read only the currently focused app. A stale retained field must not
     // make a password field or a new app look like the previous target.
     let Some(field) =
-        super::read_if_enabled(&app_name, &state.settings().disabled_programs, || state.platform.focused_text_field())
+        super::read_if_enabled(&app_name, &state.settings(), || state.platform.focused_text_field())
             .flatten()
     else {
         clear_watched_field(app);

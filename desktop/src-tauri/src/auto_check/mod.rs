@@ -169,9 +169,11 @@ pub fn request_ai_if_panel_opened<T>(panel_opened: bool, request: impl FnOnce() 
     panel_opened.then(request)
 }
 
-/// Keeps Accessibility from reading a field in a switched-off program.
-pub fn read_if_enabled<T>(name: &str, disabled: &[String], read: impl FnOnce() -> T) -> Option<T> {
-    if crate::settings::program_is_disabled(name, disabled) { None } else { Some(read()) }
+/// Keeps Accessibility from reading a field where checks stay off: a program
+/// the person switched off, a one-hour snooze, or a browser the extension
+/// covers without appearing on the Block list.
+pub fn read_if_enabled<T>(name: &str, settings: &crate::settings::Settings, read: impl FnOnce() -> T) -> Option<T> {
+    if crate::settings::checking_suppressed(name, settings) { None } else { Some(read()) }
 }
 
 #[cfg(test)]
@@ -193,13 +195,17 @@ mod tests {
     fn switched_off_program_is_skipped_before_the_field_is_read() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let called = AtomicBool::new(false);
-        let disabled = crate::settings::Settings::default().disabled_programs;
-        let field = read_if_enabled("Google Chrome", &disabled, || {
+        let mut settings = crate::settings::Settings::default();
+        settings.disabled_programs = vec!["TextEdit".into()];
+        let field = read_if_enabled("TextEdit", &settings, || {
             called.store(true, Ordering::SeqCst);
             "field"
         });
         assert_eq!(field, None);
         assert!(!called.load(Ordering::SeqCst));
+        // Extension browsers never reach the reader, without a Block list row.
+        let field = read_if_enabled("Google Chrome", &crate::settings::Settings::default(), || "field");
+        assert_eq!(field, None);
         assert!(crate::settings::is_extension_browser("Google Chrome"));
     }
 

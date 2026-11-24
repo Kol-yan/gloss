@@ -1,9 +1,11 @@
 //! Settings the learner can change, stored as JSON in the app's config folder.
 //! Credentials never go here; see `credentials.rs`.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
@@ -38,7 +40,9 @@ pub const EXTENSION_BROWSER_NAMES: &[&str] = &[
     "Opera GX",
     "Arc",
 ];
-pub const DEFAULT_DISABLED_PROGRAMS: &[&str] = EXTENSION_BROWSER_NAMES;
+pub const DEFAULT_DISABLED_PROGRAMS: &[&str] = &[];
+/// How long "Turn off in <app> for 1 hour" lasts, in seconds.
+pub const SNOOZE_SECONDS: u64 = 3600;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -59,6 +63,11 @@ pub struct Settings {
     /// Display names of programs where automatic checks stay off.
     #[serde(default = "default_disabled_programs")]
     pub disabled_programs: Vec<String>,
+    /// Display name to epoch seconds: programs switched off for one hour.
+    /// An entry counts only while it lies in the future; expired entries are
+    /// dropped when settings load or save.
+    #[serde(default)]
+    pub disabled_until: HashMap<String, u64>,
 }
 
 fn default_true() -> bool {
@@ -94,6 +103,7 @@ impl Default for Settings {
             dictation_max_duration_minutes: DEFAULT_DICTATION_MAX_DURATION_MINUTES,
             check_as_you_type: true,
             disabled_programs: default_disabled_programs(),
+            disabled_until: Default::default(),
         }
     }
 }
@@ -176,6 +186,16 @@ impl SettingsStore {
             settings.dictation_max_duration_minutes = DEFAULT_DICTATION_MAX_DURATION_MINUTES;
         }
         settings.disabled_programs = normalize_program_names(settings.disabled_programs);
+        // The extension owns its browsers: an old file may still list the
+        // browsers the Mac build used to show, and the person never sees them.
+        // Apps the person turned off themselves stay on the Block list.
+        let browsers_dropped =
+            settings.disabled_programs.iter().filter(|name| is_extension_browser(name)).count();
+        if browsers_dropped > 0 {
+            settings.disabled_programs.retain(|name| !is_extension_browser(name));
+            log::info!("[gloss] settings migrated: dropped {browsers_dropped} extension browsers");
+        }
+        prune_disabled_until(&mut settings.disabled_until);
         // The old cross-platform default was only a fallback on macOS; the
         // current native default is Right Command. Preserve other custom keys.
         if cfg!(target_os = "macos") && settings.dictation_shortcut == "Control+Alt+D" {
@@ -194,10 +214,11 @@ impl SettingsStore {
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir)?;
         }
+        let mut persisted = settings.clone();
+        prune_disabled_until(&mut persisted.disabled_until);
         let tmp = self.path.with_extension("json.tmp");
         {
             let mut file = fs::File::create(&tmp)?;
-            let mut persisted = settings.clone();
             persisted.server_url = DEFAULT_SERVER_URL.to_owned();
             file.write_all(&serde_json::to_vec_pretty(&persisted)?)?;
             file.sync_all()?;
@@ -225,6 +246,40 @@ pub fn program_is_disabled(name: &str, disabled: &[String]) -> bool {
 
 pub fn is_extension_browser(name: &str) -> bool {
     EXTENSION_BROWSER_NAMES.iter().any(|browser| browser.eq_ignore_ascii_case(name.trim()))
+}
+
+/// Seconds since the Unix epoch; used for one-hour snoozes.
+pub fn now_epoch() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|age| age.as_secs()).unwrap_or(0)
+}
+
+/// Drops one-hour snoozes that already ended.
+pub fn prune_disabled_until(until: &mut HashMap<String, u64>) {
+    let now = now_epoch();
+    until.retain(|_, expires| *expires > now);
+}
+
+/// Whether the snooze map switches `name` off at `now` (epoch seconds).
+pub fn snoozed_at(name: &str, until: &HashMap<String, u64>, now: u64) -> bool {
+    let wanted = name.trim();
+    if wanted.is_empty() {
+        return false;
+    }
+    until.iter().any(|(program, expires)| *expires > now && program.trim().eq_ignore_ascii_case(wanted))
+}
+
+/// Whether automatic checks stay off in `name`: the person turned it off,
+/// snoozed it for an hour, or the browser extension covers it there.
+pub fn checking_suppressed(name: &str, settings: &Settings) -> bool {
+    checking_suppressed_at(name, settings, now_epoch())
+}
+
+pub fn checking_suppressed_at(name: &str, settings: &Settings, now: u64) -> bool {
+    let wanted = name.trim();
+    if wanted.is_empty() {
+        return false;
+    }
+    is_extension_browser(wanted) || program_is_disabled(wanted, &settings.disabled_programs) || snoozed_at(wanted, &settings.disabled_until, now)
 }
 
 #[cfg(test)]
@@ -326,6 +381,7 @@ mod tests {
             dictation_max_duration_minutes: DEFAULT_DICTATION_MAX_DURATION_MINUTES,
             check_as_you_type: true,
             disabled_programs: vec!["Notes".into()],
+            disabled_until: Default::default(),
         };
         store.save(&custom).unwrap();
         let persisted = store.load();
@@ -346,5 +402,49 @@ mod tests {
         assert!(!program_is_disabled("Safari", &names));
         assert!(is_extension_browser("Google Chrome"));
         assert!(!is_extension_browser("Firefox"));
+    }
+
+    #[test]
+    fn block_list_starts_empty_and_suppression_covers_snoozes_and_browsers() {
+        assert!(Settings::default().disabled_programs.is_empty());
+        assert!(Settings::default().disabled_until.is_empty());
+        let mut settings = Settings::default();
+        settings.disabled_programs = vec!["TextEdit".into()];
+        assert!(checking_suppressed_at("textedit", &settings, 1_000));
+        assert!(!checking_suppressed_at("Notes", &settings, 1_000));
+        // Extension browsers stay off without appearing on the Block list.
+        assert!(checking_suppressed_at("Google Chrome", &settings, 1_000));
+        assert!(!settings.disabled_programs.iter().any(|name| is_extension_browser(name)));
+        // A one-hour snooze switches the app off, then expires by itself.
+        settings.disabled_until.insert("Notes".into(), 1_000 + SNOOZE_SECONDS);
+        assert!(checking_suppressed_at("Notes", &settings, 1_000));
+        assert!(snoozed_at("NOTES", &settings.disabled_until, 1_000 + SNOOZE_SECONDS - 1));
+        assert!(!checking_suppressed_at("Notes", &settings, 1_000 + SNOOZE_SECONDS));
+        assert!(!checking_suppressed_at("Notes", &settings, 1_000 + SNOOZE_SECONDS + 1));
+        assert!(!checking_suppressed_at("", &settings, 1_000));
+    }
+
+    #[test]
+    fn saved_browsers_migrate_silently_while_kept_apps_stay() {
+        let dir = std::env::temp_dir().join(format!("gloss-migrate-{}", uuid::Uuid::new_v4()));
+        let store = SettingsStore::new(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("settings.json"),
+            br#"{"disabledPrograms":["Google Chrome","Arc","TextEdit","My Notes"],"disabledUntil":{"Notes":1}}"#,
+        )
+        .unwrap();
+        let migrated = store.load();
+        assert_eq!(migrated.disabled_programs, vec!["TextEdit", "My Notes"]);
+        // The long-expired snooze is dropped on load.
+        assert!(migrated.disabled_until.is_empty());
+        // Saving keeps the person's apps and drops expired snoozes.
+        store.save(&migrated).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("settings.json")).unwrap()).unwrap();
+        let programs: Vec<&str> =
+            saved["disabledPrograms"].as_array().unwrap().iter().filter_map(|name| name.as_str()).collect();
+        assert_eq!(programs, vec!["TextEdit", "My Notes"]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
