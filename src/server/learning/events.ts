@@ -149,11 +149,29 @@ const envelopeSchema = z.object({
   replayable: z.boolean(),
 }).strict();
 
-export const learningJournalFileSchema = z.object({
+const learningJournalV1Schema = z.object({
   formatVersion: z.literal(1),
   exportedAt: z.string().refine((value) => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value),
   events: z.array(envelopeSchema).max(50_000),
 }).strict();
+
+const learningJournalIdentitySchema = z.object({
+  wordId: textId,
+  text: z.string().min(1).max(500),
+  normalized: z.string().min(1).max(500),
+}).strict();
+
+const learningJournalV2Schema = z.object({
+  formatVersion: z.literal(2),
+  exportedAt: z.string().refine((value) => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value),
+  identities: z.array(learningJournalIdentitySchema).max(50_000),
+  events: z.array(envelopeSchema).max(50_000),
+}).strict();
+
+export const learningJournalFileSchema = z.discriminatedUnion("formatVersion", [
+  learningJournalV1Schema,
+  learningJournalV2Schema,
+]);
 
 export type LearningJournalFile = z.infer<typeof learningJournalFileSchema>;
 
@@ -286,9 +304,27 @@ export function exportLearningJournal(db: DatabaseSync, learnerId: string, expor
   if (!learnerId) throw new TypeError("exportLearningJournal requires a learner id");
   const parsedAt = new Date(exportedAt);
   if (!Number.isFinite(parsedAt.getTime())) throw new TypeError("Invalid export time");
+  const identitiesById = new Map<string, { wordId: string; text: string; normalized: string }>();
+  const identityRows = db.prepare("SELECT word_id, text, normalized FROM learning_word_identity WHERE learner_id = ?")
+    .all(learnerId) as unknown as { word_id: string; text: string; normalized: string }[];
+  const progressRows = db.prepare("SELECT expression_id AS word_id, text, normalized FROM word_progress WHERE learner_id = ?")
+    .all(learnerId) as unknown as { word_id: string; text: string; normalized: string }[];
+  const expressionRows = db.prepare("SELECT id AS word_id, text FROM expressions WHERE learner_id = ?")
+    .all(learnerId) as unknown as { word_id: string; text: string }[];
+  for (const row of identityRows) {
+    identitiesById.set(row.word_id, { wordId: row.word_id, text: row.text, normalized: row.normalized });
+  }
+  for (const row of progressRows) {
+    identitiesById.set(row.word_id, { wordId: row.word_id, text: row.text, normalized: row.normalized });
+  }
+  for (const row of expressionRows) {
+    identitiesById.set(row.word_id, { wordId: row.word_id, text: row.text, normalized: normalizeWord(row.text) });
+  }
+  const identities = [...identitiesById.values()].sort((a, b) => a.wordId.localeCompare(b.wordId));
   const file = learningJournalFileSchema.parse({
-    formatVersion: 1,
+    formatVersion: 2,
     exportedAt: parsedAt.toISOString(),
+    identities,
     events: listLearningEvents(db, learnerId),
   });
   if (Buffer.byteLength(`${JSON.stringify(file, null, 2)}\n`, "utf8") > MAX_LEARNING_JOURNAL_BYTES) {
@@ -305,6 +341,26 @@ export function importLearningJournal(
   if (!learnerId) throw new TypeError("importLearningJournal requires a learner id");
   const file = learningJournalFileSchema.parse(input);
   const incoming = file.events.map(parseLearningEvent);
+  if (file.formatVersion === 1) {
+    const knownWords = db.prepare(`SELECT word_id FROM learning_word_identity WHERE learner_id = ?
+      UNION
+      SELECT expression_id AS word_id FROM word_progress WHERE learner_id = ?
+      UNION
+      SELECT id AS word_id FROM expressions WHERE learner_id = ?`).all(learnerId, learnerId, learnerId) as
+      unknown as { word_id: string }[];
+    const knownWordIds = new Set(knownWords.map((word) => word.word_id));
+    if (incoming.some((event) => event.wordId !== null && !knownWordIds.has(event.wordId))) {
+      throw new TypeError("This learning journal does not contain word identities");
+    }
+  }
+  const identities = file.formatVersion === 2 ? file.identities : [];
+  const identitiesById = new Map<string, { wordId: string; text: string; normalized: string }>();
+  for (const identity of identities) {
+    if (normalizeWord(identity.text) !== identity.normalized) throw new TypeError("Invalid learning journal word identity");
+    const previous = identitiesById.get(identity.wordId);
+    if (previous && stableJson(previous) !== stableJson(identity)) throw new ConflictError();
+    identitiesById.set(identity.wordId, identity);
+  }
   const unique = new Map<string, LearningEvent>();
   for (const event of incoming) {
     const previous = unique.get(event.eventId);
@@ -317,6 +373,11 @@ export function importLearningJournal(
   return runImmediate(db, (tx) => {
     let imported = 0;
     let alreadyPresent = 0;
+    const saveIdentity = tx.prepare(`INSERT OR IGNORE INTO learning_word_identity (learner_id, word_id, text, normalized)
+      VALUES (?, ?, ?, ?)`);
+    for (const identity of identitiesById.values()) {
+      saveIdentity.run(learnerId, identity.wordId, identity.text, identity.normalized);
+    }
     const find = tx.prepare(`SELECT learner_id, device_id, device_seq, kind, occurred_at, word_id, payload_json, replayable
       FROM learning_events WHERE event_id = ?`);
     const insert = tx.prepare(`INSERT INTO learning_events
@@ -349,7 +410,7 @@ export function importLearningJournal(
           WHERE learner_id = ? AND device_id = ?))
         WHERE id = ?`).run(learnerId, identity.device_id, learnerId);
     }
-    if (imported > 0) rebuildLearningProgress(tx, learnerId);
+    if (imported > 0 || identitiesById.size > 0) rebuildLearningProgress(tx, learnerId);
     return { imported, alreadyPresent };
   });
 }
@@ -365,6 +426,11 @@ export function readLearningJournalFile(filePath: string): LearningJournalFile {
   if (statSync(path.resolve(filePath)).size > MAX_LEARNING_JOURNAL_BYTES) throw new RangeError("Learning journal file is too large");
   const parsed = learningJournalFileSchema.parse(JSON.parse(readFileSync(path.resolve(filePath), "utf8")));
   parsed.events.forEach(parseLearningEvent);
+  if (parsed.formatVersion === 2) {
+    for (const identity of parsed.identities) {
+      if (normalizeWord(identity.text) !== identity.normalized) throw new TypeError("Invalid learning journal word identity");
+    }
+  }
   return parsed;
 }
 

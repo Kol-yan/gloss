@@ -84,8 +84,31 @@ pub fn prompt_on_first_launch(backend: &dyn PermissionBackend, first_launch: boo
     }
 }
 
-/// Opens the Accessibility pane without also presenting the system prompt.
-pub fn open_accessibility_settings(open: impl FnOnce() -> bool) -> bool {
+/// Maps the platform permission onto the monitor's permission state.
+pub fn permission_state(permission: crate::platform::Permission) -> PermissionState {
+    match permission {
+        crate::platform::Permission::Granted => PermissionState::Granted,
+        crate::platform::Permission::Missing | crate::platform::Permission::NotRequired => {
+            PermissionState::Missing
+        }
+    }
+}
+
+/// Handles the Settings "Accessibility" button and the panel's
+/// GrantAccessibility action. When the permission is missing, this shows the
+/// system prompt (`AXIsProcessTrustedWithOptions` with the prompt option), so
+/// macOS adds the app to the Accessibility list itself; System Settings is
+/// not opened in that case. When the permission is already granted there is
+/// nothing to ask, so the Accessibility settings pane is opened instead.
+pub fn open_accessibility_settings(
+    permission: PermissionState,
+    prompt: impl FnOnce(),
+    open: impl FnOnce() -> bool,
+) -> bool {
+    if permission == PermissionState::Missing {
+        prompt();
+        return false;
+    }
     open()
 }
 
@@ -221,7 +244,10 @@ mod tests {
         }
 
         fn accessibility(&self) -> crate::platform::Permission {
-            crate::platform::Permission::Granted
+            match self.permission() {
+                PermissionState::Granted => crate::platform::Permission::Granted,
+                PermissionState::Missing => crate::platform::Permission::Missing,
+            }
         }
 
         fn request_accessibility(&self) {
@@ -281,7 +307,7 @@ mod tests {
         )
     }
     #[test]
-    fn p3_open_settings_uses_only_the_settings_link() {
+    fn p3_missing_permission_shows_exactly_one_system_prompt() {
         // Production Settings command through the real Tauri IPC dispatch.
         let fake = FakePlatform::new(PermissionState::Missing);
         let (state, directory) = handler_test_state(fake.clone());
@@ -306,7 +332,7 @@ mod tests {
             settings_response.is_ok() && panel_response.is_ok(),
             "production Accessibility handlers failed: settings={settings_response:?}, panel={panel_response:?}"
         );
-        assert_eq!((settings_counts, panel_counts), ((1, 0), (1, 0)));
+        assert_eq!((settings_counts, panel_counts), ((0, 1), (0, 1)));
 
         let fake = FakePlatform::new(PermissionState::Missing);
         prompt_on_first_launch(fake.as_ref(), true);
@@ -316,7 +342,36 @@ mod tests {
     }
 
     #[test]
-    fn p4_permission_notice_explains_access_without_a_settings_path() {
+    fn p4_granted_permission_opens_settings_without_prompting() {
+        // Production Settings command through the real Tauri IPC dispatch.
+        let fake = FakePlatform::new(PermissionState::Granted);
+        let (state, directory) = handler_test_state(fake.clone());
+        let settings_response =
+            invoke_handler_command("open_accessibility_settings", tauri::ipc::InvokeBody::default(), state);
+        let settings_counts = (FakePlatform::count(&fake.settings_opens), FakePlatform::count(&fake.prompts));
+        let _ = std::fs::remove_dir_all(&directory);
+
+        // Production check-panel GrantAccessibility through the real Tauri
+        // IPC dispatch (`panel_action` -> `run_action`).
+        let fake = FakePlatform::new(PermissionState::Granted);
+        let (state, directory) = handler_test_state(fake.clone());
+        let panel_response = invoke_handler_command(
+            "panel_action",
+            tauri::ipc::InvokeBody::Json(serde_json::json!({ "action": "grantAccessibility" })),
+            state,
+        );
+        let panel_counts = (FakePlatform::count(&fake.settings_opens), FakePlatform::count(&fake.prompts));
+        let _ = std::fs::remove_dir_all(&directory);
+
+        assert!(
+            settings_response.is_ok() && panel_response.is_ok(),
+            "production Accessibility handlers failed: settings={settings_response:?}, panel={panel_response:?}"
+        );
+        assert_eq!((settings_counts, panel_counts), ((1, 0), (1, 0)));
+    }
+
+    #[test]
+    fn p5_permission_notice_explains_access_without_a_settings_path() {
         let lower = ACCESSIBILITY_NOTICE_DETAIL.to_ascii_lowercase();
         assert!(lower.contains("allow gloss"));
         assert!(lower.contains("checks and the dictation key"));

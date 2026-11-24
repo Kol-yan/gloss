@@ -19,10 +19,21 @@
       box-shadow: 0 18px 40px -22px rgb(32 49 57 / .45), 0 2px 8px rgb(32 49 57 / .12);
       font: 14px/1.4 system-ui, sans-serif;
     }
-    .widget { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 10px; cursor: pointer; color: #fffdf8; background: #0d7a72; border-color: #0d7a72; }
+    .widget { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 50%; cursor: pointer; color: #fffdf8; background: #0d7a72; border-color: #0d7a72; }
     .widget[hidden] { display: none; }
     .widget svg { display: block; width: 16px; height: 23px; }
-    .widget .dot { position: absolute; top: 0; right: 0; width: 7px; height: 7px; border: 2px solid #fffdf8; border-radius: 50%; background: #b42318; pointer-events: none; }
+    .widget .count-badge { position: absolute; inset: -4px; border-radius: 50%; border: 2px solid #b42318; pointer-events: none; display: grid; place-items: center; }
+    .widget .count-badge span { position: absolute; top: -9px; right: -9px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: #b42318; color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+    .widget .count-badge.scanning { border-color: #8a9aa0; animation: gloss-pulse 1.2s ease-in-out infinite; }
+    .widget .count-badge.scanning span { background: #8a9aa0; }
+    @keyframes gloss-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+    .compact { display: flex; flex-direction: column; gap: 10px; width: min(300px, calc(100vw - 16px)); padding: 12px 14px; }
+    .compact .chead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .compact .ctitle { font-size: 14px; font-weight: 600; }
+    .compact .cicons { display: flex; align-items: center; gap: 4px; }
+    .compact .cnav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .compact .caccept { flex: 1; border: 1px solid #0a665f; border-radius: 999px; padding: 6px 12px; color: #fff; background: #0a665f; font-weight: 650; }
+    .compact .cnavbtn { border: 0; background: none; font-size: 18px; padding: 2px 8px; color: #0a665f; }
     .rail { display: flex; flex-direction: column; width: min(342px, calc(100vw - 16px)); max-height: calc(100vh - 24px); overflow: hidden; pointer-events: auto; }
     .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px 0; }
     .title { font-size: 14px; font-weight: 600; }
@@ -79,7 +90,7 @@
       .widget, .rail { color: #e9efef; background: #1f282b; border-color: #526462; }
       .action { color: #10201f; background: #3fb8aa; border-color: #3fb8aa; }
       .widget { color: #fffdf8; background: #0d7a72; border-color: #0d7a72; }
-      .widget .dot { border-color: #1f282b; }
+      .widget .count-badge span { border-color: #1f282b; }
       .tab[aria-selected="true"] { color: #8fd9cf; border-bottom-color: #8fd9cf; }
       .tabs, .list .sl { border-color: #35444a; }
       .today-list, .today-row { border-color: #35444a; }
@@ -112,6 +123,8 @@
   let panelRenderPending = false;
   // The finding whose details were opened by a tap; kept across redraws.
   let openRow = null;
+  let compactView = true;
+  let compactIndex = 0;
   // A late local or cloud reply can redraw the line under the pointer. Keep
   // that row's details open until the pointer moves to another row or leaves.
   let hoveredRow = null;
@@ -269,12 +282,18 @@
   function syncWidgetDot() {
     if (!widget) return;
     const counts = model?.counts ?? {};
-    const hasOpenSuggestions = ["checks", "ai", "learning"].some((tab) => Number(counts[tab]) > 0);
-    const dot = widget.querySelector(".dot");
-    if (hasOpenSuggestions && !dot) {
-      widget.append(element("span", { class: "dot", "aria-hidden": "true" }));
-    } else if (!hasOpenSuggestions && dot) {
-      dot.remove();
+    const total = Array.isArray(model?.compactItems)
+      ? model.compactItems.length
+      : ["checks", "ai", "learning"].reduce((sum, tab) => sum + Number(counts[tab] ?? 0), 0);
+    widget.querySelector(".count-badge")?.remove();
+    if (total > 0) {
+      const badge = element("span", { class: "count-badge", "aria-hidden": "true" });
+      if (model?.scanning === true) badge.classList.add("scanning");
+      badge.append(element("span", {}, String(total)));
+      widget.append(badge);
+      widget.setAttribute("aria-label", `Open gloss writing suggestions, ${total} open`);
+    } else {
+      widget.setAttribute("aria-label", "Open gloss writing suggestions");
     }
   }
   function getWidget() {
@@ -390,8 +409,14 @@
     return { left, top, right, bottom };
   }
 
-  function openRail() {
+  // A fresh badge click always restarts the compact window from the first
+  // item; showCompact reopens the rail on a specific item instead.
+  function openRail(reset = true) {
     if (!enabled || !activeField) return;
+    if (reset) {
+      compactView = true;
+      compactIndex = 0;
+    }
     const tree = root();
     if (!rail) {
       rail = element("section", { class: "rail", role: "dialog", "aria-label": "Writing suggestions" });
@@ -406,6 +431,19 @@
     render();
     position();
     tree.querySelector('[role="tab"]')?.focus();
+  }
+
+  // Opens the compact window on one suggestion (e.g. from a card's See
+  // more): the rail opens if closed, the compact list shows that item.
+  function showCompact(id) {
+    if (!enabled || !activeField) return;
+    if (!rail) openRail(false);
+    if (!rail || !model) return;
+    compactView = true;
+    const items = compactList();
+    const index = items.findIndex((item) => item.id === id);
+    compactIndex = index >= 0 ? index : 0;
+    render();
   }
 
   function close(restoreFocus = false) {
@@ -662,12 +700,89 @@
     hoveredRow = row?.getAttribute("data-id") ?? null;
   }
 
+  // One row per sentence: AI error hunks of the same sentence arrive as a
+  // single group item, everything else as a single suggestion item.
+  function compactList() {
+    if (Array.isArray(model?.compactItems)) return model.compactItems;
+    return (Array.isArray(model?.suggestions) ? model.suggestions : [])
+      .map((suggestion) => ({ id: suggestion.id, tab: model?.tab, group: false, suggestion }));
+  }
+
+  function compactLine(item) {
+    const ui = globalThis.glossUi;
+    if (item.group && typeof ui?.sentenceLine === "function") {
+      const line = ui.sentenceLine(item.suggestion, {
+        apply: () => handlers.onApply?.(item.id),
+        dismiss: () => handlers.onDismiss?.(item.id),
+      });
+      line.setAttribute("role", "listitem");
+      line.setAttribute("data-id", item.id);
+      return line;
+    }
+    if (item.suggestion.origin === "learning") return learningLine(item.suggestion);
+    return asListItem(ui.suggestionLine(item.suggestion, lineHandlers(item.id)), item.id);
+  }
+
+  function renderCompact() {
+    const ui = globalThis.glossUi;
+    rail.replaceChildren();
+    const header = element("header", { class: "chead" });
+    header.append(element("span", { class: "ctitle" }, "Writing suggestions"));
+    const icons = element("div", { class: "cicons" });
+    const gear = element("button", { class: "close", type: "button", "aria-label": "Open extension settings", title: "Settings" }, "⚙");
+    gear.addEventListener("click", () => handlers.onSetup?.());
+    const closeButton = element("button", { class: "close", type: "button", "aria-label": "Close writing suggestions", title: "Close" });
+    if (ui?.icon) closeButton.append(ui.icon("dismiss"));
+    else closeButton.textContent = "×";
+    closeButton.addEventListener("click", () => close(true));
+    icons.append(gear, closeButton);
+    header.append(icons);
+    rail.append(header);
+    const visible = compactList();
+    rail.append(element("p", { class: "status", role: "status" }, `Review suggestions ${visible.length}`));
+    if (!visible.length) {
+      rail.append(element("p", { class: "empty" }, model.empty || "No suggestions."));
+    } else {
+      compactIndex = Math.max(0, Math.min(compactIndex, visible.length - 1));
+      const current = visible[compactIndex];
+      rail.append(compactLine(current));
+      handlers.onCompactPreview?.(current.id);
+      const nav = element("div", { class: "cnav" });
+      const prev = element("button", { class: "cnavbtn", type: "button", "aria-label": "Previous suggestion" }, "‹");
+      prev.disabled = visible.length < 2;
+      prev.addEventListener("click", () => { compactIndex = (compactIndex + visible.length - 1) % visible.length; render(); });
+      const accept = element("button", { class: "caccept", type: "button" }, "Accept");
+      accept.addEventListener("click", () => handlers.onApply?.(current.id));
+      const dismiss = element("button", { class: "caccept", type: "button", style: "background:transparent;color:#0a665f;" }, "Dismiss");
+      dismiss.addEventListener("click", () => {
+        handlers.onDismiss?.(current.id);
+        compactIndex = 0;
+      });
+      const next = element("button", { class: "cnavbtn", type: "button", "aria-label": "Next suggestion" }, "›");
+      next.disabled = visible.length < 2;
+      next.addEventListener("click", () => { compactIndex = (compactIndex + 1) % visible.length; render(); });
+      nav.append(prev, accept, dismiss, next);
+      rail.append(nav);
+    }
+    const more = element("button", { class: "lnk", type: "button" }, "Show more");
+    more.addEventListener("click", () => { compactView = false; render(); });
+    rail.append(more);
+    rail.classList.add("compact");
+    position();
+  }
+
   function render() {
     if (!rail || !model) return;
     if (panelPointerId !== null) {
       panelRenderPending = true;
       return;
     }
+    if (compactView && !model.setup && !model.statusAction) {
+      rail.classList.add("compact");
+      renderCompact();
+      return;
+    }
+    rail.classList.remove("compact");
     const ui = globalThis.glossUi;
     const focused = focusDescriptor(shadow?.activeElement);
     rail.replaceChildren();
@@ -831,7 +946,13 @@
   }
 
   function onDocumentPointerDown(event) {
-    if (!(event.composedPath?.() ?? []).some((node) => node === host)) pendingFocus = null;
+    const path = event.composedPath?.() ?? [];
+    if (!path.some((node) => node === host)) pendingFocus = null;
+    // A click outside the compact window closes it without dismissing
+    // anything (the full list stays open; the card has its own handler).
+    if (rail && compactView && !path.some((node) => node === host || node?.getRootNode?.() === shadow)) {
+      close(false);
+    }
   }
 
   function onDocumentPointerCancel(event) {
@@ -842,8 +963,12 @@
     const inside = (event.composedPath?.() ?? []).some((node) => node === host || node?.getRootNode?.() === shadow);
     // Typing elsewhere means the learner has moved on; do not pull focus back.
     if (!inside) pendingFocus = null;
-    if (event.key === "Escape" && rail && inside) {
-      event.stopPropagation();
+    if (event.key === "Escape" && rail) {
+      // Escape closes the compact window or the full list wherever focus is
+      // (field, card or panel) without dismissing anything. Only key presses
+      // inside the panel are stopped: a page that owns the focused element
+      // still sees the key.
+      if (inside) event.stopPropagation();
       close(true);
     }
   }
@@ -891,5 +1016,6 @@
     },
     close,
     isOpen: () => Boolean(rail),
+    showCompact,
   });
 })();

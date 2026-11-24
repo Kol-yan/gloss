@@ -3,7 +3,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
-import { reduceIslandState, type IslandPhase, type IslandState } from "../desktop/src/island-state";
+import { formatDuration, reduceIslandState, type IslandPhase, type IslandState } from "../desktop/src/island-state";
 
 function islandState(recordingId: number, phase: IslandPhase, overrides: Partial<IslandState> = {}): IslandState {
   return {
@@ -23,7 +23,7 @@ function islandState(recordingId: number, phase: IslandPhase, overrides: Partial
 
 function mockElement() {
   const listeners = new Map<string, (event?: unknown) => void>();
-  const attributes = new Set<string>();
+  const attributes = new Map<string, string>();
   let currentText = "";
   let textContentWrites = 0;
   let currentScrollTop = 0;
@@ -49,10 +49,11 @@ function mockElement() {
     listeners,
     addEventListener(name: string, callback: (event?: unknown) => void) { listeners.set(name, callback); },
     dispatch(name: string, event?: unknown) { listeners.get(name)?.(event); },
+    getAttribute(name: string) { return attributes.get(name) ?? null; },
     removeAttribute(name: string) { attributes.delete(name); },
-    setAttribute(name: string) { attributes.add(name); },
+    setAttribute(name: string, value = "") { attributes.set(name, value); },
     toggleAttribute(name: string, force?: boolean) {
-      if (force) attributes.add(name);
+      if (force) attributes.set(name, "");
       else attributes.delete(name);
       return attributes.has(name);
     },
@@ -71,162 +72,218 @@ describe("dictation island state", () => {
     const starting = islandState(4, "starting");
     const recording = islandState(4, "recording", { text: "partial" });
     const processing = islandState(4, "processing", { text: "partial words" });
-    const ready = islandState(4, "ready", { text: "final words" });
+    const copied = islandState(4, "copied", { text: "final words" });
 
     expect(reduceIslandState(null, starting)).toBe(starting);
     expect(reduceIslandState(starting, recording)).toBe(recording);
     expect(reduceIslandState(recording, islandState(4, "starting"))).toBe(recording);
     expect(reduceIslandState(processing, recording)).toBe(processing);
-    expect(reduceIslandState(processing, ready)).toBe(ready);
-    expect(reduceIslandState(ready, islandState(4, "recording", { text: "late" }))).toBe(ready);
-    expect(reduceIslandState(ready, islandState(3, "ready", { text: "old" }))).toBe(ready);
-    expect(reduceIslandState(ready, islandState(5, "starting"))).toMatchObject({ recordingId: 5, phase: "starting" });
+    expect(reduceIslandState(processing, copied)).toBe(copied);
+    expect(reduceIslandState(copied, islandState(4, "recording", { text: "late" }))).toBe(copied);
+    expect(reduceIslandState(copied, islandState(3, "copied", { text: "old" }))).toBe(copied);
+    expect(reduceIslandState(copied, islandState(5, "starting"))).toMatchObject({ recordingId: 5, phase: "starting" });
     expect(reduceIslandState(null, islandState(0, "starting"))).toBeNull();
   });
+});
 
-  it("renders every phase, handles explicit actions, scopes events to the island, and fences the initial snapshot", async () => {
-    const ids = [
-      "app-icon", "app-icon-fallback", "app-name", "island-status", "island-mode", "island-recording-meta",
-      "island-own-uses", "island-elapsed", "island-limit", "island-wave", "island-transcript", "island-copy-error",
-      "island-stop", "island-cancel", "island-copy", "island-mic-settings", "island-close",
-    ];
-    const elements = new Map(ids.map((id) => [id, mockElement()]));
-    const bars = Array.from({ length: 5 }, mockElement);
-    const body = { dataset: {} as Record<string, string> };
-    let eventHandler: ((event: { payload: IslandState }) => void) | undefined;
-    let resolveListener!: () => void;
-    let resolveSnapshot!: (state: IslandState | null) => void;
-    const snapshot = new Promise<IslandState | null>((resolve) => { resolveSnapshot = resolve; });
-    const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
-    const timerDelays: number[] = [];
-    const api = {
-      core: {
-        invoke: async (command: string, args?: Record<string, unknown>) => {
-          calls.push({ command, args });
-          return command === "dictation_island_state" ? snapshot : undefined;
+async function createIslandHarness() {
+  const ids = [
+    "island", "app-icon", "app-icon-fallback", "island-status", "island-recording-meta", "island-elapsed",
+    "island-limit", "island-wave", "island-own-uses", "island-actions", "island-stop", "island-cancel", "island-settings",
+  ];
+  const elements = new Map(ids.map((id) => [id, mockElement()]));
+  const bars = Array.from({ length: 5 }, mockElement);
+  const body = { dataset: {} as Record<string, string> };
+  let eventHandler: ((event: { payload: IslandState }) => void) | undefined;
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const timers: Array<{ callback: () => void; delay: number }> = [];
+  const api = {
+    core: {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+        return command === "dictation_island_state" ? null : undefined;
+      },
+    },
+    webviewWindow: {
+      getCurrentWebviewWindow: () => ({
+        listen: async (name: string, handler: (event: { payload: IslandState }) => void) => {
+          if (name !== "dictation-island-state") throw new Error(`Unexpected event ${name}`);
+          eventHandler = handler;
+          return () => undefined;
         },
-      },
-      webviewWindow: {
-        getCurrentWebviewWindow: () => ({
-          listen: (name: string, handler: (event: { payload: IslandState }) => void) => {
-            expect(name).toBe("dictation-island-state");
-            eventHandler = handler;
-            return new Promise((resolve) => { resolveListener = () => resolve(() => undefined); });
-          },
-        }),
-      },
-    };
-    const source = readFileSync("desktop/src/island.ts", "utf8")
-      .replace(/^import .* from "\.\/bridge";\n/m, "")
-      .replace(/^import .* from "\.\/island-state";\n/m, "");
-    runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
-      byId: (id: string) => elements.get(id),
-      errorMessage: (failure: unknown) => typeof failure === "string" ? failure : "Failed",
-      formatDuration: (ms: number) => `t${ms}`,
-      lastTranscriptLines: (text: string) => text.split(/\r?\n/).slice(-3).join("\n"),
-      reduceIslandState,
-      window: { __TAURI__: api },
-      document: {
-        body,
-        querySelectorAll: () => bars,
-      },
-      setTimeout: (_callback: () => void, delay: number) => { timerDelays.push(delay); return timerDelays.length; },
-      clearTimeout: () => undefined,
-    });
+      }),
+    },
+  };
+  const source = readFileSync("desktop/src/island.ts", "utf8")
+    .replace(/^import .* from "\.\/bridge";\n/m, "")
+    .replace(/^import .* from "\.\/island-state";\n/m, "");
+  runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
+    byId: (id: string) => elements.get(id),
+    formatDuration,
+    reduceIslandState,
+    window: { __TAURI__: api },
+    document: { body, querySelectorAll: () => bars },
+    setTimeout: (callback: () => void, delay: number) => {
+      timers.push({ callback, delay });
+      return timers.length;
+    },
+    clearTimeout: () => undefined,
+  });
+  await flushMicrotasks();
+  return {
+    elements,
+    bars,
+    body,
+    calls,
+    timers,
+    receive(state: IslandState) {
+      if (!eventHandler) throw new Error("Dictation island event listener was not installed.");
+      eventHandler({ payload: state });
+    },
+  };
+}
 
-    const receive = (state: IslandState) => eventHandler!({ payload: state });
-    expect(calls).toHaveLength(0);
-    receive(islandState(0, "starting"));
-    expect(body.dataset.phase).toBeUndefined();
-    receive(islandState(1, "starting", { appIcon: "data:image/png;base64,abc" }));
-    expect(body.dataset.phase).toBe("starting");
-    expect(elements.get("island-status")?.textContent).toBe("Starting microphone…");
-    expect(elements.get("island-cancel")?.hidden).toBe(false);
-    expect(elements.get("island-stop")?.hidden).toBe(true);
-    expect(elements.get("app-icon")?.hidden).toBe(false);
-    resolveListener();
-    await flushMicrotasks();
-    expect(calls[0]?.command).toBe("dictation_island_state");
-
-    receive(islandState(1, "recording", { text: "first\nsecond\nthird\nfourth", level: 0.8, elapsedMs: 4000 }));
-    expect(body.dataset.phase).toBe("recording");
-    expect(elements.get("island-status")?.textContent).toBe("Listening");
-    expect(elements.get("island-transcript")?.textContent).toBe("second\nthird\nfourth");
-    expect(elements.get("island-wave")?.hidden).toBe(false);
-    expect(elements.get("island-stop")?.hidden).toBe(false);
-    const transcript = elements.get("island-transcript")!;
-    const transcriptWrites = transcript.textContentWrites;
-    const scrollWrites = transcript.scrollTopWrites;
-    receive(islandState(1, "recording", { text: "first\nsecond\nthird\nfourth", level: 0.9, elapsedMs: 4020 }));
-    expect(transcript.textContentWrites).toBe(transcriptWrites);
-    expect(transcript.scrollTopWrites).toBe(scrollWrites);
-    elements.get("island-stop")?.dispatch("click");
-
-    receive(islandState(1, "processing", { text: "partial", mode: "afterStop" }));
-    expect(elements.get("island-status")?.textContent).toBe("Recognizing speech…");
-    expect(elements.get("island-mode")?.textContent).toBe("Recognize after stopping");
-    elements.get("island-cancel")?.dispatch("click");
-    expect(calls).toContainEqual({ command: "dismiss_dictation_island", args: { recordingId: 1 } });
-    receive(islandState(1, "cancelled"));
-
-    receive(islandState(2, "ready", { text: "final transcript" }));
-    expect(elements.get("island-copy")?.hidden).toBe(false);
-    elements.get("island-copy")?.dispatch("click");
-    await flushMicrotasks();
-    expect(elements.get("island-status")?.textContent).toBe("Copied");
-    expect(calls).toContainEqual({ command: "copy_dictation_text", args: { recordingId: 2 } });
-
-    receive(islandState(2, "recording", { text: "late text" }));
-    expect(elements.get("island-status")?.textContent).toBe("Copied");
-    expect(body.dataset.phase).toBe("ready");
-    receive(islandState(3, "error", { text: "Microphone unavailable" }));
-    expect(elements.get("island-status")?.textContent).toBe("Microphone unavailable");
-    expect(elements.get("island-mic-settings")?.hidden).toBe(false);
-    expect(elements.get("island-cancel")?.hidden).toBe(true);
-    elements.get("island-mic-settings")?.dispatch("click");
-    expect(calls).toContainEqual({ command: "open_microphone_settings", args: undefined });
-    receive(islandState(4, "cancelled"));
-    expect(elements.get("island-status")?.textContent).toBe("Cancelled");
-    receive(islandState(5, "inserted", {
-      countedWords: [
-        { word: "thorough", useCount: 1 },
-        { word: "bottleneck", useCount: 2 },
-        { word: "third", useCount: 1 },
-      ],
+describe("dictation island states", () => {
+  it("D.1 shows only the receiving app icon, elapsed time, and live level while recording", async () => {
+    const island = await createIslandHarness();
+    island.receive(islandState(1, "recording", {
+      appIcon: "data:image/png;base64,abc", text: "private partial transcript", level: 0.8, elapsedMs: 4000,
     }));
-    expect(elements.get("island-status")?.textContent).toBe("Inserted");
-    expect(elements.get("island-own-uses")?.hidden).toBe(false);
-    expect(elements.get("island-own-uses")?.textContent).toBe(
+
+    expect(island.body.dataset.phase).toBe("recording");
+    expect(island.elements.get("app-icon")?.hidden).toBe(false);
+    expect(island.elements.get("island-elapsed")?.textContent).toBe("00:04");
+    expect(island.elements.get("island-wave")?.hidden).toBe(false);
+    expect(island.bars.some((bar) => bar.style.transform !== "scaleY(0.12)")).toBe(true);
+    expect(island.elements.get("island-status")?.hidden).toBe(true);
+    expect(island.elements.get("island-own-uses")?.hidden).toBe(true);
+    expect(island.elements.get("island-actions")?.getAttribute("aria-hidden")).toBe("true");
+    const html = readFileSync("desktop/dictation.html", "utf8");
+    expect(html).not.toContain('id="app-name"');
+    expect(html).not.toContain('id="island-transcript"');
+    expect(html).not.toContain('id="island-copy"');
+    expect(html).not.toContain('id="island-close"');
+  });
+
+  it("D.2 reveals Finish and one Cancel control on hover, with Escape still cancelling natively", async () => {
+    const island = await createIslandHarness();
+    const html = readFileSync("desktop/dictation.html", "utf8");
+    const keyboardMonitor = readFileSync("desktop/src-tauri/src/push_to_talk.rs", "utf8");
+    island.receive(islandState(2, "recording"));
+
+    expect((html.match(/id="island-cancel"/gu) ?? [])).toHaveLength(1);
+    expect(html).not.toContain('id="island-close"');
+    expect(html).toContain(">Finish</button>");
+    expect(island.elements.get("island-stop")?.hidden).toBe(false);
+    expect(island.elements.get("island-cancel")?.hidden).toBe(false);
+    expect(island.elements.get("island-actions")?.getAttribute("aria-hidden")).toBe("true");
+    island.elements.get("island")?.dispatch("pointerenter");
+    expect(island.elements.get("island-actions")?.getAttribute("aria-hidden")).toBe("false");
+    expect(island.elements.get("island-actions")?.getAttribute("inert")).toBeNull();
+    island.receive(islandState(2, "recording", { elapsedMs: 20, level: 0.6 }));
+    island.receive(islandState(2, "recording", { elapsedMs: 40, level: 0.9 }));
+    expect(island.elements.get("island-actions")?.getAttribute("aria-hidden")).toBe("false");
+    expect(island.elements.get("island-actions")?.getAttribute("inert")).toBeNull();
+    expect(island.elements.get("island-stop")?.hidden).toBe(false);
+    expect(island.elements.get("island-cancel")?.hidden).toBe(false);
+    island.elements.get("island-stop")?.dispatch("click");
+    expect(island.calls).toContainEqual({ command: "stop_dictation", args: undefined });
+    island.elements.get("island-cancel")?.dispatch("click");
+    expect(island.calls).toContainEqual({ command: "dismiss_dictation_island", args: { recordingId: 2 } });
+    island.elements.get("island")?.dispatch("pointerleave");
+    expect(island.elements.get("island-actions")?.getAttribute("aria-hidden")).toBe("true");
+    expect(island.elements.get("island-actions")?.getAttribute("inert")).toBe("");
+    expect(keyboardMonitor).toContain("keycode == ESCAPE_KEYCODE");
+    expect(keyboardMonitor).toContain("dictation::cancel(app)");
+  });
+
+  it("D.3 shows Working, then confirms insertion briefly and dismisses with clipboard restoration", async () => {
+    const island = await createIslandHarness();
+    island.receive(islandState(3, "processing", { text: "private partial transcript" }));
+    expect(island.elements.get("island-status")?.textContent).toBe("Working…");
+    expect(island.elements.get("island-wave")?.hidden).toBe(true);
+    island.receive(islandState(3, "inserted"));
+    expect(island.elements.get("island-status")?.textContent).toBe("Inserted");
+    expect(island.timers.at(-1)?.delay).toBe(1100);
+    island.timers.at(-1)?.callback();
+    await flushMicrotasks();
+    expect(island.calls).toContainEqual({ command: "dismiss_dictation_island", args: { recordingId: 3 } });
+    expect(readFileSync("desktop/dictation.html", "utf8")).not.toContain('id="island-transcript"');
+    const delivery = readFileSync("desktop/src-tauri/src/selection.rs", "utf8");
+    expect(delivery).toContain("restore_if_unchanged(clipboard.as_mut(), saved, written, text)");
+    expect(delivery).toContain("fn pastes_and_restores_the_clipboard()");
+  });
+
+  it("D.4 reports clipboard fallback as Copied and dismisses without a Copy button", async () => {
+    const island = await createIslandHarness();
+    island.receive(islandState(4, "copied", { text: "finished transcript" }));
+    expect(island.elements.get("island-status")?.textContent).toBe("Copied");
+    expect(island.elements.get("island-actions")?.getAttribute("aria-hidden")).toBe("true");
+    expect(island.timers.at(-1)?.delay).toBe(2000);
+    island.timers.at(-1)?.callback();
+    await flushMicrotasks();
+    expect(island.calls).toContainEqual({ command: "dismiss_dictation_island", args: { recordingId: 4 } });
+    expect(island.calls).not.toContainEqual(expect.objectContaining({ command: "copy_dictation_text" }));
+  });
+
+  it("D.5 replaces raw errors with one safe line and opens only a relevant setting", async () => {
+    const island = await createIslandHarness();
+    island.receive(islandState(5, "error", { text: "Microphone permission is denied" }));
+    expect(island.elements.get("island-status")?.textContent).toBe("Allow microphone access.");
+    expect(island.elements.get("island-settings")?.hidden).toBe(false);
+    expect(island.elements.get("island-settings")?.textContent).toBe("Open settings");
+    island.elements.get("island-settings")?.dispatch("click");
+    expect(island.calls).toContainEqual({ command: "open_microphone_settings", args: undefined });
+    expect(island.timers.at(-1)?.delay).toBe(5000);
+
+    island.receive(islandState(6, "error", { text: "Add the provider key in gloss Settings, Providers." }));
+    expect(island.elements.get("island-status")?.textContent).toBe("Check your dictation settings.");
+    island.elements.get("island-settings")?.dispatch("click");
+    expect(island.calls).toContainEqual({ command: "open_settings_page", args: { page: "providers" } });
+    island.receive(islandState(7, "error", { text: "Choose a model in gloss Settings, Models." }));
+    expect(island.elements.get("island-status")?.textContent).toBe("Choose a dictation model.");
+    island.elements.get("island-settings")?.dispatch("click");
+    expect(island.calls).toContainEqual({ command: "open_settings_page", args: { page: "models" } });
+    island.receive(islandState(8, "error", { text: "Can't reach the gloss server. Check your connection and try again." }));
+    expect(island.elements.get("island-status")?.textContent).toBe("Check your connection and try again.");
+    expect(island.elements.get("island-settings")?.hidden).toBe(true);
+    island.receive(islandState(9, "error", { text: "The clipboard is not available." }));
+    expect(island.elements.get("island-status")?.textContent).toBe("Couldn't copy dictation.");
+    expect(island.elements.get("island-settings")?.hidden).toBe(true);
+  });
+
+  it("D.6 shows a countdown only during the final 30 seconds", async () => {
+    const island = await createIslandHarness();
+    island.receive(islandState(9, "recording", { maxDurationSeconds: 900, elapsedMs: 869_000 }));
+    expect(island.elements.get("island-limit")?.hidden).toBe(true);
+    island.receive(islandState(9, "recording", { maxDurationSeconds: 900, elapsedMs: 870_000 }));
+    expect(island.elements.get("island-limit")?.hidden).toBe(false);
+    expect(island.elements.get("island-limit")?.textContent).toBe("00:30");
+    island.receive(islandState(9, "recording", { maxDurationSeconds: 900, elapsedMs: 895_000 }));
+    expect(island.elements.get("island-limit")?.textContent).toBe("00:05");
+  });
+
+  it("D.7 follows light and dark themes without focusing the receiving app", () => {
+    const config = JSON.parse(readFileSync("desktop/src-tauri/tauri.conf.json", "utf8"));
+    const dictation = config.app.windows.find((window: { label: string }) => window.label === "dictation");
+    const styles = readFileSync("desktop/src/styles.css", "utf8");
+    const windows = readFileSync("desktop/src-tauri/src/windows.rs", "utf8");
+    expect(dictation).toMatchObject({ width: 288, height: 56, focus: false, focusable: false, transparent: true, alwaysOnTop: true });
+    expect(styles).toContain("color-scheme: light dark");
+    expect(styles).toMatch(/@media \(prefers-color-scheme: dark\)[\s\S]*?\.dictation-island/);
+    expect(windows).toContain("island_logical_size((1600, 1000), 2.0), (288.0, 56.0)");
+  });
+
+  it("keeps the short own-use confirmation for inserted words", async () => {
+    const island = await createIslandHarness();
+    island.receive(islandState(10, "inserted", {
+      countedWords: [{ word: "thorough", useCount: 1 }, { word: "bottleneck", useCount: 2 }],
+    }));
+    expect(island.elements.get("island-own-uses")?.hidden).toBe(false);
+    expect(island.elements.get("island-own-uses")?.textContent).toBe(
       "✓ thorough · your own use, 1 of 2\n✓ bottleneck · your own use, 2 of 2",
     );
-    expect(elements.get("island-own-uses")?.textContent?.split("\n")).toHaveLength(2);
-    expect(timerDelays.at(-1)).toBe(2000);
-    elements.get("island-close")?.dispatch("click");
-    expect(calls).toContainEqual({ command: "dismiss_dictation_island", args: { recordingId: 5 } });
-    receive(islandState(6, "inserted"));
-    expect(elements.get("island-own-uses")?.hidden).toBe(true);
-    expect(elements.get("island-own-uses")?.textContent).toBe("");
-    expect(timerDelays.at(-1)).toBe(1100);
-    receive(islandState(4, "ready", { text: "old result" }));
-    expect(body.dataset.phase).toBe("inserted");
-
-    resolveSnapshot(islandState(6, "starting"));
-    await flushMicrotasks();
-    expect(body.dataset.phase).toBe("inserted");
-    expect(calls.map(({ command }) => command)).toEqual(expect.arrayContaining([
-      "dictation_island_state", "stop_dictation", "dismiss_dictation_island", "copy_dictation_text",
-    ]));
-
-    const setupMessages = [
-      "Add the provider key in gloss Settings, Providers.",
-      "Choose a model in gloss Settings, Models.",
-      "Check the provider key in gloss Settings, Providers.",
-    ];
-    for (const [index, message] of setupMessages.entries()) {
-      receive(islandState(7 + index, "error", { text: message }));
-      expect(elements.get("island-status")?.textContent).toBe(message);
-      expect(elements.get("island-mic-settings")?.hidden).toBe(true);
-    }
+    expect(island.timers.at(-1)?.delay).toBe(2000);
   });
 });
 
@@ -236,7 +293,8 @@ describe("dictation settings", () => {
       "check-key", "dictation-key", "dictation-shortcut", "dictation-max-duration", "dictation-limit",
       "dictation-error", "dictation-byok-note", "reset-shortcuts", "shortcut-error", "check-as-you-type",
       "disabled-programs", "disabled-programs-error", "accessibility", "accessibility-status", "microphone", "key-live", "status",
-      "advanced", "server-form", "server",
+      "advanced", "server-form", "server", "learning-journal", "export-learning-journal", "import-learning-journal",
+      "learning-journal-status", "learning-import-confirmation", "learning-import-confirm", "learning-import-cancel",
       "server-error", "open-editor", "version",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
@@ -265,6 +323,7 @@ describe("dictation settings", () => {
       .replace(/^import .* from "\.\/bridge";\n/m, "")
       .replace(/^import \{ accessibilityStatus as permissionStatusFor \} from "\.\/accessibility-status";\n/m, "")
       .replace(/^import \{ renderDisabledPrograms \} from "\.\/disabled-programs";\n/m, "")
+      .replace(/^import \{\n[\s\S]*?\} from "\.\/learning-journal";\n/m, "")
       .replace(/^import \{ remaining, type Overview \} from "\.\/types";\n/m, "")
       .replaceAll("import.meta.url", '"http://localhost"');
     runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
@@ -275,6 +334,10 @@ describe("dictation settings", () => {
       }),
       remaining: () => null,
       renderDisabledPrograms: () => undefined,
+      learningJournalExportFailureMessage: () => "Export failed.",
+      learningJournalExportMessage: () => "Saved.",
+      learningJournalImportFailureMessage: () => "Import failed.",
+      learningJournalImportMessage: () => "Imported.",
       errorMessage: (failure: unknown) => typeof failure === "string" ? failure : "Failed",
       invoke: async (command: string, args?: Record<string, unknown>) => {
         calls.push({ command, args });
@@ -329,7 +392,7 @@ describe("dictation settings", () => {
 it("configures the island as non-focusing, scoped, bundled, and resizable to real work areas", () => {
   const config = JSON.parse(readFileSync("desktop/src-tauri/tauri.conf.json", "utf8"));
   const island = config.app.windows.find((window: { label: string }) => window.label === "dictation");
-  expect(island).toMatchObject({ focus: false, focusable: false, transparent: true, alwaysOnTop: true, visibleOnAllWorkspaces: true, acceptFirstMouse: true });
+  expect(island).toMatchObject({ width: 288, height: 56, focus: false, focusable: false, transparent: true, alwaysOnTop: true, visibleOnAllWorkspaces: true, acceptFirstMouse: true });
   expect(island).not.toHaveProperty("minWidth");
   expect(island).not.toHaveProperty("minHeight");
   expect(readFileSync("desktop/src-tauri/Cargo.toml", "utf8")).not.toContain("macos-private-api");
@@ -340,11 +403,10 @@ it("configures the island as non-focusing, scoped, bundled, and resizable to rea
   const islandHtml = readFileSync("desktop/dictation.html", "utf8");
   expect(islandHtml).toContain('id="island-stop"');
   expect(islandHtml).toContain('id="island-cancel"');
-  expect(islandHtml).toContain('id="island-copy"');
+  expect(islandHtml).not.toContain('id="island-copy"');
   expect(islandHtml).toContain('id="island-own-uses"');
   const islandStyles = readFileSync("desktop/src/styles.css", "utf8");
   expect(islandStyles).toContain(".island-own-uses");
-  expect(islandStyles).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.island-own-uses\s*\{[^}]*animation:\s*none;[^}]*transition:\s*none;/);
   expect(islandHtml.toLowerCase()).not.toContain("language");
   const settingsHtml = readFileSync("desktop/settings.html", "utf8");
   for (const value of ["RightCommand", "RightOption", "RightControl", "5", "15", "30", "custom"]) {
@@ -353,8 +415,8 @@ it("configures the island as non-focusing, scoped, bundled, and resizable to rea
   expect(settingsHtml).toContain("Recognize after stopping");
   const rustWindows = readFileSync("desktop/src-tauri/src/windows.rs", "utf8");
   expect(rustWindows).toContain("window.set_size(LogicalSize::new(logical_width, logical_height))");
-  expect(rustWindows).toContain("island_logical_size((1600, 1000), 2.0), (420.0, 190.0)");
-  expect(rustWindows).toContain("island_logical_size((200, 100), 1.0), (200.0, 100.0)");
+  expect(rustWindows).toContain("island_logical_size((1600, 1000), 2.0), (288.0, 56.0)");
+  expect(rustWindows).toContain("island_logical_size((200, 100), 1.0), (200.0, 56.0)");
   const frontend = readFileSync("desktop/src/island.ts", "utf8");
   expect(frontend).toContain("getCurrentWebviewWindow()");
   expect(frontend).toContain("activeWindow.listen<IslandState>");

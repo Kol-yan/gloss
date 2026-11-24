@@ -510,7 +510,7 @@ describe("learning event journal (migration 0027)", () => {
     const exported = exportLearningJournal(source.db, sourceIds.learnerId, new Date(AT));
     const filePath = path.join(source.dir, "learning-journal.json");
     writeLearningJournalFile(filePath, exported);
-    expect(readFileSync(filePath, "utf8")).toContain('"formatVersion": 1');
+      expect(readFileSync(filePath, "utf8")).toContain('"formatVersion": 2');
     expect(readLearningJournalFile(filePath)).toEqual(exported);
 
     const destination = createTempDb();
@@ -615,6 +615,80 @@ describe("learning event journal (migration 0027)", () => {
         usedHint: false,
       }, { db: destination.db, now: new Date("2026-11-19T10:00:00.000Z") });
       expect(result.comesBackAt).toBe("2026-11-26T10:00:00.000Z");
+    } finally {
+      destination.cleanup();
+    }
+  });
+
+  it("restores words, progress and practice history when a journal imports into an empty learner", () => {
+    const source = fresh();
+    const learnerId = insertLearner(source.db, "pilot");
+    const firstWordId = addWord(source.db, learnerId, "resolve");
+    const secondWordId = addWord(source.db, learnerId, "bottle");
+    recordPracticeResult({ learnerId, expressionId: firstWordId, rung: 1, productive: false, correct: true, usedHint: false },
+      { db: source.db, now: new Date("2026-11-17T10:00:00.000Z") });
+    recordPracticeResult({ learnerId, expressionId: firstWordId, rung: 2, productive: false, correct: true, usedHint: false },
+      { db: source.db, now: new Date("2026-11-18T10:00:00.000Z") });
+    recordPracticeResult({ learnerId, expressionId: secondWordId, rung: 1, productive: false, correct: false, usedHint: false },
+      { db: source.db, now: new Date("2026-11-18T11:00:00.000Z") });
+
+    const exported = exportLearningJournal(source.db, learnerId, new Date("2026-11-18T12:00:00.000Z"));
+    const expectedIdentities = [
+      { wordId: firstWordId, text: "resolve", normalized: "resolve" },
+      { wordId: secondWordId, text: "bottle", normalized: "bottle" },
+    ];
+    // A v2 journal carries word identities so an empty learner can recreate
+    // word_progress rows; the cast keeps this test compiling before that ships.
+    const journalIdentities = (exported as unknown as {
+      identities: { wordId: string; text: string; normalized: string }[];
+    }).identities;
+    expect(journalIdentities).toEqual(expect.arrayContaining(expectedIdentities));
+    expect(journalIdentities).toHaveLength(expectedIdentities.length);
+
+    const destination = createTempDb();
+    try {
+      // Nothing is pre-created: the imported journal alone must restore the words.
+      const destinationLearner = insertLearner(destination.db, "pilot");
+      expect(importLearningJournal(destination.db, destinationLearner, exported))
+        .toEqual({ imported: exported.events.length, alreadyPresent: 0 });
+
+      const progressColumns = `expression_id, text, normalized, source, status, band, rung,
+        productive_answers, real_use_count, real_use_documents, real_use_days, real_use_last_at,
+        consecutive_errors, answers, correct_answers, deep_known, bland, introduced_on,
+        last_practiced_at, next_at, word_check_answer, level, created_at, updated_at`;
+      const sourceProgress = source.db.prepare(`SELECT ${progressColumns} FROM word_progress
+        WHERE learner_id = ? ORDER BY normalized`).all(learnerId);
+      const destinationProgress = destination.db.prepare(`SELECT ${progressColumns} FROM word_progress
+        WHERE learner_id = ? ORDER BY normalized`).all(destinationLearner);
+      expect(destinationProgress).toEqual(sourceProgress);
+      expect(destinationProgress).toHaveLength(2);
+      expect(listLearningEvents(destination.db, destinationLearner))
+        .toEqual(listLearningEvents(source.db, learnerId));
+    } finally {
+      destination.cleanup();
+    }
+  });
+
+  it("rejects a version 1 journal on an empty learner without importing partial history", () => {
+    const source = fresh();
+    const learnerId = insertLearner(source.db, "pilot");
+    const wordId = addWord(source.db, learnerId, "resolve");
+    recordPracticeResult({ learnerId, expressionId: wordId, rung: 1, productive: false, correct: true, usedHint: false },
+      { db: source.db, now: new Date("2026-11-17T10:00:00.000Z") });
+    const exported = exportLearningJournal(source.db, learnerId, new Date("2026-11-18T12:00:00.000Z"));
+    const legacyJournal = {
+      formatVersion: 1 as const,
+      exportedAt: exported.exportedAt,
+      events: exported.events,
+    };
+
+    const destination = createTempDb();
+    try {
+      const destinationLearner = insertLearner(destination.db, "pilot");
+      expect(() => importLearningJournal(destination.db, destinationLearner, legacyJournal)).toThrow();
+      expect(listLearningEvents(destination.db, destinationLearner)).toEqual([]);
+      expect(destination.db.prepare("SELECT COUNT(*) AS count FROM word_progress WHERE learner_id = ?")
+        .get(destinationLearner)).toEqual({ count: 0 });
     } finally {
       destination.cleanup();
     }

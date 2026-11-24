@@ -284,7 +284,7 @@ pub fn show_dictation_island(app: &AppHandle, anchor: Option<&crate::island::Isl
         let scale = monitor.scale_factor();
         let (logical_width, logical_height) = island_logical_size((area.size.width, area.size.height), scale);
         let _ = window.set_size(LogicalSize::new(logical_width, logical_height));
-        let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(420, 190));
+        let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(288, 56));
         let (x, y) = island_position(
             (area.position.x, area.position.y),
             (area.size.width, area.size.height),
@@ -301,7 +301,7 @@ pub fn show_dictation_island(app: &AppHandle, anchor: Option<&crate::island::Isl
 
 fn island_logical_size(work_size: (u32, u32), scale: f64) -> (f64, f64) {
     let scale = scale.max(0.1);
-    ((f64::from(work_size.0) / scale).min(420.0).max(1.0), (f64::from(work_size.1) / scale).min(190.0).max(1.0))
+    ((f64::from(work_size.0) / scale).min(288.0).max(1.0), (f64::from(work_size.1) / scale).min(56.0).max(1.0))
 }
 
 pub fn hide_dictation_island(app: &AppHandle) {
@@ -405,14 +405,14 @@ mod dictation_island_tests {
 
     #[test]
     fn island_is_centered_above_the_dock_and_clamped_on_small_work_areas() {
-        assert_eq!(island_position((100, 50), (1200, 800), (420, 190), 2.0, 12.0), (490, 636));
-        assert_eq!(island_position((10, 20), (200, 100), (420, 190), 1.0, 12.0), (10, 20));
+        assert_eq!(island_position((100, 50), (1200, 800), (288, 56), 2.0, 12.0), (556, 770));
+        assert_eq!(island_position((10, 20), (200, 100), (288, 56), 1.0, 12.0), (10, 52));
     }
 
     #[test]
     fn island_window_resizes_to_the_available_work_area_then_restores_its_normal_size() {
-        assert_eq!(island_logical_size((200, 100), 1.0), (200.0, 100.0));
-        assert_eq!(island_logical_size((1600, 1000), 2.0), (420.0, 190.0));
+        assert_eq!(island_logical_size((200, 100), 1.0), (200.0, 56.0));
+        assert_eq!(island_logical_size((1600, 1000), 2.0), (288.0, 56.0));
     }
 }
 

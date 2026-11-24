@@ -3,6 +3,7 @@ import * as localLint from "@/shared/writing/local-lint";
 import * as sentenceDetection from "@/shared/writing/sentence-detect";
 import * as text from "@/shared/writing/text";
 import * as rail from "@/shared/suggestions/rail-state";
+import * as sentenceGroups from "@/shared/suggestions/sentence-groups";
 import * as expressions from "@/shared/suggestions/expression-matches";
 import * as voices from "@/shared/writing/voice-selection";
 
@@ -12,6 +13,7 @@ const api = Object.freeze({
   ...sentenceDetection,
   ...text,
   ...rail,
+  ...sentenceGroups,
   ...expressions,
   ...voices,
 });

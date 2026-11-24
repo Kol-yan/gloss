@@ -60,6 +60,12 @@ export const MOCK_CORRECTIONS = [
   { wrong: "recieve", right: "receive", reason: "“Receive” is spelled with “ei” after “c”." },
   { wrong: "untill", right: "until", reason: "“Until” ends with a single “l”." },
   { wrong: "definately", right: "definitely", reason: "“Definitely” is spelled with “ite” in the middle." },
+  { wrong: "She go", right: "She went", reason: "Use the past tense “went” with “yesterday”." },
+  { wrong: "buyed", right: "bought", reason: "The past tense of “buy” is “bought”." },
+  { wrong: "a apple", right: "an apple", reason: "Use “an” before a word that starts with a vowel sound." },
+  { wrong: "explain you the situation", right: "explain the situation to you", reason: "The verb “explain” takes the thing explained first, then “to” plus the person." },
+  { wrong: "Their is many", right: "There are many", reason: "Use “there are” with a plural subject." },
+  { wrong: "should of", right: "should have", reason: "After “should”, use “have”, not “of”." },
 ] as const;
 
 // Words the simulated proofreader offers a more precise expression for.

@@ -54,7 +54,7 @@ pub(crate) trait StreamSink {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuntimeOutcome {
     Inserted,
-    ReadyForCopy,
+    Copied,
     Suppressed,
     Failed,
     Cancelled,
@@ -392,7 +392,8 @@ fn handle_events(
                 }
                 return Some(match sink.deliver_final(text, counted_words) {
                     DeliveryOutcome::Inserted => RuntimeOutcome::Inserted,
-                    DeliveryOutcome::ReadyForCopy { .. } => RuntimeOutcome::ReadyForCopy,
+                    DeliveryOutcome::Copied { .. } => RuntimeOutcome::Copied,
+                    DeliveryOutcome::CopyFailed { .. } => RuntimeOutcome::Failed,
                     DeliveryOutcome::Suppressed { .. } => RuntimeOutcome::Suppressed,
                 });
             }
@@ -597,7 +598,7 @@ mod tests {
         fn deliver_final(&mut self, text: &str, _counted_words: &[DictationWordUse]) -> DeliveryOutcome {
             self.delivery_count += 1;
             self.text = text.into();
-            self.phase = "ready";
+            self.phase = "copied";
             self.delivery.clone().unwrap_or(DeliveryOutcome::Inserted)
         }
         fn error(&mut self, message: &str) {
@@ -669,10 +670,7 @@ mod tests {
             .collect();
         let audio = FakeAudio { steps: frames, stop_flag };
         let mut sink = FakeSink {
-            delivery: Some(DeliveryOutcome::ReadyForCopy {
-                text: "final".into(),
-                reason: crate::selection::CopyReason::TargetChanged,
-            }),
+            delivery: Some(DeliveryOutcome::Copied { reason: crate::selection::CopyReason::TargetChanged }),
             ..FakeSink::default()
         };
         let outcome = run_stream_session(
@@ -684,10 +682,10 @@ mod tests {
             "https://gloss.li",
             Instant::now(),
         );
-        assert_eq!(outcome, RuntimeOutcome::ReadyForCopy);
+        assert_eq!(outcome, RuntimeOutcome::Copied);
         assert_eq!(sink.delivery_count, 1);
         assert_eq!(sink.text, "final");
-        assert_eq!(sink.phase, "ready");
+        assert_eq!(sink.phase, "copied");
         assert_eq!(sink.phase_before_partial.last(), Some(&"processing"));
         assert!(sink.text_at_level.iter().any(|text| text == "revised"), "level update replaced the latest partial");
         let sends = transport.sends.lock().unwrap();

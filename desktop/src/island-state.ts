@@ -1,4 +1,4 @@
-export type IslandPhase = "starting" | "recording" | "processing" | "ready" | "error" | "cancelled" | "inserted";
+export type IslandPhase = "starting" | "recording" | "processing" | "copied" | "error" | "cancelled" | "inserted";
 export type IslandMode = "stream" | "afterStop";
 export interface DictationWordUse {
   word: string;
@@ -31,14 +31,14 @@ const PHASE_RANK: Record<IslandPhase, number> = {
   starting: 0,
   recording: 1,
   processing: 2,
-  ready: 3,
+  copied: 3,
   error: 3,
   cancelled: 3,
   inserted: 3,
 };
 
 function isTerminal(phase: IslandPhase): boolean {
-  return phase === "ready" || phase === "error" || phase === "cancelled" || phase === "inserted";
+  return phase === "copied" || phase === "error" || phase === "cancelled" || phase === "inserted";
 }
 
 /** Rejects old recording ids, backward phases, and updates after a final state. */

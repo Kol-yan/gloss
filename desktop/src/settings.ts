@@ -1,6 +1,12 @@
 import { byId, errorMessage, invoke, listen } from "./bridge";
 import { accessibilityStatus as permissionStatusFor } from "./accessibility-status";
 import { renderDisabledPrograms } from "./disabled-programs";
+import {
+  learningJournalExportFailureMessage,
+  learningJournalExportMessage,
+  learningJournalImportFailureMessage,
+  learningJournalImportMessage,
+} from "./learning-journal";
 import { remaining, type Overview } from "./types";
 
 const checkKey = byId<HTMLButtonElement>("check-key");
@@ -23,12 +29,21 @@ const status = byId<HTMLParagraphElement>("status");
 const server = byId<HTMLInputElement>("server");
 const openEditor = byId<HTMLButtonElement>("open-editor");
 const version = byId<HTMLSpanElement>("version");
+const learningJournal = byId<HTMLElement>("learning-journal");
+const exportLearningJournal = byId<HTMLButtonElement>("export-learning-journal");
+const importLearningJournal = byId<HTMLButtonElement>("import-learning-journal");
+const learningJournalStatus = byId<HTMLParagraphElement>("learning-journal-status");
+const learningImportDialog = byId<HTMLDialogElement>("learning-import-confirmation");
+const learningImportConfirm = byId<HTMLButtonElement>("learning-import-confirm");
+const learningImportCancel = byId<HTMLButtonElement>("learning-import-cancel");
 
 let os = "";
 let latestOverview: Overview | null = null;
 // The button that is recording a new key.
 let recording: HTMLButtonElement | null = null;
 let savingDisabledPrograms = false;
+let learningJournalBusy = false;
+let pendingLearningJournal: string | null = null;
 
 // Shortcut accelerators as people read them: ⌃⌥G on macOS, Ctrl+Alt+G elsewhere.
 function keys(accelerator: string): string {
@@ -94,6 +109,7 @@ function render(overview: Overview) {
   checkKey.dataset.value = overview.settings.checkShortcut;
   const isPhysicalKey = ["RightCommand", "RightOption", "RightControl"].includes(overview.settings.dictationShortcut);
   const mac = overview.os === "macos";
+  learningJournal.toggleAttribute("hidden", !mac);
   for (const option of dictationShortcut.options) {
     if (option.value !== "custom") {
       option.disabled = !mac;
@@ -251,6 +267,78 @@ accessibility.addEventListener("click", () => {
 });
 microphone.addEventListener("click", () => void invoke("open_microphone_settings"));
 openEditor.addEventListener("click", () => void invoke("open_editor"));
+exportLearningJournal.addEventListener("click", () => {
+  if (learningJournalBusy) return;
+  learningJournalBusy = true;
+  learningJournalStatus.textContent = "";
+  exportLearningJournal.disabled = true;
+  importLearningJournal.disabled = true;
+  void invoke<string | null>("export_learning_journal")
+    .then((savedPath) => {
+      if (savedPath) learningJournalStatus.textContent = learningJournalExportMessage(savedPath);
+    })
+    .catch((failure) => {
+      learningJournalStatus.textContent = learningJournalExportFailureMessage(failure);
+    })
+    .finally(() => {
+      learningJournalBusy = false;
+      exportLearningJournal.disabled = false;
+      importLearningJournal.disabled = false;
+    });
+});
+importLearningJournal.addEventListener("click", () => {
+  if (learningJournalBusy) return;
+  learningJournalBusy = true;
+  learningJournalStatus.textContent = "";
+  exportLearningJournal.disabled = true;
+  importLearningJournal.disabled = true;
+  void invoke<string | null>("choose_learning_journal")
+    .then((contents) => {
+      if (contents === null) return;
+      pendingLearningJournal = contents;
+      learningImportDialog.showModal();
+    })
+    .catch(() => {
+      learningJournalStatus.textContent = learningJournalImportFailureMessage(null);
+    })
+    .finally(() => {
+      learningJournalBusy = false;
+      exportLearningJournal.disabled = false;
+      importLearningJournal.disabled = false;
+    });
+});
+learningImportCancel.addEventListener("click", () => {
+  pendingLearningJournal = null;
+  learningImportDialog.close();
+});
+learningImportDialog.addEventListener("cancel", () => {
+  pendingLearningJournal = null;
+});
+learningImportConfirm.addEventListener("click", () => {
+  if (learningJournalBusy || pendingLearningJournal === null) {
+    learningImportDialog.close();
+    return;
+  }
+  const contents = pendingLearningJournal;
+  pendingLearningJournal = null;
+  learningImportDialog.close();
+  learningJournalBusy = true;
+  learningJournalStatus.textContent = "";
+  exportLearningJournal.disabled = true;
+  importLearningJournal.disabled = true;
+  void invoke<{ imported: number; alreadyPresent: number }>("import_learning_journal", { contents })
+    .then((result) => {
+      learningJournalStatus.textContent = learningJournalImportMessage(result);
+    })
+    .catch((failure) => {
+      learningJournalStatus.textContent = learningJournalImportFailureMessage(failure);
+    })
+    .finally(() => {
+      learningJournalBusy = false;
+      exportLearningJournal.disabled = false;
+      importLearningJournal.disabled = false;
+    });
+});
 checkAsYouType.addEventListener("change", () => {
   void run(null, null, () =>
     invoke<Overview>("set_check_as_you_type", { enabled: checkAsYouType.checked }),

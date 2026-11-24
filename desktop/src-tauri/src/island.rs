@@ -19,7 +19,7 @@ pub enum IslandPhase {
     Starting,
     Recording,
     Processing,
-    Ready,
+    Copied,
     Error,
     Cancelled,
     Inserted,
@@ -192,7 +192,7 @@ impl IslandStore {
     fn can_copy(&self, recording_id: u64) -> Option<&str> {
         self.current
             .as_ref()
-            .filter(|state| state.recording_id == recording_id && state.phase == IslandPhase::Ready)
+            .filter(|state| state.recording_id == recording_id && state.phase == IslandPhase::Copied)
             .map(|state| state.text.as_str())
     }
 
@@ -222,7 +222,7 @@ impl IslandStore {
 }
 
 fn is_terminal(phase: IslandPhase) -> bool {
-    matches!(phase, IslandPhase::Ready | IslandPhase::Error | IslandPhase::Cancelled | IslandPhase::Inserted)
+    matches!(phase, IslandPhase::Copied | IslandPhase::Error | IslandPhase::Cancelled | IslandPhase::Inserted)
 }
 
 fn phase_rank(phase: IslandPhase) -> u8 {
@@ -230,7 +230,7 @@ fn phase_rank(phase: IslandPhase) -> u8 {
         IslandPhase::Starting => 0,
         IslandPhase::Recording => 1,
         IslandPhase::Processing => 2,
-        IslandPhase::Ready | IslandPhase::Error | IslandPhase::Cancelled | IslandPhase::Inserted => 3,
+        IslandPhase::Copied | IslandPhase::Error | IslandPhase::Cancelled | IslandPhase::Inserted => 3,
     }
 }
 
@@ -377,17 +377,17 @@ mod tests {
         let mut store = IslandStore::default();
         assert!(store.publish(state(7, IslandPhase::Recording, "new words")).accepted);
         assert!(store.publish(state(8, IslandPhase::Starting, "")).accepted);
-        assert!(!store.publish(state(7, IslandPhase::Ready, "old result")).accepted);
+        assert!(!store.publish(state(7, IslandPhase::Copied, "old result")).accepted);
         assert_eq!(store.view().unwrap().recording_id, 8);
     }
 
     #[test]
     fn every_terminal_generation_rejects_late_events() {
-        for terminal in [IslandPhase::Ready, IslandPhase::Cancelled, IslandPhase::Error, IslandPhase::Inserted] {
+        for terminal in [IslandPhase::Copied, IslandPhase::Cancelled, IslandPhase::Error, IslandPhase::Inserted] {
             let mut store = IslandStore::default();
             assert!(store.publish(state(3, IslandPhase::Processing, "partial")).accepted);
             assert!(store.publish(state(3, terminal, "final")).accepted);
-            assert!(!store.publish(state(3, IslandPhase::Ready, "late")).accepted);
+            assert!(!store.publish(state(3, IslandPhase::Copied, "late")).accepted);
             assert_eq!(store.view().unwrap().phase, terminal);
         }
     }
@@ -422,7 +422,7 @@ mod tests {
         changed_anchor.anchor = Some(IslandAnchor { app_pid: 99, x: 1.0, y: 2.0, width: 30.0, height: 10.0 });
         assert_eq!(store.prepare(&changed_anchor), Some(None));
         assert_eq!(store.presentation_pid, Some(42));
-        assert_eq!(store.prepare(&state(5, IslandPhase::Ready, "stale")), None);
+        assert_eq!(store.prepare(&state(5, IslandPhase::Copied, "stale")), None);
     }
 
     #[test]
@@ -459,11 +459,11 @@ mod tests {
     }
 
     #[test]
-    fn copy_requires_the_exact_current_ready_generation() {
+    fn copy_requires_the_exact_current_copied_generation() {
         let mut store = IslandStore::default();
-        assert!(store.publish(state(4, IslandPhase::Ready, "ready text")).accepted);
+        assert!(store.publish(state(4, IslandPhase::Copied, "copied text")).accepted);
         assert_eq!(store.can_copy(3), None);
-        assert_eq!(store.can_copy(4), Some("ready text"));
+        assert_eq!(store.can_copy(4), Some("copied text"));
         assert!(store.publish(state(5, IslandPhase::Error, "network error")).accepted);
         assert_eq!(store.can_copy(4), None);
         assert_eq!(store.can_copy(5), None);
@@ -475,7 +475,7 @@ mod tests {
         store.publish(state(10, IslandPhase::Error, "Microphone unavailable"));
         assert!(store.invalidate(10));
         assert_eq!(store.view(), None);
-        assert!(!store.publish(state(10, IslandPhase::Ready, "late result")).accepted);
+        assert!(!store.publish(state(10, IslandPhase::Copied, "late result")).accepted);
         assert!(store.publish(state(11, IslandPhase::Starting, "")).accepted);
     }
 

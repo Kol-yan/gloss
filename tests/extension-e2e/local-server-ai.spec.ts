@@ -336,9 +336,52 @@ async function clickAxNode(
   throw new Error(`Accessible ${role} could not be clicked`);
 }
 
-async function openPanel(cdp: CDPSession): Promise<void> {
-  await clickAxNode(cdp, "button", (name) => name === "Open gloss writing suggestions");
+async function clickBackendNode(
+  cdp: CDPSession,
+  role: string,
+  nameMatches: (name: string) => boolean,
+): Promise<void> {
+  // Dispatches a click without moving focus or the pointer: focusing the
+  // badge would drop focus to <body> once the panel hides it, and a late
+  // focusout callback would tear the freshly opened window down again.
+  // Resolving the node first works through closed shadows too.
+  const deadline = Date.now() + 15_000;
+  let lastError: unknown = null;
+  while (Date.now() < deadline) {
+    try {
+      const node = await findAxNode(cdp, role, nameMatches);
+      const backendNodeId = node?.backendDOMNodeId;
+      if (typeof backendNodeId === "number") {
+        const resolved = await cdp.send("DOM.resolveNode", { backendNodeId }) as {
+          object?: { objectId?: string };
+        };
+        const objectId = resolved.object?.objectId;
+        if (!objectId) throw new Error("Accessible node could not be resolved for clicking");
+        await cdp.send("Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: "function() { this.click(); }",
+          returnByValue: true,
+        });
+        return;
+      }
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw lastError instanceof Error ? lastError : new Error(`Accessible ${role} could not be clicked`);
+}
+
+async function openPanel(cdp: CDPSession, page: Page): Promise<void> {
+  await clickBackendNode(cdp, "button", (name) => name.startsWith("Open gloss writing suggestions"));
   await expect.poll(async () => Boolean(await findAxNode(cdp, "dialog", (name) => name === "Writing suggestions")))
+    .toBe(true);
+  // A badge click opens the compact window; setup/status states open the full
+  // list directly, so only expand when "Show more" is present.
+  if (await findAxNode(cdp, "button", (name) => name === "Show more")) {
+    await clickAxNode(cdp, "button", (name) => name === "Show more");
+  }
+  await expect.poll(async () => Boolean(await findAxNode(cdp, "tab", (name) => name === "Checks" || name.startsWith("Checks "))))
     .toBe(true);
 }
 
@@ -596,7 +639,7 @@ test("persists the local server address and applies a server AI suggestion with 
         request.path === "/api/proofread" && bodyText(request.body) === field.text);
       expect(fieldPageProofreads(), `${field.selector} was analyzed before its panel opened`).toHaveLength(0);
 
-      await openPanel(cdp);
+      await openPanel(cdp, page);
       await page.waitForTimeout(500);
       expect(fieldPageProofreads(), `${field.selector} analysis started on the Checks tab`).toHaveLength(0);
 
@@ -644,7 +687,7 @@ test("shows one next step in AI and Learning when the session or server is unava
     cdp = await context.newCDPSession(signedOutPage);
     await cdp.send("Accessibility.enable");
     await cdp.send("DOM.enable");
-    await openPanel(cdp);
+    await openPanel(cdp, signedOutPage);
     await selectAiTab(cdp);
     await expectStatusAndAction(cdp, "Open gloss in this browser to sign in and use AI checks.", "Open gloss");
     await captureState(signedOutPage, "ai-signed-out");
@@ -671,7 +714,7 @@ test("shows one next step in AI and Learning when the session or server is unava
     cdp = await context.newCDPSession(unreachablePage);
     await cdp.send("Accessibility.enable");
     await cdp.send("DOM.enable");
-    await openPanel(cdp);
+    await openPanel(cdp, unreachablePage);
     await selectAiTab(cdp);
     await expectStatusAndAction(cdp, "Check the gloss server address and connection in extension settings.", "Open extension settings");
     await captureState(unreachablePage, "ai-server-address-unavailable");
@@ -722,7 +765,7 @@ test("shows one next step in AI and Learning when the session or server is unava
     cdp = await context.newCDPSession(refusedPage);
     await cdp.send("Accessibility.enable");
     await cdp.send("DOM.enable");
-    await openPanel(cdp);
+    await openPanel(cdp, refusedPage);
     await selectAiTab(cdp);
     await expectStatusAndAction(cdp, "Your gloss server could not run AI checks; check its address in extension settings.", "Open extension settings");
     await captureState(refusedPage, "ai-server-refused");
@@ -792,7 +835,7 @@ test("shows one recovery step for a failed AI request and exhausted quota", asyn
     cdp = await context.newCDPSession(failedPage);
     await cdp.send("Accessibility.enable");
     await cdp.send("DOM.enable");
-    await openPanel(cdp);
+    await openPanel(cdp, failedPage);
     await selectAiTab(cdp);
     await expect.poll(() => appRequests.filter((request) => request.path === "/api/proofread").length, { timeout: 20_000 })
       .toBeGreaterThan(0);
@@ -819,7 +862,7 @@ test("shows one recovery step for a failed AI request and exhausted quota", asyn
     cdp = await context.newCDPSession(quotaPage);
     await cdp.send("Accessibility.enable");
     await cdp.send("DOM.enable");
-    await openPanel(cdp);
+    await openPanel(cdp, quotaPage);
     await selectAiTab(cdp);
     await expect.poll(() => appRequests.some((request) => request.path === "/api/detect")).toBe(true);
     await expectStatusAndAction(cdp, "Today's AI checks are used up; open gloss to review your account.", "Open gloss");

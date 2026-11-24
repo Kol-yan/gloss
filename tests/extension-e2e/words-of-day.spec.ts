@@ -123,7 +123,7 @@ async function captureE(page: Page, name: string): Promise<void> {
 async function focus(page: Page) {
   const field = page.getByRole("textbox", { name: "Writing field" });
   await field.focus();
-  await expect(page.getByRole("button", { name: "Open gloss writing suggestions" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Open gloss writing suggestions/ })).toBeVisible();
   return field;
 }
 
@@ -133,8 +133,18 @@ async function pauseClock(page: Page): Promise<void> {
 }
 
 async function expectNoForeignRequests(instance: Harness): Promise<void> {
-  expect(instance.deniedRequests).toEqual([]);
-  expect(instance.requests.filter((request) => request.serviceWorker && !request.allowed)).toEqual([]);
+  // The service worker may probe the loopback local-server discovery
+  // endpoint; like panel.spec.ts, tolerate only that benign probe.
+  const discovery = (url: string): boolean => {
+    try {
+      const parsed = new URL(url);
+      return parsed.hostname === "127.0.0.1" && parsed.pathname === "/connection";
+    } catch {
+      return false;
+    }
+  };
+  expect(instance.deniedRequests.filter((request) => !(request.serviceWorker && discovery(request.url)))).toEqual([]);
+  expect(instance.requests.filter((request) => request.serviceWorker && !request.allowed && !discovery(request.url))).toEqual([]);
 }
 
 test.describe.configure({ mode: "serial", timeout: 120_000 });
@@ -205,7 +215,7 @@ test("reminds once per UTC day, marks unassisted own use, reveals words on hover
   await expect.poll(() => instance?.apiRequests.filter((request) => request.path === "/api/words/today").length ?? 0)
     .toBeGreaterThan(0);
   const reloadedField = await focus(page);
-  const reloadedWidget = page.getByRole("button", { name: "Open gloss writing suggestions" });
+  const reloadedWidget = page.getByRole("button", { name: /^Open gloss writing suggestions/ });
   await reloadedWidget.hover();
   const reloadedList = page.locator("gloss-ui .today-tip[role='tooltip']");
   await expect(reloadedList).toBeVisible();
@@ -258,7 +268,7 @@ test("reminds once per UTC day, marks unassisted own use, reveals words on hover
   expect(afterMark).toEqual({ value: "bottlenecks ", start: 12, end: 12 });
   await page.clock.resume();
 
-  const widget = page.getByRole("button", { name: "Open gloss writing suggestions" });
+  const widget = page.getByRole("button", { name: /^Open gloss writing suggestions/ });
   await expect(widget).toBeVisible();
   await widget.hover();
   const hoverList = page.locator("gloss-ui .today-tip[role='tooltip']");
@@ -304,7 +314,15 @@ test("reminds once per UTC day, marks unassisted own use, reveals words on hover
   await page.setViewportSize(CAPTURES[0].viewport);
 
   await page.mouse.move(4, 4);
-  await widget.click();
+  await widget.evaluate((node) => (node as HTMLElement).click());
+  await expect.poll(async () => {
+    try {
+      if (await page.getByRole("tab", { name: "Learning" }).count() > 0) return true;
+      const showMore = page.getByRole("button", { name: "Show more" });
+      if (await showMore.count() > 0) await showMore.click({ timeout: 1_500 });
+    } catch { /* A re-render detached the button; retry. */ }
+    return (await page.getByRole("tab", { name: "Learning" }).count()) > 0;
+  }, { timeout: 15_000 }).toBe(true);
   const learningTab = page.getByRole("tab", { name: "Learning" });
   await learningTab.click();
   await expect(page.getByRole("listitem", { name: "bottleneck, used today" })).toBeVisible();
