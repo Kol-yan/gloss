@@ -189,6 +189,17 @@ mod tests {
     }
 
     #[test]
+    fn steady_granted_permission_logs_and_restarts_only_once() {
+        let fake = FakePlatform::new(PermissionState::Granted);
+        let mut monitor = PermissionMonitor::new(fake.clone());
+        assert_eq!(monitor.refresh(), PermissionChange::InitialGranted);
+        assert_eq!(monitor.refresh(), PermissionChange::Unchanged);
+        assert_eq!(monitor.refresh(), PermissionChange::Unchanged);
+        assert_eq!(FakePlatform::count(&fake.grants), 1);
+        assert_eq!(FakePlatform::count(&fake.key_starts), 1);
+    }
+
+    #[test]
     fn p1_grant_restarts_both_accessibility_monitors() {
         let fake = FakePlatform::new(PermissionState::Missing);
         let mut monitor = PermissionMonitor::new(fake.clone());

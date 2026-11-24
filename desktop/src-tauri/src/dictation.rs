@@ -236,6 +236,7 @@ fn start(app: &AppHandle, generation: u64) {
         mode: IslandMode::Stream,
         anchor: None,
         counted_words: Vec::new(),
+        error_detail: String::new(),
     };
     let cancellation = Arc::new(AtomicBool::new(false));
     {
@@ -530,6 +531,14 @@ fn start_capture(
     Ok((recorder, started))
 }
 
+/// An error never discards the words spoken so far: they stay in `text`
+/// while the plain reason goes into `error_detail` underneath.
+fn apply_error(ui: &mut IslandState, message: &str) {
+    ui.phase = IslandPhase::Error;
+    ui.error_detail = message.to_owned();
+    ui.level = 0.0;
+}
+
 fn stop_generation(app: &AppHandle, generation: u64) {
     let state = app.state::<AppState>();
     let stop = {
@@ -742,7 +751,8 @@ impl runtime::StreamSink for AppStreamSink {
             }
             DeliveryOutcome::CopyFailed { reason } => {
                 self.ui.phase = IslandPhase::Error;
-                self.ui.text = match reason {
+                self.ui.text = text.to_owned();
+                self.ui.error_detail = match reason {
                     selection::CopyReason::ClipboardChanged => {
                         "The clipboard changed before dictation could be copied."
                     }
@@ -767,9 +777,8 @@ impl runtime::StreamSink for AppStreamSink {
             let mut session = lock(&state.dictation);
             session.machine.failed_to_start(self.generation);
         }
-        self.ui.phase = IslandPhase::Error;
-        self.ui.text = message.to_owned();
-        self.ui.level = 0.0;
+        // The spoken words stay visible; the plain reason goes underneath.
+        apply_error(&mut self.ui, message);
         self.publish_current();
         set_activity_for_generation(&self.app, self.generation, Activity::Idle, false);
     }
@@ -799,8 +808,29 @@ mod tests {
     }
 
     #[test]
-    fn island_dismiss_cancels_only_the_matching_active_take() {
-        let now = Instant::now();
+    fn error_keeps_the_spoken_words_and_adds_one_plain_line() {
+        let mut ui = IslandState {
+            recording_id: 9,
+            phase: IslandPhase::Recording,
+            text: "Hello, this is a live".into(),
+            level: 0.6,
+            elapsed_ms: 4000,
+            max_duration_seconds: 900,
+            app_name: "Editor".into(),
+            app_icon: None,
+            mode: IslandMode::Stream,
+            anchor: None,
+            counted_words: Vec::new(),
+            error_detail: String::new(),
+        };
+        apply_error(&mut ui, "Check your connection and try again.");
+        assert_eq!(ui.phase, IslandPhase::Error);
+        assert_eq!(ui.text, "Hello, this is a live");
+        assert_eq!(ui.error_detail, "Check your connection and try again.");
+    }
+
+    #[test]
+    fn island_dismiss_cancels_only_the_matching_active_take() {        let now = Instant::now();
         let mut machine = DictationMachine::default();
         machine.key_down(now, false);
         let first = machine.status(now).generation;

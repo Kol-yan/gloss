@@ -153,6 +153,12 @@ pub fn dismiss_dictation_island(app: AppHandle, recording_id: u64) -> bool {
     crate::dictation::dismiss_island(&app, recording_id)
 }
 
+/// Grows the dictation pill with the live transcript (logical pixels high).
+#[tauri::command]
+pub fn fit_dictation_island(app: AppHandle, height: f64) {
+    crate::windows::fit_dictation_island(&app, height);
+}
+
 fn save_shortcut_settings(app: &AppHandle, state: &AppState, next: Settings) -> CommandResult<()> {
     if !settings::valid_dictation_max_duration(next.dictation_max_duration_minutes) {
         return Err("Choose a dictation limit of 5, 15, or 30 minutes.".into());

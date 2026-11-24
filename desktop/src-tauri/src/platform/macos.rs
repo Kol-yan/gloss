@@ -218,12 +218,11 @@ impl Platform for MacPlatform {
     }
 
     fn accessibility(&self) -> Permission {
-        // SAFETY: a plain query without arguments.
+        // SAFETY: a plain query without arguments. The grant is logged once
+        // per state change by the permission monitor, not on every poll.
         if unsafe { AXIsProcessTrusted() } {
-            log::info!("[gloss] accessibility: granted");
             Permission::Granted
         } else {
-            log::info!("[gloss] accessibility: missing");
             Permission::Missing
         }
     }

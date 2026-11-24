@@ -13,6 +13,11 @@ const POINTER_GAP: f64 = 14.0;
 const PANEL_WIDTH: f64 = 440.0;
 const PANEL_MIN_HEIGHT: f64 = 150.0;
 const PANEL_MAX_HEIGHT: f64 = 560.0;
+/// The dictation pill is wide enough for comfortable live reading and grows
+/// in height with the transcript, up to about four lines.
+pub const ISLAND_WIDTH: f64 = 560.0;
+const ISLAND_MIN_HEIGHT: f64 = 56.0;
+const ISLAND_MAX_HEIGHT: f64 = 168.0;
 
 /// The settings page a `gloss://settings/<page>` link names. Only the AI
 /// pages can be linked to; anything else opens the window where it was.
@@ -301,7 +306,39 @@ pub fn show_dictation_island(app: &AppHandle, anchor: Option<&crate::island::Isl
 
 fn island_logical_size(work_size: (u32, u32), scale: f64) -> (f64, f64) {
     let scale = scale.max(0.1);
-    ((f64::from(work_size.0) / scale).min(288.0).max(1.0), (f64::from(work_size.1) / scale).min(56.0).max(1.0))
+    ((f64::from(work_size.0) / scale).min(ISLAND_WIDTH).max(1.0), (f64::from(work_size.1) / scale).min(ISLAND_MIN_HEIGHT).max(1.0))
+}
+
+/// Clamps a pill height requested by the island page to the visible range.
+pub fn island_fitted_height(requested: f64) -> f64 {
+    if !requested.is_finite() {
+        return ISLAND_MIN_HEIGHT;
+    }
+    requested.clamp(ISLAND_MIN_HEIGHT, ISLAND_MAX_HEIGHT)
+}
+
+/// Grows (or shrinks) the dictation pill with the live transcript while the
+/// recording runs. The bottom edge stays where it is, above the Dock; older
+/// lines scroll inside the pill once it reaches its maximum height.
+pub fn fit_dictation_island(app: &AppHandle, height: f64) {
+    let Some(window) = app.get_webview_window("dictation") else { return };
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let height = island_fitted_height(height);
+    let Ok(size) = window.outer_size() else { return };
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+    let old_height = f64::from(size.height) / scale;
+    if (old_height - height).abs() < 0.5 {
+        return;
+    }
+    if window.set_size(LogicalSize::new(ISLAND_WIDTH, height)).is_err() {
+        return;
+    }
+    if let Ok(position) = window.outer_position() {
+        let physical_gap = ((height - old_height) * scale).round() as i32;
+        let _ = window.set_position(PhysicalPosition::new(position.x, position.y - physical_gap));
+    }
 }
 
 pub fn hide_dictation_island(app: &AppHandle) {
@@ -401,18 +438,28 @@ fn position_near_pointer(app: &AppHandle) -> Option<PhysicalPosition<i32>> {
 
 #[cfg(test)]
 mod dictation_island_tests {
-    use super::{island_logical_size, island_position};
+    use super::{island_fitted_height, island_logical_size, island_position};
 
     #[test]
     fn island_is_centered_above_the_dock_and_clamped_on_small_work_areas() {
-        assert_eq!(island_position((100, 50), (1200, 800), (288, 56), 2.0, 12.0), (556, 770));
-        assert_eq!(island_position((10, 20), (200, 100), (288, 56), 1.0, 12.0), (10, 52));
+        assert_eq!(island_position((100, 50), (1200, 800), (560, 56), 2.0, 12.0), (420, 770));
+        assert_eq!(island_position((10, 20), (200, 100), (560, 56), 1.0, 12.0), (10, 52));
     }
 
     #[test]
     fn island_window_resizes_to_the_available_work_area_then_restores_its_normal_size() {
         assert_eq!(island_logical_size((200, 100), 1.0), (200.0, 56.0));
-        assert_eq!(island_logical_size((1600, 1000), 2.0), (288.0, 56.0));
+        assert_eq!(island_logical_size((1600, 1000), 2.0), (560.0, 56.0));
+    }
+
+    #[test]
+    fn island_grows_with_the_transcript_up_to_about_four_lines() {
+        assert_eq!(island_fitted_height(40.0), 56.0);
+        assert_eq!(island_fitted_height(56.0), 56.0);
+        assert_eq!(island_fitted_height(110.0), 110.0);
+        assert_eq!(island_fitted_height(168.0), 168.0);
+        assert_eq!(island_fitted_height(400.0), 168.0);
+        assert_eq!(island_fitted_height(f64::NAN), 56.0);
     }
 }
 

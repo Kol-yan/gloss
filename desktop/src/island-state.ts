@@ -24,6 +24,8 @@ export interface IslandState {
   appIcon: string | null;
   mode: IslandMode;
   anchor: IslandAnchor | null;
+  /** Plain one-line error note; the spoken words stay in `text`. */
+  errorDetail?: string;
   countedWords?: DictationWordUse[];
 }
 
