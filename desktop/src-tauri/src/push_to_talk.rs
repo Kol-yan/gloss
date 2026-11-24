@@ -72,6 +72,36 @@ pub enum MonitorState {
 
 static STATE: std::sync::Mutex<MonitorState> = std::sync::Mutex::new(MonitorState::Off);
 
+/// The physical key the main-thread event handler listens for. This is
+/// process-wide on purpose: Tauri command handlers (settings save, shortcut
+/// resume) run on worker threads while the NSEvent monitors always deliver on
+/// the main thread, so a thread-local target stayed invisible to the handler
+/// and Right Control silently stopped working after a settings change.
+static TARGET_KEYCODE: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(u16::MAX);
+static TARGET_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Stores the physical key every monitor callback reads, on any thread.
+pub fn set_target(keycode: Option<u16>) {
+    TARGET_KEYCODE.store(keycode.unwrap_or(u16::MAX), std::sync::atomic::Ordering::SeqCst);
+    TARGET_DOWN.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Returns the physical key the main-thread handler currently listens for.
+pub fn target() -> Option<u16> {
+    match TARGET_KEYCODE.load(std::sync::atomic::Ordering::SeqCst) {
+        u16::MAX => None,
+        keycode => Some(keycode),
+    }
+}
+
+fn target_down() -> bool {
+    TARGET_DOWN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn set_target_down(down: bool) {
+    TARGET_DOWN.store(down, std::sync::atomic::Ordering::SeqCst);
+}
+
 pub fn state() -> MonitorState {
     *STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -87,20 +117,17 @@ thread_local! {
 
 /// Keeps the native keyboard lifecycle monitor installed and selects the
 /// right-side modifier (or no modifier for a regular global shortcut).
+/// Safe to call from any thread: the install runs on the main thread while
+/// the target is a process-wide atomic the event handler always sees.
 pub fn start(app: &AppHandle, accelerator: &str) -> Result<(), String> {
     let keycode = dedicated_keycode(accelerator);
     #[cfg(target_os = "macos")]
     {
         macos::set_app(app.clone());
-        let installed = MONITOR.with(|monitor| monitor.borrow().is_some());
-        if !installed {
-            let native = macos::install(app.clone()).ok_or_else(|| {
-                "The keyboard monitor could not be started. Check gloss's Accessibility permission.".to_string()
-            })?;
-            MONITOR.with(|monitor| *monitor.borrow_mut() = Some(native));
-        }
-        macos::set_target(keycode);
+        macos::ensure_installed(app)?;
+        set_target(keycode);
         set_state(if keycode.is_some() { MonitorState::On } else { MonitorState::Off });
+        log::info!("[gloss] dictation key monitor on: target keycode {keycode:?}");
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
@@ -117,18 +144,17 @@ pub fn start(app: &AppHandle, accelerator: &str) -> Result<(), String> {
 /// Disables modifier dictation while key registration is suspended. Escape
 /// and system-sleep cancellation remain active for any current take.
 pub fn stop() {
-    #[cfg(target_os = "macos")]
-    macos::set_target(None);
+    set_target(None);
     set_state(MonitorState::Off);
 }
 
 /// Removes native monitors so a later permission grant installs fresh ones.
+/// The target is cleared synchronously so the key stops immediately; monitor
+/// removal itself is dispatched to the main thread.
 pub fn reset() {
+    set_target(None);
     #[cfg(target_os = "macos")]
-    {
-        macos::set_target(None);
-        MONITOR.with(|monitor| *monitor.borrow_mut() = None);
-    }
+    macos::clear_installed();
     set_state(MonitorState::Off);
 }
 
@@ -140,7 +166,6 @@ pub fn restart(app: &AppHandle, accelerator: &str) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::cell::Cell;
     use std::ptr::NonNull;
     use std::sync::OnceLock;
 
@@ -155,11 +180,6 @@ mod macos {
     use tauri::{AppHandle, Manager};
 
     use super::{ESCAPE_KEYCODE, MODIFIER_KEYCODES, Transition, key_event_is_modifier_chord, modifier_transition};
-
-    thread_local! {
-        static TARGET_KEYCODE: Cell<Option<u16>> = const { Cell::new(None) };
-        static TARGET_DOWN: Cell<bool> = const { Cell::new(false) };
-    }
 
     static ACTIVE_APP: OnceLock<AppHandle> = OnceLock::new();
 
@@ -197,9 +217,59 @@ mod macos {
         let _ = ACTIVE_APP.set(app);
     }
 
-    pub fn set_target(keycode: Option<u16>) {
-        TARGET_KEYCODE.with(|target| target.set(keycode));
-        TARGET_DOWN.with(|down| down.set(false));
+    fn is_main_thread() -> bool {
+        std::thread::current().name().is_some_and(|name| name == "main")
+    }
+
+    /// Installs the monitors on the main thread, where NSEvent delivers.
+    /// Tauri commands run on worker threads, so installing there would leave
+    /// a monitor the main-thread handler never sees.
+    pub fn ensure_installed(app: &AppHandle) -> Result<(), String> {
+        if is_main_thread() {
+            return install_on_main(app);
+        }
+        let moved = app.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        if app
+            .run_on_main_thread(move || {
+                let _ = sender.send(install_on_main(&moved));
+            })
+            .is_err()
+        {
+            return Err("The keyboard monitor could not be started. Check gloss's Accessibility permission.".into());
+        }
+        receiver.recv().unwrap_or_else(|_| {
+            Err("The keyboard monitor could not be started. Check gloss's Accessibility permission.".into())
+        })
+    }
+
+    fn install_on_main(app: &AppHandle) -> Result<(), String> {
+        let installed = super::MONITOR.with(|monitor| monitor.borrow().is_some());
+        if installed {
+            return Ok(());
+        }
+        let native = install(app.clone()).ok_or_else(|| {
+            "The keyboard monitor could not be started. Check gloss's Accessibility permission.".to_string()
+        })?;
+        super::MONITOR.with(|monitor| *monitor.borrow_mut() = Some(native));
+        Ok(())
+    }
+
+    /// Drops the installed monitors on the main thread. The target itself is
+    /// cleared separately and synchronously by the caller.
+    pub fn clear_installed() {
+        if is_main_thread() {
+            super::MONITOR.with(|monitor| *monitor.borrow_mut() = None);
+            return;
+        }
+        // The key is already cleared; removal follows on the next main-turn.
+        if let Some(app) = ACTIVE_APP.get().cloned() {
+            let _ = app.run_on_main_thread(|| {
+                super::MONITOR.with(|monitor| *monitor.borrow_mut() = None);
+            });
+        } else {
+            super::MONITOR.with(|monitor| *monitor.borrow_mut() = None);
+        }
     }
 
     pub fn install(app: AppHandle) -> Option<Installed> {
@@ -266,7 +336,7 @@ mod macos {
                     super::dictation::cancel(app);
                     return;
                 }
-                if TARGET_KEYCODE.with(Cell::get).is_some_and(|target| {
+                if super::target().is_some_and(|target| {
                     key_event_is_modifier_chord(
                         CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, target),
                         keycode,
@@ -282,7 +352,7 @@ mod macos {
     }
 
     fn handle_modifier_event(app: &AppHandle, event: &NSEvent) {
-        let target = TARGET_KEYCODE.with(Cell::get);
+        let target = super::target();
         let keycode = event.keyCode();
         if !MODIFIER_KEYCODES.contains(&keycode) {
             return;
@@ -296,9 +366,12 @@ mod macos {
                 .any(|candidate| CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, candidate))
         });
         let (transition, next_down) =
-            modifier_transition(target, keycode, key_down, other_down, TARGET_DOWN.with(Cell::get));
-        TARGET_DOWN.with(|last| last.set(next_down));
+            modifier_transition(target, keycode, key_down, other_down, super::target_down());
+        super::set_target_down(next_down);
         let own_window = own_window_focused(app);
+        if matches!(transition, Transition::Pressed) {
+            log::info!("[gloss] dictation key pressed: target keycode {target:?}");
+        }
         match transition {
             Transition::Pressed if own_window => super::dictation::on_press_with_chord(app, true),
             Transition::Pressed => super::dictation::on_press_with_chord(app, false),
@@ -320,7 +393,7 @@ mod macos {
     }
 
     fn cancel_for_power_transition() {
-        TARGET_DOWN.with(|down| down.set(false));
+        super::set_target_down(false);
         if let Some(app) = ACTIVE_APP.get() {
             super::dictation::cancel(app);
         }
@@ -341,6 +414,9 @@ mod macos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The target is process-wide, so tests that move it take this lock.
+    static TARGET_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn only_the_physical_right_key_starts_and_releases() {
@@ -410,5 +486,50 @@ mod tests {
         assert!(key_event_is_modifier_chord(true, 0), "ANSI A while right Command is down suppresses dictation");
         assert!(!key_event_is_modifier_chord(false, 0));
         assert!(!key_event_is_modifier_chord(true, RIGHT_COMMAND_KEYCODE));
+    }
+
+    /// The main-thread handler reads the same target a settings save stored
+    /// from a Tauri worker thread. With a thread-local target the handler
+    /// kept seeing `None` and Right Control silently died.
+    #[test]
+    fn target_stored_off_thread_reaches_the_main_thread_handler() {
+        let _guard = TARGET_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        set_target(None);
+        std::thread::spawn(|| set_target(Some(RIGHT_CONTROL_KEYCODE)))
+            .join()
+            .expect("worker thread stores the target");
+        assert_eq!(target(), Some(RIGHT_CONTROL_KEYCODE));
+        let (transition, _) = modifier_transition(target(), RIGHT_CONTROL_KEYCODE, true, false, false);
+        assert_eq!(transition, Transition::Pressed);
+    }
+
+    /// A settings change from a worker thread replaces the startup target.
+    #[test]
+    fn settings_change_off_thread_replaces_the_startup_target() {
+        let _guard = TARGET_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        set_target(Some(RIGHT_CONTROL_KEYCODE));
+        std::thread::spawn(|| set_target(Some(RIGHT_COMMAND_KEYCODE)))
+            .join()
+            .expect("settings save stores the new target");
+        assert_eq!(target(), Some(RIGHT_COMMAND_KEYCODE));
+        let (transition, _) = modifier_transition(target(), RIGHT_CONTROL_KEYCODE, true, false, false);
+        assert_eq!(transition, Transition::Ignored);
+        let (transition, _) = modifier_transition(target(), RIGHT_COMMAND_KEYCODE, true, false, false);
+        assert_eq!(transition, Transition::Pressed);
+    }
+
+    /// A permission refresh clears the target and the re-grant restores it,
+    /// both visible to the main-thread handler.
+    #[test]
+    fn permission_refresh_cycle_keeps_the_target_visible() {
+        let _guard = TARGET_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        set_target(Some(RIGHT_CONTROL_KEYCODE));
+        reset();
+        assert_eq!(target(), None);
+        std::thread::spawn(|| set_target(Some(RIGHT_CONTROL_KEYCODE)))
+            .join()
+            .expect("permission grant stores the target");
+        let (transition, _) = modifier_transition(target(), RIGHT_CONTROL_KEYCODE, true, false, false);
+        assert_eq!(transition, Transition::Pressed);
     }
 }

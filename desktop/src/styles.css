@@ -850,13 +850,14 @@ html:has(body.dictation-island) {
   position: relative;
   display: grid;
   width: 100%;
-  height: 100%;
+  height: auto;
   grid-template-columns: 1.5rem minmax(0, 1fr);
+  grid-template-rows: auto auto auto;
   align-items: center;
   column-gap: 0.7rem;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
-  border-radius: 999px;
+  border-radius: 1.4rem;
   background: color-mix(in srgb, var(--surface) 96%, transparent);
   box-shadow: 0 8px 26px rgba(16, 29, 34, 0.2), 0 1px 0 rgba(255, 255, 255, 0.58) inset;
   padding: 0.55rem 0.85rem;
@@ -961,17 +962,36 @@ html:has(body.dictation-island) {
   transition: transform 90ms linear;
 }
 
+.island-transcript {
+  min-width: 0;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  margin: 0.35rem 0 0;
+  color: var(--ink);
+  font-size: 0.9rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: calc(4 * 1.45 * 0.9rem);
+}
+
+.island-transcript.interim {
+  opacity: 0.55;
+}
+
+.dictation-island[data-phase="error"] .island-transcript {
+  color: var(--ink);
+}
+
 .island-actions {
-  position: absolute;
-  z-index: 1;
-  inset: 0;
+  grid-column: 1 / -1;
+  grid-row: 3;
   display: none;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
   gap: 0.5rem;
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--surface) 94%, transparent);
-  backdrop-filter: blur(8px);
+  padding-top: 0.45rem;
 }
 
 .island-actions[aria-hidden="false"] {

@@ -208,6 +208,7 @@ impl accessibility::PermissionBackend for AppAccessibilityBackend {
     }
 
     fn permission_granted(&self) {
+        log::info!("[gloss] accessibility: granted");
         let state = self.app.state::<AppState>();
         state.update_account(|account| {
             if account.notice.as_deref() == Some(accessibility::ACCESSIBILITY_NOTICE_DETAIL) {
@@ -542,6 +543,7 @@ pub fn run() {
             commands::dictation_island_state,
             commands::copy_dictation_text,
             commands::dismiss_dictation_island,
+            commands::fit_dictation_island,
             commands::suspend_shortcuts,
             commands::shortcut_pressed,
             commands::set_check_as_you_type,

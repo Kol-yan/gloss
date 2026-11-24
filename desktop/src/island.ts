@@ -30,6 +30,7 @@ const appIconFallback = byId<HTMLSpanElement>("app-icon-fallback");
 const status = byId<HTMLParagraphElement>("island-status");
 const ownUses = byId<HTMLDivElement>("island-own-uses");
 const recordingMeta = byId<HTMLDivElement>("island-recording-meta");
+const transcript = byId<HTMLParagraphElement>("island-transcript");
 const elapsed = byId<HTMLSpanElement>("island-elapsed");
 const limit = byId<HTMLSpanElement>("island-limit");
 const wave = byId<HTMLDivElement>("island-wave");
@@ -89,6 +90,16 @@ function updateActions() {
   actions.setAttribute("aria-hidden", String(!visible));
   if (visible) actions.removeAttribute("inert");
   else actions.setAttribute("inert", "");
+  fitWindow();
+}
+
+function fitWindow() {
+  // The pill grows with the transcript; the backend clamps the height and
+  // keeps the bottom edge above the Dock.
+  const height = Math.ceil(island.scrollHeight);
+  if (Number.isFinite(height) && height > 0) {
+    void tauri().core.invoke("fit_dictation_island", { height }).catch(() => undefined);
+  }
 }
 
 function scheduleDismiss(state: IslandState, delay: number) {
@@ -119,6 +130,9 @@ function render(state: IslandState) {
   wave.hidden = state.phase !== "recording";
   status.hidden = state.phase === "recording";
   ownUses.hidden = true;
+  transcript.hidden = true;
+  transcript.textContent = "";
+  transcript.classList.remove("interim");
 
   switch (state.phase) {
     case "starting":
@@ -126,6 +140,14 @@ function render(state: IslandState) {
       break;
     case "recording": {
       status.textContent = "";
+      // Live words appear while speaking. With a live model everything on
+      // screen is still being recognized, hence the lighter interim style;
+      // an after-stop model shows no text until it finishes.
+      if (state.text.trim().length > 0) {
+        transcript.textContent = state.text;
+        transcript.hidden = false;
+        if (state.mode === "stream") transcript.classList.add("interim");
+      }
       elapsed.textContent = formatDuration(state.elapsedMs);
       const remaining = state.maxDurationSeconds - state.elapsedMs / 1000;
       if (state.maxDurationSeconds > 0 && remaining <= 30 && remaining >= 0) {
@@ -144,19 +166,32 @@ function render(state: IslandState) {
     }
     case "processing":
       status.textContent = "Working…";
+      if (state.text.trim().length > 0) {
+        transcript.textContent = state.text;
+        transcript.hidden = false;
+      }
       break;
     case "copied":
       status.textContent = "Copied";
       delay = 2000;
       break;
     case "error": {
-      const presentation = errorPresentation(state.text);
+      // Nothing dictated is ever lost: the words stay visible, the plain
+      // reason goes underneath on its own line.
+      const detail = (state.errorDetail ?? "").trim();
+      const reason = detail.length > 0 ? detail : state.text;
+      const presentation = errorPresentation(reason);
+      if (state.text.trim().length > 0 && detail.length > 0) {
+        transcript.textContent = state.text;
+        transcript.hidden = false;
+      }
       status.textContent = presentation.message;
+      status.hidden = false;
       settings.hidden = !(presentation.page || presentation.microphone);
       settings.textContent = "Open settings";
       settingsPage = presentation.page;
       settings.dataset.microphone = String(presentation.microphone);
-      delay = 5000;
+      delay = 8000;
       break;
     }
     case "cancelled":
@@ -174,6 +209,8 @@ function render(state: IslandState) {
   updateActions();
   if (delay === undefined) clearTimeout(dismissTimer);
   else scheduleDismiss(state, delay);
+  if (!transcript.hidden) transcript.scrollTop = transcript.scrollHeight;
+  fitWindow();
 }
 
 function receive(next: IslandState) {

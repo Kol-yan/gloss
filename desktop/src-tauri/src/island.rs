@@ -55,6 +55,10 @@ pub struct IslandState {
     pub app_icon: Option<String>,
     pub mode: IslandMode,
     pub anchor: Option<IslandAnchor>,
+    /// The plain one-line note shown under the spoken text on error. The
+    /// spoken words stay in `text` so nothing dictated is ever lost.
+    #[serde(default)]
+    pub error_detail: String,
     #[serde(default)]
     pub counted_words: Vec<DictationWordUse>,
 }
@@ -369,6 +373,7 @@ mod tests {
             mode: IslandMode::Stream,
             anchor: None,
             counted_words: Vec::new(),
+            error_detail: String::new(),
         }
     }
 
