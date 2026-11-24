@@ -403,10 +403,40 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
           await page.waitForTimeout(200);
         }
       }
+      // A flagged sentence is proofread without opening anything: typing
+      // alone must reach /api/proofread, light the badge and offer the card.
+      // On the owner's machine only detect arrived and the screen stayed empty.
+      {
+        const deadline = Date.now() + 30_000;
+        for (;;) {
+          if (apiRequests.some((request) => request.path === "/api/proofread")) break;
+          if (Date.now() > deadline) {
+            throw new Error(
+              `No /api/proofread reached the engine; requests so far: ${JSON.stringify(apiRequests.map((request) => request.path))}`,
+            );
+          }
+          await page.waitForTimeout(200);
+        }
+      }
+      // The badge counts the sentence fixes while the panel stays closed.
+      await waitAx(cdp, "button", (name) => name === "Open gloss writing suggestions, 3 open", 30_000);
+      // Hover the first underline: the sentence card offers the correction.
+      {
+        const underline = await firstUnderlineBox(cdp);
+        if (!underline) throw new Error("No underline to hover");
+        await page.mouse.move(underline.x + Math.max(1, underline.width / 2), underline.y + 1);
+        await waitAx(cdp, "dialog", (name) => name === "Writing suggestion", 15_000);
+        // Put the hover card away so the panel steps below start clean.
+        await page.keyboard.press("Escape");
+        await page.mouse.move(60, 60);
+        await page.waitForTimeout(500);
+      }
       // Each panel step is retried until its visible effect sticks: analyses
       // landing mid-click re-render the panel and a single click can miss.
       for (let attempt = 0; attempt < 6; attempt += 1) {
-        await pressAx(cdp, page, "button", (name) => name.startsWith("Open gloss writing suggestions"));
+        try {
+          await pressAx(cdp, page, "button", (name) => name.startsWith("Open gloss writing suggestions"));
+        } catch { /* The badge re-rendered under the click; try again. */ }
         try {
           await waitAx(cdp, "dialog", (name) => name === "Writing suggestions", 5_000);
           break;
@@ -415,7 +445,9 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
       }
       let expanded = false;
       for (let attempt = 0; attempt < 6 && !expanded; attempt += 1) {
-        await pressAx(cdp, page, "button", (name) => name === "Show more");
+        try {
+          await pressAx(cdp, page, "button", (name) => name === "Show more");
+        } catch { /* The compact window re-rendered under the click; try again. */ }
         await page.waitForTimeout(1000);
         expanded = (await axNames(cdp)).some((name) => name.startsWith("tab:AI"));
       }
