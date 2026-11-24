@@ -84,13 +84,18 @@ function forgetEngine() {
 }
 
 // The router talks to `appOrigin`, so a discovered engine is presented as the
-// effective server for this and later operations. Only a fresh answer is used
-// here; an expired one is re-checked by resolveOrigin before the next request.
+// effective server for this and later operations. The bridge is re-checked on
+// every call while a non-loopback server is configured: the in-memory engine
+// answer expires after a few seconds, and a stale fallback would disagree with
+// the freshly probed address that resolveOrigin hands to the next request.
+// That disagreement used to fail every sentence check with "settings" a few
+// seconds after typing started, leaving only the instant local underlines.
 async function getSettings(stored) {
   const settings = stored ?? await readStoredSettings();
-  const fresh = Date.now() - engineCache.at < ENGINE_TTL_MS ? engineCache.origin : null;
-  if (settings.appOrigin && engineDiscoveryAllowed(settings.appOrigin) && fresh) {
-    return { ...settings, appOrigin: fresh };
+  if (settings.appOrigin && engineDiscoveryAllowed(settings.appOrigin)) {
+    await currentEngine();
+    const fresh = Date.now() - engineCache.at < ENGINE_TTL_MS ? engineCache.origin : null;
+    if (fresh) return { ...settings, appOrigin: fresh };
   }
   return settings;
 }
