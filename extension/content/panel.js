@@ -292,11 +292,20 @@
 
   function syncWidgetDot() {
     if (!widget) return;
-    const counts = model?.counts ?? {};
-    const total = Array.isArray(model?.compactItems)
-      ? model.compactItems.length
-      : ["checks", "ai", "learning"].reduce((sum, tab) => sum + Number(counts[tab] ?? 0), 0);
+    // The numbers and names come from the shared suggestion view model, so
+    // the Mac badge shows the same count with the same announcement. The
+    // shared bundle loads before the content scripts; without it the widget
+    // falls back to the same local computation.
+    const shared = globalThis.GlossWriting;
+    const total = typeof shared?.openSuggestionCount === "function"
+      ? shared.openSuggestionCount(model)
+      : (Array.isArray(model?.compactItems)
+        ? model.compactItems.length
+        : ["checks", "ai", "learning"].reduce((sum, tab) => sum + Number((model?.counts ?? {})[tab] ?? 0), 0));
     const scanning = model?.scanning === true;
+    const accessibleName = typeof shared?.badgeAccessibleName === "function"
+      ? shared.badgeAccessibleName(total)
+      : (total > 0 ? `Open gloss writing suggestions, ${total} open` : "Open gloss writing suggestions");
     if (total > 0) widget.classList.add("has-count");
     else widget.classList.remove("has-count");
     if (scanning) widget.classList.add("scanning");
@@ -307,7 +316,7 @@
     if (total > 0) {
       const count = element("span", { class: "count", "aria-hidden": "true" }, String(total));
       widget.append(count);
-      widget.setAttribute("aria-label", `Open gloss writing suggestions, ${total} open`);
+      widget.setAttribute("aria-label", accessibleName);
     } else {
       const fresh = document.createElementNS(SVG_NAMESPACE, "svg");
       fresh.setAttribute("class", "brand-mark");
@@ -319,7 +328,7 @@
       glyph.setAttribute("fill", "#0d7a72");
       fresh.append(glyph);
       widget.append(fresh);
-      widget.setAttribute("aria-label", "Open gloss writing suggestions");
+      widget.setAttribute("aria-label", accessibleName);
     }
   }
   function getWidget() {

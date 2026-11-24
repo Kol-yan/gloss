@@ -4,6 +4,8 @@ import * as sentenceDetection from "@/shared/writing/sentence-detect";
 import * as text from "@/shared/writing/text";
 import * as rail from "@/shared/suggestions/rail-state";
 import * as sentenceGroups from "@/shared/suggestions/sentence-groups";
+import * as suggestionViewModel from "@/shared/suggestions/view-model";
+import * as suggestionBadge from "@/shared/suggestions/ui/badge";
 import * as expressions from "@/shared/suggestions/expression-matches";
 import * as voices from "@/shared/writing/voice-selection";
 
@@ -14,6 +16,8 @@ const api = Object.freeze({
   ...text,
   ...rail,
   ...sentenceGroups,
+  ...suggestionViewModel,
+  ...suggestionBadge,
   ...expressions,
   ...voices,
 });
