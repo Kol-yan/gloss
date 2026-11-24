@@ -99,13 +99,18 @@ describe("extension background guarded operations", () => {
   });
 
   it("routes a permitted local check to the packaged checker without network access", async () => {
+    // No engine answers the Mac app bridge: the only fetch the background
+    // may make is the loopback bridge probe, which carries no page text.
+    mocks.fetch.mockRejectedValue(new Error("no bridge"));
     const reply = await send(
       { type: "local-check", fieldId: "field-1", text: "Local text." },
       { id: "gloss-extension", frameId: 0, url: "https://mail.example/editor", tab: { id: 7, url: "https://mail.example/editor" } },
     );
     expect(reply).toEqual({ ok: true, fieldId: "field-1", text: "Local text.", suggestions: [] });
     expect(mocks.localCheck).toHaveBeenCalledOnce();
-    expect(mocks.fetch).not.toHaveBeenCalled();
+    for (const call of mocks.fetch.mock.calls) {
+      expect(String(call[0])).toMatch(/^http:\/\/127\.0\.0\.1:47931\//);
+    }
   });
 
   it("limits dictionary add to a website top frame and list or remove to options", async () => {
@@ -123,13 +128,16 @@ describe("extension background guarded operations", () => {
     mocks.get.mockImplementation(async (defaults: Record<string, unknown>) => ({
       ...defaults, appOrigin: "http://localhost:3000", checksEnabled: true, checksOffSites: ["mail.example"],
     }));
+    mocks.fetch.mockRejectedValue(new Error("no bridge"));
     const reply = await send(
       { type: "local-check", fieldId: "field-1", text: "Local text." },
       { id: "gloss-extension", frameId: 0, url: "https://mail.example/editor", tab: { id: 7, url: "https://mail.example/editor" } },
     );
     expect(reply).toEqual({ ok: false, error: "not_allowed" });
     expect(mocks.localCheck).not.toHaveBeenCalled();
-    expect(mocks.fetch).not.toHaveBeenCalled();
+    for (const call of mocks.fetch.mock.calls) {
+      expect(String(call[0])).toMatch(/^http:\/\/127\.0\.0\.1:47931\//);
+    }
   });
 
   it("accepts a content-page site delta only for that page host", async () => {
