@@ -1,7 +1,7 @@
 //! The settings window and the floating panel. Both are declared in
 //! `tauri.conf.json`, created hidden at start-up and reused.
 
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Runtime};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Position, Runtime};
 
 const SETTINGS: &str = "settings";
 const PANEL: &str = "panel";
@@ -387,7 +387,9 @@ pub fn hide_badge(app: &AppHandle) {
 }
 
 /// Shows the badge at the bottom-right corner of the field at
-/// `(x, y, width, height)` in global points. The window never takes focus.
+/// `(x, y, width, height)` in global points. The position is logical
+/// (points): Tauri maps it to the monitor's pixels, so mixed-DPI setups
+/// need no manual scale math. The window never takes focus.
 pub fn show_badge(app: &AppHandle, fixes: usize) {
     let Some(window) = app.get_webview_window(BADGE) else { return };
     let _ = fixes;
@@ -400,13 +402,13 @@ pub fn show_badge(app: &AppHandle, fixes: usize) {
     {
         let scale = monitor.scale_factor();
         let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(64, 40));
-        // Cocoa's origin is bottom-left; the window server's is top-left.
-        let left = (x + width - size.width as f64 / scale) * scale;
-        let top = (y + height - size.height as f64 / scale - BADGE_GAP) * scale;
+        let (badge_w, badge_h) = (size.width as f64 / scale, size.height as f64 / scale);
         let area = monitor.work_area();
-        let left = left.max(area.position.x as f64);
-        let top = top.max(area.position.y as f64);
-        let _ = window.set_position(PhysicalPosition::new(left.round() as i32, top.round() as i32));
+        let (ax, ay) = (area.position.x as f64 / scale, area.position.y as f64 / scale);
+        let (aw, ah) = (area.size.width as f64 / scale, area.size.height as f64 / scale);
+        let left = (x + width - badge_w).clamp(ax, (ax + aw - badge_w).max(ax));
+        let top = (y + height - badge_h - BADGE_GAP).clamp(ay, (ay + ah - badge_h).max(ay));
+        let _ = window.set_position(Position::Logical(LogicalPosition::new(left, top)));
     }
     let _ = window.show();
 }

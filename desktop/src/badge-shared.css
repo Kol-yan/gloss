@@ -1,0 +1,16 @@
+/* Round field badge shared with the browser extension.
+ * Canonical source: src/shared/suggestions/ui/badge.ts (BADGE_CSS).
+ * A test fails when this file drifts from that string. */
+.gloss-badge { display: grid; place-items: center; width: 28px; height: 28px; padding: 0;
+  border-radius: 50%; cursor: pointer; color: #0d7a72; background: #fffdf9; border: 2px solid #0d7a72; }
+.gloss-badge.has-count { border-color: #b42318; }
+.gloss-badge.scanning { border-color: #8a9aa0; animation: gloss-badge-pulse 1.2s ease-in-out infinite; }
+@keyframes gloss-badge-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+.gloss-badge svg { display: block; }
+.gloss-badge .count { font-size: 13px; font-weight: 700; line-height: 1; color: #b42318; }
+@media (prefers-color-scheme: dark) {
+  .gloss-badge { color: #0d7a72; background: #fffdf9; border-color: #0d7a72; }
+  .gloss-badge .count { color: #b42318; }
+}
+body.badge { margin: 0; background: transparent; }
+body.badge .gloss-badge { width: 28px; height: 28px; }
