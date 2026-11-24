@@ -39,6 +39,13 @@
     .sl-link { flex: none; color: #0a665f; font-size: 12px; font-weight: 600; text-underline-offset: 3px; }
     .sl-link:disabled { cursor: default; color: #51656e; text-decoration: none; }
     .sl-warn { color: #7a4708; background: #fbefd9; border-radius: 6px; padding: 2px 8px; }
+    .sl-cat { flex-basis: 100%; font-size: 12px; font-weight: 600; color: #51656e; }
+    .sl-sentfix { display: inline; }
+    .sl-sentfix del { color: #a03a26; text-decoration: line-through; }
+    .sl-sentfix ins { color: #0b5a43; font-weight: 700; text-decoration: none; }
+    .sl-row { display: flex; gap: 8px; flex-basis: 100%; }
+    .sl-dismiss-text { background: none; border: 0; color: #0a665f; font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; padding: 2px 4px; }
+    .sl-seemore { background: none; border: 0; color: #0a665f; font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; padding: 2px 4px; }
     .sl button:focus-visible { outline: 2px solid #0d7a72; outline-offset: 2px; }
     @media (prefers-color-scheme: dark) {
       .sl del { color: #f0a493; }
@@ -600,16 +607,88 @@
   let cardHandlers = null;
   let cardAnchor = null;
   let cardAvoid = null;
+  let sentenceMark = null;
+
+  function showSentenceHighlight(rect) {
+    hideSentenceHighlight();
+    if (!rect) return;
+    sentenceMark = el("div", { className: "panel card", "aria-hidden": "true" });
+    sentenceMark.style.left = `${rect.left}px`;
+    sentenceMark.style.top = `${rect.top}px`;
+    sentenceMark.style.width = `${Math.max(8, rect.width)}px`;
+    sentenceMark.style.height = `${Math.max(4, rect.height)}px`;
+    sentenceMark.style.padding = "0";
+    sentenceMark.style.background = "rgb(13 122 114 / .12)";
+    sentenceMark.style.border = "0";
+    sentenceMark.style.boxShadow = "none";
+    sentenceMark.style.pointerEvents = "none";
+    root().append(sentenceMark);
+  }
+
+  function hideSentenceHighlight() {
+    sentenceMark?.remove();
+    sentenceMark = null;
+  }
+
+  // One sentence suggestion: category line, the sentence with the fix
+  // (removed struck through, inserted bold), Dismiss and See more buttons.
+  // Clicking the fixed sentence applies the whole-sentence fix.
+  function sentenceLine(suggestion, handlers = {}) {
+    const parts = Array.isArray(suggestion.sentenceParts) ? suggestion.sentenceParts : null;
+    const line = el("div", { className: "sl", "data-kind": "correction" });
+    line.append(el("p", { className: "sl-cat", text: "Correctness · Correct the sentence" }));
+    const fix = el("button", {
+      className: "sl-fix sl-sentfix",
+      type: "button",
+      "aria-label": `Apply fix for sentence: ${String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "")}`,
+      "data-focus": "fix",
+      onMousedown: (event) => event.preventDefault(),
+      onClick: () => handlers.apply?.(),
+    });
+    if (parts) {
+      for (const part of parts) {
+        if (part.kind === "removed") fix.append(fragment("del", part.text));
+        else if (part.kind === "inserted") {
+          const ins = el("ins", {});
+          ins.textContent = part.text;
+          fix.append(ins);
+        } else fix.append(document.createTextNode(part.text));
+      }
+    } else {
+      fix.append(fragment("span", String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "")));
+    }
+    line.append(fix);
+    const row = el("div", { className: "sl-row" });
+    if (typeof handlers.dismiss === "function") {
+      row.append(quietButton("sl-dismiss-text", {
+        "aria-label": "Dismiss", "data-focus": "dismiss", text: "Dismiss",
+      }, () => handlers.dismiss()));
+    }
+    if (typeof handlers.seeMore === "function") {
+      row.append(quietButton("sl-seemore", {
+        "aria-label": "See more", "data-focus": "seemore", text: "See more",
+      }, () => handlers.seeMore()));
+    }
+    if (row.childElementCount) line.append(row);
+    return line;
+  }
 
   // `handlers`: apply(replacement?), optional addToDictionary(), and
   // returnFocus() when the card closes while holding keyboard focus.
   function showCard(anchor, suggestion, handlers, { focus = false, avoid = null } = {}) {
     hideCard();
     cardHandlers = handlers;
-    const line = suggestionLine(suggestion, {
-      apply: (replacement) => handlers.apply(replacement),
-      ...(typeof handlers.addToDictionary === "function" ? { addToDictionary: () => handlers.addToDictionary() } : {}),
-    });
+    const line = suggestion.sentenceGroup
+      ? sentenceLine(suggestion, {
+        apply: () => handlers.apply(),
+        ...(typeof handlers.dismiss === "function" ? { dismiss: () => handlers.dismiss() } : {}),
+        ...(typeof handlers.seeMore === "function" ? { seeMore: () => handlers.seeMore() } : {}),
+      })
+      : suggestionLine(suggestion, {
+        apply: (replacement) => handlers.apply(replacement),
+        ...(typeof handlers.addToDictionary === "function" ? { addToDictionary: () => handlers.addToDictionary() } : {}),
+        ...(typeof handlers.dismiss === "function" ? { dismiss: () => handlers.dismiss() } : {}),
+      });
     card = el("div", {
       className: "panel card",
       role: "dialog",
@@ -657,6 +736,7 @@
     window.visualViewport?.removeEventListener("resize", repositionCard);
     card?.remove();
     card = null;
+    hideSentenceHighlight();
     cardHandlers = null;
     cardAnchor = null;
     cardAvoid = null;
@@ -747,6 +827,9 @@
     focusCard,
     hideCard,
     hideToast,
+    hideSentenceHighlight,
+    showSentenceHighlight,
+    sentenceLine,
     icon,
     hideTip,
     isOwnNode: (node) => node === host || shadow?.contains(node),

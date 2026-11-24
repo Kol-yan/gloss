@@ -159,6 +159,17 @@
     return a.start < b.end && b.start < a.end;
   }
 
+  // Persistent rule: a local suggestion overlapped by any current AI error
+  // hunk is superseded and must never re-enter the document while the hunk
+  // is open. Learning matches are exempt (separate origin pipeline).
+  function withoutSupersededLocals(docSuggestions, aiHunks) {
+    if (!aiHunks.length) return docSuggestions;
+    return docSuggestions.filter((item) => {
+      if (item.source !== "local" || item.origin === "learning") return true;
+      return !aiHunks.some((hunk) => rangesOverlap(item, hunk));
+    });
+  }
+
   function sentencesTouched(text, change) {
     if (!change || !text) return [];
     const start = change.start;
@@ -819,8 +830,11 @@
             end: completed.end + slice.start,
           };
         });
+      const aiHunks = state.doc.suggestions.filter((item) => item.source === "ai"
+        && typeof item.replacement === "string");
+      const kept = withoutSupersededLocals(suggestions, aiHunks);
       state.doc = G.editorReducer(state.doc, {
-        type: "receive", source: "local", forText: capturedText, suggestions,
+        type: "receive", source: "local", forText: capturedText, suggestions: kept,
       });
       refreshLearningMatches(state);
     }
@@ -1075,7 +1089,19 @@
       start: suggestion.start + flag.start,
       end: suggestion.end + flag.start,
     }));
-    state.doc = G.editorReducer(state.doc, {
+    // Instant local guesses are superseded by the model's answer: drop local
+    // findings that overlap any new AI error hunk before merging, so an
+    // identical local fix cannot win the merge dedupe and a wrong local guess
+    // (e.g. go->goes) does not survive next to the sentence fix.
+    const aiHunks = suggestions.filter((suggestion) => typeof suggestion.replacement === "string");
+    let base = state.doc;
+    if (aiHunks.length) {
+      const kept = withoutSupersededLocals(base.suggestions, aiHunks);
+      if (kept.length !== base.suggestions.length) {
+        base = { ...base, suggestions: kept };
+      }
+    }
+    state.doc = G.editorReducer(base, {
       type: "receiveSentence", sentenceText: flag.text, start: flag.start, end: flag.end, suggestions,
     });
     for (const suggestion of suggestions) {
@@ -1363,12 +1389,15 @@
         ? "AI flags appear only for sentences changed by typing in this session."
         : "Type a word or phrase in this field to find matches from My words.";
     if (state.fixAllUndo && state.fixAllUndo.texts.at(-1) !== state.text) clearFixAllUndo(state);
+    state.compactItems = buildCompactItems(state);
     panel.render({
       tab,
       counts,
+      compactItems: state.compactItems,
       suggestions,
       dismissedSuggestions,
       showDismissed: state.showDismissed,
+      scanning: state.localStatus === "pending" || state.detector.getStatus() === "scanning",
       flags: tab === "ai" && !retryFlag ? flags : [],
       todayWords: todayFor(identity)?.words ?? [],
       todayStatus: todayFor(identity) ? "ready" : "unavailable",
@@ -1401,6 +1430,7 @@
       onClose: () => {
         invalidatePanelWork(state);
         if (applyCard?.state === state) closeCard();
+        ui.hideSentenceHighlight?.();
         maybeShowDailyReminder(state);
       },
       onTab: (next) => {
@@ -1424,9 +1454,23 @@
       },
       onRestore: (id) => restoreDismissedSuggestion(state, id),
       onApply: (id, replacement) => {
-        if (!state.fixingAll) void applySuggestion(state, id, replacement);
+        if (state.fixingAll) return;
+        const item = compactItemById(state, id);
+        if (item?.group) {
+          void applySentenceGroup(state, item.suggestion);
+          return;
+        }
+        void applySuggestion(state, id, replacement);
       },
-      onDismiss: (id) => dismissSuggestion(state, id),
+      onDismiss: (id) => {
+        const item = compactItemById(state, id);
+        if (item?.group) {
+          dismissSentenceGroup(state, item.suggestion);
+          return;
+        }
+        dismissSuggestion(state, id);
+      },
+      onCompactPreview: (id) => previewCompactItem(state, id),
       onAddToDictionary: (id) => void addToDictionary(state, id),
       onFixAll: (ids) => void fixAll(state, ids),
       onUndoFixAll: () => void undoFixAll(state),
@@ -1467,7 +1511,9 @@
       ui.setLines(state, state.marks.flatMap((mark) => mark.rects.map((rect) => ({ rect, category: mark.suggestion.category }))));
       ui.setOwnUseMarks?.(state, enabled ? measureOwnUseMarks(state) : []);
     }
-    if (applyCard && !applyCard.state.marks.some((mark) => mark.suggestion.id === applyCard.suggestion.id)) closeCard();
+    if (applyCard && !applyCard.state.marks.some((mark) => applyCard.suggestion.sentenceGroup
+      ? applyCard.suggestion.memberIds.includes(mark.suggestion.id)
+      : mark.suggestion.id === applyCard.suggestion.id)) closeCard();
     if (active && panel.isOpen()) updatePanel(active);
     panel.position?.();
   }
@@ -1491,18 +1537,178 @@
     panel.setWidgetSuppressed?.(false);
   }
 
+  // One AI sentence suggestion for all error hunks in the same sentence.
+  // Falls back to the word-level suggestion when the sentence holds no
+  // other AI hunks. Local and Learning findings are never grouped.
+  function sentenceGroupFor(state, suggestion) {
+    if (!suggestion || suggestion.source !== "ai" || suggestion.origin === "learning"
+      || suggestion.category === "expression" || typeof G.groupSentenceHunks !== "function") return null;
+    const sentences = typeof G.splitSentences === "function" ? G.splitSentences(state.text) : [];
+    const sentence = sentences.find((item) => item.start <= suggestion.start && suggestion.end <= item.end);
+    if (!sentence) return null;
+    const hunks = state.doc.suggestions.filter((item) => item.source === "ai"
+      && item.origin !== "learning" && item.category !== "expression"
+      && typeof item.replacement === "string"
+      && item.start >= sentence.start && item.end <= sentence.end);
+    if (hunks.length < 1) return null;
+    if (hunks.length === 1 && state.doc.suggestions.filter((item) => item.source === "ai").length <= 1) return null;
+    const corrected = G.correctedText(sentence.text, sentence.start, hunks);
+    if (corrected === sentence.text) return null;
+    return {
+      ...suggestion,
+      id: `sentence:${sentence.start}:${sentence.end}`,
+      sentenceGroup: true,
+      memberIds: hunks.map((hunk) => hunk.id),
+      original: sentence.text,
+      replacement: corrected,
+      sentenceCorrected: corrected,
+      sentenceStart: sentence.start,
+      sentenceEnd: sentence.end,
+      sentenceParts: typeof G.diffSentenceWords === "function"
+        ? G.diffSentenceWords(sentence.text, corrected) : null,
+      category: "correction",
+    };
+  }
+
+  async function applySentenceGroup(state, grouped) {
+    if (!fieldStillValid(state) || state.applying) return false;
+    const members = state.doc.suggestions.filter((item) => grouped.memberIds.includes(item.id));
+    if (!members.length) return false;
+    for (const member of members) {
+      if (member.source === "ai" && !state.suggestionsContext.get(member.id)?.identityKey) return false;
+    }
+    const confirmed = await refreshIdentity(state);
+    if (!confirmed || !fieldStillValid(state)) return false;
+    const before = readCurrent(state);
+    if (!before || before.text !== state.doc.text) return false;
+    if (before.text.slice(grouped.sentenceStart, grouped.sentenceEnd) !== grouped.original) return false;
+    state.applying = true;
+    let result;
+    try {
+      result = await F.apply(state.field, before, {
+        start: grouped.sentenceStart, end: grouped.sentenceEnd,
+        original: grouped.original, replacement: grouped.replacement,
+      });
+    } catch {
+      result = { ok: false, reason: "rejected" };
+    } finally {
+      state.applying = false;
+    }
+    if (!fieldStillValid(state)) return false;
+    const after = readCurrent(state);
+    if (!after) return false;
+    const expected = before.text.slice(0, grouped.sentenceStart) + grouped.replacement
+      + before.text.slice(grouped.sentenceEnd);
+    if (!result?.ok || after.text !== expected) {
+      if (after.text !== state.text) rememberEdit(state, after, false);
+      requestRender();
+      return false;
+    }
+    let next = state.doc;
+    for (const member of members) {
+      next = G.editorReducer(next, { type: "dismiss", id: member.id });
+      state.suggestionsContext.delete(member.id);
+    }
+    // The sentence replacement shifts every finding after it; rebase the
+    // survivors so later groups keep valid offsets instead of going stale.
+    // Anything still overlapping the replaced sentence describes text that no
+    // longer exists and is dropped rather than guessed.
+    const delta = grouped.replacement.length - grouped.original.length;
+    const rebased = [];
+    for (const item of next.suggestions) {
+      if (item.end <= grouped.sentenceStart) {
+        rebased.push(item);
+      } else if (item.start >= grouped.sentenceEnd) {
+        const moved = { ...item, start: item.start + delta, end: item.end + delta };
+        if (after.text.slice(moved.start, moved.end) === moved.original) rebased.push(moved);
+      }
+    }
+    state.doc = { ...next, suggestions: rebased, text: after.text };
+    state.text = after.text;
+    state.snapshot = after;
+    closeCard();
+    refreshLearningMatches(state);
+    if (state.cloudRanges.length) scheduleDetect(state);
+    scheduleLocal(state);
+    requestRender();
+    return true;
+  }
+
+  function dismissSentenceGroup(state, grouped) {
+    for (const id of grouped.memberIds) dismissSuggestion(state, id);
+  }
+
+  // One compact-window row per sentence: AI error hunks of the same sentence
+  // collapse into their sentence group, everything else (local findings, AI
+  // style/expression, learning) stays a single row. Sorted by position.
+  function buildCompactItems(state) {
+    const seen = new Set();
+    const items = [];
+    const ordered = [...state.doc.suggestions]
+      .sort((left, right) => left.start - right.start || left.end - right.end);
+    for (const suggestion of ordered) {
+      const grouped = sentenceGroupFor(state, suggestion);
+      if (grouped) {
+        if (seen.has(grouped.id)) continue;
+        seen.add(grouped.id);
+        items.push({ id: grouped.id, tab: G.tabForSuggestion(suggestion), group: true, suggestion: grouped });
+      } else {
+        items.push({ id: suggestion.id, tab: G.tabForSuggestion(suggestion), group: false, suggestion });
+      }
+    }
+    return items;
+  }
+
+  function compactItemById(state, id) {
+    return (state.compactItems ?? []).find((item) => item.id === id) ?? null;
+  }
+
+  function previewCompactItem(state, id) {
+    if (!fieldStillValid(state)) return;
+    if (!id) {
+      ui.hideSentenceHighlight?.();
+      return;
+    }
+    const item = compactItemById(state, id);
+    const target = item?.suggestion;
+    if (!target) {
+      ui.hideSentenceHighlight?.();
+      return;
+    }
+    const range = item.group && target.sentenceStart !== undefined
+      ? { start: target.sentenceStart, end: target.sentenceEnd }
+      : { start: target.start, end: target.end };
+    ui.showSentenceHighlight?.(Geometry.measure(state.field, state.snapshot, range)?.[0] ?? null);
+  }
+
   function openCard(state, suggestion, rect, { focus = false } = {}) {
     if (!fieldStillValid(state) || suggestion.origin === "learning") return;
-    if (applyCard?.suggestion.id === suggestion.id && applyCard.state === state) {
+    const grouped = sentenceGroupFor(state, suggestion) ?? suggestion;
+    const cardId = grouped.sentenceGroup ? grouped.id : suggestion.id;
+    if (applyCard?.suggestion.id === cardId && applyCard.state === state) {
       if (focus) ui.focusCard?.();
       return;
     }
-    applyCard = { state, suggestion };
-    ui.showCard(rect, suggestion, {
+    applyCard = { state, suggestion: grouped };
+    const sentenceRect = grouped.sentenceGroup && grouped.sentenceStart !== undefined
+      ? Geometry.measure(state.field, state.snapshot, { start: grouped.sentenceStart, end: grouped.sentenceEnd })?.[0] ?? null
+      : null;
+    ui.showSentenceHighlight?.(sentenceRect);
+    ui.showCard(rect, grouped, {
       apply: (replacement) => {
-        if (!state.fixingAll) void applySuggestion(state, suggestion.id, replacement);
+        if (state.fixingAll) return;
+        if (grouped.sentenceGroup) void applySentenceGroup(state, grouped);
+        else void applySuggestion(state, suggestion.id, replacement);
       },
       addToDictionary: () => void addToDictionary(state, suggestion.id),
+      dismiss: grouped.sentenceGroup ? () => dismissSentenceGroup(state, grouped) : () => dismissSuggestion(state, suggestion.id),
+      seeMore: grouped.sentenceGroup ? () => {
+        const tab = G.tabForSuggestion(suggestion);
+        state.activeTab = tab;
+        closeCard({ restoreFocus: false });
+        updatePanel(state);
+        panel.showCompact?.(grouped.id);
+      } : undefined,
       hover: () => undefined,
       close: (options) => closeCard(options),
       // A card closed from the keyboard hands focus back to its field.

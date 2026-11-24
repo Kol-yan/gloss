@@ -14,6 +14,22 @@ const runFile = promisify(execFile);
 
 type DomNode = { nodeName?: string; attributes?: string[]; children?: DomNode[]; shadowRoots?: DomNode[]; contentDocument?: DomNode };
 
+// The service worker may probe the loopback local-server discovery endpoint;
+// like panel.spec.ts, tolerate only that benign probe while staying local.
+function isBlockedLocalDiscovery(request: { url: string; method: string; serviceWorker: boolean }): boolean {
+  try {
+    const url = new URL(request.url);
+    return request.serviceWorker && request.method === "GET"
+      && url.hostname === "127.0.0.1" && url.pathname === "/connection";
+  } catch {
+    return false;
+  }
+}
+
+function expectDeniedOnlyLocalDiscovery(harness: Harness): void {
+  expect(harness.deniedRequests.filter((request) => !isBlockedLocalDiscovery(request))).toEqual([]);
+}
+
 async function writingPanelButtonIsVisible(cdp: CDPSession): Promise<boolean> {
   const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: DomNode };
   const attr = (node: DomNode, name: string): string | undefined => {
@@ -24,7 +40,7 @@ async function writingPanelButtonIsVisible(cdp: CDPSession): Promise<boolean> {
   while (nodes.length) {
     const node = nodes.pop();
     if (!node) continue;
-    if (node.nodeName === "BUTTON" && attr(node, "aria-label") === "Open gloss writing suggestions") {
+    if (node.nodeName === "BUTTON" && (attr(node, "aria-label") ?? "").startsWith("Open gloss writing suggestions")) {
       return !node.attributes?.includes("hidden");
     }
     nodes.push(...(node.children ?? []), ...(node.shadowRoots ?? []), ...(node.contentDocument ? [node.contentDocument] : []));
@@ -104,7 +120,7 @@ test.describe("packaged MV3 local checker lifecycle", () => {
     const firstBootId = (replies[0] as { workerBootId: string }).workerBootId;
     expect(replies.every((reply) => (reply as { workerBootId: string }).workerBootId === firstBootId)).toBe(true);
     expect(harness.apiRequests.filter((request) => request.path !== "/probe")).toEqual([]);
-    expect(harness.deniedRequests).toEqual([]);
+    expectDeniedOnlyLocalDiscovery(harness);
 
     const browser = harness.context.browser();
     if (!browser) throw new Error("Persistent Chromium browser is unavailable");
@@ -126,7 +142,7 @@ test.describe("packaged MV3 local checker lifecycle", () => {
         target.type === "service_worker" && target.url === `chrome-extension://${harness.extensionId}/background.js`);
       expect(restartedWorkers).toHaveLength(1);
       expect(harness.apiRequests.filter((request) => request.path !== "/probe")).toEqual([]);
-      expect(harness.deniedRequests).toEqual([]);
+      expectDeniedOnlyLocalDiscovery(harness);
 
       for (let index = 0; index < 28; index += 1) await harness.page.locator(`#field-${index}`).focus();
       await expect.poll(() => writingPanelButtonIsVisible(pageCdp), { timeout: 8_000 }).toBe(true);
@@ -135,7 +151,7 @@ test.describe("packaged MV3 local checker lifecycle", () => {
       expect((pageLocalCheck as { suggestions: unknown[] }).suggestions.length).toBeGreaterThan(0);
       expect(harness.apiRequests.filter((request) => ["/api/detect", "/api/proofread", "/api/learning", "/api/expressions/writing"].includes(request.path)))
         .toEqual([]);
-      expect(harness.deniedRequests).toEqual([]);
+      expectDeniedOnlyLocalDiscovery(harness);
     } finally {
       await pageCdp.detach().catch(() => undefined);
       await cdp.detach().catch(() => undefined);

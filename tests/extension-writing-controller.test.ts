@@ -1363,4 +1363,200 @@ describe("active writing controller", () => {
     expect(h.timers).toHaveLength(timerCountAtStop);
     expect(h.timers.every((timer) => timer.cancelled)).toBe(true);
   });
+
+  it("groups three AI hunks of one sentence into one Correct the sentence card", async () => {
+    const S1 = "She go to work yesterday and buyed a apple.";
+    const corrected = "She went to work yesterday and bought an apple.";
+    const hunk = (original: string, replacement: string) => {
+      const start = S1.indexOf(original);
+      return {
+        id: `ai-${start}`, category: "error", start, end: start + original.length,
+        original, replacement, reason: "Grammar.", meaningChange: false,
+      };
+    };
+    const h = harness({
+      geometryRects: true,
+      handler: (message) => message.type === "analyze"
+        ? {
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "hash", contextToken: "token",
+          suggestions: [hunk("go", "went"), hunk("buyed", "bought"), hunk("a apple", "an apple")],
+        }
+        : undefined,
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, S1);
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.suggestions).toHaveLength(3);
+
+    const seen: Array<{ suggestion: Message; handlers: Record<string, (...args: never[]) => unknown> }> = [];
+    h.context.glossUi.showCard = (anchor: unknown, suggestion: Message, handlers: Message) => {
+      seen.push({ suggestion, handlers: handlers as Record<string, (...args: never[]) => unknown> });
+    };
+    // Hover over "go" (offset 4, rect left 32 with geometryRects).
+    h.fire("pointermove", input, { clientX: 34, clientY: 50 });
+    await h.advance(16);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].suggestion.sentenceGroup).toBe(true);
+    expect(seen[0].suggestion.memberIds).toHaveLength(3);
+    expect(seen[0].suggestion.replacement).toBe(corrected);
+
+    await (seen[0].handlers.apply as () => Promise<unknown>)();
+    await h.flush();
+    await h.advance(16);
+    expect(input.value).toBe(corrected);
+  });
+
+  it("withdraws overlapped local guesses on AI sentence hunks; compact accept-all reproduces the corrected text", async () => {
+    const S1 = "She go to work yesterday and buyed a apple.";
+    const S2 = "I want to explain you the situation.";
+    const S3 = "Their is many reasons why we should of left earlier.";
+    const FULL = `${S1} ${S2} ${S3}`;
+    const C1 = "She went to work yesterday and bought an apple.";
+    const C2 = "I want to explain the situation to you.";
+    const C3 = "There are many reasons why we should have left earlier.";
+    const hunk = (base: string, original: string, replacement: string) => {
+      const start = base.indexOf(original);
+      return {
+        id: `ai-${base.length}-${start}`, category: "error", start, end: start + original.length,
+        original, replacement, reason: "Grammar.", meaningChange: false,
+      };
+    };
+    const aiBySentence: Record<string, unknown[]> = {
+      [S1]: [hunk(S1, "go", "went"), hunk(S1, "buyed", "bought"), hunk(S1, "a apple", "an apple")],
+      [S2]: [hunk(S2, "explain you the situation", "explain the situation to you")],
+      [S3]: [hunk(S3, "Their is", "There are"), hunk(S3, "should of", "should have")],
+    };
+    // The instant local checker: five word guesses, two of them wrong in
+    // context (go->goes leaves tense broken, Their->There leaves "is many").
+    const localPairs: Array<[string, string]> = [
+      ["go", "goes"],
+      ["buyed", "bought"],
+      ["a apple", "an apple"],
+      ["Their", "There"],
+      ["should of", "should have"],
+    ];
+    const h = harness({
+      geometryRects: true,
+      localSuggestions: (text) => localPairs.flatMap(([original, replacement], index) => {
+        const start = text.indexOf(original);
+        return start < 0 ? [] : [{
+          id: `local-${index}`, category: "error", start, end: start + original.length,
+          original, replacement, reason: "Local guess.", meaningChange: false,
+        }];
+      }),
+      handler: (message) => message.type === "analyze"
+        ? {
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "hash", contextToken: "token",
+          suggestions: aiBySentence[message.text] ?? [],
+        }
+        : undefined,
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, FULL);
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    await h.advance(16);
+
+    const compact = () => h.panel.model?.compactItems as Message[];
+    expect(compact()).toHaveLength(3);
+    expect(compact().every((item: Message) => item.group === true)).toBe(true);
+    expect(compact().map((item: Message) => item.suggestion.replacement)).toEqual([C1, C2, C3]);
+
+    h.panel.tab("checks");
+    await h.flush();
+    await h.advance(16);
+    // Every local guess overlapped an AI hunk, so none survive on this text.
+    expect(h.panel.model?.suggestions).toEqual([]);
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+
+    // A later local re-run must not re-add overlapped guesses while AI hunks stay open.
+    h.change(input, `${FULL} `);
+    await h.advance(280);
+    await h.flush();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    expect(compact()).toHaveLength(3);
+    expect(compact().every((item: Message) => item.group === true)).toBe(true);
+    expect(JSON.stringify(h.panel.model)).not.toContain("goes");
+    h.change(input, FULL);
+    await h.advance(280);
+    await h.flush();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+
+    // Accept-all from the last sentence keeps earlier offsets valid.
+    const ids = [...compact()]
+      .sort((left: Message, right: Message) => right.suggestion.sentenceStart - left.suggestion.sentenceStart)
+      .map((item: Message) => item.id);
+    expect(ids).toHaveLength(3);
+    // Accepting the first sentence first rebases the later groups instead of
+    // leaving them at stale offsets.
+    const forward = [...compact()]
+      .sort((left: Message, right: Message) => left.suggestion.sentenceStart - right.suggestion.sentenceStart)
+      .map((item: Message) => item.id);
+    h.panel.handlers.onApply(forward[0]);
+    await h.flush();
+    await h.advance(16);
+    expect(input.value).toBe(`${C1} ${S2} ${S3}`);
+    expect(compact()).toHaveLength(2);
+    expect(compact().map((item: Message) => item.suggestion.replacement)).toEqual([C2, C3]);
+    expect(JSON.stringify(h.panel.model)).not.toContain("goes");
+    const rest = () => [...compact()]
+      .sort((left: Message, right: Message) => right.suggestion.sentenceStart - left.suggestion.sentenceStart)
+      .map((item: Message) => item.id);
+    h.panel.handlers.onApply(rest()[0]);
+    await h.flush();
+    await h.advance(16);
+    expect(compact()).toHaveLength(1);
+    h.panel.handlers.onApply(rest()[0]);
+    await h.flush();
+    await h.advance(16);
+    await h.advance(280);
+    await h.flush();
+    expect(input.value).toBe(`${C1} ${C2} ${C3}`);
+    expect(compact()).toHaveLength(0);
+  });
+
+  it("previews the compact item sentence and clears the highlight on close", async () => {
+    const highlights: Array<unknown> = [];
+    let cleared = 0;
+    const h = harness({ geometryRects: true });
+    h.context.glossUi.showSentenceHighlight = (rect: unknown) => { highlights.push(rect); };
+    h.context.glossUi.hideSentenceHighlight = () => { cleared += 1; };
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "A typed sentence.");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    const item = (h.panel.model?.compactItems as Message[])?.[0];
+    expect(item).toBeDefined();
+    h.panel.handlers.onCompactPreview(item.id);
+    expect(highlights).toHaveLength(1);
+    expect(highlights[0]).toMatchObject({ top: 42, bottom: 58 });
+    h.panel.handlers.onCompactPreview(null);
+    expect(cleared).toBe(1);
+    h.panel.handlers.onCompactPreview(item.id);
+    h.panel.close();
+    // Closing clears the highlight without recording any learner decision.
+    expect(cleared).toBe(2);
+    expect(h.messages.some((message) => message.type === "decide")).toBe(false);
+  });
 });
