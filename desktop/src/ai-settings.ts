@@ -1,5 +1,6 @@
 // The sidebar and the AI pages (Models, Providers, Usage) of the settings
-// window. General and Shortcuts are plain sections handled by settings.ts.
+// window. General, Shortcuts and Block list are plain sections handled by
+// settings.ts.
 import { aiApi } from "./ai-api";
 import {
   failedAddKeyState, moreProviders, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
@@ -8,8 +9,8 @@ import {
 import { errorMessage, invoke, listen } from "./bridge";
 import type { AiSettingsView, AiTask, AiUsageView } from "../../src/shared/ai-settings";
 
-type Page = "general" | "shortcuts" | "models" | "providers" | "usage";
-const PAGES: readonly Page[] = ["general", "shortcuts", "models", "providers", "usage"];
+type Page = "general" | "shortcuts" | "blocklist" | "models" | "providers" | "usage";
+const PAGES: readonly Page[] = ["general", "shortcuts", "blocklist", "models", "providers", "usage"];
 const LOAD_FAILED = "Could not load your settings. Check that the server is running.";
 
 const root = document.getElementById("ai-root") as HTMLElement | null;
@@ -85,7 +86,7 @@ function show(next: Page) {
     if (on) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
   }
   for (const section of plainPages) section.hidden = section.dataset.page !== next;
-  if (root) root.hidden = next === "general" || next === "shortcuts";
+  if (root) root.hidden = next === "general" || next === "shortcuts" || next === "blocklist";
   if (next === "usage") void refreshUsage();
   if (next === "models" || next === "providers") void refresh();
   render();

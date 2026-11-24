@@ -1,6 +1,8 @@
-// Settings list of the programs where gloss is off. The settings screen owns
-// storage and passes the current list in; this component only edits it and
-// reports the new value through onChange.
+// Settings "Block list" of the programs where gloss is off. The settings screen
+// owns storage and passes the current list in; this component only edits it and
+// reports the new value through onChange. Apps are added from the app menu, so
+// there is no manual add form here; the only extra action is turning gloss off
+// in the app that is currently in front.
 
 export interface DisabledProgramsOptions {
   container: HTMLElement;
@@ -9,8 +11,6 @@ export interface DisabledProgramsOptions {
   currentProgram: string | null;
   onChange: (programs: string[]) => void;
 }
-
-let fieldCount = 0;
 
 function sameProgram(left: string, right: string): boolean {
   return left.trim().toLocaleLowerCase() === right.trim().toLocaleLowerCase();
@@ -29,7 +29,7 @@ export function renderDisabledPrograms(options: DisabledProgramsOptions): void {
     if (programs.length === 0) {
       const empty = document.createElement("p");
       empty.className = "hint";
-      empty.textContent = "No programs turned off. gloss checks everywhere.";
+      empty.textContent = "You haven't turned off gloss for any apps.";
       children.push(empty);
     } else {
       const list = document.createElement("ul");
@@ -45,7 +45,7 @@ export function renderDisabledPrograms(options: DisabledProgramsOptions): void {
         const remove = document.createElement("button");
         remove.type = "button";
         remove.className = "link-button";
-        remove.textContent = "Remove";
+        remove.textContent = "Turn on";
         remove.setAttribute("aria-label", `Turn gloss back on in ${program}`);
         remove.addEventListener("click", () => {
           const index = programs.findIndex((other) => sameProgram(other, program));
@@ -71,40 +71,6 @@ export function renderDisabledPrograms(options: DisabledProgramsOptions): void {
       });
       children.push(turnOff);
     }
-
-    const form = document.createElement("form");
-    form.className = "disabled-programs-form";
-    form.noValidate = true;
-
-    fieldCount += 1;
-    const fieldId = `disabled-programs-name-${fieldCount}`;
-
-    const label = document.createElement("label");
-    label.htmlFor = fieldId;
-    label.textContent = "Add a program";
-
-    const input = document.createElement("input");
-    input.id = fieldId;
-    input.type = "text";
-    input.name = "program";
-    input.autocomplete = "off";
-    input.spellcheck = false;
-    input.placeholder = "Program name";
-
-    const add = document.createElement("button");
-    add.type = "submit";
-    add.textContent = "Add";
-    add.disabled = true;
-    input.addEventListener("input", () => {
-      add.disabled = input.value.trim() === "";
-    });
-
-    form.append(label, input, add);
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      addProgram(input.value);
-    });
-    children.push(form);
 
     container.replaceChildren(...children);
   }

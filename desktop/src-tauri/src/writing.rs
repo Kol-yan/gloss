@@ -107,7 +107,7 @@ pub fn suppress_program_write(token: u64) {
 }
 
 /// Called only after an Accessibility value change in an enabled app.
-pub fn observe_text_change(token: u64, before: &str, after: &str, program_name: &str, disabled_programs: &[String]) {
+pub fn observe_text_change(token: u64, before: &str, after: &str, program_name: &str, settings: &crate::settings::Settings) {
     let now = Instant::now();
     let event_time = utc_event_time(SystemTime::now());
     let suppressed = {
@@ -117,7 +117,7 @@ pub fn observe_text_change(token: u64, before: &str, after: &str, program_name: 
             _ => false,
         }
     };
-    if suppressed || crate::settings::program_is_disabled(program_name, disabled_programs) {
+    if suppressed || crate::settings::checking_suppressed(program_name, settings) {
         lock(&OBSERVATIONS).remove(&token);
         return;
     }
@@ -851,7 +851,7 @@ mod tests {
             )
             .is_empty()
         );
-        observe_text_change(79, repeated_has_before, repeated_has_after, "Pages", &[]);
+        observe_text_change(79, repeated_has_before, repeated_has_after, "Pages", &crate::settings::Settings::default());
         assert!(lock(&OBSERVATIONS).remove(&79).is_none());
 
         let english_before = "We have booked the hote";
@@ -877,14 +877,15 @@ mod tests {
         );
 
         suppress_program_write(77);
-        observe_text_change(77, "", "delay", "Notes", &[]);
+        observe_text_change(77, "", "delay", "Notes", &crate::settings::Settings::default());
         assert!(lock(&OBSERVATIONS).get(&77).is_none());
     }
 
     #[test]
     fn disabled_programs_do_not_create_a_typing_observation() {
-        let disabled = vec!["Mail".to_owned()];
-        observe_text_change(78, "", "delay", "Mail", &disabled);
+        let mut settings = crate::settings::Settings::default();
+        settings.disabled_programs = vec!["Mail".to_owned()];
+        observe_text_change(78, "", "delay", "Mail", &settings);
         assert!(lock(&OBSERVATIONS).get(&78).is_none());
     }
 
