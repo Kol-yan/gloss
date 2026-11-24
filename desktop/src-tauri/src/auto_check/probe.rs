@@ -1,0 +1,514 @@
+//! Probing Accessibility for trustworthy text positions (layer A/B/C).
+//!
+//! When a person first focuses a text field of a Mac app, the app asks
+//! Accessibility for the screen rectangles of a caret character and of the
+//! first visible word. Some apps answer with correct points, some with
+//! missing or garbage rectangles, and some cannot be read at all. The probe
+//! turns those answers into a level per app and version, so later redraws know
+//! whether underlines can be drawn, only a badge fits, or the app is
+//! unsupported. Rectangles are in Accessibility screen coordinates: points,
+//! origin at the top left of the main screen, y grows down.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use super::underlines::Rect;
+
+/// How well Accessibility works for one app version. Ordered C < B < A so
+/// `max` picks the better reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Level {
+    /// The field looks like a typing place but its text cannot be read.
+    C,
+    /// The text is readable but positions are missing or garbage.
+    B,
+    /// The text and its screen positions are fine.
+    A,
+}
+
+impl Level {
+    pub fn letter(self) -> &'static str {
+        match self {
+            Level::A => "A",
+            Level::B => "B",
+            Level::C => "C",
+        }
+    }
+}
+
+/// The answer of one AXBoundsForRange request.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Asked {
+    NotAsked,
+    Missing,
+    Got(Rect),
+}
+
+/// One read of the focused field.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reading {
+    /// The focused element is a text role or editable.
+    pub text_role: bool,
+    /// UTF-16 length of the readable text; None means the value was unreadable.
+    pub text_units: Option<usize>,
+    /// Visible part of the field on screen.
+    pub visible: Option<Rect>,
+    /// Bounds of the character next to the caret.
+    pub caret: Asked,
+    /// Bounds of the first visible word.
+    pub word: Asked,
+    /// Frames of all screens, in the same coordinates.
+    pub screens: Vec<Rect>,
+}
+
+/// What the probe decided, or that nothing can be decided yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Level(Level),
+    /// Nothing to decide yet; probe again on a later read.
+    Retry,
+}
+
+/// A line box smaller than this is not a plausible piece of text.
+pub const MIN_LINE_HEIGHT: f64 = 4.0;
+/// Larger boxes are multi-line unions, not a single character or word.
+pub const MAX_LINE_HEIGHT: f64 = 200.0;
+/// Slack for edges that land just outside the field or screen.
+pub const EDGE_TOLERANCE: f64 = 2.0;
+/// Electron apps often answer the first probe too early; ask again.
+pub const ELECTRON_SECOND_PROBE: Duration = Duration::from_millis(300);
+/// Unusable redraws in a row before a good app is demoted to B.
+pub const GARBAGE_STRIKES: u32 = 3;
+
+/// Decides the level from one reading.
+pub fn judge(reading: &Reading) -> Verdict {
+    let Some(text_units) = reading.text_units else {
+        return if reading.text_role { Verdict::Level(Level::C) } else { Verdict::Retry };
+    };
+    // An empty field has nothing to measure.
+    if text_units == 0 {
+        return Verdict::Retry;
+    }
+    let Some(visible) = reading.visible else {
+        return Verdict::Level(Level::B);
+    };
+    let mut any_got = false;
+    for asked in [reading.caret, reading.word] {
+        match asked {
+            Asked::Missing => return Verdict::Level(Level::B),
+            Asked::Got(rect) => {
+                any_got = true;
+                if !is_sane(rect, visible, &reading.screens) {
+                    return Verdict::Level(Level::B);
+                }
+            }
+            Asked::NotAsked => {}
+        }
+    }
+    if any_got { Verdict::Level(Level::A) } else { Verdict::Level(Level::B) }
+}
+
+/// Whether a rectangle returned for a text range can be trusted on screen.
+pub fn is_sane(rect: Rect, visible: Rect, screens: &[Rect]) -> bool {
+    let values = [rect.x, rect.y, rect.width, rect.height];
+    if values.iter().any(|value| !value.is_finite()) {
+        return false;
+    }
+    if rect.height < MIN_LINE_HEIGHT || rect.height > MAX_LINE_HEIGHT {
+        return false;
+    }
+    if rect.width < 0.0 || rect.width > visible.width + EDGE_TOLERANCE {
+        return false;
+    }
+    // Known garbage: everything zero, x 0 and y 0, or the Electron answer with
+    // x 0 and y at the bottom of a screen.
+    if rect.x == 0.0 && rect.y == 0.0 {
+        return false;
+    }
+    if rect.x == 0.0 && screens.iter().any(|screen| (rect.y - screen.height).abs() <= 1.0) {
+        return false;
+    }
+    // The line must lie inside the visible part of the field.
+    let slack = EDGE_TOLERANCE;
+    let inside = rect.x >= visible.x - slack
+        && rect.y >= visible.y - slack
+        && rect.x + rect.width <= visible.x + visible.width + slack
+        && rect.y + rect.height <= visible.y + visible.height + slack;
+    if !inside {
+        return false;
+    }
+    // It must also touch a screen; an empty list skips the check.
+    screens.is_empty() || screens.iter().any(|screen| intersects(rect, *screen))
+}
+
+fn intersects(a: Rect, b: Rect) -> bool {
+    a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y
+}
+
+/// The first word (UTF-16 range) that starts at or after `from` and ends at or
+/// before `to`, clamped to the text length. An apostrophe between two letters
+/// stays inside the word.
+pub fn first_word(text: &str, from: usize, to: usize) -> Option<(usize, usize)> {
+    let len = text.encode_utf16().count();
+    let to = to.min(len);
+    if from >= to {
+        return None;
+    }
+    let mut chars = Vec::new();
+    let mut unit = 0;
+    for ch in text.chars() {
+        let next = unit + ch.len_utf16();
+        chars.push((ch, unit, next));
+        unit = next;
+    }
+    let mut index = 0;
+    while index < chars.len() {
+        if !chars[index].0.is_alphanumeric() {
+            index += 1;
+            continue;
+        }
+        let start = chars[index].1;
+        let mut end = chars[index].2;
+        let mut next = index + 1;
+        while next < chars.len() {
+            let (ch, _, char_end) = chars[next];
+            if ch.is_alphanumeric() {
+                end = char_end;
+                next += 1;
+            } else if (ch == '\'' || ch == '\u{2019}')
+                && next + 1 < chars.len()
+                && chars[next - 1].0.is_alphanumeric()
+                && chars[next + 1].0.is_alphanumeric()
+            {
+                next += 1;
+            } else {
+                break;
+            }
+        }
+        if start >= from && end <= to {
+            return Some((start, end));
+        }
+        index = next.max(index + 1);
+    }
+    None
+}
+
+/// UTF-16 range of the one character next to the caret: the character before
+/// it, else the character after it. Line breaks and lone surrogates give None.
+pub fn caret_probe_range(text: &str, caret: usize) -> Option<(usize, usize)> {
+    let mut chars = Vec::new();
+    let mut unit = 0;
+    for ch in text.chars() {
+        let next = unit + ch.len_utf16();
+        chars.push((ch, unit, next));
+        unit = next;
+    }
+    if caret > unit {
+        return None;
+    }
+    // A caret inside a surrogate pair is invalid.
+    let boundary = caret == 0 || chars.iter().any(|(_, _, end)| *end == caret);
+    if !boundary {
+        return None;
+    }
+    if caret > 0 {
+        let before = chars.iter().find(|(ch, _, end)| *end == caret && *ch != '\n' && *ch != '\r');
+        if let Some((_, start, _)) = before {
+            return Some((*start, caret));
+        }
+    }
+    let after = chars.iter().find(|(ch, start, _)| *start == caret && *ch != '\n' && *ch != '\r');
+    if let Some((_, start, end)) = after {
+        return Some((*start, *end));
+    }
+    None
+}
+
+/// The better of two verdicts; a level beats a retry.
+pub fn combine(first: Verdict, second: Verdict) -> Verdict {
+    match (first, second) {
+        (Verdict::Level(a), Verdict::Level(b)) => Verdict::Level(a.max(b)),
+        (Verdict::Level(level), Verdict::Retry) | (Verdict::Retry, Verdict::Level(level)) => Verdict::Level(level),
+        (Verdict::Retry, Verdict::Retry) => Verdict::Retry,
+    }
+}
+
+/// One line for the log, with timings in the given order.
+pub fn log_line(app: &str, version: &str, level: Level, timings: &[(&str, Duration)]) -> String {
+    let version = if version.is_empty() { "unknown" } else { version };
+    let mut line = format!("[gloss] probe {app} {version}: level {}", level.letter());
+    for (what, duration) in timings {
+        let ms = duration.as_secs_f64() * 1000.0;
+        line.push_str(&format!(", {what} {ms:.1} ms"));
+    }
+    line
+}
+
+/// An app identity: a new version probes again.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AppKey {
+    pub bundle: String,
+    pub version: String,
+}
+
+/// Levels and garbage strike counts per app version.
+#[derive(Debug, Default)]
+pub struct LevelStore {
+    levels: HashMap<AppKey, Level>,
+    strikes: HashMap<AppKey, u32>,
+}
+
+impl LevelStore {
+    pub fn get(&self, key: &AppKey) -> Option<Level> {
+        self.levels.get(key).copied()
+    }
+
+    pub fn record(&mut self, key: AppKey, level: Level) {
+        self.levels.insert(key.clone(), level);
+        self.strikes.remove(&key);
+    }
+
+    /// A redraw got only unusable rectangles. After `GARBAGE_STRIKES` in a row
+    /// an A app drops to B; returns the new level only when it changed.
+    pub fn garbage(&mut self, key: &AppKey) -> Option<Level> {
+        if self.levels.get(key) != Some(&Level::A) {
+            return None;
+        }
+        let count = self.strikes.entry(key.clone()).or_insert(0);
+        *count += 1;
+        if *count >= GARBAGE_STRIKES {
+            self.strikes.remove(key);
+            self.levels.insert(key.clone(), Level::B);
+            return Some(Level::B);
+        }
+        None
+    }
+
+    /// A redraw got usable rectangles: the strike count resets.
+    pub fn good(&mut self, key: &AppKey) {
+        self.strikes.remove(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
+        Rect { x, y, width, height }
+    }
+
+    fn screen() -> Rect {
+        rect(0.0, 0.0, 1440.0, 900.0)
+    }
+
+    fn visible() -> Rect {
+        rect(100.0, 200.0, 400.0, 80.0)
+    }
+
+    fn sane_word() -> Rect {
+        rect(110.0, 220.0, 30.0, 18.0)
+    }
+
+    fn sane_caret() -> Rect {
+        rect(140.0, 220.0, 1.0, 18.0)
+    }
+
+    fn reading() -> Reading {
+        Reading {
+            text_role: true,
+            text_units: Some(12),
+            visible: Some(visible()),
+            caret: Asked::Got(sane_caret()),
+            word: Asked::Got(sane_word()),
+            screens: vec![screen()],
+        }
+    }
+
+    #[test]
+    fn a_text_edit_like_answer_is_level_a() {
+        assert_eq!(judge(&reading()), Verdict::Level(Level::A));
+    }
+
+    #[test]
+    fn a_slack_electron_answer_at_the_screen_bottom_is_level_b() {
+        let mut reading = reading();
+        let garbage = rect(0.0, 1117.0, 40.0, 18.0);
+        reading.caret = Asked::Got(garbage);
+        reading.screens = vec![rect(0.0, 0.0, 1440.0, 1117.0)];
+        assert!(!is_sane(garbage, visible(), &reading.screens));
+        assert_eq!(judge(&reading), Verdict::Level(Level::B));
+    }
+
+    #[test]
+    fn an_all_zero_rectangle_is_level_b() {
+        let mut reading = reading();
+        let zero = rect(0.0, 0.0, 0.0, 0.0);
+        reading.word = Asked::Got(zero);
+        assert!(!is_sane(zero, visible(), &reading.screens));
+        assert_eq!(judge(&reading), Verdict::Level(Level::B));
+    }
+
+    #[test]
+    fn a_rectangle_outside_the_visible_part_is_level_b() {
+        let mut reading = reading();
+        let outside = rect(600.0, 220.0, 20.0, 18.0);
+        reading.word = Asked::Got(outside);
+        assert!(!is_sane(outside, visible(), &reading.screens));
+        assert_eq!(judge(&reading), Verdict::Level(Level::B));
+    }
+
+    #[test]
+    fn a_missing_caret_request_is_level_b() {
+        let mut reading = reading();
+        reading.caret = Asked::Missing;
+        assert_eq!(judge(&reading), Verdict::Level(Level::B));
+    }
+
+    #[test]
+    fn unreadable_text_is_level_c_in_a_text_role_and_retry_otherwise() {
+        let mut reading = reading();
+        reading.text_units = None;
+        assert_eq!(judge(&reading), Verdict::Level(Level::C));
+        reading.text_role = false;
+        assert_eq!(judge(&reading), Verdict::Retry);
+    }
+
+    #[test]
+    fn empty_text_is_retry() {
+        let mut reading = reading();
+        reading.text_units = Some(0);
+        assert_eq!(judge(&reading), Verdict::Retry);
+    }
+
+    #[test]
+    fn no_visible_frame_is_level_b() {
+        let mut reading = reading();
+        reading.visible = None;
+        assert_eq!(judge(&reading), Verdict::Level(Level::B));
+    }
+
+    #[test]
+    fn a_tall_multi_line_union_is_not_sane() {
+        let tall = rect(110.0, 220.0, 200.0, 400.0);
+        assert!(!is_sane(tall, rect(100.0, 200.0, 400.0, 500.0), &[screen()]));
+    }
+
+    #[test]
+    fn first_word_skips_leading_spaces_and_punctuation() {
+        assert_eq!(first_word("  ..hello world", 0, 100), Some((4, 9)));
+    }
+
+    #[test]
+    fn first_word_respects_the_from_and_to_offsets() {
+        let text = "hello world";
+        assert_eq!(first_word(text, 0, 5), Some((0, 5)));
+        assert_eq!(first_word(text, 3, 100), Some((6, 11)));
+        assert_eq!(first_word(text, 0, 3), None);
+    }
+
+    #[test]
+    fn first_word_counts_an_emoji_as_two_utf16_units() {
+        assert_eq!(first_word("\u{1F600} hi", 0, 100), Some((3, 5)));
+    }
+
+    #[test]
+    fn first_word_keeps_dont_as_one_word() {
+        assert_eq!(first_word("don't stop", 0, 100), Some((0, 5)));
+        assert_eq!(first_word("don\u{2019}t stop", 0, 100), Some((0, 5)));
+    }
+
+    #[test]
+    fn caret_probe_range_at_the_end_and_at_the_start() {
+        assert_eq!(caret_probe_range("abc", 3), Some((2, 3)));
+        assert_eq!(caret_probe_range("abc", 0), Some((0, 1)));
+    }
+
+    #[test]
+    fn caret_probe_range_after_a_newline_uses_the_next_character() {
+        assert_eq!(caret_probe_range("ab\ncd", 3), Some((3, 4)));
+    }
+
+    #[test]
+    fn caret_probe_range_around_an_emoji() {
+        let text = "a\u{1F600}b";
+        assert_eq!(caret_probe_range(text, 1), Some((0, 1)));
+        assert_eq!(caret_probe_range(text, 3), Some((1, 3)));
+        assert_eq!(caret_probe_range(text, 2), None, "inside the surrogate pair");
+    }
+
+    #[test]
+    fn caret_probe_range_on_empty_text_is_none() {
+        assert_eq!(caret_probe_range("", 0), None);
+    }
+
+    #[test]
+    fn combine_keeps_the_better_verdict() {
+        assert_eq!(combine(Verdict::Level(Level::B), Verdict::Level(Level::A)), Verdict::Level(Level::A));
+        assert_eq!(combine(Verdict::Level(Level::C), Verdict::Level(Level::B)), Verdict::Level(Level::B));
+        assert_eq!(combine(Verdict::Level(Level::C), Verdict::Retry), Verdict::Level(Level::C));
+        assert_eq!(combine(Verdict::Retry, Verdict::Level(Level::B)), Verdict::Level(Level::B));
+        assert_eq!(combine(Verdict::Retry, Verdict::Retry), Verdict::Retry);
+    }
+
+    #[test]
+    fn log_line_lists_timings_in_order() {
+        let timings = [
+            ("text", Duration::from_micros(400)),
+            ("caret", Duration::from_micros(1200)),
+            ("word", Duration::from_micros(900)),
+        ];
+        assert_eq!(
+            log_line("TextEdit", "1.19", Level::A, &timings),
+            "[gloss] probe TextEdit 1.19: level A, text 0.4 ms, caret 1.2 ms, word 0.9 ms"
+        );
+    }
+
+    #[test]
+    fn log_line_without_timings_and_with_an_empty_version() {
+        assert_eq!(log_line("TextEdit", "", Level::A, &[]), "[gloss] probe TextEdit unknown: level A");
+    }
+
+    #[test]
+    fn level_store_records_and_reads_a_level() {
+        let mut store = LevelStore::default();
+        let key = AppKey { bundle: "com.apple.TextEdit".into(), version: "1.19".into() };
+        assert_eq!(store.get(&key), None);
+        store.record(key.clone(), Level::A);
+        assert_eq!(store.get(&key), Some(Level::A));
+    }
+
+    #[test]
+    fn a_new_version_needs_a_new_probe() {
+        let mut store = LevelStore::default();
+        let key = AppKey { bundle: "com.apple.TextEdit".into(), version: "1.19".into() };
+        store.record(key.clone(), Level::A);
+        let updated = AppKey { version: "1.20".into(), ..key };
+        assert_eq!(store.get(&updated), None);
+    }
+
+    #[test]
+    fn three_garbage_strikes_demote_a_to_b() {
+        let mut store = LevelStore::default();
+        let key = AppKey { bundle: "com.example.App".into(), version: "2.0".into() };
+        store.record(key.clone(), Level::A);
+        assert_eq!(store.garbage(&key), None);
+        assert_eq!(store.garbage(&key), None);
+        assert_eq!(store.garbage(&key), Some(Level::B));
+        assert_eq!(store.get(&key), Some(Level::B));
+        assert_eq!(store.garbage(&key), None, "garbage on B changes nothing");
+    }
+
+    #[test]
+    fn a_good_redraw_resets_the_strike_count() {
+        let mut store = LevelStore::default();
+        let key = AppKey { bundle: "com.example.App".into(), version: "2.0".into() };
+        store.record(key.clone(), Level::A);
+        assert_eq!(store.garbage(&key), None);
+        assert_eq!(store.garbage(&key), None);
+        store.good(&key);
+        assert_eq!(store.garbage(&key), None);
+        assert_eq!(store.garbage(&key), None);
+        assert_eq!(store.garbage(&key), Some(Level::B));
+    }
+}

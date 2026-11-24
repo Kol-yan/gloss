@@ -1,7 +1,8 @@
-//! macOS Accessibility observer of the frontmost app's focus.
+//! macOS Accessibility observer of the frontmost app.
 //!
-//! The app watches two notifications: the focus moving to another element and
-//! the focused element's text changing. The callback hands plain data to the
+//! The app watches the focus moving to another element, the focused text
+//! changing, the caret moving, windows moving or resizing, elements going
+//! away and the app leaving the front. The callback hands plain data to the
 //! closure, so the checking logic never touches AppKit types.
 
 use std::ptr::NonNull;
@@ -14,9 +15,25 @@ use objc2_core_foundation::{CFRetained, CFRunLoop, CFRunLoopSource, CFString, kC
 pub enum Notice {
     FocusChanged,
     ValueChanged,
+    SelectionChanged,
+    WindowMoved,
+    WindowResized,
+    ElementDestroyed,
+    AppDeactivated,
 }
 
 impl Notice {
+    /// Every notification the reader subscribes to.
+    pub const ALL: [Notice; 7] = [
+        Notice::FocusChanged,
+        Notice::ValueChanged,
+        Notice::SelectionChanged,
+        Notice::WindowMoved,
+        Notice::WindowResized,
+        Notice::ElementDestroyed,
+        Notice::AppDeactivated,
+    ];
+
     /// The SDK notification value (`AXNotificationConstants.h`): the
     /// `kAX…Notification` constants expand to these strings, without a
     /// `Notification` suffix. Subscribing to the suffixed names silently
@@ -25,15 +42,22 @@ impl Notice {
         match self {
             Notice::FocusChanged => "AXFocusedUIElementChanged",
             Notice::ValueChanged => "AXValueChanged",
+            Notice::SelectionChanged => "AXSelectedTextChanged",
+            Notice::WindowMoved => "AXWindowMoved",
+            Notice::WindowResized => "AXWindowResized",
+            Notice::ElementDestroyed => "AXUIElementDestroyed",
+            Notice::AppDeactivated => "AXApplicationDeactivated",
         }
     }
 
     fn from_notification_name(name: &str) -> Option<Notice> {
-        match name {
-            "AXFocusedUIElementChanged" => Some(Notice::FocusChanged),
-            "AXValueChanged" => Some(Notice::ValueChanged),
-            _ => None,
-        }
+        Notice::ALL.into_iter().find(|notice| notice.notification_name() == name)
+    }
+
+    /// Focus and text changes are required: without them there is nothing to
+    /// read. The others only make lines follow the window sooner.
+    fn required(self) -> bool {
+        matches!(self, Notice::FocusChanged | Notice::ValueChanged)
     }
 }
 
@@ -47,8 +71,8 @@ pub struct Observation {
 // The observer is only touched on the main thread where it was created.
 unsafe impl Send for Observation {}
 
-/// Starts observing `pid`'s focus and value changes on the main run loop.
-/// `handler` runs on the main thread.
+/// Starts observing `pid` on the main run loop. `handler` runs on the main
+/// thread and should only hand the notice on.
 pub fn observe(pid: i32, handler: impl Fn(Notice) + Send + 'static) -> Option<Observation> {
     let context = Box::into_raw(Box::new(Context { handler: Box::new(handler) })) as *mut std::ffi::c_void;
     let mut out: *mut AXObserver = std::ptr::null_mut();
@@ -65,16 +89,22 @@ pub fn observe(pid: i32, handler: impl Fn(Notice) + Send + 'static) -> Option<Ob
     // the refcon box is freed when the observation is dropped below.
     let run_loop_source = unsafe {
         let application = AXUIElement::new_application(pid);
-        let focus = CFString::from_static_str(Notice::FocusChanged.notification_name());
-        let value = CFString::from_static_str(Notice::ValueChanged.notification_name());
-        if observer.add_notification(&application, &focus, context) != AXError::Success {
-            drop(Box::from_raw(context.cast::<Context>()));
-            return None;
-        }
-        if observer.add_notification(&application, &value, context) != AXError::Success {
-            let _ = observer.remove_notification(&application, &focus);
-            drop(Box::from_raw(context.cast::<Context>()));
-            return None;
+        let mut added = Vec::new();
+        for notice in Notice::ALL {
+            let name = CFString::from_static_str(notice.notification_name());
+            let status = observer.add_notification(&application, &name, context);
+            // An app that is already observed for this notice still sends it.
+            if status == AXError::Success || status == AXError::NotificationAlreadyRegistered {
+                added.push(name);
+            } else if notice.required() {
+                for name in &added {
+                    let _ = observer.remove_notification(&application, name);
+                }
+                drop(Box::from_raw(context.cast::<Context>()));
+                return None;
+            } else {
+                log::info!("[gloss] as-you-type: pid {pid} does not send {}", notice.notification_name());
+            }
         }
         observer.run_loop_source()
     };
@@ -126,19 +156,22 @@ mod tests {
     fn subscriptions_use_the_sdk_notification_names() {
         assert_eq!(Notice::FocusChanged.notification_name(), "AXFocusedUIElementChanged");
         assert_eq!(Notice::ValueChanged.notification_name(), "AXValueChanged");
-        assert_eq!(
-            Notice::from_notification_name("AXFocusedUIElementChanged"),
-            Some(Notice::FocusChanged)
-        );
-        assert_eq!(
-            Notice::from_notification_name("AXValueChanged"),
-            Some(Notice::ValueChanged)
-        );
-        // The suffixed names the observer used before never arrive.
-        assert_eq!(
-            Notice::from_notification_name("AXFocusedUIElementChangedNotification"),
-            None
-        );
-        assert_eq!(Notice::from_notification_name("AXValueChangedNotification"), None);
+        assert_eq!(Notice::SelectionChanged.notification_name(), "AXSelectedTextChanged");
+        assert_eq!(Notice::WindowMoved.notification_name(), "AXWindowMoved");
+        assert_eq!(Notice::WindowResized.notification_name(), "AXWindowResized");
+        assert_eq!(Notice::ElementDestroyed.notification_name(), "AXUIElementDestroyed");
+        assert_eq!(Notice::AppDeactivated.notification_name(), "AXApplicationDeactivated");
+        for notice in Notice::ALL {
+            assert_eq!(Notice::from_notification_name(notice.notification_name()), Some(notice));
+            // The suffixed names the observer once used never arrive.
+            let suffixed = format!("{}Notification", notice.notification_name());
+            assert_eq!(Notice::from_notification_name(&suffixed), None);
+        }
+    }
+
+    #[test]
+    fn only_focus_and_text_changes_are_required() {
+        let required: Vec<_> = Notice::ALL.into_iter().filter(|notice| notice.required()).collect();
+        assert_eq!(required, vec![Notice::FocusChanged, Notice::ValueChanged]);
     }
 }

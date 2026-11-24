@@ -1,24 +1,36 @@
 //! Checking as the learner types in another app.
 //!
-//! The app watches the focused text field of the frontmost application with
-//! an Accessibility observer: a focus change re-arms the watcher, a value
-//! change starts a debounce, and once typing pauses Harper checks the text
-//! locally. A small badge near the field shows how many fixes are waiting;
+//! A reader thread follows the focused text field of the frontmost
+//! application through Accessibility events: a focus change re-arms the
+//! watcher, a value change starts a short debounce, and once typing pauses
+//! Harper checks the text locally. Each app is probed once per version for
+//! whether it reports usable text positions (level A, B or C). On level A the
+//! marks are underlined in a click-through overlay window; on every readable
+//! level a small badge near the field shows how many fixes are waiting, and
 //! opening it requests AI proofreading for only the current paragraph.
 //!
-//! The state machine below is free of AppKit so it can be tested: the macOS
-//! module feeds it notifications and timers and performs the side effects.
+//! The state machines below are free of AppKit so they can be tested: the
+//! macOS module feeds them notifications and timers and performs the side
+//! effects.
 
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub mod harness;
+pub mod lines;
+pub mod positions;
+pub mod probe;
 #[cfg(target_os = "macos")]
 pub mod runtime;
 pub mod underlines;
 
 use std::time::{Duration, Instant};
 
-/// Typing pauses this long before the text is checked.
-pub const DEBOUNCE: Duration = Duration::from_millis(1200);
-/// Longer text is not checked automatically (the shortcut has no such limit).
-pub const MAX_CHARS: usize = 2000;
+/// Typing pauses this long before the text is checked locally. The check is
+/// instant and offline, so the underlines follow typing closely.
+pub const DEBOUNCE: Duration = Duration::from_millis(350);
+/// Longer text is not checked automatically: up to 20 000 characters are
+/// read and marked; beyond that only the part on screen is read, which stays
+/// under this limit.
+pub const MAX_CHARS: usize = 20_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
@@ -105,6 +117,11 @@ impl Watcher {
                 && field.value.chars().count() <= MAX_CHARS
                 && field.checked.as_deref() != Some(field.value.as_str())
         })
+    }
+
+    /// When the pending check is due, if one is armed.
+    pub fn due_at(&self) -> Option<Instant> {
+        self.due_at
     }
 
     /// True once the debounce has passed with nothing newer.
@@ -227,13 +244,15 @@ mod tests {
         let mut watcher = Watcher::default();
         let t0 = Instant::now();
         assert_eq!(watcher.focus(Some(("He go".into(), 7)), t0), vec![Action::HideBadge, Action::Arm(DEBOUNCE)]);
-        assert!(!watcher.due(t0 + Duration::from_millis(500)));
+        assert!(!watcher.due(t0 + Duration::from_millis(200)));
+        assert_eq!(watcher.due_at(), Some(t0 + DEBOUNCE));
         // Each keystroke restarts the wait.
-        let _ = watcher.typed("He go home".into(), t0 + Duration::from_millis(1000));
-        assert!(!watcher.due(t0 + Duration::from_millis(1900)));
-        assert!(watcher.due(t0 + Duration::from_millis(2200)));
-        assert_eq!(watcher.take_due(t0 + Duration::from_millis(2200)), Some(Action::CheckLocally));
-        assert_eq!(watcher.take_due(t0 + Duration::from_millis(2300)), None, "one check per pause");
+        let _ = watcher.typed("He go home".into(), t0 + Duration::from_millis(300));
+        assert!(!watcher.due(t0 + Duration::from_millis(600)));
+        assert!(watcher.due(t0 + Duration::from_millis(650)));
+        assert_eq!(watcher.take_due(t0 + Duration::from_millis(650)), Some(Action::CheckLocally));
+        assert_eq!(watcher.take_due(t0 + Duration::from_millis(700)), None, "one check per pause");
+        assert_eq!(watcher.due_at(), None, "nothing scheduled after the check");
     }
 
     #[test]
