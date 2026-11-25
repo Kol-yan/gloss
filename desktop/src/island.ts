@@ -29,6 +29,7 @@ const appIcon = byId<HTMLImageElement>("app-icon");
 const appIconFallback = byId<HTMLSpanElement>("app-icon-fallback");
 const status = byId<HTMLParagraphElement>("island-status");
 const ownUses = byId<HTMLDivElement>("island-own-uses");
+const bottom = byId<HTMLElement>("island-bottom");
 const recordingMeta = byId<HTMLDivElement>("island-recording-meta");
 const transcript = byId<HTMLParagraphElement>("island-transcript");
 const elapsed = byId<HTMLSpanElement>("island-elapsed");
@@ -93,12 +94,113 @@ function updateActions() {
   fitWindow();
 }
 
+const ISLAND_MIN_WIDTH = 180;
+const ISLAND_MAX_WIDTH = 420;
+const ISLAND_MAX_LINES = 6;
+
+let measureContext: CanvasRenderingContext2D | null | undefined;
+
+function finiteOr(value: number, fallback: number): number {
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function parseCssPx(value: string | undefined, fallback: number): number {
+  const parsed = value === undefined ? Number.NaN : Number.parseFloat(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function computedOf(element: Element): CSSStyleDeclaration | null {
+  try {
+    return typeof getComputedStyle === "function" ? getComputedStyle(element) : null;
+  } catch {
+    return null;
+  }
+}
+
+function measureLineWidth(line: string, font: string, fontSize: number): number {
+  try {
+    if (measureContext === undefined) {
+      measureContext = document.createElement("canvas").getContext("2d");
+    }
+  } catch {
+    measureContext = null;
+  }
+  if (measureContext) {
+    try {
+      measureContext.font = font;
+      return measureContext.measureText(line).width;
+    } catch {
+      measureContext = null;
+    }
+  }
+  return line.length * fontSize * 0.52;
+}
+
+/** The pill's natural width: the widest of the bottom row and the words. */
+function desiredWidth(font: string, fontSize: number, paddingX: number): number {
+  let natural = Number.NaN;
+  try {
+    const previous = island.style.width;
+    island.style.width = "max-content";
+    natural = island.offsetWidth;
+    island.style.width = previous;
+  } catch {
+    natural = Number.NaN;
+  }
+  if (!Number.isFinite(natural)) {
+    natural = ISLAND_MIN_WIDTH;
+    if (!transcript.hidden && transcript.textContent) {
+      for (const line of transcript.textContent.split("\n")) {
+        natural = Math.max(natural, measureLineWidth(line, font, fontSize) + paddingX);
+      }
+    }
+  }
+  return Math.min(ISLAND_MAX_WIDTH, Math.max(ISLAND_MIN_WIDTH, Math.ceil(natural)));
+}
+
+/** Lines the visible text needs at the given pill width, capped at six. */
+function desiredHeight(width: number, font: string, fontSize: number, lineH: number, padding: { x: number; y: number }): number {
+  let top = 0;
+  const transcriptStyle = computedOf(transcript);
+  const transcriptMargin = parseCssPx(transcriptStyle?.marginBottom, 7.2);
+  const statusStyle = computedOf(status);
+  const statusMargin = parseCssPx(statusStyle?.marginBottom, 5.6);
+  if (!status.hidden && status.textContent) {
+    top += finiteOr(status.offsetHeight, lineH) + statusMargin;
+  }
+  if (!ownUses.hidden && ownUses.textContent) {
+    top += finiteOr(ownUses.offsetHeight, lineH) + statusMargin;
+  }
+  if (!transcript.hidden && transcript.textContent) {
+    const available = Math.max(40, width - padding.x);
+    let lines = 0;
+    for (const line of transcript.textContent.split("\n")) {
+      lines += Math.max(1, Math.ceil(measureLineWidth(line, font, fontSize) / available));
+    }
+    top += Math.min(lines, ISLAND_MAX_LINES) * lineH + transcriptMargin;
+  }
+  return Math.ceil(top + finiteOr(bottom.offsetHeight, 26) + padding.y);
+}
+
 function fitWindow() {
-  // The pill grows with the transcript; the backend clamps the height and
-  // keeps the bottom edge above the Dock.
-  const height = Math.ceil(island.scrollHeight);
-  if (Number.isFinite(height) && height > 0) {
-    void tauri().core.invoke("fit_dictation_island", { height }).catch(() => undefined);
+  // The pill widens with the words up to 420 points, then grows upward line
+  // by line; the backend clamps both axes and keeps the bottom edge above
+  // the Dock. Older lines scroll away inside the pill past six lines.
+  const transcriptStyle = computedOf(transcript);
+  const fontSize = parseCssPx(transcriptStyle?.fontSize, 15);
+  const lineH = parseCssPx(transcriptStyle?.lineHeight, fontSize * 1.45);
+  const islandStyle = computedOf(island);
+  const padding = {
+    x: parseCssPx(islandStyle?.paddingLeft, 13.6) + parseCssPx(islandStyle?.paddingRight, 13.6) + 2,
+    y: parseCssPx(islandStyle?.paddingTop, 8) + parseCssPx(islandStyle?.paddingBottom, 8) + 2,
+  };
+  const font = transcriptStyle
+    ? `${transcriptStyle.fontStyle} ${transcriptStyle.fontWeight} ${transcriptStyle.fontSize} ${transcriptStyle.fontFamily}`
+    : `${fontSize}px system-ui`;
+  const width = desiredWidth(font, fontSize, padding.x);
+  const height = desiredHeight(width, font, fontSize, lineH, padding);
+  if (Number.isFinite(width) && Number.isFinite(height) && height > 0) {
+    void tauri().core.invoke("fit_dictation_island", { width, height }).catch(() => undefined);
   }
 }
 

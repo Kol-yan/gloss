@@ -28,6 +28,7 @@ function mockElement() {
   let textContentWrites = 0;
   let currentScrollTop = 0;
   let scrollTopWrites = 0;
+  const classes = new Set<string>();
   return {
     get textContent() { return currentText; },
     set textContent(value: string) { currentText = value; textContentWrites += 1; },
@@ -39,12 +40,18 @@ function mockElement() {
     open: false,
     dataset: {} as Record<string, string>,
     style: {} as Record<string, string>,
-    classList: { add() {}, remove() {} },
+    classList: {
+      add(name: string) { classes.add(name); },
+      remove(name: string) { classes.delete(name); },
+      contains(name: string) { return classes.has(name); },
+    },
     options: [] as Array<{ value: string; disabled: boolean; hidden: boolean }>,
     get scrollTop() { return currentScrollTop; },
     set scrollTop(value: number) { currentScrollTop = value; scrollTopWrites += 1; },
     get scrollTopWrites() { return scrollTopWrites; },
-    scrollHeight: 0,
+      scrollHeight: 0,
+    offsetWidth: 0,
+    offsetHeight: 0,
     children: [] as unknown[],
     listeners,
     addEventListener(name: string, callback: (event?: unknown) => void) { listeners.set(name, callback); },
@@ -88,7 +95,7 @@ describe("dictation island state", () => {
 
 async function createIslandHarness() {
   const ids = [
-    "island", "app-icon", "app-icon-fallback", "island-status", "island-recording-meta", "island-elapsed",
+    "island", "app-icon", "app-icon-fallback", "island-status", "island-bottom", "island-recording-meta", "island-elapsed",
     "island-limit", "island-wave", "island-own-uses", "island-transcript", "island-actions", "island-stop", "island-cancel", "island-settings",
   ];
   const elements = new Map(ids.map((id) => [id, mockElement()]));
@@ -272,7 +279,49 @@ describe("dictation island states", () => {
     if (!pill) throw new Error("Dictation island element is missing.");
     pill.scrollHeight = 120;
     island.receive(islandState(6, "recording", { text: "Hello, this is a live dictation test." }));
-    expect(island.calls).toContainEqual({ command: "fit_dictation_island", args: { height: 120 } });
+    expect(island.calls).toContainEqual({ command: "fit_dictation_island", args: { width: 180, height: 95 } });
+  });
+
+  it("P.1 keeps one bottom row with the mark, timer, level and hover buttons under the text", async () => {
+    const html = readFileSync("desktop/dictation.html", "utf8");
+    const order = ["island-transcript", "island-bottom", "app-icon", "island-recording-meta", "island-actions", "island-stop", "island-cancel"];
+    let last = -1;
+    for (const id of order) {
+      const at = html.indexOf(`id="${id}"`);
+      expect(at).toBeGreaterThan(last);
+      last = at;
+    }
+    expect(html).not.toContain('id="island-top"');
+    const styles = readFileSync("desktop/src/styles.css", "utf8");
+    expect(styles).toMatch(/\.island-bottom\s*\{[^}]*display:\s*flex/);
+    expect(styles).not.toMatch(/\.island-actions\s*\{[^}]*grid-row/);
+  });
+
+  it("P.2 widens the pill with the words and caps the height at about six lines", async () => {
+    const styles = readFileSync("desktop/src/styles.css", "utf8");
+    expect(styles).toContain("max-height: 8.7em;");
+    const island = await createIslandHarness();
+    const pill = island.elements.get("island");
+    if (!pill) throw new Error("Dictation island element is missing.");
+    pill.offsetWidth = 200;
+    island.receive(islandState(6, "recording", { text: "Hi." }));
+    expect(island.calls).toContainEqual({ command: "fit_dictation_island", args: { width: 200, height: 73 } });
+    const twelveLines = Array.from({ length: 12 }, (_, index) => `line ${index} with several words`).join("\n");
+    island.receive(islandState(6, "recording", { text: twelveLines }));
+    const last = island.calls.filter((call) => call.command === "fit_dictation_island").at(-1);
+    expect(last?.args?.width).toBe(200);
+    // Six lines at 21.75 points plus the transcript and pill spacing.
+    expect(last?.args?.height).toBe(182);
+  });
+
+  it("P.5 shows live words light and final words dark", async () => {
+    const styles = readFileSync("desktop/src/styles.css", "utf8");
+    expect(styles).toMatch(/\.island-transcript\.interim\s*\{[^}]*color:\s*var\(--ink-muted\)/);
+    const island = await createIslandHarness();
+    island.receive(islandState(6, "recording", { text: "live words", mode: "stream" }));
+    expect(island.elements.get("island-transcript")?.classList.contains("interim")).toBe(true);
+    island.receive(islandState(6, "processing", { text: "final words" }));
+    expect(island.elements.get("island-transcript")?.classList.contains("interim")).toBe(false);
   });
 
   it("D.6 shows a countdown only during the final 30 seconds", async () => {
@@ -291,10 +340,10 @@ describe("dictation island states", () => {
     const dictation = config.app.windows.find((window: { label: string }) => window.label === "dictation");
     const styles = readFileSync("desktop/src/styles.css", "utf8");
     const windows = readFileSync("desktop/src-tauri/src/windows.rs", "utf8");
-    expect(dictation).toMatchObject({ width: 560, height: 56, focus: false, focusable: false, transparent: true, alwaysOnTop: true });
+    expect(dictation).toMatchObject({ width: 420, height: 40, focus: false, focusable: false, transparent: true, alwaysOnTop: true });
     expect(styles).toContain("color-scheme: light dark");
     expect(styles).toMatch(/@media \(prefers-color-scheme: dark\)[\s\S]*?\.dictation-island/);
-    expect(windows).toContain("island_logical_size((1600, 1000), 2.0), (560.0, 56.0)");
+    expect(windows).toContain("island_logical_size((1600, 1000), 2.0), (420.0, 40.0)");
   });
 
   it("keeps the short own-use confirmation for inserted words", async () => {
@@ -415,7 +464,7 @@ describe("dictation settings", () => {
 it("configures the island as non-focusing, scoped, bundled, and resizable to real work areas", () => {
   const config = JSON.parse(readFileSync("desktop/src-tauri/tauri.conf.json", "utf8"));
   const island = config.app.windows.find((window: { label: string }) => window.label === "dictation");
-  expect(island).toMatchObject({ width: 560, height: 56, focus: false, focusable: false, transparent: true, alwaysOnTop: true, visibleOnAllWorkspaces: true, acceptFirstMouse: true });
+  expect(island).toMatchObject({ width: 420, height: 40, focus: false, focusable: false, transparent: true, alwaysOnTop: true, visibleOnAllWorkspaces: true, acceptFirstMouse: true });
   expect(island).not.toHaveProperty("minWidth");
   expect(island).not.toHaveProperty("minHeight");
   expect(readFileSync("desktop/src-tauri/Cargo.toml", "utf8")).not.toContain("macos-private-api");
@@ -438,8 +487,8 @@ it("configures the island as non-focusing, scoped, bundled, and resizable to rea
   expect(settingsHtml).toContain("Recognize after stopping");
   const rustWindows = readFileSync("desktop/src-tauri/src/windows.rs", "utf8");
   expect(rustWindows).toContain("window.set_size(LogicalSize::new(logical_width, logical_height))");
-  expect(rustWindows).toContain("island_logical_size((1600, 1000), 2.0), (560.0, 56.0)");
-  expect(rustWindows).toContain("island_logical_size((200, 100), 1.0), (200.0, 56.0)");
+    expect(rustWindows).toContain("island_logical_size((1600, 1000), 2.0), (420.0, 40.0)");
+    expect(rustWindows).toContain("island_logical_size((200, 100), 1.0), (200.0, 40.0)");
   const frontend = readFileSync("desktop/src/island.ts", "utf8");
   expect(frontend).toContain("getCurrentWebviewWindow()");
   expect(frontend).toContain("activeWindow.listen<IslandState>");
