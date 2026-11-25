@@ -480,9 +480,10 @@ async fn save_embedded_provider_key(
     Ok(())
 }
 
-const KEY_PAGE_HOSTS: [&str; 10] = [
+const KEY_PAGE_HOSTS: [&str; 11] = [
     "console.groq.com",
     "console.soniox.com",
+    "elevenlabs.io",
     "vercel.com",
     "openrouter.ai",
     "dev.meta.ai",

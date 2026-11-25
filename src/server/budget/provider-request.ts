@@ -424,11 +424,16 @@ async function inspectRequest(
     throw new ProviderRequestBlockedError();
   }
   const headers = new Headers(init.headers);
-  if (headers.get("authorization") !== `Bearer ${policy.apiKey}`) throw new ProviderRequestBlockedError();
+  const elevenLabsAsr = policy.provider === "elevenlabs" && policy.operation === "asr";
+  if (elevenLabsAsr) {
+    if (headers.get("xi-api-key") !== policy.apiKey) throw new ProviderRequestBlockedError();
+  } else if (headers.get("authorization") !== `Bearer ${policy.apiKey}`) {
+    throw new ProviderRequestBlockedError();
+  }
   const openRouterCompatible = getProviderDescriptor(policy.provider)?.protocol === "openrouter-compatible";
   const groqAsr = policy.provider === "groq" && policy.operation === "asr";
   const vercelAsr = policy.provider === "vercel" && policy.operation === "asr";
-  const allowedHeaders = new Set(groqAsr ? ["authorization", "accept"] : vercelAsr
+  const allowedHeaders = new Set(elevenLabsAsr ? ["xi-api-key", "accept"] : groqAsr ? ["authorization", "accept"] : vercelAsr
     ? ["authorization", "content-type", "ai-gateway-protocol-version",
       "ai-transcription-model-specification-version", "ai-model-id"] : openRouterCompatible
     ? ["authorization", "accept", "content-type", "http-referer", "x-openrouter-title"]
@@ -487,8 +492,9 @@ async function inspectRequest(
     ? await inspectOpenRouterAudio(init.body, policy)
     : policy.provider === "meta" && init.body instanceof FormData ? await inspectMetaAudio(init.body, policy)
       : groqAsr && init.body instanceof FormData ? await inspectGroqAudio(init.body, policy)
-        : vercelAsr ? await inspectVercelAudio(init.body)
-          : (() => { throw new ProviderRequestBlockedError(); })();
+        : elevenLabsAsr && init.body instanceof FormData ? await inspectElevenLabsAudio(init.body, policy)
+          : vercelAsr ? await inspectVercelAudio(init.body)
+            : (() => { throw new ProviderRequestBlockedError(); })();
   const units = Math.ceil(audio.seconds);
   if (audio.seconds <= 0 || audio.seconds > MAX_AUDIO_SECONDS || units > MAX_AUDIO_SECONDS) {
     throw new ProviderRequestBlockedError();
@@ -505,6 +511,17 @@ async function inspectGroqAudio(body: FormData, policy: ProviderCallPolicy): Pro
   if (entries.length !== 3 || new Set(entries.map(([key]) => key)).size !== 3 ||
     entries.some(([key]) => !["file", "model", "response_format"].includes(key)) ||
     values.get("model") !== policy.model || values.get("response_format") !== "json") {
+    throw new ProviderRequestBlockedError();
+  }
+  return readAudio(values.get("file"));
+}
+
+async function inspectElevenLabsAudio(body: FormData, policy: ProviderCallPolicy): Promise<AudioForm> {
+  const entries = [...body.entries()];
+  const values = new Map(entries.map(([key, value]) => [key, value]));
+  if (entries.length !== 2 || new Set(entries.map(([key]) => key)).size !== 2 ||
+    entries.some(([key]) => !["file", "model_id"].includes(key)) ||
+    values.get("model_id") !== policy.model) {
     throw new ProviderRequestBlockedError();
   }
   return readAudio(values.get("file"));
@@ -774,6 +791,9 @@ function expectedProviderUrl(policy: ProviderCallPolicy, config: AppConfig, fund
   if (!baseUrl || !getProviderDescriptor(policy.provider)?.enabled) throw new ProviderRequestBlockedError();
   if (policy.provider === "vercel" && policy.operation === "asr") {
     return "https://ai-gateway.vercel.sh/v4/ai/transcription-model";
+  }
+  if (policy.provider === "elevenlabs" && policy.operation === "asr") {
+    return "https://api.elevenlabs.io/v1/speech-to-text";
   }
   return `${baseUrl}${policy.operation === "chat" ? "/chat/completions" : "/audio/transcriptions"}`;
 }

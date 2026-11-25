@@ -9,6 +9,7 @@ import { openRouterTranscribe } from "../models/openrouter";
 import { openAiCompatibleChat } from "../models/openai-compatible";
 import { openAiCompatibleTranscribe } from "../models/openai-compatible-asr";
 import { sonioxTranscribe } from "../models/soniox-asr";
+import { elevenLabsTranscribe } from "../models/elevenlabs-asr";
 import { vercelTranscribe } from "../models/vercel-asr";
 import { asrPrice } from "../models/prices";
 import { ModelNotConfiguredError, ModelQuotaError, ModelUnavailableError } from "../models/errors";
@@ -233,9 +234,11 @@ export function transcribeWithRoute(
         })
         : route.provider === "soniox"
           ? sonioxTranscribe({ ...input, model: route.model }, { apiKey: route.apiKey, config })
-          : route.provider === "vercel"
-            ? vercelTranscribe({ ...input, model: route.model }, { apiKey: route.apiKey, config })
-            : Promise.reject(new ModelNotConfiguredError("model_not_selected")))
+          : route.provider === "elevenlabs"
+            ? elevenLabsTranscribe({ ...input, model: route.model }, { apiKey: route.apiKey, config })
+            : route.provider === "vercel"
+              ? vercelTranscribe({ ...input, model: route.model }, { apiKey: route.apiKey, config })
+              : Promise.reject(new ModelNotConfiguredError("model_not_selected")))
     .then((result) => ({ ...result, answeredBy: { provider: route.provider, model: route.model } }));
 }
 

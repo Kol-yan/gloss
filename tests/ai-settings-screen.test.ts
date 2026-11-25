@@ -106,14 +106,16 @@ describe("the real settings screen", () => {
     const { empty, full } = await realViews();
     const names = (group: string, more: boolean) => empty.providers
       .filter((p) => p.group === group && p.more === more).map((p) => p.name);
-    expect(names("Dictation", false)).toEqual(["Soniox", "Vercel AI Gateway"]);
+    expect(names("Dictation", false)).toEqual(["Soniox", "ElevenLabs", "Vercel AI Gateway"]);
     expect(names("Text", false)).toEqual(["Groq", "OpenRouter"]);
     expect(names("Text", true)).toEqual(["OpenAI", "Google Gemini", "Cerebras", "Mistral AI", "DeepSeek", "Meta", "OpenAI-compatible"]);
     expect(names("Dictation", true)).toEqual([]);
     expect(empty.providers.find((p) => p.name === "Soniox")).toMatchObject({ recommended: true, phrase: "Live + after-stop" });
+    expect(empty.providers.find((p) => p.name === "ElevenLabs")).toMatchObject({ recommended: false, phrase: "Live + after-stop" });
     expect(full.providers.find((p) => p.id === "groq" && p.group === "Text")).toMatchObject({ recommended: true });
     expect(full.tasks.dictation.models.map((m) => m.name)).toEqual([
-      "Soniox Async", "Soniox Real-time", "MAI-Transcribe 2", "MAI-Transcribe 2 Streaming",
+      "Soniox Async", "Soniox Real-time", "Scribe v3", "Scribe v3 Live",
+      "MAI-Transcribe 2", "MAI-Transcribe 2 Streaming",
       "Whisper Large v3 Turbo", "Whisper Large v3",
       "Muse Voice Transcribe", "Muse Voice Transcribe",
     ]);
@@ -236,7 +238,12 @@ describe("custom address", () => {
         expect(calls.length, provider.id).toBeGreaterThan(0);
         for (const [url, init] of calls) {
           expect(new URL(url).origin, provider.id).toBe(new URL(provider.address).origin);
-          expect(new Headers(init?.headers).get("authorization"), provider.id).toBe(`Bearer ${key}`);
+          if (provider.id === "elevenlabs") {
+            expect(new Headers(init?.headers).get("xi-api-key"), provider.id).toBe(key);
+            expect(new Headers(init?.headers).get("authorization"), provider.id).toBeNull();
+          } else {
+            expect(new Headers(init?.headers).get("authorization"), provider.id).toBe(`Bearer ${key}`);
+          }
         }
       }
     } finally { providerCall.mockRestore(); temp.cleanup(); }

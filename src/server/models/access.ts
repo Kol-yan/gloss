@@ -13,7 +13,7 @@ import { hasSavedModelPreferences, readModelPreferences } from "./settings";
 
 export type FundingSource = "hosted" | "byok";
 export type ByokProvider = ProviderId;
-export type LiveDictationProvider = "soniox" | "vercel";
+export type LiveDictationProvider = "soniox" | "vercel" | "elevenlabs";
 
 export interface LiveDictationSelection {
   provider: LiveDictationProvider;
@@ -122,12 +122,13 @@ export function liveDictationSelection(
 ): LiveDictationSelection | null {
   if (fundingSource(learnerId, db) !== "byok" || !hasSavedModelPreferences(learnerId, db)) return null;
   const choice = readModelPreferences(learnerId, db).tasks.dictation.primary;
-  if (choice.provider !== "soniox" && choice.provider !== "vercel") return null;
+  if (choice.provider !== "soniox" && choice.provider !== "vercel" && choice.provider !== "elevenlabs") return null;
 
   const provider = getProviderDescriptor(choice.provider);
   const model = getModelDescriptor(choice.provider, choice.model);
   const supportedLiveModel =
     (choice.provider === "soniox" && choice.model === "stt-rt-v6") ||
+    (choice.provider === "elevenlabs" && choice.model === "scribe_v3_live") ||
     (choice.provider === "vercel" && choice.model === "microsoft/mai-transcribe-2-streaming");
   if (!supportedLiveModel || !provider?.enabled || !provider.verified || !model?.verified ||
     !model.tasks.includes("Dictation") || !model.features.includes("live")) return null;

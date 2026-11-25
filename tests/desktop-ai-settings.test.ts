@@ -208,6 +208,7 @@ describe("AI pages of the settings window", () => {
       "cerebras": { kind: "logo", variant: "color", file: "cerebras-color.svg" },
       "custom": { kind: "tile", glyph: "{ }", small: true },
       "deepseek": { kind: "logo", variant: "color", file: "deepseek-color.svg" },
+      "elevenlabs": { kind: "tile", glyph: "E", small: false },
       "gemini-compatible": { kind: "logo", variant: "color", file: "gemini-color.svg" },
       "groq": { kind: "logo", variant: "monochrome", file: "groq.svg" },
       "meta": { kind: "logo", variant: "color", file: "meta-color.svg" },

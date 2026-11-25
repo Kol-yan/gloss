@@ -30,6 +30,7 @@ import {
   type MetaRealtimeSocketFactory,
 } from "../models/meta-realtime-asr";
 import { sonioxRealtimeSpeechProvider } from "../models/soniox-realtime-asr";
+import { elevenLabsRealtimeSpeechProvider } from "../models/elevenlabs-realtime-asr";
 import { vercelRealtimeSpeechProvider } from "../models/vercel-realtime-asr";
 import type {
   SpeechStreamFundingSource,
@@ -667,6 +668,7 @@ async function openSpeechProvider(
 ): Promise<SpeechStreamProviderConnection> {
   if (selection.provider === "meta") return metaRealtimeSpeechProvider.open(input, options);
   if (selection.provider === "soniox") return sonioxRealtimeSpeechProvider.open(input, options);
+  if (selection.provider === "elevenlabs") return elevenLabsRealtimeSpeechProvider.open(input, options);
   return vercelRealtimeSpeechProvider.open(input, options);
 }
 

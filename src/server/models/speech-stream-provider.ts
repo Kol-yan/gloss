@@ -4,7 +4,7 @@ import {
   type SpeechStreamDispatchClaim,
 } from "../budget/speech-stream";
 
-export type SpeechStreamProviderId = "meta" | "soniox" | "vercel";
+export type SpeechStreamProviderId = "meta" | "soniox" | "vercel" | "elevenlabs";
 export type SpeechStreamFundingSource = "hosted" | "byok";
 
 export interface SpeechStreamProviderSelection {

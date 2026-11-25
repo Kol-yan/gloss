@@ -47,6 +47,10 @@ const mutableModelPrices: Record<string, TextPrice | AsrPrice> = {
   // Groq: https://console.groq.com/docs/model/whisper-large-v3-turbo and
   // https://console.groq.com/docs/model/whisper-large-v3. Soniox:
   // https://soniox.com/pricing. Vercel: https://vercel.com/ai-gateway/models/microsoft/mai-transcribe-2.
+  // ElevenLabs: https://elevenlabs.io/pricing/api (Scribe v3 batch $0.20 per hour,
+  // Scribe v3 Live realtime $0.22 per hour, billed per second).
+  "scribe_v3": { kind: "asr", usdPerMinute: 0.20 / 60 },
+  "scribe_v3_live": { kind: "asr", usdPerMinute: 0.22 / 60 },
   "whisper-large-v3-turbo": { kind: "asr", usdPerMinute: 0.04 / 60 },
   "whisper-large-v3": { kind: "asr", usdPerMinute: 0.111 / 60 },
   "stt-async-v6": { kind: "asr", usdPerMinute: 0.10 / 60 },
