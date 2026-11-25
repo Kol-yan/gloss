@@ -16,10 +16,17 @@
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub mod harness;
 pub mod lines;
+pub mod cardview;
+pub mod accept;
+pub mod after_edit;
+pub mod hover;
+pub mod place;
 pub mod positions;
 pub mod probe;
+pub mod write_back;
 #[cfg(target_os = "macos")]
 pub mod runtime;
+pub mod ai_schedule;
 pub mod underlines;
 
 use std::time::{Duration, Instant};
@@ -63,6 +70,8 @@ pub enum Action {
     HideBadge,
     /// Show the badge with this many fixes and this field token.
     ShowBadge { fixes: usize, token: u64 },
+    /// Proofread these changed sentences with the model (panel path).
+    CheckModel { token: u64, sentences: Vec<ai_schedule::Sentence> },
 }
 
 #[derive(Debug, Default)]

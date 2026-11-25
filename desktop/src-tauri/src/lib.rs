@@ -565,6 +565,18 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             commands::import_learning_journal,
             commands::badge_click,
+            commands::card_accept,
+            commands::card_dismiss,
+            commands::card_see_more,
+            commands::card_copy_fix,
+            commands::compact_preview,
+            commands::card_hover_enter,
+            commands::card_hover_leave,
+            commands::card_escape,
+            commands::badge_drag,
+            commands::badge_tip,
+            commands::card_fit,
+            commands::compact_fit,
             #[cfg(debug_assertions)]
             commands::simulate_typing,
             #[cfg(debug_assertions)]

@@ -1,0 +1,312 @@
+// One suggestion as one line, shared by the browser extension card and the
+// Mac card window. The renderer only touches the elements it is given, so it
+// works inside the extension shadow root and in a Tauri webview alike. DOM
+// order and class names match the extension: the struck original, then the
+// correction as the prominent control, then quiet icons, alternatives or the
+// muted reason, then the meaning-change warning.
+
+export const CARD_CSS = [
+  ".sl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }",
+  ".sl p { margin: 0; }",
+  ".sl-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 0; min-width: 0; }",
+  ".sl del { color: #a03a26; text-decoration: line-through; }",
+  ".sl .space { font-style: italic; }",
+  ".sl-fix { max-width: 100%; font: inherit; font-weight: 600; line-height: inherit; text-align: start; overflow-wrap: anywhere;",
+  "  color: #0b5a43; background: #e3f5ec; border: 0; border-radius: 6px; padding: 2px 8px; cursor: pointer; }",
+  ".sl-fix:hover { background: #d6efe8; }",
+  ".sl-to { color: #0b5a43; font-weight: 600; }",
+  ".sl-text { color: #203139; font-size: 14px; }",
+  ".sl-icons { display: flex; align-items: center; gap: 8px; flex: none; }",
+  ".sl-ic { position: relative; display: grid; place-items: center; width: 18px; height: 18px; flex: none;",
+  "  padding: 0; border: 0; border-radius: 4px; background: none; color: #51656e; cursor: pointer; }",
+  ".sl-ic::after { content: \"\"; position: absolute; inset: -5px; }",
+  ".sl-ic:hover { color: #203139; }",
+  ".sl-ic svg { display: block; width: 18px; height: 18px; }",
+  ".sl-more, .sl-why, .sl-warn { flex-basis: 100%; font-size: 12px; color: #51656e; }",
+  ".sl-why { min-width: 0; white-space: normal; overflow-wrap: break-word; word-break: normal; }",
+  ".sl-alt, .sl-link { font: inherit; line-height: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer;",
+  "  text-decoration: underline; text-underline-offset: 2px; }",
+  ".sl-alt:hover { color: #203139; }",
+  ".sl-link { flex: none; color: #0a665f; font-size: 12px; font-weight: 600; text-underline-offset: 3px; }",
+  ".sl-link:disabled { cursor: default; color: #51656e; text-decoration: none; }",
+  ".sl-warn { color: #7a4708; background: #fbefd9; border-radius: 6px; padding: 2px 8px; }",
+  ".sl-cat { flex-basis: 100%; font-size: 12px; font-weight: 600; color: #51656e; display: flex; align-items: center; gap: 4px; }",
+  ".sl-cat-ic { width: 14px; height: 14px; flex: none; }",
+  ".sl-cat-info { color: #8a9aa0; font-weight: 400; }",
+  ".sl-sentfix { display: inline; }",
+  ".sl-sentfix del { color: #a03a26; text-decoration: line-through; }",
+  ".sl-sentfix ins { color: #0b5a43; font-weight: 700; text-decoration: none; }",
+  ".sl-row { display: flex; gap: 8px; flex-basis: 100%; }",
+  ".sl-dismiss-text { background: none; border: 0; color: #0a665f; font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; padding: 2px 4px; }",
+  ".sl-seemore { background: none; border: 0; color: #0a665f; font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; padding: 2px 4px; }",
+  ".sl button:focus-visible { outline: 2px solid #0d7a72; outline-offset: 2px; }",
+].join("\n");
+
+export type CardSuggestion = {
+  original?: string | null;
+  replacement?: string | null;
+  reason?: string | null;
+  source?: string | null;
+  category?: string | null;
+  origin?: string | null;
+  candidates?: string[] | null;
+  meaningChange?: boolean | null;
+  sentenceParts?: Array<{ kind: string; text: string }> | null;
+  sentenceCorrected?: string | null;
+  sentenceGroup?: unknown;
+};
+
+export type CardHandlers = {
+  apply?: (replacement?: string) => void;
+  dismiss?: () => void;
+  seeMore?: () => void;
+  addToDictionary?: () => void;
+};
+
+export const KIND_LABELS: Record<string, string> = {
+  spelling: "Spelling",
+  grammar: "Grammar",
+  punctuation: "Punctuation",
+  style: "Style",
+  correction: "Corrections",
+  learning: "From My words",
+};
+
+export function kindLabel(kind: string): string {
+  return KIND_LABELS[kind] ?? "";
+}
+
+const MAX_FRAGMENT = 40;
+
+export function shorten(text: string | null | undefined, max = MAX_FRAGMENT): string {
+  const chars = [...String(text ?? "")];
+  if (chars.length <= max) return chars.join("");
+  const keep = Math.floor((max - 1) / 2);
+  return `${chars.slice(0, keep).join("").trimEnd()}…${chars.slice(-keep).join("").trimStart()}`;
+}
+
+function spoken(text: string | null | undefined): string {
+  if (!text) return "";
+  return text.trim() ? text : text.length === 1 ? "a space" : "spaces";
+}
+
+/** The kind a finding is listed under. Mirrors the extension content script:
+ * device-local spelling findings carry ranked candidates; other local
+ * errors that only change punctuation or spacing read as punctuation; AI
+ * findings keep their own two categories. */
+export function kindOf(suggestion: CardSuggestion): string {
+  if (suggestion.origin === "learning") return "learning";
+  if (suggestion.source === "local" && Array.isArray(suggestion.candidates) && suggestion.candidates.length) return "spelling";
+  if (suggestion.category === "style") return "style";
+  if (suggestion.source !== "local") return "correction";
+  const bare = (text: string | null | undefined): string => String(text ?? "").replace(/[^\p{L}\p{N}]/gu, "");
+  return bare(suggestion.original) === bare(suggestion.replacement) ? "punctuation" : "grammar";
+}
+
+function replaceLabel(original: string, replacement: string): string {
+  if (!original) return `Insert ${spoken(replacement)}`;
+  if (!replacement) return `Remove ${spoken(original)}`;
+  return `Replace ${spoken(original)} with ${spoken(replacement)}`;
+}
+
+type Doc = {
+  createElement(tag: string): Element;
+  createElementNS(ns: string, tag: string): Element;
+  createTextNode(text: string): Element;
+};
+
+function ownerDoc(): Doc {
+  return globalThis.document as unknown as Doc;
+}
+
+function setAttrs(node: Element, attrs: Record<string, string>): void {
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "text") node.textContent = value;
+    else if (key === "className") node.setAttribute("class", value);
+    else node.setAttribute(key, value);
+  }
+}
+
+function el(tag: string, attrs: Record<string, string> = {}, children: Array<Element | string> = []): Element {
+  const doc = ownerDoc();
+  const node = doc.createElement(tag);
+  setAttrs(node, attrs);
+  node.append(...(children as never[]));
+  return node;
+}
+
+function wire(node: Element, onClick: () => void): void {
+  node.addEventListener("mousedown", (event: unknown) => (event as { preventDefault(): void }).preventDefault());
+  node.addEventListener("click", onClick);
+}
+
+function fragment(tag: string, text: string | null | undefined, className = ""): Element {
+  const node = el(tag, className ? { className } : {});
+  const value = String(text ?? "");
+  if (value && !value.trim()) {
+    const marker = el("span", { className: "space", text: value.length === 1 ? "space" : "spaces" });
+    node.append(marker);
+  } else {
+    node.textContent = shorten(value);
+  }
+  if ([...value].length > MAX_FRAGMENT) node.setAttribute("title", value);
+  return node;
+}
+
+function mutedReason(text: string | null | undefined): Element {
+  const reason = String(text ?? "");
+  const node = el("p", { className: "sl-why", text: reason });
+  if (reason) node.setAttribute("title", reason);
+  return node;
+}
+
+/** One finding as one line: struck original, correction control, quiet
+ * icons, alternatives or muted reason, meaning-change warning. Controls
+ * carry `data-focus` so a list that redraws can keep focus. */
+export function renderSuggestionLine(suggestion: CardSuggestion, handlers: CardHandlers = {}): Element {
+  const original = String(suggestion.original ?? "");
+  const hasReplacement = typeof suggestion.replacement === "string";
+  const replacement = hasReplacement ? String(suggestion.replacement) : "";
+  const kind = kindOf(suggestion);
+  if (!hasReplacement) {
+    const line = el("div", { className: "sl advice", "data-kind": kind });
+    const main = el("div", { className: "sl-main" });
+    main.append(el("span", { className: "sl-text", text: String(suggestion.reason || "Review this text.") }));
+    line.append(main);
+    if (typeof handlers.dismiss === "function") {
+      const icons = el("span", { className: "sl-icons" });
+      const button = el("button", {
+        className: "sl-ic", type: "button",
+        "aria-label": `Dismiss suggestion for ${original ? spoken(original) : "this text"}`,
+        title: "Dismiss", "data-focus": "dismiss",
+      });
+      wire(button, () => handlers.dismiss?.());
+      icons.append(button);
+      line.append(icons);
+    }
+    return line;
+  }
+  const main = el("div", { className: "sl-main" });
+  if (original) main.append(fragment("del", original));
+  if (typeof handlers.apply === "function") {
+    const fix = el("button", {
+      className: "sl-fix", type: "button",
+      "aria-label": replaceLabel(original, replacement), "data-focus": "fix",
+    });
+    wire(fix, () => handlers.apply?.());
+    fix.append(replacement ? fragment("span", replacement) : el("span", { text: "Remove" }));
+    main.append(fix);
+  } else {
+    main.append(fragment("span", replacement, "sl-to"));
+  }
+  const line = el("div", { className: "sl", "data-kind": kind });
+  line.append(main);
+  const icons = el("span", { className: "sl-icons" });
+  if (kind === "spelling" && typeof handlers.addToDictionary === "function") {
+    const button = el("button", {
+      className: "sl-ic", type: "button",
+      "aria-label": `Add ${original} to dictionary`, title: "Add to dictionary", "data-focus": "add",
+    });
+    wire(button, () => handlers.addToDictionary?.());
+    icons.append(button);
+  }
+  if (typeof handlers.dismiss === "function") {
+    const button = el("button", {
+      className: "sl-ic", type: "button",
+      "aria-label": `Dismiss suggestion for ${original ? spoken(original) : `inserting ${spoken(replacement)}`}`,
+      title: "Dismiss", "data-focus": "dismiss",
+    });
+    wire(button, () => handlers.dismiss?.());
+    icons.append(button);
+  }
+  if (icons.childElementCount) line.append(icons);
+  const alternatives =
+    typeof handlers.apply === "function" && suggestion.source === "local" && Array.isArray(suggestion.candidates)
+      ? [...new Set(suggestion.candidates)].filter((candidate) => candidate !== suggestion.replacement).slice(0, 2)
+      : [];
+  if (alternatives.length) {
+    const more = el("p", { className: "sl-more" });
+    more.append("or ");
+    alternatives.forEach((candidate, index) => {
+      if (index) more.append(", ");
+      const alt = el("button", {
+        className: "sl-alt", type: "button",
+        "aria-label": replaceLabel(original, candidate), "data-focus": `alt:${candidate}`, text: candidate,
+      });
+      wire(alt, () => handlers.apply?.(candidate));
+      more.append(alt);
+    });
+    line.append(more);
+  } else if (kind !== "spelling" && kind !== "learning" && suggestion.reason) {
+    line.append(mutedReason(suggestion.reason));
+  }
+  if (suggestion.meaningChange) {
+    line.append(el("p", { className: "sl-warn", text: "This may change what you mean. Check it before applying." }));
+  }
+  return line;
+}
+
+function changeMeetsChange(previous: string, kind: string): boolean {
+  return (previous === "removed" && kind === "inserted") || (previous === "inserted" && kind === "removed");
+}
+
+/** One sentence suggestion: category line, the sentence with the fix
+ * (removed struck through, inserted bold), Dismiss and See more buttons.
+ * Clicking the fixed sentence applies the whole-sentence fix. */
+export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHandlers = {}): Element {
+  const line = el("div", { className: "sl", "data-kind": "correction" });
+  const cat = el("p", { className: "sl-cat" });
+  cat.append("Correctness · Correct the sentence ");
+  const info = el("span", { className: "sl-cat-info", title: "One suggestion per sentence", text: "ⓘ" });
+  info.setAttribute("aria-hidden", "true");
+  cat.append(info);
+  line.append(cat);
+  const fix = el("button", {
+    className: "sl-fix sl-sentfix", type: "button",
+    "aria-label": `Apply fix for sentence: ${String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "")}`,
+    "data-focus": "fix",
+  });
+  wire(fix, () => handlers.apply?.());
+  const parts = Array.isArray(suggestion.sentenceParts) ? suggestion.sentenceParts : null;
+  if (parts) {
+    let previous = "";
+    for (const part of parts) {
+      // A struck word and its replacement read as two words ("go went"),
+      // never glued together ("gowent").
+      if (changeMeetsChange(previous, part.kind)) fix.append(ownerDoc().createTextNode(" "));
+      previous = part.kind;
+      if (part.kind === "removed") fix.append(fragment("del", part.text));
+      else if (part.kind === "inserted") {
+        const ins = el("ins", { text: part.text });
+        fix.append(ins);
+      } else fix.append(ownerDoc().createTextNode(part.text));
+    }
+  } else {
+    fix.append(fragment("span", String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "")));
+  }
+  line.append(fix);
+  const row = el("div", { className: "sl-row" });
+  if (typeof handlers.dismiss === "function") {
+    const dismiss = el("button", {
+      className: "sl-dismiss-text", type: "button", "aria-label": "Dismiss", "data-focus": "dismiss", text: "Dismiss",
+    });
+    wire(dismiss, () => handlers.dismiss?.());
+    row.append(dismiss);
+  }
+  if (typeof handlers.seeMore === "function") {
+    const more = el("button", {
+      className: "sl-seemore", type: "button", "aria-label": "See more", "data-focus": "seemore", text: "See more",
+    });
+    wire(more, () => handlers.seeMore?.());
+    row.append(more);
+  }
+  if (row.childElementCount) line.append(row);
+  return line;
+}
+
+/** Card content for one suggestion: sentence layout for sentence groups,
+ * the single-finding line otherwise. Order matches the extension card. */
+export function renderCardLine(suggestion: CardSuggestion, handlers: CardHandlers = {}): Element {
+  if (suggestion.sentenceGroup) return renderSentenceLine(suggestion, handlers);
+  return renderSuggestionLine(suggestion, handlers);
+}

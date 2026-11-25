@@ -1,6 +1,9 @@
-import { byId, errorMessage, invoke, listen } from "./bridge";
+import { byId, errorMessage, invoke, listen, payloadOf } from "./bridge";
 import { remaining, type PanelAction, type PanelView, type Suggestion } from "./types";
 import { brandFragment } from "./brand";
+import { renderCardLine, type CardSuggestion } from "../../src/shared/suggestions/ui/card";
+import { renderCompact } from "../../src/shared/suggestions/ui/compact";
+import { renderList } from "../../src/shared/suggestions/ui/list";
 
 const title = byId<HTMLSpanElement>("title");
 const content = byId<HTMLElement>("content");
@@ -63,6 +66,7 @@ function defaultChoice(suggestions: Suggestion[]): Set<string> {
 }
 
 function render(next: PanelView) {
+  if (compactView) leaveCompact();
   view = next;
   if (next.phase === "ready") chosen = defaultChoice(next.suggestions);
   switch (next.phase) {
@@ -87,6 +91,10 @@ function render(next: PanelView) {
 // Sizes the window to its content, so a short message gets a small panel and
 // a long list scrolls inside the largest one.
 function fitWindow() {
+  if (compactView) {
+    fitCompact();
+    return;
+  }
   if (!frame || view.phase === "idle") return;
   frame.classList.add("measure");
   // A hidden window may not have its real width yet; measure at the default.
@@ -258,3 +266,110 @@ document.addEventListener("keydown", (event) => {
 
 void listen<PanelView>("panel", render);
 void invoke<PanelView>("panel_state").then(render);
+
+// The compact window over the badge (Rust "compact-view" event): the same
+// webview at the compact width shows one sentence at a time with Accept,
+// Dismiss and the arrows; Show more grows it into the full list with the
+// Checks, AI and Learning tabs. Both views use the shared suggestion UI.
+type CompactEntry = CardSuggestion & { id: string; token: number; tab?: string };
+
+type CompactViewModel = {
+  token: number;
+  items: CompactEntry[];
+  rows: CompactEntry[];
+  index: number;
+  total: number;
+  failed?: string | null;
+};
+
+let compactView: CompactViewModel | null = null;
+
+function acceptFix(token: number) {
+  void invoke("card_accept", { token, replacement: null }).catch(() => undefined);
+}
+
+function dismissFix(token: number) {
+  void invoke("card_dismiss", { token }).catch(() => undefined);
+}
+
+// Sizes the compact window to its content; Rust keeps the compact width and
+// places it again off the caret line.
+function fitCompact() {
+  if (!frame) return;
+  frame.classList.add("measure");
+  const height = Math.ceil(frame.getBoundingClientRect().height);
+  frame.classList.remove("measure");
+  void invoke("compact_fit", { height }).catch(() => undefined);
+}
+
+function leaveCompact() {
+  compactView = null;
+  document.body.classList.remove("compact-mode");
+}
+
+function renderCompactView(model: CompactViewModel, index = model.index) {
+  compactView = model;
+  document.body.classList.add("compact-mode");
+  title.textContent = "gloss";
+  actions.replaceChildren();
+  const items = Array.isArray(model.items) ? model.items : [];
+  const find = (id: string) => items.find((item) => item.id === id);
+  const host = element("div");
+  renderCompact(
+    host,
+    { items, index, emptyText: "No suggestions here.", failedId: model.failed ?? undefined },
+    {
+      renderLine: (item, slot) => {
+        const found = find(item.id);
+        if (found) slot.append(renderCardLine(found, { apply: () => acceptFix(found.token) }));
+      },
+      onApply: (id) => {
+        const found = find(id);
+        if (found) acceptFix(found.token);
+      },
+      onDismiss: (id) => {
+        const found = find(id);
+        if (found) dismissFix(found.token);
+      },
+      onShowMore: () => renderFullList(model, "checks"),
+      onCopyFix: (id) => {
+        const found = find(id);
+        if (found) void invoke("card_copy_fix", { token: found.token }).catch(() => undefined);
+      },
+      // The arrows draw the next sentence in place; fit after each draw.
+      onPreview: (id) => {
+        const found = find(id);
+        if (found) void invoke("compact_preview", { token: found.token }).catch(() => undefined);
+        queueMicrotask(fitCompact);
+      },
+    },
+  );
+  content.replaceChildren(host);
+  fitCompact();
+}
+
+function renderFullList(model: CompactViewModel, tab: string) {
+  const rows = (Array.isArray(model.rows) ? model.rows : []).map((row) => ({ ...row, tab: row.tab ?? "checks" }));
+  const host = element("div", "list-host");
+  renderList(
+    host,
+    { rows, tab },
+    {
+      onTab: (next) => renderFullList(model, next),
+      renderRow: (row, slot) => {
+        const found = rows.find((item) => item.id === row.id);
+        if (found) slot.append(renderCardLine(found, { apply: () => acceptFix(found.token) }));
+      },
+    },
+  );
+  content.replaceChildren(host);
+  fitCompact();
+}
+
+void listen<CompactViewModel | string>("compact-view", (payload) => renderCompactView(payloadOf(payload)));
+
+void listen<null>("compact-hide", () => {
+  if (!compactView) return;
+  leaveCompact();
+  content.replaceChildren();
+});

@@ -11,6 +11,8 @@ pub mod observer;
 #[cfg(target_os = "macos")]
 pub mod overlay;
 #[cfg(target_os = "macos")]
+pub mod panel;
+#[cfg(target_os = "macos")]
 pub(crate) use macos::text_geometry;
 #[cfg(not(target_os = "macos"))]
 mod portable;
@@ -132,6 +134,22 @@ pub trait Platform: Send + Sync {
     /// the app does not accept it.
     fn write_field_text(&self, _field: &TextField, _text: &str) -> bool {
         false
+    }
+    /// Selects `[start, start + length)` (UTF-16 units) of the retained
+    /// field, so one accepted fix replaces only its own span. False when
+    /// the platform cannot select a range.
+    fn select_field_range(&self, _field: &TextField, _start: usize, _length: usize) -> bool {
+        false
+    }
+    /// Replaces the current selection of the retained field with `text`.
+    /// False when the platform cannot write a selection.
+    fn replace_field_selection(&self, _field: &TextField, _text: &str) -> bool {
+        false
+    }
+    /// Reads the retained field again: its text and selection now. None
+    /// when the target is gone or cannot be read safely.
+    fn reread_text_field(&self, field: &TextField) -> Option<(String, Option<(usize, usize)>)> {
+        self.read_text_field(field).map(|read| (read.value, read.selection))
     }
     /// Forgets a field the app no longer uses, so its element is released.
     fn release_text_field(&self, _field: &TextField) {}

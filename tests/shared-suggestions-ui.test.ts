@@ -1,0 +1,332 @@
+import { describe, expect, it } from "vitest";
+import {
+  CARD_CSS,
+  kindLabel,
+  kindOf,
+  renderCardLine,
+  renderSentenceLine,
+  renderSuggestionLine,
+  shorten,
+} from "@/shared/suggestions/ui/card";
+import { COMPACT_CSS, renderCompact } from "@/shared/suggestions/ui/compact";
+import { LIST_CSS, LIST_TABS, listTabCounts, renderList } from "@/shared/suggestions/ui/list";
+import {
+  badgeAccessibleName,
+  compactPosition,
+  compactStep,
+  openSuggestionCount,
+  suggestionById,
+  suggestionsForTab,
+  tabCounts,
+} from "@/shared/suggestions/view-model";
+import { BADGE_CSS } from "@/shared/suggestions/ui/badge";
+import { readFileSync } from "node:fs";
+
+// Minimal DOM shim: elements with children, text, classes and listeners.
+
+class El {
+  tagName: string;
+  children: Array<El | string> = [];
+  attributes = new Map<string, string>();
+  listeners = new Map<string, () => void>();
+  text = "";
+  classParts: string[] = [];
+
+  constructor(tag: string) {
+    this.tagName = String(tag).toUpperCase();
+  }
+
+  get childElementCount(): number {
+    return this.children.filter((child) => child instanceof El).length;
+  }
+
+  get firstElementChild(): El | null {
+    return (this.children.find((child) => child instanceof El) as El | undefined) ?? null;
+  }
+
+  get textContent(): string {
+    return this.text + this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join("");
+  }
+
+  set textContent(value: string) {
+    this.text = String(value);
+    this.children = [];
+  }
+
+  get classList(): { add(name: string): void; contains(name: string): boolean } {
+    return {
+      add: (name: string) => {
+        if (!this.classParts.includes(name)) this.classParts.push(name);
+      },
+      contains: (name: string) => this.classParts.includes(name) || (this.attributes.get("class") ?? "").split(" ").includes(name),
+    };
+  }
+
+  classNames(): string[] {
+    return [...this.classParts, ...(this.attributes.get("class") ?? "").split(" ").filter(Boolean)];
+  }
+
+  setAttribute(name: string, value: string): void {
+    if (name === "class") this.classParts = String(value).split(" ").filter(Boolean);
+    this.attributes.set(name, String(value));
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  addEventListener(type: string, listener: () => void): void {
+    this.listeners.set(type, listener);
+  }
+
+  append(...nodes: Array<El | string>): void {
+    this.children.push(...nodes);
+  }
+
+  replaceChildren(...nodes: Array<El | string>): void {
+    this.children = [...nodes];
+    this.text = "";
+  }
+
+  queryAll(selector: string): El[] {
+    const found: El[] = [];
+    const walk = (node: El): void => {
+      for (const child of node.children) {
+        if (typeof child === "string") continue;
+        const classes = child.classNames();
+        if (selector.startsWith(".") && classes.includes(selector.slice(1))) found.push(child);
+        else if (selector.includes("[") && child.attributes.has("data-focus")) {
+          const want = selector.match(/data-focus="([^"]+)"/)?.[1];
+          if (child.attributes.get("data-focus") === want) found.push(child);
+        } else if (/^[a-z]+$/i.test(selector) && child.tagName === selector.toUpperCase()) found.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return found;
+  }
+}
+
+function installShim(): void {
+  const doc = {
+    createElement: (tag: string) => new El(tag),
+    createElementNS: (_ns: string, tag: string) => new El(tag),
+    createTextNode: (text: string) => text,
+  };
+  (globalThis as Record<string, unknown>).document = doc;
+}
+
+installShim();
+
+describe("shared suggestions ui", () => {
+  it("renders the card line in card order: struck original, correction control, Dismiss, See more", () => {
+    const applied: Array<string | undefined> = [];
+    const seen: string[] = [];
+    const line = renderCardLine(
+      {
+        original: "hte",
+        replacement: "the",
+        source: "local",
+        candidates: ["hte"],
+        sentenceGroup: { id: "s1" },
+        sentenceParts: [
+          { kind: "same", text: "Fix " },
+          { kind: "removed", text: "hte" },
+          { kind: "inserted", text: "the" },
+        ],
+        sentenceCorrected: "Fix the typo.",
+      },
+      {
+        apply: () => applied.push("sentence"),
+        dismiss: () => seen.push("dismiss"),
+        seeMore: () => seen.push("more"),
+      },
+    ) as unknown as El;
+    expect(line.classNames()).toContain("sl");
+    // Category line first, sentence fix button second, Dismiss/See more row last.
+    const kinds = line.children.filter((child) => child instanceof El).map((child) => (child as El).classNames()[0]);
+    expect(kinds[0]).toBe("sl-cat");
+    expect(kinds[1]).toBe("sl-fix");
+    expect(kinds[2]).toBe("sl-row");
+    (line.queryAll('[data-focus="dismiss"]')[0] as El).listeners.get("click")?.();
+    (line.queryAll('[data-focus="seemore"]')[0] as El).listeners.get("click")?.();
+    expect(seen).toEqual(["dismiss", "more"]);
+    expect(applied).toEqual([]);
+    (line.queryAll("button")[0] as El).listeners.get("click")?.();
+    expect(applied).toEqual(["sentence"]);
+  });
+
+  it("renders a single-finding correction with alternatives and warning", () => {
+    const line = renderSuggestionLine(
+      {
+        original: "slow",
+        replacement: "fast",
+        source: "local",
+        candidates: ["slow", "quick", "rapid"],
+        reason: "Choose a clearer word.",
+        meaningChange: true,
+      },
+      { apply: () => undefined, dismiss: () => undefined },
+    ) as unknown as El;
+    expect(line.getAttribute("data-kind")).toBe("spelling");
+    expect(line.queryAll("del").length).toBe(1);
+    expect(line.queryAll(".sl-fix").length).toBe(1);
+    expect(line.queryAll(".sl-more").length).toBe(1);
+    expect(line.queryAll(".sl-warn").length).toBe(1);
+    expect(kindOf({ original: "slow", replacement: "fast", source: "local", candidates: ["slow", "x"] })).toBe("spelling");
+    expect(kindOf({ origin: "learning", source: "ai" })).toBe("learning");
+    expect(kindLabel("spelling")).toBe("Spelling");
+    expect(shorten("abcdefghij", 6)).toContain("…");
+  });
+
+  it("renders the sentence line with Dismiss before See more", () => {
+    const line = renderSentenceLine(
+      { sentenceCorrected: "Fix it.", sentenceParts: [{ kind: "same", text: "Fix it." }] },
+      { dismiss: () => undefined, seeMore: () => undefined },
+    ) as unknown as El;
+    const row = line.queryAll(".sl-row")[0] as El;
+    const buttons = row.queryAll("button").map((button) => button.textContent);
+    expect(buttons).toEqual(["Dismiss", "See more"]);
+  });
+
+  it("keeps a space between a struck word and its replacement", () => {
+    const line = renderSentenceLine({
+      sentenceCorrected: "She went to work yesterday and bought an apple.",
+      sentenceParts: [
+        { kind: "same", text: "She " },
+        { kind: "removed", text: "go" },
+        { kind: "inserted", text: "went" },
+        { kind: "same", text: " to work yesterday and " },
+        { kind: "removed", text: "buyed a" },
+        { kind: "inserted", text: "bought an" },
+        { kind: "same", text: " apple." },
+      ],
+    }) as unknown as El;
+    const fix = line.queryAll(".sl-sentfix")[0] as El;
+    expect(fix.textContent).toBe("She go went to work yesterday and buyed a bought an apple.");
+  });
+
+  it("steps through compact rows with wrap-around and renders arrows", () => {
+    expect(compactStep(0, 3, -1)).toBe(2);
+    expect(compactStep(2, 3, 1)).toBe(0);
+    expect(compactStep(9, 3, 1)).toBe(0);
+    expect(compactStep(0, 0, 1)).toBe(0);
+    expect(compactPosition(0, 3)).toEqual({ index: 1, total: 3 });
+    const root = new El("div") as unknown as Element;
+    const previewed: string[] = [];
+    renderCompact(
+      root,
+      { items: [{ id: "a" }, { id: "b" }], index: 1 },
+      {
+        renderLine: (item, host) => (host as unknown as El).append(`row:${item.id}`),
+        onPreview: (id) => previewed.push(id),
+      },
+    );
+    const dumped = (root as unknown as El).textContent;
+    expect(dumped).toContain("Review suggestions");
+    expect(dumped).toContain("row:b");
+    expect(dumped).toContain("Accept");
+    expect(dumped).toContain("Dismiss");
+    expect(previewed).toEqual(["b"]);
+  });
+
+  it("shows Couldn't change the text here and Copy fix only for the failed sentence", () => {
+    const root = new El("div") as unknown as Element;
+    renderCompact(
+      root,
+      { items: [{ id: "sentence-0" }, { id: "sentence-1" }], index: 0, failedId: "sentence-0" },
+      { renderLine: (item, host) => (host as unknown as El).append(`row:${item.id}`) },
+    );
+    const box = root as unknown as El;
+    expect(box.queryAll(".cnotice").length).toBe(1);
+    expect(box.queryAll(".cnotice")[0].textContent).toBe("Couldn't change the text here");
+    expect(box.queryAll(".cnotice")[0].getAttribute("role")).toBe("status");
+    expect(box.queryAll(".ccopy").length).toBe(1);
+    expect(box.queryAll(".ccopy")[0].textContent).toBe("Copy fix");
+    const next = box.queryAll("button").find((node) => node.textContent === "›") as El;
+    next.listeners.get("click")?.();
+    expect(box.queryAll(".cnotice").length).toBe(0);
+    expect(box.queryAll(".ccopy").length).toBe(0);
+  });
+
+  it("Copy fix calls the handler once and reads Copied", () => {
+    const root = new El("div") as unknown as Element;
+    const copied: string[] = [];
+    renderCompact(
+      root,
+      { items: [{ id: "sentence-0" }], index: 0, failedId: "sentence-0" },
+      { onCopyFix: (id) => copied.push(id) },
+    );
+    const box = root as unknown as El;
+    const copy = box.queryAll(".ccopy")[0] as El;
+    expect(copy.getAttribute("aria-label")).toBe("Copy the corrected sentence");
+    copy.listeners.get("click")?.();
+    expect(copied).toEqual(["sentence-0"]);
+    expect(copy.textContent).toBe("Copied");
+    expect((copy as unknown as { disabled: boolean }).disabled).toBe(true);
+  });
+
+  it("counts tabs and renders the Checks/AI/Learning tab bar", () => {
+    const rows = [
+      { id: "a", tab: "checks" },
+      { id: "b", tab: "checks" },
+      { id: "c", tab: "ai" },
+      { id: "d", tab: "learning" },
+    ];
+    expect(listTabCounts(rows)).toEqual({ checks: 2, ai: 1, learning: 1 });
+    expect(tabCounts(rows, (row) => row.tab)).toEqual({ checks: 2, ai: 1, learning: 1 });
+    expect(suggestionsForTab(rows, "checks", (row) => row.tab).map((row) => row.id)).toEqual(["a", "b"]);
+    expect(suggestionById(rows, "c")).toEqual({ id: "c", tab: "ai" });
+    expect(LIST_TABS).toEqual(["checks", "ai", "learning"]);
+    const root = new El("div") as unknown as Element;
+    renderList(root, { rows, tab: "checks" }, { renderRow: (row, host) => (host as unknown as El).append(`row:${row.id}`) });
+    const dumped = (root as unknown as El).textContent;
+    expect(dumped).toContain("Checks 2");
+    expect(dumped).toContain("row:a");
+    expect(dumped).toContain("row:b");
+    expect(dumped).not.toContain("row:c");
+  });
+
+  it("keeps badge-count parity with the extension widget wording", () => {
+    expect(openSuggestionCount({ compactItems: [{}, {}], counts: { checks: 9 } })).toBe(2);
+    expect(openSuggestionCount({ counts: { checks: 1, ai: 2, learning: 0 } })).toBe(3);
+    expect(badgeAccessibleName(3)).toBe("Open gloss writing suggestions, 3 open");
+    expect(badgeAccessibleName(0)).toBe("Open gloss writing suggestions");
+  });
+
+  it("exports CSP-safe CSS strings for card, compact and list", () => {
+    expect(typeof CARD_CSS).toBe("string");
+    expect(typeof COMPACT_CSS).toBe("string");
+    expect(typeof LIST_CSS).toBe("string");
+    expect(typeof BADGE_CSS).toBe("string");
+    for (const css of [CARD_CSS, COMPACT_CSS, LIST_CSS, BADGE_CSS] as string[]) {
+      expect(css.indexOf("{") >= 0).toBe(true);
+      expect(css.indexOf("<style") >= 0).toBe(false);
+    }
+    expect(CARD_CSS).toContain(".sl-fix");
+    expect(COMPACT_CSS).toContain(".cnav");
+    expect(LIST_CSS).toContain(".tabs");
+    // The extension line style and the shared card CSS describe the same classes.
+    const uiSource = readFileSync("extension/content/ui.js", "utf8");
+    for (const marker of [".sl-fix", ".sl-why", ".sl-cat", ".sl-sentfix", ".sl-dismiss-text", ".sl-seemore"]) {
+      expect(uiSource).toContain(marker);
+      expect(CARD_CSS).toContain(marker);
+    }
+    // The desktop links the same styles as a file (CSP forbids style tags).
+    const desktopCss = readFileSync("desktop/src/suggestions.css", "utf8");
+    for (const marker of [".sl-fix", ".compact .cnav", ".tabs"]) expect(desktopCss).toContain(marker);
+    const panelHtml = readFileSync("desktop/panel.html", "utf8");
+    expect(panelHtml).toContain("suggestions.css");
+  });
+
+  it("keeps the desktop stylesheet in step with every shared CSS rule", () => {
+    // The desktop cannot inject the shared CSS strings (CSP), so it links a
+    // copy; a rule missing there falls back to the desktop button style.
+    const desktopCss = readFileSync("desktop/src/suggestions.css", "utf8");
+    const missing = [CARD_CSS, COMPACT_CSS, LIST_CSS]
+      .join("\n")
+      .split("\n")
+      .filter((line) => line.trim() && !desktopCss.includes(line));
+    expect(missing).toEqual([]);
+  });
+});

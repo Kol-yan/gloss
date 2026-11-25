@@ -12,7 +12,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSBackingStoreType, NSBox, NSBoxType, NSColor, NSFloatingWindowLevel, NSTitlePosition, NSWindow,
-    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
@@ -26,8 +26,41 @@ pub struct Line {
     pub tone: Tone,
 }
 
+/// One sentence highlight: a soft rectangle drawn UNDER the underlines.
+/// Matches the extension sentence mark `rgb(184 32 24 / .10)` in
+/// `extension/content/ui.js`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Highlight {
+    pub rect: Rect,
+}
+
+/// sRGB of the sentence highlight (extension sentence mark pink).
+pub fn highlight_rgb() -> (u8, u8, u8) {
+    (0xb8, 0x20, 0x18)
+}
+
+/// Alpha of the sentence highlight fill (10 percent, like the extension).
+pub fn highlight_alpha() -> f64 {
+    0.10
+}
+
+/// Puts highlights behind `lines`: highlights first, then lines on top.
+pub fn order_layers(highlights: &[Highlight], lines: &[Line]) -> Vec<Layer> {
+    let mut layers: Vec<Layer> = highlights.iter().map(|item| Layer::Highlight(item.rect)).collect();
+    layers.extend(lines.iter().map(|line| Layer::Line(line.rect, line.tone)));
+    layers
+}
+
+/// Draw order: highlights below, lines above.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Layer {
+    Highlight(Rect),
+    Line(Rect, Tone),
+}
+
 struct Overlay {
     window: Retained<NSWindow>,
+    backs: Vec<Retained<NSBox>>,
     lines: Vec<Retained<NSBox>>,
 }
 
@@ -38,11 +71,16 @@ thread_local! {
 /// Puts the overlay at `frame` (AppKit screen points) with `lines`, or hides
 /// it when there is no line. Created once and reused.
 pub fn show(frame: Rect, lines: &[Line]) {
+    show_with_highlights(frame, &[], lines);
+}
+
+/// Same as `show` plus pink sentence-background rects drawn under the lines.
+pub fn show_with_highlights(frame: Rect, highlights: &[Highlight], lines: &[Line]) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     OVERLAY.with(|cell| {
         let mut slot = cell.borrow_mut();
         let overlay = slot.get_or_insert_with(|| Overlay::new(mtm));
-        overlay.draw(mtm, frame, lines);
+        overlay.draw(mtm, frame, highlights, lines);
     });
 }
 
@@ -90,34 +128,79 @@ impl Overlay {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
         window.setAnimationBehavior(NSWindowAnimationBehavior::None);
-        Self { window, lines: Vec::new() }
+        Self { window, backs: Vec::new(), lines: Vec::new() }
     }
 
-    fn draw(&mut self, mtm: MainThreadMarker, frame: Rect, lines: &[Line]) {
-        if lines.is_empty() || frame.width <= 0.0 || frame.height <= 0.0 {
+    fn draw(&mut self, mtm: MainThreadMarker, frame: Rect, highlights: &[Highlight], lines: &[Line]) {
+        if (lines.is_empty() && highlights.is_empty()) || frame.width <= 0.0 || frame.height <= 0.0 {
             self.window.orderOut(None);
             return;
         }
         self.window.setFrame_display(ns_rect(frame), false);
         let Some(content) = self.window.contentView() else { return };
+        while self.backs.len() < highlights.len() {
+            let back = new_back(mtm);
+            content.addSubview(&back);
+            self.backs.push(back);
+        }
         while self.lines.len() < lines.len() {
             let line = new_line(mtm);
             content.addSubview(&line);
             self.lines.push(line);
         }
-        for (index, view) in self.lines.iter().enumerate() {
-            match lines.get(index) {
-                Some(line) => {
-                    view.setFrame(ns_rect(line.rect));
-                    view.setFillColor(&colour(line.tone));
-                    view.setHidden(false);
+        let mut back = 0usize;
+        let mut line = 0usize;
+        // One pass in layer order: backgrounds under the underlines.
+        for layer in order_layers(highlights, lines) {
+            match layer {
+                Layer::Highlight(rect) => {
+                    if let Some(view) = self.backs.get(back) {
+                        view.setFrame(ns_rect(rect));
+                        // Backgrounds stay under the underlines however the
+                        // views were added over time.
+                        content.addSubview_positioned_relativeTo(view, NSWindowOrderingMode::Below, None);
+                        view.setHidden(false);
+                    }
+                    back += 1;
                 }
-                None => view.setHidden(true),
+                Layer::Line(rect, tone) => {
+                    if let Some(view) = self.lines.get(line) {
+                        view.setFrame(ns_rect(rect));
+                        view.setFillColor(&colour(tone));
+                        view.setHidden(false);
+                    }
+                    line += 1;
+                }
             }
+        }
+        for view in self.lines.iter().skip(line) {
+            view.setHidden(true);
+        }
+        for view in self.backs.iter().skip(back) {
+            view.setHidden(true);
         }
         content.setNeedsDisplay(true);
         self.window.orderFrontRegardless();
     }
+}
+
+/// A sentence-background box: the extension pink at 10 percent alpha.
+fn new_back(mtm: MainThreadMarker) -> Retained<NSBox> {
+    let back = NSBox::initWithFrame(mtm.alloc(), ns_rect(Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }));
+    back.setBoxType(NSBoxType::Custom);
+    back.setTitlePosition(NSTitlePosition::NoTitle);
+    back.setBorderWidth(0.0);
+    back.setBorderColor(&NSColor::clearColor());
+    back.setContentViewMargins(NSSize::new(0.0, 0.0));
+    back.setCornerRadius(1.0);
+    let (red, green, blue) = highlight_rgb();
+    back.setFillColor(&NSColor::colorWithSRGBRed_green_blue_alpha(
+        f64::from(red) / 255.0,
+        f64::from(green) / 255.0,
+        f64::from(blue) / 255.0,
+        highlight_alpha(),
+    ));
+    back
 }
 
 fn new_line(mtm: MainThreadMarker) -> Retained<NSBox> {
@@ -145,4 +228,25 @@ fn colour(tone: Tone) -> Retained<NSColor> {
 
 fn ns_rect(rect: Rect) -> NSRect {
     NSRect::new(NSPoint::new(rect.x, rect.y), NSSize::new(rect.width, rect.height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sentence_highlight_matches_the_extension_pink() {
+        assert_eq!(highlight_rgb(), (0xb8, 0x20, 0x18));
+        assert!((highlight_alpha() - 0.10).abs() < 1e-9);
+    }
+
+    #[test]
+    fn highlights_draw_below_the_underlines() {
+        let highlight = Highlight { rect: Rect { x: 0.0, y: 0.0, width: 10.0, height: 4.0 } };
+        let line = Line { rect: Rect { x: 1.0, y: 1.0, width: 4.0, height: 2.0 }, tone: Tone::Error };
+        let layers = order_layers(&[highlight], &[line]);
+        assert_eq!(layers.len(), 2);
+        assert!(matches!(layers[0], Layer::Highlight(_)));
+        assert!(matches!(layers[1], Layer::Line(_, Tone::Error)));
+    }
 }

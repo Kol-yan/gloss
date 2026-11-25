@@ -6,8 +6,22 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, 
 const SETTINGS: &str = "settings";
 const PANEL: &str = "panel";
 const BADGE: &str = "badge";
+const CARD: &str = "card";
+/// Card window content size: small gray label, one sentence, one row.
+pub const CARD_WIDTH: f64 = 320.0;
+pub const CARD_MIN_HEIGHT: f64 = 96.0;
+pub const CARD_MAX_HEIGHT: f64 = 320.0;
+/// Compact mode reuses the panel webview with a narrow width.
+pub const COMPACT_WIDTH: f64 = 300.0;
 // The badge sits just inside the field's bottom-right corner.
 const BADGE_GAP: f64 = 6.0;
+/// Badge window content size in logical points (matches tauri.conf.json).
+pub const BADGE_SIZE: (f64, f64) = (64.0, 40.0);
+/// The round badge, drawn in the middle of the 64x40 badge window (at a
+/// fixed inset from its right edge, see badge-shared.css).
+pub const BADGE_DOT: f64 = 28.0;
+/// Badge window size while the gray badge hover label shows.
+pub const BADGE_TIP_SIZE: (f64, f64) = (140.0, 60.0);
 // Distance between the pointer and the panel's corner.
 const POINTER_GAP: f64 = 14.0;
 const PANEL_WIDTH: f64 = 440.0;
@@ -241,6 +255,7 @@ pub fn show_panel(app: &AppHandle) {
         let _ = window.set_position(position);
     }
     let _ = window.show();
+    make_non_activating(&window);
     let _ = window.set_focus();
 }
 
@@ -386,6 +401,222 @@ pub fn hide_badge(app: &AppHandle) {
     }
 }
 
+/// Shows the one-suggestion card under `word` (Accessibility points, top-left
+/// origin). The panel webview is NOT used: the card is its own window so the
+/// compact/full list can stay open separately.
+pub fn show_card(app: &AppHandle, view_json: &str, word: (f64, f64, f64, f64), screen: (f64, f64, f64, f64)) {
+    use tauri::Emitter;
+    let Some(window) = app.get_webview_window(CARD) else { return };
+    let word = crate::auto_check::underlines::Rect { x: word.0, y: word.1, width: word.2, height: word.3 };
+    let screen = crate::auto_check::underlines::Rect { x: screen.0, y: screen.1, width: screen.2, height: screen.3 };
+    *crate::state::lock(&CARD_ANCHOR) = Some((word, screen));
+    let frame = crate::auto_check::place::card_frame(word, (CARD_WIDTH, CARD_MIN_HEIGHT), screen);
+    let _ = window.set_size(LogicalSize::new(CARD_WIDTH, CARD_MIN_HEIGHT));
+    place_window_at_logical(&window, frame.x, frame.y);
+    let _ = app.emit_to(CARD, "card-view", view_json.to_owned());
+    let _ = window.show();
+}
+
+/// Where the round badge is on screen (Accessibility points, top-left
+/// origin), read from the badge window, so the compact window opens right
+/// over it, wherever the learner dragged it.
+pub fn badge_dot_rect(app: &AppHandle) -> Option<(f64, f64, f64, f64)> {
+    let window = app.get_webview_window(BADGE)?;
+    let scale = window.scale_factor().ok()?;
+    let position = window.outer_position().ok()?;
+    Some(badge_dot_at(position.x as f64 / scale, position.y as f64 / scale))
+}
+
+/// The round badge inside a badge window whose corner is at (`left`, `top`).
+pub fn badge_dot_at(left: f64, top: f64) -> (f64, f64, f64, f64) {
+    (left + (BADGE_SIZE.0 - BADGE_DOT) / 2.0, top + (BADGE_SIZE.1 - BADGE_DOT) / 2.0, BADGE_DOT, BADGE_DOT)
+}
+
+/// Where the card and the compact window were last anchored, so a window
+/// that grows to fit its content is placed again by the same rule (the card
+/// stays under, or above, its word; the compact window keeps off the caret
+/// line).
+static CARD_ANCHOR: std::sync::Mutex<Option<(Rect, Rect)>> = std::sync::Mutex::new(None);
+static COMPACT_ANCHOR: std::sync::Mutex<Option<(Rect, Rect, Rect)>> = std::sync::Mutex::new(None);
+
+type Rect = crate::auto_check::underlines::Rect;
+
+/// The card height for the content height the card page measured.
+pub fn card_height(content: f64) -> f64 {
+    if content.is_finite() { content.ceil().clamp(CARD_MIN_HEIGHT, CARD_MAX_HEIGHT) } else { CARD_MIN_HEIGHT }
+}
+
+/// The compact window height for the content height the panel page measured.
+pub fn compact_height(content: f64) -> f64 {
+    if content.is_finite() { content.ceil().clamp(PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT) } else { PANEL_MIN_HEIGHT }
+}
+
+/// Resizes the card window to its content and places it again under its word.
+pub fn fit_card(app: &AppHandle, content: f64) {
+    let Some(window) = app.get_webview_window(CARD) else { return };
+    let height = card_height(content);
+    let _ = window.set_size(LogicalSize::new(CARD_WIDTH, height));
+    if let Some((word, screen)) = *crate::state::lock(&CARD_ANCHOR) {
+        let frame = crate::auto_check::place::card_frame(word, (CARD_WIDTH, height), screen);
+        place_window_at_logical(&window, frame.x, frame.y);
+    }
+}
+
+/// Resizes the compact window (or the full list it grew into) to its
+/// content, at the compact width, and places it again off the caret line.
+pub fn fit_compact(app: &AppHandle, content: f64) {
+    let Some(window) = app.get_webview_window(PANEL) else { return };
+    let height = compact_height(content);
+    let _ = window.set_size(LogicalSize::new(COMPACT_WIDTH, height));
+    if let Some((badge, caret, screen)) = *crate::state::lock(&COMPACT_ANCHOR) {
+        let frame = crate::auto_check::place::compact_frame(badge, (COMPACT_WIDTH, height), caret, screen);
+        place_window_at_logical(&window, frame.x, frame.y);
+    }
+}
+
+/// Shows the compact one-at-a-time window: the shared panel webview with a
+/// narrow width, placed by `compact_frame` so it avoids the caret line.
+pub fn show_compact(
+    app: &AppHandle,
+    view_json: &str,
+    badge: (f64, f64, f64, f64),
+    caret: (f64, f64, f64, f64),
+    screen: (f64, f64, f64, f64),
+) {
+    use tauri::Emitter;
+    let Some(window) = app.get_webview_window(PANEL) else { return };
+    let rect = |t: (f64, f64, f64, f64)| crate::auto_check::underlines::Rect {
+        x: t.0,
+        y: t.1,
+        width: t.2,
+        height: t.3,
+    };
+    let (badge, caret, screen) = (rect(badge), rect(caret), rect(screen));
+    *crate::state::lock(&COMPACT_ANCHOR) = Some((badge, caret, screen));
+    let frame = crate::auto_check::place::compact_frame(badge, (COMPACT_WIDTH, PANEL_MIN_HEIGHT), caret, screen);
+    let _ = window.set_size(LogicalSize::new(COMPACT_WIDTH, PANEL_MIN_HEIGHT));
+    place_window_at_logical(&window, frame.x, frame.y);
+    let _ = app.emit_to(PANEL, "compact-view", view_json.to_owned());
+    let _ = window.show();
+}
+
+pub fn hide_card(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(CARD) {
+        let _ = window.hide();
+    }
+}
+
+/// Whether the badge window is grown for the gray badge hover label.
+static BADGE_TIP_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The badge window frame (left, top, width, height) when the hover label
+/// opens or closes. The badge sits at a fixed inset from the window's right
+/// edge (badge-shared.css), so the window grows to the LEFT and down: the
+/// badge does not move under the pointer and the label stays over the field.
+pub fn badge_tip_frame(left: f64, top: f64, show: bool) -> (f64, f64, f64, f64) {
+    let grow = BADGE_TIP_SIZE.0 - BADGE_SIZE.0;
+    if show {
+        (left - grow, top, BADGE_TIP_SIZE.0, BADGE_TIP_SIZE.1)
+    } else {
+        (left + grow, top, BADGE_SIZE.0, BADGE_SIZE.1)
+    }
+}
+
+/// Grows the badge window while the gray badge hover label shows and
+/// shrinks it back when hidden, keeping the badge in place.
+pub fn set_badge_tip(app: &AppHandle, show: bool) {
+    use std::sync::atomic::Ordering;
+    let Some(window) = app.get_webview_window(BADGE) else { return };
+    if BADGE_TIP_OPEN.swap(show, Ordering::SeqCst) == show {
+        return;
+    }
+    let (Ok(scale), Ok(position)) = (window.scale_factor(), window.outer_position()) else { return };
+    let (left, top, width, height) = badge_tip_frame(position.x as f64 / scale, position.y as f64 / scale, show);
+    let _ = window.set_size(LogicalSize::new(width, height));
+    let _ = window.set_position(Position::Logical(LogicalPosition::new(left, top)));
+}
+
+fn place_window_at_logical(window: &tauri::WebviewWindow, x: f64, y: f64) {
+    // Position is in logical pixels; Tauri converts using the monitor scale.
+    let _ = window.set_position(Position::Logical(LogicalPosition::new(x, y)));
+    make_non_activating(window);
+}
+
+/// Makes card/panel/badge non-activating so TextEdit stays frontmost.
+///
+/// A full NSPanel swap of a Tauri-created window is unsafe (Tauri owns the
+/// NSWindow and its delegate chain), so the hook applies the panel-equivalent
+/// subset from `platform::panel` on every show: the `NonactivatingPanel`
+/// style-mask bit (what keeps the click from activating Gloss) plus
+/// `hidesOnDeactivate = false`. It is idempotent, so calling it lazily on
+/// each show also covers windows created hidden at start-up.
+#[cfg(target_os = "macos")]
+fn make_non_activating(window: &tauri::WebviewWindow) {
+    if let Ok(ptr) = window.ns_window() {
+        crate::platform::panel::apply_to_ns_window(ptr);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn make_non_activating(_window: &tauri::WebviewWindow) {}
+
+/// Storage key for the badge drag offset of one app: the badge can be
+/// dragged around the field and the offset is remembered per app.
+pub fn badge_offset_key(app_name: &str) -> String {
+    let mut key = String::with_capacity(app_name.len() + 12);
+    for byte in app_name.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
+            key.push(byte as char);
+        } else {
+            key.push('_');
+        }
+    }
+    key.push_str(".badge_dx_dy");
+    key
+}
+
+/// Applies a persisted drag offset (dx, dy in points) to a badge corner.
+pub fn apply_badge_offset(left: f64, top: f64, offset: (f64, f64)) -> (f64, f64) {
+    (left + offset.0, top + offset.1)
+}
+
+/// The remembered drag offset for one app, or zero when the badge was never
+/// dragged there. Pure: the caller owns storage.
+pub fn badge_offset_for(settings: &crate::settings::Settings, app_name: &str) -> (f64, f64) {
+    match settings.badge_offsets.get(app_name.trim()) {
+        Some([dx, dy]) => (*dx, *dy),
+        None => (0.0, 0.0),
+    }
+}
+
+/// Remembers a badge drag for the frontmost app and moves the badge there.
+/// The offset accumulates per app and is saved with the settings, so the
+/// place survives restarts.
+pub fn note_badge_drag(app: &AppHandle, dx: f64, dy: f64) {
+    let Some(state) = app.try_state::<crate::state::AppState>() else { return };
+    let name = crate::state::lock(&state.current_program).clone().unwrap_or_default();
+    if name.trim().is_empty() {
+        return;
+    }
+    let mut stored = state.settings();
+    let moved = {
+        let entry = stored.badge_offsets.entry(name.clone()).or_insert([0.0, 0.0]);
+        // A drag cannot push the badge more than a screen away from its corner.
+        entry[0] = (entry[0] + dx).clamp(-2000.0, 2000.0);
+        entry[1] = (entry[1] + dy).clamp(-2000.0, 2000.0);
+        *entry
+    };
+    if state.store.save(&stored).is_err() {
+        log::warn!("[gloss] badge: drag offset could not be saved");
+        return;
+    }
+    *crate::state::lock(&state.settings) = stored;
+    log::info!("[gloss] badge: dragged in {name} to ({}, {})", moved[0], moved[1]);
+    if let Some(window) = app.get_webview_window(BADGE) {
+        place_badge(app, &window);
+    }
+}
+
 /// Shows the badge with the number of fixes at the bottom-right corner of
 /// the visible part of the field.
 pub fn show_badge(app: &AppHandle, fixes: usize) {
@@ -415,14 +646,26 @@ fn place_badge(app: &AppHandle, window: &tauri::WebviewWindow) {
         && let Some(monitor) = app.monitor_from_point(x, y).ok().flatten()
     {
         let scale = monitor.scale_factor();
-        let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(64, 40));
-        let (badge_w, badge_h) = (size.width as f64 / scale, size.height as f64 / scale);
+        let (badge_w, badge_h) = BADGE_SIZE;
+        // A re-placed badge starts without the hover label.
+        if BADGE_TIP_OPEN.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let _ = window.set_size(LogicalSize::new(badge_w, badge_h));
+        }
         let area = monitor.work_area();
         let (ax, ay) = (area.position.x as f64 / scale, area.position.y as f64 / scale);
         let (aw, ah) = (area.size.width as f64 / scale, area.size.height as f64 / scale);
         let left = (x + width - badge_w).clamp(ax, (ax + aw - badge_w).max(ax));
         let top = (y + height - badge_h - BADGE_GAP).clamp(ay, (ay + ah - badge_h).max(ay));
+        // A dragged badge keeps its per-app place around the field.
+        let (left, top) = match app.try_state::<crate::state::AppState>() {
+            Some(state) => {
+                let name = crate::state::lock(&state.current_program).clone().unwrap_or_default();
+                apply_badge_offset(left, top, badge_offset_for(&state.settings(), &name))
+            }
+            None => (left, top),
+        };
         let _ = window.set_position(Position::Logical(LogicalPosition::new(left, top)));
+        make_non_activating(window);
     }
 }
 
@@ -475,6 +718,74 @@ mod dictation_island_tests {
         assert_eq!(island_fitted_height(168.0), 168.0);
         assert_eq!(island_fitted_height(400.0), 168.0);
         assert_eq!(island_fitted_height(f64::NAN), 56.0);
+    }
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::{
+        BADGE_DOT, BADGE_SIZE, BADGE_TIP_SIZE, CARD_MAX_HEIGHT, CARD_MIN_HEIGHT, CARD_WIDTH, PANEL_MAX_HEIGHT, PANEL_MIN_HEIGHT,
+        apply_badge_offset, badge_dot_at, badge_offset_for, badge_tip_frame, badge_offset_key, card_height, compact_height,
+    };
+
+    #[test]
+    fn card_window_stays_small() {
+        assert!(CARD_WIDTH <= 340.0);
+        assert!(CARD_MIN_HEIGHT >= 80.0 && CARD_MAX_HEIGHT <= 400.0);
+    }
+
+    #[test]
+    fn badge_drag_offset_is_keyed_per_app() {
+        assert_eq!(badge_offset_key("TextEdit"), "TextEdit.badge_dx_dy");
+        assert_eq!(badge_offset_key("My App!"), "My_App_.badge_dx_dy");
+        assert_ne!(badge_offset_key("TextEdit"), badge_offset_key("Safari"));
+    }
+
+    #[test]
+    fn badge_drag_offset_shifts_the_corner() {
+        assert_eq!(apply_badge_offset(100.0, 200.0, (10.0, -5.0)), (110.0, 195.0));
+    }
+
+    #[test]
+    fn card_and_compact_heights_follow_their_content_within_bounds() {
+        assert_eq!(card_height(151.2), 152.0);
+        assert_eq!(card_height(10.0), CARD_MIN_HEIGHT);
+        assert_eq!(card_height(5_000.0), CARD_MAX_HEIGHT);
+        assert_eq!(card_height(f64::NAN), CARD_MIN_HEIGHT);
+        assert_eq!(compact_height(230.4), 231.0);
+        assert_eq!(compact_height(f64::INFINITY), PANEL_MIN_HEIGHT);
+        assert_eq!(compact_height(9_000.0), PANEL_MAX_HEIGHT);
+    }
+
+    #[test]
+    fn the_compact_window_anchors_on_the_round_badge_not_the_window() {
+        assert_eq!(badge_dot_at(800.0, 500.0), (818.0, 506.0, BADGE_DOT, BADGE_DOT));
+        assert!(BADGE_DOT <= BADGE_SIZE.0 && BADGE_DOT <= BADGE_SIZE.1, "the badge fits its window");
+    }
+
+    #[test]
+    fn the_hover_label_grows_the_badge_window_left_without_moving_the_badge() {
+        let (left, top, width, height) = badge_tip_frame(800.0, 500.0, true);
+        assert_eq!((width, height), BADGE_TIP_SIZE);
+        assert_eq!(left + width, 800.0 + BADGE_SIZE.0, "the right edge stays on the field corner");
+        assert_eq!(top, 500.0);
+        assert_eq!(badge_tip_frame(left, top, false), (800.0, 500.0, BADGE_SIZE.0, BADGE_SIZE.1), "closing restores it");
+    }
+
+    #[test]
+    fn badge_tip_window_fits_the_hover_label() {
+        assert!(BADGE_TIP_SIZE.0 >= BADGE_SIZE.0);
+        assert!(BADGE_TIP_SIZE.1 >= BADGE_SIZE.1);
+        assert!(BADGE_TIP_SIZE.0 >= 120.0);
+    }
+
+    #[test]
+    fn badge_offset_defaults_to_zero_and_reads_per_app() {
+        let mut settings = crate::settings::Settings::default();
+        assert_eq!(badge_offset_for(&settings, "TextEdit"), (0.0, 0.0));
+        settings.badge_offsets.insert("TextEdit".into(), [12.0, -4.0]);
+        assert_eq!(badge_offset_for(&settings, "TextEdit"), (12.0, -4.0));
+        assert_eq!(badge_offset_for(&settings, "Notes"), (0.0, 0.0));
     }
 }
 

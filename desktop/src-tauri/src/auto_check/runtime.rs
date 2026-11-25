@@ -23,10 +23,16 @@ use crate::platform::{self, TextField, events, overlay};
 use crate::state::{AppState, lock};
 use crate::windows;
 
+use super::accept;
+use super::after_edit::{self, Dismissals};
+use super::ai_schedule::{self, ModelSchedule};
+use super::cardview::{CardView, SentenceGroup, sentence_groups};
+use super::hover::{Effect as HoverEffect, Hover};
 use super::lines::{LineAction, Lines};
 use super::positions::PositionMap;
 use super::probe::{self, AppKey, Asked, Level, LevelStore, Reading, Verdict};
-use super::underlines::{self, Fix, FrameKey, Rect, Tone};
+use super::underlines::{self, Fix, FrameKey, Layout, Rect, Tone};
+use super::write_back::Refusal;
 use super::{Action, MAX_CHARS, Watcher};
 
 /// What wakes the reader thread.
@@ -43,6 +49,17 @@ enum Event {
         text: String,
         suggestions: Vec<Suggestion>,
     },
+    /// The model answered for changed sentences (never the whole document).
+    ModelAnswer {
+        token: u64,
+        /// Raw field text the request was about; stale answers are dropped.
+        text: String,
+        suggestions: Vec<Suggestion>,
+    },
+    /// The pointer moved (AppKit screen points, origin bottom-left).
+    MouseMoved { x: f64, y: f64 },
+    /// A card intent arrived from a Tauri command.
+    CardIntent(CardIntent),
     #[cfg(debug_assertions)]
     Simulate(String),
     Stop,
@@ -56,10 +73,122 @@ static LAST_FIELD: Mutex<Option<TextField>> = Mutex::new(None);
 static BADGE_FRAME: Mutex<Option<(f64, f64, f64, f64)>> = Mutex::new(None);
 /// Probe results, per app and version, for this run of gloss.
 static LEVELS: LazyLock<Mutex<LevelStore>> = LazyLock::new(|| Mutex::new(LevelStore::default()));
+/// When changed sentences last went to the model, per field; fed on every
+/// keystroke, read after each local check answered.
+static MODEL: LazyLock<Mutex<ModelSchedule>> = LazyLock::new(|| Mutex::new(ModelSchedule::default()));
 
 thread_local! {
     // Main thread only: the AppKit subscriptions of the running reader.
     static SUBSCRIPTIONS: RefCell<Option<events::Subscriptions>> = const { RefCell::new(None) };
+}
+
+/// A card-window intent from the webview (via a Tauri command).
+#[derive(Debug, Clone)]
+enum CardIntent {
+    HoverEnter,
+    HoverLeave,
+    Escape,
+    Accept { token: u64, replacement: Option<String> },
+    Dismiss { token: u64 },
+    SeeMore { token: u64 },
+    /// The learner asked for the corrected sentence on the clipboard after
+    /// a refused write ("Copy fix").
+    CopyFix { token: u64 },
+    /// The compact window shows another sentence: move the highlight there.
+    Preview { token: u64 },
+    BadgeDrag { dx: f64, dy: f64 },
+}
+
+/// Pure decision: which suggestion fixes belong to the card for `token`
+/// (a fix index into the current marks/suggestions), and the word rect.
+fn card_target(layout: &Layout, suggestions: &[Suggestion], token: u64) -> Option<(usize, Rect)> {
+    let line = layout.lines.iter().find(|line| line.fix as u64 == token)?;
+    let index = line.fix;
+    if index < suggestions.len() { Some((index, line.rect)) } else { None }
+}
+
+/// The zone the compact window must not cover: the caret's visual line,
+/// across the whole visible field. None for an empty or missing answer.
+fn caret_zone(line: Rect, visible: Option<Rect>) -> Option<Rect> {
+    if !(line.height > 0.0) {
+        return None;
+    }
+    Some(match visible {
+        Some(field) => Rect { x: field.x, width: field.width, ..line },
+        None => line,
+    })
+}
+
+/// One suggestion as the shared card renderer reads it; with its sentence
+/// the renderer draws the "Correct the sentence" layout (label, the marked
+/// sentence as the accept button, Dismiss, See more).
+fn suggestion_json(suggestion: &Suggestion, group: Option<&SentenceGroup>) -> serde_json::Value {
+    let mut model = serde_json::json!({
+        "id": suggestion.id,
+        "original": suggestion.original,
+        "replacement": suggestion.replacement,
+        "reason": suggestion.reason,
+        "source": suggestion.source,
+        "category": format!("{:?}", suggestion.category).to_lowercase(),
+        "meaningChange": suggestion.meaning_change,
+    });
+    if let Some(group) = group {
+        model["sentenceGroup"] = serde_json::json!({ "start": group.start, "end": group.end, "fixes": group.fixes });
+        model["sentenceParts"] = group
+            .parts
+            .iter()
+            .map(|part| serde_json::json!({ "kind": part.kind.as_str(), "text": part.text }))
+            .collect();
+        model["sentenceCorrected"] = serde_json::Value::String(group.corrected.clone());
+    }
+    model
+}
+
+/// JSON view model the card webview renders (`card-view` event).
+fn card_json(suggestion: &Suggestion, token: u64, group: Option<&SentenceGroup>) -> String {
+    serde_json::json!({ "token": token, "suggestion": suggestion_json(suggestion, group) }).to_string()
+}
+
+/// JSON view model the compact window renders (`compact-view` event): one
+/// item per sentence with fixes, as Grammarly's compact window steps
+/// through sentences, and one row per fix for the full list behind Show
+/// more (Checks for on-device fixes, AI for model fixes). `token` of an item
+/// or row is the fix index the card intents use. `failed` marks the
+/// suggestion whose write the app refused, for the Copy fix notice.
+fn compact_json(
+    suggestions: &[Suggestion],
+    groups: &[SentenceGroup],
+    index: usize,
+    token: u64,
+    failed: Option<&str>,
+) -> String {
+    let items: Vec<serde_json::Value> = groups
+        .iter()
+        .filter_map(|group| {
+            let first = *group.fixes.first()?;
+            let mut item = suggestion_json(&suggestions[first], Some(group));
+            item["id"] = serde_json::Value::String(format!("sentence-{}", group.start));
+            item["token"] = serde_json::json!(first);
+            Some(item)
+        })
+        .collect();
+    let rows: Vec<serde_json::Value> = groups
+        .iter()
+        .flat_map(|group| group.fixes.iter().copied())
+        .map(|fix| {
+            let mut row = suggestion_json(&suggestions[fix], None);
+            row["token"] = serde_json::json!(fix);
+            row["tab"] = serde_json::json!(if suggestions[fix].source == "local" { "checks" } else { "ai" });
+            row
+        })
+        .collect();
+    let index = index.min(items.len().saturating_sub(1));
+    let mut model =
+        serde_json::json!({ "token": token, "items": items, "rows": rows, "index": index, "total": items.len() });
+    if let Some(failed) = failed {
+        model["failed"] = serde_json::Value::String(failed.to_owned());
+    }
+    model.to_string()
 }
 
 /// The watcher, shared by the reader and the commands.
@@ -88,8 +217,9 @@ pub fn start(app: &AppHandle) {
     *lock(&SENDER) = Some(sender.clone());
     let activated = sender.clone();
     let scrolled = sender.clone();
+    let moved = sender.clone();
     let _ = app.run_on_main_thread(move || {
-        let subscriptions = events::subscribe(
+        let mut subscriptions = events::subscribe(
             move || {
                 let _ = activated.send(Event::Activated);
             },
@@ -97,6 +227,12 @@ pub fn start(app: &AppHandle) {
                 let _ = scrolled.send(Event::Scrolled);
             },
         );
+        let height = geometry::main_screen_height();
+        let monitor = events::subscribe_mouse(move |x, y_bottom| {
+            // AppKit origin is bottom-left; underlines use top-left.
+            let _ = moved.send(Event::MouseMoved { x, y: height - y_bottom });
+        });
+        events::attach_mouse(&mut subscriptions, monitor);
         SUBSCRIPTIONS.with(|cell| *cell.borrow_mut() = Some(subscriptions));
     });
     let reader = Reader::new(app.clone(), sender.clone());
@@ -150,6 +286,14 @@ struct Reader {
     lines: Lines,
     frame_key: Option<FrameKey>,
     overlay_shown: bool,
+    hover: Hover,
+    cards: CardView,
+    layout: Layout,
+    suggestions: Vec<Suggestion>,
+    /// Dismissed suggestions, remembered by content so they do not come
+    /// back for the same sentence after edits elsewhere in the field.
+    dismissals: Dismissals,
+    compact_open: bool,
 }
 
 impl Reader {
@@ -166,6 +310,12 @@ impl Reader {
             lines: Lines::default(),
             frame_key: None,
             overlay_shown: false,
+            hover: Hover::default(),
+            cards: CardView::default(),
+            layout: Layout::default(),
+            suggestions: Vec::new(),
+            dismissals: Dismissals::default(),
+            compact_open: false,
         }
     }
 
@@ -197,7 +347,7 @@ impl Reader {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at)]
+        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at()]
             .into_iter()
             .flatten()
             .min()
@@ -219,6 +369,8 @@ impl Reader {
                         self.apply(actions);
                     }
                     Notice::AppDeactivated => {
+                        { let fx = self.hover.app_deactivated(); self.apply_hover(&fx); }
+                        self.close_card_state();
                         let actions = self.lines.left();
                         self.apply(actions);
                     }
@@ -231,6 +383,9 @@ impl Reader {
                 }
             }
             Event::Answer { token, text, suggestions } => self.answered(token, &text, suggestions),
+            Event::ModelAnswer { token, text, suggestions } => self.model_answered(token, &text, suggestions),
+            Event::MouseMoved { x, y } => self.pointer_moved(x, y),
+            Event::CardIntent(intent) => self.card_intent(intent),
             #[cfg(debug_assertions)]
             Event::Simulate(text) => self.simulate(&text),
             Event::Stop => {}
@@ -238,6 +393,12 @@ impl Reader {
     }
 
     fn run_due(&mut self, now: Instant) {
+        if self.hover.due(now)
+            && let Some(effect) = self.hover.poll(now)
+        {
+            let effects = vec![effect];
+            self.apply_hover(&effects);
+        }
         if with_watcher(|watcher| watcher.due(now))
             && let Some(action) = with_watcher(|watcher| watcher.take_due(now))
         {
@@ -406,6 +567,11 @@ impl Reader {
             );
         }
         let actions = with_watcher(|watcher| update_focus(watcher, Some((field.value.clone(), field.token)), now));
+        // Every keystroke restarts the model pause; the schedule answers
+        // after the local check for the same text completes.
+        if self.field.as_ref().is_some_and(|current| current.token == field.token && current.value != field.value) {
+            lock(&MODEL).typed(field.token, &field.value, now);
+        }
         // A slice that moved with scrolling is not an edit by the learner.
         if let Some(previous) = previous.filter(|previous| previous != &field.value)
             && field.slice.is_none()
@@ -416,10 +582,17 @@ impl Reader {
         self.field = Some(field);
         let line_actions = if !same_field {
             self.marks.clear();
+            self.suggestions.clear();
+            self.layout = Layout::default();
             self.frame_key = None;
+            self.close_card_state();
             self.lines.focused()
         } else if text_changed {
             self.marks.clear();
+            self.suggestions.clear();
+            self.layout = Layout::default();
+            { let fx = self.hover.typed(); self.apply_hover(&fx); }
+            self.close_card_state();
             self.lines.typed()
         } else if !self.lines.is_front() {
             self.lines.back()
@@ -432,9 +605,343 @@ impl Reader {
         }
     }
 
+    /// The pointer moved: hit-test the underline layout and feed the hover machine.
+    fn pointer_moved(&mut self, x: f64, y: f64) {
+        if self.suggestions.is_empty() || self.layout.lines.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let word = underlines::hit_test(&self.layout, x, y).map(|index| index as u64);
+        let effects = self.hover.pointer_moved(word, now);
+        self.apply_hover(&effects);
+    }
+
+    fn apply_hover(&mut self, effects: &[HoverEffect]) {
+        for effect in effects {
+            match effect {
+                HoverEffect::OpenCard(token) => self.open_card(*token),
+                HoverEffect::CloseCard => self.close_card(),
+                HoverEffect::StartOpenTimer(_)
+                | HoverEffect::StartCloseTimer(_)
+                | HoverEffect::CancelTimer => {}
+            }
+        }
+    }
+
+    fn open_card(&mut self, token: u64) {
+        let Some((index, word)) = card_target(&self.layout, &self.suggestions, token) else { return };
+        let suggestion = self.suggestions[index].clone();
+        for effect in self.cards.opened(token) {
+            let _ = effect;
+        }
+        let groups = self.sentence_groups();
+        let group = groups.iter().find(|group| group.fixes.contains(&index));
+        let view = card_json(&suggestion, token, group);
+        let highlight = group.and_then(|group| self.sentence_overlay(group));
+        let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            windows::show_card(&app, &view, (word.x, word.y, word.width, word.height), (screen.x, screen.y, screen.width, screen.height));
+            // The hovered sentence gets the soft pink background; the
+            // underlines stay drawn on top of it.
+            if let Some((frame, highlights, lines)) = highlight {
+                overlay::show_with_highlights(frame, &highlights, &lines);
+            }
+        });
+    }
+
+    /// The current suggestions grouped by sentence over the checked
+    /// (normalized) text, without the dismissed ones.
+    fn sentence_groups(&self) -> Vec<SentenceGroup> {
+        let Some(field) = self.field.as_ref() else { return Vec::new() };
+        let text = crate::text::normalize(&field.value);
+        sentence_groups(&text, &self.suggestions, |suggestion| self.cards.is_dismissed(&suggestion.id))
+    }
+
+    /// The overlay frame, the pink rectangles of `group`'s sentence (one per
+    /// visual line, asked the same way as the underlines) and the current
+    /// underlines, all in the overlay window's own coordinates.
+    fn sentence_overlay(&self, group: &SentenceGroup) -> Option<(Rect, Vec<overlay::Highlight>, Vec<overlay::Line>)> {
+        let field = self.field.as_ref()?;
+        let window = geometry::geometry(field)?.visible?;
+        let (start, end) = PositionMap::new(&field.value).raw_range(group.start, group.end)?;
+        let offset = field.slice.unwrap_or(0);
+        let pieces = underlines::split_by_lines(
+            start + offset,
+            end + offset,
+            |index| geometry::line_for_index(field, index),
+            |line| geometry::range_for_line(field, line),
+        );
+        let highlights = pieces
+            .into_iter()
+            .take(underlines::MAX_REQUESTS)
+            .filter_map(|(from, to)| geometry::bounds_for_range(field, from, to - from))
+            .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
+            .map(|rect| overlay::Highlight { rect: underlines::in_window(window, rect) })
+            .collect();
+        let lines = self
+            .layout
+            .lines
+            .iter()
+            .map(|line| overlay::Line { rect: underlines::in_window(window, line.rect), tone: line.tone })
+            .collect();
+        Some((underlines::to_appkit(window, geometry::main_screen_height()), highlights, lines))
+    }
+
+    fn close_card(&mut self) {
+        for effect in self.cards.closed() {
+            let _ = effect;
+        }
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            windows::hide_card(&app);
+            let _ = app.emit_to("card", "card-hide", ());
+        });
+        // Redraw the plain underlines without the sentence highlight.
+        self.measure();
+    }
+
+    fn close_card_state(&mut self) {
+        let effects = match self.hover.open_token() {
+            Some(_) => vec![HoverEffect::CloseCard],
+            None => Vec::new(),
+        };
+        self.apply_hover(&effects);
+        let _ = self.cards.text_changed();
+        self.hide_compact();
+    }
+
+    fn hide_compact(&mut self) {
+        if !self.compact_open {
+            return;
+        }
+        self.compact_open = false;
+        for effect in self.cards.compact_closed() {
+            let _ = effect;
+        }
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            windows::hide_panel(&app);
+            let _ = app.emit_to("panel", "compact-hide", ());
+        });
+    }
+
+    fn card_intent(&mut self, intent: CardIntent) {
+        let now = Instant::now();
+        match intent {
+            CardIntent::HoverEnter => {
+                { let fx = self.hover.pointer_entered_card(); self.apply_hover(&fx); }
+            }
+            CardIntent::HoverLeave => {
+                { let fx = self.hover.pointer_left_card(now); self.apply_hover(&fx); }
+            }
+            CardIntent::Escape => {
+                { let fx = self.hover.escaped(); self.apply_hover(&fx); }
+                self.close_card();
+            }
+            CardIntent::Accept { token, replacement } => {
+                let _ = replacement;
+                self.accept_card(token as usize);
+            }
+            CardIntent::Dismiss { token } => {
+                self.dismiss_card(token as usize);
+            }
+            CardIntent::CopyFix { token } => {
+                self.copy_fix(token as usize);
+            }
+            CardIntent::Preview { token } => {
+                self.preview_sentence(token as usize);
+            }
+            CardIntent::SeeMore { token } => self.open_compact(token),
+            CardIntent::BadgeDrag { dx, dy } => {
+                windows::note_badge_drag(&self.app, dx, dy);
+            }
+        }
+    }
+
+    /// The learner clicked the corrected sentence (card) or Accept
+    /// (compact): writes the sentence fix back into the field (design 3.5),
+    /// records it as assisted, and moves the state with the edit.
+    fn accept_card(&mut self, index: usize) {
+        let Some(field) = self.field.clone() else {
+            self.close_card();
+            return;
+        };
+        let pending = accept::request_for(&field.value, &self.suggestions, index, |suggestion| {
+            self.cards.is_dismissed(&suggestion.id)
+        });
+        let Some(pending) = pending else {
+            self.close_card();
+            return;
+        };
+        let Some(platform) =
+            self.app.try_state::<AppState>().map(|state| state.platform.clone()) else {
+                self.close_card();
+                return;
+            };
+        let program = self.front.as_ref().map(|front| front.identity.name.clone()).unwrap_or_default();
+        match accept::apply(platform.as_ref(), &field, &pending) {
+            accept::Applied::Written { text, replacements, .. } => {
+                log::info!("[gloss] as-you-type: accepted fix written into the field");
+                crate::writing::record_assisted(&self.app, &replacements, &program);
+                let before = crate::text::normalize(&field.value);
+                let after = crate::text::normalize(&text);
+                self.suggestions =
+                    after_edit::shift_after_write(&before, &after, &self.suggestions, &pending.indices);
+                if let Some(current) = self.field.as_mut() {
+                    current.value = text.clone();
+                }
+                *lock(&LAST_FIELD) = self.field.clone();
+                self.marks = marks_for(&text, &self.suggestions);
+                self.refresh_after_edit();
+            }
+            accept::Applied::Refused(refusal) => {
+                log::info!("[gloss] as-you-type: accepted fix refused ({refusal:?})");
+                // Only an app that took neither the Accessibility write nor
+                // the clipboard paste gets the notice with Copy fix; a stale
+                // or unverified write is answered by the next check instead.
+                if matches!(refusal, Refusal::AppRefused) {
+                    self.show_refusal(index);
+                } else {
+                    self.close_card();
+                }
+            }
+        }
+    }
+
+    /// The learner dismissed a suggestion: it leaves the badge, the lines
+    /// and the card, and never comes back for the same sentence.
+    fn dismiss_card(&mut self, index: usize) {
+        if let Some(suggestion) = self.suggestions.get(index).cloned() {
+            let id = suggestion.id.clone();
+            for effect in self.cards.dismissed(&id) {
+                let _ = effect;
+            }
+            if let Some(field) = self.field.as_ref() {
+                let text = crate::text::normalize(&field.value);
+                self.dismissals.dismiss(&text, &suggestion);
+            }
+            log::info!("[gloss] as-you-type: card dismissed fix {index}");
+        }
+        { let fx = self.hover.escaped(); self.apply_hover(&fx); }
+        self.refresh_after_edit();
+    }
+
+    /// Copies the corrected sentence to the clipboard after a refused
+    /// write ("Copy fix"). The text stays for pasting; nothing is changed.
+    fn copy_fix(&mut self, index: usize) {
+        let Some(field) = self.field.clone() else { return };
+        let pending = accept::request_for(&field.value, &self.suggestions, index, |suggestion| {
+            self.cards.is_dismissed(&suggestion.id)
+        });
+        let Some(pending) = pending else { return };
+        let Some(state) = self.app.try_state::<AppState>() else { return };
+        let copied = state
+            .platform
+            .clipboard()
+            .map(|mut board| board.write_text(&pending.corrected, false))
+            .unwrap_or(false);
+        log::info!("[gloss] as-you-type: copy fix {}", if copied { "copied" } else { "failed" });
+    }
+
+    /// The compact window shows another sentence: the pink highlight follows
+    /// it in the field, as in the Windows reference.
+    fn preview_sentence(&mut self, index: usize) {
+        let groups = self.sentence_groups();
+        let Some(group) = groups.iter().find(|group| group.fixes.contains(&index)) else { return };
+        let highlight = self.sentence_overlay(group);
+        let _ = self.app.run_on_main_thread(move || {
+            if let Some((frame, highlights, lines)) = highlight {
+                overlay::show_with_highlights(frame, &highlights, &lines);
+            }
+        });
+    }
+
+    /// After an accept or a dismiss: the line is gone, the badge count
+    /// drops, and the highlight moves to the next sentence.
+    fn refresh_after_edit(&mut self) {
+        if let Some(field) = self.field.as_ref() {
+            let text = crate::text::normalize(&field.value);
+            let kept = std::mem::take(&mut self.suggestions);
+            self.suggestions = self.dismissals.keep(&text, kept);
+            self.marks = marks_for(&field.value, &self.suggestions);
+        } else {
+            self.marks.clear();
+            self.suggestions.clear();
+        }
+        let underlined = self.level() == Some(Level::A) && !self.marks.is_empty();
+        let actions = self.lines.counted(underlined);
+        self.apply(actions);
+        self.close_card();
+        // The highlight moves to the next sentence left, as after Accept in
+        // the Windows reference; with nothing left the plain lines stay.
+        let next = self.sentence_groups().into_iter().next().and_then(|group| group.fixes.into_iter().next());
+        if let Some(index) = next {
+            self.preview_sentence(index);
+        }
+        if self.compact_open {
+            self.refresh_compact(None);
+        }
+    }
+
+    /// Re-renders the open compact window: new count, new index, and the
+    /// refusal notice with Copy fix when a write was refused.
+    fn refresh_compact(&mut self, failed: Option<String>) {
+        let groups = self.sentence_groups();
+        let token = self.field.as_ref().map(|field| field.token).unwrap_or(0);
+        let view = compact_json(&self.suggestions, &groups, 0, token, failed.as_deref());
+        let _ = self.app.emit_to("panel", "compact-view", view);
+    }
+
+    /// The app refused the write through both routes: the compact window
+    /// says so and offers Copy fix, as in the Windows reference.
+    fn show_refusal(&mut self, index: usize) {
+        if !self.compact_open {
+            self.open_compact(0);
+        }
+        let failed = self.suggestions.get(index).map(|suggestion| suggestion.id.clone());
+        self.refresh_compact(failed);
+        self.preview_sentence(index);
+    }
+
+    fn open_compact(&mut self, _token: u64) {
+        let Some(field_frame) = badge_frame() else { return };
+        // The compact window opens over the round badge itself, not over the
+        // whole field, and keeps off the line the caret is on.
+        let badge = windows::badge_dot_rect(&self.app).unwrap_or(field_frame);
+        let visible = self.field.as_ref().and_then(geometry::geometry).and_then(|current| current.visible);
+        let caret = self
+            .field
+            .as_ref()
+            .and_then(|field| {
+                let index = field.selection.map(|(location, length)| location + length)?;
+                let line = geometry::line_for_index(field, index)?;
+                let (start, length) = geometry::range_for_line(field, line)?;
+                geometry::bounds_for_range(field, start, length.max(1))
+            })
+            .and_then(|line| caret_zone(line, visible))
+            .or_else(|| visible.map(|rect| Rect { height: 20.0, ..rect }))
+            .map(|rect| (rect.x, rect.y, rect.width, rect.height))
+            .unwrap_or(badge);
+        let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
+        let groups = self.sentence_groups();
+        for effect in self.cards.compact_opened(groups.len()) {
+            let _ = effect;
+        }
+        let token = self.field.as_ref().map(|field| field.token).unwrap_or(0);
+        let view = compact_json(&self.suggestions, &groups, 0, token, None);
+        self.compact_open = true;
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            windows::show_compact(&app, &view, badge, caret, (screen.x, screen.y, screen.width, screen.height));
+        });
+    }
+
     /// The caret moved: lines are measured again only when the text on
     /// screen changed with it. No Accessibility call without marks.
     fn caret_moved(&mut self, now: Instant) {
+        { let fx = self.hover.caret_moved(); self.apply_hover(&fx); }
+        self.close_card_state();
         if !self.lines.wants_scroll() {
             return;
         }
@@ -467,10 +974,17 @@ impl Reader {
         for action in actions {
             self.run_action(action);
         }
+        // The local check answered after the model pause: changed sentences
+        // go to the same AI proofread the panel uses.
+        let model = lock(&MODEL).after_local_check(token, &raw_text, Instant::now());
+        if let Some(sentences) = model {
+            self.run_action(Action::CheckModel { token, sentences });
+        }
         if self.field.as_ref().map(|field| field.token) != Some(token) {
             return;
         }
         self.marks = marks_for(&raw_text, &suggestions);
+        self.suggestions = suggestions;
         let underlined = self.level() == Some(Level::A) && !self.marks.is_empty();
         let actions = self.lines.counted(underlined);
         self.apply(actions);
@@ -538,6 +1052,7 @@ impl Reader {
             rects
         });
         self.judge_answers(&layout);
+        self.layout = layout.clone();
         let lines: Vec<overlay::Line> = match current.visible {
             Some(window) if self.level() == Some(Level::A) => layout
                 .lines
@@ -625,7 +1140,112 @@ impl Reader {
             }
             Action::Arm(_) => log::debug!("[gloss] as-you-type: check armed"),
             Action::CheckLocally => self.check_locally(),
+            Action::CheckModel { token, sentences } => self.dispatch_model_check(token, &sentences),
         }
+    }
+
+    /// Sends only the changed sentences to the same AI proofread the panel
+    /// uses, then merges the answers into the marks. Never the whole
+    /// document: `sentences` is already bounded by `ai_schedule`. Skipped
+    /// while the panel is open (its own path covers AI) and whenever the
+    /// text moved on meanwhile.
+    fn dispatch_model_check(&self, token: u64, sentences: &[ai_schedule::Sentence]) {
+        let Some(raw) = with_watcher(|watcher| {
+            watcher.field.as_ref().filter(|field| field.token == token).map(|field| field.value.clone())
+        }) else {
+            return;
+        };
+        let slices: Vec<(String, usize)> = sentences
+            .iter()
+            .filter_map(|sentence| raw.get(sentence.start..sentence.end).map(|slice| (slice.to_owned(), sentence.start)))
+            .collect();
+        if slices.is_empty() {
+            return;
+        }
+        let app = self.app.clone();
+        std::thread::spawn(move || {
+            let Some(state) = app.try_state::<AppState>() else { return };
+            if !state.settings().check_as_you_type {
+                return;
+            }
+            if windows::panel_visible(&app) {
+                return;
+            }
+            let unchanged = with_watcher(|watcher| {
+                watcher.field.as_ref().is_some_and(|field| field.token == token && field.value == raw)
+            });
+            if !unchanged {
+                return;
+            }
+            let full_map = PositionMap::new(&raw);
+            let mut merged: Vec<Suggestion> = Vec::new();
+            for (slice, byte_start) in &slices {
+                let slice_map = PositionMap::new(slice);
+                let normalized = slice_map.normalized().to_owned();
+                if normalized.trim().is_empty() {
+                    continue;
+                }
+                let response =
+                    match tauri::async_runtime::block_on(crate::check::proofread_with_recovery(&state, &normalized)) {
+                        Ok(response) => response,
+                        Err(error) => {
+                            log::info!("[gloss] as-you-type: model proofread unavailable ({error:?})");
+                            continue;
+                        }
+                    };
+                let raw_base = raw.get(..*byte_start).map(crate::text::utf16_len).unwrap_or(0);
+                let Some(norm_base) = full_map.to_normalized(raw_base) else { continue };
+                for mut suggestion in response.suggestions {
+                    let (raw_start, raw_end) = match slice_map.raw_range(suggestion.start, suggestion.end) {
+                        Some(range) => range,
+                        None => continue,
+                    };
+                    let (norm_start, norm_end) = match (
+                        full_map.to_normalized(raw_base + raw_start),
+                        full_map.to_normalized(raw_base + raw_end),
+                    ) {
+                        (Some(start), Some(end)) if start >= norm_base && end >= start => (start, end),
+                        _ => continue,
+                    };
+                    suggestion.start = norm_start;
+                    suggestion.end = norm_end;
+                    merged.push(suggestion);
+                }
+            }
+            if merged.is_empty() {
+                return;
+            }
+            send(Event::ModelAnswer { token, text: raw.clone(), suggestions: merged });
+        });
+    }
+
+    /// Merges model suggestions into the current marks: new ids are added,
+    /// the badge count grows, and the card can show them. Stale answers for
+    /// older text are dropped, like local ones.
+    fn model_answered(&mut self, token: u64, raw: &str, suggestions: Vec<Suggestion>) {
+        let current = with_watcher(|watcher| {
+            watcher.field.as_ref().is_some_and(|field| field.token == token && field.value == raw)
+        });
+        if !current || self.field.as_ref().map(|field| field.token) != Some(token) {
+            return;
+        }
+        let mut merged = std::mem::take(&mut self.suggestions);
+        for suggestion in suggestions {
+            if !merged.iter().any(|known| known.id == suggestion.id) {
+                merged.push(suggestion);
+            }
+        }
+        merged.sort_by_key(|suggestion| (suggestion.start, suggestion.end));
+        let total = merged.len();
+        self.suggestions = merged;
+        self.marks = marks_for(raw, &self.suggestions);
+        let actions = with_watcher(|watcher| answer_field(watcher, token, raw, total));
+        for action in actions {
+            self.run_action(action);
+        }
+        let underlined = self.level() == Some(Level::A) && !self.marks.is_empty();
+        let actions = self.lines.counted(underlined);
+        self.apply(actions);
     }
 
     /// The badge goes to the corner of the visible part of the field.
@@ -667,6 +1287,8 @@ impl Reader {
     }
 
     fn clear_current_field(&mut self) {
+        { let fx = self.hover.escaped(); self.apply_hover(&fx); }
+        self.close_card_state();
         if let Some(state) = self.app.try_state::<AppState>() {
             *lock(&state.local_field_check) = None;
         }
@@ -898,7 +1520,7 @@ pub fn simulate_typing(_app: &AppHandle, text: &str) {
     }
 }
 
-/// The learner clicked the badge: open the panel with the current field.
+/// The learner clicked the badge: open the compact window with the current fixes.
 pub fn badge_click(app: &AppHandle) {
     let Some(field) = last_field() else { return };
     // Part of a long text cannot be corrected through the whole-field panel.
@@ -907,7 +1529,55 @@ pub fn badge_click(app: &AppHandle) {
         return;
     }
     windows::hide_badge(app);
-    crate::check::open_field(app, field);
+    if !send(Event::CardIntent(CardIntent::SeeMore { token: field.token })) {
+        crate::check::open_field(app, field);
+    }
+}
+
+/// Card intents from the card/compact webviews (Tauri commands).
+pub fn card_hover_enter() {
+    send(Event::CardIntent(CardIntent::HoverEnter));
+}
+
+/// The pointer left the card window.
+pub fn card_hover_leave() {
+    send(Event::CardIntent(CardIntent::HoverLeave));
+}
+
+/// Escape was pressed in the card window.
+pub fn card_escape() {
+    send(Event::CardIntent(CardIntent::Escape));
+}
+
+/// The learner accepted the suggestion shown for `token`.
+pub fn card_accept(token: u64, replacement: Option<String>) {
+    send(Event::CardIntent(CardIntent::Accept { token, replacement }));
+}
+
+/// The learner dismissed the suggestion shown for `token`.
+pub fn card_dismiss(token: u64) {
+    send(Event::CardIntent(CardIntent::Dismiss { token }));
+}
+
+/// The learner asked for the full list behind the card.
+pub fn card_see_more(token: u64) {
+    send(Event::CardIntent(CardIntent::SeeMore { token }));
+}
+
+/// The learner asked for the corrected sentence on the clipboard after a
+/// refused write ("Copy fix" in the compact window).
+pub fn card_copy_fix(token: u64) {
+    send(Event::CardIntent(CardIntent::CopyFix { token }));
+}
+
+/// The compact window shows another sentence: move the highlight there.
+pub fn compact_preview(token: u64) {
+    send(Event::CardIntent(CardIntent::Preview { token }));
+}
+
+/// The badge was dragged by (`dx`, `dy`) points.
+pub fn badge_drag(dx: f64, dy: f64) {
+    send(Event::CardIntent(CardIntent::BadgeDrag { dx, dy }));
 }
 
 pub fn last_field() -> Option<TextField> {
@@ -1028,6 +1698,122 @@ mod tests {
         assert!(update_focus(&mut watcher, field(), t0 + Duration::from_secs(2)).is_empty());
         assert_eq!(watcher.badge_text().as_deref(), Some("1"));
         assert_eq!(watcher.take_due(t0 + Duration::from_secs(5)), None);
+    }
+
+    #[test]
+    fn card_target_resolves_a_fix_index_to_its_word_rect() {
+        let layout = underlines::Layout {
+            lines: vec![
+                crate::auto_check::underlines::Line { fix: 0, tone: Tone::Error, rect: Rect { x: 10.0, y: 20.0, width: 30.0, height: 2.0 } },
+                crate::auto_check::underlines::Line { fix: 1, tone: Tone::Style, rect: Rect { x: 50.0, y: 20.0, width: 30.0, height: 2.0 } },
+            ],
+            bounds: None,
+            rejected: 0,
+        };
+        let suggestions = vec![
+            suggestion(0, 2, SuggestionCategory::Error),
+            suggestion(3, 5, SuggestionCategory::Style),
+        ];
+        let (index, rect) = card_target(&layout, &suggestions, 1).expect("second fix resolves");
+        assert_eq!(index, 1);
+        assert_eq!(rect.x, 50.0);
+        assert_eq!(card_target(&layout, &suggestions, 9), None, "unknown token opens nothing");
+        assert_eq!(card_target(&Layout::default(), &suggestions, 0), None, "no layout opens nothing");
+    }
+
+    #[test]
+    fn card_and_compact_models_carry_token_and_text() {
+        let made = suggestion(0, 2, SuggestionCategory::Error);
+        let view: serde_json::Value = serde_json::from_str(&card_json(&made, 4, None)).expect("card model is JSON");
+        assert_eq!(view["token"], 4);
+        assert_eq!(view["suggestion"]["original"], made.original.as_str());
+        assert!(view["suggestion"].get("sentenceParts").is_none(), "no sentence, no sentence layout");
+    }
+
+    fn fix_at(text: &str, original: &str, replacement: &str, source: &str) -> Suggestion {
+        let byte = text.find(original).expect("fragment in the test text");
+        let start = crate::text::utf16_len(&text[..byte]);
+        Suggestion {
+            id: original.into(),
+            source: source.into(),
+            category: SuggestionCategory::Error,
+            start,
+            end: start + crate::text::utf16_len(original),
+            original: original.into(),
+            replacement: replacement.into(),
+            reason: "Correct the sentence".into(),
+            meaning_change: false,
+            meaning: None,
+            ipa: None,
+        }
+    }
+
+    #[test]
+    fn the_caret_zone_spans_the_field_on_the_caret_line() {
+        let field = Rect { x: 100.0, y: 200.0, width: 600.0, height: 400.0 };
+        let line = Rect { x: 140.0, y: 260.0, width: 80.0, height: 15.0 };
+        assert_eq!(caret_zone(line, Some(field)), Some(Rect { x: 100.0, y: 260.0, width: 600.0, height: 15.0 }));
+        assert_eq!(caret_zone(line, None), Some(line));
+        assert_eq!(caret_zone(Rect { height: 0.0, ..line }, Some(field)), None, "no answer, no zone");
+    }
+
+    #[test]
+    fn the_card_shows_the_whole_sentence_of_the_hovered_word() {
+        let text = "She go to work yesterday and buyed a apple. Their is many reasons.";
+        let suggestions = vec![
+            fix_at(text, "go", "went", "local"),
+            fix_at(text, "buyed a", "bought an", "local"),
+            fix_at(text, "Their is", "There are", "ai"),
+        ];
+        let groups = sentence_groups(text, &suggestions, |_| false);
+        let group = groups.iter().find(|group| group.fixes.contains(&0));
+        let view: serde_json::Value =
+            serde_json::from_str(&card_json(&suggestions[0], 0, group)).expect("card model is JSON");
+        let card = &view["suggestion"];
+        assert_eq!(card["sentenceCorrected"], "She went to work yesterday and bought an apple.");
+        assert_eq!(card["sentenceGroup"]["fixes"], serde_json::json!([0, 1]));
+        let kinds: Vec<&str> = card["sentenceParts"]
+            .as_array()
+            .expect("parts")
+            .iter()
+            .map(|part| part["kind"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(kinds, ["same", "removed", "inserted", "same", "removed", "inserted", "same"]);
+    }
+
+    #[test]
+    fn the_compact_window_steps_through_sentences_and_lists_every_fix() {
+        let text = "She go to work yesterday and buyed a apple. Their is many reasons.";
+        let suggestions = vec![
+            fix_at(text, "Their is", "There are", "ai"),
+            fix_at(text, "go", "went", "local"),
+            fix_at(text, "buyed a", "bought an", "local"),
+        ];
+        let groups = sentence_groups(text, &suggestions, |_| false);
+        let full: serde_json::Value =
+            serde_json::from_str(&compact_json(&suggestions, &groups, 9, 7, Some("go"))).expect("compact model is JSON");
+        assert_eq!(full["token"], 7);
+        assert_eq!(full["total"], 2, "one item per sentence");
+        assert_eq!(full["index"], 1, "an index past the end stays on the last item");
+        assert_eq!(full["items"][0]["token"], 1, "the first fix of the sentence in text order");
+        assert_eq!(full["items"][1]["sentenceCorrected"], "There are many reasons.");
+        let tabs: Vec<(&str, &str)> = full["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| (row["original"].as_str().unwrap_or(""), row["tab"].as_str().unwrap_or("")))
+            .collect();
+        assert_eq!(tabs, [("go", "checks"), ("buyed a", "checks"), ("Their is", "ai")]);
+        assert_eq!(full["failed"], "go", "the refused suggestion carries the Copy fix notice");
+    }
+
+    #[test]
+    fn hover_close_effects_also_close_the_card_view() {
+        let mut hover = super::super::hover::Hover::default();
+        let start = Instant::now();
+        hover.pointer_moved(Some(3), start);
+        assert_eq!(hover.poll(start + super::super::hover::OPEN_DELAY), Some(super::super::hover::Effect::OpenCard(3)));
+        assert_eq!(hover.open_token(), Some(3));
     }
 
     #[test]

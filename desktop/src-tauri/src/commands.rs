@@ -278,6 +278,81 @@ pub fn badge_click(app: AppHandle) {
     crate::auto_check::runtime::badge_click(&app);
 }
 
+/// The learner accepted the card suggestion for `token`: the sentence fix
+/// is written back into the focused field.
+#[tauri::command]
+pub fn card_accept(token: u64, replacement: Option<String>) {
+    crate::auto_check::runtime::card_accept(token, replacement);
+}
+
+/// The learner dismissed the card suggestion for `token`.
+#[tauri::command]
+pub fn card_dismiss(token: u64) {
+    crate::auto_check::runtime::card_dismiss(token);
+}
+
+/// The learner asked for the full suggestion list behind the card.
+#[tauri::command]
+pub fn card_see_more(token: u64) {
+    crate::auto_check::runtime::card_see_more(token);
+}
+
+/// The learner asked for the corrected sentence on the clipboard after a
+/// refused write ("Copy fix" in the compact window).
+#[tauri::command]
+pub fn card_copy_fix(token: u64) {
+    crate::auto_check::runtime::card_copy_fix(token);
+}
+
+/// The compact window shows another sentence: move the highlight there.
+#[tauri::command]
+pub fn compact_preview(token: u64) {
+    crate::auto_check::runtime::compact_preview(token);
+}
+
+/// The pointer entered the card window: keep it open.
+#[tauri::command]
+pub fn card_hover_enter() {
+    crate::auto_check::runtime::card_hover_enter();
+}
+
+/// The pointer left the card window: start the close grace period.
+#[tauri::command]
+pub fn card_hover_leave() {
+    crate::auto_check::runtime::card_hover_leave();
+}
+
+/// Escape was pressed in the card window.
+#[tauri::command]
+pub fn card_escape() {
+    crate::auto_check::runtime::card_escape();
+}
+
+/// The badge was dragged by (`dx`, `dy`) points.
+#[tauri::command]
+pub fn badge_drag(dx: f64, dy: f64) {
+    crate::auto_check::runtime::badge_drag(dx, dy);
+}
+
+/// The gray badge hover label was shown or hidden: grow the window so the
+/// label fits, then shrink it back (position never changes).
+#[tauri::command]
+pub fn badge_tip(app: AppHandle, show: bool) {
+    crate::windows::set_badge_tip(&app, show);
+}
+
+/// The card page measured its content: fit the card window to it.
+#[tauri::command]
+pub fn card_fit(app: AppHandle, height: f64) {
+    crate::windows::fit_card(&app, height);
+}
+
+/// The compact window (or the full list it grew into) measured its content.
+#[tauri::command]
+pub fn compact_fit(app: AppHandle, height: f64) {
+    crate::windows::fit_compact(&app, height);
+}
+
 /// Records whether the dictation key is the right Option monitor; the
 /// settings window shows a live line while it is held.
 #[tauri::command]

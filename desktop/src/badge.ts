@@ -11,6 +11,7 @@ import {
   BADGE_MARK_FILL,
   BADGE_MARK_FILL_UNAVAILABLE,
   NO_TEXT_LABEL,
+  badgeDragDelta,
   badgeState,
   renderBadge,
 } from "../../src/shared/suggestions/ui/badge";
@@ -18,6 +19,51 @@ import {
 const OPEN_TITLE = "Open gloss writing suggestions";
 const badge = byId<HTMLButtonElement>("badge");
 let unavailable = false;
+
+// The system tooltip does not show while another app is frontmost, so the
+// gray badge draws its own "No text available" hover label inside the panel.
+const tip = document.createElement("span");
+tip.className = "badge-tip";
+tip.hidden = true;
+tip.textContent = NO_TEXT_LABEL;
+badge.append(tip);
+
+badge.addEventListener("mouseenter", () => {
+  if (unavailable) {
+    tip.hidden = false;
+    void invoke("badge_tip", { show: true }).catch(() => undefined);
+  }
+});
+
+badge.addEventListener("mouseleave", () => {
+  if (!tip.hidden) {
+    tip.hidden = true;
+    void invoke("badge_tip", { show: false }).catch(() => undefined);
+  } else {
+    tip.hidden = true;
+  }
+});
+
+// Badge drag: the learner can drag the badge around the field. The Rust
+// side remembers the offset per app (see badge_offset_key in windows.rs).
+let dragStart: { x: number; y: number } | null = null;
+let suppressClickAfterDrag = false;
+
+badge.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  dragStart = { x: event.screenX, y: event.screenY };
+  badge.setPointerCapture(event.pointerId);
+});
+
+badge.addEventListener("pointerup", (event) => {
+  if (!dragStart) return;
+  const delta = badgeDragDelta(dragStart, { x: event.screenX, y: event.screenY });
+  dragStart = null;
+  if (delta) {
+    void invoke("badge_drag", { dx: delta.dx, dy: delta.dy }).catch(() => undefined);
+    suppressClickAfterDrag = true;
+  }
+});
 
 function brandMark(fill: string): string {
   return `<svg class="brand-mark" viewBox="0 0 60.5441 87.04" width="14" height="20" aria-hidden="true" focusable="false">`
@@ -63,6 +109,10 @@ function renderUnavailable() {
 }
 
 badge.addEventListener("click", () => {
+  if (suppressClickAfterDrag) {
+    suppressClickAfterDrag = false;
+    return;
+  }
   if (unavailable) return;
   void invoke("badge_click").catch(() => undefined);
 });

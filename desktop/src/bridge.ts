@@ -23,6 +23,12 @@ export function listen<T>(event: string, handler: (payload: T) => void): Promise
   return tauri().event.listen<T>(event, (event) => handler(event.payload));
 }
 
+// Rust sends some view models as JSON text (`emit_to(.., json_string)`), so
+// the event payload is a string; others arrive already parsed.
+export function payloadOf<T>(payload: T | string): T {
+  return typeof payload === "string" ? (JSON.parse(payload) as T) : payload;
+}
+
 // Commands reject with a learner-safe sentence; anything else gets a fixed one.
 export function errorMessage(error: unknown): string {
   return typeof error === "string" && error ? error : "Something went wrong. Please try again.";

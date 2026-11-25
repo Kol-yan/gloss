@@ -44,7 +44,7 @@ pub const DEFAULT_DISABLED_PROGRAMS: &[&str] = &[];
 /// How long "Turn off in <app> for 1 hour" lasts, in seconds.
 pub const SNOOZE_SECONDS: u64 = 3600;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     /// Current embedded engine origin. The live value is stored in app data;
@@ -68,6 +68,10 @@ pub struct Settings {
     /// dropped when settings load or save.
     #[serde(default)]
     pub disabled_until: HashMap<String, u64>,
+    /// Display name to badge drag offset in points: the badge can be dragged
+    /// to points around the field and the place is remembered per app.
+    #[serde(default)]
+    pub badge_offsets: HashMap<String, [f64; 2]>,
 }
 
 fn default_true() -> bool {
@@ -104,6 +108,7 @@ impl Default for Settings {
             check_as_you_type: true,
             disabled_programs: default_disabled_programs(),
             disabled_until: Default::default(),
+            badge_offsets: Default::default(),
         }
     }
 }
@@ -382,6 +387,7 @@ mod tests {
             check_as_you_type: true,
             disabled_programs: vec!["Notes".into()],
             disabled_until: Default::default(),
+            badge_offsets: Default::default(),
         };
         store.save(&custom).unwrap();
         let persisted = store.load();

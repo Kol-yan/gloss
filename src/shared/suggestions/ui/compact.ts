@@ -1,0 +1,126 @@
+// The compact window: one suggestion, category line, Accept/Dismiss,
+// previous/next arrows and Show more. Hosts (the extension rail, the Mac
+// compact window) only place the rendered view; the index math lives in the
+// shared view model so both hosts step through rows the same way.
+
+export const COULD_NOT_CHANGE = "Couldn't change the text here";
+export const COPY_FIX = "Copy fix";
+
+export const COMPACT_CSS = [
+  ".compact { display: flex; flex-direction: column; gap: 10px; width: min(300px, calc(100vw - 16px)); padding: 12px 14px; }",
+  ".compact .chead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }",
+  ".compact .ctitlerow { display: flex; align-items: center; gap: 8px; }",
+  ".compact .ctitle { font-size: 14px; font-weight: 700; }",
+  ".compact .ccount { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: #e4e0d8; color: #51656e; font-size: 12px; font-weight: 700; }",
+  ".compact .ctitlerow .lnk { margin-left: auto; }",
+  ".compact .cicons { display: flex; align-items: center; gap: 4px; }",
+  ".compact .cnav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }",
+  ".compact .caccept { flex: 1; border: 1px solid #0a665f; border-radius: 999px; padding: 6px 12px; color: #fff; background: #0a665f; font-weight: 650; }",
+  ".compact .cnavbtn { border: 0; background: none; font-size: 18px; padding: 2px 8px; color: #0a665f; }",
+  ".compact .cnotice { margin: 0; color: #a03a26; font-size: 12px; font-weight: 600; }",
+  ".compact .ccopy { align-self: flex-start; border: 1px solid #0a665f; border-radius: 999px; padding: 4px 12px; color: #0a665f; background: transparent; font-size: 12px; font-weight: 650; }",
+  ".compact .ccopy:disabled { color: #51656e; border-color: #c9c3b8; }",
+  ".lnk { flex: none; padding: 0; border: 0; background: none; color: #0a665f; font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }",
+  ".empty { margin: 12px 0; color: #51656e; text-align: center; font-size: 13px; }",
+].join("\n");
+
+export type CompactHandlers = {
+  onApply?: (id: string) => void;
+  onDismiss?: (id: string) => void;
+  onShowMore?: () => void;
+  onClose?: () => void;
+  onPreview?: (id: string) => void;
+  onCopyFix?: (id: string) => void;
+  renderLine?: (item: { id: string }, host: Element) => void;
+};
+
+export type CompactModel = {
+  items: Array<{ id: string }>;
+  index: number;
+  emptyText?: string;
+  failedId?: string;
+};
+
+function el(tag: string, className?: string, text?: string): Element {
+  const node = globalThis.document.createElement(tag);
+  if (className) node.setAttribute("class", className);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function button(className: string, text: string, label: string, onClick: () => void): Element {
+  const node = el("button", className, text);
+  node.setAttribute("type", "button");
+  node.setAttribute("aria-label", label);
+  node.addEventListener("click", onClick);
+  return node;
+}
+
+/** Renders the compact window into `root`: title row with count, the
+ * current row (drawn by the host through `renderLine`), Accept/Dismiss and
+ * the previous/next arrows with wrap-around. */
+export function renderCompact(root: Element, model: CompactModel, handlers: CompactHandlers = {}): void {
+  root.replaceChildren();
+  root.classList.add("compact");
+  const items = Array.isArray(model.items) ? model.items : [];
+  const titleRow = el("div", "ctitlerow");
+  titleRow.append(el("span", "ctitle", "Review suggestions"));
+  if (items.length) {
+    const count = el("span", "ccount", String(items.length));
+    count.setAttribute("aria-label", `${items.length} suggestions`);
+    titleRow.append(count);
+  }
+  const more = el("button", "lnk", "Show more");
+  more.setAttribute("type", "button");
+  more.addEventListener("click", () => handlers.onShowMore?.());
+  titleRow.append(more);
+  root.append(titleRow);
+  if (!items.length) {
+    root.append(el("p", "empty", model.emptyText || "No suggestions."));
+    return;
+  }
+  const index = Math.max(0, Math.min(model.index, items.length - 1));
+  const current = items[index];
+  const slot = el("div", "crow");
+  slot.setAttribute("role", "listitem");
+  slot.setAttribute("data-id", current.id);
+  handlers.renderLine?.(current, slot);
+  root.append(slot);
+  handlers.onPreview?.(current.id);
+  if (model.failedId !== undefined && current.id === model.failedId) {
+    const notice = el("p", "cnotice", COULD_NOT_CHANGE);
+    notice.setAttribute("role", "status");
+    root.append(notice);
+    const copy = el("button", "ccopy", COPY_FIX);
+    copy.setAttribute("type", "button");
+    copy.setAttribute("aria-label", "Copy the corrected sentence");
+    copy.addEventListener("click", () => {
+      handlers.onCopyFix?.(current.id);
+      copy.textContent = "Copied";
+      (copy as HTMLButtonElement).disabled = true;
+    });
+    root.append(copy);
+  }
+  const nav = el("div", "cnav");
+  const prev = button("cnavbtn", "‹", "Previous suggestion", () => {
+    const next = (index + items.length - 1) % items.length;
+    renderCompact(root, { ...model, index: next }, handlers);
+  });
+  const accept = button("caccept", "Accept", `Accept suggestion ${index + 1} of ${items.length}`, () =>
+    handlers.onApply?.(current.id),
+  );
+  const dismiss = button("caccept", "Dismiss", `Dismiss suggestion ${index + 1} of ${items.length}`, () =>
+    handlers.onDismiss?.(current.id),
+  );
+  dismiss.setAttribute("style", "background:transparent;color:#0a665f;");
+  const next = button("cnavbtn", "›", "Next suggestion", () => {
+    const following = (index + 1) % items.length;
+    renderCompact(root, { ...model, index: following }, handlers);
+  });
+  if (items.length < 2) {
+    (prev as HTMLButtonElement).disabled = true;
+    (next as HTMLButtonElement).disabled = true;
+  }
+  nav.append(prev, accept, dismiss, next);
+  root.append(nav);
+}

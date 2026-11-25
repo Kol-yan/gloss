@@ -156,6 +156,28 @@ impl Platform for MacPlatform {
         unsafe { read_field(element) }
     }
 
+    /// Range write for one accepted sentence fix (design 3.5): the card
+    /// replaces only the shortest changed span, so neighbouring formatting
+    /// stays and undo reverts exactly this fix. Refuses sliced long-text
+    /// reads, like the whole-field path.
+    fn select_field_range(&self, field: &TextField, start: usize, length: usize) -> bool {
+        if field.slice.is_some() {
+            return false;
+        }
+        select_range(field.token, start, length)
+    }
+
+    fn replace_field_selection(&self, field: &TextField, text: &str) -> bool {
+        if field.slice.is_some() {
+            return false;
+        }
+        replace_selection(field.token, text)
+    }
+
+    fn reread_text_field(&self, field: &TextField) -> Option<(String, Option<(usize, usize)>)> {
+        reread_field(field.token)
+    }
+
     fn write_field_text(&self, field: &TextField, text: &str) -> bool {
         if !field.editable {
             return false;
@@ -508,6 +530,49 @@ unsafe fn write_field(field: &TextField, text: &str) -> bool {
             return true;
         }
         false
+    }
+}
+
+/// Selects `[start, start + length)` (UTF-16 units) of the retained field
+/// element, so one sentence fix replaces only its own span. True when the
+/// app took the range; the caller reads the selection back to be sure.
+pub fn select_range(token: u64, start: usize, length: usize) -> bool {
+    let Some(element) = element_for(token) else { return false };
+    let range = CFRange { location: start as isize, length: length as isize };
+    // SAFETY: the element is retained here; the range value outlives the call.
+    unsafe {
+        let Some(value) = ax_range_value(range) else { return false };
+        element.set_attribute_value(&CFString::from_static_str("AXSelectedTextRange"), value.as_ref())
+            == AXError::Success
+    }
+}
+
+/// Replaces the current selection of the retained field element with `text`.
+/// True when the app reported success; the caller reads the text back.
+pub fn replace_selection(token: u64, text: &str) -> bool {
+    let Some(element) = element_for(token) else { return false };
+    let string = CFString::from_str(text);
+    // SAFETY: the element is retained here; the string outlives the call.
+    unsafe {
+        element.set_attribute_value(&CFString::from_static_str("AXSelectedText"), string.as_ref())
+            == AXError::Success
+    }
+}
+
+/// Reads the retained field element again: its text and selection now.
+pub fn reread_field(token: u64) -> Option<(String, Option<(usize, usize)>)> {
+    let element = element_for(token)?;
+    // SAFETY: attribute reads on a retained element.
+    unsafe {
+        let value = copy_attribute(&element, "AXValue")
+            .or_else(|| copy_attribute(&element, "AXStringValue"))
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|value| value.to_string())?;
+        let selection = copy_attribute(&element, "AXSelectedTextRange")
+            .and_then(|value| value.downcast::<AXValue>().ok())
+            .and_then(|value| ax_range(&value))
+            .map(|range| (range.location.max(0) as usize, range.length.max(0) as usize));
+        Some((value, selection))
     }
 }
 

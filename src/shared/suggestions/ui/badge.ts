@@ -39,6 +39,25 @@ export const BADGE_BRAND_MARK_PATH =
   "48.768 75.52C47.403 78.421 45.568 80.725 43.264 82.432C40.96 84.138 38.443 85.333 35.712 86.016C33.067 " +
   "86.698 30.421 87.04 27.776 87.04Z";
 
+// Module-local, so the default below never reads a re-bound `exports`.
+const DRAG_THRESHOLD = 4;
+
+/** Drag distance in points below which a press is a click, not a drag. */
+export const BADGE_DRAG_THRESHOLD = DRAG_THRESHOLD;
+
+/** The drag offset between press and release points, or null for a click.
+ * Returns whole points; a press that barely moves is a click, not a drag. */
+export function badgeDragDelta(
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+  threshold = DRAG_THRESHOLD,
+): { dx: number; dy: number } | null {
+  const dx = Math.round(end.x - start.x);
+  const dy = Math.round(end.y - start.y);
+  if (Math.abs(dx) < threshold && Math.abs(dy) < threshold) return null;
+  return { dx, dy };
+}
+
 export type BadgeElements = {
   widget: {
     classList: { add(name: string): void; remove(name: string): void };

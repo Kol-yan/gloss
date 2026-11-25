@@ -11,10 +11,11 @@ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{NSEvent, NSEventMask, NSWorkspace, NSWorkspaceDidActivateApplicationNotification};
 use objc2_foundation::NSNotification;
 
-/// Installed subscriptions; dropping them removes both.
+/// Installed subscriptions; dropping them removes all three.
 pub struct Subscriptions {
     activation: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     scroll: Option<Retained<AnyObject>>,
+    mouse: Option<Retained<AnyObject>>,
 }
 
 /// Calls `on_activate` when any app becomes frontmost and `on_scroll` for
@@ -34,7 +35,23 @@ pub fn subscribe(on_activate: impl Fn() + 'static, on_scroll: impl Fn() + 'stati
     };
     let scrolled = RcBlock::new(move |_event: NonNull<NSEvent>| on_scroll());
     let scroll = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &scrolled);
-    Subscriptions { activation, scroll }
+    Subscriptions { activation, scroll, mouse: None }
+}
+
+/// Global mouse-move monitor (position only, never intercepted). Returns the
+/// monitor token; the caller keeps it inside `Subscriptions` via `attach_mouse`.
+/// Coordinates are AppKit screen points (origin bottom-left of the main screen).
+pub fn subscribe_mouse(on_move: impl Fn(f64, f64) + 'static) -> Option<Retained<AnyObject>> {
+    let moved = RcBlock::new(move |_event: NonNull<NSEvent>| {
+        let point = NSEvent::mouseLocation();
+        on_move(point.x, point.y);
+    });
+    NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::MouseMoved, &moved)
+}
+
+/// Keeps a mouse-move monitor alive with the other subscriptions.
+pub fn attach_mouse(subscriptions: &mut Subscriptions, monitor: Option<Retained<AnyObject>>) {
+    subscriptions.mouse = monitor;
 }
 
 impl Drop for Subscriptions {
@@ -44,6 +61,10 @@ impl Drop for Subscriptions {
         let observer: &AnyObject = self.activation.as_ref();
         unsafe { center.removeObserver(observer) };
         if let Some(monitor) = self.scroll.take() {
+            // SAFETY: the monitor is the one AppKit returned above.
+            unsafe { NSEvent::removeMonitor(&monitor) };
+        }
+        if let Some(monitor) = self.mouse.take() {
             // SAFETY: the monitor is the one AppKit returned above.
             unsafe { NSEvent::removeMonitor(&monitor) };
         }

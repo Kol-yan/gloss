@@ -1,0 +1,344 @@
+//! Pure state for the card-under-word and compact windows.
+//!
+//! The Rust side owns which suggestion is open, the compact index, the tab
+//! and the dismissed ids. The webviews only render the JSON view model and
+//! emit intents; effects below tell the macOS side what to show or hide.
+
+use std::collections::HashSet;
+
+use crate::api::Suggestion;
+
+use super::ai_schedule::split_sentences;
+
+/// One piece of the sentence a card shows: kept text, a struck original or
+/// an inserted replacement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartKind {
+    Same,
+    Removed,
+    Inserted,
+}
+
+impl PartKind {
+    /// The name the shared card renderer reads (`sentenceParts[].kind`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PartKind::Same => "same",
+            PartKind::Removed => "removed",
+            PartKind::Inserted => "inserted",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentencePart {
+    pub kind: PartKind,
+    pub text: String,
+}
+
+/// The sentence one card or one compact row shows, as Grammarly's "Correct
+/// the sentence" card does: its UTF-16 range in the checked text, the
+/// suggestion indices it groups (in text order) and the sentence with every
+/// fix marked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentenceGroup {
+    pub start: usize,
+    pub end: usize,
+    pub fixes: Vec<usize>,
+    pub parts: Vec<SentencePart>,
+    pub corrected: String,
+}
+
+fn utf16_at(text: &str, byte: usize) -> usize {
+    text.get(..byte).map(crate::text::utf16_len).unwrap_or(0)
+}
+
+/// Groups suggestions by the sentence they start in. `text` is the checked
+/// (normalized) text the suggestion ranges index in UTF-16 units; `skip`
+/// leaves out dismissed suggestions. Overlapping fixes keep the first one,
+/// and a fix that runs past the end of its sentence keeps its whole range.
+pub fn sentence_groups(text: &str, suggestions: &[Suggestion], skip: impl Fn(&Suggestion) -> bool) -> Vec<SentenceGroup> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let bounds: Vec<(usize, usize)> = split_sentences(text)
+        .iter()
+        .map(|sentence| (utf16_at(text, sentence.start), utf16_at(text, sentence.end)))
+        .collect();
+    let mut order: Vec<usize> = (0..suggestions.len())
+        .filter(|&index| {
+            let suggestion = &suggestions[index];
+            suggestion.start <= suggestion.end && suggestion.end <= units.len() && !skip(suggestion)
+        })
+        .collect();
+    order.sort_by_key(|&index| (suggestions[index].start, suggestions[index].end));
+    let mut groups: Vec<SentenceGroup> = Vec::new();
+    for index in order {
+        let suggestion = &suggestions[index];
+        let (start, end) = bounds
+            .iter()
+            .copied()
+            .find(|&(_, end)| suggestion.start < end)
+            .map(|(start, end)| (start.min(suggestion.start), end.max(suggestion.end)))
+            .unwrap_or((suggestion.start, suggestion.end));
+        match groups.last_mut() {
+            Some(group) if suggestion.start < group.end || start == group.start => {
+                let last_end = group.fixes.last().map(|&fix| suggestions[fix].end).unwrap_or(group.start);
+                if suggestion.start < last_end {
+                    continue;
+                }
+                group.end = group.end.max(end);
+                group.fixes.push(index);
+            }
+            _ => groups.push(SentenceGroup { start, end, fixes: vec![index], parts: Vec::new(), corrected: String::new() }),
+        }
+    }
+    for group in &mut groups {
+        let slice = |from: usize, to: usize| String::from_utf16_lossy(&units[from..to]);
+        let mut parts = Vec::new();
+        let mut cursor = group.start;
+        for &fix in &group.fixes {
+            let suggestion = &suggestions[fix];
+            if suggestion.start > cursor {
+                parts.push(SentencePart { kind: PartKind::Same, text: slice(cursor, suggestion.start) });
+            }
+            let original = slice(suggestion.start, suggestion.end);
+            if !original.is_empty() {
+                parts.push(SentencePart { kind: PartKind::Removed, text: original });
+            }
+            if !suggestion.replacement.is_empty() {
+                parts.push(SentencePart { kind: PartKind::Inserted, text: suggestion.replacement.clone() });
+            }
+            cursor = suggestion.end;
+        }
+        if group.end > cursor {
+            parts.push(SentencePart { kind: PartKind::Same, text: slice(cursor, group.end) });
+        }
+        group.corrected = parts
+            .iter()
+            .filter(|part| part.kind != PartKind::Removed)
+            .map(|part| part.text.as_str())
+            .collect();
+        group.parts = parts;
+    }
+    groups
+}
+
+/// What the macOS side should do after an intent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardEffect {
+    /// Show the card window for this token.
+    ShowCard(u64),
+    /// Hide the card window.
+    HideCard,
+    /// Show the compact window at this index.
+    ShowCompact(usize),
+    /// Hide the compact window.
+    HideCompact,
+    /// The text changed: both windows must close.
+    HideAll,
+}
+
+/// Which suggestion token is open in the card, which compact index, which
+/// tab, and which suggestion ids were dismissed (never shown again for the
+/// same text).
+#[derive(Debug, Default)]
+pub struct CardView {
+    open_token: Option<u64>,
+    compact_index: usize,
+    compact_total: usize,
+    tab: String,
+    dismissed: HashSet<String>,
+}
+
+impl CardView {
+    /// The card opened for `token`.
+    pub fn opened(&mut self, token: u64) -> Vec<CardEffect> {
+        self.open_token = Some(token);
+        vec![CardEffect::ShowCard(token)]
+    }
+
+    /// Accept or Esc closed the card.
+    pub fn closed(&mut self) -> Vec<CardEffect> {
+        self.open_token = None;
+        vec![CardEffect::HideCard]
+    }
+
+    /// The compact window opened with `total` suggestions.
+    pub fn compact_opened(&mut self, total: usize) -> Vec<CardEffect> {
+        self.compact_total = total;
+        self.compact_index = 0;
+        vec![CardEffect::ShowCompact(0)]
+    }
+
+    /// Step through the compact list; clamps at the ends.
+    pub fn compact_step(&mut self, delta: isize) -> Vec<CardEffect> {
+        if self.compact_total == 0 {
+            return Vec::new();
+        }
+        let next = (self.compact_index as isize + delta).clamp(0, self.compact_total as isize - 1) as usize;
+        if next == self.compact_index {
+            return Vec::new();
+        }
+        self.compact_index = next;
+        vec![CardEffect::ShowCompact(next)]
+    }
+
+    /// The compact window closed.
+    pub fn compact_closed(&mut self) -> Vec<CardEffect> {
+        vec![CardEffect::HideCompact]
+    }
+
+    /// Switch the detail tab (correction, meaning, examples).
+    pub fn tab_selected(&mut self, tab: &str) {
+        self.tab = tab.to_owned();
+    }
+
+    /// Dismiss a suggestion id: it never returns for the same text.
+    pub fn dismissed(&mut self, id: &str) -> Vec<CardEffect> {
+        self.dismissed.insert(id.to_owned());
+        vec![CardEffect::HideCard]
+    }
+
+    /// Whether the suggestion id was dismissed.
+    pub fn is_dismissed(&self, id: &str) -> bool {
+        self.dismissed.contains(id)
+    }
+
+    /// The open card token, if any.
+    pub fn open_token(&self) -> Option<u64> {
+        self.open_token
+    }
+
+    /// The compact index and total.
+    pub fn compact_position(&self) -> (usize, usize) {
+        (self.compact_index, self.compact_total)
+    }
+
+    /// The selected tab.
+    pub fn tab(&self) -> &str {
+        &self.tab
+    }
+
+    /// The text changed: forget dismissals and close everything.
+    pub fn text_changed(&mut self) -> Vec<CardEffect> {
+        self.open_token = None;
+        self.compact_index = 0;
+        self.compact_total = 0;
+        self.tab.clear();
+        self.dismissed.clear();
+        vec![CardEffect::HideAll]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_opens_and_closes() {
+        let mut view = CardView::default();
+        assert_eq!(view.opened(7), vec![CardEffect::ShowCard(7)]);
+        assert_eq!(view.open_token(), Some(7));
+        assert_eq!(view.closed(), vec![CardEffect::HideCard]);
+        assert_eq!(view.open_token(), None);
+    }
+
+    #[test]
+    fn compact_steps_clamp_at_the_ends() {
+        let mut view = CardView::default();
+        assert!(view.compact_step(1).is_empty());
+        assert_eq!(view.compact_opened(3), vec![CardEffect::ShowCompact(0)]);
+        assert_eq!(view.compact_step(1), vec![CardEffect::ShowCompact(1)]);
+        assert_eq!(view.compact_step(1), vec![CardEffect::ShowCompact(2)]);
+        assert!(view.compact_step(1).is_empty(), "no step past the last item");
+        assert_eq!(view.compact_step(-2), vec![CardEffect::ShowCompact(0)]);
+        assert_eq!(view.compact_position(), (0, 3));
+    }
+
+    #[test]
+    fn dismissed_ids_never_return_until_the_text_changes() {
+        let mut view = CardView::default();
+        view.dismissed("fix-1");
+        assert!(view.is_dismissed("fix-1"));
+        assert!(!view.is_dismissed("fix-2"));
+        view.text_changed();
+        assert!(!view.is_dismissed("fix-1"), "new text clears dismissals");
+    }
+
+    #[test]
+    fn tab_selection_is_remembered() {
+        let mut view = CardView::default();
+        view.tab_selected("meaning");
+        assert_eq!(view.tab(), "meaning");
+    }
+
+    fn fix(text: &str, original: &str, nth: usize, replacement: &str) -> Suggestion {
+        let byte = text.match_indices(original).nth(nth).map(|(at, _)| at).expect("fragment in the test text");
+        let start = crate::text::utf16_len(&text[..byte]);
+        Suggestion {
+            id: format!("{original}-{nth}"),
+            source: "local".into(),
+            category: crate::api::SuggestionCategory::Error,
+            start,
+            end: start + crate::text::utf16_len(original),
+            original: original.into(),
+            replacement: replacement.into(),
+            reason: "Correct the sentence".into(),
+            meaning_change: false,
+            meaning: None,
+            ipa: None,
+        }
+    }
+
+    const TEXT: &str = "She go to work yesterday and buyed a apple. I want to explain you the situation. \
+Their is many reasons why we should of left earlier.";
+
+    #[test]
+    fn fixes_group_by_sentence_with_the_sentence_marked() {
+        let suggestions = vec![
+            fix(TEXT, "Their is", 0, "There are"),
+            fix(TEXT, "go", 0, "went"),
+            fix(TEXT, "buyed a", 0, "bought an"),
+            fix(TEXT, "you ", 0, ""),
+        ];
+        let groups = sentence_groups(TEXT, &suggestions, |_| false);
+        assert_eq!(groups.len(), 3, "one group per sentence with fixes");
+        let first = &groups[0];
+        assert_eq!(first.fixes, vec![1, 2], "text order, not answer order");
+        let parts: Vec<(&str, &str)> = first.parts.iter().map(|part| (part.kind.as_str(), part.text.as_str())).collect();
+        assert_eq!(
+            parts,
+            vec![
+                ("same", "She "),
+                ("removed", "go"),
+                ("inserted", "went"),
+                ("same", " to work yesterday and "),
+                ("removed", "buyed a"),
+                ("inserted", "bought an"),
+                ("same", " apple."),
+            ]
+        );
+        assert_eq!(first.corrected, "She went to work yesterday and bought an apple.");
+        assert_eq!(groups[1].corrected, "I want to explain the situation.");
+        assert_eq!(groups[2].corrected, "There are many reasons why we should of left earlier.");
+    }
+
+    #[test]
+    fn dismissed_and_overlapping_fixes_stay_out_of_the_sentence() {
+        let suggestions = vec![fix(TEXT, "go", 0, "went"), fix(TEXT, "go to", 0, "went to"), fix(TEXT, "buyed a", 0, "bought an")];
+        let groups = sentence_groups(TEXT, &suggestions, |suggestion| suggestion.original == "buyed a");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].fixes, vec![0], "the overlapping second fix and the dismissed one are left out");
+        assert_eq!(groups[0].corrected, "She went to work yesterday and buyed a apple.");
+        assert!(sentence_groups(TEXT, &suggestions, |_| true).is_empty());
+    }
+
+    #[test]
+    fn text_change_closes_everything() {
+        let mut view = CardView::default();
+        view.opened(7);
+        view.compact_opened(2);
+        assert_eq!(view.text_changed(), vec![CardEffect::HideAll]);
+        assert_eq!(view.open_token(), None);
+        assert_eq!(view.compact_position(), (0, 0));
+    }
+}

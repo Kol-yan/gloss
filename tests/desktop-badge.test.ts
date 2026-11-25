@@ -22,8 +22,9 @@ function loadBadge() {
   const classes = new Set<string>();
   const attributes: Record<string, string> = {};
   const overlays: Array<{ kind: string; text: string }> = [];
-  const clicks: Array<() => void> = [];
+  const listeners = new Map<string, Array<(event?: unknown) => void>>();
   const invoked: string[] = [];
+  const calls: Array<[string, unknown]> = [];
   const badge = {
     dataset: {} as Record<string, string>,
     title: "",
@@ -31,7 +32,10 @@ function loadBadge() {
       add: (name: string) => { classes.add(name); },
       remove: (name: string) => { classes.delete(name); },
     },
-    addEventListener: (_event: string, handler: () => void) => { clicks.push(handler); },
+    addEventListener: (event: string, handler: (event?: unknown) => void) => {
+      listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+    },
+    setPointerCapture: () => undefined,
     setAttribute: (name: string, value: string) => { attributes[name] = value; },
     querySelectorAll: (selector: string) => {
       const kinds = selector.split(",").map((part) => part.trim().replace(/^\./, ""));
@@ -55,7 +59,10 @@ function loadBadge() {
   const handlers = new Map<string, (payload: unknown) => void>();
   const bridge = {
     byId: () => badge,
-    invoke: async (command: string) => { invoked.push(command); },
+    invoke: async (command: string, args?: unknown) => {
+      invoked.push(command);
+      calls.push([command, args ?? null]);
+    },
     listen: (event: string, handler: (payload: unknown) => void) => {
       handlers.set(event, handler);
       return Promise.resolve(() => undefined);
@@ -83,8 +90,9 @@ function loadBadge() {
   context.module = appModule;
   context.exports = appModule.exports;
   runInNewContext(transpileCjs(readFileSync("desktop/src/badge.ts", "utf8")), context);
-  const click = () => clicks.forEach((handler) => handler());
-  return { badge, classes, attributes, overlays, handlers, invoked, click };
+  const fire = (event: string, payload?: unknown) => (listeners.get(event) ?? []).forEach((handler) => handler(payload));
+  const click = () => fire("click");
+  return { badge, classes, attributes, overlays, handlers, invoked, calls, click, fire };
 }
 
 it("draws the shared round badge with the count from the shared view model", () => {
@@ -121,6 +129,34 @@ it("shows a gray badge that only says No text available where text cannot be rea
   click();
   await Promise.resolve();
   expect(invoked).toEqual(["badge_click"]);
+});
+
+it("drags the badge instead of opening it when the pointer moves", async () => {
+  const { handlers, invoked, calls, click, fire } = loadBadge();
+  handlers.get("badge")!(2);
+  fire("pointerdown", { button: 0, screenX: 100, screenY: 100, pointerId: 1 });
+  fire("pointerup", { button: 0, screenX: 130, screenY: 92, pointerId: 1 });
+  click();
+  await Promise.resolve();
+  expect(calls).toEqual([["badge_drag", { dx: 30, dy: -8 }]]);
+  // A press that barely moves is a click and opens the compact window.
+  fire("pointerdown", { button: 0, screenX: 10, screenY: 10, pointerId: 1 });
+  fire("pointerup", { button: 0, screenX: 11, screenY: 10, pointerId: 1 });
+  click();
+  await Promise.resolve();
+  expect(invoked).toEqual(["badge_drag", "badge_click"]);
+});
+
+it("grows the gray badge window for its hover label and shrinks it back", async () => {
+  const { handlers, calls, fire } = loadBadge();
+  fire("mouseenter");
+  // A readable field's badge shows no label.
+  expect(calls).toEqual([]);
+  handlers.get("badge-unavailable")!(null);
+  fire("mouseenter");
+  fire("mouseleave");
+  await Promise.resolve();
+  expect(calls).toEqual([["badge_tip", { show: true }], ["badge_tip", { show: false }]]);
 });
 
 it("keeps the desktop badge stylesheet in sync with the shared badge CSS", () => {
