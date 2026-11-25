@@ -290,46 +290,62 @@ function clampPcm16(value: number): number {
 }
 
 /**
- * Builds the live transcript from transcript parts. Finished text keeps its
- * order; open partials follow it. A final closes the utterance: every open
- * partial is resolved by it and the provider's ids are released, so a reused
- * id starts a new segment instead of overwriting finished words.
+ * Builds the live transcript from transcript parts. Providers differ in what a
+ * partial means: a whole revisable hypothesis of its segment, or only the
+ * uncommitted tail after the segment's committed deltas; some clear it to ""
+ * when the speaker pauses, before the words are committed. Words once shown
+ * therefore stay: committed text is never replaced by a partial, and a
+ * partial cleared to "" leaves its last words in place until they are
+ * committed. A final closes the utterance: it resolves every open partial and
+ * releases the provider's ids, so a reused id starts a new segment.
  */
 export class SpeechSegments {
-  private readonly finished: Array<{ key: number; text: string }> = [];
-  private readonly partials = new Map<number, string>();
+  private readonly segments: Array<{ key: number; committed?: string; partial?: string; held?: string }> = [];
   private readonly open = new Map<string, number>();
   private anonymous: number | null = null;
   private next = 0;
 
   partial(id: string | undefined, text: string): void {
-    this.partials.set(this.keyFor(id), text);
+    const segment = this.segment(this.keyFor(id));
+    if (text.trim() === "") {
+      if (segment.partial?.trim()) segment.held = segment.partial;
+      segment.partial = undefined;
+    } else {
+      segment.partial = text;
+      segment.held = undefined;
+    }
   }
 
   delta(id: string | undefined, delta: string): void {
-    const key = this.keyFor(id);
-    const entry = this.finished.find((segment) => segment.key === key);
-    if (entry) entry.text += delta;
-    else this.finished.push({ key, text: delta });
-    this.partials.delete(key);
+    const segment = this.segment(this.keyFor(id));
+    segment.committed = (segment.committed ?? "") + delta;
+    segment.held = undefined;
+    if (segment.partial !== undefined && startsWithWords(segment.committed, segment.partial)) segment.partial = undefined;
   }
 
   final(id: string | undefined, text: string): void {
     const key = id !== undefined && this.open.has(id) ? this.open.get(id)! : this.anonymous ?? this.keyFor(id);
-    const entry = this.finished.find((segment) => segment.key === key);
-    if (entry) entry.text = text;
-    else this.finished.push({ key, text });
-    this.partials.clear();
+    const segment = this.segment(key);
+    segment.committed = text;
+    for (const other of this.segments) {
+      other.partial = undefined;
+      if (other.key === key || other.committed !== undefined) other.held = undefined;
+    }
     this.open.clear();
     this.anonymous = null;
   }
 
   text(): string {
-    const parts = this.finished.map((segment) => this.partials.get(segment.key) ?? segment.text);
-    for (const [key, text] of this.partials) {
-      if (!this.finished.some((segment) => segment.key === key)) parts.push(text);
+    return this.segments.map((segment) => renderSegment(segment)).reduce(joinTranscriptText, "");
+  }
+
+  private segment(key: number): { key: number; committed?: string; partial?: string; held?: string } {
+    let segment = this.segments.find((item) => item.key === key);
+    if (!segment) {
+      segment = { key };
+      this.segments.push(segment);
     }
-    return parts.reduce(joinTranscriptText, "");
+    return segment;
   }
 
   private keyFor(id: string | undefined): number {
@@ -344,4 +360,20 @@ export class SpeechSegments {
     }
     return key;
   }
+}
+
+function renderSegment(segment: { committed?: string; partial?: string; held?: string }): string {
+  const committed = segment.committed ?? "";
+  const pending = segment.partial ?? segment.held ?? "";
+  if (!committed.trim()) return pending;
+  if (!pending.trim()) return committed;
+  // A whole hypothesis repeats the committed words; a tail continues them.
+  return startsWithWords(pending, committed) ? pending : joinTranscriptText(committed, pending);
+}
+
+function startsWithWords(text: string, prefix: string): boolean {
+  const words = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").split(/\s+/).filter(Boolean);
+  const head = words(prefix);
+  const all = words(text);
+  return head.length > 0 && head.length <= all.length && head.every((word, index) => all[index] === word);
 }

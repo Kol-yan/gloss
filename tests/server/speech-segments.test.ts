@@ -36,4 +36,33 @@ describe("live transcript segments", () => {
     segments.delta("segment-2", "A third one.");
     expect(segments.text()).toBe("The first sentence. The second sentence! A third one.");
   });
+
+  it("treats a partial after committed deltas as their tail and keeps the words when it is cleared in a pause", () => {
+    const segments = new SpeechSegments();
+    segments.partial("item-1", "this is the second");
+    expect(segments.text()).toBe("this is the second");
+    segments.delta("item-1", "This is the second test.");
+    segments.partial("item-1", "");
+    expect(segments.text()).toBe("This is the second test.");
+    segments.partial("item-2", "and the words");
+    expect(segments.text()).toBe("This is the second test. and the words");
+  });
+
+  it("keeps a hypothesis cleared in a pause before any commit", () => {
+    const segments = new SpeechSegments();
+    segments.partial("item-1", "this is the second test");
+    segments.partial("item-1", "");
+    expect(segments.text()).toBe("this is the second test");
+    segments.partial("item-2", "and the words after a pause");
+    expect(segments.text()).toBe("this is the second test and the words after a pause");
+    segments.final("item-1", "This is the second test.");
+    expect(segments.text()).toBe("This is the second test.");
+  });
+
+  it("shows a whole revisable hypothesis once when it repeats the committed words", () => {
+    const segments = new SpeechSegments();
+    segments.delta("seg", "Hello world,");
+    segments.partial("seg", "hello world, this is");
+    expect(segments.text()).toBe("hello world, this is");
+  });
 });
