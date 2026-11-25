@@ -38,6 +38,8 @@ import {
 } from "./screen";
 import { SCREEN_MODELS } from "./screen-providers";
 import { sonioxTranscribe } from "./soniox-asr";
+import { elevenLabsTranscribe } from "./elevenlabs-asr";
+import { openElevenLabsRealtimeSession } from "./elevenlabs-realtime-asr";
 import { vercelTranscribe } from "./vercel-asr";
 import { ModelHttpError, ModelTimeoutError } from "./errors";
 import type { MetaTranscribeInput } from "./meta-asr";
@@ -161,7 +163,7 @@ function silentPcmFrame(): Uint8Array {
 // silent audio frame. The socket factory is the only seam tests replace.
 async function checkLiveSelectedModelWithStream(
   learner: Learner,
-  provider: "soniox" | "vercel",
+  provider: "soniox" | "vercel" | "elevenlabs",
   model: string,
   key: string,
   options: HandlerOptions,
@@ -206,7 +208,9 @@ async function checkLiveSelectedModelWithStream(
     };
     connection = provider === "soniox"
       ? await openSonioxRealtimeSession(openInput, socketOptions)
-      : await openVercelRealtimeSession(openInput, socketOptions);
+      : provider === "elevenlabs"
+        ? await openElevenLabsRealtimeSession(openInput, socketOptions)
+        : await openVercelRealtimeSession(openInput, socketOptions);
     await connection.sendAudio(silentPcmFrame());
     await connection.endStream();
     await waitForLiveKeyOutcome(events);
@@ -266,7 +270,7 @@ async function checkProviderWithGloss(
   // A Live-only selected model is checked through its realtime streaming
   // adapter, not a recorded-audio batch endpoint.
   if (selectedModel && target.operation === "asr" && isLiveOnlyModel(target.provider, target.model) &&
-    (target.provider === "soniox" || target.provider === "vercel")) {
+    (target.provider === "soniox" || target.provider === "vercel" || target.provider === "elevenlabs")) {
     return checkLiveSelectedModelWithStream(learner, target.provider, target.model, key, options);
   }
 
@@ -343,6 +347,7 @@ async function checkProviderWithGloss(
       } else {
         await withBudgetedCall(reservation.id, { ...reservationDeps, providerCall }, () => {
           if (provider === "soniox") return sonioxTranscribe(audio, { apiKey: key, config });
+          if (provider === "elevenlabs") return elevenLabsTranscribe(audio, { apiKey: key, config });
           if (provider === "vercel") return vercelTranscribe(audio, { apiKey: key, config });
           throw new Error("No speech adapter is available for this provider");
         });

@@ -990,33 +990,32 @@ html:has(body.dictation-island) {
 
 .dictation-island .island {
   position: relative;
-  display: grid;
+  display: flex;
   width: 100%;
   height: auto;
-  grid-template-columns: 1.5rem minmax(0, 1fr);
-  grid-template-rows: auto auto auto;
-  align-items: center;
-  column-gap: 0.7rem;
+  flex-direction: column;
+  align-items: stretch;
+  row-gap: 0;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
   border-radius: 1.4rem;
   background: color-mix(in srgb, var(--surface) 96%, transparent);
   box-shadow: 0 8px 26px rgba(16, 29, 34, 0.2), 0 1px 0 rgba(255, 255, 255, 0.58) inset;
-  padding: 0.55rem 0.85rem;
+  padding: 0.5rem 0.85rem;
 }
 
 .island-app-icon {
   display: block;
   width: 1.5rem;
   height: 1.5rem;
-  grid-column: 1;
-  grid-row: 1;
+  flex: none;
   object-fit: contain;
   border-radius: 0.35rem;
 }
 
 .island-app-icon-fallback:not([hidden]) {
   display: grid;
+  flex: none;
   place-items: center;
   background: var(--accent-soft);
   color: var(--accent-strong);
@@ -1027,15 +1026,20 @@ html:has(body.dictation-island) {
 
 .island-status {
   min-width: 0;
-  grid-column: 2;
-  grid-row: 1;
   overflow: hidden;
-  margin: 0;
+  margin: 0 0 0.35rem;
   color: var(--ink);
   font-size: 0.88rem;
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.island-bottom {
+  display: flex;
+  min-height: 1.6rem;
+  align-items: center;
+  gap: 0.7rem;
 }
 
 .dictation-island[data-phase="error"] .island-status {
@@ -1044,9 +1048,8 @@ html:has(body.dictation-island) {
 
 .island-own-uses {
   min-width: 0;
-  grid-column: 2;
-  grid-row: 1;
   overflow: hidden;
+  margin: 0 0 0.35rem;
   color: var(--success);
   font-size: 0.64rem;
   font-weight: 600;
@@ -1062,8 +1065,7 @@ html:has(body.dictation-island) {
 .island-recording-meta {
   min-width: 0;
   display: flex;
-  grid-column: 2;
-  grid-row: 1;
+  flex: 1;
   align-items: center;
   gap: 0.7rem;
   color: var(--ink-muted);
@@ -1104,22 +1106,31 @@ html:has(body.dictation-island) {
   transition: transform 90ms linear;
 }
 
+/* After the key is released the level settles while the words land. */
+.dictation-island[data-phase="processing"] .island-wave {
+  opacity: 0.35;
+}
+
 .island-transcript {
   min-width: 0;
-  grid-column: 1 / -1;
-  grid-row: 2;
-  margin: 0.35rem 0 0;
+  margin: 0 0 0.45rem;
   color: var(--ink);
-  font-size: 0.9rem;
+  font-size: 0.94rem;
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overflow-y: auto;
-  max-height: calc(4 * 1.45 * 0.9rem);
+  /* About six lines of live words; older lines leave at the top. */
+  max-height: 8.7em;
+  scrollbar-width: none;
+}
+
+.island-transcript::-webkit-scrollbar {
+  display: none;
 }
 
 .island-transcript.interim {
-  opacity: 0.55;
+  color: var(--ink-muted);
 }
 
 .dictation-island[data-phase="error"] .island-transcript {
@@ -1127,13 +1138,12 @@ html:has(body.dictation-island) {
 }
 
 .island-actions {
-  grid-column: 1 / -1;
-  grid-row: 3;
   display: none;
+  flex: none;
   align-items: center;
   justify-content: flex-end;
   gap: 0.5rem;
-  padding-top: 0.45rem;
+  margin-left: auto;
 }
 
 .island-actions[aria-hidden="false"] {
@@ -1622,6 +1632,7 @@ html:has(body.dictation-island) {
 }
 
 .settings .logo.p-soniox { background: #1d2b64; }
+.settings .logo.p-elevenlabs { background: #0b0b0c; }
 .settings .logo.p-custom { background: var(--surface); color: var(--ink); }
 
 .settings .mname {

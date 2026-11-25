@@ -150,6 +150,11 @@ impl Platform for MacPlatform {
         unsafe { read_focused_field() }
     }
 
+    fn focused_field_is_secure(&self) -> bool {
+        // SAFETY: the AX helpers check every status.
+        unsafe { focused_element_is_secure() }
+    }
+
     fn read_text_field(&self, field: &TextField) -> Option<TextField> {
         let element = element_for(field.token)?;
         // SAFETY: the retained element belongs to this field, not current focus.
@@ -392,6 +397,29 @@ fn release(token: u64) {
     {
         // SAFETY: the registry owned this +1 until the last field lease ended.
         drop(unsafe { CFRetained::from_raw(pointer) });
+    }
+}
+
+/// Whether the frontmost app's focus is a password field. Only the role and
+/// subrole are read, never the value.
+unsafe fn focused_element_is_secure() -> bool {
+    // SAFETY: every AX call below uses valid elements and attribute names and
+    // checks its status.
+    unsafe {
+        let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else { return false };
+        let application = AXUIElement::new_application(frontmost.processIdentifier());
+        let _ = application.set_messaging_timeout(0.4);
+        let Some(focused) = copy_attribute(&application, "AXFocusedUIElement") else { return false };
+        let Ok(focused) = focused.downcast::<AXUIElement>() else { return false };
+        let element = text_subtree(focused);
+        let role = copy_attribute(&element, "AXRole")
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|role| role.to_string())
+            .unwrap_or_default();
+        let subrole = copy_attribute(&element, "AXSubrole")
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|subrole| subrole.to_string());
+        is_secure_field(&role, subrole.as_deref())
     }
 }
 

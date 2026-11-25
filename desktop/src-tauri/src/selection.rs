@@ -42,12 +42,13 @@ struct DeliveryState {
     claimed: bool,
 }
 
-/// The app and editable field that had focus when a recording began. Clones
-/// share one cancellation and delivery claim for that recording.
+/// The app, and its editable field when the app exposes one, that had focus
+/// when a recording began. Clones share one cancellation and delivery claim
+/// for that recording.
 #[derive(Clone)]
 pub struct DeliveryTarget {
     app: FocusedApp,
-    field: TextField,
+    field: Option<TextField>,
     state: Arc<Mutex<DeliveryState>>,
 }
 
@@ -61,7 +62,8 @@ impl DeliveryTarget {
     /// non-activating dictation island.
     pub fn presentation_anchor(&self) -> Option<(i32, (f64, f64, f64, f64))> {
         self.field
-            .frame
+            .as_ref()
+            .and_then(|field| field.frame)
             .filter(|(x, y, width, height)| {
                 x.is_finite()
                     && y.is_finite()
@@ -95,18 +97,21 @@ impl DeliveryTarget {
     }
 }
 
-/// Captures a delivery target only when the current external field is
-/// editable. Unknown, protected and application-owned fields remain Copy-only.
+/// Captures the app that has focus when a recording begins. Like other
+/// dictation apps, gloss pastes into that app even when it exposes no
+/// editable field: Chromium and Electron apps (browsers, chat apps) often
+/// report their web fields as not editable. Password fields and gloss's own
+/// windows remain Copy-only.
 pub fn capture_delivery_target(platform: &dyn Platform) -> Option<DeliveryTarget> {
     if platform.accessibility() == Permission::Missing {
         return None;
     }
     let app = platform.focused_app()?;
-    if platform.is_own_app(app) {
+    if platform.is_own_app(app) || platform.focused_field_is_secure() {
         return None;
     }
-    let field = platform.focused_text_field()?;
-    if !field.editable || !valid_target_selection(&field) || platform.focused_app() != Some(app) {
+    let field = platform.focused_text_field().filter(|field| field.editable && valid_target_selection(field));
+    if platform.focused_app() != Some(app) {
         return None;
     }
     Some(DeliveryTarget { app, field, state: Arc::new(Mutex::new(DeliveryState::default())) })
@@ -197,19 +202,14 @@ pub fn deliver_to_target_cancellable(
     }
 }
 
+/// The text goes where the person's caret is now, as long as the app they
+/// dictated into is still in front and the focus is not a password field.
+/// Words typed or a caret moved during dictation do not turn a paste into a
+/// copy: other dictation apps paste at the current caret too.
 fn target_is_current(platform: &dyn Platform, target: &DeliveryTarget) -> bool {
-    if platform.focused_app() != Some(target.app) || platform.is_own_app(target.app) {
-        return false;
-    }
-    let Some(focused) = platform.focused_text_field() else { return false };
-    if !focused.editable || focused.token != target.field.token {
-        return false;
-    }
-    let Some(current) = platform.read_text_field(&target.field) else { return false };
-    current.editable
-        && current.token == target.field.token
-        && current.value == target.field.value
-        && current.selection == target.field.selection
+    platform.focused_app() == Some(target.app)
+        && !platform.is_own_app(target.app)
+        && !platform.focused_field_is_secure()
 }
 
 fn clipboard_still_contains(clipboard: &mut dyn crate::platform::Clipboard, written: Option<i64>, text: &str) -> bool {
@@ -465,6 +465,7 @@ mod tests {
         copy_after_write: Arc<Mutex<Option<String>>>,
         cancel_after_write: Arc<Mutex<Option<DeliveryTarget>>>,
         fail_writes: Arc<Mutex<bool>>,
+        secure: Arc<Mutex<bool>>,
     }
 
     impl FakePlatform {
@@ -483,6 +484,7 @@ mod tests {
                 copy_after_write: Arc::new(Mutex::new(None)),
                 cancel_after_write: Arc::new(Mutex::new(None)),
                 fail_writes: Arc::new(Mutex::new(false)),
+                secure: Arc::new(Mutex::new(false)),
             }
         }
 
@@ -507,6 +509,9 @@ mod tests {
         }
         fn is_own_app(&self, _app: FocusedApp) -> bool {
             false
+        }
+        fn focused_field_is_secure(&self) -> bool {
+            *self.secure.lock().unwrap()
         }
         fn activate(&self, _app: FocusedApp) -> bool {
             true
@@ -610,39 +615,58 @@ mod tests {
     }
 
     #[test]
-    fn moved_caret_or_changed_field_value_is_not_overwritten() {
-        let platform = FakePlatform::new("kept", None);
+    fn moved_caret_edited_value_or_another_field_in_the_same_app_still_pastes() {
         let app = FocusedApp { pid: 20 };
-        platform.set_target(app, target_field("draft", Some((5, 0)), true, 1));
-        let target = capture_delivery_target(&platform).unwrap();
-        platform.set_target(app, target_field("draft", Some((2, 0)), true, 1));
+        for current in [
+            target_field("draft", Some((2, 0)), true, 1),
+            target_field("edited draft", Some((5, 0)), true, 1),
+            target_field("draft", Some((5, 0)), true, 4),
+        ] {
+            let platform = FakePlatform::new("kept", None);
+            platform.set_target(app, target_field("draft", Some((5, 0)), true, 1));
+            let target = capture_delivery_target(&platform).unwrap();
+            platform.set_target(app, current);
 
-        assert!(matches!(
-            deliver_to_target(&platform, Some(&target), "finished text"),
-            DeliveryOutcome::Copied { reason: CopyReason::TargetChanged }
-        ));
-        assert!(platform.board.lock().unwrap().pasted.is_empty());
-        assert_eq!(clipboard_text(&platform).as_deref(), Some("finished text"));
+            assert_eq!(deliver_to_target(&platform, Some(&target), "finished text"), DeliveryOutcome::Inserted);
+            assert_eq!(platform.board.lock().unwrap().pasted, vec!["finished text"]);
+            assert_eq!(clipboard_text(&platform).as_deref(), Some("kept"));
+        }
+    }
 
-        let changed_value = FakePlatform::new("kept", None);
-        changed_value.set_target(app, target_field("draft", Some((5, 0)), true, 2));
-        let value_target = capture_delivery_target(&changed_value).unwrap();
-        changed_value.set_target(app, target_field("edited draft", Some((5, 0)), true, 2));
-        assert!(matches!(
-            deliver_to_target(&changed_value, Some(&value_target), "finished text"),
-            DeliveryOutcome::Copied { reason: CopyReason::TargetChanged }
-        ));
-        assert!(changed_value.board.lock().unwrap().pasted.is_empty());
+    #[test]
+    fn web_fields_that_report_no_editable_field_still_get_the_paste() {
+        let app = FocusedApp { pid: 30 };
+        for field in [
+            target_field("", Some((0, 0)), false, 1),
+            target_field("draft", None, true, 2),
+            target_field("draft", Some((99, 0)), true, 3),
+        ] {
+            let platform = FakePlatform::new("kept", None);
+            platform.set_target(app, field);
+            let target = capture_delivery_target(&platform).expect("the focused app is a paste target");
+            assert!(target.presentation_anchor().is_none());
 
-        let changed_field = FakePlatform::new("kept", None);
-        changed_field.set_target(app, target_field("draft", Some((5, 0)), true, 3));
-        let field_target = capture_delivery_target(&changed_field).unwrap();
-        changed_field.set_target(app, target_field("draft", Some((5, 0)), true, 4));
-        assert!(matches!(
-            deliver_to_target(&changed_field, Some(&field_target), "finished text"),
+            assert_eq!(deliver_to_target(&platform, Some(&target), "spoken words"), DeliveryOutcome::Inserted);
+            assert_eq!(platform.board.lock().unwrap().pasted, vec!["spoken words"]);
+        }
+    }
+
+    #[test]
+    fn a_password_field_is_never_a_paste_target() {
+        let platform = FakePlatform::new("kept", None);
+        platform.set_target(FocusedApp { pid: 20 }, target_field("draft", Some((5, 0)), true, 1));
+        *platform.secure.lock().unwrap() = true;
+        assert!(capture_delivery_target(&platform).is_none());
+
+        let moved_to_password = FakePlatform::new("kept", None);
+        moved_to_password.set_target(FocusedApp { pid: 20 }, target_field("draft", Some((5, 0)), true, 1));
+        let target = capture_delivery_target(&moved_to_password).unwrap();
+        *moved_to_password.secure.lock().unwrap() = true;
+        assert_eq!(
+            deliver_to_target(&moved_to_password, Some(&target), "spoken words"),
             DeliveryOutcome::Copied { reason: CopyReason::TargetChanged }
-        ));
-        assert!(changed_field.board.lock().unwrap().pasted.is_empty());
+        );
+        assert!(moved_to_password.board.lock().unwrap().pasted.is_empty());
     }
 
     #[test]
@@ -718,6 +742,7 @@ mod tests {
     fn protected_fields_cancelled_results_and_duplicate_finals_remain_safe() {
         let protected = FakePlatform::new("kept", None);
         protected.set_target(FocusedApp { pid: 20 }, target_field("secret", Some((0, 0)), false, 1));
+        *protected.secure.lock().unwrap() = true;
         assert!(capture_delivery_target(&protected).is_none());
         assert_eq!(
             deliver_to_target(&protected, None, "finished text"),
@@ -733,16 +758,6 @@ mod tests {
         no_permission.permission = Permission::Missing;
         no_permission.set_target(FocusedApp { pid: 20 }, target_field("draft", Some((5, 0)), true, 4));
         assert!(capture_delivery_target(&no_permission).is_none());
-
-        for selection in [None, Some((99, 0))] {
-            let unknown_caret = FakePlatform::new("kept", None);
-            unknown_caret.set_target(FocusedApp { pid: 21 }, target_field("draft", selection, true, 6));
-            assert!(capture_delivery_target(&unknown_caret).is_none());
-            assert!(matches!(
-                deliver_to_target(&unknown_caret, None, "finished text"),
-                DeliveryOutcome::Copied { reason: CopyReason::NoSafeTarget }
-            ));
-        }
 
         let cancelled = FakePlatform::new("kept", None);
         cancelled.set_target(FocusedApp { pid: 20 }, target_field("draft", Some((5, 0)), true, 2));

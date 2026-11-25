@@ -153,10 +153,11 @@ pub fn dismiss_dictation_island(app: AppHandle, recording_id: u64) -> bool {
     crate::dictation::dismiss_island(&app, recording_id)
 }
 
-/// Grows the dictation pill with the live transcript (logical pixels high).
+/// Grows the dictation pill with the live transcript (logical pixels wide
+/// and high). The pill widens with the words, then grows upward.
 #[tauri::command]
-pub fn fit_dictation_island(app: AppHandle, height: f64) {
-    crate::windows::fit_dictation_island(&app, height);
+pub fn fit_dictation_island(app: AppHandle, width: f64, height: f64) {
+    crate::windows::fit_dictation_island(&app, width, height);
 }
 
 fn save_shortcut_settings(app: &AppHandle, state: &AppState, next: Settings) -> CommandResult<()> {
@@ -554,9 +555,10 @@ async fn save_embedded_provider_key(
     Ok(())
 }
 
-const KEY_PAGE_HOSTS: [&str; 10] = [
+const KEY_PAGE_HOSTS: [&str; 11] = [
     "console.groq.com",
     "console.soniox.com",
+    "elevenlabs.io",
     "vercel.com",
     "openrouter.ai",
     "dev.meta.ai",

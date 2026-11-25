@@ -108,6 +108,21 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     verified: true,
   },
   {
+    id: "elevenlabs",
+    name: "ElevenLabs",
+    group: "Dictation",
+    protocol: "unknown",
+    usageFormat: "unknown",
+    acceptsReasoningEffort: false,
+    recommended: false,
+    badge: "Live + after-stop",
+    baseUrl: "https://api.elevenlabs.io/v1",
+    enabled: true,
+    sourceUrl: "https://elevenlabs.io/docs/api-reference/speech-to-text/convert",
+    verifiedAt: "2026-11-24",
+    verified: true,
+  },
+  {
     id: "vercel",
     name: "Vercel AI Gateway",
     group: "Dictation",
@@ -233,6 +248,7 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
 const PROVIDER_SCREEN: Readonly<Record<ProviderId, ProviderScreenInfo>> = {
   groq: { visible: true, phrase: "Fast and cheap", tooltip: "Free plan without a card. Daily limits apply.", keyPage: "console.groq.com/keys", testPath: "/models" },
   soniox: { visible: true, phrase: "Live + after-stop", tooltip: "Choose live dictation or transcribe after you stop speaking.", keyPage: "console.soniox.com", testPath: "/models" },
+  elevenlabs: { visible: true, phrase: "Live + after-stop", tooltip: "ElevenLabs Scribe: live text while you speak, or transcribe after you stop. Usage is billed per second by ElevenLabs.", keyPage: "elevenlabs.io/app/settings/api-keys", testPath: "/models" },
   vercel: { visible: true, phrase: "Microsoft MAI", tooltip: "Vercel asks for a card, even for its monthly free credit.", keyPage: "vercel.com", testPath: "/models" },
   openrouter: { visible: true, phrase: "Many models, one key", tooltip: "One key reaches many models. The price depends on which provider serves each request.", keyPage: "openrouter.ai/settings/keys", testPath: "/models" },
   meta: { visible: false, phrase: "Muse models", tooltip: "Meta's usage policy prohibits use in Russia and Belarus.", keyPage: "dev.meta.ai", testPath: "/models" },
@@ -244,7 +260,7 @@ const PROVIDER_SCREEN: Readonly<Record<ProviderId, ProviderScreenInfo>> = {
 };
 
 const PROVIDER_ORDER = [
-  "soniox", "vercel", "groq", "openrouter", "openai", "gemini-compatible", "cerebras", "mistral", "deepseek", "meta",
+  "soniox", "elevenlabs", "vercel", "groq", "openrouter", "openai", "gemini-compatible", "cerebras", "mistral", "deepseek", "meta",
 ];
 
 export const PROVIDER_CATALOG: readonly ProviderDescriptor[] = PROVIDER_FACTS
@@ -298,6 +314,30 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
     features: ["live"],
     sourceUrl: "https://docs.soniox.com/stt/models",
     verifiedAt: "2026-11-21",
+    verified: true,
+  },
+  {
+    provider: "elevenlabs",
+    model: "scribe_v3",
+    tasks: ["Dictation"],
+    recommended: false,
+    badge: "Batch transcription",
+    tooltip: "ElevenLabs lists Scribe v3 as its model for recorded audio.",
+    features: ["after-stop"],
+    sourceUrl: "https://elevenlabs.io/docs/api-reference/speech-to-text/convert",
+    verifiedAt: "2026-11-24",
+    verified: true,
+  },
+  {
+    provider: "elevenlabs",
+    model: "scribe_v3_live",
+    tasks: ["Dictation"],
+    recommended: false,
+    badge: "Real-time",
+    tooltip: "ElevenLabs streams partial and committed transcript text while audio arrives.",
+    features: ["live"],
+    sourceUrl: "https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime",
+    verifiedAt: "2026-11-24",
     verified: true,
   },
   {
@@ -527,6 +567,8 @@ export const MODEL_SCREEN: Readonly<Record<string, ModelScreenInfo>> = {
   "groq:whisper-large-v3": { name: "Whisper Large v3" },
   "soniox:stt-async-v6": { name: "Soniox Async" },
   "soniox:stt-rt-v6": { name: "Soniox Real-time" },
+  "elevenlabs:scribe_v3": { name: "Scribe v3" },
+  "elevenlabs:scribe_v3_live": { name: "Scribe v3 Live" },
   "vercel:microsoft/mai-transcribe-2": { name: "MAI-Transcribe 2" },
   "vercel:microsoft/mai-transcribe-2-streaming": { name: "MAI-Transcribe 2 Streaming" },
   "groq:openai/gpt-oss-20b": { name: "GPT-OSS 20B" },

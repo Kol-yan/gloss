@@ -134,6 +134,15 @@ export async function mockProviderFetch(url: string, init: RequestInit = {}): Pr
   if (path === "/v4/ai/transcription-model") {
     return Response.json({ text: MOCK_TRANSCRIPT, language: "en", durationInSeconds: 2, segments: [], warnings: [] });
   }
+  if (path === "/v1/speech-to-text" && init.method === "POST") {
+    return Response.json({
+      language_code: "eng",
+      language_probability: 1,
+      text: MOCK_TRANSCRIPT,
+      words: [],
+      audio_duration_secs: 2,
+    });
+  }
   if (path === "/v1/files" && init.method === "POST") {
     return Response.json({ id: "mock-file", filename: "audio.wav", size: 16, created_at: new Date().toISOString() }, { status: 201 });
   }

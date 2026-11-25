@@ -9,6 +9,7 @@ export const PROVIDER_ICONS: Readonly<Record<string, ProviderIcon>> = {
   openrouter: { kind: "logo", file: "openrouter-color.svg", variant: "color" },
   meta: { kind: "logo", file: "meta-color.svg", variant: "color" },
   soniox: { kind: "tile", glyph: "S", small: false },
+  elevenlabs: { kind: "tile", glyph: "E", small: false },
   vercel: { kind: "logo", file: "vercel.svg", variant: "monochrome" },
   openai: { kind: "logo", file: "openai.svg", variant: "monochrome" },
   cerebras: { kind: "logo", file: "cerebras-color.svg", variant: "color" },

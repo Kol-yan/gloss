@@ -18,6 +18,7 @@ installApp();
 const GROQ_KEY = "groq-test-credential-123456789";
 const GROQ_AVAILABILITY_KEY = "groq-availability-test-credential-123456789";
 const SONIOX_KEY = "soniox-test-credential-123456789";
+const ELEVENLABS_KEY = "elevenlabs-test-credential-123456789";
 const VERCEL_KEY = "vercel-test-credential-123456789";
 const OPENROUTER_KEY = `sk-or-v1-${"a".repeat(64)}`;
 
@@ -25,12 +26,14 @@ const AFTER_STOP_CASES = [
   { provider: "groq", model: "whisper-large-v3-turbo", key: GROQ_KEY },
   { provider: "groq", model: "whisper-large-v3", key: GROQ_KEY },
   { provider: "soniox", model: "stt-async-v6", key: SONIOX_KEY },
+  { provider: "elevenlabs", model: "scribe_v3", key: ELEVENLABS_KEY },
   { provider: "vercel", model: "microsoft/mai-transcribe-2", key: VERCEL_KEY },
 ] as const;
 
 const TRANSCRIPTION_URLS: Record<string, string> = {
   groq: "https://api.groq.com/openai/v1/audio/transcriptions",
   soniox: "https://api.soniox.com/v1/files",
+  elevenlabs: "https://api.elevenlabs.io/v1/speech-to-text",
   vercel: "https://ai-gateway.vercel.sh/v4/ai/transcription-model",
 };
 
@@ -94,9 +97,15 @@ describe("dictation after you stop with every listed provider", () => {
       const providerCall = fetchMock.mock.calls.find(([url]) => String(url) === TRANSCRIPTION_URLS[provider]);
       expect(providerCall).toBeDefined();
       const [, init] = providerCall!;
-      expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${key}`);
+      if (provider === "elevenlabs") {
+        expect(new Headers(init.headers).get("xi-api-key")).toBe(key);
+      } else {
+        expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${key}`);
+      }
       if (provider === "groq") {
         expect((init.body as FormData).get("model")).toBe(model);
+      } else if (provider === "elevenlabs") {
+        expect((init.body as FormData).get("model_id")).toBe(model);
       } else if (provider === "soniox") {
         const createCall = fetchMock.mock.calls.find(([url]) => String(url) === "https://api.soniox.com/v1/transcriptions");
         expect(createCall).toBeDefined();
