@@ -287,12 +287,19 @@ pub fn show_dictation_island(app: &AppHandle, anchor: Option<&crate::island::Isl
             .and_then(|point| app.monitor_from_point(point.x, point.y).ok().flatten())
             .or_else(|| app.primary_monitor().ok().flatten()),
     };
+    // A pill already on screen keeps its size: the second show of a take
+    // only moves it to the target display. A fresh pill starts at its
+    // smallest size and grows with the words, so it never jumps from wide
+    // to narrow at the start.
+    let already_visible = window.is_visible().unwrap_or(false);
     if let Some(monitor) = monitor {
         let area = monitor.work_area();
         let scale = monitor.scale_factor();
-        let (logical_width, logical_height) = island_logical_size((area.size.width, area.size.height), scale);
-        let _ = window.set_size(LogicalSize::new(logical_width, logical_height));
-        let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(288, 56));
+        if !already_visible {
+            let (logical_width, logical_height) = island_logical_size((area.size.width, area.size.height), scale);
+            let _ = window.set_size(LogicalSize::new(logical_width, logical_height));
+        }
+        let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(360, 80));
         let (x, y) = island_position(
             (area.position.x, area.position.y),
             (area.size.width, area.size.height),
@@ -309,7 +316,7 @@ pub fn show_dictation_island(app: &AppHandle, anchor: Option<&crate::island::Isl
 
 fn island_logical_size(work_size: (u32, u32), scale: f64) -> (f64, f64) {
     let scale = scale.max(0.1);
-    ((f64::from(work_size.0) / scale).min(ISLAND_WIDTH).max(1.0), (f64::from(work_size.1) / scale).min(ISLAND_MIN_HEIGHT).max(1.0))
+    ((f64::from(work_size.0) / scale).min(ISLAND_MIN_WIDTH).max(1.0), (f64::from(work_size.1) / scale).min(ISLAND_MIN_HEIGHT).max(1.0))
 }
 
 /// Clamps a pill height requested by the island page to the visible range.
@@ -491,8 +498,8 @@ mod dictation_island_tests {
 
     #[test]
     fn island_window_resizes_to_the_available_work_area_then_restores_its_normal_size() {
-        assert_eq!(island_logical_size((200, 100), 1.0), (200.0, 40.0));
-        assert_eq!(island_logical_size((1600, 1000), 2.0), (420.0, 40.0));
+        assert_eq!(island_logical_size((160, 100), 1.0), (160.0, 40.0));
+        assert_eq!(island_logical_size((1600, 1000), 2.0), (180.0, 40.0));
     }
 
     #[test]

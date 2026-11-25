@@ -206,16 +206,20 @@ describe("dictation island states", () => {
     expect(keyboardMonitor).toContain("dictation::cancel(app)");
   });
 
-  it("D.3 shows Working, then confirms insertion briefly and dismisses with clipboard restoration", async () => {
+  it("D.3 stays quiet while the words land and goes away as soon as they are inserted", async () => {
     const island = await createIslandHarness();
+    island.receive(islandState(3, "starting"));
+    expect(island.elements.get("island-status")?.hidden).toBe(true);
+    expect(island.elements.get("island-wave")?.hidden).toBe(false);
+    expect(island.elements.get("island-elapsed")?.textContent).toBe("00:00");
     island.receive(islandState(3, "processing", { text: "private partial transcript" }));
-    expect(island.elements.get("island-status")?.textContent).toBe("Working…");
-    expect(island.elements.get("island-wave")?.hidden).toBe(true);
+    expect(island.elements.get("island-status")?.hidden).toBe(true);
+    expect(island.elements.get("island-wave")?.hidden).toBe(false);
+    expect(island.elements.get("island-transcript")?.textContent).toBe("private partial transcript");
+    const timersBefore = island.timers.length;
     island.receive(islandState(3, "inserted"));
-    expect(island.elements.get("island-status")?.textContent).toBe("Inserted");
-    expect(island.timers.at(-1)?.delay).toBe(1100);
-    island.timers.at(-1)?.callback();
     await flushMicrotasks();
+    expect(island.timers.length).toBe(timersBefore);
     expect(island.calls).toContainEqual({ command: "dismiss_dictation_island", args: { recordingId: 3 } });
     expect(readFileSync("desktop/dictation.html", "utf8")).toContain('id="island-transcript"');
     const delivery = readFileSync("desktop/src-tauri/src/selection.rs", "utf8");
@@ -226,9 +230,9 @@ describe("dictation island states", () => {
   it("D.4 reports clipboard fallback as Copied and dismisses without a Copy button", async () => {
     const island = await createIslandHarness();
     island.receive(islandState(4, "copied", { text: "finished transcript" }));
-    expect(island.elements.get("island-status")?.textContent).toBe("Copied");
+    expect(island.elements.get("island-status")?.textContent).toBe("Copied. Press ⌘V to paste.");
     expect(island.elements.get("island-actions")?.getAttribute("aria-hidden")).toBe("true");
-    expect(island.timers.at(-1)?.delay).toBe(2000);
+    expect(island.timers.at(-1)?.delay).toBe(2500);
     island.timers.at(-1)?.callback();
     await flushMicrotasks();
     expect(island.calls).toContainEqual({ command: "dismiss_dictation_island", args: { recordingId: 4 } });
@@ -343,7 +347,7 @@ describe("dictation island states", () => {
     expect(dictation).toMatchObject({ width: 420, height: 40, focus: false, focusable: false, transparent: true, alwaysOnTop: true });
     expect(styles).toContain("color-scheme: light dark");
     expect(styles).toMatch(/@media \(prefers-color-scheme: dark\)[\s\S]*?\.dictation-island/);
-    expect(windows).toContain("island_logical_size((1600, 1000), 2.0), (420.0, 40.0)");
+    expect(windows).toContain("island_logical_size((1600, 1000), 2.0), (180.0, 40.0)");
   });
 
   it("keeps the short own-use confirmation for inserted words", async () => {
@@ -487,8 +491,8 @@ it("configures the island as non-focusing, scoped, bundled, and resizable to rea
   expect(settingsHtml).toContain("Recognize after stopping");
   const rustWindows = readFileSync("desktop/src-tauri/src/windows.rs", "utf8");
   expect(rustWindows).toContain("window.set_size(LogicalSize::new(logical_width, logical_height))");
-    expect(rustWindows).toContain("island_logical_size((1600, 1000), 2.0), (420.0, 40.0)");
-    expect(rustWindows).toContain("island_logical_size((200, 100), 1.0), (200.0, 40.0)");
+    expect(rustWindows).toContain("island_logical_size((1600, 1000), 2.0), (180.0, 40.0)");
+    expect(rustWindows).toContain("island_logical_size((160, 100), 1.0), (160.0, 40.0)");
   const frontend = readFileSync("desktop/src/island.ts", "utf8");
   expect(frontend).toContain("getCurrentWebviewWindow()");
   expect(frontend).toContain("activeWindow.listen<IslandState>");

@@ -964,6 +964,11 @@ html:has(body.dictation-island) {
   transition: transform 90ms linear;
 }
 
+/* After the key is released the level settles while the words land. */
+.dictation-island[data-phase="processing"] .island-wave {
+  opacity: 0.35;
+}
+
 .island-transcript {
   min-width: 0;
   margin: 0 0 0.45rem;

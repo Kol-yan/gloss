@@ -4,8 +4,8 @@
 mod runtime;
 use runtime::StreamSink;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,86 @@ pub struct DictationSession {
     audio_stop: Option<(u64, AudioStopHandle)>,
     transport: Option<(u64, Arc<HttpStreamTransport>)>,
     delivery_target: Option<(u64, Option<DeliveryTarget>)>,
+    early_audio: Option<EarlyAudio>,
+}
+
+/// The microphone opened at key down, before the hold threshold and before
+/// any network request, so the first words are never lost. Frames wait in the
+/// recorder's queue until the stream or the after-stop path reads them.
+struct EarlyAudio {
+    generation: u64,
+    pressed: Instant,
+    cancel: Arc<AtomicBool>,
+    opened: mpsc::Receiver<Result<StreamingRecorder, AudioError>>,
+}
+
+impl EarlyAudio {
+    fn open(generation: u64, pressed: Instant, limit: Duration) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (sender, opened) = mpsc::sync_channel(1);
+        let opening_cancel = cancel.clone();
+        thread::spawn(move || {
+            // A recorder sent after the receiver is gone is dropped here,
+            // and its Drop stops the device.
+            let _ = sender.send(StreamingRecorder::start_cancellable(limit, &opening_cancel));
+        });
+        Self { generation, pressed, cancel, opened }
+    }
+
+    /// Stops a microphone nobody will read. Call it without the dictation
+    /// lock held: dropping an opened recorder joins its worker thread.
+    fn discard(self) {
+        self.cancel.store(true, Ordering::Release);
+        drop(self.opened);
+    }
+
+    /// Waits for the device to open; a cancelled recording stops it.
+    fn take(self, cancellation: &AtomicBool) -> Result<(StreamingRecorder, Instant), AudioError> {
+        loop {
+            if cancellation.load(Ordering::Acquire) {
+                self.discard();
+                return Err(AudioError::Cancelled);
+            }
+            match self.opened.recv_timeout(Duration::from_millis(25)) {
+                Ok(result) => return result.map(|recorder| (recorder, self.pressed)),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(AudioError::Unavailable),
+            }
+        }
+    }
+}
+
+/// The longest take the early microphone may record; the stream and the
+/// after-stop path enforce their own, shorter limits on the samples.
+fn early_audio_limit(state: &AppState) -> Duration {
+    let configured = u64::from(state.settings().dictation_max_duration_minutes) * 60;
+    Duration::from_secs(configured.clamp(BATCH_DICTATION_LIMIT.as_secs(), 30 * 60))
+}
+
+fn early_audio_wanted(phase: Phase, generation: u64) -> bool {
+    match phase {
+        Phase::Pending { generation: current, suppressed: false, .. } | Phase::Starting { generation: current, .. } => {
+            current == generation
+        }
+        _ => false,
+    }
+}
+
+/// Stops the early microphone once its key press became a shortcut chord, a
+/// cancel, or a finished take.
+fn drop_stale_early_audio(state: &AppState) {
+    let stale = {
+        let mut session = lock(&state.dictation);
+        let phase = session.machine.phase();
+        if session.early_audio.as_ref().is_some_and(|early| early_audio_wanted(phase, early.generation)) {
+            None
+        } else {
+            session.early_audio.take()
+        }
+    };
+    if let Some(stale) = stale {
+        stale.discard();
+    }
 }
 
 #[derive(Clone)]
@@ -104,17 +184,24 @@ pub fn on_press(app: &AppHandle) {
 
 pub fn on_press_with_chord(app: &AppHandle, modifier_chord: bool) {
     set_shortcut_pressed(app, true);
-    let (effect, pending_generation) = {
+    let (effect, pending_generation, stale) = {
         let state = app.state::<AppState>();
+        let limit = early_audio_limit(&state);
         let mut session = lock(&state.dictation);
-        let effect = session.machine.key_down(Instant::now(), modifier_chord);
+        let pressed = Instant::now();
+        let effect = session.machine.key_down(pressed, modifier_chord);
         let generation = match session.machine.phase() {
             Phase::Pending { generation, suppressed: false, .. } => Some(generation),
             _ => None,
         };
-        (effect, generation)
+        let stale = generation.and_then(|generation| session.early_audio.replace(EarlyAudio::open(generation, pressed, limit)));
+        (effect, generation, stale)
     };
+    if let Some(stale) = stale {
+        stale.discard();
+    }
     perform(app, effect);
+    drop_stale_early_audio(&app.state::<AppState>());
     if let Some(generation) = pending_generation {
         let app = app.clone();
         thread::spawn(move || {
@@ -122,6 +209,7 @@ pub fn on_press_with_chord(app: &AppHandle, modifier_chord: bool) {
             let state = app.state::<AppState>();
             let effect = lock(&state.dictation).machine.hold_threshold(generation, Instant::now());
             perform(&app, effect);
+            drop_stale_early_audio(&state);
         });
     }
 }
@@ -130,17 +218,20 @@ pub fn on_release(app: &AppHandle) {
     set_shortcut_pressed(app, false);
     let effect = lock(&app.state::<AppState>().dictation).machine.key_up(Instant::now());
     perform(app, effect);
+    drop_stale_early_audio(&app.state::<AppState>());
 }
 
 pub fn on_chord(app: &AppHandle) {
     let effect = lock(&app.state::<AppState>().dictation).machine.chord();
     perform(app, effect);
+    drop_stale_early_audio(&app.state::<AppState>());
 }
 
 /// The tray menu item: starts hands-free recording, or ends it.
 pub fn toggle(app: &AppHandle) {
     let effect = lock(&app.state::<AppState>().dictation).machine.toggle(Instant::now());
     perform(app, effect);
+    drop_stale_early_audio(&app.state::<AppState>());
 }
 
 pub fn stop(app: &AppHandle) -> DictationStatus {
@@ -239,15 +330,25 @@ fn start(app: &AppHandle, generation: u64) {
         error_detail: String::new(),
     };
     let cancellation = Arc::new(AtomicBool::new(false));
-    {
+    let limit = early_audio_limit(&state);
+    let stale = {
         let mut session = lock(&state.dictation);
         if !session.machine.is_starting(generation) {
             return;
         }
+        let stale = if session.early_audio.as_ref().is_some_and(|early| early.generation == generation) {
+            None
+        } else {
+            session.early_audio.replace(EarlyAudio::open(generation, Instant::now(), limit))
+        };
         session.cancellation = Some((generation, cancellation.clone()));
         session.delivery_target = None;
         session.audio_stop = None;
         session.transport = None;
+        stale
+    };
+    if let Some(stale) = stale {
+        stale.discard();
     }
     // Island presentation may hop to the main thread; never hold AppState's
     // dictation mutex across that UI call.
@@ -493,8 +594,22 @@ fn start_capture(
     limit: Duration,
     sink: &mut AppStreamSink,
 ) -> Result<(StreamingRecorder, Instant), AudioError> {
-    let recorder = StreamingRecorder::start_cancellable(limit, cancellation)?;
-    let started = Instant::now();
+    let early = {
+        let mut session = lock(&state.dictation);
+        match session.early_audio.take() {
+            Some(early) if early.generation == generation => Ok(early),
+            other => Err(other),
+        }
+    };
+    let (recorder, started) = match early {
+        Ok(early) => early.take(cancellation)?,
+        Err(stale) => {
+            if let Some(stale) = stale {
+                stale.discard();
+            }
+            (StreamingRecorder::start_cancellable(limit, cancellation)?, Instant::now())
+        }
+    };
     let stop = recorder.stop_handle();
     let stop_after_start = {
         let mut session = lock(&state.dictation);
@@ -584,6 +699,7 @@ fn cancel_generation(app: &AppHandle, generation: u64) {
     }
     crate::island::dismiss(app, generation);
     set_activity_for_generation(app, generation, Activity::Idle, false);
+    drop_stale_early_audio(&state);
 }
 
 fn take_generation<T>(slot: &mut Option<(u64, T)>, generation: u64) -> Option<T> {
@@ -650,6 +766,7 @@ fn finish_generation(app: &AppHandle, generation: u64, cancellation: &AtomicBool
             session.delivery_target = None;
         }
     }
+    drop_stale_early_audio(&state);
     if cancellation.load(Ordering::Acquire) {
         crate::island::dismiss(app, generation);
     }

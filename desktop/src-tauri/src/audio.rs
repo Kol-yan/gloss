@@ -17,7 +17,9 @@ mod conversion;
 use conversion::FRAME_SAMPLES;
 pub use conversion::{Pcm16Frame, StreamingPcm16Converter};
 
-const STREAM_QUEUE_FRAMES: usize = 100;
+// 30 seconds of 20 ms frames: the microphone opens at key down and its
+// frames wait here while the stream connects.
+const STREAM_QUEUE_FRAMES: usize = 1500;
 const STREAM_MAX_SECONDS: u64 = 30 * 60;
 const SILENCE_LIMIT: Duration = Duration::from_secs(120);
 const STREAM_WATCH_INTERVAL: Duration = Duration::from_millis(250);

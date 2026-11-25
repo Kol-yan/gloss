@@ -204,6 +204,12 @@ function fitWindow() {
   }
 }
 
+function dismissNow(state: IslandState) {
+  clearTimeout(dismissTimer);
+  island.style.visibility = "hidden";
+  void tauri().core.invoke("dismiss_dictation_island", { recordingId: state.recordingId });
+}
+
 function scheduleDismiss(state: IslandState, delay: number) {
   clearTimeout(dismissTimer);
   dismissTimer = setTimeout(() => {
@@ -212,6 +218,7 @@ function scheduleDismiss(state: IslandState, delay: number) {
 }
 
 function render(state: IslandState) {
+  island.style.visibility = "";
   document.body.dataset.phase = state.phase;
   if (state.appIcon) {
     appIcon.src = state.appIcon;
@@ -226,11 +233,16 @@ function render(state: IslandState) {
   let delay: number | undefined;
   settingsPage = null;
   settings.hidden = true;
-  stop.hidden = state.phase !== "recording";
-  cancel.hidden = !["starting", "recording", "processing"].includes(state.phase);
-  recordingMeta.hidden = state.phase !== "recording";
-  wave.hidden = state.phase !== "recording";
-  status.hidden = state.phase === "recording";
+  // The microphone is already open while the stream connects, so the pill
+  // looks the same from the key press on. After the key is released the row
+  // stays as it is until the words land; no status text in between.
+  const live = state.phase === "starting" || state.phase === "recording";
+  const quiet = live || state.phase === "processing";
+  stop.hidden = !live;
+  cancel.hidden = !quiet;
+  recordingMeta.hidden = !quiet;
+  wave.hidden = !quiet;
+  status.hidden = quiet;
   ownUses.hidden = true;
   transcript.hidden = true;
   transcript.textContent = "";
@@ -238,8 +250,6 @@ function render(state: IslandState) {
 
   switch (state.phase) {
     case "starting":
-      status.textContent = "Starting microphone…";
-      break;
     case "recording": {
       status.textContent = "";
       // Live words appear while speaking. With a live model everything on
@@ -267,15 +277,17 @@ function render(state: IslandState) {
       break;
     }
     case "processing":
-      status.textContent = "Working…";
+      status.textContent = "";
       if (state.text.trim().length > 0) {
         transcript.textContent = state.text;
         transcript.hidden = false;
       }
       break;
     case "copied":
-      status.textContent = "Copied";
-      delay = 2000;
+      // Only when gloss could not paste (a password field, another app in
+      // front): the words wait on the clipboard.
+      status.textContent = "Copied. Press ⌘V to paste.";
+      delay = 2500;
       break;
     case "error": {
       // Nothing dictated is ever lost: the words stay visible, the plain
@@ -297,14 +309,20 @@ function render(state: IslandState) {
       break;
     }
     case "cancelled":
-      status.textContent = "Cancelled";
-      delay = 1100;
-      break;
+      // The person pressed Esc or Cancel: the pill just goes away.
+      dismissNow(state);
+      return;
     case "inserted":
-      status.textContent = "Inserted";
+      // The words are in the app; the pill goes away at once unless the
+      // person used one of their learning words.
       setOwnUses(state);
-      status.hidden = !ownUses.hidden;
-      delay = ownUses.hidden ? 1100 : 2000;
+      if (ownUses.hidden) {
+        dismissNow(state);
+        return;
+      }
+      status.textContent = "";
+      status.hidden = true;
+      delay = 2000;
       break;
   }
 
