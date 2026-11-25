@@ -737,6 +737,16 @@
 
   // One row per sentence: AI error hunks of the same sentence arrive as a
   // single group item, everything else as a single suggestion item.
+  // Compact navigation lives in the shared view model so the Mac window
+  // steps through rows exactly like the extension rail (wrap-around).
+  function stepCompact(index, total, direction) {
+    const shared = globalThis.GlossWriting;
+    if (typeof shared?.compactStep === "function") return shared.compactStep(index, total, direction);
+    if (total <= 0) return 0;
+    const clamped = Math.max(0, Math.min(index, total - 1));
+    return (clamped + direction + total) % total;
+  }
+
   function compactList() {
     if (Array.isArray(model?.compactItems)) return model.compactItems;
     return (Array.isArray(model?.suggestions) ? model.suggestions : [])
@@ -814,7 +824,7 @@
       const nav = element("div", { class: "cnav" });
       const prev = element("button", { class: "cnavbtn", type: "button", "aria-label": "Previous suggestion" }, "‹");
       prev.disabled = visible.length < 2;
-      prev.addEventListener("click", () => { compactIndex = (compactIndex + visible.length - 1) % visible.length; render(); });
+      prev.addEventListener("click", () => { compactIndex = stepCompact(compactIndex, visible.length, -1); render(); });
       const accept = element("button", { class: "caccept", type: "button" }, "Accept");
       accept.addEventListener("click", () => handlers.onApply?.(current.id));
       const dismiss = element("button", { class: "caccept", type: "button", style: "background:transparent;color:#0a665f;" }, "Dismiss");
@@ -824,7 +834,7 @@
       });
       const next = element("button", { class: "cnavbtn", type: "button", "aria-label": "Next suggestion" }, "›");
       next.disabled = visible.length < 2;
-      next.addEventListener("click", () => { compactIndex = (compactIndex + 1) % visible.length; render(); });
+      next.addEventListener("click", () => { compactIndex = stepCompact(compactIndex, visible.length, 1); render(); });
       nav.append(prev, accept, dismiss, next);
       rail.append(nav);
     }

@@ -835,6 +835,14 @@
     if (!notice.isConnected) root().append(notice);
   }
 
+  // Shared suggestion renderers live in src/shared/suggestions/ui/ and are
+  // exposed to content scripts through globalThis.GlossWriting. The local
+  // implementations below stay as the fallback so the card renders the same
+  // DOM even before the shared bundle loads.
+  function shared() {
+    return globalThis.GlossWriting ?? null;
+  }
+
   globalThis.glossUi = Object.freeze({
     adviceLine,
     focusCard,
@@ -857,10 +865,13 @@
     setNotice,
     showTip,
     showToast,
-    kindLabel: (kind) => KIND_LABELS[kind] ?? "",
-    kindOf,
+    kindLabel: (kind) => shared()?.kindLabel?.(kind) ?? KIND_LABELS[kind] ?? "",
+    kindOf: (...args) => shared()?.kindOf?.(...args) ?? kindOf(...args),
     lineStyle: LINE_STYLE,
-    shorten,
+    shorten: (...args) => shared()?.shorten?.(...args) ?? shorten(...args),
     suggestionLine,
+    cardCss: () => shared()?.CARD_CSS ?? null,
+    compactCss: () => shared()?.COMPACT_CSS ?? null,
+    listCss: () => shared()?.LIST_CSS ?? null,
   });
 })();

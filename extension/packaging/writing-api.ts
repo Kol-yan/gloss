@@ -6,6 +6,9 @@ import * as rail from "@/shared/suggestions/rail-state";
 import * as sentenceGroups from "@/shared/suggestions/sentence-groups";
 import * as suggestionViewModel from "@/shared/suggestions/view-model";
 import * as suggestionBadge from "@/shared/suggestions/ui/badge";
+import * as suggestionCard from "@/shared/suggestions/ui/card";
+import * as suggestionCompact from "@/shared/suggestions/ui/compact";
+import * as suggestionList from "@/shared/suggestions/ui/list";
 import * as expressions from "@/shared/suggestions/expression-matches";
 import * as voices from "@/shared/writing/voice-selection";
 
@@ -18,6 +21,9 @@ const api = Object.freeze({
   ...sentenceGroups,
   ...suggestionViewModel,
   ...suggestionBadge,
+  ...suggestionCard,
+  ...suggestionCompact,
+  ...suggestionList,
   ...expressions,
   ...voices,
 });
