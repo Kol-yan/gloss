@@ -40,6 +40,13 @@ it("hosts the card in its own small transparent window", () => {
   expect(card?.focus).toBe(false);
   expect(card?.alwaysOnTop).toBe(true);
   expect(card?.acceptFirstMouse).toBe(true);
+  // Every window page must be a build input, or the installed app has no
+  // card.html and the card never opens.
+  const vite = readFileSync("desktop/vite.config.js", "utf8");
+  for (const window of windows()) {
+    const name = window.url?.replace(/\.html$/, "");
+    if (name) expect(vite).toContain(`${name}: page("${name}")`);
+  }
 });
 
 it("renders the card page from the shared card renderer", () => {
