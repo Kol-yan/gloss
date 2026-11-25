@@ -82,7 +82,7 @@
         "title": "gloss dictation",
         "url": "dictation.html",
         "width": 420,
-        "height": 40,
+        "height": 156,
         "visible": false,
         "focus": false,
         "focusable": false,
@@ -93,7 +93,7 @@
         "skipTaskbar": true,
         "visibleOnAllWorkspaces": true,
         "acceptFirstMouse": true,
-        "shadow": true
+        "shadow": false
       }
     ],
     "security": {

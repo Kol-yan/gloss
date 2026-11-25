@@ -27,14 +27,12 @@ const POINTER_GAP: f64 = 14.0;
 const PANEL_WIDTH: f64 = 440.0;
 const PANEL_MIN_HEIGHT: f64 = 150.0;
 const PANEL_MAX_HEIGHT: f64 = 560.0;
-/// The dictation pill matches the reference pills: at most 420 points wide,
-/// starting as one bottom row (about 180 by 40 points) and growing wider
-/// with the words, then taller upward line by line up to about six lines.
-/// Older lines scroll away inside the pill once it reaches maximum height.
-pub const ISLAND_WIDTH: f64 = 420.0;
-pub const ISLAND_MIN_WIDTH: f64 = 180.0;
-const ISLAND_MIN_HEIGHT: f64 = 40.0;
-const ISLAND_MAX_HEIGHT: f64 = 188.0;
+/// The dictation pill has one fixed size, like the TypeWhisper and Spokenly
+/// pills: four lines of words above one bottom row. It never resizes while
+/// the person speaks; older lines scroll away at the top. The window is a
+/// little larger than the pill so its soft shadow is not cut off.
+pub const ISLAND_WINDOW_WIDTH: f64 = 420.0;
+pub const ISLAND_WINDOW_HEIGHT: f64 = 156.0;
 
 /// The settings page a `gloss://settings/<page>` link names. Only the AI
 /// pages can be linked to; anything else opens the window where it was.
@@ -302,25 +300,20 @@ pub fn show_dictation_island(app: &AppHandle, anchor: Option<&crate::island::Isl
             .and_then(|point| app.monitor_from_point(point.x, point.y).ok().flatten())
             .or_else(|| app.primary_monitor().ok().flatten()),
     };
-    // A pill already on screen keeps its size: the second show of a take
-    // only moves it to the target display. A fresh pill starts at its
-    // smallest size and grows with the words, so it never jumps from wide
-    // to narrow at the start.
-    let already_visible = window.is_visible().unwrap_or(false);
     if let Some(monitor) = monitor {
         let area = monitor.work_area();
         let scale = monitor.scale_factor();
-        if !already_visible {
-            let (logical_width, logical_height) = island_logical_size((area.size.width, area.size.height), scale);
-            let _ = window.set_size(LogicalSize::new(logical_width, logical_height));
-        }
-        let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(360, 80));
+        let (logical_width, logical_height) = island_logical_size((area.size.width, area.size.height), scale);
+        let _ = window.set_size(LogicalSize::new(logical_width, logical_height));
+        // Center from the size just set, not from `outer_size`, which can
+        // still report the previous size right after `set_size`.
+        let physical = ((logical_width * scale).round() as u32, (logical_height * scale).round() as u32);
         let (x, y) = island_position(
             (area.position.x, area.position.y),
             (area.size.width, area.size.height),
-            (size.width, size.height),
+            physical,
             scale,
-            12.0,
+            4.0,
         );
         let _ = window.set_position(PhysicalPosition::new(x, y));
     }
@@ -331,64 +324,7 @@ pub fn show_dictation_island(app: &AppHandle, anchor: Option<&crate::island::Isl
 
 fn island_logical_size(work_size: (u32, u32), scale: f64) -> (f64, f64) {
     let scale = scale.max(0.1);
-    ((f64::from(work_size.0) / scale).min(ISLAND_MIN_WIDTH).max(1.0), (f64::from(work_size.1) / scale).min(ISLAND_MIN_HEIGHT).max(1.0))
-}
-
-/// Clamps a pill height requested by the island page to the visible range.
-pub fn island_fitted_height(requested: f64) -> f64 {
-    if !requested.is_finite() {
-        return ISLAND_MIN_HEIGHT;
-    }
-    requested.clamp(ISLAND_MIN_HEIGHT, ISLAND_MAX_HEIGHT)
-}
-
-/// Clamps a pill width requested by the island page to the visible range.
-pub fn island_fitted_width(requested: f64) -> f64 {
-    if !requested.is_finite() {
-        return ISLAND_MIN_WIDTH;
-    }
-    requested.clamp(ISLAND_MIN_WIDTH, ISLAND_WIDTH)
-}
-
-/// The new top-left corner when a window grows in place: horizontally
-/// centered on its old center, bottom edge unmoved.
-fn island_fitted_origin(
-    position: (i32, i32),
-    old_size: (f64, f64),
-    new_size: (f64, f64),
-    scale: f64,
-) -> (i32, i32) {
-    let scale = scale.max(0.1);
-    let x = position.0 as f64 - ((new_size.0 - old_size.0) * scale / 2.0).round();
-    let y = position.1 as f64 - ((new_size.1 - old_size.1) * scale).round();
-    (x as i32, y as i32)
-}
-
-/// Grows (or shrinks) the dictation pill with the live transcript while the
-/// recording runs. The pill widens with the words up to its maximum width,
-/// then grows upward line by line; the bottom edge stays where it is, above
-/// the Dock, and the pill stays centered on its old middle. Older lines
-/// scroll inside the pill once it reaches its maximum height.
-pub fn fit_dictation_island(app: &AppHandle, width: f64, height: f64) {
-    let Some(window) = app.get_webview_window("dictation") else { return };
-    if !window.is_visible().unwrap_or(false) {
-        return;
-    }
-    let width = island_fitted_width(width);
-    let height = island_fitted_height(height);
-    let Ok(size) = window.outer_size() else { return };
-    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
-    let old_size = (f64::from(size.width) / scale, f64::from(size.height) / scale);
-    if (old_size.0 - width).abs() < 0.5 && (old_size.1 - height).abs() < 0.5 {
-        return;
-    }
-    if window.set_size(LogicalSize::new(width, height)).is_err() {
-        return;
-    }
-    if let Ok(position) = window.outer_position() {
-        let (x, y) = island_fitted_origin((position.x, position.y), old_size, (width, height), scale);
-        let _ = window.set_position(PhysicalPosition::new(x, y));
-    }
+    ((f64::from(work_size.0) / scale).min(ISLAND_WINDOW_WIDTH).max(1.0), (f64::from(work_size.1) / scale).min(ISLAND_WINDOW_HEIGHT).max(1.0))
 }
 
 pub fn hide_dictation_island(app: &AppHandle) {
@@ -731,7 +667,7 @@ fn position_near_pointer(app: &AppHandle) -> Option<PhysicalPosition<i32>> {
 
 #[cfg(test)]
 mod dictation_island_tests {
-    use super::{island_fitted_height, island_fitted_origin, island_fitted_width, island_logical_size, island_position};
+    use super::{island_logical_size, island_position};
 
     #[test]
     fn island_is_centered_above_the_dock_and_clamped_on_small_work_areas() {
@@ -741,38 +677,8 @@ mod dictation_island_tests {
 
     #[test]
     fn island_window_resizes_to_the_available_work_area_then_restores_its_normal_size() {
-        assert_eq!(island_logical_size((160, 100), 1.0), (160.0, 40.0));
-        assert_eq!(island_logical_size((1600, 1000), 2.0), (180.0, 40.0));
-    }
-
-    #[test]
-    fn island_grows_with_the_transcript_up_to_about_six_lines() {
-        assert_eq!(island_fitted_height(20.0), 40.0);
-        assert_eq!(island_fitted_height(40.0), 40.0);
-        assert_eq!(island_fitted_height(110.0), 110.0);
-        assert_eq!(island_fitted_height(188.0), 188.0);
-        assert_eq!(island_fitted_height(400.0), 188.0);
-        assert_eq!(island_fitted_height(f64::NAN), 40.0);
-    }
-
-    #[test]
-    fn island_widens_with_the_words_up_to_its_maximum_width() {
-        assert_eq!(island_fitted_width(40.0), 180.0);
-        assert_eq!(island_fitted_width(180.0), 180.0);
-        assert_eq!(island_fitted_width(300.0), 300.0);
-        assert_eq!(island_fitted_width(420.0), 420.0);
-        assert_eq!(island_fitted_width(800.0), 420.0);
-        assert_eq!(island_fitted_width(f64::NAN), 180.0);
-    }
-
-    #[test]
-    fn island_growth_keeps_the_bottom_edge_and_stays_centered() {
-        // Taller: the top moves up by the growth, the x stays for same width.
-        assert_eq!(island_fitted_origin((100, 500), (300.0, 40.0), (300.0, 100.0), 2.0), (100, 380));
-        // Wider: the pill spreads evenly around its old middle.
-        assert_eq!(island_fitted_origin((100, 500), (180.0, 40.0), (420.0, 40.0), 2.0), (-140, 500));
-        // Shrinking back moves the top down and pulls the sides in.
-        assert_eq!(island_fitted_origin((100, 380), (300.0, 100.0), (180.0, 40.0), 1.0), (160, 440));
+        assert_eq!(island_logical_size((160, 100), 1.0), (160.0, 100.0));
+        assert_eq!(island_logical_size((1600, 1000), 2.0), (420.0, 156.0));
     }
 }
 
