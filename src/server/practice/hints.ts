@@ -59,7 +59,18 @@ function containsForbiddenStem(value: string, data: PracticeHintData): boolean {
 
 export function practiceHintLeaks(value: string, data: PracticeHintData): boolean {
   return containsPlaceholder(value) || repeatsQuestion(value, data) || meaningAnswerIsDisclosed(value, data) ||
-    forbiddenPhrases(data).some((phrase) => containsPhrase(value, phrase)) || containsForbiddenStem(value, data);
+    forbiddenPhrases(data).some((phrase) => containsPhrase(value, phrase)) || containsForbiddenStem(value, data) ||
+    disclosesFirstLetterOrLength(value);
+}
+
+// A hint that names the target's first letter or its letter count gives the
+// answer away without teaching anything, so it is blocked as policy even when
+// the letter itself is not part of a longer answer fragment.
+function disclosesFirstLetterOrLength(value: string): boolean {
+  return /\bfirst\s+letters?\b/i.test(value) || /\binitial\s+letters?\b/i.test(value) ||
+    /\bstarts?\s+with\b/i.test(value) || /\bbegins?\s+with\b/i.test(value) ||
+    /\bletter\s+[a-z]\b/i.test(value) || /\b\d+\s+letters?\b/i.test(value) ||
+    /\bnumber\s+of\s+letters\b/i.test(value) || /\bhow\s+many\s+letters\b/i.test(value);
 }
 
 function containsPlaceholder(value: string): boolean {

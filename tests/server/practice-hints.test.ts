@@ -186,4 +186,44 @@ describe("staged practice hints", () => {
       collocations: ["resolve an issue"], confusables: ["solve"], translation: null,
     })).toContain("origin");
   });
+
+  it("blocks first-letter disclosures of the target bottleneck", () => {
+    const data: PracticeHintData = {
+      expression: "bottleneck",
+      answer: "bottleneck",
+      acceptedAnswers: ["bottleneck"],
+      meaning: "a point where progress is blocked",
+      origin: "A historical compound note.",
+      morphology: "A compound of two neutral parts.",
+      collocations: ["address an issue"],
+      confusables: [],
+      translation: null,
+    };
+    expect(practiceHintLeaks("It starts with b", data)).toBe(true);
+    expect(practiceHintLeaks("begins with the letter b", data)).toBe(true);
+    expect(practiceHintLeaks("The word has 10 letters", data)).toBe(true);
+    expect(practiceHintLeaks("First letter is B", data)).toBe(true);
+    const hints = buildPracticeHintSteps({
+      ...data,
+      morphology: "It starts with b and has a neutral base",
+    });
+    expect(hints.join(" ")).not.toMatch(/starts with/i);
+  });
+
+  it("keeps safe structural clues that mention neither a first letter nor a count", () => {
+    const data: PracticeHintData = {
+      expression: "bottleneck",
+      answer: "bottleneck",
+      acceptedAnswers: ["bottleneck"],
+      meaning: "a point where progress is blocked",
+      origin: "From an older compound form.",
+      morphology: "A compound of two neutral parts.",
+      collocations: ["address an issue"],
+      confusables: [],
+      translation: null,
+    };
+    const hints = buildPracticeHintSteps(data);
+    expect(hints.length).toBeGreaterThan(0);
+    expect(hints.every((hint) => !practiceHintLeaks(hint, data))).toBe(true);
+  });
 });
