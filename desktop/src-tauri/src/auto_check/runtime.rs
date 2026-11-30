@@ -68,6 +68,17 @@ enum Event {
     Stop,
 }
 
+impl Event {
+    /// Whether handling this event may observe or read the frontmost surface.
+    /// Pointer motion and scrolling read nothing themselves: the pointer only
+    /// hit-tests an already drawn layout, and a scroll only moves lines that
+    /// were already gated. Anything they show (badge, card, underlines) is
+    /// gated where it is drawn, so an idle pointer never asks the gate.
+    fn needs_privacy_check(&self) -> bool {
+        !matches!(self, Event::MouseMoved { .. } | Event::Scrolled)
+    }
+}
+
 static SENDER: Mutex<Option<Sender<Event>>> = Mutex::new(None);
 static WATCHER: Mutex<Option<Watcher>> = Mutex::new(None);
 /// Keeps the field's element so the panel can apply its fixes later.
@@ -330,6 +341,56 @@ impl PrivacyRetry {
     }
 }
 
+/// The privacy verdict of the event currently being handled. It is reset at
+/// the start of every dispatch and never carried to the next event, so a lock
+/// or a focus change can never reuse a stale "allowed". Within one event,
+/// every reader-level guard shares the verdict, so one event checks the gate
+/// at most once.
+#[derive(Debug, Default)]
+struct EventVerdict {
+    verdict: Option<bool>,
+}
+
+impl EventVerdict {
+    fn reset(&mut self) {
+        self.verdict = None;
+    }
+
+    /// Ask the gate once, then reuse its answer for the rest of the event.
+    fn allowed(&mut self, probe: impl FnOnce() -> bool) -> bool {
+        match self.verdict {
+            Some(allowed) => allowed,
+            None => {
+                let allowed = probe();
+                self.verdict = Some(allowed);
+                allowed
+            }
+        }
+    }
+}
+
+/// Whether the guard before handling this event must ask the privacy gate.
+/// Security transitions and Stop never do (the transition path clears and
+/// only re-reads after an unlock); pointer motion and scrolling read nothing.
+fn handle_needs_gate(event: &Event) -> bool {
+    !matches!(event, Event::SecurityTransition { .. } | Event::Stop) && event.needs_privacy_check()
+}
+
+/// Whether the timer guard after handling an event must ask the gate: only
+/// when some deadline is actually due. The reader loop calls `run_due` after
+/// every event, so this is what keeps an idle pointer event free.
+fn due_needs_gate(now: Instant, deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|at| at <= now)
+}
+
+/// One reader-loop turn: the event guard followed by the timer guard. The
+/// production loop makes the same two decisions in `handle` and `run_due`;
+/// tests drive this to count probes over a stream of events.
+#[cfg(test)]
+fn turn_needs_gate(event: &Event, now: Instant, deadline: Option<Instant>) -> bool {
+    handle_needs_gate(event) || due_needs_gate(now, deadline)
+}
+
 struct Reader {
     app: AppHandle,
     sender: Sender<Event>,
@@ -354,6 +415,8 @@ struct Reader {
     compact_open: bool,
     /// Metadata-only recheck armed while a security surface is frontmost.
     privacy_retry: PrivacyRetry,
+    /// One privacy verdict per reader-loop turn (event guard plus timer guard).
+    verdict: EventVerdict,
 }
 
 impl Reader {
@@ -377,6 +440,7 @@ impl Reader {
             dismissals: Dismissals::default(),
             compact_open: false,
             privacy_retry: PrivacyRetry::default(),
+            verdict: EventVerdict::default(),
         }
     }
 
@@ -397,6 +461,11 @@ impl Reader {
                     Err(_) => break,
                 },
             };
+            // One privacy verdict per loop turn: the event guard and the timer
+            // guard share it, so a turn with a due timer probes at most once.
+            // Timeout-only turns reset too, so the retry path never reuses an
+            // old verdict. Nested platform read/show guards stay independent.
+            self.verdict.reset();
             match event {
                 Some(Event::Stop) => break,
                 Some(event) => self.handle(event),
@@ -414,10 +483,20 @@ impl Reader {
             .min()
     }
 
+    /// The privacy verdict for this event: asked at most once and shared by
+    /// every guard in the same dispatch. Nested content reads still consult
+    /// the platform gate again where they actually read or draw.
+    fn text_access_allowed(&mut self) -> bool {
+        let app = self.app.clone();
+        self.verdict.allowed(|| {
+            app.try_state::<AppState>().is_some_and(|state| state.platform.text_access_allowed())
+        })
+    }
+
     /// True when the frontmost surface may not be observed or read: a lock
     /// screen, a system security prompt, or an unconfirmed app.
-    fn reading_is_blocked(&self) -> bool {
-        self.app.try_state::<AppState>().is_none_or(|state| !state.platform.text_access_allowed())
+    fn reading_is_blocked(&mut self) -> bool {
+        !self.text_access_allowed()
     }
 
     /// A lock or a system security surface appeared: everything drawn and
@@ -447,13 +526,12 @@ impl Reader {
 
     fn handle(&mut self, event: Event) {
         let now = Instant::now();
-        match &event {
-            Event::SecurityTransition { .. } | Event::Stop => {}
-            _ if self.reading_is_blocked() => {
-                self.security_clear();
-                return;
-            }
-            _ => {}
+        // Pointer and wheel events skip this guard: they read nothing and
+        // their show paths gate themselves, so an idle mouse move costs no
+        // privacy check.
+        if handle_needs_gate(&event) && self.reading_is_blocked() {
+            self.security_clear();
+            return;
         }
         match event {
             Event::SecurityTransition { locked } => self.security_transition(locked),
@@ -494,6 +572,13 @@ impl Reader {
     }
 
     fn run_due(&mut self, now: Instant) {
+        // Nothing due means nothing to draw or measure, so no privacy verdict
+        // is asked. This is what keeps an idle pointer event free: the loop
+        // calls run_due after every event, but with no timer due it returns
+        // here before touching the gate.
+        if !due_needs_gate(now, self.next_deadline()) {
+            return;
+        }
         // A security transition switches the reader off until the surface is
         // allowed again; no timer may draw or measure in between.
         if self.reading_is_blocked() {
@@ -533,7 +618,7 @@ impl Reader {
         }
         // Never observe, probe or read a lock screen or a system security
         // prompt; unknown frontmost apps fail closed too.
-        if !state.platform.text_access_allowed() {
+        if !self.text_access_allowed() {
             self.security_clear();
             return;
         }
@@ -683,11 +768,11 @@ impl Reader {
     }
 
     fn take_field(&mut self, field: TextField, app_name: &str) {
-        let Some(state) = self.app.try_state::<AppState>() else { return };
-        if !state.platform.text_access_allowed() {
+        if !self.text_access_allowed() {
             self.security_clear();
             return;
         }
+        let Some(state) = self.app.try_state::<AppState>() else { return };
         let now = Instant::now();
         let same_field = self.field.as_ref().is_some_and(|current| current.token == field.token);
         let previous = with_watcher(|watcher| {
@@ -1111,14 +1196,14 @@ impl Reader {
     }
 
     fn answered(&mut self, token: u64, text: &str, suggestions: Vec<Suggestion>) {
-        let app = self.app.clone();
-        let Some(state) = app.try_state::<AppState>() else { return };
         // A stale answer that arrives after a security transition is dropped
         // before touching the badge, the lines or the card.
-        if !state.platform.text_access_allowed() {
+        if !self.text_access_allowed() {
             self.security_clear();
             return;
         }
+        let app = self.app.clone();
+        let Some(state) = app.try_state::<AppState>() else { return };
         if !state.settings().check_as_you_type {
             return;
         }
@@ -1441,12 +1526,12 @@ impl Reader {
     /// field of the app in front is read: a stale retained field must not
     /// make a password field or a new app look like the previous target.
     fn check_locally(&mut self) {
-        let app = self.app.clone();
-        let Some(state) = app.try_state::<AppState>() else { return };
-        if !state.platform.text_access_allowed() {
+        if !self.text_access_allowed() {
             self.security_clear();
             return;
         }
+        let app = self.app.clone();
+        let Some(state) = app.try_state::<AppState>() else { return };
         let Some(frontmost) = state.platform.focused_app() else { return };
         if state.platform.is_own_app(frontmost) {
             return;
@@ -2127,5 +2212,163 @@ mod tests {
         assert_eq!(actions, vec![Action::HideBadge, Action::Arm(DEBOUNCE)]);
         assert!(!watcher.due(t0 + DEBOUNCE));
         assert_eq!(watcher.take_due(later + DEBOUNCE), Some(Action::CheckLocally));
+    }
+
+    #[test]
+    fn pointer_and_scroll_events_never_ask_the_privacy_gate() {
+        for event in [Event::MouseMoved { x: 1.0, y: 2.0 }, Event::Scrolled] {
+            assert!(!event.needs_privacy_check(), "the event reads nothing itself");
+            assert!(!handle_needs_gate(&event), "the event guard is skipped");
+        }
+        for event in [
+            Event::Activated,
+            Event::Notice(7, Notice::FocusChanged),
+            Event::Notice(7, Notice::AppDeactivated),
+            Event::Answer { token: 1, text: "He go.".into(), suggestions: Vec::new() },
+        ] {
+            assert!(event.needs_privacy_check());
+            assert!(handle_needs_gate(&event), "every other event keeps the guard");
+        }
+        // A lock or unlock and Stop clear or stop without a gate; an unlock
+        // re-reads through refresh, which asks its own verdict.
+        for event in [
+            Event::SecurityTransition { locked: true },
+            Event::SecurityTransition { locked: false },
+            Event::Stop,
+        ] {
+            assert!(!handle_needs_gate(&event));
+        }
+    }
+
+    /// The measured count: one turn is the production sequence `handle(event)`
+    /// then `run_due(now)`, driven through the same gate decisions the reader
+    /// loop uses. No GUI, AppHandle or Accessibility call is involved; a
+    /// "privacy check" here is one call to the platform verdict probe.
+    #[test]
+    fn a_hundred_idle_mouse_moves_make_zero_privacy_checks() {
+        let mut verdict = EventVerdict::default();
+        let now = Instant::now();
+        let mut checks = 0;
+        for _ in 0..100 {
+            // No suggestions, no underlines and nothing armed: next_deadline
+            // is None, exactly as with an idle pointer.
+            verdict.reset();
+            if turn_needs_gate(&Event::MouseMoved { x: 10.0, y: 20.0 }, now, None) {
+                verdict.allowed(|| {
+                    checks += 1;
+                    true
+                });
+            }
+            if due_needs_gate(now, None) {
+                checks += 1;
+            }
+        }
+        assert_eq!(checks, 0, "an idle pointer must not read the surface");
+    }
+
+    #[test]
+    fn an_idle_pointer_turn_does_not_gate_but_a_due_timer_does() {
+        let now = Instant::now();
+        let moved = Event::MouseMoved { x: 0.0, y: 0.0 };
+        assert!(!turn_needs_gate(&moved, now, None), "idle: neither guard asks");
+        assert!(!turn_needs_gate(&moved, now, Some(now + Duration::from_millis(1))), "not due yet");
+        assert!(turn_needs_gate(&moved, now, Some(now)), "a due timer must still check the surface");
+    }
+
+    #[test]
+    fn the_security_retry_deadline_still_gates_pointer_events() {
+        // A security clear arms the metadata-only retry; a pointer event whose
+        // turn is at that deadline must resume through the normal guard.
+        let now = Instant::now();
+        let mut retry = PrivacyRetry::default();
+        retry.blocked(now);
+        let moved = Event::MouseMoved { x: 0.0, y: 0.0 };
+        assert!(!turn_needs_gate(&moved, now, retry.due_at()), "not due before the retry");
+        assert!(turn_needs_gate(&moved, now + PRIVACY_RETRY, retry.due_at()), "the retry wakes the guard");
+        assert!(retry.take_due(now + PRIVACY_RETRY));
+    }
+
+    #[test]
+    fn one_event_asks_the_gate_once_and_a_new_event_asks_again() {
+        let mut verdict = EventVerdict::default();
+        let mut checks = 0;
+        verdict.reset();
+        assert!(verdict.allowed(|| {
+            checks += 1;
+            true
+        }));
+        // refresh and take_field run inside the same event and reuse it.
+        assert!(verdict.allowed(|| {
+            checks += 1;
+            true
+        }));
+        assert_eq!(checks, 1, "one event, one verdict");
+        // Activation, a focus change or a lock/unlock starts a new event.
+        verdict.reset();
+        assert!(verdict.allowed(|| {
+            checks += 1;
+            true
+        }));
+        assert_eq!(checks, 2, "no verdict survives into the next event");
+    }
+
+    #[test]
+    fn same_turn_event_and_timer_guards_share_one_verdict() {
+        // Mirrors the production loop: handle(event) then run_due(now) with a
+        // single verdict reset at the start of the turn.
+        let now = Instant::now();
+        let mut verdict = EventVerdict::default();
+        let mut checks = 0;
+        let event = Event::Activated;
+        verdict.reset();
+        if handle_needs_gate(&event) {
+            assert!(verdict.allowed(|| {
+                checks += 1;
+                true
+            }));
+        }
+        let deadline = Some(now); // a timer is due in the same turn
+        if due_needs_gate(now, deadline) {
+            assert!(verdict.allowed(|| {
+                checks += 1;
+                true
+            }));
+        }
+        assert_eq!(checks, 1, "same turn, one verdict, one probe");
+    }
+
+    #[test]
+    fn the_next_turn_starts_fresh_and_denies_again() {
+        let now = Instant::now();
+        let mut verdict = EventVerdict::default();
+        let mut checks = 0;
+        verdict.reset(); // first turn: allowed
+        assert!(verdict.allowed(|| {
+            checks += 1;
+            true
+        }));
+        verdict.reset(); // next turn, e.g. after lock: denied, not reused
+        assert!(!verdict.allowed(|| {
+            checks += 1;
+            false
+        }));
+        assert_eq!(checks, 2, "a new turn probes again, never reuses");
+    }
+
+    #[test]
+    fn a_denied_verdict_is_reused_without_a_second_probe() {
+        let mut verdict = EventVerdict::default();
+        let mut checks = 0;
+        assert!(!verdict.allowed(|| {
+            checks += 1;
+            false
+        }));
+        // A nested guard in the same event must not turn a denial into a
+        // second system check; the event is dropped as blocked either way.
+        assert!(!verdict.allowed(|| {
+            checks += 1;
+            true
+        }));
+        assert_eq!(checks, 1);
     }
 }

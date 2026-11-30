@@ -106,18 +106,17 @@ fn is_plain_text_role(role: &str) -> bool {
     matches!(role, "AXTextArea" | "AXTextField" | "AXComboBox")
 }
 
-/// Whether the frontmost focus is a password field, classified from metadata
-/// only: the focused element's role and subrole, then a bounded walk over
-/// the roles and subroles of its descendants. Reads no `AXValue`, no
-/// `AXStringValue`, no selected text, at any depth. A lock screen or a
-/// system security prompt counts as secure without touching anything. A
-/// subtree too large to verify within the node budget fails closed.
-unsafe fn secure_focus_metadata() -> bool {
-    // Pre-AX session and process check only; never the full guard, which
-    // calls back into this classifier.
-    if privacy_denial().is_some() {
-        return true;
-    }
+/// The classifier body for a surface whose session and frontmost process
+/// have already passed `privacy_denial`. One access verdict must run that
+/// pre-check exactly once; the caller owns it. Never calls the full guard,
+/// which would call back into this classifier.
+///
+/// The frontmost focus is classified from metadata only: the focused
+/// element's role and subrole, then a bounded walk over the roles and
+/// subroles of its descendants. Reads no `AXValue`, no `AXStringValue`, no
+/// selected text, at any depth. A subtree too large to verify within the
+/// node budget fails closed.
+unsafe fn secure_focus_metadata_after_precheck() -> bool {
     // SAFETY: every AX call below uses valid elements and attribute names and
     // checks its status; only role, subrole and children are requested.
     unsafe {
@@ -161,6 +160,18 @@ unsafe fn secure_focus_metadata() -> bool {
     }
 }
 
+/// The standalone classifier: the pre-AX session and process check followed
+/// by the metadata body. Used where no caller has checked the surface yet.
+/// A lock screen or a system security prompt counts as secure without
+/// touching Accessibility.
+unsafe fn secure_focus_metadata() -> bool {
+    if privacy_denial().is_some() {
+        return true;
+    }
+    // SAFETY: the body reads role, subrole and children only.
+    unsafe { secure_focus_metadata_after_precheck() }
+}
+
 /// The child elements of `element`, up to `cap`. Reads only `AXChildren`.
 unsafe fn child_elements(element: &AXUIElement, cap: usize) -> Result<Vec<CFRetained<AXUIElement>>, ()> {
     // SAFETY: an element without children answers with an error, ignored.
@@ -197,11 +208,13 @@ unsafe fn element_role_is_secure(element: &AXUIElement) -> bool {
 /// process pre-check plus the metadata-only secure-focus classification.
 /// Visible to the overlay guard in this module.
 pub(super) fn text_access_allowed_now() -> bool {
+    // One verdict, one session and process check: the metadata body below
+    // must not repeat it (its standalone wrapper does that where needed).
     if privacy_denial().is_some() {
         return false;
     }
     // SAFETY: the classifier reads role, subrole and children only.
-    !unsafe { secure_focus_metadata() }
+    !unsafe { secure_focus_metadata_after_precheck() }
 }
 
 const MAX_APP_ICON_PNG_BYTES: usize = 160 * 1024;
@@ -1305,11 +1318,11 @@ mod tests {
     #[test]
     fn privacy_call_graph_has_no_recursion_and_no_value_reads() {
         let source = include_str!("macos.rs");
-        // The metadata classifier may consult the pre-AX session and process
-        // check only; it must never call the full guard or the subtree
-        // search, and it must never name a value attribute.
-        let metadata = fn_source(source, "unsafe fn secure_focus_metadata");
-        assert!(metadata.contains("privacy_denial"), "the classifier fails closed without a session");
+        // The metadata body runs only after the session and process check;
+        // it must never call the full guard or the subtree search, and it
+        // must never name a value attribute.
+        let metadata = fn_source(source, "unsafe fn secure_focus_metadata_after_precheck");
+        assert!(!metadata.contains("privacy_denial"), "the pre-check belongs to the caller, exactly once");
         assert!(!metadata.contains("text_access_allowed_now"), "the full guard calls the classifier, not back");
         assert!(!metadata.contains("text_subtree"), "classification never walks a value-holding subtree");
         assert!(metadata.contains("SECURE_SCAN_NODE_BUDGET"), "traversal is bounded by a total node budget");
@@ -1321,13 +1334,29 @@ mod tests {
                 assert!(!body.contains(attribute), "{helper} must not read {attribute}");
             }
         }
-        // The full guard consults the pre-AX check and the classifier.
+        // The standalone classifier keeps its own pre-AX check for callers
+        // that have not checked the surface yet.
+        let wrapper = fn_source(source, "unsafe fn secure_focus_metadata()");
+        assert!(wrapper.contains("privacy_denial"), "the standalone classifier fails closed without a session");
+        assert!(wrapper.contains("secure_focus_metadata_after_precheck"));
+        // The full guard consults the pre-AX check and the metadata body.
         let full = fn_source(source, "pub(super) fn text_access_allowed_now");
-        assert!(full.contains("privacy_denial") && full.contains("secure_focus_metadata"));
+        assert!(full.contains("privacy_denial"));
+        assert!(full.contains("secure_focus_metadata_after_precheck"));
         // The secure verdict never walks a value-holding subtree.
         let secure = fn_source(source, "unsafe fn focused_element_is_secure");
         assert!(!secure.contains("text_subtree"), "secure classification stays metadata-only");
         assert!(secure.contains("secure_focus_metadata"));
+    }
+
+    #[test]
+    fn one_access_verdict_runs_one_privacy_precheck() {
+        let source = include_str!("macos.rs");
+        let full = fn_source(source, "pub(super) fn text_access_allowed_now");
+        assert_eq!(full.matches("privacy_denial()").count(), 1, "one verdict, one session and process check");
+        // The metadata body never repeats the check the caller already ran.
+        let metadata = fn_source(source, "unsafe fn secure_focus_metadata_after_precheck");
+        assert_eq!(metadata.matches("privacy_denial").count(), 0);
     }
 
     #[test]
