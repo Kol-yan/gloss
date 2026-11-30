@@ -1,14 +1,17 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import { animateWordLine } from "./word-line-motion";
 import "./word-line.css";
 
 export type WordLineMode = "welcome" | "map" | "ready";
 
-export function WordLine({ mode, words = [] }: { mode: WordLineMode; words?: string[] }) {
+// onMorphEnd fires once per closing morph, when the morph has really ended (see animateWordLine).
+export function WordLine({ mode, words = [], onMorphEnd }: { mode: WordLineMode; words?: string[]; onMorphEnd?: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const wordKey = words.join("\u0000");
+  // An Effect Event reads the latest callback without restarting the animation when its identity changes.
+  const morphEnded = useEffectEvent(() => onMorphEnd?.());
   useEffect(() => {
     const line = ref.current;
     if (!line) return;
@@ -17,7 +20,7 @@ export function WordLine({ mode, words = [] }: { mode: WordLineMode; words?: str
     let width = 0;
     const start = (resized = false) => {
       stop();
-      stop = animateWordLine(line, mode, media.matches || new URLSearchParams(location.search).get("motion") === "off", resized);
+      stop = animateWordLine(line, mode, media.matches || new URLSearchParams(location.search).get("motion") === "off", resized, () => morphEnded());
     };
     start();
     const observer = new ResizeObserver(([entry]) => {

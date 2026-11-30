@@ -18,20 +18,38 @@ const curve = (a: Point, b: Point, c: Point, t: number): Point => [
   (1 - t) ** 2 * a[1] + 2 * (1 - t) * t * b[1] + t ** 2 * c[1],
 ];
 
+/**
+ * Calls onEnd once the closing morph has really ended: after all of its animations have settled, or on
+ * the next microtask when motion is reduced or the line was resized, because nothing animates then.
+ * A morph that was stopped or replaced by a newer run never calls back.
+ */
+export function whenMorphEnds(
+  morph: { instant: true } | { instant: false; animations: readonly { readonly finished: PromiseLike<unknown> }[] },
+  isCurrent: () => boolean,
+  onEnd: () => void,
+): void {
+  const settled = morph.instant ? Promise.resolve() : Promise.allSettled(morph.animations.map(animation => animation.finished));
+  void settled.then(() => { if (isCurrent()) onEnd(); });
+}
+
 // This controller owns only the illustration's DOM, and releases every frame and animation.
-export function animateWordLine(line: HTMLDivElement, mode: WordLineMode, reduced: boolean, resized: boolean) {
+export function animateWordLine(line: HTMLDivElement, mode: WordLineMode, reduced: boolean, resized: boolean, onMorphEnd?: () => void) {
   const band = line.querySelector<HTMLElement>(".wl-band")!;
   const layer = line.querySelector<HTMLElement>(".wl-dots")!;
   const svg = line.querySelector<SVGSVGElement>(".wl-arrow")!;
   const w = band.clientWidth, h = band.clientHeight, boundary = w * .62;
   const animations: Animation[] = [];
   const liveAnimations = new Set<Animation>();
+  // Colours that an animation ends on are read from the line's tokens, so a fill that persists matches the active palette.
+  const styles = getComputedStyle(line);
+  const tone = (name: string) => styles.getPropertyValue(name).trim();
   const animate = (el: Element | null, frames: Keyframe[], duration: number, delay = 0, easing = "ease-out") => {
     if (el) animations.push(el.animate(frames, { duration, delay, easing, fill: "both" }));
   };
   let seed = 2207;
   const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
   let raf = 0;
+  let stopped = false;
   let now = performance.now();
   const start = now;
   const labels = document.createElement("div");
@@ -93,11 +111,12 @@ export function animateWordLine(line: HTMLDivElement, mode: WordLineMode, reduce
       line.querySelectorAll(".wl-zone").forEach(zone => fade(zone, 760, 520));
       fade(line.querySelector(".wl-labels"), 600);
       animate(bar, [initial, { ...initial, left: "50%", transform: final.transform, offset: .42 }, final], 1500, 1100, "cubic-bezier(.65,0,.35,1)");
-      [...bar.children].slice(1).forEach((el, i) => animate(el, [{ background: "#0d7a72" }, { background: "#d6efe8" }], 420, 2450 + i * 45));
+      [...bar.children].slice(1).forEach((el, i) => animate(el, [{ background: tone("--onb-teal") }, { background: tone("--onb-soft") }], 420, 2450 + i * 45));
       animate(caption, [{ opacity: 0 }, { opacity: 1 }], 480, 2600);
       animate(lede, [{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "translateY(0)" }], 480, 2750);
       animate(button, [{ transform: "scale(1)" }, { transform: "scale(1.045)" }, { transform: "scale(1)" }], 520, 3250);
     }
+    if (onMorphEnd) whenMorphEnds(reduced || resized ? { instant: true } : { instant: false, animations }, () => !stopped, onMorphEnd);
   } else if (!reduced) {
     if (mode === "map") chips.forEach((chip, i) => {
       const from = dots.filter(dot => dot.zone === "passive").sort((a, b) => b.x - a.x)[i];
@@ -105,7 +124,7 @@ export function animateWordLine(line: HTMLDivElement, mode: WordLineMode, reduce
       const box = chip.getBoundingClientRect(), frame = band.getBoundingClientRect();
       from.el.remove();
       dots.splice(dots.indexOf(from), 1);
-      animate(chip, [{ transform: `translate(${from.x - box.left + frame.left - box.width / 2}px,${from.y - box.top + frame.top - box.height / 2}px) scale(.08)`, background: "#c8bca9", color: "transparent" }, { transform: "translate(0,0) scale(1)", background: "#fffdf8", color: "#0a665f" }], 950, 300 + i * 240, "cubic-bezier(.2,.8,.2,1)");
+      animate(chip, [{ transform: `translate(${from.x - box.left + frame.left - box.width / 2}px,${from.y - box.top + frame.top - box.height / 2}px) scale(.08)`, background: "#c8bca9", color: "transparent" }, { transform: "translate(0,0) scale(1)", background: tone("--onb-surface"), color: tone("--onb-strong") }], 950, 300 + i * 240, "cubic-bezier(.2,.8,.2,1)");
     });
     let nextLabel = start + (mode === "welcome" ? 700 : 2600), nextCross = start + 1400, turn = 0;
     const frame = (time: number) => {
@@ -142,6 +161,8 @@ export function animateWordLine(line: HTMLDivElement, mode: WordLineMode, reduce
           cross.trail.style.strokeDasharray = `${k * cross.trail.getTotalLength()} 1000`;
           if (k === 1) {
             dot.zone = "active"; dot.x = cross.to[0]; dot.y = cross.to[1]; dot.born = now;
+            // The crossing colour ends on the light accent; clearing it hands the dot back to the active token.
+            dot.el.style.background = "";
             dot.el.className = "wl-dot is-active"; dot.label?.el.classList.replace("is-passive", "is-active");
             animate(cross.trail, [{ opacity: .5 }, { opacity: 0 }], 800);
             // Remove completed trails without retaining an unbounded animation list.
@@ -175,5 +196,5 @@ export function animateWordLine(line: HTMLDivElement, mode: WordLineMode, reduce
     };
     raf = requestAnimationFrame(frame);
   }
-  return () => { cancelAnimationFrame(raf); animations.forEach(a => a.cancel()); liveAnimations.forEach(a => a.cancel()); labels.remove(); layer.replaceChildren(); svg.replaceChildren(); line.classList.remove("is-morphed"); };
+  return () => { stopped = true; cancelAnimationFrame(raf); animations.forEach(a => a.cancel()); liveAnimations.forEach(a => a.cancel()); labels.remove(); layer.replaceChildren(); svg.replaceChildren(); line.classList.remove("is-morphed"); };
 }

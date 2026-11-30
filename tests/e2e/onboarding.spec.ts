@@ -19,7 +19,7 @@ async function shot(page: Page, name: string, size: string) {
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
   const size = `${viewport.width}x${viewport.height}`;
-  test(`onboarding flows into practice with tools available as a direct path, ${size}`, async ({ page }) => {
+  test(`onboarding flows from the word map straight into practice, ${size}`, async ({ page }) => {
     test.setTimeout(90_000);
     await page.setViewportSize(viewport);
     await page.emulateMedia({ reducedMotion: "no-preference", colorScheme: "light" });
@@ -53,25 +53,16 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(page.locator(".wl-chip")).toHaveCount(3);
     await page.locator(".wl-chip").last().evaluate(async el => { await Promise.all(el.getAnimations().map(animation => animation.finished)); });
     await shot(page, "04-word-map", size);
-    const lineBeforeReady = await page.locator(".word-line").elementHandle();
-    await page.getByRole("button", { name: "Continue", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Your first practice is ready" })).toBeVisible();
-    expect(await lineBeforeReady?.evaluate(el => el === document.querySelector(".word-line"))).toBe(true);
-    await expect.poll(() => page.locator(".morph-caption").evaluate(el => Number(getComputedStyle(el).opacity))).toBe(1);
-    await page.setViewportSize({ ...viewport, width: viewport.width - 1 });
-    await expect(page.locator(".word-line")).toHaveClass(/is-morphed/);
-    await page.setViewportSize(viewport);
-    await shot(page, "05-practice-ready", size);
-    await page.getByRole("link", { name: "Here for writing checks? Set up your tools" }).click();
-    await expect(page).toHaveURL("/settings#tools");
-    await expect(page.getByRole("heading", { name: "Keep gloss close" })).toBeVisible();
-    await page.goto("/onboarding");
+    // A reload on the map keeps the learner there: nothing starts until the map's action is pressed.
+    await page.reload();
     await waitForOnboardingHydration(page);
     await expect(page.getByRole("heading", { name: "Your starting words are ready" })).toBeVisible();
-    await page.getByRole("button", { name: "Continue", exact: true }).click();
-    await expect(page).toHaveURL("/onboarding");
+    const lineBeforeMorph = await page.locator(".word-line").elementHandle();
+    await page.getByRole("button", { name: "Start first practice", exact: true }).click();
+    // One click: the word line morphs into the first practice bar, then practice opens without a second confirmation.
     await expect(page.getByRole("heading", { name: "Your first practice is ready" })).toBeVisible();
-    await page.getByRole("button", { name: "Start first practice" }).click();
+    expect(await lineBeforeMorph?.evaluate(el => el === document.querySelector(".word-line"))).toBe(true);
+    await expect(page.getByRole("link", { name: /Set up your tools/ })).toHaveCount(0);
     await expect(page).toHaveURL("/practice");
     await expect(page.getByRole("region", { name: "Practice session", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Check answer", exact: true })).toBeVisible();
@@ -132,10 +123,19 @@ test("reduced motion is static and turning it on stops a living line", async ({ 
   await page.getByRole("button", { name: "Get started" }).click();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Your starting words are ready" })).toBeVisible();
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  // Hold the completion request so the reduced-motion morph can be checked before practice opens.
+  let releaseCompletion!: () => void;
+  const held = new Promise<void>(resolve => { releaseCompletion = resolve; });
+  await page.route("**/api/onboarding/complete", async route => { await held; await route.continue(); });
+  const completionStarted = page.waitForRequest(request => request.url().endsWith("/api/onboarding/complete") && request.method() === "POST");
+  await page.getByRole("button", { name: "Start first practice", exact: true }).click();
+  // Reduced motion ends the morph at once: the save starts while the line is in its final, still state.
+  await completionStarted;
   await expect(page.locator(".word-line")).toHaveClass(/is-morphed/);
   await expect(page.locator(".morph-bar i")).toHaveCount(8);
   expect(await page.locator(".word-line").evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0);
+  releaseCompletion();
+  await expect(page).toHaveURL("/practice");
 });
 
 test("the living line drifts, reveals a hovered word and crosses into active use", async ({ page }) => {
