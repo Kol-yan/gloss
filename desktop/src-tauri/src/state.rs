@@ -27,6 +27,7 @@ pub struct AppState {
     pub platform: Arc<dyn Platform>,
     pub account: Mutex<AccountView>,
     pub own_words: Mutex<crate::writing::OwnWordCache>,
+    pub daily_words: Mutex<crate::daily_words::DailyCache>,
     pub panel: Mutex<PanelSession>,
     pub local_field_check: Mutex<Option<crate::check::LocalFieldCheck>>,
     pub dictation: Mutex<DictationSession>,
@@ -89,6 +90,7 @@ impl AppState {
             platform: platform::current(),
             account: Mutex::new(AccountView::default()),
             own_words: Mutex::new(crate::writing::OwnWordCache::default()),
+            daily_words: Mutex::new(crate::daily_words::DailyCache::default()),
             panel: Mutex::new(PanelSession::default()),
             local_field_check: Mutex::new(None),
             dictation: Mutex::new(DictationSession::default()),
@@ -197,6 +199,7 @@ impl AppState {
 /// Tells the settings window and the tray that something changed.
 pub fn publish(app: &AppHandle) {
     let state = app.state::<AppState>();
+    crate::daily_words::clear_if_unavailable(app);
     let _ = app.emit_to("settings", "overview", state.overview());
     crate::tray::refresh(app);
 }
@@ -234,6 +237,10 @@ pub async fn refresh_account(app: &AppHandle) {
     };
     *lock(&state.account) = view;
     publish(app);
+    // Fresh words after the account is ready. The fetch runs on its own
+    // thread and republishes; publish itself never asks for a refresh, so
+    // there is no recursion through the tray.
+    crate::daily_words::request_refresh(app);
 }
 
 fn signed_in_view(me: &api::MeResponse, remembered: bool) -> AccountView {

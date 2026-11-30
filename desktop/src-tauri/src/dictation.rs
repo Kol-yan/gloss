@@ -327,6 +327,7 @@ fn start(app: &AppHandle, generation: u64) {
         mode: IslandMode::Stream,
         anchor: None,
         counted_words: Vec::new(),
+        today_words: None,
         error_detail: String::new(),
     };
     let cancellation = Arc::new(AtomicBool::new(false));
@@ -881,6 +882,11 @@ impl runtime::StreamSink for AppStreamSink {
             }
             DeliveryOutcome::Suppressed { .. } => {}
         }
+        if !matches!(outcome, DeliveryOutcome::Suppressed { .. }) {
+            // An accepted final may complete a word of the day; the fetch
+            // runs on its own thread and never blocks delivery.
+            crate::daily_words::request_refresh(&self.app);
+        }
         outcome
     }
 
@@ -938,6 +944,7 @@ mod tests {
             mode: IslandMode::Stream,
             anchor: None,
             counted_words: Vec::new(),
+            today_words: None,
             error_detail: String::new(),
         };
         apply_error(&mut ui, "Check your connection and try again.");

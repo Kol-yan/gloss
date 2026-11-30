@@ -87,6 +87,23 @@ pub fn refresh(app: &AppHandle) {
     let front = lock(&state.current_program).clone();
     let Some(handles) = handles(app) else { return };
 
+    let words = crate::daily_words::current_snapshot(app);
+    let words_header = (!words.is_empty())
+        .then(|| MenuItem::with_id(app, "words-today", "Words of the day", false, None::<&str>).ok())
+        .flatten();
+    let mut word_items = Vec::new();
+    for (index, word) in words.iter().take(3).enumerate() {
+        let id = format!("word-today-{index}");
+        if let Ok(item) =
+            MenuItem::with_id(app, id.as_str(), crate::daily_words::menu_row_text(&crate::daily_words::CachedWord {
+                text: word.text.clone(),
+                used_today: word.used_today,
+            }), false, None::<&str>)
+        {
+            word_items.push(item);
+        }
+    }
+
     let status = MenuItem::with_id(app, STATUS_ITEM, "Not signed in", false, None::<&str>);
     let check_item = MenuItem::with_id(app, CHECK_ITEM, "Check selected text", true, None::<&str>);
     let dictate = MenuItem::with_id(app, DICTATE_ITEM, "Start dictation", true, None::<&str>);
@@ -102,6 +119,14 @@ pub fn refresh(app: &AppHandle) {
 
     let app_menu = front_app_menu(front.as_deref(), &stored);
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = Vec::new();
+    let words_separator = (!words.is_empty()).then(|| PredefinedMenuItem::separator(app).ok()).flatten();
+    if let (Some(header), Some(words_separator)) = (words_header.as_ref(), words_separator.as_ref()) {
+        items.push(header as &dyn tauri::menu::IsMenuItem<tauri::Wry>);
+        for item in &word_items {
+            items.push(item as &dyn tauri::menu::IsMenuItem<tauri::Wry>);
+        }
+        items.push(words_separator as &dyn tauri::menu::IsMenuItem<tauri::Wry>);
+    }
     let toggle = app_menu.as_ref().and_then(|(toggle, _)| MenuItem::with_id(app, TOGGLE_APP_ITEM, toggle, true, None::<&str>).ok());
     let snooze = app_menu.as_ref().and_then(|(_, snooze)| MenuItem::with_id(app, SNOOZE_APP_ITEM, snooze, true, None::<&str>).ok());
     let app_separator = PredefinedMenuItem::separator(app).ok();
