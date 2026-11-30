@@ -10,6 +10,8 @@ type Dot = {
 };
 const passiveWords = ["meticulous", "albeit", "nuance", "tentative", "cumbersome", "scrutiny", "inevitable", "subtle", "prone to", "brush up on", "take for granted", "feasible", "convey", "resilient", "hinder", "undermine", "compelling", "daunting", "pitfall", "consensus", "mundane", "nonetheless", "grasp", "setback", "endeavor", "concise", "elaborate", "thrive", "vague", "bias", "overwhelm", "outcome", "assess", "reluctant", "thorough", "come across", "bottleneck"];
 const activeWords = ["make", "help", "think", "really", "work", "good", "time", "easy", "maybe", "friend", "start", "need", "talk", "learn", "plan", "great", "home", "idea"];
+// Narrowest band (px) that still has room for floating captions on the word map.
+export const AMBIENT_LABEL_MIN_WIDTH = 520;
 const clamp = (x: number) => Math.max(0, Math.min(1, x));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const ease = (t: number) => t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
@@ -52,6 +54,9 @@ export function animateWordLine(line: HTMLDivElement, mode: WordLineMode, reduce
   let stopped = false;
   let now = performance.now();
   const start = now;
+  // Captions of an earlier run (the welcome screen) stop animating when the run
+  // ends and would stay frozen half-faded on the word map as a pale fragment.
+  line.querySelectorAll(".wl-words").forEach(stale => stale.remove());
   const labels = document.createElement("div");
   labels.className = "wl-words";
   labels.ariaHidden = "true";
@@ -68,8 +73,14 @@ export function animateWordLine(line: HTMLDivElement, mode: WordLineMode, reduce
     const pool = zone === "passive" ? passiveWords : activeWords;
     const dot: Dot = { el, zone, x, y, px: x, py: y, born, phase: rand() * Math.PI * 2, word: pool[dots.filter(d => d.zone === zone).length % pool.length] };
     el.style.left = `${x - 3}px`; el.style.top = `${y - 3}px`;
-    el.onmouseenter = () => { dot.hover = true; showLabel(dot, Infinity); };
-    el.onmouseleave = () => { dot.hover = false; if (dot.label) dot.label.until = now; };
+    // Pointer events, not mouse events: a touch screen replays a tap as a mouse hover that never
+    // ends, which left one caption stuck in the passive zone of the word map. A touch shows the
+    // word briefly instead; a real mouse keeps the caption while it rests on the dot.
+    el.onpointerenter = (event) => {
+      if (event.pointerType === "mouse") { dot.hover = true; showLabel(dot, Infinity); }
+      else showLabel(dot, 1500);
+    };
+    el.onpointerleave = () => { if (dot.hover) { dot.hover = false; if (dot.label) dot.label.until = now; } };
     layer.append(el); dots.push(dot); return dot;
   };
   function showLabel(dot: Dot, duration: number) {
@@ -135,7 +146,9 @@ export function animateWordLine(line: HTMLDivElement, mode: WordLineMode, reduce
         const zone = mode === "welcome" && turn++ % 3 === 2 ? "active" : "passive";
         const candidates = dots.filter(d => d.zone === zone && !d.label && !d.crossing && !d.leaving);
         const dot = candidates[Math.floor(rand() * candidates.length)];
-        if (dot) showLabel(dot, 1500);
+        // The word map has no room for floating captions on a narrow band: one caught half-faded
+        // reads as a pale fragment in the passive zone. Hover and tap still reveal a word.
+        if (dot && !(mode === "map" && w < AMBIENT_LABEL_MIN_WIDTH)) showLabel(dot, 1500);
         nextLabel = now + (mode === "welcome" ? 1400 + rand() * 700 : 2600 + rand() * 900);
       }
       if (mode === "welcome" && now >= nextCross) {
