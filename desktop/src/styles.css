@@ -1143,7 +1143,12 @@ html:has(body.dictation-island) {
 }
 
 .island-transcript.today-words {
-  color: var(--ink-muted);
+  /* A reminder, not live speech: smaller and in the accent tone, while the
+     live interim words stay ink-muted at the transcript size. Same line,
+     same pill geometry, still one ellipsized line. */
+  color: var(--accent-strong);
+  font-size: 0.80rem;
+  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
