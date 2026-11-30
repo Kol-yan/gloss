@@ -551,7 +551,6 @@ pub fn run() {
             commands::dictation_island_state,
             commands::copy_dictation_text,
             commands::dismiss_dictation_island,
-            commands::fit_dictation_island,
             commands::suspend_shortcuts,
             commands::shortcut_pressed,
             commands::set_check_as_you_type,

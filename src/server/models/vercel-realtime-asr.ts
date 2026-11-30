@@ -95,9 +95,11 @@ export async function openVercelRealtimeSession(
   const claims = [initialClaim];
   const sourceBytesPerSecond = input.audioEncoding === "PCM_16KHZ" ? 32_000 : 48_000;
   let sourceAudioBytes = 0;
-  const completedSegments: Array<{ id?: string; text: string }> = [];
-  const partialSegments: Array<{ id?: string; text: string }> = [];
-  let anonymousDeltaIndex: number | null = null;
+  // Segments are keyed by our own keys, not the provider's ids: a provider
+  // may reuse an id for the next utterance after it finalized one, or
+  // finalize without the id its partials carried. A finalized segment is
+  // never revised again, so earlier words never vanish from the pill.
+  const segments = new SpeechSegments();
   let inputEnded = false;
   let closed = false;
   let sendQueue: Promise<void> = Promise.resolve();
@@ -107,14 +109,13 @@ export async function openVercelRealtimeSession(
       for await (const part of result.fullStream) {
         if (closed) break;
         if (part.type === "transcript-delta") {
-          appendTranscriptDelta(part.id, part.delta);
+          segments.delta(part.id, part.delta);
           sendCumulative();
         } else if (part.type === "transcript-partial") {
-          upsertPartialSegment(part.id, part.text);
+          segments.partial(part.id, part.text);
           sendCumulative();
         } else if (part.type === "transcript-final") {
-          upsertCompletedSegment(part.id, part.text);
-          removePartialSegment(part.id);
+          segments.final(part.id, part.text);
           sendCumulative();
         } else if (part.type === "error") {
           if (NoTranscriptGeneratedError.isInstance(part.error)) {
@@ -160,66 +161,8 @@ export async function openVercelRealtimeSession(
     throw error;
   }
 
-  function appendTranscriptDelta(id: string | undefined, delta: string): void {
-    if (id) {
-      anonymousDeltaIndex = null;
-      const index = completedSegments.findIndex((segment) => segment.id === id);
-      if (index >= 0) completedSegments[index]!.text += delta;
-      else completedSegments.push({ id, text: delta });
-    } else if (anonymousDeltaIndex === null) {
-      completedSegments.push({ text: delta });
-      anonymousDeltaIndex = completedSegments.length - 1;
-    } else {
-      completedSegments[anonymousDeltaIndex]!.text += delta;
-    }
-    removePartialSegment(id);
-  }
-
-  function upsertPartialSegment(id: string | undefined, text: string): void {
-    const index = id
-      ? partialSegments.findIndex((segment) => segment.id === id)
-      : partialSegments.findIndex((segment) => segment.id === undefined);
-    if (index >= 0) partialSegments[index]!.text = text;
-    else partialSegments.push(id ? { id, text } : { text });
-  }
-
-  function upsertCompletedSegment(id: string | undefined, text: string): void {
-    if (id) {
-      const index = completedSegments.findIndex((segment) => segment.id === id);
-      if (index >= 0) completedSegments[index]!.text = text;
-      else if (anonymousDeltaIndex !== null) {
-        completedSegments[anonymousDeltaIndex] = { id, text };
-        anonymousDeltaIndex = null;
-      } else completedSegments.push({ id, text });
-      return;
-    }
-
-    if (anonymousDeltaIndex !== null) {
-      completedSegments[anonymousDeltaIndex]!.text = text;
-      anonymousDeltaIndex = null;
-    } else {
-      completedSegments.push({ text });
-    }
-  }
-
-  function removePartialSegment(id: string | undefined): void {
-    const index = id
-      ? partialSegments.findIndex((segment) => segment.id === id)
-      : partialSegments.findIndex((segment) => segment.id === undefined);
-    if (index >= 0) partialSegments.splice(index, 1);
-  }
-
   function sendCumulative(): void {
-    const segments = completedSegments.map((segment) => {
-      if (!segment.id) return segment.text;
-      return partialSegments.find((partial) => partial.id === segment.id)?.text ?? segment.text;
-    });
-    for (const partial of partialSegments) {
-      if (!partial.id || !completedSegments.some((segment) => segment.id === partial.id)) {
-        segments.push(partial.text);
-      }
-    }
-    sendTranscript(segments.reduce(joinTranscriptText, ""), false);
+    sendTranscript(segments.text(), false);
   }
 
   function sendTranscript(transcript: string, final: boolean): void {
@@ -344,4 +287,93 @@ function encodePcm16(samples: number[]): Uint8Array {
 
 function clampPcm16(value: number): number {
   return Math.max(-32_768, Math.min(32_767, Math.round(value)));
+}
+
+/**
+ * Builds the live transcript from transcript parts. Providers differ in what a
+ * partial means: a whole revisable hypothesis of its segment, or only the
+ * uncommitted tail after the segment's committed deltas; some clear it to ""
+ * when the speaker pauses, before the words are committed. Words once shown
+ * therefore stay: committed text is never replaced by a partial, and a
+ * partial cleared to "" leaves its last words in place until they are
+ * committed. A final closes the utterance: it resolves every open partial and
+ * releases the provider's ids, so a reused id starts a new segment.
+ */
+export class SpeechSegments {
+  private readonly segments: Array<{ key: number; committed?: string; partial?: string; held?: string }> = [];
+  private readonly open = new Map<string, number>();
+  private anonymous: number | null = null;
+  private next = 0;
+
+  partial(id: string | undefined, text: string): void {
+    const segment = this.segment(this.keyFor(id));
+    if (text.trim() === "") {
+      if (segment.partial?.trim()) segment.held = segment.partial;
+      segment.partial = undefined;
+    } else {
+      segment.partial = text;
+      segment.held = undefined;
+    }
+  }
+
+  delta(id: string | undefined, delta: string): void {
+    const segment = this.segment(this.keyFor(id));
+    segment.committed = (segment.committed ?? "") + delta;
+    segment.held = undefined;
+    if (segment.partial !== undefined && startsWithWords(segment.committed, segment.partial)) segment.partial = undefined;
+  }
+
+  final(id: string | undefined, text: string): void {
+    const key = id !== undefined && this.open.has(id) ? this.open.get(id)! : this.anonymous ?? this.keyFor(id);
+    const segment = this.segment(key);
+    segment.committed = text;
+    for (const other of this.segments) {
+      other.partial = undefined;
+      if (other.key === key || other.committed !== undefined) other.held = undefined;
+    }
+    this.open.clear();
+    this.anonymous = null;
+  }
+
+  text(): string {
+    return this.segments.map((segment) => renderSegment(segment)).reduce(joinTranscriptText, "");
+  }
+
+  private segment(key: number): { key: number; committed?: string; partial?: string; held?: string } {
+    let segment = this.segments.find((item) => item.key === key);
+    if (!segment) {
+      segment = { key };
+      this.segments.push(segment);
+    }
+    return segment;
+  }
+
+  private keyFor(id: string | undefined): number {
+    if (id === undefined) {
+      this.anonymous ??= this.next++;
+      return this.anonymous;
+    }
+    let key = this.open.get(id);
+    if (key === undefined) {
+      key = this.next++;
+      this.open.set(id, key);
+    }
+    return key;
+  }
+}
+
+function renderSegment(segment: { committed?: string; partial?: string; held?: string }): string {
+  const committed = segment.committed ?? "";
+  const pending = segment.partial ?? segment.held ?? "";
+  if (!committed.trim()) return pending;
+  if (!pending.trim()) return committed;
+  // A whole hypothesis repeats the committed words; a tail continues them.
+  return startsWithWords(pending, committed) ? pending : joinTranscriptText(committed, pending);
+}
+
+function startsWithWords(text: string, prefix: string): boolean {
+  const words = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").split(/\s+/).filter(Boolean);
+  const head = words(prefix);
+  const all = words(text);
+  return head.length > 0 && head.length <= all.length && head.every((word, index) => all[index] === word);
 }

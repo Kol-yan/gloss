@@ -989,19 +989,22 @@ html:has(body.dictation-island) {
 }
 
 .dictation-island .island {
-  position: relative;
+  /* One fixed size: the window leaves 8 px of clear margin on every side so
+     the soft shadow ends inside it and the corners stay clean (the window
+     itself has no system shadow). */
+  position: absolute;
+  inset: 8px;
   display: flex;
-  width: 100%;
-  height: auto;
+  box-sizing: border-box;
   flex-direction: column;
   align-items: stretch;
   row-gap: 0;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
-  border-radius: 1.4rem;
-  background: color-mix(in srgb, var(--surface) 96%, transparent);
-  box-shadow: 0 8px 26px rgba(16, 29, 34, 0.2), 0 1px 0 rgba(255, 255, 255, 0.58) inset;
-  padding: 0.5rem 0.85rem;
+  border-radius: 1.25rem;
+  background: color-mix(in srgb, var(--surface) 97%, transparent);
+  box-shadow: 0 2px 7px rgba(16, 29, 34, 0.16);
+  padding: 0.6rem 0.9rem 0.5rem;
 }
 
 .island-app-icon {
@@ -1036,8 +1039,11 @@ html:has(body.dictation-island) {
 }
 
 .island-bottom {
+  position: relative;
   display: flex;
+  flex: none;
   min-height: 1.6rem;
+  margin-top: auto;
   align-items: center;
   gap: 0.7rem;
 }
@@ -1092,7 +1098,7 @@ html:has(body.dictation-island) {
   height: 1.35rem;
   flex: 1;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
   gap: 0.18rem;
 }
 
@@ -1119,9 +1125,11 @@ html:has(body.dictation-island) {
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  /* The words fill the space above the bottom row (about four lines);
+     older lines leave at the top, the newest stay in view. */
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
-  /* About six lines of live words; older lines leave at the top. */
-  max-height: 8.7em;
   scrollbar-width: none;
 }
 
@@ -1138,12 +1146,18 @@ html:has(body.dictation-island) {
 }
 
 .island-actions {
+  /* Shown over the right end of the bottom row while the pointer is on the
+     pill, so nothing in the row moves when they appear. */
+  position: absolute;
+  top: 50%;
+  right: 0;
   display: none;
-  flex: none;
   align-items: center;
   justify-content: flex-end;
   gap: 0.5rem;
-  margin-left: auto;
+  padding-left: 0.6rem;
+  background: color-mix(in srgb, var(--surface) 97%, transparent);
+  transform: translateY(-50%);
 }
 
 .island-actions[aria-hidden="false"] {
