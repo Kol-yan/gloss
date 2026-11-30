@@ -243,6 +243,29 @@ describe("practice resume", () => {
       .get(resumed.exercise.exerciseId, learner.learner.id)).toEqual({ rung: 4, task_type: storedType });
   });
 
+  it("shows the meaning as the cue of a resumed context task, never the word itself", () => {
+    const learner = login();
+    const sessionId = prepareTwoReady(learner);
+    const item = db().prepare(`SELECT id, expression_id, word_text, meaning FROM practice_session_items
+      WHERE learner_id = ? AND session_id = ? ORDER BY ordinal LIMIT 1`)
+      .get(learner.learner.id, sessionId) as { id: string; expression_id: string; word_text: string; meaning: string };
+    const sentence = "The instructions used few words and left no doubt.";
+    db().prepare(`UPDATE practice_session_items SET task_type = 'meaning_to_word', exercise_json = ?
+      WHERE id = ? AND learner_id = ? AND session_id = ?`).run(JSON.stringify({
+      id: crypto.randomUUID(), expressionId: item.expression_id, rung: 4, taskType: "context_recall",
+      answerMode: "typed", sentence, context: sentence, prompt: "Which expression fits this context?",
+      options: null, answer: item.word_text, acceptedAnswers: [item.word_text],
+      example: `The team made a ${item.word_text} decision.`,
+    }), item.id, learner.learner.id, sessionId);
+    const resumed = nextPracticeExercise(learner.learner.id, sessionId);
+    if (resumed.status !== "ready" || !resumed.exercise) throw new Error("expected the saved exercise to resume");
+    expect(resumed.exercise.taskType).toBe("context_recall");
+    expect(resumed.exercise.sentence).toBe(sentence);
+    expect(resumed.exercise.prompt).toBe(item.meaning);
+    expect(resumed.exercise.prompt).not.toBe(resumed.exercise.instruction);
+    expect(containsPhrase(resumed.exercise.prompt, item.word_text)).toBe(false);
+  });
+
   it("falls back when a saved typed task has duplicate accepted answers", () => {
     const learner = login();
     const sessionId = prepareTwoReady(learner);

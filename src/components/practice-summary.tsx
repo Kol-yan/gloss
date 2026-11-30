@@ -4,31 +4,25 @@ import "./practice-summary.css";
 
 // Words practised in the finished round, in session order. Rendered inside the
 // practice end screen below the existing title and summary; it never repeats
-// them, it only lists what happened to each answered word.
+// them, it only lists what happened to each answered word. Every word stays
+// visible: the page scrolls, the list does not.
 export function PracticeSummary({ words }: { words: PracticeSessionFinishResponse["words"] }) {
   if (!words || words.length === 0) return null;
   return (
     <section className="practice-summary" aria-label="Words in this round">
       <ul className="practice-summary-list">
-        {words.map((entry) => {
+        {words.map((entry, index) => {
           // An unchecked answer never moved anything, so it is shown with its
           // plain state and a "Not checked" mark instead of any transition.
-          if (!entry.checked) {
-            return (
-              <li key={entry.word} className="practice-summary-item">
-                <span className="practice-summary-word">{entry.word}</span>
-                <span className="practice-summary-state">{labelFor(entry.status)}</span>
-                <span className="practice-summary-unchecked">Not checked</span>
-                <span className="practice-summary-return">{entry.comesBackText}</span>
-              </li>
-            );
-          }
-          const moved = entry.beforeStatus !== entry.status;
+          // The position keeps keys unique when one word is asked twice.
+          const moved = entry.checked && entry.beforeStatus !== entry.status;
           return (
-            <li key={entry.word} className="practice-summary-item">
+            <li key={`${index}-${entry.word}`} className="practice-summary-item">
               <span className="practice-summary-word">{entry.word}</span>
               <span className="practice-summary-state">
-                {moved ? `${labelFor(entry.beforeStatus)} → ${labelFor(entry.status)}` : labelFor(entry.status)}
+                {!entry.checked
+                  ? `${labelFor(entry.status)} · Not checked`
+                  : moved ? `${labelFor(entry.beforeStatus)} → ${labelFor(entry.status)}` : labelFor(entry.status)}
               </span>
               <span className="practice-summary-return">{entry.comesBackText}</span>
             </li>

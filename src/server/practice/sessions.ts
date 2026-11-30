@@ -1339,7 +1339,9 @@ function validateAndStoreExercise(input: {
     }
     if (!exercise.context) throw new Error("typed context task needs a separate context");
     acceptedAnswers = exercise.acceptedAnswers;
-    prompt = taskInstruction(taskType, word);
+    // The situation alone can fit several expressions, so the meaning is shown
+    // under it as the second clue that makes the answer one expression.
+    prompt = meaning;
     sentence = exercise.context;
     answer = word;
   } else if (taskType === "example_completion") {
@@ -1550,7 +1552,7 @@ function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredE
     prompt = meaning;
   } else if (taskType === "context_recall") {
     sentence = context ?? "";
-    prompt = taskInstruction(taskType, expression);
+    prompt = meaning;
   }
   if (taskType === "use_in_sentence" && isWordOfDay) {
     situation = safePracticeSituation(situation ?? "", expression);

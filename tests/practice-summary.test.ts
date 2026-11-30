@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PracticeSummary } from "@/components/practice-summary";
 import type { PracticeSessionFinishResponse } from "@/shared/contracts";
 
@@ -41,10 +43,47 @@ describe("practice summary", () => {
     expect(html).not.toContain("→");
   });
 
-  it("renders nothing without words and keeps the list scrollable", () => {
+  it("renders nothing without words", () => {
     expect(render(undefined)).toBe("");
     expect(render([])).toBe("");
-    const html = render(words);
-    expect(html).toContain("practice-summary-list");
+    expect(render(words)).toContain("practice-summary-list");
+  });
+
+  it("never clips or scrolls the list: every row of the round stays on the page", () => {
+    const css = readFileSync(path.join(process.cwd(), "src/components/practice-summary.css"), "utf8");
+    expect(css).not.toMatch(/max-height/);
+    expect(css).not.toMatch(/overflow(-y)?\s*:\s*(auto|scroll)/);
+  });
+
+  it("renders one aligned row of word, move and return time for every word of a long round", () => {
+    const long: NonNullable<PracticeSessionFinishResponse["words"]> = Array.from({ length: 12 }, (_, index) => ({
+      word: `word ${index % 11}`,
+      beforeStatus: "learning" as const,
+      status: "ready" as const,
+      comesBackText: "tomorrow",
+      checked: true,
+    }));
+    const html = render(long);
+    expect(html.match(/<li /g)).toHaveLength(12);
+    for (const item of html.split("<li ").slice(1)) {
+      expect(item).toContain("practice-summary-word");
+      expect(item).toContain("practice-summary-state");
+      expect(item).toContain("practice-summary-return");
+    }
+  });
+
+  it("gives a word asked twice two separate rows without a duplicate key warning", () => {
+    const errors: unknown[][] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args) => { errors.push(args); });
+    try {
+      const html = render([
+        { word: "adapt", beforeStatus: "learning", status: "ready", comesBackText: "tomorrow", checked: true },
+        { word: "adapt", beforeStatus: "ready", status: "ready", comesBackText: "in 4 days", checked: true },
+      ]);
+      expect(html.match(/practice-summary-word">adapt</g)).toHaveLength(2);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(errors.filter((args) => String(args[0]).includes("same key") || String(args[0]).includes("unique"))).toEqual([]);
   });
 });

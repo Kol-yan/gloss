@@ -16,6 +16,10 @@ import type {
 } from "@/shared/contracts";
 import type { PracticeSessionClient } from "./practice-session-client";
 
+// The fixtures speak to a learner who chose Russian, like the owner; the text is
+// escaped so public files stay ASCII.
+export const practiceFixtureTranslation = "\u0430\u0434\u0430\u043f\u0442\u0438\u0440\u043e\u0432\u0430\u0442\u044c\u0441\u044f \u043a \u043d\u043e\u0432\u043e\u0439 \u0441\u0438\u0442\u0443\u0430\u0446\u0438\u0438";
+
 export const practiceFixtureSummaryWords: NonNullable<PracticeSessionFinishResponse["words"]> = [
   { word: "adapt", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true },
   { word: "concise", beforeStatus: "ready", status: "ready", comesBackText: "tomorrow", checked: true },
@@ -25,6 +29,16 @@ export const practiceFixtureSummaryWords: NonNullable<PracticeSessionFinishRespo
   { word: "resolve", beforeStatus: "ready", status: "ready", comesBackText: "tomorrow", checked: true },
   { word: "reluctant", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true },
   { word: "thorough", beforeStatus: "ready", status: "ready", comesBackText: "in 2 days", checked: true },
+];
+
+// A longer round than the engine makes today, with one word asked twice, so the
+// end screen is proven to keep every row and every key.
+export const practiceFixtureLongSummaryWords: NonNullable<PracticeSessionFinishResponse["words"]> = [
+  ...practiceFixtureSummaryWords,
+  { word: "take into account", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true },
+  { word: "adapt", beforeStatus: "ready", status: "ready", comesBackText: "in 4 days", checked: true },
+  { word: "carry out", beforeStatus: "learning", status: "learning", comesBackText: "No schedule change", checked: false },
+  { word: "keep track of", beforeStatus: "learning", status: "ready", comesBackText: "tomorrow", checked: true },
 ];
 
 export type PracticeFixtureName =
@@ -37,6 +51,7 @@ export type PracticeFixtureName =
   | "correct"
   | "wrong"
   | "end"
+  | "end-long"
   | "end-wait"
   | "waiting"
   | "error"
@@ -146,7 +161,7 @@ const fixtureExerciseSeeds: readonly FixtureExerciseSeed[] = [
     ipa: "/əˈdæpt/",
     meaning: "Change to fit a new situation",
     example: "We had to adapt when the schedule changed.",
-    translation: "adaptarse a una nueva situaci\u00f3n",
+    translation: practiceFixtureTranslation,
   },
   {
     exerciseId: "22222222-2222-4222-8222-222222222224",
@@ -245,7 +260,7 @@ export function rungFourVariantFixture(name: "context-recall" | "example-complet
       rung: 4,
       taskType: "context_recall",
       answerMode: "typed",
-      prompt: "Write the expression that fits this context.",
+      prompt: practiceFixtureExercises[3].meaning,
       instruction: "Write the expression that fits this context.",
       options: null,
     };
@@ -467,7 +482,7 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
         total: 8,
         durationSeconds: 360,
         durationMinutes: 6,
-        words: practiceFixtureSummaryWords.slice(0, answered || 8),
+        words: name === "end-long" ? practiceFixtureLongSummaryWords : practiceFixtureSummaryWords.slice(0, answered || 8),
       });
     },
   };

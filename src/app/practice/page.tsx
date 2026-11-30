@@ -15,7 +15,7 @@ export const metadata: Metadata = { title: "Practice" };
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 const FIXTURES: PracticeFixtureName[] = [
-  "flow", "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "end-wait", "waiting", "error",
+  "flow", "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "end-long", "end-wait", "waiting", "error",
   "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "meaning-to-word-hint", "context-recall", "example-completion",
   "define-in-own-words", "fallback-task", "use-in-sentence", "word-of-day", "round-wait",
   "voice-final",

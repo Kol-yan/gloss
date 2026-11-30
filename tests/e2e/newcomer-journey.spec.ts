@@ -91,6 +91,9 @@ async function assertControlsFit(page: Page): Promise<void> {
   for (const name of [/^Start (?:practising|first practice|another round)$/, /^Continue$/, /^Check answer$/, /^Get started$/, /^Back$/, /^Set up your tools$/, /^Back to writing$/]) {
     const control = page.getByRole("button", { name }).or(page.getByRole("link", { name }));
     if (!(await control.first().isVisible().catch(() => false))) continue;
+    // The round end lists every word, so its actions can sit below the first screen of a phone:
+    // each one must be reachable by scrolling and then fit the screen.
+    await control.first().scrollIntoViewIfNeeded();
     const box = await settledBox(control.first(), String(name));
     expect(box, String(name)).toBeTruthy();
     if (!box) continue;
