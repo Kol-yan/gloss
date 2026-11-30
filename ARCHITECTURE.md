@@ -631,10 +631,13 @@ behind a question-mark sign: the practice answer card and every row of My
 words, placed right after the word, so it is visible without opening the row.
 Hover, focus and tap open the same bubble in both places
 (`src/components/word-reason.tsx`). My words also shows a plain frequency label
-(common, uncommon or rare) derived from the stored band, and moves a word by
-hand (`POST /api/words/{id}`: mark as known, hide, move back to learning); the
-move is written to the journal as a full word state, and an active word is
-never moved by hand. Every submitted practice answer is journaled with task kind, hint use and
+(shown only for uncommon and rare words) derived from the stored band, and moves
+a word by hand (`POST /api/words/{id}`: mark as known, hide, move back to
+learning, always keeping the rung the word has); the move is written to the
+journal as a full word state, and an active word is never moved by hand. The
+server keeps the state before the last move for ten minutes in `word_move_undo`,
+and `POST /api/words/{id}/undo` restores it exactly (status, rung, error streak,
+next review); the request carries no state, so it cannot set an arbitrary rung. Every submitted practice answer is journaled with task kind, hint use and
 result. If output evaluation is unavailable, an unscored journal row records
 the attempt without changing progress or schedule; unavailable rows are excluded
 from evaluated-answer streaks, accuracy, task adaptation and word replenishment.

@@ -114,7 +114,9 @@ test("my words shows the frequency label, no empty fields and the row moves with
   await page.goto("/expressions");
   const words = page.getByRole("list", { name: "Your words" });
   const row = words.getByRole("listitem").filter({ hasText: "resolve" });
-  await expect(row).toContainText(/(Common|Uncommon|Rare) word/);
+  // A common word carries no frequency label; only Uncommon and Rare do.
+  await expect(row).not.toContainText("Common");
+  await expect(row.getByText("Ready to use")).toBeVisible();
 
   await row.getByRole("button", { name: "resolve", exact: true }).click();
   const details = row.locator("[id^='word-details-']");
@@ -142,4 +144,71 @@ test("my words shows the frequency label, no empty fields and the row moves with
   await hiddenRow.locator("[id^='word-details-']").getByRole("button", { name: "Move back to learning" }).click();
   await page.getByRole("button", { name: "All", exact: true }).click();
   await expect(words.getByRole("listitem").filter({ hasText: "resolve" })).toBeVisible();
+});
+
+async function moveToHiddenWithToast(page: Page) {
+  const words = page.getByRole("list", { name: "Your words" });
+  const row = words.getByRole("listitem").filter({ hasText: "resolve" });
+  await row.getByRole("button", { name: "resolve", exact: true }).click();
+  await row.locator("[id^='word-details-']").getByRole("button", { name: "Hide" }).click();
+  const notice = page.getByRole("status").filter({ hasText: "hidden from practice" });
+  await expect(notice).toBeVisible();
+  return { notice, words };
+}
+
+test("the move notice leaves by itself and stays while hovered or focused", async ({ editor, page }) => {
+  await saveExpression(editor);
+  await page.clock.install();
+  await page.goto("/expressions");
+  const { notice } = await moveToHiddenWithToast(page);
+  await notice.hover();
+  await page.clock.runFor(15_000);
+  await expect(notice).toBeVisible();
+  await page.mouse.move(0, 0);
+  await page.clock.runFor(7_000);
+  await expect(notice).toHaveCount(0);
+});
+
+test("a failed Undo says so plainly and Try again puts the word back", async ({ editor, page }) => {
+  await saveExpression(editor);
+  await page.goto("/expressions");
+  const { notice, words } = await moveToHiddenWithToast(page);
+  let failing = true;
+  await page.route("**/api/words/*/undo", (route) => failing
+    ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "server_error" }) })
+    : route.continue());
+  await notice.getByRole("button", { name: "Undo" }).click();
+  const failed = page.getByRole("status").filter({ hasText: "We couldn't move" });
+  await expect(failed).toBeVisible();
+  await expect(failed).not.toContainText(/500|error|undefined/i);
+  failing = false;
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await expect(words.getByRole("listitem").filter({ hasText: "resolve" }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Hidden", exact: true })).toBeVisible();
+  await expect(words.getByText("Ready to use")).toBeVisible();
+});
+
+test.describe("keyboard shortcut line", () => {
+  test("desktop keeps it", async ({ page }) => {
+    await page.goto("/practice?fixture=cloze");
+    await expect(page.locator(".practice-session-keyboard-help").first()).toBeVisible();
+  });
+
+  test.describe("touch screen", () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+    test("phone hides it", async ({ page }) => {
+      await page.goto("/practice?fixture=cloze");
+      await expect(page.getByRole("button", { name: "Check answer" })).toBeVisible();
+      await expect(page.locator(".practice-session-keyboard-help")).toBeHidden();
+    });
+  });
+});
+
+test("round end on a wide screen stays one narrow block", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/practice?fixture=end-long");
+  const width = await page.locator(".practice-summary").evaluate((element) => element.getBoundingClientRect().width);
+  expect(width).toBeLessThanOrEqual(34 * 16 + 1);
+  await expect(page.locator(".practice-summary-return").filter({ hasText: "No schedule change" })).toHaveCount(0);
+  await expect(page.locator(".practice-summary-return").filter({ hasText: "same as before" })).toHaveCount(1);
 });

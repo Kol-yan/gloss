@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { buttonClasses } from "@/components/ui/button";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { WordReason } from "@/components/word-reason";
@@ -43,11 +43,28 @@ export function MyWordsExample({ example, expression }: { example?: string | nul
   return isMyWordsExample(example, expression) ? <span className="italic">{example}</span> : null;
 }
 
+// Only the bands that tell something are shown: a label on every common word
+// would say nothing.
 export const FREQUENCY_LABEL = {
-  common: "Common word",
-  uncommon: "Uncommon word",
-  rare: "Rare word",
+  uncommon: "Uncommon",
+  rare: "Rare",
 } as const;
+
+export function frequencyLabel(frequency: LearningWord["frequency"]): string | null {
+  return frequency === "uncommon" || frequency === "rare" ? FREQUENCY_LABEL[frequency] : null;
+}
+
+// How long a move notice stays; hover or focus keeps it open.
+export const MOVE_NOTICE_MS = 6000;
+export const MOVE_FAILURE_NOTICE_MS = 10000;
+
+export type MoveNotice = {
+  id: number;
+  text: string;
+  failed?: boolean;
+  undo?: () => void;
+  retry?: () => void;
+};
 
 // Moves offered for one word; an active word is earned and has none.
 export type WordMove = { status: "learning" | "ready" | "hidden"; label: string };
@@ -94,7 +111,6 @@ export function ExpressionsScreen({
   onSortChange,
   onMove,
   notice,
-  onUndo,
   onDismissNotice,
 }: {
   items: LearningWord[];
@@ -106,14 +122,14 @@ export function ExpressionsScreen({
   onStatusChange?: (value: StateFilter) => void;
   onSortChange?: (value: SortOrder) => void;
   onMove?: (item: LearningWord, status: WordMove["status"]) => void;
-  notice?: string | null;
-  onUndo?: () => void;
+  notice?: MoveNotice | null;
   onDismissNotice?: () => void;
 }) {
   const [expanded, setExpanded] = useState<{ id: string; queryKey: string } | null>(null);
   const queryKey = JSON.stringify([search, status, sort]);
 
   const isFiltered = search.trim().length > 0 || status !== "all";
+  const metaId = useId();
   const searchId = "my-words-search";
   const sortId = "my-words-sort";
 
@@ -213,30 +229,29 @@ export function ExpressionsScreen({
                         type="button"
                         aria-expanded={rowExpanded}
                         aria-controls={detailsId}
+                        aria-describedby={`${metaId}-${index}`}
                         onClick={toggle}
                         className="min-w-0 rounded-chip py-0.5 text-left"
                       >
                         <span className="[overflow-wrap:anywhere] text-lg font-semibold leading-snug">{expression.text}</span>
                       </button>
                       <WordReason reason={item.reason} className="shrink-0" />
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        aria-hidden="true"
+                      <div
+                        id={`${metaId}-${index}`}
                         onClick={toggle}
-                        className="flex w-full min-w-0 items-center gap-2 rounded-chip text-left sm:ml-auto sm:w-auto sm:shrink-0"
+                        className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-chip text-left sm:ml-auto sm:w-auto sm:shrink-0"
                       >
                         <span className="rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
                           {STAGE_LABEL[item.status]}
                         </span>
-                        {item.frequency ? (
-                          <span className="text-xs text-ink-muted">{FREQUENCY_LABEL[item.frequency]}</span>
+                        {frequencyLabel(item.frequency) ? (
+                          <span className="text-xs text-ink-muted">{frequencyLabel(item.frequency)}</span>
                         ) : null}
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted">
+                        <span aria-hidden="true" className="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted">
                           <span className={`inline-block transition-transform ${rowExpanded ? "rotate-180" : ""}`}>▾</span>
                           Details
                         </span>
-                      </button>
+                      </div>
                     </div>
                     <div className="mt-1.5 flex min-w-0 items-center gap-3">
                       <p className="shrink-0 text-xs text-ink-muted">
@@ -268,16 +283,41 @@ export function ExpressionsScreen({
           })}
         </ul>
       )}
-      {notice ? (
-        <div role="status" className="fixed inset-x-4 bottom-4 z-40 mx-auto flex max-w-md items-center justify-between gap-3 rounded-card border border-line bg-card px-4 py-3 text-sm shadow-card">
-          <span>{notice}</span>
-          <span className="flex shrink-0 items-center gap-1">
-            {onUndo ? <button type="button" onClick={onUndo} className={buttonClasses("soft", "sm")}>Undo</button> : null}
-            <button type="button" aria-label="Dismiss" onClick={onDismissNotice} className={buttonClasses("quiet", "sm")}>×</button>
-          </span>
-        </div>
-      ) : null}
+      {notice ? <MoveToast key={notice.id} notice={notice} onDismiss={() => onDismissNotice?.()} /> : null}
     </main>
+  );
+}
+
+// The notice after a move. It leaves by itself after a few seconds and stays
+// while the pointer is over it or focus is inside it.
+function MoveToast({ notice, onDismiss }: { notice: MoveNotice; onDismiss: () => void }) {
+  const [held, setHeld] = useState(0);
+  const holding = held > 0;
+  const dismiss = useRef(onDismiss);
+  useEffect(() => { dismiss.current = onDismiss; });
+  useEffect(() => {
+    if (holding) return;
+    const timer = window.setTimeout(() => dismiss.current(), notice.failed ? MOVE_FAILURE_NOTICE_MS : MOVE_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [holding, notice.failed]);
+  const hold = () => setHeld((value) => value + 1);
+  const release = () => setHeld((value) => Math.max(0, value - 1));
+  return (
+    <div
+      role="status"
+      onMouseEnter={hold}
+      onMouseLeave={release}
+      onFocus={hold}
+      onBlur={release}
+      className="fixed inset-x-4 bottom-4 z-40 mx-auto flex max-w-md items-center justify-between gap-3 rounded-card border border-line bg-card px-4 py-3 text-sm shadow-card"
+    >
+      <span>{notice.text}</span>
+      <span className="flex shrink-0 items-center gap-1">
+        {notice.undo ? <button type="button" onClick={notice.undo} className={buttonClasses("soft", "sm")}>Undo</button> : null}
+        {notice.retry ? <button type="button" onClick={notice.retry} className={buttonClasses("soft", "sm")}>Try again</button> : null}
+        <button type="button" aria-label="Dismiss" onClick={onDismiss} className={buttonClasses("quiet", "sm")}>×</button>
+      </span>
+    </div>
   );
 }
 

@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AppHeader } from "@/components/app-header";
-import { ACTIVE_RULE, ExpressionsScreen, MyWordsExample, TranslationDetail, isMyWordsExample, WordRowDetails, wordMoves } from "@/features/expressions/expressions-screen";
+import { ACTIVE_RULE, ExpressionsScreen, frequencyLabel, MyWordsExample, TranslationDetail, isMyWordsExample, WordRowDetails, wordMoves } from "@/features/expressions/expressions-screen";
 import type { LearningWord } from "@/shared/contracts";
 import WordsPage, { metadata } from "@/app/words/page";
 
@@ -128,13 +128,34 @@ describe("My words section", () => {
     expect(between).not.toMatch(/<h3/);
   });
 
-  it("shows a frequency label in plain words and no numbers", () => {
-    expect(renderRow({ ...base, frequency: "common" })).toContain("Common word");
-    expect(renderRow({ ...base, frequency: "uncommon" })).toContain("Uncommon word");
+  it("labels only the uncommon and rare words, never the common ones", () => {
+    const common = renderRow({ ...base, frequency: "common" });
+    expect(common).not.toContain("Common");
+    expect(common).not.toContain("Uncommon");
+    expect(common).not.toContain("Rare");
+    expect(renderRow(base)).not.toContain("Uncommon");
+    expect(renderRow({ ...base, frequency: "uncommon" })).toContain(">Uncommon<");
     const rare = renderRow({ ...base, frequency: "rare" });
-    expect(rare).toContain("Rare word");
+    expect(rare).toContain(">Rare<");
     expect(rare).not.toMatch(/zipf/i);
-    expect(renderRow(base)).not.toContain(" word</span>");
+    expect(frequencyLabel("common")).toBeNull();
+    expect(frequencyLabel(undefined)).toBeNull();
+  });
+
+  it("keeps the state and frequency readable by a screen reader through the word button", () => {
+    const html = renderRow({ ...base, frequency: "uncommon" });
+    const nameButton = html.match(/<button[^>]*aria-controls="word-details-0"[^>]*>/)?.[0] ?? "";
+    const describedBy = nameButton.match(/aria-describedby="([^"]+)"/)?.[1];
+    expect(describedBy).toBeTruthy();
+    const meta = html.slice(html.indexOf(`id="${describedBy}"`));
+    // Only the decorative "Details" cue is hidden from assistive technology.
+    const hiddenAt = meta.indexOf("aria-hidden");
+    expect(hiddenAt).toBeGreaterThan(0);
+    const metaBlock = meta.slice(0, hiddenAt);
+    expect(metaBlock).toContain("Learning");
+    expect(metaBlock).toContain("Uncommon");
+    expect(meta.slice(hiddenAt, meta.indexOf("</div>"))).toContain("Details");
+    expect(html).not.toMatch(/<button[^>]*aria-hidden="true"/);
   });
 
   it("shows no empty fields: a block without content is left out", () => {
