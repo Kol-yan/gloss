@@ -912,6 +912,47 @@ describe("practice session API", () => {
     expect(new Set(rows.map((row) => row.task_type)).size).toBeGreaterThan(1);
   });
 
+  it("keeps the engine reason for a generic output task that is not a word of the day", async () => {
+    const learner = login();
+    const counts = [1, 2, 3, 4, 5, 6, 7, 8];
+    for (const count of counts) {
+      const text = `generic-output-word-${count}`;
+      const { expressionId } = seedExpression(learner.learner.id, {
+        text,
+        meaning: `meaning for generic output word ${count}`,
+      });
+      seedEngineWord(learner.learner.id, expressionId, text, "learning", 3);
+      db().prepare("UPDATE word_progress SET answers = ? WHERE learner_id = ? AND expression_id = ?")
+        .run(count, learner.learner.id, expressionId);
+      if (count === 5) {
+        const now = new Date().toISOString();
+        db().prepare(`INSERT INTO practice_word_familiarity (learner_id, expression_id, rating, first_seen_at, updated_at)
+          VALUES (?, ?, 'know_not_using', ?, ?)`).run(learner.learner.id, expressionId, now, now);
+        // A previous define task makes the engine assign the generic output
+        // task as use_in_sentence: the exact kind the word-of-day reason must
+        // never claim for a word that is not a word of the day.
+        db().prepare(`INSERT INTO word_practice_events
+          (id, learner_id, expression_id, rung, productive, correct, used_hint, task_type, created_at)
+          VALUES (?, ?, ?, 4, 1, 1, 0, 'define_in_own_words', ?)`)
+          .run(newId(), learner.learner.id, expressionId, now);
+      }
+    }
+
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 8 });
+    const rows = db().prepare(`SELECT task_type, why, exercise_json FROM practice_session_items
+      WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
+      .all(learner.learner.id, session.sessionId) as Array<{
+        task_type: string; why: string; exercise_json: string | null;
+      }>;
+    expect(rows).toHaveLength(8);
+    const free = rows.filter((row) => row.task_type === "define_in_own_words" || row.task_type === "use_in_sentence");
+    expect(free).toHaveLength(1);
+    expect(free[0].task_type).toBe("use_in_sentence");
+    expect(free[0].exercise_json ?? "").not.toContain('"isWordOfDay":true');
+    expect(free[0].why).not.toBe("This is a word of the day you have not used on your own today.");
+    expect(free[0].why.trim().length).toBeGreaterThan(0);
+  });
+
   it("scores free answers through the checklist role and journals the computed verdict", async () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, {
@@ -1705,6 +1746,33 @@ describe("lesson around the words of the day", () => {
   function useToday(learner: ReturnType<typeof login>, wordIds: string[], now = new Date()) {
     recordOwnUse(learner.learner, { wordIds, documentId: `own-text-${crypto.randomUUID()}` }, { now });
   }
+
+  it("explains unused words of the day with a plain unused-today reason", async () => {
+    const { learner } = seedLearnerDay();
+    const daily = dailyIds(learner);
+    const { sessionId } = await prepareLesson(learner);
+    const items = db().prepare(`SELECT expression_id, task_type, why, exercise_json
+      FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
+      .all(learner.learner.id, sessionId) as Array<{
+        expression_id: string; task_type: string; why: string; exercise_json: string | null;
+      }>;
+    const wordOfDay = (item: { exercise_json: string | null }) => {
+      try {
+        return (JSON.parse(String(item.exercise_json)) as { isWordOfDay?: boolean }).isWordOfDay === true;
+      } catch {
+        return false;
+      }
+    };
+    const own = items.filter(wordOfDay);
+    expect(own.length).toBeGreaterThan(0);
+    for (const item of own) {
+      expect(daily).toContain(item.expression_id);
+      expect(item.why).toBe("This is a word of the day you have not used on your own today.");
+    }
+    for (const item of items.filter((candidate) => !wordOfDay(candidate))) {
+      expect(item.why).not.toBe("This is a word of the day you have not used on your own today.");
+    }
+  });
 
   it("gives each of three unused words of the day an own-sentence task at places 3, 6 and 8", async () => {
     const { learner, ids } = seedLearnerDay();

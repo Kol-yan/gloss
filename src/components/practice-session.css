@@ -319,6 +319,32 @@
   opacity: 0.58;
 }
 
+/* Hint and I don't know are real buttons: a visible outline and a tap area
+   of at least 44px, so they are easy to hit on a phone. */
+.practice-session-secondary-button {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 999px;
+  background: var(--color-card);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.practice-session-secondary-button:hover:not(:disabled) {
+  background: var(--color-accent-soft);
+}
+
+.practice-session-secondary-button:disabled {
+  opacity: 0.58;
+}
+
 .practice-session-primary-button {
   display: inline-flex;
   min-height: 42px;
@@ -380,6 +406,10 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
+}
+
+.practice-session-word-reason {
+  align-self: center;
 }
 
 .practice-session-word,
@@ -882,7 +912,7 @@
 
 .practice-session-hero mark {
   border-radius: 3px;
-  background: #f3df9d;
+  background: var(--color-accent-soft);
   color: var(--color-ink);
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
@@ -894,8 +924,14 @@
   font-size: 14px;
 }
 
+/* The meaning cue is a quiet framed block, the same accent edge as the hints. */
 .practice-session-meaning-cue {
   margin-top: 12px;
+  padding: 10px 14px 11px;
+  border: 1px solid var(--color-line);
+  border-left: 3px solid var(--color-accent-soft);
+  border-radius: 12px;
+  background: var(--color-surface);
 }
 
 .practice-session-meaning-cue .practice-session-section-label {
@@ -985,6 +1021,13 @@
   color: var(--color-ink-muted);
   font-size: 11px;
   line-height: 1.35;
+}
+
+/* Keyboard shortcuts mean nothing on a touch screen. */
+@media (pointer: coarse) {
+  .practice-session-keyboard-help {
+    display: none;
+  }
 }
 
 .practice-session-session-form > .practice-session-keyboard-help {
@@ -1163,6 +1206,23 @@
   font: inherit;
   font-size: 13px;
   text-align: left;
+}
+
+.practice-session-familiarity-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.practice-session-familiarity-text > span:first-child {
+  font-weight: 600;
+}
+
+.practice-session-familiarity-hint {
+  color: var(--color-ink-muted);
+  font-size: 12px;
+  line-height: 1.35;
 }
 
 .practice-session-familiarity-option:hover:not(:disabled) {

@@ -1,5 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PracticeAnswerDetails,
@@ -14,7 +16,9 @@ import { buildPracticeHintSteps } from "@/server/practice/hints";
 import {
   createFixturePracticeClient,
   practiceFixtureExercises,
+  rungFourVariantFixture,
   practiceFixtureHintSteps,
+  practiceFixtureTranslation,
   type PracticeFixtureName,
 } from "@/lib/practice-session-fixtures";
 
@@ -91,11 +95,11 @@ describe("practice session UI", () => {
     const meaningToWord = renderFixture("meaning-to-word");
     expect(meaningToWord).toContain("Change your approach to fit new information.");
     expect(meaningToWord).not.toContain("The weather changed before the hike, so we packed different clothes.");
-    expect(meaningToWord).not.toContain("adaptarse a una nueva situaci");
+    expect(meaningToWord).not.toContain(practiceFixtureTranslation);
     expect(meaningToWord).not.toContain(">adapt</p>");
     const firstHint = renderFixture("meaning-to-word-hint");
     expect(firstHint).toContain("Translation");
-    expect(firstHint).toContain("adaptarse a una nueva situaci");
+    expect(firstHint).toContain(practiceFixtureTranslation);
     expect(firstHint.indexOf("Change to fit a new situation.")).toBeLessThan(firstHint.indexOf("Translation"));
     expect(firstHint.indexOf("Word structure")).toBeLessThan(firstHint.indexOf("Translation"));
     expect(renderFixture("wrong")).toContain("That does not match this task. Review the meaning and try another hint next time.");
@@ -163,7 +167,7 @@ describe("practice session UI", () => {
     expect(html).toContain("US IPA");
     expect(html).toContain("Pronounce adapt");
     expect(html).toContain("Meaning");
-    expect(html).toContain("Translation: adaptarse a una nueva situaci");
+    expect(html).toContain(`Translation: ${practiceFixtureTranslation}`);
     expect(html).toContain("Example");
     expect(html).toContain("We’ll bring it back in 2 days.");
     expect(html).not.toMatch(/20\d\d-\d\d-\d\d/);
@@ -178,6 +182,7 @@ describe("practice session UI", () => {
     expect(review).not.toContain("We’ll bring this back sooner");
     expect(review).toContain("Still learning");
     expect(newWord).not.toContain("New word");
+    expect(newWord).toContain("New to practice");
     expect(newWord).toContain("Still learning");
     expect(newWord).not.toContain("frequency");
     expect(hiddenWord).toContain("Hidden from practice");
@@ -240,6 +245,11 @@ describe("practice session UI", () => {
     expect(html).toContain("I disagree");
   });
 
+  it("speaks to the learner in their own translation language, not a mismatched one", () => {
+    expect(practiceFixtureTranslation).toMatch(/[\u0400-\u04ff]/);
+    expect(renderFixture("new-word")).not.toMatch(/adaptarse/);
+  });
+
   it("asks familiarity with four labeled choices", () => {
     const html = renderFixture("familiarity");
     expect(html).toContain("How familiar was this expression before today?");
@@ -284,6 +294,10 @@ describe("practice session UI", () => {
     ]);
     for (const exercise of practiceFixtureExercises) {
       if (exercise.taskType === "meaning_recognition") expect(exercise.markedExpression).not.toBeNull();
+      if (exercise.answerMode === "output") {
+        expect(exercise.sentence).toBe("");
+        expect(exercise.instruction).toContain(exercise.word);
+      }
     }
   });
 
@@ -357,5 +371,74 @@ describe("practice session UI", () => {
     expect(html).toContain("The review schedule stays the same.");
     expect(html).not.toContain("No schedule change");
     expect(html).not.toContain("We’ll bring it back No schedule change");
+  });
+
+  it("explains each familiarity option in one short line under its label", () => {
+    const html = renderFixture("familiarity");
+    for (const hint of [
+      "I can’t recognize it well enough yet.",
+      "I can follow it when it appears, but it is still passive.",
+      "I understand it clearly, but it rarely comes out in my own speech.",
+      "It already feels available when I speak or write.",
+    ]) expect(html).toContain(hint);
+  });
+
+  it("shows Hint and I don't know as real buttons with a 44px tap area", () => {
+    const html = renderFixture("cloze");
+    expect(html).toMatch(/<button class="practice-session-secondary-button"[^>]*>Hint/);
+    expect(html).toMatch(/<button class="practice-session-secondary-button"[^>]*>I don&#x27;t know/);
+    expect(html).not.toMatch(/practice-session-quiet-button[^>]*>I don&#x27;t know/);
+    const css = readFileSync(path.join(process.cwd(), "src/components/practice-session.css"), "utf8");
+    const rule = css.match(/\.practice-session-secondary-button \{[^}]*\}/)?.[0] ?? "";
+    expect(rule).toMatch(/min-height:\s*44px/);
+    expect(rule).toMatch(/border:\s*1px solid/);
+  });
+
+  it("says the meaning-recognition instruction once", () => {
+    const html = renderFixture("meaning-recognition");
+    expect(html.split("Choose the meaning of the highlighted expression.")).toHaveLength(2);
+    expect(html).not.toContain("What does the highlighted expression mean?");
+  });
+
+  // Every task kind must give enough to answer: a gap, a highlighted
+  // expression or a meaning, and an instruction that names what to do.
+  it.each([
+    "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word",
+    "context-recall", "example-completion", "define-in-own-words", "use-in-sentence",
+  ] as const)("the %s task gives a cue to answer from and names what to do", (name) => {
+    const exercise = name === "context-recall" || name === "example-completion"
+      ? rungFourVariantFixture(name)
+      : practiceFixtureExercises.find((item) => item.taskType === name.replaceAll("-", "_"));
+    if (!exercise) throw new Error(`no fixture for ${name}`);
+    const html = renderFixture(name);
+    expect(exercise.instruction).toMatch(/^(Choose|Write|Complete|Explain)\b/);
+    expect(html).toContain(exercise.instruction);
+    const hasGap = exercise.sentence.includes("___");
+    const hasHighlight = exercise.markedExpression !== null;
+    const hasMeaning = exercise.prompt.trim().length > 0 && exercise.prompt !== exercise.instruction && exercise.taskType !== "meaning_recognition";
+    const isOutput = exercise.answerMode === "output";
+    const choiceHasSentence = exercise.answerMode === "choice" && exercise.sentence.trim().length > 0;
+    expect(hasGap || hasHighlight || hasMeaning || isOutput || choiceHasSentence).toBe(true);
+    if (name === "context-recall") {
+      // A context sentence with neither a gap nor a highlight needs the meaning beside it.
+      expect(hasGap || hasHighlight).toBe(false);
+      expect(hasMeaning).toBe(true);
+      expect(html).toContain(exercise.prompt);
+      expect(html).toContain("Meaning");
+    }
+  });
+
+  it("frames the meaning cue as a quiet block and hides keyboard hints on touch screens", () => {
+    const css = readFileSync(path.join(process.cwd(), "src/components/practice-session.css"), "utf8");
+    const cue = css.match(/\.practice-session-meaning-cue \{[^}]*\}/)?.[0] ?? "";
+    expect(cue).toMatch(/border:\s*1px solid/);
+    expect(cue).toMatch(/border-radius/);
+    expect(cue).toMatch(/background:/);
+    const touch = css.match(/@media \(pointer: coarse\) \{[^@]*?\n\}/)?.[0] ?? "";
+    expect(touch).toContain(".practice-session-keyboard-help");
+    expect(touch).toMatch(/display:\s*none/);
+    // Desktop keeps the line: the base rule never hides it.
+    const base = css.match(/\n\.practice-session-keyboard-help \{[^}]*\}/)?.[0] ?? "";
+    expect(base).not.toMatch(/display:\s*none/);
   });
 });

@@ -68,6 +68,7 @@ describe("openDatabase", () => {
         "suggestions",
         "usage_reservations",
         "word_check_entries",
+        "word_move_undo",
         "word_use_events",
         "word_practice_events",
         "word_progress",
@@ -112,6 +113,7 @@ describe("openDatabase", () => {
       "0032_learning_journal_per_learner_identity.sql",
       "0033_usage_counter_unpriced_requests.sql",
       "0034_embedded_provider_keys.sql",
+      "0035_word_move_undo.sql",
     ]);
     const again = openDatabase(temp.path);
     expect(migrate(again)).toEqual([]);
@@ -147,6 +149,7 @@ describe("openDatabase", () => {
         "0032_learning_journal_per_learner_identity.sql",
         "0033_usage_counter_unpriced_requests.sql",
         "0034_embedded_provider_keys.sql",
+        "0035_word_move_undo.sql",
       ]);
       expect(migrate(db, source)).toEqual([]);
       expect(db.prepare("SELECT id, quota_profile FROM learners WHERE id = ?").get(learnerId))
@@ -226,6 +229,7 @@ describe("openDatabase", () => {
         "0032_learning_journal_per_learner_identity.sql",
         "0033_usage_counter_unpriced_requests.sql",
         "0034_embedded_provider_keys.sql",
+        "0035_word_move_undo.sql",
       ]);
       expect(db.prepare("SELECT * FROM guest_enrollments").get()).toEqual({
         id: "old-guest", ip_hash: "network-hash", created_at: "2026-11-04T12:00:00.000Z", source: "web",
@@ -297,6 +301,7 @@ describe("openDatabase", () => {
         "0032_learning_journal_per_learner_identity.sql",
         "0033_usage_counter_unpriced_requests.sql",
         "0034_embedded_provider_keys.sql",
+        "0035_word_move_undo.sql",
       ]);
       const preserved = db.prepare("SELECT * FROM evidence_events WHERE id = 'old'").get() as Record<string, unknown>;
       expect(preserved).toMatchObject({ ...before as object, document_id: null });
@@ -376,6 +381,7 @@ describe("openDatabase", () => {
         "0032_learning_journal_per_learner_identity.sql",
         "0033_usage_counter_unpriced_requests.sql",
         "0034_embedded_provider_keys.sql",
+        "0035_word_move_undo.sql",
       ]);
       const learnerColumnsAfter = db.prepare("PRAGMA table_info(learners)").all() as { name: string }[];
       expect(learnerColumnsAfter.slice(0, learnerColumnsBefore.length)).toEqual(learnerColumnsBefore);
@@ -507,6 +513,7 @@ describe("openDatabase", () => {
         "0032_learning_journal_per_learner_identity.sql",
         "0033_usage_counter_unpriced_requests.sql",
         "0034_embedded_provider_keys.sql",
+        "0035_word_move_undo.sql",
       ]);
 
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'run-old'").get() as Record<string, unknown>;
@@ -620,6 +627,7 @@ describe("openDatabase", () => {
         "0032_learning_journal_per_learner_identity.sql",
         "0033_usage_counter_unpriced_requests.sql",
         "0034_embedded_provider_keys.sql",
+        "0035_word_move_undo.sql",
       ]);
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'pre-routing-run'").get() as Record<string, unknown>;
       expect(row).toMatchObject({

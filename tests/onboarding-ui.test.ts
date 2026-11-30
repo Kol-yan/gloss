@@ -75,13 +75,20 @@ describe("onboarding screens", () => {
     expect(empty).not.toContain("words you know but don");
     expect(empty).toContain("find more words to practice");
   });
-  it("provides the closing bar, practice action and direct tools path", () => {
+  it("starts practice from the word map with one action and no separate continue step", () => {
+    const html = render("map");
+    expect(html).toMatch(/class="onb-next"[^>]*>Start first practice</);
+    expect(html).not.toMatch(/class="onb-next"[^>]*>Continue</);
+    const empty = render("map", { ...round, entries: [{ ...round.entries[0], answer: "use" }] });
+    expect(empty).toMatch(/class="onb-next"[^>]*>Open practice</);
+  });
+  it("provides the closing bar and practice action, with no tools shortcut on the morph", () => {
     const html = render("ready");
     expect(html).toContain('aria-label="First practice: 8 words"');
     expect(html.match(/<i><\/i>/g)).toHaveLength(8);
     expect(html).toContain("Start first practice");
-    expect(html).toContain('href="/settings#tools"');
-    expect(html).toContain("Here for writing checks? Set up your tools");
+    expect(html).not.toContain("/settings#tools");
+    expect(html).not.toContain("Set up your tools");
   });
   it("does not promise eight words when the check has no words on the line", () => {
     const html = render("ready", { ...round, entries: [{ ...round.entries[0], answer: "use" }] });

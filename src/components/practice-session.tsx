@@ -5,6 +5,8 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type React
 import { BrandName } from "@/components/brand";
 import { DemoSpentNotice, GuestSessionRecovery } from "@/components/invite-required";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
+import { WordReason } from "@/components/word-reason";
+import { PracticeSummary } from "@/components/practice-summary";
 import { Button } from "@/components/ui/button";
 import {
   getMe,
@@ -39,6 +41,8 @@ import {
   fixtureSessionId,
   practiceFixtureHintSteps,
   practiceFixtureExercises,
+  practiceFixtureLongSummaryWords,
+  practiceFixtureSummaryWords,
   rungFourVariantFixture,
   type PracticeFixtureName,
 } from "@/lib/practice-session-fixtures";
@@ -66,6 +70,7 @@ const styles = {
   footerAnswer: "practice-session-footer-answer",
   fallbackNote: "practice-session-fallback-note",
   wordOfDay: "practice-session-word-of-day",
+  wordReason: "practice-session-word-reason",
   situation: "practice-session-situation",
   wordStatus: "practice-session-word-status",
   hero: "practice-session-hero",
@@ -119,7 +124,10 @@ const styles = {
   familiarityScreen: "practice-session-familiarity-screen",
   familiarityTitle: "practice-session-familiarity-title",
   familiarityOption: "practice-session-familiarity-option",
+  familiarityText: "practice-session-familiarity-text",
+  familiarityHint: "practice-session-familiarity-hint",
   secondaryActions: "practice-session-secondary-actions",
+  secondaryButton: "practice-session-secondary-button",
   segment: "practice-session-segment",
   segmentCurrent: "practice-session-segment-current",
   segmentDone: "practice-session-segment-done",
@@ -190,11 +198,11 @@ const HINT_STEP_LABELS: ReadonlyArray<readonly [prefix: string, label: string]> 
   ["Compare with: ", "Compare with"],
 ];
 
-const FAMILIARITY_CHOICES: { rating: PracticeFamiliarityRating; label: string }[] = [
-  { rating: "unknown", label: "New to me" },
-  { rating: "seen_in_context", label: "Seen it before" },
-  { rating: "know_not_using", label: "I know it, but don’t use it" },
-  { rating: "actively_using", label: "I use it" },
+const FAMILIARITY_CHOICES: { rating: PracticeFamiliarityRating; label: string; hint: string }[] = [
+  { rating: "unknown", label: "New to me", hint: "I can’t recognize it well enough yet." },
+  { rating: "seen_in_context", label: "Seen it before", hint: "I can follow it when it appears, but it is still passive." },
+  { rating: "know_not_using", label: "I know it, but don’t use it", hint: "I understand it clearly, but it rarely comes out in my own speech." },
+  { rating: "actively_using", label: "I use it", hint: "It already feels available when I speak or write." },
 ];
 
 type PendingPracticeAnswer = {
@@ -288,6 +296,7 @@ function answerForFixture(correct: boolean, fixture: PracticeFixtureName): Pract
   const item = fixture === "model-feedback" || fixture === "quota-answer" ? practiceFixtureExercises[5] : practiceFixtureExercises[3];
   const answer: PracticeSessionAnswerView = {
     exerciseId: item.exerciseId,
+    reason: item.reason,
     taskType: item.taskType,
     correct,
     aiVerdict: fixture === "model-feedback" ? "almost" : fixture === "quota-answer" ? "unavailable" : null,
@@ -487,8 +496,9 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
-  if (fixture === "end" || fixture === "end-wait" || fixture === "round-wait") {
+  if (fixture === "end" || fixture === "end-long" || fixture === "end-wait" || fixture === "round-wait") {
     const waiting = fixture === "end-wait";
+    const long = fixture === "end-long";
     return {
       screen: { name: "end" },
       readiness: ready,
@@ -497,16 +507,17 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
       answer: null,
       summary: {
         sessionId: fixtureSessionId,
-        summary: waiting ? "2 words in 1 minute." : "8 words in 6 minutes.",
-        correct: waiting ? 2 : 6,
-        answered: waiting ? 2 : 8,
-        total: waiting ? 2 : 8,
+        summary: waiting ? "2 words in 1 minute." : long ? "12 words in 9 minutes." : "8 words in 6 minutes.",
+        correct: waiting ? 2 : long ? 9 : 6,
+        answered: waiting ? 2 : long ? 12 : 8,
+        total: waiting ? 2 : long ? 12 : 8,
         durationSeconds: waiting ? 60 : 360,
         durationMinutes: waiting ? 1 : 6,
+        words: long ? practiceFixtureLongSummaryWords : practiceFixtureSummaryWords.slice(0, waiting ? 2 : 8),
         ...(waiting ? {} : { showToolsInvitation: true }),
         ...(waiting ? { nextRoundAvailable: false as const, nextRoundText: "tomorrow" } : {}),
       },
-      completed: waiting ? 2 : 8,
+      completed: waiting ? 2 : long ? 12 : 8,
       selected: null,
     };
   }
@@ -626,6 +637,14 @@ function hasText(value: string | null | undefined): value is string {
   return Boolean(value?.trim());
 }
 
+// A translation that only repeats the meaning says nothing twice: normalize
+// whitespace, case and punctuation before comparing.
+export function isDuplicateTranslation(translation: string | null | undefined, meaning: string): boolean {
+  const normalize = (value: string): string =>
+    value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/gu, " ");
+  return hasText(translation) && normalize(translation) === normalize(meaning);
+}
+
 const BLANK_EXAMPLE = /_{2,}/;
 
 function voiceEvaluationFromSessionAnswer(answer: PracticeSessionAnswerView, attemptId: string): Evaluation {
@@ -737,7 +756,7 @@ export function PracticeHintButton({
   if (!label) return null;
   return (
     <button
-      className={styles.quietButton}
+      className={styles.secondaryButton}
       type="button"
       onClick={onRequest}
       disabled={disabled || pending || hintLevel >= hintStepCount}
@@ -750,7 +769,7 @@ export function PracticeHintButton({
 
 export function PracticeAnswerDetails({ answer }: { answer: PracticeSessionAnswerView }) {
   const showPronunciation = hasText(answer.word) && hasText(answer.ipa);
-  const showTranslation = hasText(answer.translation);
+  const showTranslation = hasText(answer.translation) && !isDuplicateTranslation(answer.translation, answer.meaning);
   const showExample = isShowableExample(answer.example);
   return (
     <>
@@ -1519,10 +1538,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
               <p className={styles.instruction}>{exercise.instruction}</p>
               {showWordOfDay(exercise) ? <p className={styles.situation}>{exercise.situation?.trim()}</p> : null}
               {exercise.sentence ? <p className={styles.hero}>{renderMarkedExpression(exercise.sentence, exercise.markedExpression)}</p> : null}
-              {exercise.taskType === "meaning_recognition" ? (
-                <p className={styles.promptText}>{exercise.prompt}</p>
-              ) : null}
-              {exercise.taskType === "meaning_to_word" ? (
+              {exercise.taskType === "meaning_to_word" || exercise.taskType === "context_recall" ? (
                 <div className={styles.meaningCue}>
                   <p className={styles.sectionLabel}>Meaning</p>
                   <p className={styles.promptText}>{exercise.prompt}</p>
@@ -1591,7 +1607,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                   disabled={busy || sessionLost}
                   onRequest={() => void requestHint()}
                 />
-                <button className={styles.quietButton} type="button" onClick={() => void submitAnswer(true)} disabled={busy || sessionLost}>
+                <button className={styles.secondaryButton} type="button" onClick={() => void submitAnswer(true)} disabled={busy || sessionLost}>
                   I don&apos;t know
                 </button>
               </div>
@@ -1618,6 +1634,8 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
               <p className={styles.resultLabel} role="status">{answer.aiVerdict === "unavailable" ? "Not checked" : answer.correct ? "Correct" : "Review"}</p>
               <div className={styles.wordRow}>
                 <h1 className={styles.word}>{answer.word}</h1>
+                <WordReason reason={answer.reason} className={styles.wordReason} />
+                {answer.isNew ? <span className={styles.wordStatus}>New to practice</span> : null}
                 {wordStatusLabel(answer.wordStatus) ? (
                   <span className={styles.wordStatus}>{wordStatusLabel(answer.wordStatus)}</span>
                 ) : null}
@@ -1711,10 +1729,13 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
               <h1 className={styles.familiarityTitle}>How familiar was this expression before today?</h1>
               <p className={styles.word}>{answer.word}</p>
               <div className={styles.familiarityOptions} role="group" aria-label="Choose how familiar this expression was">
-                {FAMILIARITY_CHOICES.map(({ rating, label }, index) => (
+                {FAMILIARITY_CHOICES.map(({ rating, label, hint }, index) => (
                   <button className={styles.familiarityOption} key={rating} type="button" disabled={busy || sessionLost} onClick={() => void submitFamiliarity(rating)}>
                     <span className={styles.optionNumber}>{index + 1}</span>
-                    <span>{label}</span>
+                    <span className={styles.familiarityText}>
+                      <span>{label}</span>
+                      <span className={styles.familiarityHint}>{hint}</span>
+                    </span>
                   </button>
                 ))}
               </div>
@@ -1733,6 +1754,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                 ? "less than a minute"
                 : `${summary.durationMinutes} ${summary.durationMinutes === 1 ? "minute" : "minutes"}`} in this round.
             </p>
+            <PracticeSummary words={summary.words} />
             {summary.nextRoundAvailable === false || summary.total === 0 ? (
               <p className={styles.endLine}>
                 {summary.nextRoundText

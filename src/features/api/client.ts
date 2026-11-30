@@ -19,6 +19,7 @@ import {
   SuggestionDecisionResponse,
   TranscribeResponse,
   WordsResponse,
+  WordStatusResponse,
   type ApiErrorCode,
   type CreateExpressionRequest,
   type DetectSentenceRequest,
@@ -262,6 +263,16 @@ export function listWords(query: { search?: string; status?: "learning" | "ready
   if (query.sort && query.sort !== "recent") params.set("sort", query.sort);
   const suffix = params.size ? `?${params.toString()}` : "";
   return call(`/api/words${suffix}`, { method: "GET" }, WordsResponse);
+}
+
+// Move one word by hand: mark it known, hide it, or bring it back to learning.
+export function setWordStatus(expressionId: string, status: "learning" | "ready" | "hidden") {
+  return call(`/api/words/${encodeURIComponent(expressionId)}`, postJson({ status }), WordStatusResponse);
+}
+
+// Undo the last hand move of a word; the server restores the exact state.
+export function undoWordMove(expressionId: string) {
+  return call(`/api/words/${encodeURIComponent(expressionId)}/undo`, postJson({}), WordStatusResponse);
 }
 
 export function learnExpressions(text: string, requestId: string = newRequestId()) {

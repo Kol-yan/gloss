@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { buttonClasses } from "@/components/ui/button";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
+import { WordReason } from "@/components/word-reason";
 import { VerdictBadge } from "@/features/practice/feedback-panel";
 import type { HistoryEntry, HistoryEntryKind, LearningWord, WordStatus, WordsQuery } from "@/shared/contracts";
 
@@ -36,10 +37,48 @@ export function isMyWordsExample(example: string | null | undefined, expression:
     ` ${normalizedWords(text)} `.includes(` ${target} `));
 }
 
+// Renders nothing when the example is missing or unusable: the screen shows
+// no block at all instead of an "empty" placeholder.
 export function MyWordsExample({ example, expression }: { example?: string | null; expression: string }) {
-  return isMyWordsExample(example, expression)
-    ? <span className="italic">{example}</span>
-    : "Not available yet.";
+  return isMyWordsExample(example, expression) ? <span className="italic">{example}</span> : null;
+}
+
+// Only the bands that tell something are shown: a label on every common word
+// would say nothing.
+export const FREQUENCY_LABEL = {
+  uncommon: "Uncommon",
+  rare: "Rare",
+} as const;
+
+export function frequencyLabel(frequency: LearningWord["frequency"]): string | null {
+  return frequency === "uncommon" || frequency === "rare" ? FREQUENCY_LABEL[frequency] : null;
+}
+
+// How long a move notice stays; hover or focus keeps it open.
+export const MOVE_NOTICE_MS = 6000;
+export const MOVE_FAILURE_NOTICE_MS = 10000;
+
+export type MoveNotice = {
+  id: number;
+  text: string;
+  failed?: boolean;
+  undo?: () => void;
+  retry?: () => void;
+};
+
+// Moves offered for one word; an active word is earned and has none.
+export type WordMove = { status: "learning" | "ready" | "hidden"; label: string };
+export function wordMoves(status: WordStatus): WordMove[] {
+  if (status === "learning") return [
+    { status: "ready", label: "Mark as known" },
+    { status: "hidden", label: "Hide" },
+  ];
+  if (status === "ready") return [
+    { status: "learning", label: "Move back to learning" },
+    { status: "hidden", label: "Hide" },
+  ];
+  if (status === "hidden") return [{ status: "learning", label: "Move back to learning" }];
+  return [];
 }
 
 type StateFilter = WordStatus | "all";
@@ -70,6 +109,9 @@ export function ExpressionsScreen({
   onSearch,
   onStatusChange,
   onSortChange,
+  onMove,
+  notice,
+  onDismissNotice,
 }: {
   items: LearningWord[];
   search?: string;
@@ -79,11 +121,15 @@ export function ExpressionsScreen({
   onSearch?: (value: string) => void;
   onStatusChange?: (value: StateFilter) => void;
   onSortChange?: (value: SortOrder) => void;
+  onMove?: (item: LearningWord, status: WordMove["status"]) => void;
+  notice?: MoveNotice | null;
+  onDismissNotice?: () => void;
 }) {
   const [expanded, setExpanded] = useState<{ id: string; queryKey: string } | null>(null);
   const queryKey = JSON.stringify([search, status, sort]);
 
   const isFiltered = search.trim().length > 0 || status !== "all";
+  const metaId = useId();
   const searchId = "my-words-search";
   const sortId = "my-words-sort";
 
@@ -173,22 +219,40 @@ export function ExpressionsScreen({
             const rowExpanded = expanded?.id === expression.id && expanded.queryKey === queryKey;
             const detailsId = `word-details-${index}`;
             const progress = Math.min(item.activeProgress.acceptedUses, item.activeProgress.requiredUses);
+            const toggle = () => setExpanded(rowExpanded ? null : { id: expression.id, queryKey });
             return (
               <li key={expression.id} className="min-w-0">
                 <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-2 py-3 sm:gap-4">
                   <div className="min-w-0">
-                    <button
-                      type="button"
-                      aria-expanded={rowExpanded}
-                      aria-controls={detailsId}
-                      onClick={() => setExpanded(rowExpanded ? null : { id: expression.id, queryKey })}
-                      className="flex w-full min-w-0 flex-col items-start gap-1 rounded-chip py-0.5 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-3"
-                    >
-                      <span className="min-w-0 [overflow-wrap:anywhere] text-lg font-semibold leading-snug">{expression.text}</span>
-                      <span className="shrink-0 rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
-                        {STAGE_LABEL[item.status]}
-                      </span>
-                    </button>
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1">
+                      <button
+                        type="button"
+                        aria-expanded={rowExpanded}
+                        aria-controls={detailsId}
+                        aria-describedby={`${metaId}-${index}`}
+                        onClick={toggle}
+                        className="min-w-0 rounded-chip py-0.5 text-left"
+                      >
+                        <span className="[overflow-wrap:anywhere] text-lg font-semibold leading-snug">{expression.text}</span>
+                      </button>
+                      <WordReason reason={item.reason} className="shrink-0" />
+                      <div
+                        id={`${metaId}-${index}`}
+                        onClick={toggle}
+                        className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-chip text-left sm:ml-auto sm:w-auto sm:shrink-0"
+                      >
+                        <span className="rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
+                          {STAGE_LABEL[item.status]}
+                        </span>
+                        {frequencyLabel(item.frequency) ? (
+                          <span className="text-xs text-ink-muted">{frequencyLabel(item.frequency)}</span>
+                        ) : null}
+                        <span aria-hidden="true" className="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted">
+                          <span className={`inline-block transition-transform ${rowExpanded ? "rotate-180" : ""}`}>▾</span>
+                          Details
+                        </span>
+                      </div>
+                    </div>
                     <div className="mt-1.5 flex min-w-0 items-center gap-3">
                       <p className="shrink-0 text-xs text-ink-muted">
                         Used on your own: <span className="font-semibold text-ink">{progress} of {item.activeProgress.requiredUses}</span>
@@ -213,53 +277,119 @@ export function ExpressionsScreen({
                   </div>
                 </div>
 
-                {rowExpanded ? (
-                  <div id={detailsId} className="grid min-w-0 gap-x-8 gap-y-4 pb-4 pl-1 sm:grid-cols-2">
-                    <Detail label="Definition">{expression.meaning || "Not available yet."}</Detail>
-                    <TranslationDetail translation={item.translation} />
-                    <div className="min-w-0 sm:col-span-2">
-                      <Detail label="Example">
-                        <MyWordsExample example={item.example} expression={expression.text} />
-                      </Detail>
-                    </div>
-                    {item.nextPracticeLabel ? (
-                      <p className="text-sm text-ink-muted sm:col-span-2">
-                        Next practice: <span className="font-medium text-ink">{item.nextPracticeLabel}</span>
-                      </p>
-                    ) : null}
-                    {item.entries.length > 0 ? (
-                      <ul className="divide-y divide-line text-sm sm:col-span-2" aria-label={`${expression.text} practice history`}>
-                        {item.entries.map((entry, entryIndex) => {
-                          const notes = entryNotes(entry);
-                          return (
-                            <li key={entryIndex} className="flex min-h-10 min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
-                              <span className="min-w-0 font-medium">{KIND_LABEL[entry.kind]}</span>
-                              {entry.verdict && entry.verdict !== "unavailable" ? <VerdictBadge verdict={entry.verdict} /> : null}
-                              {notes.length > 0 ? <span className="text-xs text-ink-muted">{notes.join(" · ")}</span> : null}
-                              <span className="shrink-0 text-xs text-ink-muted">{entry.dayLabel}</span>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    ) : null}
-                    {item.status !== "hidden" && item.due ? (
-                      <div className="sm:col-span-2">
-                        <Link
-                          href={item.expressionId ? `/practice?expression=${encodeURIComponent(item.expressionId)}` : "/practice"}
-                          className={buttonClasses("soft", "sm")}
-                        >
-                          Practice now
-                        </Link>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
+                {rowExpanded ? <WordRowDetails item={item} id={detailsId} onMove={onMove} /> : null}
               </li>
             );
           })}
         </ul>
       )}
+      {notice ? <MoveToast key={notice.id} notice={notice} onDismiss={() => onDismissNotice?.()} /> : null}
     </main>
+  );
+}
+
+// The notice after a move. It leaves by itself after a few seconds and stays
+// while the pointer is over it or focus is inside it.
+function MoveToast({ notice, onDismiss }: { notice: MoveNotice; onDismiss: () => void }) {
+  const [held, setHeld] = useState(0);
+  const holding = held > 0;
+  const dismiss = useRef(onDismiss);
+  useEffect(() => { dismiss.current = onDismiss; });
+  useEffect(() => {
+    if (holding) return;
+    const timer = window.setTimeout(() => dismiss.current(), notice.failed ? MOVE_FAILURE_NOTICE_MS : MOVE_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [holding, notice.failed]);
+  const hold = () => setHeld((value) => value + 1);
+  const release = () => setHeld((value) => Math.max(0, value - 1));
+  return (
+    <div
+      role="status"
+      onMouseEnter={hold}
+      onMouseLeave={release}
+      onFocus={hold}
+      onBlur={release}
+      className="fixed inset-x-4 bottom-4 z-40 mx-auto flex max-w-md items-center justify-between gap-3 rounded-card border border-line bg-card px-4 py-3 text-sm shadow-card"
+    >
+      <span>{notice.text}</span>
+      <span className="flex shrink-0 items-center gap-1">
+        {notice.undo ? <button type="button" onClick={notice.undo} className={buttonClasses("soft", "sm")}>Undo</button> : null}
+        {notice.retry ? <button type="button" onClick={notice.retry} className={buttonClasses("soft", "sm")}>Try again</button> : null}
+        <button type="button" aria-label="Dismiss" onClick={onDismiss} className={buttonClasses("quiet", "sm")}>×</button>
+      </span>
+    </div>
+  );
+}
+
+// The opened part of a My words row. Blocks without content are left out, so
+// the row never shows an empty field.
+export function WordRowDetails({
+  item,
+  id,
+  onMove,
+}: {
+  item: LearningWord;
+  id: string;
+  onMove?: (item: LearningWord, status: WordMove["status"]) => void;
+}) {
+  const { expression } = item;
+  const moves = wordMoves(item.status);
+  const showExample = isMyWordsExample(item.example, expression.text);
+  return (
+    <div id={id} className="grid min-w-0 gap-x-8 gap-y-4 pb-4 pl-1 sm:grid-cols-2">
+        {expression.meaning.trim() ? <Detail label="Definition">{expression.meaning}</Detail> : null}
+        <TranslationDetail translation={item.translation} />
+        {showExample ? (
+          <div className="min-w-0 sm:col-span-2">
+            <Detail label="Example">
+              <MyWordsExample example={item.example} expression={expression.text} />
+            </Detail>
+          </div>
+        ) : null}
+        {item.details ? <WordDetails details={item.details} /> : null}
+        {item.nextPracticeLabel ? (
+          <p className="text-sm text-ink-muted sm:col-span-2">
+            Next practice: <span className="font-medium text-ink">{item.nextPracticeLabel}</span>
+          </p>
+        ) : null}
+        {item.entries.length > 0 ? (
+          <ul className="divide-y divide-line text-sm sm:col-span-2" aria-label={`${expression.text} practice history`}>
+            {item.entries.map((entry, entryIndex) => {
+              const notes = entryNotes(entry);
+              return (
+                <li key={entryIndex} className="flex min-h-10 min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
+                  <span className="min-w-0 font-medium">{KIND_LABEL[entry.kind]}</span>
+                  {entry.verdict && entry.verdict !== "unavailable" ? <VerdictBadge verdict={entry.verdict} /> : null}
+                  {notes.length > 0 ? <span className="text-xs text-ink-muted">{notes.join(" · ")}</span> : null}
+                  <span className="shrink-0 text-xs text-ink-muted">{entry.dayLabel}</span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+        {(item.status !== "hidden" && item.due) || moves.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 sm:col-span-2" role="group" aria-label={`${expression.text} actions`}>
+            {item.status !== "hidden" && item.due ? (
+              <Link
+                href={item.expressionId ? `/practice?expression=${encodeURIComponent(item.expressionId)}` : "/practice"}
+                className={buttonClasses("soft", "sm")}
+              >
+                Practice now
+              </Link>
+            ) : null}
+            {moves.map((move) => (
+              <button
+                key={move.status}
+                type="button"
+                onClick={() => onMove?.(item, move.status)}
+                className={buttonClasses("secondary", "sm")}
+              >
+                {move.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
   );
 }
 
@@ -274,4 +404,31 @@ function Detail({ label, children }: { label: string; children: React.ReactNode 
 
 export function TranslationDetail({ translation }: { translation?: string | null }) {
   return translation?.trim() ? <Detail label="Translation">{translation}</Detail> : null;
+}
+
+export function WordDetails({ details }: { details: NonNullable<LearningWord["details"]> }) {
+  const partOfSpeech = details.partOfSpeech?.trim() ? details.partOfSpeech.trim() : null;
+  const origin = details.origin?.trim() ? details.origin.trim() : null;
+  const morphology = details.morphology?.trim() ? details.morphology.trim() : null;
+  const collocations = details.collocations.map((phrase) => phrase.trim()).filter(Boolean);
+  if (!partOfSpeech && !origin && !morphology && collocations.length === 0) return null;
+  return (
+    <>
+      {partOfSpeech ? <Detail label="Part of speech">{partOfSpeech}</Detail> : null}
+      {origin ? <Detail label="Origin">{origin}</Detail> : null}
+      {morphology ? <Detail label="Word structure">{morphology}</Detail> : null}
+      {collocations.length > 0 ? (
+        <div className="min-w-0 sm:col-span-2">
+          <h3 className="text-xs font-bold uppercase tracking-wide text-ink-muted">Common phrases</h3>
+          <ul className="mt-1 flex flex-wrap gap-2">
+            {collocations.map((phrase) => (
+              <li key={phrase} className="rounded-full bg-surface px-2.5 py-1 text-sm text-ink">
+                {phrase}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </>
+  );
 }

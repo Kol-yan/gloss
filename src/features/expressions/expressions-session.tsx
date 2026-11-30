@@ -1,12 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AccessUnavailable } from "@/components/invite-required";
 import { LoadError, LoadingState } from "@/components/load-states";
-import { isUnauthorized, listWords, type ApiResult } from "@/features/api/client";
+import { isUnauthorized, listWords, setWordStatus, undoWordMove, type ApiResult } from "@/features/api/client";
 import { useAccess } from "@/features/api/use-access";
-import type { WordStatus, WordsQuery, WordsResponse } from "@/shared/contracts";
-import { ExpressionsScreen } from "./expressions-screen";
+import type { LearningWord, WordStatus, WordsQuery, WordsResponse } from "@/shared/contracts";
+import { ExpressionsScreen, type MoveNotice, type WordMove } from "./expressions-screen";
+
+const MOVE_NOTICE: Record<WordMove["status"], string> = {
+  ready: "marked as known.",
+  hidden: "hidden from practice.",
+  learning: "moved back to learning.",
+};
 
 type StateFilter = WordStatus | "all";
 type SortOrder = WordsQuery["sort"];
@@ -19,6 +25,8 @@ export function ExpressionsSession() {
   const [status, setStatus] = useState<StateFilter>("all");
   const [sort, setSort] = useState<SortOrder>("recent");
   const [retry, setRetry] = useState(0);
+  const [moveNotice, setMoveNotice] = useState<MoveNotice | null>(null);
+  const noticeCount = useRef(0);
   const [loaded, setLoaded] = useState<{ key: string; result: ApiResult<WordsResponse> } | null>(null);
   const key = JSON.stringify([querySearch, status, sort, sessionRevision, retry]);
 
@@ -38,6 +46,42 @@ export function ExpressionsSession() {
     });
     return () => { active = false; };
   }, [key, querySearch, status, sort]);
+
+  const showNotice = (notice: Omit<MoveNotice, "id">) => {
+    noticeCount.current += 1;
+    setMoveNotice({ ...notice, id: noticeCount.current });
+  };
+  const dismissNotice = () => setMoveNotice(null);
+
+  // A move that fails leaves the word where it was and says so, with a way to
+  // try again. A move that works offers one undo; the server puts the word back
+  // exactly as it was (rung and next review included).
+  function undoMove(item: LearningWord) {
+    const text = item.expression.text;
+    void undoWordMove(item.expression.id).then((result) => {
+      if (!result.ok) {
+        showNotice({ text: `We couldn't move “${text}”. Try again.`, failed: true, retry: () => undoMove(item) });
+        return;
+      }
+      setRetry((value) => value + 1);
+      setMoveNotice(null);
+    });
+  }
+
+  function moveWord(item: LearningWord, next: WordMove["status"]) {
+    void setWordStatus(item.expression.id, next).then((result) => {
+      if (!result.ok) {
+        showNotice({
+          text: `We couldn't move “${item.expression.text}”. Try again.`,
+          failed: true,
+          retry: () => moveWord(item, next),
+        });
+        return;
+      }
+      setRetry((value) => value + 1);
+      showNotice({ text: `“${item.expression.text}” ${MOVE_NOTICE[next]}`, undo: () => undoMove(item) });
+    });
+  }
 
   const currentResult = loaded?.key === key ? loaded.result : null;
   const result = currentResult ?? (loaded?.result.ok ? loaded.result : null);
@@ -61,6 +105,9 @@ export function ExpressionsSession() {
       onSearch={setSearch}
       onStatusChange={setStatus}
       onSortChange={setSort}
+      onMove={moveWord}
+      notice={moveNotice}
+      onDismissNotice={dismissNotice}
     />
   );
 }

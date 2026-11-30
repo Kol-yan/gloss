@@ -9,12 +9,9 @@ test.describe("G3 onboarding provider guidance", () => {
       await answerWordCheck(page, "know_unused");
       await page.goto(appUrl("/onboarding"));
       await expect(page.getByRole("heading", { name: "Your starting words are ready" })).toBeVisible();
-      await page.getByRole("button", { name: "Continue" }).click();
-      const start = page.getByRole("button", { name: "Start first practice" });
-      await expect(start).toBeVisible();
-
+      // The map's one action starts the closing morph, which then completes onboarding by itself.
       const completion = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/onboarding/complete");
-      await start.click();
+      await page.getByRole("button", { name: "Start first practice", exact: true }).click();
       const response = await completion;
       expect(response.status()).toBe(503);
       await expect(page.locator("p.onb-error[role='alert']")).toHaveText("Add the provider key in gloss Settings, Providers.");

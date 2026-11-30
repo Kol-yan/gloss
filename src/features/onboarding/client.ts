@@ -26,7 +26,7 @@ async function request<S extends z.ZodType>(path: string, schema: S, body?: unkn
       const failure = ApiError.safeParse(content);
       if (failure.success) {
         const { code, message } = failure.data.error;
-        return { ok: false, code, message: modelSetupErrorMessage(code) ?? message };
+        return { ok: false, code, message: modelSetupErrorMessage(code) ?? (code === "internal" ? "We couldn't save that. Please try again." : message) };
       }
       return { ok: false, code: response.status === 401 ? "unauthorized" : "bad_response", message: "We couldn't save that. Please try again." };
     }

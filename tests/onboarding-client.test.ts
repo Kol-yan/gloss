@@ -21,6 +21,14 @@ describe("onboarding requests", () => {
     expect(result.ok).toBe(false);
     expect(JSON.stringify(result)).not.toContain("private failure");
   });
+  it("replaces an internal error message with a safe retry sentence", async () => {
+    vi.stubGlobal("fetch", fetchMock.mockResolvedValueOnce(Response.json({
+      error: { code: "internal", message: "private provider stack" },
+    }, { status: 500 })));
+    expect(await onboardingClient.level("intermediate")).toEqual({
+      ok: false, code: "internal", message: "We couldn't save that. Please try again.",
+    });
+  });
   it("keeps the safe provider setup instruction when practice cannot start without a key", async () => {
     vi.stubGlobal("fetch", fetchMock.mockResolvedValueOnce(Response.json({
       error: { code: "provider_key_missing", message: "internal provider detail" },

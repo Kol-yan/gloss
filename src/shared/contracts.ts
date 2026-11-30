@@ -565,6 +565,17 @@ export const PracticeSessionFamiliarityResponse = z.object({
 }).strict();
 export type PracticeSessionFamiliarityResponse = z.infer<typeof PracticeSessionFamiliarityResponse>;
 
+export const PracticeSessionFinishWord = z.object({
+  word: z.string().min(1).max(120),
+  // The word_status values mirror WordStatus below; they are inlined because
+  // WordStatus is declared later in this file.
+  beforeStatus: z.enum(["learning", "ready", "active", "hidden"]),
+  status: z.enum(["learning", "ready", "active", "hidden"]),
+  comesBackText: z.string(),
+  checked: z.boolean(),
+}).strict();
+export type PracticeSessionFinishWord = z.infer<typeof PracticeSessionFinishWord>;
+
 export const PracticeSessionFinishResponse = z.object({
   sessionId: z.uuid(),
   summary: z.string(),
@@ -578,6 +589,9 @@ export const PracticeSessionFinishResponse = z.object({
   nextRoundAvailable: z.boolean().optional(),
   nextRoundText: z.string().nullable().optional(),
   showToolsInvitation: z.boolean().optional(),
+  // Additive: answered words in session order. Unavailable answers are listed
+  // unchecked with "No schedule change" and never moved schedule or status.
+  words: z.array(PracticeSessionFinishWord).max(8).optional(),
 }).strict();
 export type PracticeSessionFinishResponse = z.infer<typeof PracticeSessionFinishResponse>;
 
@@ -756,11 +770,30 @@ export const LearningWord = z.object({
   activeProgress: LearningWordProgress,
   translation: z.string().max(120).nullable().optional(),
   example: z.string().max(200).nullable().optional(),
+  // Additive: how common the word is in everyday English, from the band the
+  // engine already stores. Core and common words both read as "common".
+  frequency: z.enum(["common", "uncommon", "rare"]).nullable().optional(),
+  // Additive: word detail facts the practice engine already stored (or curated
+  // in the starter set). Missing facts are null/[]; never invented, and there
+  // is no word family because no data backs one. Older clients ignore it.
+  details: z.object({
+    partOfSpeech: z.string().max(40).nullable(),
+    origin: z.string().max(120).nullable(),
+    morphology: z.string().max(160).nullable(),
+    collocations: z.array(z.string().max(100)).max(8),
+  }).optional(),
 });
 export type LearningWord = z.infer<typeof LearningWord>;
 
 export const WordsResponse = z.object({ words: z.array(LearningWord) });
 export type WordsResponse = z.infer<typeof WordsResponse>;
+
+// POST /api/words/{id}: move one word by hand. Active is earned through
+// independent use, so it is neither a target nor a state that can be changed.
+export const WordStatusRequest = z.object({ status: z.enum(["learning", "ready", "hidden"]) }).strict();
+export type WordStatusRequest = z.infer<typeof WordStatusRequest>;
+export const WordStatusResponse = z.object({ status: z.enum(["learning", "ready", "hidden"]) }).strict();
+export type WordStatusResponse = z.infer<typeof WordStatusResponse>;
 
 // ---------------------------------------------------------------------------
 // Onboarding

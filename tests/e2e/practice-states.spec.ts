@@ -91,7 +91,7 @@ const STATE_TEXT: Record<(typeof FIXTURES)[number], string> = {
   correct: "Correct",
   "sparse-answer": "Correct",
   review: "Review",
-  "new-word": "New word",
+  "new-word": "New to practice",
   "hidden-word": "Hidden from practice",
   "reactions-open": "Too easy",
   familiarity: "How familiar was this expression before today?",
@@ -151,7 +151,7 @@ test.describe("practice screen states", () => {
         }
         if (name === "meaning-to-word") {
           await expect(session.getByText("Change your approach to fit new information.", { exact: true })).toBeVisible();
-          await expect(session.getByText("The weather changed before the hike, so we packed different clothes.", { exact: true })).toBeVisible();
+          await expect(session.getByRole("textbox", { name: "Your answer" })).toBeVisible();
           await expect(session.getByText("adapt", { exact: true })).toHaveCount(0);
         }
         if (name === "context-recall") {
@@ -185,7 +185,7 @@ test.describe("practice screen states", () => {
         }
         if (name === "hint-3") {
           const hints = session.getByRole("list", { name: "Hints shown" });
-          await expect(hints.getByText("Using few words while staying clear", { exact: true })).toBeVisible();
+          await expect(hints.getByText("precise; direct", { exact: true })).toBeVisible();
           await expect(hints.getByText("A point that slows progress", { exact: true })).toHaveCount(0);
         }
 
@@ -295,4 +295,27 @@ test("practice keyboard shortcuts select, check, continue, hint and submit free 
   await waitForSettled(page);
   await page.keyboard.press("2");
   await expect(session.getByText("Complete the phrase", { exact: true })).toBeVisible();
+});
+
+test("highlighted expressions stay readable in light and dark themes", async ({ practicePage: page }) => {
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.goto(appUrl("/practice?fixture=meaning-recognition"));
+    const mark = page.locator(".practice-session-hero mark");
+    await expect(mark).toHaveText("bottleneck");
+    const contrast = await mark.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const luminance = (color: string) => {
+        const channels = (color.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number).map((value) => {
+          const channel = value / 255;
+          return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        });
+        return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+      };
+      const foreground = luminance(style.color);
+      const background = luminance(style.backgroundColor);
+      return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+    });
+    expect(contrast, `${colorScheme} highlighted expression contrast`).toBeGreaterThanOrEqual(4.5);
+  }
 });

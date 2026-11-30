@@ -14,6 +14,7 @@ import { ONBOARDING_LEVEL_GROUP_LIST, type OnboardingLevelGroup, type WordCheckA
 import { getPracticeLanguageOptions, normalizeLanguageCode, practiceLanguageLabel } from "@/shared/practice-languages";
 import { onboardingClient, type OnboardingClient } from "./client";
 import { nextCardIndex } from "./word-check-flow";
+import { createPracticeHandoff, type PracticeHandoff, type PracticeHandoffPhase } from "./practice-handoff";
 import { WordLine } from "./word-line";
 import "./onboarding.css";
 
@@ -203,6 +204,8 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
   const mounted = useRef(true);
   const practicePreparationRequestId = useRef<string | null>(null);
   const heading = useRef<HTMLDivElement>(null);
+  const handoff = useRef<PracticeHandoff | null>(null);
+  const [handoffPhase, setHandoffPhase] = useState<PracticeHandoffPhase>("idle");
   const current = round?.entries[index];
   const selectedAnswer = answer ?? current?.answer ?? null;
   const readyEntries = round?.entries.filter(entry => entry.answer === "know_unused") ?? [];
@@ -210,6 +213,7 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
   const hasReady = readyWords.length > 0;
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => () => handoff.current?.dispose(), []);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [step]);
   useEffect(() => {
     if (!learnerId) return;
@@ -323,16 +327,23 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
     window.addEventListener("keydown", onKeyboardChoice);
     return () => window.removeEventListener("keydown", onKeyboardChoice);
   }, [busy, sessionLost, step]);
-  const finish = () => run(async () => {
-    const result = await client.complete();
-    if (!mounted.current) return;
-    if (!result.ok) {
-      if (result.code === "unauthorized") setSessionLost(true);
-      else setError(result.message);
-      return;
-    }
-    router.replace("/practice"); router.refresh();
-  });
+  // The map's one action starts the closing morph. Its real end completes onboarding and opens practice,
+  // unless no words are on the line: then the learner confirms with Open practice.
+  const getHandoff = (): PracticeHandoff => {
+    handoff.current ??= createPracticeHandoff({
+      complete: () => client.complete(),
+      open: () => { router.replace("/practice"); router.refresh(); },
+      report: view => {
+        setHandoffPhase(view.phase);
+        setBusy(view.phase === "saving");
+        setError(view.message);
+        setSessionLost(view.sessionLost);
+      },
+    });
+    return handoff.current;
+  };
+  const startPractice = () => { getHandoff().start({ autoOpen: hasReady }); go("ready"); };
+  const morphEnded = () => handoff.current?.morphEnded();
   const chooseLevel = (choice: OnboardingLevelGroup) => {
     setLevel(choice);
     if (learnerId) writeOnboardingLevelDraft({ learnerId, level: choice, translationLanguage, step: "level" });
@@ -352,8 +363,8 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
       go("level");
     }
     else if (step === "level") void loadCheck(level);
-    else if (step === "map") go("ready");
-    else void finish();
+    else if (step === "map") startPractice();
+    else getHandoff().open();
   };
   const back = () => {
     if (step === "level") {
@@ -365,8 +376,12 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
       if (index > 0) setIndex(index - 1); else go("level");
     }
     else if (step === "map") { setIndex(Math.max(0, (round?.entries.length ?? 1) - 1)); setAnswer(null); go("check"); }
-    else if (step === "ready") go("map");
+    else if (step === "ready") { handoff.current?.reset(); go("map"); }
   };
+  // While the closing morph runs or the save is in flight, the learner cannot step back or press the action again.
+  const closingStep = step === "ready" && (handoffPhase === "morphing" || handoffPhase === "saving" || handoffPhase === "opened");
+  const morphing = step === "ready" && handoffPhase === "morphing";
+  const nextLabel = step === "welcome" ? "Get started" : step === "level" ? "Continue" : hasReady ? "Start first practice" : "Open practice";
 
   return <div className="onboarding-page">
     <section className="onboarding-window" aria-label="Get started with gloss" data-step={step} aria-busy={busy}>
@@ -399,7 +414,7 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
         </>}
         {(step === "map" || step === "ready") && <>
           <h1>{step === "map" ? "Your starting words are ready" : hasReady ? "Your first practice is ready" : "You're all set"}</h1>
-          <WordLine mode={step === "map" ? "map" : "ready"} words={readyWords} />
+          <WordLine mode={step === "map" ? "map" : "ready"} words={readyWords} onMorphEnd={step === "ready" ? morphEnded : undefined} />
           {step === "ready"
             ? <p className="onb-lede ready-lede">{readyEntries.length >= 8 ? "8 words, about 6 minutes. We start with the words on the line." : hasReady ? "We start with the words on the line." : "Add words while you write, then come back to practice."}</p>
             : hasReady
@@ -409,9 +424,8 @@ export function Onboarding({ client = onboardingClient, initialRound = null, ini
       </div>
       {sessionLost ? <GuestSessionRecovery className="onb-error" /> : error && <p className="onb-error" role="alert"><BrandedText text={error} /></p>}
       <footer className="onb-actions">
-        {step === "ready" && <Link className="onb-skip-practice" href="/settings#tools">Here for writing checks? Set up your tools</Link>}
-        {step !== "welcome" && <button className="onb-back" type="button" onClick={back} disabled={busy || sessionLost}>Back</button>}
-        {step !== "check" && <button className="onb-next" type="button" onClick={next} disabled={busy || sessionLost}>{busy ? "Saving…" : step === "welcome" ? "Get started" : step === "ready" ? hasReady ? "Start first practice" : "Open practice" : "Continue"}</button>}
+        {step !== "welcome" && !closingStep && <button className="onb-back" type="button" onClick={back} disabled={busy || sessionLost}>Back</button>}
+        {step !== "check" && !morphing && handoffPhase !== "opened" && <button className="onb-next" type="button" onClick={next} disabled={busy || sessionLost}>{busy ? "Saving…" : nextLabel}</button>}
       </footer>
     </section>
   </div>;

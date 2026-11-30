@@ -27,6 +27,10 @@ export type MockFailure = keyof typeof MOCK_FAILURE_MARKERS;
 // is on (this module is only reached in that mode).
 export const MOCK_FAULT_SETTING = "GLOSSY_MODEL_MOCK_FAULT";
 export const MOCK_DELAY_SETTING = "GLOSSY_MODEL_MOCK_DELAY_MS";
+// Clean fixtures for screenshots meant for a person: grammatical sentences
+// without the internal variation marker. Repeated generations stay distinct
+// by rotating through a few complete variants, so it suits short demos only.
+export const MOCK_CLEAN_SETTING = "GLOSSY_MODEL_MOCK_CLEAN";
 // A slow answer near the default 20 s chat deadline still needs a deterministic
 // upper bound, so tests can exercise a real wait safely.
 export const MOCK_DEFAULT_DELAY_MS = 20_000;
@@ -256,6 +260,7 @@ function practiceMeaningTranslation(user: string) {
   }
   const language = String(request.targetLanguageCode ?? "");
   const translations: Record<string, string> = {
+    ru: "\u043d\u0430\u0439\u0442\u0438 \u0440\u0435\u0448\u0435\u043d\u0438\u0435 \u043f\u0440\u043e\u0431\u043b\u0435\u043c\u044b",
     es: "encontrar una soluci\u00f3n a un problema",
     fr: "trouver une solution \u00e0 un probl\u00e8me",
     de: "eine L\u00f6sung f\u00fcr ein Problem finden",
@@ -372,10 +377,27 @@ function practicePool(user: string) {
     `Their message used ${expression} when describing the plan.`,
     `I used ${expression} in my reply to the customer.`,
   ];
-  const make = (rung: number, sentence: string, prompt: string, options: string[] | null, answer: string, hint: string) => ({
+  const clean = process.env[MOCK_CLEAN_SETTING] === "true";
+  const turn = Number.parseInt(nonce, 16) || 0;
+  const rotate = <T,>(items: readonly T[], slot: number): T => items[(turn + slot) % items.length];
+  // Complete, grammatical variants for clean mode, one set per rung slot.
+  const cleanSentences: Record<string, readonly string[]> = {
+    "1a": [`The team agreed to ${expression} the billing issue before Friday.`, `Everyone wanted to ${expression} the delay before the launch.`, `She asked us to ${expression} the question during the call.`, `They plan to ${expression} the problem by the end of the week.`],
+    "1b": [`She helped ${expression} the scheduling conflict in one call.`, `He tried to ${expression} the confusion with a short note.`, `We met early to ${expression} the open questions.`, `The manager chose to ${expression} the matter at once.`],
+    "2a": ["We need to settle the billing issue before Friday.", "The group wants to settle the question before the launch.", "She hopes to settle the matter during the call.", "They plan to settle the problem by the end of the week."],
+    "2b": ["The two leads will settle the scheduling conflict in one call.", "He tried to settle the confusion with a short note.", "We met early to settle the open questions.", "The manager chose to settle the matter at once."],
+    "3a": ["We need to ___ the billing issue before Friday.", "The group wants to ___ the question before the launch.", "She hopes to ___ the matter during the call.", "They plan to ___ the problem by the end of the week."],
+    "3b": ["The two leads will ___ the scheduling conflict in one call.", "He tried to ___ the confusion with a short note.", "We met early to ___ the open questions.", "The manager chose to ___ the matter at once."],
+    "4a": ["A problem with billing is holding up the launch.", "A late reply is keeping the team from moving on.", "Two requests clash and nobody knows which comes first.", "A small mistake in the report needs to be put right."],
+    "4b": ["A schedule clash is stopping both teams from starting.", "Two plans overlap and the team must settle them.", "A customer is waiting for an answer to a hard question.", "The group is stuck on one open point."],
+    "4f": ["We can ___ it before the next meeting.", "Let us ___ it before the end of the day.", "She will ___ it as soon as the data arrives.", "They want to ___ it before the review."],
+  };
+  const make = (rung: number, slot: string, sentence: string, prompt: string, options: string[] | null, answer: string, hint: string) => ({
     rung,
-    sentence: rung === 4 ? `We can ___ it before the next meeting (batch ${nonce}).` : `${sentence} (batch ${nonce})`,
-    context: rung === 4 ? `${sentence} (batch ${nonce})` : "",
+    sentence: clean
+      ? rung === 4 ? rotate(cleanSentences["4f"], slot === "4b" ? 1 : 0) : rotate(cleanSentences[slot], 0)
+      : rung === 4 ? `We can ___ it before the next meeting (batch ${nonce}).` : `${sentence} (batch ${nonce})`,
+    context: rung === 4 ? (clean ? rotate(cleanSentences[slot], 0) : `${sentence} (batch ${nonce})`) : "",
     prompt, options, answer, hint,
     acceptedAnswers: rung === 4 ? [answer] : null,
     fillAnswers: rung === 4 ? [answer] : null,
@@ -391,21 +413,21 @@ function practicePool(user: string) {
       translation: "",
     },
     exercises: [
-      make(1, `The team agreed to ${expression} the billing issue before Friday.`, "What does the highlighted expression mean?",
+      make(1, "1a", `The team agreed to ${expression} the billing issue before Friday.`, "What does the highlighted expression mean?",
         meanings, meaning, "Think about the situation and its meaning."),
-      make(1, `She helped ${expression} the scheduling conflict in one call.`, "What does the highlighted expression mean?",
+      make(1, "1b", `She helped ${expression} the scheduling conflict in one call.`, "What does the highlighted expression mean?",
         alternateMeanings, meaning, "Think about the situation and its meaning."),
-      make(2, `We need to settle the billing issue before Friday.`, `Which expression means: ${meaning}?`,
+      make(2, "2a", `We need to settle the billing issue before Friday.`, `Which expression means: ${meaning}?`,
         lexical, expression, "Think of the action described in the sentence."),
-      make(2, `The two leads will settle the scheduling conflict in one call.`, `Which expression means: ${meaning}?`,
+      make(2, "2b", `The two leads will settle the scheduling conflict in one call.`, `Which expression means: ${meaning}?`,
         alternateLexical, expression, "Think of the action described in the sentence."),
-      make(3, `We need to ___ the billing issue before Friday.`, "Choose the best expression for the gap.",
+      make(3, "3a", `We need to ___ the billing issue before Friday.`, "Choose the best expression for the gap.",
         lexical, expression, "Think of the action described in the sentence."),
-      make(3, `The two leads will ___ the scheduling conflict in one call.`, "Choose the best expression for the gap.",
+      make(3, "3b", `The two leads will ___ the scheduling conflict in one call.`, "Choose the best expression for the gap.",
         alternateLexical, expression, "Think of the action described in the sentence."),
-      make(4, "A problem with billing is holding up the launch.", `Which expression means: ${meaning}?`,
+      make(4, "4a", "A problem with billing is holding up the launch.", `Which expression means: ${meaning}?`,
         null, expression, "Recall the action described in the situation."),
-      make(4, "A schedule clash is stopping both teams from starting.", `Which expression means: ${meaning}?`,
+      make(4, "4b", "A schedule clash is stopping both teams from starting.", `Which expression means: ${meaning}?`,
         null, expression, "Recall the action described in the situation."),
     ],
   };
