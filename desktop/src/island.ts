@@ -1,5 +1,5 @@
 import { byId } from "./bridge";
-import { formatDuration, reduceIslandState, type IslandState } from "./island-state";
+import { formatDuration, reduceIslandState, todayWordsLine, type IslandState } from "./island-state";
 
 interface TauriWindowEvent<T> {
   payload: T;
@@ -45,6 +45,7 @@ let receivedEvent = false;
 let dismissTimer: ReturnType<typeof setTimeout> | undefined;
 let settingsPage: "providers" | "models" | null = null;
 let pointerInsideIsland = false;
+let liveTextRecordingId = -1;
 
 function tauri(): TauriIslandApi {
   const api = window.__TAURI__;
@@ -135,6 +136,7 @@ function render(state: IslandState) {
   transcript.hidden = true;
   transcript.textContent = "";
   transcript.classList.remove("interim");
+  transcript.classList.remove("today-words");
 
   switch (state.phase) {
     case "starting":
@@ -144,9 +146,19 @@ function render(state: IslandState) {
       // screen is still being recognized, hence the lighter interim style;
       // an after-stop model shows no text until it finishes.
       if (state.text.trim().length > 0) {
+        liveTextRecordingId = state.recordingId;
         transcript.textContent = state.text;
         transcript.hidden = false;
         if (state.mode === "stream") transcript.classList.add("interim");
+      } else {
+        // Blank so far: one muted line with the words of the day not used
+        // yet. It disappears with the first live text and never returns.
+        const hint = state.recordingId === liveTextRecordingId ? null : todayWordsLine(state.todayWords);
+        if (hint !== null) {
+          transcript.textContent = hint;
+          transcript.hidden = false;
+          transcript.classList.add("today-words");
+        }
       }
       elapsed.textContent = formatDuration(state.elapsedMs);
       const remaining = state.maxDurationSeconds - state.elapsedMs / 1000;

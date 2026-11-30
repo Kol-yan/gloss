@@ -2,6 +2,7 @@
 //! dictates into any text field, using a gloss server for both.
 
 mod api;
+mod daily_words;
 mod accessibility;
 mod audio;
 mod auto_check;
@@ -524,6 +525,7 @@ pub fn run() {
             }
             start_accessibility_monitor(&handle, first_launch);
             start_engine_monitor(handle.clone());
+            crate::daily_words::start_day_timer(&handle);
             Ok(())
         })
         .on_window_event(|window, event| match event {

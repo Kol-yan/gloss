@@ -13,6 +13,11 @@ export interface IslandAnchor {
   height: number;
 }
 
+export interface TodayWord {
+  text: string;
+  usedToday: boolean;
+}
+
 export interface IslandState {
   recordingId: number;
   phase: IslandPhase;
@@ -24,6 +29,7 @@ export interface IslandState {
   appIcon: string | null;
   mode: IslandMode;
   anchor: IslandAnchor | null;
+  todayWords?: TodayWord[];
   /** Plain one-line error note; the spoken words stay in `text`. */
   errorDetail?: string;
   countedWords?: DictationWordUse[];
@@ -60,4 +66,15 @@ export function formatDuration(milliseconds: number): string {
 
 export function lastTranscriptLines(text: string): string {
   return text.split(/\r?\n/).slice(-3).join("\n");
+}
+
+/** One muted line with the words of the day not used yet, or null when blank. */
+export function todayWordsLine(todayWords: TodayWord[] | undefined): string | null {
+  if (!todayWords) return null;
+  const words = todayWords
+    .slice(0, 3)
+    .map((entry) => entry.text.replace(/\s+/gu, " ").trim())
+    .filter((word, index) => word.length > 0 && todayWords[index]?.usedToday === false);
+  if (words.length === 0) return null;
+  return `Today: ${words.join(" · ")}`;
 }

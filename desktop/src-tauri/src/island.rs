@@ -44,6 +44,13 @@ pub struct IslandAnchor {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TodayWord {
+    pub text: String,
+    pub used_today: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IslandState {
     pub recording_id: u64,
     pub phase: IslandPhase,
@@ -61,6 +68,10 @@ pub struct IslandState {
     pub error_detail: String,
     #[serde(default)]
     pub counted_words: Vec<DictationWordUse>,
+    /// Words of the day for the recording hint. `None` (absent) keeps older
+    /// frontends untouched; the webview reads `todayWords` optionally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub today_words: Option<Vec<TodayWord>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +154,25 @@ impl IslandStore {
         if self.presentation.icon_png_data_url.is_none() {
             self.presentation.icon_png_data_url = next.icon_png_data_url;
         }
+    }
+
+    /// Updates the words hint on the current snapshot only, when it is still
+    /// a blank recording or starting state. Newer text, phases and the
+    /// recording fence are preserved: a stale blank snapshot can never erase
+    /// the first transcript.
+    fn refresh_words(&mut self, words: Option<Vec<TodayWord>>) -> bool {
+        let Some(current) = self.current.as_mut() else { return false };
+        if current.recording_id != self.highest_recording_id || self.terminal {
+            return false;
+        }
+        if current.phase != IslandPhase::Recording && current.phase != IslandPhase::Starting {
+            return false;
+        }
+        if !current.text.trim().is_empty() {
+            return false;
+        }
+        current.today_words = words;
+        true
     }
 
     fn publish(&mut self, mut state: IslandState) -> PublishOutcome {
@@ -264,10 +294,23 @@ fn normalized(mut state: IslandState) -> IslandState {
     state
 }
 
+/// Refreshes the visible snapshot with the latest words cache under a single
+/// store lock, without reopening or repositioning the island window.
+pub fn refresh_visible_snapshot(app: &AppHandle) {
+    let words = crate::daily_words::current_snapshot(app);
+    let words = if words.is_empty() { None } else { Some(words) };
+    if !lock(shared_store()).refresh_words(words) {
+        return;
+    }
+    schedule_flush(app);
+}
+
 /// Publishes to the island window only. Old recording ids and events after a
 /// terminal result are rejected before reaching either the store or webview.
 pub fn publish(app: &AppHandle, next: &IslandState) -> bool {
-    let next = normalized(next.clone());
+    let mut next = normalized(next.clone());
+    let words = crate::daily_words::current_snapshot(app);
+    next.today_words = if words.is_empty() { None } else { Some(words) };
     let lookup_pid = {
         let mut store = lock(shared_store());
         match store.prepare(&next) {
@@ -321,8 +364,11 @@ fn schedule_flush(app: &AppHandle) {
 }
 
 /// Returns the current generation to the island on window load/reload.
-pub fn view(_app: &AppHandle) -> Option<IslandState> {
-    lock(shared_store()).view()
+pub fn view(app: &AppHandle) -> Option<IslandState> {
+    let mut snapshot = lock(shared_store()).view()?;
+    let words = crate::daily_words::current_snapshot(app);
+    snapshot.today_words = if words.is_empty() { None } else { Some(words) };
+    Some(snapshot)
 }
 
 /// Explicitly copies the ready transcript without pasting or activating an app.
@@ -373,6 +419,7 @@ mod tests {
             mode: IslandMode::Stream,
             anchor: None,
             counted_words: Vec::new(),
+            today_words: None,
             error_detail: String::new(),
         }
     }
@@ -482,6 +529,39 @@ mod tests {
         assert_eq!(store.view(), None);
         assert!(!store.publish(state(10, IslandPhase::Copied, "late result")).accepted);
         assert!(store.publish(state(11, IslandPhase::Starting, "")).accepted);
+    }
+
+    fn today_word(text: &str) -> TodayWord {
+        TodayWord { text: text.into(), used_today: false }
+    }
+
+    #[test]
+    fn words_refresh_updates_the_blank_snapshot_under_one_lock() {
+        let mut store = IslandStore::default();
+        assert!(store.publish(state(30, IslandPhase::Recording, "")).accepted);
+        assert!(store.refresh_words(Some(vec![today_word("delay")])));
+        assert_eq!(store.view().unwrap().today_words, Some(vec![today_word("delay")]));
+    }
+
+    #[test]
+    fn words_refresh_never_erases_the_first_transcript() {
+        let mut store = IslandStore::default();
+        assert!(store.publish(state(31, IslandPhase::Recording, "")).accepted);
+        // A live partial races in between: the refresh must keep its text.
+        assert!(store.publish(state(31, IslandPhase::Recording, "hello")).accepted);
+        assert!(!store.refresh_words(Some(vec![today_word("delay")])));
+        assert_eq!(store.view().unwrap().text, "hello");
+        assert_eq!(store.view().unwrap().today_words, None);
+    }
+
+    #[test]
+    fn words_refresh_respects_terminal_state_and_recording_fence() {
+        let mut store = IslandStore::default();
+        assert!(store.publish(state(32, IslandPhase::Recording, "")).accepted);
+        assert!(store.publish(state(32, IslandPhase::Copied, "done")).accepted);
+        assert!(!store.refresh_words(Some(vec![today_word("delay")])));
+        assert!(store.invalidate(32));
+        assert!(!store.refresh_words(Some(vec![today_word("delay")])));
     }
 
     #[test]

@@ -200,8 +200,14 @@ fn send_events(app: &AppHandle, events: Vec<WritingEvent>) {
         let Some(session) = tauri::async_runtime::block_on(state::working_session(&state)) else {
             return;
         };
+        let mut delivered = false;
         for batch in events.chunks(MAX_EVENTS_PER_REQUEST) {
-            let _ = tauri::async_runtime::block_on(state.client.record_writing_events(&session, batch));
+            if tauri::async_runtime::block_on(state.client.record_writing_events(&session, batch)).is_ok() {
+                delivered = true;
+            }
+        }
+        if delivered {
+            crate::daily_words::request_refresh(&app);
         }
     });
 }
@@ -698,6 +704,10 @@ fn utc_event_time(at: SystemTime) -> UtcEventTime {
         day: day.clone(),
         occurred_at: format!("{day}T{hour:02}:{minute:02}:{second:02}.{:03}Z", elapsed.subsec_millis()),
     }
+}
+
+pub fn utc_day_string(days: i64) -> String {
+    utc_day_from_epoch_days(days)
 }
 
 fn utc_day_from_epoch_days(days: i64) -> String {

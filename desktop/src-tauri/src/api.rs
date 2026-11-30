@@ -112,9 +112,29 @@ pub struct OwnWord {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodayWordFull {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub used_today: bool,
+}
+
+impl TodayWordFull {
+    pub fn to_cached(&self) -> crate::daily_words::CachedWord {
+        crate::daily_words::CachedWord { text: self.text.clone(), used_today: self.used_today }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WordsTodayResponse {
+    #[serde(default)]
+    pub day: String,
+    #[serde(default)]
+    pub words: Vec<TodayWordFull>,
+    #[serde(default)]
     pub own_words: Vec<OwnWord>,
 }
 
@@ -559,7 +579,11 @@ impl Client {
 
     /// Returns the authenticated learner's own-word matching list. The
     /// desktop matcher keeps this list local and sends only matched word IDs.
-    pub async fn own_words(&self, session: &Session) -> ApiResult<Vec<OwnWord>> {
+    /// Typed words/today response: the UTC day plus the words with their
+    /// used-today state. The menu and the island read this; nothing here
+    /// creates a new endpoint. `own_words` keeps its matching-list contract
+    /// and reads only that part of the same response.
+    pub async fn words_today(&self, session: &Session) -> ApiResult<WordsTodayResponse> {
         let response = self
             .http
             .get(session.url("api/words/today")?)
@@ -568,7 +592,11 @@ impl Client {
             .send()
             .await
             .map_err(|_| ApiError::Network)?;
-        parse::<WordsTodayResponse>(response).await.map(|result| result.own_words)
+        parse::<WordsTodayResponse>(response).await
+    }
+
+    pub async fn own_words(&self, session: &Session) -> ApiResult<Vec<OwnWord>> {
+        self.words_today(session).await.map(|result| result.own_words)
     }
 
     /// Sends identity-only writing evidence. Field text and document names
@@ -1219,6 +1247,33 @@ mod tests {
 
     fn test_session(server: Url) -> Session {
         Session { server, token: TOKEN.into(), cookie_name: SESSION_COOKIE.into(), owned: true }
+    }
+
+    #[test]
+    fn reads_daily_words_with_the_current_session_cookie() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_stub_request(&mut stream);
+            assert_eq!(request.line, "GET /api/words/today HTTP/1.1");
+            assert_eq!(request.headers.get("cookie"), Some(&format!("{SESSION_COOKIE}={TOKEN}")));
+            write_stub_response(&mut stream, "200 OK", r#"{
+                "day":"2026-11-29",
+                "words":[
+                    {"id":"first","text":"delay","usedToday":false},
+                    {"id":"second","text":"receive","usedToday":true},
+                    {"id":"third","text":"hotel","usedToday":false}
+                ],
+                "ownWords":[{"id":"first","text":"delay"}]
+            }"#);
+        });
+        let result = tauri::async_runtime::block_on(Client::new().words_today(&test_session(server))).unwrap();
+        worker.join().unwrap();
+        assert_eq!(result.day, "2026-11-29");
+        assert_eq!(result.words.iter().map(|word| (word.text.as_str(), word.used_today)).collect::<Vec<_>>(),
+            vec![("delay", false), ("receive", true), ("hotel", false)]);
+        assert_eq!(result.own_words.len(), 1);
     }
 
     #[test]

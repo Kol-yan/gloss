@@ -124,10 +124,12 @@ async function createIslandHarness() {
   const source = readFileSync("desktop/src/island.ts", "utf8")
     .replace(/^import .* from "\.\/bridge";\n/m, "")
     .replace(/^import .* from "\.\/island-state";\n/m, "");
+  const islandStateModule = await import("../desktop/src/island-state");
   runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
     byId: (id: string) => elements.get(id),
     formatDuration,
     reduceIslandState,
+    todayWordsLine: islandStateModule.todayWordsLine,
     window: { __TAURI__: api },
     document: { body, querySelectorAll: () => bars },
     setTimeout: (callback: () => void, delay: number) => {
@@ -352,6 +354,89 @@ describe("dictation island states", () => {
       "✓ thorough · your own use, 1 of 2\n✓ bottleneck · your own use, 2 of 2",
     );
     expect(island.timers.at(-1)?.delay).toBe(2000);
+  });
+
+  it("shows Today with only unused words from the first three while blank", async () => {
+    const island = await createIslandHarness();
+    island.receive(islandState(20, "starting", {
+      todayWords: [{ text: "thorough", usedToday: false }, { text: "bottleneck", usedToday: true }, { text: "  vivid ", usedToday: false }],
+    }));
+    const transcript = island.elements.get("island-transcript")!;
+    expect(transcript.hidden).toBe(false);
+    expect(transcript.textContent).toBe("Today: thorough · vivid");
+    expect(transcript.classList.contains("today-words")).toBe(true);
+  });
+
+  it("renders Today as plain text even when a word looks like markup", async () => {
+    const island = await createIslandHarness();
+    island.receive(islandState(20, "starting", {
+      todayWords: [{ text: "<b>aloha</b>", usedToday: false }, { text: "vivid", usedToday: false }],
+    }));
+    const transcript = island.elements.get("island-transcript")!;
+    expect(transcript.hidden).toBe(false);
+    expect(transcript.textContent).toBe("Today: <b>aloha</b> · vivid");
+    const frontend = readFileSync("desktop/src/island.ts", "utf8");
+    expect(frontend).not.toContain("innerHTML");
+  });
+
+  it("stays blank when all used, missing, or empty, and hides on live text", async () => {
+    for (const todayWords of [
+      [{ text: "a", usedToday: true }],
+      [],
+      undefined,
+    ] as const) {
+      const island = await createIslandHarness();
+      island.receive(islandState(21, "recording", { todayWords: todayWords as never }));
+      expect(island.elements.get("island-transcript")?.hidden).toBe(true);
+      expect(island.elements.get("island-transcript")?.textContent).toBe("");
+    }
+    const island = await createIslandHarness();
+    island.receive(islandState(22, "recording", {
+      text: "hello", todayWords: [{ text: "thorough", usedToday: false }],
+    }));
+    expect(island.elements.get("island-transcript")?.textContent).toBe("hello");
+    expect(island.elements.get("island-transcript")?.classList.contains("today-words")).toBe(false);
+  });
+
+  it("never shows Today in processing or terminal phases", async () => {
+    const island = await createIslandHarness();
+    island.receive(islandState(23, "processing", {
+      todayWords: [{ text: "thorough", usedToday: false }],
+    }));
+    expect(island.elements.get("island-transcript")?.hidden).toBe(true);
+    island.receive(islandState(23, "copied", {
+      text: "done", todayWords: [{ text: "thorough", usedToday: false }],
+    }));
+    expect(island.elements.get("island-transcript")?.hidden).toBe(true);
+  });
+
+  it("refreshes Today during recording and never returns after speech", async () => {
+    const island = await createIslandHarness();
+    island.receive(islandState(24, "starting", {
+      todayWords: [{ text: "thorough", usedToday: false }],
+    }));
+    expect(island.elements.get("island-transcript")?.textContent).toBe("Today: thorough");
+    island.receive(islandState(24, "recording", {
+      todayWords: [{ text: "thorough", usedToday: false }, { text: "vivid", usedToday: false }],
+    }));
+    expect(island.elements.get("island-transcript")?.textContent).toBe("Today: thorough · vivid");
+    island.receive(islandState(24, "recording", {
+      text: "hello", todayWords: [{ text: "thorough", usedToday: false }],
+    }));
+    expect(island.elements.get("island-transcript")?.textContent).toBe("hello");
+    island.receive(islandState(24, "recording", {
+      text: "", todayWords: [{ text: "thorough", usedToday: false }],
+    }));
+    expect(island.elements.get("island-transcript")?.hidden).toBe(true);
+  });
+
+  it("tames long phrases and keeps Today on one muted line", async () => {
+    const { todayWordsLine } = await import("../desktop/src/island-state");
+    expect(todayWordsLine([{ text: "a  very\nlong   phrase", usedToday: false }])).toBe("Today: a very long phrase");
+    const styles = readFileSync("desktop/src/styles.css", "utf8");
+    expect(styles).toMatch(/\.island-transcript\.today-words\s*\{[^}]*white-space:\s*nowrap/);
+    expect(styles).toMatch(/\.island-transcript\.today-words\s*\{[^}]*text-overflow:\s*ellipsis/);
+    expect(styles).toMatch(/\.dictation-island \.island\s*\{[^}]*inset:\s*8px/);
   });
 });
 

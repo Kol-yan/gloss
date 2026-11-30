@@ -1142,6 +1142,13 @@ html:has(body.dictation-island) {
   color: var(--ink-muted);
 }
 
+.island-transcript.today-words {
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .dictation-island[data-phase="error"] .island-transcript {
   color: var(--ink);
 }
