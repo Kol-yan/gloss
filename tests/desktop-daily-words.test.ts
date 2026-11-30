@@ -10,13 +10,21 @@ function readSource(path: string): string {
 }
 
 describe("daily words menu section", () => {
-  it("tops the menu with a disabled words section and checkmarks", () => {
+  it("tops the menu with a disabled words section using native check items", () => {
     const tray = readSource("../desktop/src-tauri/src/tray.rs");
     expect(tray).toContain("Words of the day");
     expect(tray).toContain("words-today");
     expect(tray).toMatch(/word-today-\{index\}/);
+    // The used mark is the system check column: disabled item, checked state.
+    expect(tray).toContain("CheckMenuItem::with_id");
+    expect(tray).toMatch(/\*used/);
     const words = readSource("../desktop/src-tauri/src/daily_words.rs");
-    expect(words).toContain("✓");
+    // No text prefix, so all three rows keep the same left edge.
+    expect(words).not.toContain("✓");
+    expect(words).toContain("checked: word.used_today");
+    // The refresh decision is shared with tests and keeps identical content out.
+    expect(tray).toContain("publish_menu_if_changed");
+    expect(tray).toContain("run_on_main_thread");
   });
 });
 
@@ -43,14 +51,17 @@ describe("daily words refresh wiring", () => {
     expect(dictation).toContain("request_refresh");
     const writing = readSource("../desktop/src-tauri/src/writing.rs");
     expect(writing).toContain("crate::daily_words::request_refresh(&app)");
+    // Only a recorded independent use for today asks for a refresh.
+    expect(writing).toContain("counted_independent_use_on");
+    expect(writing).toContain("deliver_and_refresh");
   });
 
   it("hides words without a ready engine or account and invalidates late fetches", () => {
     const source = readSource("../desktop/src-tauri/src/daily_words.rs");
-    const snapshot = source.slice(source.indexOf("fn snapshot_for("), source.indexOf("pub fn inject_today_words"));
-    expect(snapshot.indexOf("engine_ready")).toBeLessThan(snapshot.indexOf("state.session()"));
-    expect(snapshot.indexOf("signed_in")).toBeLessThan(snapshot.indexOf("state.session()"));
+    const snapshot = source.slice(source.indexOf("fn snapshot_with<"), source.indexOf("pub fn inject_today_words"));
+    expect(snapshot.indexOf("env.availability()")).toBeLessThan(snapshot.indexOf("env.session()"));
     expect(snapshot).toContain("return Vec::new()");
+    expect(source.slice(source.indexOf("fn snapshot_for("), source.indexOf("pub fn inject_today_words"))).toContain("snapshot_with");
     expect(readSource("../desktop/src-tauri/src/state.rs")).toContain("clear_if_unavailable");
   });
 });

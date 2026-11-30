@@ -1,8 +1,10 @@
 //! The menu-bar (macOS) or tray (Windows, Linux) icon and its menu. It is the
 //! app's only permanent surface; there is no Dock icon.
 
+use std::sync::{LazyLock, Mutex};
+
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
@@ -36,6 +38,42 @@ pub enum Activity {
     Transcribing,
 }
 
+/// Everything that changes what the menu shows. A refresh with equal content
+/// leaves the open menu alone, so the 60-second words timer can never replace
+/// it under the cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MenuContent {
+    /// Visible words and their used-today state, in menu order.
+    pub words: Vec<(String, bool)>,
+    pub status: String,
+    pub dictate: String,
+    pub toggle: Option<String>,
+    pub snooze: Option<String>,
+    pub check_shortcut: String,
+}
+
+/// Remembers the last content handed to `set_menu`. Only a successful menu
+/// replacement is recorded, so a failed build is retried next time.
+#[derive(Debug, Default)]
+pub(crate) struct MenuGate {
+    content: Option<MenuContent>,
+    rebuilds: u64,
+}
+
+impl MenuGate {
+    /// True when the next menu would differ from the one on screen.
+    fn needs_rebuild(&self, next: &MenuContent) -> bool {
+        self.content.as_ref() != Some(next)
+    }
+
+    fn record(&mut self, next: MenuContent) {
+        self.content = Some(next);
+        self.rebuilds = self.rebuilds.wrapping_add(1);
+    }
+}
+
+static MENU_GATE: LazyLock<Mutex<MenuGate>> = LazyLock::new(|| Mutex::new(MenuGate::default()));
+
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let tray = TrayIconBuilder::with_id("gloss")
         .icon(Image::from_bytes(ICON)?)
@@ -56,7 +94,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .build(app)?;
 
     *lock(&app.state::<AppState>().tray) = Some(TrayHandles { tray });
-    refresh(app);
+    refresh_on_main(app);
     Ok(())
 }
 
@@ -77,9 +115,33 @@ pub fn front_app_menu(front: Option<&str>, stored: &settings::Settings) -> Optio
     Some((toggle, format!("Turn off gloss in {app} for 1 hour")))
 }
 
-/// Rebuilds the whole menu: the app items at the top appear, change and
-/// disappear as another app comes front.
+/// Rebuilds the whole menu when its visible content changed. All state reads,
+/// item construction, the gate check and the gate record run on the main
+/// thread, so concurrent refreshes cannot race a check against a native menu
+/// replacement. No mutex is held across a native call.
 pub fn refresh(app: &AppHandle) {
+    let owner = app.clone();
+    let _ = app.clone().run_on_main_thread(move || refresh_on_main(&owner));
+}
+
+/// One gate decision shared by the real refresh path and its tests: a refresh
+/// with identical content never calls `apply`, and a failed build is retried
+/// rather than remembered as published.
+pub(crate) fn publish_menu_if_changed<F>(gate: &Mutex<MenuGate>, content: MenuContent, apply: F) -> bool
+where
+    F: FnOnce(&MenuContent) -> bool,
+{
+    if !lock(gate).needs_rebuild(&content) {
+        return false;
+    }
+    if !apply(&content) {
+        return false;
+    }
+    lock(gate).record(content);
+    true
+}
+
+fn refresh_on_main(app: &AppHandle) {
     let state = app.state::<AppState>();
     let stored = state.settings();
     let account = lock(&state.account).clone();
@@ -88,57 +150,101 @@ pub fn refresh(app: &AppHandle) {
     let Some(handles) = handles(app) else { return };
 
     let words = crate::daily_words::current_snapshot(app);
-    let words_header = (!words.is_empty())
-        .then(|| MenuItem::with_id(app, "words-today", "Words of the day", false, None::<&str>).ok())
-        .flatten();
+    let status_text = match (account.signed_in, account.display_name.clone()) {
+        (true, Some(name)) => format!("Signed in as {name}"),
+        (true, None) => "Signed in".to_string(),
+        (false, _) => "Not signed in".to_string(),
+    };
+    let dictate_text = if recording {
+        format!("Stop dictation (tap or hold {})", shortcuts::label(&stored.dictation_shortcut))
+    } else {
+        format!("Start dictation (tap or hold {})", shortcuts::label(&stored.dictation_shortcut))
+    };
+    let app_menu = front_app_menu(front.as_deref(), &stored);
+    let content = MenuContent {
+        words: crate::daily_words::visible_word_rows(&words),
+        status: status_text,
+        dictate: dictate_text,
+        toggle: app_menu.as_ref().map(|(toggle, _)| toggle.clone()),
+        snooze: app_menu.as_ref().map(|(_, snooze)| snooze.clone()),
+        check_shortcut: stored.check_shortcut,
+    };
+    publish_menu_if_changed(&MENU_GATE, content, |content| build_menu(app, &handles, content));
+}
+
+/// Builds every required item and only then replaces the menu. A missing word
+/// row, header, separator or accelerator fails the whole build, so the gate is
+/// not recorded and the next refresh retries.
+fn build_menu(app: &AppHandle, handles: &TrayHandles, content: &MenuContent) -> bool {
+    let words_header = if content.words.is_empty() {
+        None
+    } else {
+        let Ok(header) = MenuItem::with_id(app, "words-today", "Words of the day", false, None::<&str>) else {
+            return false;
+        };
+        let Ok(separator) = PredefinedMenuItem::separator(app) else { return false };
+        Some((header, separator))
+    };
     let mut word_items = Vec::new();
-    for (index, word) in words.iter().take(3).enumerate() {
+    for (index, (text, used)) in content.words.iter().take(3).enumerate() {
         let id = format!("word-today-{index}");
-        if let Ok(item) =
-            MenuItem::with_id(app, id.as_str(), crate::daily_words::menu_row_text(&crate::daily_words::CachedWord {
-                text: word.text.clone(),
-                used_today: word.used_today,
-            }), false, None::<&str>)
-        {
-            word_items.push(item);
-        }
+        // Content rows are already rendered labels; the native check column
+        // carries the used state, so all three words keep the same left edge.
+        let Ok(item) = CheckMenuItem::with_id(app, id.as_str(), text.as_str(), false, *used, None::<&str>) else {
+            return false;
+        };
+        word_items.push(item);
     }
 
-    let status = MenuItem::with_id(app, STATUS_ITEM, "Not signed in", false, None::<&str>);
-    let check_item = MenuItem::with_id(app, CHECK_ITEM, "Check selected text", true, None::<&str>);
-    let dictate = MenuItem::with_id(app, DICTATE_ITEM, "Start dictation", true, None::<&str>);
-    let Ok(status) = status else { return };
-    let Ok(check_item) = check_item else { return };
-    let Ok(dictate) = dictate else { return };
-    let open = MenuItem::with_id(app, "open", "Open gloss editor", true, None::<&str>);
-    let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>);
-    let quit = MenuItem::with_id(app, "quit", "Quit gloss", true, None::<&str>);
-    let Ok(open) = open else { return };
-    let Ok(settings_item) = settings_item else { return };
-    let Ok(quit) = quit else { return };
+    let Ok(status) = MenuItem::with_id(app, STATUS_ITEM, content.status.as_str(), false, None::<&str>) else {
+        return false;
+    };
+    let Ok(check_item) = MenuItem::with_id(app, CHECK_ITEM, "Check selected text", true, None::<&str>) else {
+        return false;
+    };
+    let Ok(dictate) = MenuItem::with_id(app, DICTATE_ITEM, content.dictate.as_str(), true, None::<&str>) else {
+        return false;
+    };
+    let Ok(open) = MenuItem::with_id(app, "open", "Open gloss editor", true, None::<&str>) else {
+        return false;
+    };
+    let Ok(settings_item) = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>) else {
+        return false;
+    };
+    let Ok(quit) = MenuItem::with_id(app, "quit", "Quit gloss", true, None::<&str>) else {
+        return false;
+    };
 
-    let app_menu = front_app_menu(front.as_deref(), &stored);
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = Vec::new();
-    let words_separator = (!words.is_empty()).then(|| PredefinedMenuItem::separator(app).ok()).flatten();
-    if let (Some(header), Some(words_separator)) = (words_header.as_ref(), words_separator.as_ref()) {
+    if let Some((header, words_separator)) = words_header.as_ref() {
         items.push(header as &dyn tauri::menu::IsMenuItem<tauri::Wry>);
         for item in &word_items {
             items.push(item as &dyn tauri::menu::IsMenuItem<tauri::Wry>);
         }
         items.push(words_separator as &dyn tauri::menu::IsMenuItem<tauri::Wry>);
     }
-    let toggle = app_menu.as_ref().and_then(|(toggle, _)| MenuItem::with_id(app, TOGGLE_APP_ITEM, toggle, true, None::<&str>).ok());
-    let snooze = app_menu.as_ref().and_then(|(_, snooze)| MenuItem::with_id(app, SNOOZE_APP_ITEM, snooze, true, None::<&str>).ok());
-    let app_separator = PredefinedMenuItem::separator(app).ok();
-    if let (Some(toggle), Some(snooze), Some(app_separator)) = (toggle.as_ref(), snooze.as_ref(), app_separator.as_ref()) {
-        items.push(toggle);
-        items.push(snooze);
-        items.push(app_separator);
+    let app_items = match (content.toggle.as_deref(), content.snooze.as_deref()) {
+        (Some(toggle_text), Some(snooze_text)) => {
+            let Ok(toggle) = MenuItem::with_id(app, TOGGLE_APP_ITEM, toggle_text, true, None::<&str>) else {
+                return false;
+            };
+            let Ok(snooze) = MenuItem::with_id(app, SNOOZE_APP_ITEM, snooze_text, true, None::<&str>) else {
+                return false;
+            };
+            let Ok(app_separator) = PredefinedMenuItem::separator(app) else { return false };
+            Some((toggle, snooze, app_separator))
+        }
+        (None, None) => None,
+        _ => return false,
+    };
+    if let Some((toggle, snooze, app_separator)) = app_items.as_ref() {
+        items.push(toggle as &dyn tauri::menu::IsMenuItem<tauri::Wry>);
+        items.push(snooze as &dyn tauri::menu::IsMenuItem<tauri::Wry>);
+        items.push(app_separator as &dyn tauri::menu::IsMenuItem<tauri::Wry>);
     }
-    let separator = PredefinedMenuItem::separator(app).ok();
-    let separator2 = PredefinedMenuItem::separator(app).ok();
-    let separator3 = PredefinedMenuItem::separator(app).ok();
-    let (Some(separator), Some(separator2), Some(separator3)) = (separator, separator2, separator3) else { return };
+    let Ok(separator) = PredefinedMenuItem::separator(app) else { return false };
+    let Ok(separator2) = PredefinedMenuItem::separator(app) else { return false };
+    let Ok(separator3) = PredefinedMenuItem::separator(app) else { return false };
     items.extend([
         &status as &dyn tauri::menu::IsMenuItem<tauri::Wry>,
         &separator as _,
@@ -150,25 +256,14 @@ pub fn refresh(app: &AppHandle) {
         &separator3 as _,
         &quit as _,
     ]);
-    let Ok(menu) = Menu::with_items(app, &items) else { return };
-    if handles.tray.set_menu(Some(menu)).is_err() {
-        return;
-    }
-
-    let status_text = match (account.signed_in, account.display_name) {
-        (true, Some(name)) => format!("Signed in as {name}"),
-        (true, None) => "Signed in".to_string(),
-        (false, _) => "Not signed in".to_string(),
-    };
-    let _ = status.set_text(status_text);
     // Shown at the right edge of the menu; it is not registered from here.
-    let _ = check_item.set_accelerator(Some(stored.check_shortcut.as_str()));
-    let dictate_text = if recording {
-        format!("Stop dictation (tap or hold {})", shortcuts::label(&stored.dictation_shortcut))
-    } else {
-        format!("Start dictation (tap or hold {})", shortcuts::label(&stored.dictation_shortcut))
-    };
-    let _ = dictate.set_text(dictate_text);
+    // Set before the menu replaces the one on screen, so a failing
+    // accelerator fails the whole build instead of leaving partial state.
+    if check_item.set_accelerator(Some(content.check_shortcut.as_str())).is_err() {
+        return false;
+    }
+    let Ok(menu) = Menu::with_items(app, &items) else { return false };
+    handles.tray.set_menu(Some(menu)).is_ok()
 }
 
 fn front_app_name(app: &AppHandle) -> Option<String> {
@@ -265,6 +360,94 @@ mod tests {
         stored.disabled_until =
             snoozed.iter().map(|(name, until)| ((*name).to_owned(), *until)).collect::<HashMap<_, _>>();
         stored
+    }
+
+    fn content(words: &[(&str, bool)]) -> MenuContent {
+        MenuContent {
+            words: words.iter().map(|(text, used)| ((*text).to_owned(), *used)).collect(),
+            status: "Not signed in".into(),
+            dictate: "Start dictation".into(),
+            toggle: Some("Turn off gloss in TextEdit".into()),
+            snooze: Some("Turn off gloss in TextEdit for 1 hour".into()),
+            check_shortcut: "Cmd+Shift+K".into(),
+        }
+    }
+
+    #[test]
+    fn identical_words_refresh_does_not_replace_the_menu() {
+        let mut gate = MenuGate::default();
+        let next = content(&[("delay", false), ("receive", true), ("hotel", false)]);
+        assert!(gate.needs_rebuild(&next));
+        gate.record(next.clone());
+        assert!(!gate.needs_rebuild(&next));
+        // A later 60-second tick with the same words must stay a no-op.
+        assert!(!gate.needs_rebuild(&content(&[("delay", false), ("receive", true), ("hotel", false)])));
+        assert_eq!(gate.rebuilds, 1);
+    }
+
+    #[test]
+    fn identical_content_reaches_the_gate_and_publishes_no_menu() {
+        let gate = Mutex::new(MenuGate::default());
+        let same = content(&[("delay", false), ("receive", true)]);
+        let mut published = 0;
+        assert!(publish_menu_if_changed(&gate, same.clone(), |_| {
+            published += 1;
+            true
+        }));
+        let before = published;
+        assert!(!publish_menu_if_changed(&gate, same.clone(), |_| {
+            published += 1;
+            true
+        }));
+        assert_eq!(published, before, "an identical refresh must not reach a menu publish");
+
+        // A failed build is not recorded, so the next refresh tries again.
+        let next = content(&[("delay", true)]);
+        let mut attempts = 0;
+        assert!(!publish_menu_if_changed(&gate, next.clone(), |_| {
+            attempts += 1;
+            false
+        }));
+        assert!(publish_menu_if_changed(&gate, next, |_| {
+            attempts += 1;
+            true
+        }));
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn changed_words_or_used_state_rebuild_the_menu() {
+        let mut gate = MenuGate::default();
+        gate.record(content(&[("delay", false), ("receive", true)]));
+        let used_changed = content(&[("delay", true), ("receive", true)]);
+        assert!(gate.needs_rebuild(&used_changed));
+        gate.record(used_changed);
+        let word_changed = content(&[("delay", true), ("receive", false), ("hotel", false)]);
+        assert!(gate.needs_rebuild(&word_changed));
+        gate.record(word_changed);
+        assert_eq!(gate.rebuilds, 3);
+    }
+
+    #[test]
+    fn other_visible_menu_changes_still_rebuild() {
+        let mut gate = MenuGate::default();
+        let base = content(&[("delay", false)]);
+        gate.record(base.clone());
+        let mut status = base.clone();
+        status.status = "Signed in as Sam".into();
+        assert!(gate.needs_rebuild(&status));
+        let mut dictate = base.clone();
+        dictate.dictate = "Stop dictation".into();
+        assert!(gate.needs_rebuild(&dictate));
+        let mut toggle = base.clone();
+        toggle.toggle = None;
+        assert!(gate.needs_rebuild(&toggle));
+        let mut snooze = base.clone();
+        snooze.snooze = None;
+        assert!(gate.needs_rebuild(&snooze));
+        let mut shortcut = base;
+        shortcut.check_shortcut = "Cmd+Shift+J".into();
+        assert!(gate.needs_rebuild(&shortcut));
     }
 
     #[test]
