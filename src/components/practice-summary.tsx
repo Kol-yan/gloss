@@ -24,7 +24,7 @@ export function PracticeSummary({ words }: { words: PracticeSessionFinishRespons
                   ? `${labelFor(entry.status)} · Not checked`
                   : moved ? `${labelFor(entry.beforeStatus)} → ${labelFor(entry.status)}` : labelFor(entry.status)}
               </span>
-              <span className="practice-summary-return">{entry.comesBackText}</span>
+              <span className="practice-summary-return">{returnText(entry.comesBackText)}</span>
             </li>
           );
         })}
@@ -40,4 +40,11 @@ function labelFor(status: string): string {
   if (status === "active") return "Active";
   if (status === "hidden") return "Hidden";
   return "Learning";
+}
+
+// A word that kept its schedule says so in plain words instead of repeating
+// the system text.
+export const SAME_SCHEDULE_TEXT = "same as before";
+function returnText(text: string): string {
+  return text === "No schedule change" ? SAME_SCHEDULE_TEXT : text;
 }

@@ -427,4 +427,18 @@ describe("practice session UI", () => {
       expect(html).toContain("Meaning");
     }
   });
+
+  it("frames the meaning cue as a quiet block and hides keyboard hints on touch screens", () => {
+    const css = readFileSync(path.join(process.cwd(), "src/components/practice-session.css"), "utf8");
+    const cue = css.match(/\.practice-session-meaning-cue \{[^}]*\}/)?.[0] ?? "";
+    expect(cue).toMatch(/border:\s*1px solid/);
+    expect(cue).toMatch(/border-radius/);
+    expect(cue).toMatch(/background:/);
+    const touch = css.match(/@media \(pointer: coarse\) \{[^@]*?\n\}/)?.[0] ?? "";
+    expect(touch).toContain(".practice-session-keyboard-help");
+    expect(touch).toMatch(/display:\s*none/);
+    // Desktop keeps the line: the base rule never hides it.
+    const base = css.match(/\n\.practice-session-keyboard-help \{[^}]*\}/)?.[0] ?? "";
+    expect(base).not.toMatch(/display:\s*none/);
+  });
 });

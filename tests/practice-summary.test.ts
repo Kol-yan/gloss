@@ -28,7 +28,8 @@ describe("practice summary", () => {
   it("shows the return text, the writing note and the My words link", () => {
     const html = render(words);
     expect(html).toContain("tomorrow");
-    expect(html).toContain("No schedule change");
+    expect(html).toContain("same as before");
+    expect(html).not.toContain("No schedule change");
     expect(html).toContain("Use these words in your writing to make them active.");
     expect(html).toContain("My words");
     expect(html).toContain('href="/words"');
@@ -41,6 +42,12 @@ describe("practice summary", () => {
     expect(html).toContain("carry out");
     expect(html).toContain("Not checked");
     expect(html).not.toContain("→");
+  });
+
+  it("keeps the round-end list as one block on a wide screen", () => {
+    const css = readFileSync(path.join(process.cwd(), "src/components/practice-summary.css"), "utf8");
+    const block = css.match(/\.practice-summary \{[^}]*\}/)?.[0] ?? "";
+    expect(block).toMatch(/max-width:\s*3\d(\.\d+)?rem/);
   });
 
   it("renders nothing without words", () => {
