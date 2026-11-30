@@ -2,6 +2,7 @@
 //! on the platform traits. The clipboard is borrowed only for a moment and
 //! restored afterwards.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
@@ -103,7 +104,7 @@ impl DeliveryTarget {
 /// report their web fields as not editable. Password fields and gloss's own
 /// windows remain Copy-only.
 pub fn capture_delivery_target(platform: &dyn Platform) -> Option<DeliveryTarget> {
-    if platform.accessibility() == Permission::Missing {
+    if platform.accessibility() == Permission::Missing || !platform.text_access_allowed() {
         return None;
     }
     let app = platform.focused_app()?;
@@ -153,33 +154,47 @@ pub fn deliver_to_target_cancellable(
         return DeliveryOutcome::Suppressed { reason };
     }
 
+    // Context belongs to the caret after the modifier wait, not to the field
+    // captured when recording began. Unreadable web fields keep the transcript.
+    let paste_text = if target_is_current(platform, target) {
+        dictation_text_at_caret(platform, text)
+    } else {
+        Cow::Borrowed(text)
+    };
     let mut clipboard = match platform.clipboard() {
         Ok(clipboard) => clipboard,
         Err(_) => return copy_fallback(platform, Some(target), cancelled, text, CopyReason::PasteFailed),
     };
     let saved = clipboard.snapshot();
-    let wrote = clipboard.write_text(text, true);
+    let wrote = clipboard.write_text(&paste_text, true);
     let written = clipboard.change_count();
     if !wrote {
-        restore_if_unchanged(clipboard.as_mut(), saved, written, text);
+        restore_if_unchanged(clipboard.as_mut(), saved, written, &paste_text);
         return copy_fallback(platform, Some(target), cancelled, text, CopyReason::PasteFailed);
     }
 
     if !target_is_current(platform, target) {
         if is_cancelled(Some(target), cancelled) {
-            restore_if_unchanged(clipboard.as_mut(), saved, written, text);
+            restore_if_unchanged(clipboard.as_mut(), saved, written, &paste_text);
             return DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled };
         }
-        return if clipboard_still_contains(clipboard.as_mut(), written, text) {
+        return if clipboard_still_contains(clipboard.as_mut(), written, &paste_text) {
             // The final text is already available to paste. Keep it instead
             // of restoring and rewriting the clipboard, which could erase a
             // newer copy made while the target was changing.
-            DeliveryOutcome::Copied { reason: CopyReason::TargetChanged }
+            if paste_text.as_ref() != text {
+                // The added boundary belongs only to this paste. A copy-only
+                // result keeps the original transcript for any other target.
+                restore_if_unchanged(clipboard.as_mut(), saved, written, &paste_text);
+                copy_fallback(platform, Some(target), cancelled, text, CopyReason::TargetChanged)
+            } else {
+                DeliveryOutcome::Copied { reason: CopyReason::TargetChanged }
+            }
         } else {
             DeliveryOutcome::CopyFailed { reason: CopyReason::ClipboardChanged }
         };
     }
-    if !clipboard_still_contains(clipboard.as_mut(), written, text) {
+    if !clipboard_still_contains(clipboard.as_mut(), written, &paste_text) {
         return DeliveryOutcome::CopyFailed { reason: CopyReason::ClipboardChanged };
     }
 
@@ -188,11 +203,11 @@ pub fn deliver_to_target_cancellable(
         if state.cancelled { None } else { Some(platform.send_edit_key(EditKey::Paste)) }
     };
     let Some(pasted) = pasted else {
-        restore_if_unchanged(clipboard.as_mut(), saved, written, text);
+        restore_if_unchanged(clipboard.as_mut(), saved, written, &paste_text);
         return DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled };
     };
     sleep(PASTE_SETTLE);
-    restore_if_unchanged(clipboard.as_mut(), saved, written, text);
+    restore_if_unchanged(clipboard.as_mut(), saved, written, &paste_text);
     if is_cancelled(Some(target), cancelled) {
         DeliveryOutcome::Suppressed { reason: CopyReason::Cancelled }
     } else if pasted.is_err() {
@@ -207,9 +222,50 @@ pub fn deliver_to_target_cancellable(
 /// Words typed or a caret moved during dictation do not turn a paste into a
 /// copy: other dictation apps paste at the current caret too.
 fn target_is_current(platform: &dyn Platform, target: &DeliveryTarget) -> bool {
-    platform.focused_app() == Some(target.app)
+    platform.text_access_allowed()
+        && platform.focused_app() == Some(target.app)
         && !platform.is_own_app(target.app)
         && !platform.focused_field_is_secure()
+}
+
+/// Adds only the missing left boundary; the final transcript remains unchanged
+/// for clipboard fallback. A selected range or partial field is not a caret.
+fn dictation_text_at_caret<'a>(platform: &dyn Platform, text: &'a str) -> Cow<'a, str> {
+    let unchanged = || Cow::Borrowed(text);
+    let Some(field) = platform.focused_text_field() else { return unchanged() };
+    if !field.editable || field.slice.is_some() {
+        return unchanged();
+    }
+    let Some((location, 0)) = field.selection else { return unchanged() };
+    let Some(Some(previous)) = character_before_caret(&field.value, location) else { return unchanged() };
+    let Some(first) = text.chars().next() else { return unchanged() };
+    if previous.is_whitespace()
+        || matches!(previous, '(' | '[' | '{' | '"' | '\'' | '\u{201c}' | '\u{2018}')
+        || first.is_whitespace()
+        || first.is_ascii_punctuation()
+        || matches!(first, '\u{00ab}' | '\u{00bb}' | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}' | '\u{3001}'..='\u{303f}' | '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}' | '\u{ff3b}'..='\u{ff40}' | '\u{ff5b}'..='\u{ff65}')
+    {
+        return unchanged();
+    }
+    Cow::Owned(format!(" {text}"))
+}
+
+/// Distinguishes the start of a field from an invalid UTF-16 caret, including
+/// a caret inside a surrogate pair. No lossy decoding may invent a boundary.
+fn character_before_caret(value: &str, location: usize) -> Option<Option<char>> {
+    let mut offset = 0;
+    let mut previous = None;
+    for character in value.chars() {
+        if offset == location {
+            return Some(previous);
+        }
+        offset += character.len_utf16();
+        if location < offset {
+            return None;
+        }
+        previous = Some(character);
+    }
+    (offset == location).then_some(previous)
 }
 
 fn clipboard_still_contains(clipboard: &mut dyn crate::platform::Clipboard, written: Option<i64>, text: &str) -> bool {
@@ -305,6 +361,9 @@ pub fn capture(platform: &dyn Platform, field: Option<&TextField>) -> Result<Str
     if platform.accessibility() == Permission::Missing {
         return Err(CaptureError::PermissionNeeded);
     }
+    if !platform.text_access_allowed() || platform.focused_field_is_secure() {
+        return Err(CaptureError::NothingSelected);
+    }
     if let Some(field) = field
         && let Some(text) = selected_range(&field.value, field.selection)
         && !text.trim().is_empty()
@@ -323,6 +382,9 @@ pub fn capture(platform: &dyn Platform, field: Option<&TextField>) -> Result<Str
 }
 
 fn copy_through_clipboard(platform: &dyn Platform, timeout: Duration) -> Result<String, CaptureError> {
+    if !platform.text_access_allowed() || platform.focused_field_is_secure() {
+        return Err(CaptureError::NothingSelected);
+    }
     let mut clipboard = platform.clipboard().map_err(|_| CaptureError::Failed)?;
     let saved = clipboard.snapshot();
     // Clearing first tells a fresh copy apart from what was already there.
@@ -466,6 +528,9 @@ mod tests {
         cancel_after_write: Arc<Mutex<Option<DeliveryTarget>>>,
         fail_writes: Arc<Mutex<bool>>,
         secure: Arc<Mutex<bool>>,
+        text_access: bool,
+        field_reads: std::sync::atomic::AtomicUsize,
+        selection_reads: std::sync::atomic::AtomicUsize,
     }
 
     impl FakePlatform {
@@ -485,6 +550,9 @@ mod tests {
                 cancel_after_write: Arc::new(Mutex::new(None)),
                 fail_writes: Arc::new(Mutex::new(false)),
                 secure: Arc::new(Mutex::new(false)),
+                text_access: true,
+                field_reads: std::sync::atomic::AtomicUsize::new(0),
+                selection_reads: std::sync::atomic::AtomicUsize::new(0),
             }
         }
 
@@ -501,7 +569,11 @@ mod tests {
         fn focused_app(&self) -> Option<FocusedApp> {
             self.focus.lock().unwrap().app
         }
+        fn text_access_allowed(&self) -> bool {
+            self.text_access
+        }
         fn focused_text_field(&self) -> Option<TextField> {
+            self.field_reads.fetch_add(1, Ordering::SeqCst);
             self.focus.lock().unwrap().field.clone()
         }
         fn read_text_field(&self, field: &TextField) -> Option<TextField> {
@@ -517,6 +589,7 @@ mod tests {
             true
         }
         fn selected_text(&self) -> Option<String> {
+            self.selection_reads.fetch_add(1, Ordering::SeqCst);
             self.accessible_selection.clone()
         }
         fn wait_for_modifier_release(&self) {
@@ -628,7 +701,7 @@ mod tests {
             platform.set_target(app, current);
 
             assert_eq!(deliver_to_target(&platform, Some(&target), "finished text"), DeliveryOutcome::Inserted);
-            assert_eq!(platform.board.lock().unwrap().pasted, vec!["finished text"]);
+            assert_eq!(platform.board.lock().unwrap().pasted, vec![" finished text"]);
             assert_eq!(clipboard_text(&platform).as_deref(), Some("kept"));
         }
     }
@@ -796,7 +869,7 @@ mod tests {
             deliver_to_target(&delivered, Some(&delivery_target), "once"),
             DeliveryOutcome::Suppressed { reason: CopyReason::AlreadyDelivered }
         ));
-        assert_eq!(delivered.board.lock().unwrap().pasted, vec!["once"]);
+        assert_eq!(delivered.board.lock().unwrap().pasted, vec![" once"]);
     }
 
     #[test]
@@ -878,4 +951,120 @@ mod tests {
         assert_eq!(board.pasted, vec!["He went home.".to_string()]);
         assert_eq!(board.items, vec![text_item("kept"), text_item("second item")]);
     }
+    fn pasted_dictation(value: &str, selection: Option<(usize, usize)>, transcript: &str) -> Vec<String> {
+        let platform = FakePlatform::new("kept", None);
+        platform.set_target(FocusedApp { pid: 20 }, target_field(value, selection, true, 1));
+        let target = capture_delivery_target(&platform).unwrap();
+        assert_eq!(deliver_to_target(&platform, Some(&target), transcript), DeliveryOutcome::Inserted);
+        assert_eq!(clipboard_text(&platform).as_deref(), Some("kept"));
+        platform.board.lock().unwrap().pasted.clone()
+    }
+
+    #[test]
+    fn dictation_adds_one_space_after_a_period() {
+        assert_eq!(pasted_dictation("test.", Some((5, 0)), "This is"), vec![" This is"]);
+    }
+
+    #[test]
+    fn dictation_does_not_duplicate_spaces_or_line_breaks() {
+        for value in ["test. ", "test.\n", "test.\t"] {
+            assert_eq!(pasted_dictation(value, Some((value.len(), 0)), "This is"), vec!["This is"]);
+        }
+        assert_eq!(pasted_dictation("test.", Some((5, 0)), " This is"), vec![" This is"]);
+    }
+
+    #[test]
+    fn dictation_at_the_start_of_an_empty_field_has_no_space() {
+        assert_eq!(pasted_dictation("", Some((0, 0)), "This is"), vec!["This is"]);
+    }
+
+    #[test]
+    fn dictation_starting_with_a_comma_has_no_space() {
+        assert_eq!(pasted_dictation("test.", Some((5, 0)), ", and more"), vec![", and more"]);
+        assert_eq!(pasted_dictation("test.", Some((5, 0)), "\u{2014}and more"), vec!["\u{2014}and more"]);
+    }
+
+    #[test]
+    fn dictation_keeps_raw_text_when_the_field_cannot_be_read() {
+        let platform = FakePlatform::new("kept", None);
+        platform.set_target(FocusedApp { pid: 20 }, target_field("test.", Some((5, 0)), true, 1));
+        let target = capture_delivery_target(&platform).unwrap();
+        platform.focus.lock().unwrap().field = None;
+        assert_eq!(deliver_to_target(&platform, Some(&target), "This is"), DeliveryOutcome::Inserted);
+        assert_eq!(platform.board.lock().unwrap().pasted, vec!["This is"]);
+    }
+
+    #[test]
+    fn dictation_does_not_add_a_space_after_an_opening_bracket_or_quote() {
+        for value in ["(", "[", "{", "\"", "'", "\u{201c}", "\u{2018}"] {
+            assert_eq!(pasted_dictation(value, Some((value.encode_utf16().count(), 0)), "This is"), vec!["This is"]);
+        }
+    }
+
+    #[test]
+    fn dictation_uses_utf16_caret_boundaries_without_lossy_surrogates() {
+        assert_eq!(pasted_dictation("\u{1f600}", Some((2, 0)), "This is"), vec![" This is"]);
+        assert_eq!(pasted_dictation("\u{1f600}", Some((1, 0)), "This is"), vec!["This is"]);
+        assert_eq!(pasted_dictation("\u{1f600} ", Some((3, 0)), "This is"), vec!["This is"]);
+    }
+
+    #[test]
+    fn dictation_spacing_uses_the_caret_after_the_modifier_wait() {
+        for (value, caret, expected) in [("test.", 5, " This is"), ("test. ", 6, "This is")] {
+            let platform = FakePlatform::new("kept", None);
+            let app = FocusedApp { pid: 20 };
+            platform.set_target(app, target_field("", Some((0, 0)), true, 1));
+            let target = capture_delivery_target(&platform).unwrap();
+            platform.change_target_after_wait(app, target_field(value, Some((caret, 0)), true, 2));
+            assert_eq!(deliver_to_target(&platform, Some(&target), "This is"), DeliveryOutcome::Inserted);
+            assert_eq!(platform.board.lock().unwrap().pasted, vec![expected]);
+        }
+    }
+
+    #[test]
+    fn dictation_keeps_raw_text_for_invalid_partial_or_selected_context() {
+        for field in [
+            target_field("test.", None, true, 1),
+            target_field("test.", Some((99, 0)), true, 1),
+            target_field("test.", Some((5, 0)), false, 1),
+            target_field("test.", Some((1, 2)), true, 1),
+            TextField { slice: Some(100), ..target_field("test.", Some((5, 0)), true, 1) },
+        ] {
+            let platform = FakePlatform::new("kept", None);
+            platform.set_target(FocusedApp { pid: 20 }, field);
+            let target = capture_delivery_target(&platform).unwrap();
+            assert_eq!(deliver_to_target(&platform, Some(&target), "This is"), DeliveryOutcome::Inserted);
+            assert_eq!(platform.board.lock().unwrap().pasted, vec!["This is"]);
+        }
+    }
+
+    #[test]
+    fn denied_surfaces_never_capture_a_field_or_a_cached_selection() {
+        let mut platform = FakePlatform::new("kept", Some("do not copy"));
+        let field = target_field("do not read", Some((0, 11)), true, 1);
+        platform.set_target(FocusedApp { pid: 20 }, field.clone());
+        platform.text_access = false;
+        assert!(capture_delivery_target(&platform).is_none());
+        assert_eq!(capture(&platform, Some(&field)), Err(CaptureError::NothingSelected));
+        assert_eq!(copy_through_clipboard(&platform, COPY_TIMEOUT), Err(CaptureError::NothingSelected));
+        assert_eq!(platform.field_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(platform.selection_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(clipboard_text(&platform).as_deref(), Some("kept"));
+        assert_eq!(platform.board.lock().unwrap().count, 0);
+    }
+
+    #[test]
+    fn a_secure_focus_never_reuses_a_cached_selection_or_copies() {
+        let platform = FakePlatform::new("kept", Some("do not copy"));
+        let field = target_field("do not read", Some((0, 11)), true, 1);
+        platform.set_target(FocusedApp { pid: 20 }, field.clone());
+        *platform.secure.lock().unwrap() = true;
+        assert!(capture_delivery_target(&platform).is_none());
+        assert_eq!(capture(&platform, Some(&field)), Err(CaptureError::NothingSelected));
+        assert_eq!(copy_through_clipboard(&platform, COPY_TIMEOUT), Err(CaptureError::NothingSelected));
+        assert_eq!(platform.field_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(platform.selection_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(platform.board.lock().unwrap().count, 0);
+    }
+
 }

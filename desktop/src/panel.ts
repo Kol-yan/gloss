@@ -279,6 +279,7 @@ type CompactViewModel = {
   rows: CompactEntry[];
   index: number;
   total: number;
+  counts?: { checks: number; ai: number; learning: number };
   failed?: string | null;
 };
 
@@ -353,7 +354,7 @@ function renderFullList(model: CompactViewModel, tab: string) {
   const host = element("div", "list-host");
   renderList(
     host,
-    { rows, tab },
+    { rows, tab, counts: model.counts },
     {
       onTab: (next) => renderFullList(model, next),
       renderRow: (row, slot) => {

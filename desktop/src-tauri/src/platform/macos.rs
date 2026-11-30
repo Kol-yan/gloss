@@ -19,15 +19,190 @@ use objc2_application_services::{
     AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement, AXValue, AXValueType,
     kAXTrustedCheckOptionPrompt,
 };
-use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRange, CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType};
 use objc2_core_foundation::{CGPoint, CGSize};
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation};
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSURL};
 
 use super::{
+    privacy_gate::{self, Denial, Gate, ProcessIdentity},
     AppPresentation, ClipItem, ClipSnapshot, Clipboard, EditKey, FocusedApp, Permission, Platform, PlatformError,
     PrivacyPane, TextField,
 };
+use super::privacy_gate::is_secure_field;
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    /// The current login session dictionary, a +1 Core Foundation object or
+    /// null. Declared directly from the installed CoreGraphics so this file
+    /// needs no new dependency.
+    fn CGSessionCopyCurrentDictionary() -> *mut CFType;
+}
+
+/// One boolean of the session dictionary, whether stored as a boolean or a
+/// number. `None` means the key is missing or mistyped, which fails closed.
+fn bool_attribute(dictionary: &CFDictionary<CFString, CFType>, name: &'static str) -> Option<bool> {
+    let key = CFString::from_static_str(name);
+    let value = dictionary.get(&key)?;
+    if let Ok(flag) = value.clone().downcast::<CFBoolean>() {
+        return Some(flag.as_bool());
+    }
+    value.downcast::<CFNumber>().ok()?.as_i64().map(|number| number != 0)
+}
+
+/// The login session as CoreGraphics reports it. `None` when the dictionary
+/// is missing or incomplete; the gate fails closed on `None`. This reads
+/// only system session metadata, never accessibility state.
+fn session_state() -> Option<privacy_gate::SessionState> {
+    // SAFETY: CoreGraphics returns a +1 session dictionary or null.
+    let pointer = NonNull::new(unsafe { CGSessionCopyCurrentDictionary() })?;
+    let dictionary: CFRetained<CFDictionary<CFString, CFType>> =
+        // SAFETY: the pointer is the +1 dictionary CoreGraphics handed over.
+        unsafe { CFRetained::cast_unchecked(CFRetained::from_raw(pointer)) };
+    let locked = bool_attribute(&dictionary, privacy_gate::SESSION_LOCKED_KEY).unwrap_or(false);
+    let on_console = bool_attribute(&dictionary, privacy_gate::SESSION_ON_CONSOLE_KEY)?;
+    // The SDK spelling carries one S; the double-S key is absent at runtime.
+    let login_done = bool_attribute(&dictionary, privacy_gate::SESSION_LOGIN_DONE_KEY)?;
+    Some(privacy_gate::SessionState { locked, on_console, login_done })
+}
+
+/// The frontmost process as AppKit sees it, without Accessibility. `None`
+/// when no app can be confirmed, which also fails closed.
+fn frontmost_process_identity() -> Option<ProcessIdentity> {
+    let running = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    let process_name = running
+        .executableURL()
+        .and_then(|url| url.lastPathComponent())
+        .map(|name| name.to_string())
+        .or_else(|| running.localizedName().map(|name| name.to_string()))
+        .unwrap_or_default();
+    Some(ProcessIdentity {
+        process_name,
+        bundle_id: running.bundleIdentifier().map(|id| id.to_string()),
+    })
+}
+
+/// Why the current surface must not be observed or read, checked before any
+/// Accessibility call: the login session and the frontmost process identity
+/// only, never the focused content.
+fn privacy_denial() -> Option<Denial> {
+    match privacy_gate::decide(session_state(), frontmost_process_identity().as_ref(), false) {
+        Gate::Allowed => None,
+        Gate::Denied(reason) => Some(reason),
+    }
+}
+
+/// Total AX nodes the secure-focus classifier may visit, across all depths:
+/// role and subrole reads stay cheap on every keystroke pause.
+const SECURE_SCAN_NODE_BUDGET: usize = 64;
+/// How deep the classifier looks below the focused element for a nested
+/// password field.
+const SECURE_SCAN_MAX_DEPTH: usize = 2;
+
+/// Roles that are ordinary typing places on their own: a focused root
+/// carrying one is classified from its role and subrole alone, with no child
+/// traversal, so routine field checks stay responsive.
+fn is_plain_text_role(role: &str) -> bool {
+    matches!(role, "AXTextArea" | "AXTextField" | "AXComboBox")
+}
+
+/// Whether the frontmost focus is a password field, classified from metadata
+/// only: the focused element's role and subrole, then a bounded walk over
+/// the roles and subroles of its descendants. Reads no `AXValue`, no
+/// `AXStringValue`, no selected text, at any depth. A lock screen or a
+/// system security prompt counts as secure without touching anything. A
+/// subtree too large to verify within the node budget fails closed.
+unsafe fn secure_focus_metadata() -> bool {
+    // Pre-AX session and process check only; never the full guard, which
+    // calls back into this classifier.
+    if privacy_denial().is_some() {
+        return true;
+    }
+    // SAFETY: every AX call below uses valid elements and attribute names and
+    // checks its status; only role, subrole and children are requested.
+    unsafe {
+        let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else { return false };
+        let application = AXUIElement::new_application(frontmost.processIdentifier());
+        let _ = application.set_messaging_timeout(0.4);
+        let Some(focused) = copy_attribute(&application, "AXFocusedUIElement")
+            .and_then(|value| value.downcast::<AXUIElement>().ok())
+        else {
+            return false;
+        };
+        let (role, subrole) = child_role(&focused);
+        if is_secure_field(&role, subrole.as_deref()) {
+            return true;
+        }
+        if is_plain_text_role(&role) {
+            return false;
+        }
+        let mut budget = SECURE_SCAN_NODE_BUDGET;
+        let Ok(mut level) = child_elements(&focused, budget) else { return true };
+        for _ in 0..SECURE_SCAN_MAX_DEPTH {
+            if level.is_empty() {
+                return false;
+            }
+            let mut next = Vec::new();
+            for element in level {
+                if budget == 0 {
+                    return true;
+                }
+                budget -= 1;
+                if element_role_is_secure(&element) {
+                    return true;
+                }
+                let Ok(children) = child_elements(&element, budget.saturating_sub(next.len())) else { return true };
+                next.extend(children);
+            }
+            level = next;
+        }
+        // Depth exhausted with nodes still unverified: fail closed.
+        !level.is_empty()
+    }
+}
+
+/// The child elements of `element`, up to `cap`. Reads only `AXChildren`.
+unsafe fn child_elements(element: &AXUIElement, cap: usize) -> Result<Vec<CFRetained<AXUIElement>>, ()> {
+    // SAFETY: an element without children answers with an error, ignored.
+    unsafe {
+        let Some(children) = copy_attribute(element, "AXChildren").and_then(|value| value.downcast::<CFArray>().ok())
+        else {
+            return Ok(Vec::new());
+        };
+        // Truncation would leave an unclassified child, possibly secure.
+        if children.count() > cap as isize {
+            return Err(());
+        }
+        let mut out = Vec::new();
+        // SAFETY: the index stays inside the array the value came from.
+        for index in 0..children.count().min(cap as isize) {
+            let raw = unsafe { children.value_at_index(index) };
+            let Some(pointer) = NonNull::new(raw.cast_mut()) else { continue };
+            if let Ok(child) = CFRetained::retain(pointer.cast::<CFType>()).downcast::<AXUIElement>() {
+                out.push(child);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Whether one element is a password field, from its role and subrole only.
+unsafe fn element_role_is_secure(element: &AXUIElement) -> bool {
+    // SAFETY: the caller passes a retained element; only role attributes.
+    let (role, subrole) = unsafe { child_role(element) };
+    is_secure_field(&role, subrole.as_deref())
+}
+
+/// The full guard for every read, probe, draw and show path: the session and
+/// process pre-check plus the metadata-only secure-focus classification.
+/// Visible to the overlay guard in this module.
+pub(super) fn text_access_allowed_now() -> bool {
+    if privacy_denial().is_some() {
+        return false;
+    }
+    // SAFETY: the classifier reads role, subrole and children only.
+    !unsafe { secure_focus_metadata() }
+}
 
 const MAX_APP_ICON_PNG_BYTES: usize = 160 * 1024;
 const APP_ICON_EDGE_PX: usize = 64;
@@ -122,6 +297,11 @@ impl Platform for MacPlatform {
     }
 
     fn selected_text(&self) -> Option<String> {
+        // The lock screen, the system password prompts and any secure focus
+        // are never read.
+        if !text_access_allowed_now() {
+            return None;
+        }
         // Menu bar apps are never frontmost, so the system-wide focused
         // element is looked up in the frontmost window server application;
         // the application element alone does not answer for a text area.
@@ -146,16 +326,28 @@ impl Platform for MacPlatform {
     }
 
     fn focused_text_field(&self) -> Option<TextField> {
+        if !text_access_allowed_now() {
+            return None;
+        }
         // SAFETY: the AX helpers check every status.
         unsafe { read_focused_field() }
     }
 
     fn focused_field_is_secure(&self) -> bool {
-        // SAFETY: the AX helpers check every status.
-        unsafe { focused_element_is_secure() }
+        // A lock screen, a system security prompt or any secure focus counts
+        // as secure, so pastes never land there. Classified from metadata
+        // only, without reading any value.
+        !text_access_allowed_now()
+    }
+
+    fn text_access_allowed(&self) -> bool {
+        text_access_allowed_now()
     }
 
     fn read_text_field(&self, field: &TextField) -> Option<TextField> {
+        if !text_access_allowed_now() {
+            return None;
+        }
         let element = element_for(field.token)?;
         // SAFETY: the retained element belongs to this field, not current focus.
         unsafe { read_field(element) }
@@ -166,25 +358,28 @@ impl Platform for MacPlatform {
     /// stays and undo reverts exactly this fix. Refuses sliced long-text
     /// reads, like the whole-field path.
     fn select_field_range(&self, field: &TextField, start: usize, length: usize) -> bool {
-        if field.slice.is_some() {
+        if field.slice.is_some() || !text_access_allowed_now() {
             return false;
         }
         select_range(field.token, start, length)
     }
 
     fn replace_field_selection(&self, field: &TextField, text: &str) -> bool {
-        if field.slice.is_some() {
+        if field.slice.is_some() || !text_access_allowed_now() {
             return false;
         }
         replace_selection(field.token, text)
     }
 
     fn reread_text_field(&self, field: &TextField) -> Option<(String, Option<(usize, usize)>)> {
+        if !text_access_allowed_now() {
+            return None;
+        }
         reread_field(field.token)
     }
 
     fn write_field_text(&self, field: &TextField, text: &str) -> bool {
-        if !field.editable {
+        if !field.editable || !text_access_allowed_now() {
             return false;
         }
         crate::writing::suppress_program_write(field.token);
@@ -217,6 +412,11 @@ impl Platform for MacPlatform {
     }
 
     fn send_edit_key(&self, key: EditKey) -> Result<(), PlatformError> {
+        // The final keystroke never bypasses the gate: focus or the session
+        // may have switched to a security surface after the earlier checks.
+        if !text_access_allowed_now() {
+            return Err(PlatformError::Keystroke);
+        }
         if matches!(key, EditKey::Paste)
             && let Some(field) = self.focused_text_field()
         {
@@ -320,31 +520,54 @@ static ELEMENTS: std::sync::LazyLock<std::sync::Mutex<Registry>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(Registry { elements: HashMap::new() }));
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
+/// Reads only a child's role and subrole, never its value.
+unsafe fn child_role(child: &AXUIElement) -> (String, Option<String>) {
+    // SAFETY: attribute reads on a retained element; the status is checked.
+    unsafe {
+        let role = copy_attribute(child, "AXRole")
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|role| role.to_string())
+            .unwrap_or_default();
+        let subrole = copy_attribute(child, "AXSubrole")
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|subrole| subrole.to_string());
+        (role, subrole)
+    }
+}
+
 /// Narrows an element to one that carries text, used when the selection does
 /// not expose `AXSelectedText` itself.
+///
+/// The first pass over the children reads only roles and subroles: a secure
+/// field anywhere in the subtree is returned before any sibling's value is
+/// ever requested. Only when no secure child exists does the second pass
+/// look for the child that holds text.
 unsafe fn text_subtree(element: CFRetained<AXUIElement>) -> CFRetained<AXUIElement> {
+    if !text_access_allowed_now() {
+        return element;
+    }
     // SAFETY: an element without children answers with an error, ignored.
     unsafe {
         let Some(children) = copy_attribute(&element, "AXChildren").and_then(|value| value.downcast::<CFArray>().ok())
         else {
             return element;
         };
-        let mut secure_child = None;
-        // SAFETY: the index stays inside the array the value came from.
+        let child_at = |index: isize| -> Option<CFRetained<AXUIElement>> {
+            // SAFETY: the index stays inside the array the value came from.
+            let raw = unsafe { children.value_at_index(index) };
+            let pointer = NonNull::new(raw.cast_mut())?;
+            CFRetained::retain(pointer.cast::<CFType>()).downcast::<AXUIElement>().ok()
+        };
         for index in 0..children.count() {
-            let raw = children.value_at_index(index);
-            let Some(pointer) = NonNull::new(raw.cast_mut()) else { continue };
-            let item = CFRetained::retain(pointer.cast::<CFType>());
-            let Ok(child) = item.downcast::<AXUIElement>() else { continue };
-            let role = copy_attribute(&child, "AXRole").and_then(|value| value.downcast::<CFString>().ok());
-            let role = role.map(|role| role.to_string()).unwrap_or_default();
-            let subrole = copy_attribute(&child, "AXSubrole")
-                .and_then(|value| value.downcast::<CFString>().ok())
-                .map(|subrole| subrole.to_string());
+            let Some(child) = child_at(index) else { continue };
+            let (role, subrole) = child_role(&child);
             if is_secure_field(&role, subrole.as_deref()) {
-                secure_child = Some(child);
-                continue;
+                return child;
             }
+        }
+        for index in 0..children.count() {
+            let Some(child) = child_at(index) else { continue };
+            let (role, subrole) = child_role(&child);
             let has_text_value = read_value_if_safe(&role, subrole.as_deref(), || {
                 copy_attribute(&child, "AXValue").or_else(|| copy_attribute(&child, "AXStringValue"))
             })
@@ -353,7 +576,7 @@ unsafe fn text_subtree(element: CFRetained<AXUIElement>) -> CFRetained<AXUIEleme
                 return child;
             }
         }
-        secure_child.unwrap_or(element)
+        element
     }
 }
 
@@ -400,31 +623,19 @@ fn release(token: u64) {
     }
 }
 
-/// Whether the frontmost app's focus is a password field. Only the role and
-/// subrole are read, never the value.
+/// Whether the frontmost app's focus is a password field. Classified from
+/// metadata only, without reading any value: never calls `text_subtree`, so
+/// no sibling text is requested to reach the verdict.
 unsafe fn focused_element_is_secure() -> bool {
-    // SAFETY: every AX call below uses valid elements and attribute names and
-    // checks its status.
-    unsafe {
-        let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else { return false };
-        let application = AXUIElement::new_application(frontmost.processIdentifier());
-        let _ = application.set_messaging_timeout(0.4);
-        let Some(focused) = copy_attribute(&application, "AXFocusedUIElement") else { return false };
-        let Ok(focused) = focused.downcast::<AXUIElement>() else { return false };
-        let element = text_subtree(focused);
-        let role = copy_attribute(&element, "AXRole")
-            .and_then(|value| value.downcast::<CFString>().ok())
-            .map(|role| role.to_string())
-            .unwrap_or_default();
-        let subrole = copy_attribute(&element, "AXSubrole")
-            .and_then(|value| value.downcast::<CFString>().ok())
-            .map(|subrole| subrole.to_string());
-        is_secure_field(&role, subrole.as_deref())
-    }
+    // SAFETY: the classifier reads role, subrole and children only.
+    unsafe { secure_focus_metadata() }
 }
 
 /// The text field at the frontmost app's focus, when it holds text.
 unsafe fn read_focused_field() -> Option<TextField> {
+    if !text_access_allowed_now() {
+        return None;
+    }
     // SAFETY: every AX call below uses valid elements and attribute names and
     // checks its status; the frontmost app answers for its own focus.
     unsafe {
@@ -441,6 +652,11 @@ unsafe fn read_focused_field() -> Option<TextField> {
 }
 
 unsafe fn read_field(element: CFRetained<AXUIElement>) -> Option<TextField> {
+    // A retained field of a previous app must not be read once a security
+    // surface is frontmost, the session is locked or the focus is secure.
+    if !text_access_allowed_now() {
+        return None;
+    }
     // SAFETY: the caller supplies a retained AX element; every attribute is checked.
     unsafe {
         let role = copy_attribute(&element, "AXRole").and_then(|value| value.downcast::<CFString>().ok());
@@ -499,10 +715,6 @@ fn read_value_if_safe<T>(role: &str, subrole: Option<&str>, read: impl FnOnce() 
         return None;
     }
     read()
-}
-
-fn is_secure_field(role: &str, subrole: Option<&str>) -> bool {
-    role.contains("Secure") || subrole == Some("AXSecureTextField")
 }
 
 // SAFETY: the out pointers are plain C structs of the requested type.
@@ -565,6 +777,9 @@ unsafe fn write_field(field: &TextField, text: &str) -> bool {
 /// element, so one sentence fix replaces only its own span. True when the
 /// app took the range; the caller reads the selection back to be sure.
 pub fn select_range(token: u64, start: usize, length: usize) -> bool {
+    if !text_access_allowed_now() {
+        return false;
+    }
     let Some(element) = element_for(token) else { return false };
     let range = CFRange { location: start as isize, length: length as isize };
     // SAFETY: the element is retained here; the range value outlives the call.
@@ -578,6 +793,9 @@ pub fn select_range(token: u64, start: usize, length: usize) -> bool {
 /// Replaces the current selection of the retained field element with `text`.
 /// True when the app reported success; the caller reads the text back.
 pub fn replace_selection(token: u64, text: &str) -> bool {
+    if !text_access_allowed_now() {
+        return false;
+    }
     let Some(element) = element_for(token) else { return false };
     let string = CFString::from_str(text);
     // SAFETY: the element is retained here; the string outlives the call.
@@ -589,6 +807,9 @@ pub fn replace_selection(token: u64, text: &str) -> bool {
 
 /// Reads the retained field element again: its text and selection now.
 pub fn reread_field(token: u64) -> Option<(String, Option<(usize, usize)>)> {
+    if !text_access_allowed_now() {
+        return None;
+    }
     let element = element_for(token)?;
     // SAFETY: attribute reads on a retained element.
     unsafe {
@@ -630,7 +851,10 @@ pub(crate) mod text_geometry {
     use objc2_foundation::{NSBundle, NSString};
     use std::ptr::NonNull;
 
-    use super::{ax_range, ax_range_value, copy_attribute, element_for, is_secure_field, is_true, register, text_subtree};
+    use super::{
+        ax_range, ax_range_value, copy_attribute, element_for, is_secure_field, is_true, register,
+        text_access_allowed_now, text_subtree,
+    };
     use crate::auto_check::underlines::{Rect, intersect};
     use crate::platform::TextField;
 
@@ -670,8 +894,12 @@ pub(crate) mod text_geometry {
         pub electron: bool,
     }
 
-    /// Reads the focused element of the frontmost app.
+    /// Reads the focused element of the frontmost app. The lock screen and
+    /// the system password prompts are never read, even for classification.
     pub fn read_focus() -> Focus {
+        if !text_access_allowed_now() {
+            return Focus::Nothing;
+        }
         // SAFETY: every AX call uses retained elements and checks its status.
         unsafe {
             let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else {
@@ -784,6 +1012,9 @@ pub(crate) mod text_geometry {
 
     /// Visible part and visible text range of the field.
     pub fn geometry(field: &TextField) -> Option<FieldGeometry> {
+        if !text_access_allowed_now() {
+            return None;
+        }
         let element = element_for(field.token)?;
         // SAFETY: attribute reads on the retained element of this field.
         unsafe {
@@ -808,6 +1039,9 @@ pub(crate) mod text_geometry {
 
     /// `AXBoundsForRange` for one UTF-16 range of the field.
     pub fn bounds_for_range(field: &TextField, start: usize, length: usize) -> Option<Rect> {
+        if !text_access_allowed_now() {
+            return None;
+        }
         let element = element_for(field.token)?;
         // SAFETY: the range value outlives the call; the answer is checked.
         unsafe {
@@ -823,6 +1057,9 @@ pub(crate) mod text_geometry {
 
     /// `AXLineForIndex`: the visual line that holds a UTF-16 index.
     pub fn line_for_index(field: &TextField, index: usize) -> Option<usize> {
+        if !text_access_allowed_now() {
+            return None;
+        }
         let element = element_for(field.token)?;
         // SAFETY: the number outlives the call; the answer is checked.
         unsafe {
@@ -834,6 +1071,9 @@ pub(crate) mod text_geometry {
 
     /// `AXRangeForLine`: the UTF-16 `(location, length)` of a visual line.
     pub fn range_for_line(field: &TextField, line: usize) -> Option<(usize, usize)> {
+        if !text_access_allowed_now() {
+            return None;
+        }
         let element = element_for(field.token)?;
         // SAFETY: the number outlives the call; the answer is checked.
         unsafe {
@@ -899,7 +1139,11 @@ pub(crate) mod text_geometry {
 
     /// Asks an Electron app to build its accessibility tree, the way its
     /// documentation tells assistive apps to. True when the app accepted.
+    /// Never asked of a security surface.
     pub fn enable_manual_accessibility(pid: i32) -> bool {
+        if !text_access_allowed_now() {
+            return false;
+        }
         // SAFETY: a boolean attribute on the application element.
         unsafe {
             let application = AXUIElement::new_application(pid);
@@ -1049,6 +1293,43 @@ mod tests {
         assert_eq!(utf16_slice(text, 3, 7), Some(("b\u{1F600}c".to_owned(), 3)));
     }
 
+    /// The source of one top-level function in this file, for the
+    /// call-graph guard below.
+    fn fn_source<'a>(source: &'a str, marker: &str) -> &'a str {
+        let start = source.find(marker).expect("guarded function exists");
+        let rest = &source[start..];
+        let end = rest.find("\n}\n").expect("function ends at column zero");
+        &rest[..end]
+    }
+
+    #[test]
+    fn privacy_call_graph_has_no_recursion_and_no_value_reads() {
+        let source = include_str!("macos.rs");
+        // The metadata classifier may consult the pre-AX session and process
+        // check only; it must never call the full guard or the subtree
+        // search, and it must never name a value attribute.
+        let metadata = fn_source(source, "unsafe fn secure_focus_metadata");
+        assert!(metadata.contains("privacy_denial"), "the classifier fails closed without a session");
+        assert!(!metadata.contains("text_access_allowed_now"), "the full guard calls the classifier, not back");
+        assert!(!metadata.contains("text_subtree"), "classification never walks a value-holding subtree");
+        assert!(metadata.contains("SECURE_SCAN_NODE_BUDGET"), "traversal is bounded by a total node budget");
+        assert!(metadata.contains("SECURE_SCAN_MAX_DEPTH"), "traversal depth is bounded");
+        assert!(metadata.contains("budget == 0"), "an unverifiable subtree fails closed");
+        for helper in ["unsafe fn child_elements", "unsafe fn element_role_is_secure", "unsafe fn child_role"] {
+            let body = fn_source(source, helper);
+            for attribute in ["\"AXValue\"", "\"AXStringValue\"", "\"AXSelectedText\""] {
+                assert!(!body.contains(attribute), "{helper} must not read {attribute}");
+            }
+        }
+        // The full guard consults the pre-AX check and the classifier.
+        let full = fn_source(source, "pub(super) fn text_access_allowed_now");
+        assert!(full.contains("privacy_denial") && full.contains("secure_focus_metadata"));
+        // The secure verdict never walks a value-holding subtree.
+        let secure = fn_source(source, "unsafe fn focused_element_is_secure");
+        assert!(!secure.contains("text_subtree"), "secure classification stays metadata-only");
+        assert!(secure.contains("secure_focus_metadata"));
+    }
+
     #[test]
     fn secure_field_never_calls_the_value_reader() {
         let mut read = false;
@@ -1058,6 +1339,28 @@ mod tests {
         });
         assert_eq!(value, None);
         assert!(!read);
+    }
+
+    #[test]
+    fn session_booleans_decode_from_boolean_and_number_values() {
+        use objc2_core_foundation::CFNumber;
+        // A synthetic session dictionary: no Accessibility call anywhere.
+        let locked_key = CFString::from_str(privacy_gate::SESSION_LOCKED_KEY);
+        let on_console_key = CFString::from_str(privacy_gate::SESSION_ON_CONSOLE_KEY);
+        let login_done_key = CFString::from_str(privacy_gate::SESSION_LOGIN_DONE_KEY);
+        let yes = CFBoolean::new(true);
+        let one = CFNumber::new_isize(1);
+        let zero = CFNumber::new_isize(0);
+        let dictionary = CFDictionary::<CFString, CFType>::from_slices(
+            &[&*locked_key, &*on_console_key, &*login_done_key],
+            &[yes.as_ref(), one.as_ref(), zero.as_ref()],
+        );
+        assert_eq!(bool_attribute(&dictionary, privacy_gate::SESSION_LOCKED_KEY), Some(true));
+        assert_eq!(bool_attribute(&dictionary, privacy_gate::SESSION_ON_CONSOLE_KEY), Some(true));
+        assert_eq!(bool_attribute(&dictionary, privacy_gate::SESSION_LOGIN_DONE_KEY), Some(false));
+        // A missing key fails closed, like the absent double-S spelling did.
+        assert_eq!(bool_attribute(&dictionary, "kCGSSessionLoginDoneKey"), None);
+        assert_eq!(bool_attribute(&dictionary, "NoSuchKey"), None);
     }
 
     fn application(pid: i32) -> CFRetained<AXUIElement> {

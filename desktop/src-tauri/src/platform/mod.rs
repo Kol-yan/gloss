@@ -2,6 +2,7 @@
 //! each platform can be filled in separately. macOS has a native
 //! implementation; Windows and Linux use the portable fallback for now.
 
+pub mod privacy_gate;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -155,6 +156,13 @@ pub trait Platform: Send + Sync {
     /// field. Dictation never pastes there, even without a readable field.
     fn focused_field_is_secure(&self) -> bool {
         false
+    }
+    /// Whether Accessibility may observe or read the frontmost app right now.
+    /// False on the lock screen and on system password or authorization
+    /// prompts, and when no frontmost app can be confirmed; every observer,
+    /// probe and read path consults it first. The portable fallback allows.
+    fn text_access_allowed(&self) -> bool {
+        true
     }
     /// Forgets a field the app no longer uses, so its element is released.
     fn release_text_field(&self, _field: &TextField) {}

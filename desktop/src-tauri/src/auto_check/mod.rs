@@ -197,8 +197,13 @@ pub fn request_ai_if_panel_opened<T>(panel_opened: bool, request: impl FnOnce() 
 
 /// Keeps Accessibility from reading a field where checks stay off: a program
 /// the person switched off, a one-hour snooze, or a browser the extension
-/// covers without appearing on the Block list.
+/// covers without appearing on the Block list. System security surfaces
+/// (the lock screen, the password and authorization prompts) are skipped
+/// here too, as defense in depth behind the native gate.
 pub fn read_if_enabled<T>(name: &str, settings: &crate::settings::Settings, read: impl FnOnce() -> T) -> Option<T> {
+    if crate::platform::privacy_gate::denies_process_name(name) {
+        return None;
+    }
     if crate::settings::checking_suppressed(name, settings) { None } else { Some(read()) }
 }
 
@@ -233,6 +238,29 @@ mod tests {
         let field = read_if_enabled("Google Chrome", &crate::settings::Settings::default(), || "field");
         assert_eq!(field, None);
         assert!(crate::settings::is_extension_browser("Google Chrome"));
+    }
+
+    #[test]
+    fn system_security_programs_are_skipped_before_the_field_is_read() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let settings = crate::settings::Settings::default();
+        for name in [
+            "loginwindow",
+            "SecurityAgent",
+            "SecurityAgentHelper",
+            "SecurityAgentHelper-arm64",
+            "SecurityAgentHelper-x86_64",
+            "coreautha",
+            "AuthorizationPromptService",
+        ] {
+            let reads = AtomicUsize::new(0);
+            let field = read_if_enabled(name, &settings, || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                "field"
+            });
+            assert_eq!(field, None, "{name}");
+            assert_eq!(reads.load(Ordering::SeqCst), 0, "{name} called the reader");
+        }
     }
 
     #[test]

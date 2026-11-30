@@ -329,4 +329,58 @@ describe("shared suggestions ui", () => {
       .filter((line) => line.trim() && !desktopCss.includes(line));
     expect(missing).toEqual([]);
   });
+
+  it("uses one badge, header and tab total for the compact sentence fixture", () => {
+    const model = {
+      token: 7,
+      items: [{ id: "sentence-0" }, { id: "sentence-44" }, { id: "sentence-64" }],
+      // The Rust compact model sends one row per actionable sentence. The
+      // mixed local/model sentence is the AI row, counted exactly once.
+      rows: [
+        { id: "sentence-0", tab: "checks" },
+        { id: "sentence-44", tab: "ai" },
+        { id: "sentence-64", tab: "checks" },
+      ],
+      index: 0,
+      total: 3,
+      counts: { checks: 2, ai: 1, learning: 0 },
+    };
+    expect(model.items).toHaveLength(model.total);
+    expect(model.counts.checks + model.counts.ai + model.counts.learning).toBe(model.total);
+    const root = new El("div") as unknown as Element;
+    renderList(
+      root,
+      { rows: model.rows, tab: "checks", counts: model.counts },
+      { renderRow: (row, host) => (host as unknown as El).append(`row:${row.id}`) },
+    );
+    const box = root as unknown as El;
+    expect(box.textContent).toContain("Checks 2");
+    expect(box.textContent).toContain("AI 1");
+    expect(box.textContent).toContain("row:sentence-0");
+    expect(box.textContent).not.toContain("row:sentence-44");
+    renderList(
+      root,
+      { rows: model.rows, tab: "ai", counts: model.counts },
+      { renderRow: (row, host) => (host as unknown as El).append(`row:${row.id}`) },
+    );
+    expect(box.textContent).toContain("row:sentence-44");
+    expect(box.textContent).not.toContain("row:sentence-0");
+
+    // Accepting the first sentence and dismissing the mixed sentence leaves
+    // the final local sentence as the only remaining action.
+    const remaining = {
+      rows: [{ id: "sentence-64", tab: "checks" }],
+      counts: { checks: 1, ai: 0, learning: 0 },
+    };
+    renderList(
+      root,
+      { rows: remaining.rows, tab: "checks", counts: remaining.counts },
+      { renderRow: (row, host) => (host as unknown as El).append(`row:${row.id}`) },
+    );
+    expect(remaining.rows).toHaveLength(1);
+    expect(remaining.counts.checks + remaining.counts.ai + remaining.counts.learning).toBe(1);
+    expect(box.textContent).toContain("Checks 1");
+    expect(box.textContent).toContain("row:sentence-64");
+    expect(box.textContent).not.toContain("row:sentence-0");
+  });
 });
