@@ -372,10 +372,22 @@ pub fn hide_badge(app: &AppHandle) {
     }
 }
 
+/// False while a lock screen or a system password prompt is frontmost, the
+/// session is locked or the focus is secure: a queued show must not draw
+/// over it. Hide paths stay allowed. A missing app state fails closed.
+#[cfg(target_os = "macos")]
+fn showing_is_allowed(app: &AppHandle) -> bool {
+    app.try_state::<crate::state::AppState>().is_some_and(|state| state.platform.text_access_allowed())
+}
+
 /// Shows the one-suggestion card under `word` (Accessibility points, top-left
 /// origin). The panel webview is NOT used: the card is its own window so the
 /// compact/full list can stay open separately.
 pub fn show_card(app: &AppHandle, view_json: &str, word: (f64, f64, f64, f64), screen: (f64, f64, f64, f64)) {
+    #[cfg(target_os = "macos")]
+    if !showing_is_allowed(app) {
+        return;
+    }
     use tauri::Emitter;
     let Some(window) = app.get_webview_window(CARD) else { return };
     let word = crate::auto_check::underlines::Rect { x: word.0, y: word.1, width: word.2, height: word.3 };
@@ -454,6 +466,10 @@ pub fn show_compact(
     caret: (f64, f64, f64, f64),
     screen: (f64, f64, f64, f64),
 ) {
+    #[cfg(target_os = "macos")]
+    if !showing_is_allowed(app) {
+        return;
+    }
     use tauri::Emitter;
     let Some(window) = app.get_webview_window(PANEL) else { return };
     let rect = |t: (f64, f64, f64, f64)| crate::auto_check::underlines::Rect {
@@ -591,6 +607,10 @@ pub fn note_badge_drag(app: &AppHandle, dx: f64, dy: f64) {
 /// Shows the badge with the number of fixes at the bottom-right corner of
 /// the visible part of the field.
 pub fn show_badge(app: &AppHandle, fixes: usize) {
+    #[cfg(target_os = "macos")]
+    if !showing_is_allowed(app) {
+        return;
+    }
     let Some(window) = app.get_webview_window(BADGE) else { return };
     let _ = fixes;
     place_badge(app, &window);
@@ -601,6 +621,9 @@ pub fn show_badge(app: &AppHandle, fixes: usize) {
 /// `No text available` on hover and does nothing else.
 #[cfg(target_os = "macos")]
 pub fn show_unavailable_badge(app: &AppHandle) {
+    if !showing_is_allowed(app) {
+        return;
+    }
     use tauri::Emitter;
     let Some(window) = app.get_webview_window(BADGE) else { return };
     place_badge(app, &window);

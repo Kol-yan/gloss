@@ -58,6 +58,9 @@ enum Event {
     },
     /// The pointer moved (AppKit screen points, origin bottom-left).
     MouseMoved { x: f64, y: f64 },
+    /// The login screen locked or unlocked, or a system security prompt
+    /// appeared. Locked clears everything drawn and every pending check.
+    SecurityTransition { locked: bool },
     /// A card intent arrived from a Tauri command.
     CardIntent(CardIntent),
     #[cfg(debug_assertions)]
@@ -218,6 +221,8 @@ pub fn start(app: &AppHandle) {
     let activated = sender.clone();
     let scrolled = sender.clone();
     let moved = sender.clone();
+    let locked = sender.clone();
+    let unlocked = sender.clone();
     let _ = app.run_on_main_thread(move || {
         let mut subscriptions = events::subscribe(
             move || {
@@ -225,6 +230,12 @@ pub fn start(app: &AppHandle) {
             },
             move || {
                 let _ = scrolled.send(Event::Scrolled);
+            },
+            move || {
+                let _ = locked.send(Event::SecurityTransition { locked: true });
+            },
+            move || {
+                let _ = unlocked.send(Event::SecurityTransition { locked: false });
             },
         );
         let height = geometry::main_screen_height();
@@ -272,6 +283,41 @@ struct SecondProbe {
     first: Verdict,
 }
 
+/// How long after a security clear the reader rechecks the surface through
+/// metadata only. The retry itself never reads content while blocked; it
+/// restores one refresh once the surface is allowed again.
+const PRIVACY_RETRY: Duration = Duration::from_millis(400);
+
+/// Pure recheck policy for a denied surface: armed on every security clear,
+/// fired once, disarmed by any refresh that runs on an allowed surface.
+#[derive(Debug, Default)]
+struct PrivacyRetry {
+    at: Option<Instant>,
+}
+
+impl PrivacyRetry {
+    fn blocked(&mut self, now: Instant) {
+        self.at = Some(now + PRIVACY_RETRY);
+    }
+
+    fn refreshed(&mut self) {
+        self.at = None;
+    }
+
+    fn due_at(&self) -> Option<Instant> {
+        self.at
+    }
+
+    fn take_due(&mut self, now: Instant) -> bool {
+        if self.at.is_some_and(|at| now >= at) {
+            self.at = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 struct Reader {
     app: AppHandle,
     sender: Sender<Event>,
@@ -294,6 +340,8 @@ struct Reader {
     /// back for the same sentence after edits elsewhere in the field.
     dismissals: Dismissals,
     compact_open: bool,
+    /// Metadata-only recheck armed while a security surface is frontmost.
+    privacy_retry: PrivacyRetry,
 }
 
 impl Reader {
@@ -316,6 +364,7 @@ impl Reader {
             suggestions: Vec::new(),
             dismissals: Dismissals::default(),
             compact_open: false,
+            privacy_retry: PrivacyRetry::default(),
         }
     }
 
@@ -347,15 +396,56 @@ impl Reader {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at()]
+        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at(), self.privacy_retry.due_at()]
             .into_iter()
             .flatten()
             .min()
     }
 
+    /// True when the frontmost surface may not be observed or read: a lock
+    /// screen, a system security prompt, or an unconfirmed app.
+    fn reading_is_blocked(&self) -> bool {
+        self.app.try_state::<AppState>().is_none_or(|state| !state.platform.text_access_allowed())
+    }
+
+    /// A lock or a system security surface appeared: everything drawn and
+    /// every pending check goes, without reading anything further. An unlock
+    /// only re-reads the frontmost app through the normal refresh.
+    fn security_transition(&mut self, locked: bool) {
+        self.security_clear();
+        if !locked {
+            self.refresh();
+        }
+    }
+
+    /// Clears the badge, the underlines, the card, the pending reader state
+    /// and the stale answers. Hides only; never re-reads or re-measures.
+    /// Arms the metadata-only recheck so the reader resumes on its own once
+    /// the surface is allowed again.
+    fn security_clear(&mut self) {
+        self.forget_app();
+        self.second_probe = None;
+        self.suggestions.clear();
+        self.layout = Layout::default();
+        self.cards = CardView::default();
+        *lock(&MODEL) = ModelSchedule::default();
+        with_watcher(|watcher| *watcher = Watcher::default());
+        self.privacy_retry.blocked(Instant::now());
+    }
+
     fn handle(&mut self, event: Event) {
         let now = Instant::now();
+        match &event {
+            Event::SecurityTransition { .. } | Event::Stop => {}
+            _ if self.reading_is_blocked() => {
+                self.security_clear();
+                return;
+            }
+            _ => {}
+        }
         match event {
+            Event::SecurityTransition { locked } => self.security_transition(locked),
+            Event::Stop => {}
             Event::Activated => self.refresh(),
             Event::Notice(pid, notice) => {
                 if self.observed.as_ref().map(|(observed, _)| *observed) != Some(pid) {
@@ -388,11 +478,21 @@ impl Reader {
             Event::CardIntent(intent) => self.card_intent(intent),
             #[cfg(debug_assertions)]
             Event::Simulate(text) => self.simulate(&text),
-            Event::Stop => {}
         }
     }
 
     fn run_due(&mut self, now: Instant) {
+        // A security transition switches the reader off until the surface is
+        // allowed again; no timer may draw or measure in between.
+        if self.reading_is_blocked() {
+            self.security_clear();
+            return;
+        }
+        // The metadata-only recheck fired: one refresh, which disarms itself
+        // on an allowed surface or re-arms through the blocked guard above.
+        if self.privacy_retry.take_due(now) {
+            self.refresh();
+        }
         if self.hover.due(now)
             && let Some(effect) = self.hover.poll(now)
         {
@@ -419,6 +519,13 @@ impl Reader {
             self.forget_app();
             return;
         }
+        // Never observe, probe or read a lock screen or a system security
+        // prompt; unknown frontmost apps fail closed too.
+        if !state.platform.text_access_allowed() {
+            self.security_clear();
+            return;
+        }
+        self.privacy_retry.refreshed();
         let Some(frontmost) = state.platform.focused_app() else { return };
         if state.platform.is_own_app(frontmost) {
             // gloss's own badge or settings are in front: the lines step
@@ -467,6 +574,11 @@ impl Reader {
     }
 
     fn watch_app(&mut self, pid: i32) {
+        // Security surfaces are never observed, even when asked directly.
+        if self.reading_is_blocked() {
+            self.security_clear();
+            return;
+        }
         if let Some((_, old)) = self.observed.take() {
             drop_on_main(&self.app, old);
         }
@@ -501,6 +613,10 @@ impl Reader {
     /// new version key). An app on level C is probed again once a field of it
     /// can be read.
     fn maybe_probe(&mut self, focus: &Focus, read_time: Duration) {
+        if self.reading_is_blocked() {
+            self.security_clear();
+            return;
+        }
         let Some(front) = self.front.as_ref() else { return };
         let stored = lock(&LEVELS).get(&front.key);
         let due = match stored {
@@ -522,6 +638,10 @@ impl Reader {
 
     fn finish_second_probe(&mut self) {
         let Some(pending) = self.second_probe.take() else { return };
+        if self.reading_is_blocked() {
+            self.security_clear();
+            return;
+        }
         if self.front.as_ref().map(|front| front.pid) != Some(pending.pid) {
             return;
         }
@@ -552,6 +672,10 @@ impl Reader {
 
     fn take_field(&mut self, field: TextField, app_name: &str) {
         let Some(state) = self.app.try_state::<AppState>() else { return };
+        if !state.platform.text_access_allowed() {
+            self.security_clear();
+            return;
+        }
         let now = Instant::now();
         let same_field = self.field.as_ref().is_some_and(|current| current.token == field.token);
         let previous = with_watcher(|watcher| {
@@ -956,6 +1080,10 @@ impl Reader {
     fn answered(&mut self, token: u64, text: &str, suggestions: Vec<Suggestion>) {
         let app = self.app.clone();
         let Some(state) = app.try_state::<AppState>() else { return };
+        if !state.platform.text_access_allowed() {
+            self.security_clear();
+            return;
+        }
         if !state.settings().check_as_you_type {
             return;
         }
@@ -1223,6 +1351,10 @@ impl Reader {
     /// the badge count grows, and the card can show them. Stale answers for
     /// older text are dropped, like local ones.
     fn model_answered(&mut self, token: u64, raw: &str, suggestions: Vec<Suggestion>) {
+        if self.reading_is_blocked() {
+            self.security_clear();
+            return;
+        }
         let current = with_watcher(|watcher| {
             watcher.field.as_ref().is_some_and(|field| field.token == token && field.value == raw)
         });
@@ -1272,6 +1404,10 @@ impl Reader {
     fn check_locally(&mut self) {
         let app = self.app.clone();
         let Some(state) = app.try_state::<AppState>() else { return };
+        if !state.platform.text_access_allowed() {
+            self.security_clear();
+            return;
+        }
         let Some(frontmost) = state.platform.focused_app() else { return };
         if state.platform.is_own_app(frontmost) {
             return;
@@ -1318,6 +1454,10 @@ impl Reader {
 
     #[cfg(debug_assertions)]
     fn simulate(&mut self, text: &str) {
+        if self.reading_is_blocked() {
+            self.security_clear();
+            return;
+        }
         // The test uses the field the watcher last saw when the focused one is
         // gloss's own window.
         let focused = match geometry::read_focus() {
@@ -1510,6 +1650,7 @@ fn answer_field(watcher: &mut Watcher, token: u64, text: &str, fixes: usize) -> 
     watcher.answered(text, fixes)
 }
 
+
 /// Manual test hook: treats `text` as the typed value of the frontmost text
 /// field, the same way a value notification does. Used by the owner check and
 /// the documentation; the normal path never calls it.
@@ -1613,6 +1754,41 @@ pub fn stop_for_permission(app: &AppHandle) {
 mod tests {
     use super::*;
     use crate::auto_check::DEBOUNCE;
+
+    #[test]
+    fn privacy_retry_wakes_once_after_the_surface_is_allowed() {
+        let start = Instant::now();
+        let mut retry = PrivacyRetry::default();
+        assert!(!retry.take_due(start), "nothing armed, nothing fires");
+        // A security clear arms the metadata-only recheck.
+        retry.blocked(start);
+        assert_eq!(retry.due_at(), Some(start + PRIVACY_RETRY));
+        assert!(!retry.take_due(start), "fires only after the delay");
+        // Still blocked at the deadline: the recheck re-arms instead of
+        // reading, and the production gate keeps denying reads and probes.
+        assert!(retry.take_due(start + PRIVACY_RETRY));
+        let denied = crate::platform::privacy_gate::decide(
+            Some(crate::platform::privacy_gate::SessionState { locked: true, on_console: true, login_done: true }),
+            None,
+            false,
+        );
+        assert!(matches!(denied, crate::platform::privacy_gate::Gate::Denied(_)));
+        retry.blocked(start + PRIVACY_RETRY);
+        assert!(!retry.take_due(start + PRIVACY_RETRY));
+        // Allowed: the recheck fires once and disarms; the gate allows.
+        assert!(retry.take_due(start + 2 * PRIVACY_RETRY));
+        retry.refreshed();
+        assert_eq!(retry.due_at(), None);
+        let allowed = crate::platform::privacy_gate::decide(
+            Some(crate::platform::privacy_gate::SessionState { locked: false, on_console: true, login_done: true }),
+            Some(&crate::platform::privacy_gate::ProcessIdentity {
+                process_name: "TextEdit".into(),
+                bundle_id: None,
+            }),
+            false,
+        );
+        assert_eq!(allowed, crate::platform::privacy_gate::Gate::Allowed);
+    }
 
     fn suggestion(start: usize, end: usize, category: SuggestionCategory) -> Suggestion {
         Suggestion {

@@ -75,7 +75,13 @@ pub fn show(frame: Rect, lines: &[Line]) {
 }
 
 /// Same as `show` plus pink sentence-background rects drawn under the lines.
+/// A lock screen, a system security prompt or a secure focus in front hides
+/// the overlay instead: a stale queued draw must never appear over one.
 pub fn show_with_highlights(frame: Rect, highlights: &[Highlight], lines: &[Line]) {
+    if !super::macos::text_access_allowed_now() {
+        hide();
+        return;
+    }
     let Some(mtm) = MainThreadMarker::new() else { return };
     OVERLAY.with(|cell| {
         let mut slot = cell.borrow_mut();
