@@ -60,6 +60,13 @@ interface PracticeDetailsRow {
   example: string | null;
 }
 
+interface WordDetailFacts {
+  partOfSpeech: string | null;
+  origin: string | null;
+  morphology: string | null;
+  collocations: string[];
+}
+
 type WordListOptions = Pick<WordsQuery, "search" | "sort"> & Pick<WordsQuery, "status">;
 type DatedWord = { word: LearningWord; addedAt: string };
 
@@ -139,6 +146,59 @@ function readPracticeDetails(db: DatabaseSync, learnerId: string): Map<string, P
     ...row,
     example: row.example && INTERNAL_EXAMPLE_MARKER.test(row.example) ? null : row.example,
   }]));
+}
+
+// Word detail facts already stored for practice, bounded to the starter
+// schema lengths. No generation: a missing fact stays null/[].
+function boundDetailText(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim().slice(0, max);
+  return text ? text : null;
+}
+
+function boundDetailPhrases(value: unknown): string[] {
+  const list = Array.isArray(value) ? value : (() => {
+    if (typeof value !== "string") return [];
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  })();
+  return list
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim().slice(0, 100))
+    .filter(Boolean)
+    .slice(0, 8);
+}
+
+function readWordDetailFacts(db: DatabaseSync, learnerId: string): Map<string, WordDetailFacts> {
+  const rows = db.prepare(`SELECT expression_id, part_of_speech, origin, morphology, collocations_json
+    FROM practice_word_data WHERE learner_id = ?`).all(learnerId) as unknown as Array<{
+      expression_id: string; part_of_speech: string | null; origin: string | null;
+      morphology: string | null; collocations_json: string;
+    }>;
+  return new Map(rows.map((row) => [row.expression_id, {
+    partOfSpeech: boundDetailText(row.part_of_speech, 40),
+    origin: boundDetailText(row.origin, 120),
+    morphology: boundDetailText(row.morphology, 160),
+    collocations: boundDetailPhrases(row.collocations_json),
+  }]));
+}
+
+function detailsFor(
+  stored: WordDetailFacts | undefined,
+  starter: { partOfSpeech?: string; origin?: string; morphology?: string; collocations?: string[] } | undefined,
+): WordDetailFacts {
+  return {
+    partOfSpeech: stored?.partOfSpeech ?? boundDetailText(starter?.partOfSpeech, 40),
+    origin: stored?.origin ?? boundDetailText(starter?.origin, 120),
+    morphology: stored?.morphology ?? boundDetailText(starter?.morphology, 160),
+    collocations: stored && stored.collocations.length > 0
+      ? stored.collocations
+      : boundDetailPhrases(starter?.collocations ?? []),
+  };
 }
 
 function readSavedSentences(db: DatabaseSync, learnerId: string): Map<string, string> {
@@ -292,6 +352,7 @@ export function listWords(
   const saved = listExpressions(learner, deps).expressions;
   const progress = readProgress(db, learner.id);
   const practiceDetails = readPracticeDetails(db, learner.id);
+  const detailFacts = readWordDetailFacts(db, learner.id);
   const savedSentences = readSavedSentences(db, learner.id);
   const createdAtByExpression = new Map(
     (db.prepare("SELECT id, created_at FROM expressions WHERE learner_id = ?").all(learner.id) as unknown as Array<{ id: string; created_at: string }>)
@@ -339,6 +400,7 @@ export function listWords(
           language: learner.translationLanguage,
         }),
         example: savedSentences.get(normalized) || details?.example || starter?.example || null,
+        details: detailsFor(detailFacts.get(row?.expression_id ?? item.expression.id), starter),
       },
       addedAt: createdAtByExpression.get(item.expression.id) ?? row?.created_at ?? "",
     });
@@ -378,6 +440,7 @@ export function listWords(
           language: learner.translationLanguage,
         }),
         example: savedSentences.get(row.normalized) || details?.example || starter?.example || null,
+        details: detailsFor(detailFacts.get(row.expression_id), starter),
       },
       addedAt: row.created_at,
     });

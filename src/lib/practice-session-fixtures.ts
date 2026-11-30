@@ -16,6 +16,17 @@ import type {
 } from "@/shared/contracts";
 import type { PracticeSessionClient } from "./practice-session-client";
 
+export const practiceFixtureSummaryWords: NonNullable<PracticeSessionFinishResponse["words"]> = [
+  { word: "adapt", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true },
+  { word: "concise", beforeStatus: "ready", status: "ready", comesBackText: "tomorrow", checked: true },
+  { word: "bottleneck", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true },
+  { word: "steady", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true },
+  { word: "align", beforeStatus: "learning", status: "ready", comesBackText: "in 2 days", checked: true },
+  { word: "resolve", beforeStatus: "ready", status: "ready", comesBackText: "tomorrow", checked: true },
+  { word: "reluctant", beforeStatus: "learning", status: "learning", comesBackText: "tomorrow", checked: true },
+  { word: "thorough", beforeStatus: "ready", status: "ready", comesBackText: "in 2 days", checked: true },
+];
+
 export type PracticeFixtureName =
   | "flow"
   | "preparing"
@@ -207,6 +218,7 @@ export const practiceFixtureExercises: readonly FixtureExercise[] = fixtureExerc
   const start = taskType === "meaning_recognition" ? exercise.sentence.indexOf(exercise.word) : -1;
   return {
     ...exercise,
+    sentence: answerMode === "output" ? "" : exercise.sentence,
     reason: "This common word is due for practice.",
     taskType,
     answerMode,
@@ -442,6 +454,7 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
           total: 2,
           durationSeconds: 60,
           durationMinutes: 1,
+          words: practiceFixtureSummaryWords.slice(0, 2),
           nextRoundAvailable: false,
           nextRoundText: "tomorrow",
         });
@@ -454,6 +467,7 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
         total: 8,
         durationSeconds: 360,
         durationMinutes: 6,
+        words: practiceFixtureSummaryWords.slice(0, answered || 8),
       });
     },
   };

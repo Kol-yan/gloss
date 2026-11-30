@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { buttonClasses } from "@/components/ui/button";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
+import { WordReason } from "@/components/word-reason";
 import { VerdictBadge } from "@/features/practice/feedback-panel";
 import type { HistoryEntry, HistoryEntryKind, LearningWord, WordStatus, WordsQuery } from "@/shared/contracts";
 
@@ -185,8 +186,14 @@ export function ExpressionsScreen({
                       className="flex w-full min-w-0 flex-col items-start gap-1 rounded-chip py-0.5 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-3"
                     >
                       <span className="min-w-0 [overflow-wrap:anywhere] text-lg font-semibold leading-snug">{expression.text}</span>
-                      <span className="shrink-0 rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
-                        {STAGE_LABEL[item.status]}
+                      <span className="flex shrink-0 items-center gap-2">
+                        <span className="rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
+                          {STAGE_LABEL[item.status]}
+                        </span>
+                        <span aria-hidden="true" className="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted">
+                          <span className={`inline-block transition-transform ${rowExpanded ? "rotate-180" : ""}`}>▾</span>
+                          Details
+                        </span>
                       </span>
                     </button>
                     <div className="mt-1.5 flex min-w-0 items-center gap-3">
@@ -215,13 +222,14 @@ export function ExpressionsScreen({
 
                 {rowExpanded ? (
                   <div id={detailsId} className="grid min-w-0 gap-x-8 gap-y-4 pb-4 pl-1 sm:grid-cols-2">
-                    <Detail label="Definition">{expression.meaning || "Not available yet."}</Detail>
+                    <Detail label="Definition" aside={<WordReason reason={item.reason} />}>{expression.meaning || "Not available yet."}</Detail>
                     <TranslationDetail translation={item.translation} />
                     <div className="min-w-0 sm:col-span-2">
                       <Detail label="Example">
                         <MyWordsExample example={item.example} expression={expression.text} />
                       </Detail>
                     </div>
+                    {item.details ? <WordDetails details={item.details} /> : null}
                     {item.nextPracticeLabel ? (
                       <p className="text-sm text-ink-muted sm:col-span-2">
                         Next practice: <span className="font-medium text-ink">{item.nextPracticeLabel}</span>
@@ -263,10 +271,13 @@ export function ExpressionsScreen({
   );
 }
 
-function Detail({ label, children }: { label: string; children: React.ReactNode }) {
+function Detail({ label, aside, children }: { label: string; aside?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="min-w-0">
-      <h3 className="text-xs font-bold uppercase tracking-wide text-ink-muted">{label}</h3>
+      <div className="flex items-center gap-2">
+        <h3 className="text-xs font-bold uppercase tracking-wide text-ink-muted">{label}</h3>
+        {aside}
+      </div>
       <p className="mt-1 min-w-0 [overflow-wrap:anywhere] text-sm leading-relaxed">{children}</p>
     </div>
   );
@@ -274,4 +285,31 @@ function Detail({ label, children }: { label: string; children: React.ReactNode 
 
 export function TranslationDetail({ translation }: { translation?: string | null }) {
   return translation?.trim() ? <Detail label="Translation">{translation}</Detail> : null;
+}
+
+export function WordDetails({ details }: { details: NonNullable<LearningWord["details"]> }) {
+  const partOfSpeech = details.partOfSpeech?.trim() ? details.partOfSpeech.trim() : null;
+  const origin = details.origin?.trim() ? details.origin.trim() : null;
+  const morphology = details.morphology?.trim() ? details.morphology.trim() : null;
+  const collocations = details.collocations.map((phrase) => phrase.trim()).filter(Boolean);
+  if (!partOfSpeech && !origin && !morphology && collocations.length === 0) return null;
+  return (
+    <>
+      {partOfSpeech ? <Detail label="Part of speech">{partOfSpeech}</Detail> : null}
+      {origin ? <Detail label="Origin">{origin}</Detail> : null}
+      {morphology ? <Detail label="Word structure">{morphology}</Detail> : null}
+      {collocations.length > 0 ? (
+        <div className="min-w-0 sm:col-span-2">
+          <h3 className="text-xs font-bold uppercase tracking-wide text-ink-muted">Common phrases</h3>
+          <ul className="mt-1 flex flex-wrap gap-2">
+            {collocations.map((phrase) => (
+              <li key={phrase} className="rounded-full bg-surface px-2.5 py-1 text-sm text-ink">
+                {phrase}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </>
+  );
 }

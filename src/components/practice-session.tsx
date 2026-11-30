@@ -5,6 +5,8 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type React
 import { BrandName } from "@/components/brand";
 import { DemoSpentNotice, GuestSessionRecovery } from "@/components/invite-required";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
+import { WordReason } from "@/components/word-reason";
+import { PracticeSummary } from "@/components/practice-summary";
 import { Button } from "@/components/ui/button";
 import {
   getMe,
@@ -39,6 +41,7 @@ import {
   fixtureSessionId,
   practiceFixtureHintSteps,
   practiceFixtureExercises,
+  practiceFixtureSummaryWords,
   rungFourVariantFixture,
   type PracticeFixtureName,
 } from "@/lib/practice-session-fixtures";
@@ -66,6 +69,7 @@ const styles = {
   footerAnswer: "practice-session-footer-answer",
   fallbackNote: "practice-session-fallback-note",
   wordOfDay: "practice-session-word-of-day",
+  wordReason: "practice-session-word-reason",
   situation: "practice-session-situation",
   wordStatus: "practice-session-word-status",
   hero: "practice-session-hero",
@@ -288,6 +292,7 @@ function answerForFixture(correct: boolean, fixture: PracticeFixtureName): Pract
   const item = fixture === "model-feedback" || fixture === "quota-answer" ? practiceFixtureExercises[5] : practiceFixtureExercises[3];
   const answer: PracticeSessionAnswerView = {
     exerciseId: item.exerciseId,
+    reason: item.reason,
     taskType: item.taskType,
     correct,
     aiVerdict: fixture === "model-feedback" ? "almost" : fixture === "quota-answer" ? "unavailable" : null,
@@ -503,6 +508,7 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
         total: waiting ? 2 : 8,
         durationSeconds: waiting ? 60 : 360,
         durationMinutes: waiting ? 1 : 6,
+        words: practiceFixtureSummaryWords.slice(0, waiting ? 2 : 8),
         ...(waiting ? {} : { showToolsInvitation: true }),
         ...(waiting ? { nextRoundAvailable: false as const, nextRoundText: "tomorrow" } : {}),
       },
@@ -624,6 +630,14 @@ function isApiFailure<T>(result: ApiResult<T>): result is ApiFailure {
 
 function hasText(value: string | null | undefined): value is string {
   return Boolean(value?.trim());
+}
+
+// A translation that only repeats the meaning says nothing twice: normalize
+// whitespace, case and punctuation before comparing.
+export function isDuplicateTranslation(translation: string | null | undefined, meaning: string): boolean {
+  const normalize = (value: string): string =>
+    value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/gu, " ");
+  return hasText(translation) && normalize(translation) === normalize(meaning);
 }
 
 const BLANK_EXAMPLE = /_{2,}/;
@@ -750,7 +764,7 @@ export function PracticeHintButton({
 
 export function PracticeAnswerDetails({ answer }: { answer: PracticeSessionAnswerView }) {
   const showPronunciation = hasText(answer.word) && hasText(answer.ipa);
-  const showTranslation = hasText(answer.translation);
+  const showTranslation = hasText(answer.translation) && !isDuplicateTranslation(answer.translation, answer.meaning);
   const showExample = isShowableExample(answer.example);
   return (
     <>
@@ -1618,6 +1632,8 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
               <p className={styles.resultLabel} role="status">{answer.aiVerdict === "unavailable" ? "Not checked" : answer.correct ? "Correct" : "Review"}</p>
               <div className={styles.wordRow}>
                 <h1 className={styles.word}>{answer.word}</h1>
+                <WordReason reason={answer.reason} className={styles.wordReason} />
+                {answer.isNew ? <span className={styles.wordStatus}>New to practice</span> : null}
                 {wordStatusLabel(answer.wordStatus) ? (
                   <span className={styles.wordStatus}>{wordStatusLabel(answer.wordStatus)}</span>
                 ) : null}
@@ -1733,6 +1749,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                 ? "less than a minute"
                 : `${summary.durationMinutes} ${summary.durationMinutes === 1 ? "minute" : "minutes"}`} in this round.
             </p>
+            <PracticeSummary words={summary.words} />
             {summary.nextRoundAvailable === false || summary.total === 0 ? (
               <p className={styles.endLine}>
                 {summary.nextRoundText

@@ -75,9 +75,8 @@ export const DAILY_WORD_HISTORY_DAYS = 30;
 // Personal relevance order for the list: words the learner saved, then words
 // they marked in Word check, then the general starter set.
 export const DAILY_WORD_SOURCE_ORDER = ["saved", "word_check", "starter"] as const;
-// Reasons are returned through APIs as data. The owner decides where they are
-// displayed; this wave changes no learner-facing screen.
-export const PRIORITY_REASON_DELIVERY = "api_data_only" as const;
+// The same saved reason is explained after an answer and in word details.
+export const PRIORITY_REASON_DELIVERY = "answer_and_word_details" as const;
 export const PRIORITY_REASON_STYLE = "one_short_english_sentence" as const;
 
 // Rung numbers are part of the learner-facing progression contract.

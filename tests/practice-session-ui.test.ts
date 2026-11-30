@@ -178,6 +178,7 @@ describe("practice session UI", () => {
     expect(review).not.toContain("We’ll bring this back sooner");
     expect(review).toContain("Still learning");
     expect(newWord).not.toContain("New word");
+    expect(newWord).toContain("New to practice");
     expect(newWord).toContain("Still learning");
     expect(newWord).not.toContain("frequency");
     expect(hiddenWord).toContain("Hidden from practice");
@@ -284,6 +285,10 @@ describe("practice session UI", () => {
     ]);
     for (const exercise of practiceFixtureExercises) {
       if (exercise.taskType === "meaning_recognition") expect(exercise.markedExpression).not.toBeNull();
+      if (exercise.answerMode === "output") {
+        expect(exercise.sentence).toBe("");
+        expect(exercise.instruction).toContain(exercise.word);
+      }
     }
   });
 

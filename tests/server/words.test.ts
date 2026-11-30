@@ -235,6 +235,69 @@ describe("GET /api/words", () => {
     expect(word?.example ?? "").not.toMatch(/\bbatch\s+[0-9a-f]{8}\b/i);
   });
 
+  it("returns stored word details, keeps distinct engine identity and isolates learners", async () => {
+    const first = login("pilot").learner.id;
+    const phrase = "detail test phrase";
+    const { saved, engineWordId } = seedSavedPracticeDetailsWithDistinctEngineId(first, phrase);
+    expect(engineWordId).not.toBe(saved.expressionId);
+    db().prepare(`UPDATE practice_word_data
+      SET origin = ?, morphology = ?, part_of_speech = ?, collocations_json = ?
+      WHERE learner_id = ? AND expression_id = ?`)
+      .run(
+        "A native formation note.",
+        "A base plus a neutral ending.",
+        "noun",
+        JSON.stringify([
+          "detail test phrase in use",
+          "detail test phrase in context",
+          "detail test phrase in practice",
+        ]),
+        first,
+        engineWordId,
+      );
+    const firstCookie = session.cookie;
+
+    const second = login("pilot").learner.id;
+    expect(second).not.toBe(first);
+    seedExpression(second, { text: phrase, meaning: "other meaning" });
+
+    const foreignBody = WordsResponse.parse(await (await get()).json());
+    const foreign = foreignBody.words.find((entry) => entry.expression.text === phrase);
+    expect(foreign?.details).toEqual({ partOfSpeech: null, origin: null, morphology: null, collocations: [] });
+
+    session.cookie = firstCookie;
+    const body = WordsResponse.parse(await (await get()).json());
+    const word = body.words.find((entry) => entry.expression.text === phrase);
+    expect(word).toMatchObject({ expressionId: saved.expressionId });
+    expect(word?.details).toEqual({
+      partOfSpeech: "noun",
+      origin: "A native formation note.",
+      morphology: "A base plus a neutral ending.",
+      collocations: [
+        "detail test phrase in use",
+        "detail test phrase in context",
+        "detail test phrase in practice",
+      ],
+    });
+    expect(word).not.toHaveProperty("wordFamily");
+  });
+
+  it("falls back to curated starter details when the engine stored none", async () => {
+    const learner = login("pilot").learner.id;
+    seedProgress(learner, { text: "resolve" });
+    const starter = starterSet().byText.get(normalizeWord("resolve"));
+    expect(starter).toBeTruthy();
+
+    const body = WordsResponse.parse(await (await get()).json());
+    const word = body.words.find((entry) => entry.expression.text === "resolve");
+    expect(word?.details).toEqual({
+      partOfSpeech: starter?.partOfSpeech ?? null,
+      origin: starter?.origin ?? null,
+      morphology: starter?.morphology ?? null,
+      collocations: starter?.collocations ?? [],
+    });
+  });
+
   it("never invents active for a saved word the learner already uses", async () => {
     const learner = login("pilot").learner.id;
     const seeded = seedExpression(learner, { text: "chat", meaning: "to talk" });

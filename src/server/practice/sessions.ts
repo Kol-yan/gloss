@@ -216,7 +216,6 @@ export function preparePracticeSession(
       ? readLessonWordsOfTheDay(tx, learner, nowDate, config, deps.providerAccess)
       : { applies: false, words: [] };
     const plan = daily.applies ? planLesson(picked, daily.words, size) : { words: picked, ownSentence: [] };
-    const dailyReasons = new Map(daily.words.map((word) => [word.expressionId, word.reason]));
     const selected = plan.words;
     const snapshots = selected.flatMap((word) => {
       const expression = tx.prepare(
@@ -262,7 +261,11 @@ export function preparePracticeSession(
             ...(isWordOfDay ? { isWordOfDay: true } : {}),
           })
         : null;
-      const why = taskType === OWN_SENTENCE_TASK_TYPE ? dailyReasons.get(word.expressionId) ?? word.reason : word.reason;
+      // Daily sentence tasks name the unused word of the day that selected
+      // them. Other output tasks keep the engine's original reason.
+      const why = taskType === OWN_SENTENCE_TASK_TYPE && isWordOfDay
+        ? "This is a word of the day you have not used on your own today."
+        : word.reason;
       tx.prepare(
         `INSERT INTO practice_session_items
            (id, learner_id, session_id, ordinal, expression_id, word_text, meaning, ipa,
@@ -1070,6 +1073,7 @@ export function finishPracticeSession(
     ).run(sessionId, learnerId);
     const preview = previewNextRound(learnerId, { db: tx, now });
     const nextRoundAvailable = preview.available && count > 0;
+    const words = buildFinishWords(tx, learnerId, sessionId, now);
     const summary: FinishResponse = {
       sessionId,
       summary: `${count} ${count === 1 ? "word" : "words"} in ${durationMinutes} ${durationMinutes === 1 ? "minute" : "minutes"}.`,
@@ -1081,6 +1085,7 @@ export function finishPracticeSession(
       nextRoundAvailable,
       nextRoundText: nextRoundAvailable ? null : nextRoundReturnText(preview.nextAt, now),
       showToolsInvitation,
+      words,
     };
     tx.prepare(
       "UPDATE practice_sessions SET summary_json = ? WHERE id = ? AND learner_id = ?",
@@ -1633,6 +1638,82 @@ function hasRecentReveal(db: DatabaseSync, learnerId: string, expressionId: stri
 function relativeReturnText(value: string, now: Date): string {
   const days = Math.max(1, Math.ceil((new Date(value).getTime() - now.getTime()) / (24 * 60 * 60 * 1000)));
   return days === 1 ? "tomorrow" : `in ${days} days`;
+}
+
+// Answered words in session order for the finished-session screen. Unanswered
+// items are excluded; unavailable answers are listed unchecked with no
+// schedule or status movement. Read under the same transaction as the finish
+// so the snapshot is stable and replays return identical words.
+function buildFinishWords(
+  tx: DatabaseSync,
+  learnerId: string,
+  sessionId: string,
+  now: Date,
+): NonNullable<FinishResponse["words"]> {
+  const items = tx.prepare(
+    `SELECT id, ordinal, expression_id, word_text, word_status, answer_json, output_evaluation_json
+     FROM practice_session_items
+     WHERE learner_id = ? AND session_id = ? AND status = 'answered'
+     ORDER BY ordinal`,
+  ).all(learnerId, sessionId) as Array<{
+    id: string; ordinal: number; expression_id: string; word_text: string;
+    word_status: string; answer_json: string | null; output_evaluation_json: string | null;
+  }>;
+  return items.slice(0, 8).map((item) => {
+    const beforeStatus = String(item.word_status) as "learning" | "ready" | "active" | "hidden";
+    if (isUnavailableFinishAnswer(tx, learnerId, String(item.id), item.answer_json, item.output_evaluation_json)) {
+      return {
+        word: String(item.word_text),
+        beforeStatus,
+        status: beforeStatus,
+        comesBackText: "No schedule change",
+        checked: false,
+      };
+    }
+    const progress = tx.prepare(
+      `SELECT status, next_at FROM word_progress WHERE learner_id = ? AND expression_id = ?`,
+    ).get(learnerId, String(item.expression_id)) as { status: string; next_at: string | null } | undefined;
+    const status = (progress ? String(progress.status) : beforeStatus) as "learning" | "ready" | "active" | "hidden";
+    // A hidden word never comes back, so its calendar date must not leak in
+    // as a "tomorrow" return; a return later the same UTC day reads better as
+    // "later today" through the shared end-screen helper.
+    const comesBackText = status === "hidden"
+      ? "Hidden from practice"
+      : progress?.next_at
+        ? (nextRoundReturnText(String(progress.next_at), now) ?? relativeReturnText(String(progress.next_at), now))
+        : "No schedule change";
+    return {
+      word: String(item.word_text),
+      beforeStatus,
+      status,
+      comesBackText,
+      checked: true,
+    };
+  });
+}
+
+function finishAnswerVerdict(value: string | null, key: string): string | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as Record<string, unknown>;
+    return typeof parsed[key] === "string" ? String(parsed[key]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isUnavailableFinishAnswer(
+  tx: DatabaseSync,
+  learnerId: string,
+  itemId: string,
+  answerJson: string | null,
+  outputEvaluationJson: string | null,
+): boolean {
+  if (finishAnswerVerdict(answerJson, "aiVerdict") === "unavailable") return true;
+  if (finishAnswerVerdict(outputEvaluationJson, "verdict") === "unavailable") return true;
+  return Boolean(tx.prepare(
+    `SELECT 1 FROM word_practice_events WHERE id = ? AND learner_id = ? AND ai_verdict = 'unavailable'`,
+  ).get(itemId, learnerId));
 }
 
 // Used by the finished-session screen: a return later on the same UTC day is

@@ -382,6 +382,10 @@
   gap: 8px;
 }
 
+.practice-session-word-reason {
+  align-self: center;
+}
+
 .practice-session-word,
 .practice-session-end-title {
   margin: 0;
@@ -882,7 +886,7 @@
 
 .practice-session-hero mark {
   border-radius: 3px;
-  background: #f3df9d;
+  background: var(--color-accent-soft);
   color: var(--color-ink);
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
