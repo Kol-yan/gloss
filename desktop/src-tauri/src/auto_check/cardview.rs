@@ -53,6 +53,55 @@ fn utf16_at(text: &str, byte: usize) -> usize {
     text.get(..byte).map(crate::text::utf16_len).unwrap_or(0)
 }
 
+/// The full-list tab that owns one actionable sentence group. A sentence
+/// containing any model fix is an AI suggestion; otherwise it is a Checks
+/// suggestion. This keeps every group in exactly one tab, so the tab counts
+/// add up to the compact total.
+pub fn group_tab(suggestions: &[Suggestion], group: &SentenceGroup) -> &'static str {
+    let has_model_fix = group
+        .fixes
+        .iter()
+        .filter_map(|&fix| suggestions.get(fix))
+        .any(|suggestion| suggestion.source != "local");
+    if has_model_fix { "ai" } else { "checks" }
+}
+
+/// Actionable-group counts for the Checks and AI tabs, in that order.
+pub fn group_tab_counts(suggestions: &[Suggestion], groups: &[SentenceGroup]) -> (usize, usize) {
+    let mut checks = 0;
+    let mut ai = 0;
+    for group in groups {
+        if group_tab(suggestions, group) == "ai" {
+            ai += 1;
+        } else {
+            checks += 1;
+        }
+    }
+    (checks, ai)
+}
+
+/// Every suggestion to forget when the compact window dismisses the sentence
+/// containing `index`: the visible group fixes plus any valid suggestion that
+/// starts in the same sentence, including an overlapping fix that grouping
+/// suppressed. Returns an empty list for a stale fix.
+pub fn group_dismissal_indices(
+    suggestions: &[Suggestion],
+    groups: &[SentenceGroup],
+    index: usize,
+) -> Vec<usize> {
+    let Some(group) = groups.iter().find(|group| group.fixes.contains(&index)) else {
+        return Vec::new();
+    };
+    (0..suggestions.len())
+        .filter(|&candidate| {
+            let suggestion = &suggestions[candidate];
+            suggestion.start <= suggestion.end
+                && suggestion.start >= group.start
+                && suggestion.start < group.end
+        })
+        .collect()
+}
+
 /// Groups suggestions by the sentence they start in. `text` is the checked
 /// (normalized) text the suggestion ranges index in UTF-16 units; `skip`
 /// leaves out dismissed suggestions. Overlapping fixes keep the first one,
@@ -272,11 +321,15 @@ mod tests {
     }
 
     fn fix(text: &str, original: &str, nth: usize, replacement: &str) -> Suggestion {
+        fix_source(text, original, nth, replacement, "local")
+    }
+
+    fn fix_source(text: &str, original: &str, nth: usize, replacement: &str, source: &str) -> Suggestion {
         let byte = text.match_indices(original).nth(nth).map(|(at, _)| at).expect("fragment in the test text");
         let start = crate::text::utf16_len(&text[..byte]);
         Suggestion {
-            id: format!("{original}-{nth}"),
-            source: "local".into(),
+            id: format!("{original}-{nth}-{source}"),
+            source: source.into(),
             category: crate::api::SuggestionCategory::Error,
             start,
             end: start + crate::text::utf16_len(original),
@@ -291,6 +344,54 @@ mod tests {
 
     const TEXT: &str = "She go to work yesterday and buyed a apple. I want to explain you the situation. \
 Their is many reasons why we should of left earlier.";
+
+    const COUNT_TEXT: &str =
+        "I go to school yesterday and buyed a apple. Their is a problem. We should of known.";
+
+    #[test]
+    fn mixed_source_sentences_count_once_in_exactly_one_tab() {
+        let units = COUNT_TEXT.encode_utf16().count();
+        let mut suggestions = vec![
+            fix_source(COUNT_TEXT, "go", 0, "went", "local"),
+            fix_source(COUNT_TEXT, "go to", 0, "went to", "model"),
+            fix_source(COUNT_TEXT, "buyed a", 0, "bought an", "local"),
+            fix_source(COUNT_TEXT, "Their", 0, "There", "local"),
+            fix_source(COUNT_TEXT, "a problem", 0, "an issue", "model"),
+            fix_source(COUNT_TEXT, "should of", 0, "should have", "local"),
+        ];
+        suggestions.push(Suggestion {
+            id: "invalid-local".into(),
+            source: "local".into(),
+            category: crate::api::SuggestionCategory::Error,
+            start: units + 10,
+            end: units + 11,
+            original: "missing".into(),
+            replacement: "found".into(),
+            reason: "Correct the sentence".into(),
+            meaning_change: false,
+            meaning: None,
+            ipa: None,
+        });
+        let groups = sentence_groups(COUNT_TEXT, &suggestions, |_| false);
+        assert_eq!(groups.len(), 3, "five fixes are three actionable sentences");
+        assert_eq!(groups[0].fixes, vec![0, 2], "the overlapping fix adds no new action");
+        assert_eq!(group_tab(&suggestions, &groups[0]), "checks");
+        assert_eq!(group_tab(&suggestions, &groups[1]), "ai", "any model fix makes the sentence an AI suggestion");
+        assert_eq!(group_tab(&suggestions, &groups[2]), "checks");
+        assert_eq!(group_tab_counts(&suggestions, &groups), (2, 1));
+        let dismissed = group_dismissal_indices(&suggestions, &groups, 0);
+        assert_eq!(
+            dismissed,
+            vec![0, 1, 2],
+            "dismissing the visible sentence also forgets its suppressed overlap"
+        );
+        let dismissed: Vec<String> =
+            dismissed.into_iter().map(|fix| suggestions[fix].id.clone()).collect();
+        let groups =
+            sentence_groups(COUNT_TEXT, &suggestions, |suggestion| dismissed.iter().any(|id| id == &suggestion.id));
+        assert_eq!(groups.len(), 2, "dismissing the whole first sentence removes one action");
+        assert_eq!(group_tab_counts(&suggestions, &groups), (1, 1));
+    }
 
     #[test]
     fn fixes_group_by_sentence_with_the_sentence_marked() {

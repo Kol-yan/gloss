@@ -123,3 +123,9 @@ it("renders the compact window from the compact-view event with the shared UI", 
   expect(panel).toContain('invoke("card_dismiss"');
   expect(panel).not.toContain("DEBUG HOOK");
 });
+
+it("sends the compact sentence counts to the full list", () => {
+  const panel = readFileSync("desktop/src/panel.ts", "utf8");
+  expect(panel).toContain("counts?: { checks: number; ai: number; learning: number }");
+  expect(panel).toContain("{ rows, tab, counts: model.counts }");
+});

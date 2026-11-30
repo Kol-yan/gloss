@@ -863,7 +863,8 @@ body.card {
 /* In the card and the compact window the sentence reads as text, not as a
    filled pill; hovering it shows it can be clicked. */
 .card-window .sl-sentfix,
-.compact .sl-sentfix {
+.compact .sl-sentfix,
+body.compact-mode .list-host .sl-sentfix {
   display: block;
   width: calc(100% + 12px);
   max-width: none;
