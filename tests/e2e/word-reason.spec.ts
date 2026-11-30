@@ -78,18 +78,22 @@ test("practice answer card explains why the word is offered now", async ({ page 
   await expect(session.getByRole("button", { name: "Continue" })).toBeVisible();
 });
 
-test("my words shows the reason only in the expanded row", async ({ editor, page }) => {
+test("my words shows the reason sign after the word without opening the row", async ({ editor, page }) => {
   await saveExpression(editor);
 
   await page.goto("/expressions");
   await expect(page.getByRole("heading", { name: "My words", level: 1 })).toBeVisible();
   const words = page.getByRole("list", { name: "Your words" });
-  // The reason stays hidden while the row is collapsed.
-  await expect(page.getByRole("button", { name: REASON_BUTTON })).toHaveCount(0);
-
-  await words.getByRole("button", { name: /resolve/ }).first().click();
-  const control = page.getByRole("button", { name: REASON_BUTTON });
+  const row = words.getByRole("listitem").filter({ has: page.getByRole("button", { name: "resolve", exact: true }) });
+  const control = row.getByRole("button", { name: REASON_BUTTON });
+  // The sign is visible while the row is collapsed, right after the word.
   await expect(control).toBeVisible();
+  const wordButton = row.getByRole("button", { name: "resolve", exact: true });
+  await expect(wordButton).toHaveAttribute("aria-expanded", "false");
+  const wordBox = await wordButton.boundingBox();
+  const signBox = await control.boundingBox();
+  expect(wordBox && signBox && signBox.x >= wordBox.x + wordBox.width - 1).toBe(true);
+  expect(Math.abs((signBox!.y + signBox!.height / 2) - (wordBox!.y + wordBox!.height / 2))).toBeLessThan(wordBox!.height);
   await control.hover();
   const bubble = page.getByRole("tooltip");
   await expect(bubble).toBeVisible();
@@ -132,9 +136,7 @@ test("reason popover stays inside a phone viewport in my words", async ({ editor
   await page.setViewportSize({ width: 390, height: 844 });
 
   await page.goto("/expressions");
-  const words = page.getByRole("list", { name: "Your words" });
-  await words.getByRole("button", { name: /resolve/ }).first().click();
-  const control = page.getByRole("button", { name: REASON_BUTTON });
+  const control = page.getByRole("button", { name: REASON_BUTTON }).first();
   await control.tap();
   const bubble = page.getByRole("tooltip");
   await expect(bubble).toBeVisible();

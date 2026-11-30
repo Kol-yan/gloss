@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AppHeader } from "@/components/app-header";
-import { ACTIVE_RULE, ExpressionsScreen, MyWordsExample, TranslationDetail, isMyWordsExample } from "@/features/expressions/expressions-screen";
+import { ACTIVE_RULE, ExpressionsScreen, MyWordsExample, TranslationDetail, isMyWordsExample, WordRowDetails, wordMoves } from "@/features/expressions/expressions-screen";
 import type { LearningWord } from "@/shared/contracts";
 import WordsPage, { metadata } from "@/app/words/page";
 
@@ -56,7 +56,7 @@ describe("My words section", () => {
     expect(html).toContain("0 of 2");
     expect(html).toContain("1 of 2");
     expect(html).toContain("2 of 2");
-    expect(html.match(/aria-expanded="false"/g)).toHaveLength(3);
+    expect(html.match(/aria-controls="word-details-/g)).toHaveLength(3);
     expect(html).not.toContain("Used on your own in speech");
     expect(html).not.toContain('rounded-card');
   });
@@ -101,6 +101,69 @@ describe("My words section", () => {
     expect(isMyWordsExample("This example has no target word.", "lexeme" )).toBe(false);
     expect(isMyWordsExample("The lexeme fits here", "lexeme")).toBe(false);
     expect(renderToStaticMarkup(createElement(MyWordsExample, { example: "The target is absent.", expression: "lexeme" })))
-      .toBe("Not available yet.");
+      .toBe("");
+  });
+
+  const base: LearningWord = {
+    reason: "You saved this word; it is new to your practice.",
+    expression: { id: "word-resolve", text: "resolve", meaning: "find a solution", familiarity: "new" },
+    entries: [], nextPracticeLabel: null, due: false, status: "learning", source: "saved", expressionId: "word-resolve",
+    activeProgress: { acceptedUses: 0, requiredUses: 2 },
+  };
+  const renderRow = (item: LearningWord) => renderToStaticMarkup(createElement(ExpressionsScreen, { items: [item] }));
+  const renderDetails = (item: LearningWord) =>
+    renderToStaticMarkup(createElement(WordRowDetails, { item, id: "details" }));
+
+  it("puts the reason sign right after the word, visible without expanding the row", () => {
+    const html = renderRow(base);
+    expect(html.match(/aria-label="Why this word now\?"/g)).toHaveLength(1);
+    const wordAt = html.indexOf(">resolve</span></button>");
+    const signAt = html.indexOf('aria-label="Why this word now?"');
+    expect(wordAt).toBeGreaterThan(0);
+    expect(signAt).toBeGreaterThan(wordAt);
+    // Nothing sits between the word and its sign: not the state, not a label.
+    const between = html.slice(wordAt, signAt);
+    expect(between).not.toContain("Learning");
+    expect(between).not.toContain("Details");
+    expect(between).not.toMatch(/<h3/);
+  });
+
+  it("shows a frequency label in plain words and no numbers", () => {
+    expect(renderRow({ ...base, frequency: "common" })).toContain("Common word");
+    expect(renderRow({ ...base, frequency: "uncommon" })).toContain("Uncommon word");
+    const rare = renderRow({ ...base, frequency: "rare" });
+    expect(rare).toContain("Rare word");
+    expect(rare).not.toMatch(/zipf/i);
+    expect(renderRow(base)).not.toContain(" word</span>");
+  });
+
+  it("shows no empty fields: a block without content is left out", () => {
+    const empty = renderDetails({ ...base, expression: { ...base.expression, meaning: "  " }, example: null, translation: null });
+    expect(empty).not.toContain("Definition");
+    expect(empty).not.toContain("Example");
+    expect(empty).not.toContain("Not available yet.");
+    const unusable = renderDetails({ ...base, example: "The target is absent." });
+    expect(unusable).not.toContain("Example");
+    const full = renderDetails({ ...base, example: "We will resolve the issue today." });
+    expect(full).toContain("Definition");
+    expect(full).toContain("find a solution");
+    expect(full).toContain("Example");
+    expect(full).toContain("We will resolve the issue today.");
+  });
+
+  it("shows the move buttons in the opened row and no second reason sign there", () => {
+    const html = renderDetails(base);
+    expect(html).toContain("Mark as known");
+    expect(html).toContain(">Hide<");
+    expect(html).not.toContain("Move back to learning");
+    expect(html).not.toContain("Why this word now?");
+    expect(renderDetails({ ...base, status: "active" })).not.toContain(">Hide<");
+  });
+
+  it("offers the row moves that make sense for each state, never for an active word", () => {
+    expect(wordMoves("learning").map((move) => move.label)).toEqual(["Mark as known", "Hide"]);
+    expect(wordMoves("ready").map((move) => move.label)).toEqual(["Move back to learning", "Hide"]);
+    expect(wordMoves("hidden").map((move) => move.label)).toEqual(["Move back to learning"]);
+    expect(wordMoves("active")).toEqual([]);
   });
 });

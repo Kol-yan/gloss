@@ -88,6 +88,14 @@ export function hasDisplayedMeaning(text: string, meaning: string): boolean {
   return Boolean(starterSet().byText.get(normalizeWord(text))?.definition.trim());
 }
 
+// Three plain labels for the four stored bands; no frequency numbers reach the screen.
+export function frequencyLabel(band: string | null, text: string): "common" | "uncommon" | "rare" {
+  const value = band ?? estimateBand(text);
+  if (value === "rare") return "rare";
+  if (value === "uncommon") return "uncommon";
+  return "common";
+}
+
 function searchRank(word: LearningWord, query: string): number {
   const text = word.expression.text.toLocaleLowerCase("en");
   const meaning = word.expression.meaning.toLocaleLowerCase("en");
@@ -400,6 +408,7 @@ export function listWords(
           language: learner.translationLanguage,
         }),
         example: savedSentences.get(normalized) || details?.example || starter?.example || null,
+        frequency: frequencyLabel(row?.band ?? starter?.band ?? null, item.expression.text),
         details: detailsFor(detailFacts.get(row?.expression_id ?? item.expression.id), starter),
       },
       addedAt: createdAtByExpression.get(item.expression.id) ?? row?.created_at ?? "",
@@ -415,7 +424,7 @@ export function listWords(
     if (options.status && status !== options.status) continue;
     const starter = byText.get(row.normalized);
     const details = practiceDetails.get(row.expression_id);
-    const meaning = row.last_meaning ?? starter?.definition ?? "A word from your practice.";
+    const meaning = row.last_meaning ?? starter?.definition ?? "";
     words.push({
       word: {
         expression: {
@@ -440,6 +449,7 @@ export function listWords(
           language: learner.translationLanguage,
         }),
         example: savedSentences.get(row.normalized) || details?.example || starter?.example || null,
+        frequency: frequencyLabel(row.band, row.text),
         details: detailsFor(detailFacts.get(row.expression_id), starter),
       },
       addedAt: row.created_at,

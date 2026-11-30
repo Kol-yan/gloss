@@ -100,9 +100,15 @@ describe("word reason", () => {
     expect(withoutReason).not.toContain("word-reason");
   });
 
-  it("stays out of collapsed My words rows until the row is expanded", () => {
+  it("shows the sign in a collapsed My words row, with the bubble closed", () => {
     const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items: [wordItem(REASON)] }));
+    // The sentence itself mounts only when the sign is opened.
     expect(html).not.toContain(REASON);
+    expect(html.split(`aria-label="${WORD_REASON_LABEL}"`)).toHaveLength(2);
+  });
+
+  it("leaves out the sign when a row has no reason", () => {
+    const html = renderToStaticMarkup(createElement(ExpressionsScreen, { items: [wordItem("  ")] }));
     expect(html).not.toContain(`aria-label="${WORD_REASON_LABEL}"`);
   });
 

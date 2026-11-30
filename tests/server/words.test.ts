@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { WordsResponse } from "@/shared/contracts";
+import { WordStatusResponse, WordsResponse } from "@/shared/contracts";
 
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 
 import { GET as wordsRoute } from "@/app/api/words/route";
+import { POST as wordStatusRoute } from "@/app/api/words/[expressionId]/route";
+import { rebuildLearningProgress } from "@/server/learning/events";
 import {
   pickWordCheckEntries,
   recordWordCheckAnswers,
@@ -444,5 +446,90 @@ describe("GET /api/words", () => {
     login("pilot");
     session.cookie = undefined;
     expect((await get()).status).toBe(401);
+  });
+});
+
+function move(expressionId: string, status: string) {
+  return wordStatusRoute(new Request(`http://localhost/api/words/${expressionId}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ status }),
+  }), { params: Promise.resolve({ expressionId }) });
+}
+
+function progressRow(learnerId: string, expressionId: string) {
+  return db().prepare(`SELECT status, rung, next_at FROM word_progress WHERE learner_id = ? AND expression_id = ?`)
+    .get(learnerId, expressionId) as { status: string; rung: number; next_at: string | null };
+}
+
+describe("word frequency label", () => {
+  it("maps the stored bands to three plain labels", async () => {
+    const learner = login("pilot").learner.id;
+    for (const [text, band] of [["alpha word", "core"], ["beta word", "common"], ["gamma word", "uncommon"], ["delta word", "rare"]] as const) {
+      seedProgress(learner, { text });
+      db().prepare("UPDATE word_progress SET band = ? WHERE learner_id = ? AND normalized = ?")
+        .run(band, learner, normalizeWord(text));
+    }
+    const body = WordsResponse.parse(await (await get()).json());
+    const label = (text: string) => body.words.find((word) => word.expression.text === text)?.frequency;
+    expect(label("alpha word")).toBe("common");
+    expect(label("beta word")).toBe("common");
+    expect(label("gamma word")).toBe("uncommon");
+    expect(label("delta word")).toBe("rare");
+  });
+});
+
+describe("POST /api/words/{id}", () => {
+  it("marks a word as known, hides it, and brings it back to learning", async () => {
+    const learner = login("pilot").learner.id;
+    seedProgress(learner, { text: "steady pace" });
+    const id = (await (await get()).json() as { words: Array<{ expression: { id: string } }> }).words[0].expression.id;
+
+    const known = await move(id, "ready");
+    expect(known.status).toBe(200);
+    expect(WordStatusResponse.parse(await known.json())).toEqual({ status: "ready" });
+    expect(progressRow(learner, id)).toMatchObject({ status: "ready", rung: 2 });
+    expect(progressRow(learner, id).next_at).not.toBeNull();
+
+    await move(id, "hidden");
+    expect(progressRow(learner, id)).toMatchObject({ status: "hidden", next_at: null });
+    // A hidden word leaves the default list and appears under the Hidden filter.
+    expect(WordsResponse.parse(await (await get()).json()).words).toHaveLength(0);
+    expect(WordsResponse.parse(await (await get("?status=hidden")).json()).words).toHaveLength(1);
+
+    await move(id, "learning");
+    expect(progressRow(learner, id)).toMatchObject({ status: "learning", rung: 1 });
+    expect(WordsResponse.parse(await (await get()).json()).words).toHaveLength(1);
+  });
+
+  it("keeps a manual move when progress is rebuilt from the journal", async () => {
+    const learner = login("pilot").learner.id;
+    seedProgress(learner, { text: "steady pace" });
+    const id = (await (await get()).json() as { words: Array<{ expression: { id: string } }> }).words[0].expression.id;
+    await move(id, "hidden");
+    const before = progressRow(learner, id);
+    rebuildLearningProgress(db(), learner);
+    expect(progressRow(learner, id)).toEqual(before);
+  });
+
+  it("never moves an active word and rejects Active as a target", async () => {
+    const learner = login("pilot").learner.id;
+    const saved = seedExpression(learner, { text: "resolve", meaning: "to find a solution" });
+    seedUse(learner, saved.expressionId, "independent_writing", "doc-1", RECENT);
+    seedUse(learner, saved.expressionId, "independent_writing", "doc-2", RECENT + 3 * DAY_MS);
+    expect((await move(saved.expressionId, "hidden")).status).toBe(409);
+    expect((await move(saved.expressionId, "active")).status).toBe(400);
+    // The refused move changed nothing: the word is still listed and not hidden.
+    expect(WordsResponse.parse(await (await get("?status=hidden")).json()).words).toHaveLength(0);
+    expect(WordsResponse.parse(await (await get()).json()).words).toHaveLength(1);
+  });
+
+  it("only moves the signed-in learner's own words", async () => {
+    const other = login("judge").learner.id;
+    seedProgress(other, { text: "steady pace" });
+    const id = (db().prepare("SELECT expression_id FROM word_progress WHERE learner_id = ?").get(other) as { expression_id: string }).expression_id;
+    login("pilot");
+    expect((await move(id, "hidden")).status).toBe(404);
+    expect(progressRow(other, id).status).toBe("learning");
   });
 });

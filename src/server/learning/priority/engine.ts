@@ -818,6 +818,39 @@ function findWord(
   return syncRealUse(db, learnerId, enrichWords(db, learnerId, [toStored(row2)], now), now)[0];
 }
 
+// Where a word may be moved by hand from My words. Active is earned through
+// independent use and never set or undone by a click.
+export type ManualWordStatus = "learning" | "ready" | "hidden";
+// A word marked as known is checked again after this many days.
+export const KNOWN_RECHECK_DAYS = 1;
+
+// The learner moves one word by hand: mark it known, hide it, or bring it back
+// to learning. The new state is written to the journal as a full seed, so a
+// rebuild from events reproduces it exactly.
+export function setWordStatus(
+  input: { learnerId: string; expressionId: string; status: ManualWordStatus },
+  deps: { db?: DatabaseSync; now?: Date } = {},
+): { status: WordStatus } {
+  const db = deps.db ?? getDb();
+  const now = deps.now ?? new Date();
+  return immediate((tx) => {
+    const word = findWord(tx, input.learnerId, input.expressionId, now);
+    if (word.status === "active") throw new ConflictError();
+    const iso = now.toISOString();
+    const rung = input.status === "ready" ? Math.max(word.rung, entryRung("ready"))
+      : input.status === "learning" ? entryRung("learning") : word.rung;
+    const nextAt = input.status === "ready" ? new Date(now.getTime() + KNOWN_RECHECK_DAYS * DAY_MS).toISOString()
+      : input.status === "learning" ? iso : null;
+    tx.prepare(
+      `UPDATE word_progress SET status = ?, rung = ?, consecutive_errors = 0, next_at = ?, updated_at = ?
+       WHERE learner_id = ? AND expression_id = ?`,
+    ).run(input.status, rung, nextAt, iso, input.learnerId, word.expressionId);
+    syncExpressionSchedule(tx, input.learnerId, word.normalized, nextAt);
+    appendWordProgressSeed(tx, input.learnerId, word.expressionId, iso);
+    return { status: input.status };
+  }, db);
+}
+
 // Store one practice answer and return where the word goes next. Two errors in
 // a row also reset the streak, so a third failure does not move the word again.
 export function recordPracticeResult(

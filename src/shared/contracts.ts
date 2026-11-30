@@ -770,6 +770,9 @@ export const LearningWord = z.object({
   activeProgress: LearningWordProgress,
   translation: z.string().max(120).nullable().optional(),
   example: z.string().max(200).nullable().optional(),
+  // Additive: how common the word is in everyday English, from the band the
+  // engine already stores. Core and common words both read as "common".
+  frequency: z.enum(["common", "uncommon", "rare"]).nullable().optional(),
   // Additive: word detail facts the practice engine already stored (or curated
   // in the starter set). Missing facts are null/[]; never invented, and there
   // is no word family because no data backs one. Older clients ignore it.
@@ -784,6 +787,13 @@ export type LearningWord = z.infer<typeof LearningWord>;
 
 export const WordsResponse = z.object({ words: z.array(LearningWord) });
 export type WordsResponse = z.infer<typeof WordsResponse>;
+
+// POST /api/words/{id}: move one word by hand. Active is earned through
+// independent use, so it is neither a target nor a state that can be changed.
+export const WordStatusRequest = z.object({ status: z.enum(["learning", "ready", "hidden"]) }).strict();
+export type WordStatusRequest = z.infer<typeof WordStatusRequest>;
+export const WordStatusResponse = z.object({ status: z.enum(["learning", "ready", "hidden"]) }).strict();
+export type WordStatusResponse = z.infer<typeof WordStatusResponse>;
 
 // ---------------------------------------------------------------------------
 // Onboarding
