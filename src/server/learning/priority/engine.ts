@@ -824,9 +824,14 @@ export type ManualWordStatus = "learning" | "ready" | "hidden";
 // A word marked as known is checked again after this many days.
 export const KNOWN_RECHECK_DAYS = 1;
 
+// How long Undo may put a hand move back.
+export const WORD_MOVE_UNDO_MS = 10 * 60 * 1000;
+
 // The learner moves one word by hand: mark it known, hide it, or bring it back
-// to learning. The new state is written to the journal as a full seed, so a
-// rebuild from events reproduces it exactly.
+// to learning. A word keeps the rung it has; only a word without one starts on
+// the entry rung. The new state is written to the journal as a full seed, so a
+// rebuild from events reproduces it exactly. The state before the move is kept
+// on the server (never taken from the request) so Undo can restore it.
 export function setWordStatus(
   input: { learnerId: string; expressionId: string; status: ManualWordStatus },
   deps: { db?: DatabaseSync; now?: Date } = {},
@@ -837,10 +842,22 @@ export function setWordStatus(
     const word = findWord(tx, input.learnerId, input.expressionId, now);
     if (word.status === "active") throw new ConflictError();
     const iso = now.toISOString();
+    const current = tx
+      .prepare("SELECT rung, consecutive_errors, next_at FROM word_progress WHERE learner_id = ? AND expression_id = ?")
+      .get(input.learnerId, word.expressionId) as { rung: number; consecutive_errors: number; next_at: string | null };
     const rung = input.status === "ready" ? Math.max(word.rung, entryRung("ready"))
-      : input.status === "learning" ? entryRung("learning") : word.rung;
+      : Math.max(word.rung, entryRung("learning"));
     const nextAt = input.status === "ready" ? new Date(now.getTime() + KNOWN_RECHECK_DAYS * DAY_MS).toISOString()
       : input.status === "learning" ? iso : null;
+    // Moving to the state the word is already in changes nothing, so it must
+    // not replace the snapshot of an earlier move.
+    if (word.status !== input.status) {
+      tx.prepare(
+        `INSERT OR REPLACE INTO word_move_undo
+           (learner_id, expression_id, moved_to, previous_status, previous_rung, previous_consecutive_errors, previous_next_at, moved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(input.learnerId, word.expressionId, input.status, word.status, current.rung, current.consecutive_errors, current.next_at, iso);
+    }
     tx.prepare(
       `UPDATE word_progress SET status = ?, rung = ?, consecutive_errors = 0, next_at = ?, updated_at = ?
        WHERE learner_id = ? AND expression_id = ?`,
@@ -848,6 +865,53 @@ export function setWordStatus(
     syncExpressionSchedule(tx, input.learnerId, word.normalized, nextAt);
     appendWordProgressSeed(tx, input.learnerId, word.expressionId, iso);
     return { status: input.status };
+  }, db);
+}
+
+// Undo the last hand move of a word: status, rung, error streak and next
+// review time come back exactly as the server saw them before the move. It
+// answers a conflict when there is nothing to undo, the snapshot is older than
+// WORD_MOVE_UNDO_MS, or the word changed since (for example it was practiced).
+export function undoWordMove(
+  input: { learnerId: string; expressionId: string },
+  deps: { db?: DatabaseSync; now?: Date } = {},
+): { status: WordStatus } {
+  const db = deps.db ?? getDb();
+  const now = deps.now ?? new Date();
+  return immediate((tx) => {
+    const word = findWord(tx, input.learnerId, input.expressionId, now);
+    const snapshot = tx
+      .prepare(
+        `SELECT moved_to, previous_status, previous_rung, previous_consecutive_errors, previous_next_at, moved_at
+         FROM word_move_undo WHERE learner_id = ? AND expression_id = ?`,
+      )
+      .get(input.learnerId, word.expressionId) as {
+        moved_to: string;
+        previous_status: WordStatus;
+        previous_rung: number;
+        previous_consecutive_errors: number;
+        previous_next_at: string | null;
+        moved_at: string;
+      } | undefined;
+    if (!snapshot) throw new ConflictError();
+    const fresh = now.getTime() - new Date(snapshot.moved_at).getTime() <= WORD_MOVE_UNDO_MS;
+    const untouched = word.status === snapshot.moved_to;
+    if (!fresh || !untouched) {
+      tx.prepare("DELETE FROM word_move_undo WHERE learner_id = ? AND expression_id = ?").run(input.learnerId, word.expressionId);
+      throw new ConflictError();
+    }
+    const iso = now.toISOString();
+    tx.prepare(
+      `UPDATE word_progress SET status = ?, rung = ?, consecutive_errors = ?, next_at = ?, updated_at = ?
+       WHERE learner_id = ? AND expression_id = ?`,
+    ).run(
+      snapshot.previous_status, snapshot.previous_rung, snapshot.previous_consecutive_errors,
+      snapshot.previous_next_at, iso, input.learnerId, word.expressionId,
+    );
+    syncExpressionSchedule(tx, input.learnerId, word.normalized, snapshot.previous_next_at);
+    appendWordProgressSeed(tx, input.learnerId, word.expressionId, iso);
+    tx.prepare("DELETE FROM word_move_undo WHERE learner_id = ? AND expression_id = ?").run(input.learnerId, word.expressionId);
+    return { status: snapshot.previous_status };
   }, db);
 }
 

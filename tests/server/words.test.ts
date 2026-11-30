@@ -5,6 +5,8 @@ vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersM
 
 import { GET as wordsRoute } from "@/app/api/words/route";
 import { POST as wordStatusRoute } from "@/app/api/words/[expressionId]/route";
+import { POST as undoRoute } from "@/app/api/words/[expressionId]/undo/route";
+import { setWordStatus, undoWordMove, WORD_MOVE_UNDO_MS } from "@/server/learning/priority/engine";
 import { rebuildLearningProgress } from "@/server/learning/events";
 import {
   pickWordCheckEntries,
@@ -498,7 +500,8 @@ describe("POST /api/words/{id}", () => {
     expect(WordsResponse.parse(await (await get("?status=hidden")).json()).words).toHaveLength(1);
 
     await move(id, "learning");
-    expect(progressRow(learner, id)).toMatchObject({ status: "learning", rung: 1 });
+    // The word keeps the rung it earned; only a word without one starts on rung 1.
+    expect(progressRow(learner, id)).toMatchObject({ status: "learning", rung: 2 });
     expect(WordsResponse.parse(await (await get()).json()).words).toHaveLength(1);
   });
 
@@ -531,5 +534,123 @@ describe("POST /api/words/{id}", () => {
     login("pilot");
     expect((await move(id, "hidden")).status).toBe(404);
     expect(progressRow(other, id).status).toBe("learning");
+  });
+});
+
+function undo(expressionId: string) {
+  return undoRoute(new Request(`http://localhost/api/words/${expressionId}/undo`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  }), { params: Promise.resolve({ expressionId }) });
+}
+
+function fullRow(learnerId: string, expressionId: string) {
+  const row = db()
+    .prepare("SELECT * FROM word_progress WHERE learner_id = ? AND expression_id = ?")
+    .get(learnerId, expressionId) as Record<string, unknown>;
+  // The touch time of the row is the one thing an Undo may change.
+  delete row.updated_at;
+  return row;
+}
+
+// A word that already earned rung 3 with a review time and an error streak.
+function seedRung3(learnerId: string, status: string, nextAt: string | null) {
+  seedProgress(learnerId, { text: "steady pace", status });
+  db().prepare(
+    "UPDATE word_progress SET rung = 3, consecutive_errors = 1, answers = 6, correct_answers = 4, next_at = ? WHERE learner_id = ?",
+  ).run(nextAt, learnerId);
+  return (db().prepare("SELECT expression_id FROM word_progress WHERE learner_id = ?").get(learnerId) as { expression_id: string }).expression_id;
+}
+
+describe("Undo of a hand move", () => {
+  const REVIEW = "2026-11-20T08:00:00.000Z";
+  const cases: Array<[string, string, string | null, "learning" | "ready" | "hidden"]> = [
+    ["Mark as known", "learning", REVIEW, "ready"],
+    ["Hide", "learning", REVIEW, "hidden"],
+    ["Hide a known word", "ready", REVIEW, "hidden"],
+    ["Practice now on a hidden word", "hidden", null, "learning"],
+    ["Practice now on a known word", "ready", REVIEW, "learning"],
+  ];
+
+  for (const [label, from, nextAt, to] of cases) {
+    it(`${label}: move then Undo through the routes gives back the same row at rung 3`, async () => {
+      const learner = login("pilot").learner.id;
+      const id = seedRung3(learner, from, nextAt);
+      const rowBefore = fullRow(learner, id);
+      const listBefore = WordsResponse.parse(await (await get(`?status=${from}`)).json()).words[0];
+
+      expect((await move(id, to)).status).toBe(200);
+      const undone = await undo(id);
+      expect(undone.status).toBe(200);
+      expect(WordStatusResponse.parse(await undone.json())).toEqual({ status: from });
+
+      expect(fullRow(learner, id)).toEqual(rowBefore);
+      expect(fullRow(learner, id)).toMatchObject({ rung: 3, next_at: nextAt, consecutive_errors: 1 });
+      expect(WordsResponse.parse(await (await get(`?status=${from}`)).json()).words[0]).toEqual(listBefore);
+      // The journal agrees: a rebuild reproduces the restored word.
+      rebuildLearningProgress(db(), learner);
+      expect(fullRow(learner, id)).toMatchObject({ status: from, rung: 3, next_at: nextAt });
+    });
+  }
+
+  it("moving to learning on purpose keeps the rung of a word that has one", () => {
+    const learner = login("pilot").learner.id;
+    const id = seedRung3(learner, "hidden", null);
+    setWordStatus({ learnerId: learner, expressionId: id, status: "learning" }, { db: db(), now: NOW });
+    expect(progressRow(learner, id)).toMatchObject({ status: "learning", rung: 3 });
+  });
+
+  it("restores the exact row at the engine level too", () => {
+    const learner = login("pilot").learner.id;
+    const id = seedRung3(learner, "learning", REVIEW);
+    const before = fullRow(learner, id);
+    setWordStatus({ learnerId: learner, expressionId: id, status: "ready" }, { db: db(), now: NOW });
+    expect(undoWordMove({ learnerId: learner, expressionId: id }, { db: db(), now: new Date(NOW.getTime() + 5000) })).toEqual({ status: "learning" });
+    expect(fullRow(learner, id)).toEqual(before);
+  });
+
+  it("answers a conflict when there is nothing to undo, and once the move was undone", async () => {
+    const learner = login("pilot").learner.id;
+    const id = seedRung3(learner, "learning", REVIEW);
+    expect((await undo(id)).status).toBe(409);
+    await move(id, "hidden");
+    expect((await undo(id)).status).toBe(200);
+    expect((await undo(id)).status).toBe(409);
+  });
+
+  it("refuses an Undo that came too late or after the word changed again", () => {
+    const learner = login("pilot").learner.id;
+    const id = seedRung3(learner, "learning", REVIEW);
+    setWordStatus({ learnerId: learner, expressionId: id, status: "hidden" }, { db: db(), now: NOW });
+    expect(() => undoWordMove({ learnerId: learner, expressionId: id }, { db: db(), now: new Date(NOW.getTime() + WORD_MOVE_UNDO_MS + 1) })).toThrow();
+    expect(progressRow(learner, id)).toMatchObject({ status: "hidden", rung: 3 });
+
+    setWordStatus({ learnerId: learner, expressionId: id, status: "learning" }, { db: db(), now: NOW });
+    setWordStatus({ learnerId: learner, expressionId: id, status: "ready" }, { db: db(), now: NOW });
+    // Only the last move is undone, and it goes back one step.
+    expect(undoWordMove({ learnerId: learner, expressionId: id }, { db: db(), now: NOW })).toEqual({ status: "learning" });
+  });
+
+  it("keeps the snapshot on the server: the request cannot set a state", async () => {
+    const learner = login("pilot").learner.id;
+    const id = seedRung3(learner, "learning", REVIEW);
+    await move(id, "hidden");
+    const forged = await undoRoute(new Request(`http://localhost/api/words/${id}/undo`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ status: "ready", rung: 9 }),
+    }), { params: Promise.resolve({ expressionId: id }) });
+    expect(forged.status).toBe(200);
+    expect(progressRow(learner, id)).toMatchObject({ status: "learning", rung: 3 });
+  });
+
+  it("only undoes the signed-in learner's own words", async () => {
+    const other = login("judge").learner.id;
+    const id = seedRung3(other, "learning", REVIEW);
+    await move(id, "hidden");
+    login("pilot");
+    expect((await undo(id)).status).toBe(404);
+    expect(progressRow(other, id).status).toBe("hidden");
   });
 });

@@ -21,7 +21,7 @@ export {
 } from "./types";
 
 export { pickSessionWords } from "./engine";
-export { recordPracticeResult, recordUnscoredPracticeAttempt, setWordStatus } from "./engine";
+export { recordPracticeResult, recordUnscoredPracticeAttempt, setWordStatus, undoWordMove } from "./engine";
 export type { ManualWordStatus } from "./engine";
 // Not part of the track B interface; used by the onboarding and My words
 // routes that follow in the morning.

@@ -270,6 +270,11 @@ export function setWordStatus(expressionId: string, status: "learning" | "ready"
   return call(`/api/words/${encodeURIComponent(expressionId)}`, postJson({ status }), WordStatusResponse);
 }
 
+// Undo the last hand move of a word; the server restores the exact state.
+export function undoWordMove(expressionId: string) {
+  return call(`/api/words/${encodeURIComponent(expressionId)}/undo`, postJson({}), WordStatusResponse);
+}
+
 export function learnExpressions(text: string, requestId: string = newRequestId()) {
   return paidCall("/api/learning", postJson({ requestId, text }), LearningResponse);
 }
