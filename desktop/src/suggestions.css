@@ -31,6 +31,8 @@
 .sl-cat { flex-basis: 100%; font-size: 12px; font-weight: 600; color: #51656e; display: flex; align-items: center; gap: 4px; }
 .sl-cat-ic { width: 14px; height: 14px; flex: none; }
 .sl-cat-info { color: #8a9aa0; font-weight: 400; }
+.sl-rewrite { flex-basis: 100%; margin: 0; font-size: 12px; font-weight: 400; color: #2b5a8a; }
+.sl-checking { flex-basis: 100%; margin: 0; font-size: 12px; color: #51656e; }
 .sl-sentfix { display: inline; }
 .sl-sentfix del { color: #a03a26; text-decoration: line-through; }
 .sl-sentfix ins { color: #0b5a43; font-weight: 700; text-decoration: none; }

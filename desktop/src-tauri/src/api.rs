@@ -166,6 +166,38 @@ pub struct WritingEvent {
     pub program_kind: ProgramKind,
 }
 
+/// One event the server accepted. The service echoes each accepted event once
+/// per request: in-request repeats collapse to a single entry, and unknown,
+/// hidden or foreign word ids are absent. The day lets the app refresh only
+/// for a word counted today.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedWritingEvent {
+    pub word_id: String,
+    pub kind: WritingEventKind,
+    pub day: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct WritingEventsResponse {
+    #[serde(default)]
+    pub recorded: Vec<RecordedWritingEvent>,
+}
+
+impl WritingEventsResponse {
+    /// Today's words mark a word only after independent writing; assisted
+    /// use never changes the `used_today` flag the menu and island show.
+    pub fn counted_independent_use(&self) -> bool {
+        self.recorded.iter().any(|event| event.kind == WritingEventKind::IndependentWriting)
+    }
+
+    /// The refresh trigger: an accepted independent use for the current UTC
+    /// day. An old-day echo cannot change today's menu or island.
+    pub fn counted_independent_use_on(&self, day: &str) -> bool {
+        self.recorded.iter().any(|event| event.kind == WritingEventKind::IndependentWriting && event.day == day)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpeechStreamAudioEncoding {
     #[serde(rename = "PCM_16KHZ")]
@@ -600,8 +632,14 @@ impl Client {
     }
 
     /// Sends identity-only writing evidence. Field text and document names
-    /// never cross this boundary.
-    pub async fn record_writing_events(&self, session: &Session, events: &[WritingEvent]) -> ApiResult<()> {
+    /// never cross this boundary. The answer names the events the server
+    /// recorded, which the caller uses to refresh words only when a word was
+    /// actually counted.
+    pub async fn record_writing_events(
+        &self,
+        session: &Session,
+        events: &[WritingEvent],
+    ) -> ApiResult<WritingEventsResponse> {
         let response = self
             .http
             .post(session.url("api/expressions/writing")?)
@@ -611,7 +649,7 @@ impl Client {
             .send()
             .await
             .map_err(|_| ApiError::Network)?;
-        parse::<serde_json::Value>(response).await.map(|_| ())
+        parse::<WritingEventsResponse>(response).await
     }
 
     /// One request to the settings routes of the server. Only `/api/ai-settings`
@@ -1274,6 +1312,44 @@ mod tests {
         assert_eq!(result.words.iter().map(|word| (word.text.as_str(), word.used_today)).collect::<Vec<_>>(),
             vec![("delay", false), ("receive", true), ("hotel", false)]);
         assert_eq!(result.own_words.len(), 1);
+    }
+
+    #[test]
+    fn reads_recorded_writing_events_for_the_refresh_decision() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_stub_request(&mut stream);
+            assert_eq!(request.line, "POST /api/expressions/writing HTTP/1.1");
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["events"][0]["wordId"], "delay-id");
+            assert_eq!(body["events"][0]["kind"], "assisted_use");
+            write_stub_response(&mut stream, "200 OK", r#"{
+                "recorded":[
+                    {"wordId":"delay-id","kind":"assisted_use","day":"2026-11-29",
+                     "occurredAt":"2026-11-29T08:00:00.000Z","programKind":"documents"},
+                    {"wordId":"receive-id","kind":"independent_writing","day":"2026-11-29",
+                     "occurredAt":"2026-11-29T08:01:00.000Z","programKind":"mail"}
+                ]
+            }"#);
+        });
+        let event = WritingEvent {
+            word_id: "delay-id".into(),
+            kind: WritingEventKind::AssistedUse,
+            day: "2026-11-29".into(),
+            occurred_at: "2026-11-29T08:00:00.000Z".into(),
+            program_kind: ProgramKind::Documents,
+        };
+        let result =
+            tauri::async_runtime::block_on(Client::new().record_writing_events(&test_session(server), &[event]))
+                .unwrap();
+        worker.join().unwrap();
+        assert_eq!(result.recorded.len(), 2);
+        assert!(result.counted_independent_use());
+        assert!(result.counted_independent_use_on("2026-11-29"));
+        assert!(!result.counted_independent_use_on("2026-11-28"));
+        assert!(!WritingEventsResponse::default().counted_independent_use());
     }
 
     #[test]

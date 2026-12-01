@@ -66,6 +66,29 @@ pub fn group_tab(suggestions: &[Suggestion], group: &SentenceGroup) -> &'static 
     if has_model_fix { "ai" } else { "checks" }
 }
 
+/// Whether the sentence group includes a rewrite the person should see: a
+/// model style/expression edit, with or without a grammar fix. Neither a
+/// local style suggestion nor plain model grammar claims a model rewrite.
+pub fn group_is_rewrite(suggestions: &[Suggestion], group: &SentenceGroup) -> bool {
+    let fixes: Vec<&Suggestion> = group.fixes.iter().filter_map(|&fix| suggestions.get(fix)).collect();
+    if fixes.is_empty() {
+        return false;
+    }
+    let model_restyle = fixes.iter().any(|suggestion| {
+        suggestion.source != "local" && suggestion.category != crate::api::SuggestionCategory::Error
+    });
+    model_restyle
+}
+
+/// Whether accepting the group changes the meaning: any fix in it says so.
+pub fn group_meaning_change(suggestions: &[Suggestion], group: &SentenceGroup) -> bool {
+    group
+        .fixes
+        .iter()
+        .filter_map(|&fix| suggestions.get(fix))
+        .any(|suggestion| suggestion.meaning_change)
+}
+
 /// Actionable-group counts for the Checks and AI tabs, in that order.
 pub fn group_tab_counts(suggestions: &[Suggestion], groups: &[SentenceGroup]) -> (usize, usize) {
     let mut checks = 0;
@@ -169,6 +192,28 @@ pub fn sentence_groups(text: &str, suggestions: &[Suggestion], skip: impl Fn(&Su
         group.parts = parts;
     }
     groups
+}
+
+/// Merges a model answer over the current suggestions atomically: local
+/// fixes overlapped by a model fix leave together with it, unresolved local
+/// fixes elsewhere stay, and the result is sorted. No row disappears and
+/// comes back.
+pub fn merge_model_answer(existing: &[Suggestion], model: &[Suggestion]) -> Vec<Suggestion> {
+    let overlaps = |known: &Suggestion| {
+        model.iter().any(|fix| fix.id != known.id && known.start < fix.end && fix.start < known.end)
+    };
+    let mut merged: Vec<Suggestion> = existing
+        .iter()
+        .filter(|known| known.source != "local" || !overlaps(known))
+        .cloned()
+        .collect();
+    for suggestion in model {
+        if !merged.iter().any(|known| known.id == suggestion.id) {
+            merged.push(suggestion.clone());
+        }
+    }
+    merged.sort_by_key(|suggestion| (suggestion.start, suggestion.end));
+    merged
 }
 
 /// What the macOS side should do after an intent.
@@ -342,11 +387,48 @@ mod tests {
         }
     }
 
+    fn fix_source_style(text: &str, original: &str, nth: usize, replacement: &str, source: &str) -> Suggestion {
+        let mut suggestion = fix_source(text, original, nth, replacement, source);
+        suggestion.category = crate::api::SuggestionCategory::Style;
+        suggestion
+    }
+
     const TEXT: &str = "She go to work yesterday and buyed a apple. I want to explain you the situation. \
 Their is many reasons why we should of left earlier.";
 
     const COUNT_TEXT: &str =
         "I go to school yesterday and buyed a apple. Their is a problem. We should of known.";
+
+    #[test]
+    fn rewrite_means_model_style_only() {
+        // A plain model grammar fix is NOT a rewrite.
+        let grammar = [fix_source(COUNT_TEXT, "go", 0, "went", "model")];
+        let groups = sentence_groups(COUNT_TEXT, &grammar, |_| false);
+        assert!(!group_is_rewrite(&grammar, &groups[0]), "go -> went claims no rewrite");
+        // A model style edit on top of grammar IS a rewrite.
+        let mixed = [
+            fix_source(COUNT_TEXT, "go", 0, "went", "model"),
+            fix_source_style(COUNT_TEXT, "buyed a", 0, "bought an", "model"),
+        ];
+        let groups = sentence_groups(COUNT_TEXT, &mixed, |_| false);
+        assert!(group_is_rewrite(&mixed, &groups[0]), "a model style edit flags the rewrite");
+        // Local style never claims model involvement.
+        let local_style = [fix_source_style(COUNT_TEXT, "buyed a", 0, "bought an", "local")];
+        let groups = sentence_groups(COUNT_TEXT, &local_style, |_| false);
+        assert!(!group_is_rewrite(&local_style, &groups[0]), "local style is no model rewrite");
+        // Mixed local grammar plus local style is no model rewrite.
+        let local_mixed = [
+            fix_source(COUNT_TEXT, "go", 0, "goes", "local"),
+            fix_source_style(COUNT_TEXT, "buyed a", 0, "bought an", "local"),
+        ];
+        let groups = sentence_groups(COUNT_TEXT, &local_mixed, |_| false);
+        assert!(!group_is_rewrite(&local_mixed, &groups[0]), "local style is not a model rewrite");
+        // Meaning change still aggregates across the group.
+        let mut meaning = local_mixed.to_vec();
+        meaning[1].meaning_change = true;
+        assert!(group_meaning_change(&meaning, &groups[0]));
+        assert!(!group_meaning_change(&local_mixed, &groups[0]));
+    }
 
     #[test]
     fn mixed_source_sentences_count_once_in_exactly_one_tab() {
@@ -431,6 +513,114 @@ Their is many reasons why we should of left earlier.";
         assert_eq!(groups[0].fixes, vec![0], "the overlapping second fix and the dismissed one are left out");
         assert_eq!(groups[0].corrected, "She went to work yesterday and buyed a apple.");
         assert!(sentence_groups(TEXT, &suggestions, |_| true).is_empty());
+    }
+
+    #[test]
+    fn style_groups_read_as_rewrites_with_aggregated_meaning() {
+        // A model grammar fix alone claims no rewrite.
+        let suggestions =
+            vec![fix_source(TEXT, "go", 0, "went", "model"), fix_source(TEXT, "buyed a", 0, "bought an", "model")];
+        let groups = sentence_groups(TEXT, &suggestions, |_| false);
+        assert_eq!(groups.len(), 1);
+        assert!(!group_is_rewrite(&suggestions, &groups[0]), "plain model grammar claims no rewrite");
+        assert!(!group_meaning_change(&suggestions, &groups[0]), "no fix changes the meaning");
+        // A style-only group reads as a rewrite.
+        let styled = vec![fix_source_style(TEXT, "buyed a", 0, "bought an", "model")];
+        let styled_groups = sentence_groups(TEXT, &styled, |_| false);
+        assert!(group_is_rewrite(&styled, &styled_groups[0]), "a style-only group reads as a rewrite");
+        let mut meaning = styled.clone();
+        meaning[0].meaning_change = true;
+        assert!(group_meaning_change(&meaning, &styled_groups[0]), "one meaning-changing fix flags the group");
+        let local = vec![fix_source(TEXT, "go", 0, "goes", "local")];
+        let local_groups = sentence_groups(TEXT, &local, |_| false);
+        assert!(!group_is_rewrite(&local, &local_groups[0]), "a plain grammar fix is no rewrite");
+    }
+
+    /// The recorded deterministic mock for the compact-window text: one JSON
+    /// object with per-sentence local and model hunks. Provenance is in the
+    /// file itself: hand-recorded, no live model.
+    /// Path is from this file's directory to the repository root.
+    const SENTENCE_FIXTURE: &str = include_str!("../../../../tests/fixtures/sentence-proofread-response.json");
+
+    fn hunk_suggestion(hunk: &serde_json::Value, id: &str, source: &str) -> Suggestion {
+        let category = match hunk["category"].as_str().unwrap_or("error") {
+            "style" => crate::api::SuggestionCategory::Style,
+            "expression" => crate::api::SuggestionCategory::Expression,
+            _ => crate::api::SuggestionCategory::Error,
+        };
+        Suggestion {
+            id: format!("{source}-{id}"),
+            source: source.into(),
+            category,
+            start: hunk["start"].as_u64().expect("hunk start") as usize,
+            end: hunk["end"].as_u64().expect("hunk end") as usize,
+            original: hunk["original"].as_str().expect("hunk original").into(),
+            replacement: hunk["replacement"].as_str().expect("hunk replacement").into(),
+            reason: hunk["reason"].as_str().unwrap_or("").into(),
+            meaning_change: hunk["meaningChange"].as_bool().unwrap_or(false),
+            meaning: None,
+            ipa: None,
+        }
+    }
+
+    #[test]
+    fn the_recorded_fixture_corrects_three_sentences_through_local_then_model() {
+        let fixture: serde_json::Value = serde_json::from_str(SENTENCE_FIXTURE).expect("fixture parses");
+        let text = fixture["text"].as_str().expect("fixture text");
+        let sentences = fixture["sentences"].as_array().expect("fixture sentences");
+        assert_eq!(sentences.len(), 3, "three wrong sentences");
+        // Exact ranges: every hunk slices its original out of the text, and
+        // every fix lands inside the corrected text.
+        let mut local_all = Vec::new();
+        let mut model_all = Vec::new();
+        for (nth, entry) in sentences.iter().enumerate() {
+            let sentence = entry["sentence"].as_str().expect("sentence text");
+            let start = entry["start"].as_u64().expect("sentence start") as usize;
+            let end = entry["end"].as_u64().expect("sentence end") as usize;
+            assert_eq!(&text[start..end], sentence, "sentence {nth} sits at its range");
+            for (path, target) in [("local", &mut local_all), ("model", &mut model_all)] {
+                for (fix, hunk) in entry[path].as_array().expect("hunks").iter().enumerate() {
+                    let suggestion = hunk_suggestion(hunk, &format!("{nth}-{fix}"), path);
+                    let units: Vec<u16> = text.encode_utf16().collect();
+                    assert_eq!(
+                        String::from_utf16_lossy(&units[suggestion.start..suggestion.end]),
+                        suggestion.original,
+                        "{path} hunk {fix} of sentence {nth} slices its original"
+                    );
+                    target.push(suggestion);
+                }
+            }
+        }
+        // The local pass alone: one group per sentence, local-only tabs.
+        let local_groups = sentence_groups(text, &local_all, |_| false);
+        assert_eq!(local_groups.len(), 3, "local finds all three sentences");
+        // The model answer merges atomically: overlapped local fixes leave
+        // with the model rewrite, nothing flickers, three rows stay three.
+        let merged = merge_model_answer(&local_all, &model_all);
+        let groups = sentence_groups(text, &merged, |_| false);
+        assert_eq!(groups.len(), 3, "the merged answer is still one row per sentence");
+        let corrected = [
+            "She went to work yesterday and bought an apple.",
+            "I want to explain the situation to you.",
+            "There are many reasons why we should have left earlier.",
+        ];
+        for (nth, group) in groups.iter().enumerate() {
+            assert_eq!(group.corrected, corrected[nth], "sentence {nth} reads corrected");
+        }
+        // A late local answer for the same text never restores the replaced
+        // local fix: model results win.
+        let relocal = merge_model_answer(&local_all, &model_all);
+        let regrouped = sentence_groups(text, &relocal, |_| false);
+        assert_eq!(regrouped.len(), 3);
+        for (nth, group) in regrouped.iter().enumerate() {
+            assert_eq!(group.corrected, corrected[nth], "no `goes` comes back over `went`");
+            assert!(
+                !group.corrected.contains("goes"),
+                "the wrong local fix stays replaced"
+            );
+        }
+        // Meaning change aggregates per group.
+        assert!(!groups.iter().any(|group| group_meaning_change(&merged, group)));
     }
 
     #[test]

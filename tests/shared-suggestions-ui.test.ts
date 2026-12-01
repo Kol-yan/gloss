@@ -8,7 +8,7 @@ import {
   renderSuggestionLine,
   shorten,
 } from "@/shared/suggestions/ui/card";
-import { COMPACT_CSS, renderCompact } from "@/shared/suggestions/ui/compact";
+import { COMPACT_CSS, compactIndexFor, renderCompact } from "@/shared/suggestions/ui/compact";
 import { LIST_CSS, LIST_TABS, listTabCounts, renderList } from "@/shared/suggestions/ui/list";
 import {
   badgeAccessibleName,
@@ -328,6 +328,99 @@ describe("shared suggestions ui", () => {
       .split("\n")
       .filter((line) => line.trim() && !desktopCss.includes(line));
     expect(missing).toEqual([]);
+  });
+
+  it("keeps the local sentence row with a quiet Checking state while the model answers", () => {
+    const line = renderSentenceLine(
+      {
+        sentenceCorrected: "She went to work yesterday.",
+        sentenceParts: [
+          { kind: "same", text: "She " },
+          { kind: "removed", text: "go" },
+          { kind: "inserted", text: "went" },
+          { kind: "same", text: " to work yesterday." },
+        ],
+        checking: true,
+      },
+      { apply: () => undefined, dismiss: () => undefined },
+    ) as unknown as El;
+    // The stable local row stays: the fix button is still the single primary.
+    expect(line.queryAll(".sl-sentfix").length).toBe(1);
+    const status = line.queryAll(".sl-checking");
+    expect(status.length).toBe(1);
+    expect(status[0].textContent).toBe("Checking…");
+    expect(status[0].getAttribute("role")).toBe("status");
+    // 12px quiet text meets AA on paper: the secondary slate, not pale gray.
+    expect(CARD_CSS).toContain(".sl-checking");
+    expect(CARD_CSS).toContain("#51656e");
+  });
+
+  it("names the model rewrite on its own line and warns once for a mixed row", () => {
+    const line = renderSentenceLine(
+      {
+        sentenceCorrected: "There are numerous reasons.",
+        sentenceParts: [{ kind: "same", text: "There are numerous reasons." }],
+        includesModelRewrite: true,
+        meaningChange: true,
+      },
+      { apply: () => undefined, dismiss: () => undefined },
+    ) as unknown as El;
+    const rewrite = line.queryAll(".sl-rewrite");
+    expect(rewrite.length).toBe(1);
+    expect(rewrite[0].textContent).toBe("Includes a model rewrite");
+    const warn = line.queryAll(".sl-warn");
+    expect(warn.length).toBe(1);
+    expect(warn[0].textContent).toContain("may change what you mean");
+  });
+
+  it("shows no rewrite line for a plain model grammar fix", () => {
+    const line = renderSentenceLine(
+      {
+        sentenceCorrected: "She went to work yesterday.",
+        sentenceParts: [{ kind: "same", text: "She went to work yesterday." }],
+        includesModelRewrite: false,
+      },
+      { apply: () => undefined, dismiss: () => undefined },
+    ) as unknown as El;
+    expect(line.textContent).not.toContain("Includes a model rewrite");
+    expect(line.queryAll(".sl-rewrite").length).toBe(0);
+  });
+
+  it("renders no rewrite label and no warning for a plain local sentence", () => {
+    const line = renderSentenceLine(
+      { sentenceCorrected: "She went to work.", sentenceParts: [{ kind: "same", text: "She went to work." }] },
+      { apply: () => undefined },
+    ) as unknown as El;
+    expect(line.textContent).not.toContain("Includes a model rewrite");
+    expect(line.queryAll(".sl-warn").length).toBe(0);
+    expect(line.queryAll(".sl-checking").length).toBe(0);
+  });
+
+  it("keeps one primary Accept and hides Show more with no rows", () => {
+    const root = new El("div") as unknown as Element;
+    renderCompact(root, { items: [], index: 0 }, {});
+    const box = root as unknown as El;
+    expect(box.queryAll(".empty")[0].textContent).toBe("No suggestions.");
+    expect(box.textContent).not.toContain("Show more");
+    const filled = new El("div") as unknown as Element;
+    renderCompact(filled, { items: [{ id: "sentence-0" }], index: 0 }, {});
+    const filledBox = filled as unknown as El;
+    expect(filledBox.textContent).toContain("Show more");
+    // One primary Accept: Dismiss reads as a text link, not a second button.
+    const accept = filledBox.queryAll("button").filter((node) => node.textContent === "Accept");
+    const dismiss = filledBox.queryAll("button").filter((node) => node.textContent === "Dismiss");
+    expect(accept.length).toBe(1);
+    expect(dismiss.length).toBe(1);
+    expect(accept[0].classNames()).toContain("caccept");
+    expect(dismiss[0].classNames()).not.toContain("caccept");
+  });
+
+  it("keeps the selected sentence identity across model updates", () => {
+    const ids = [{ id: "sentence-0" }, { id: "sentence-44" }, { id: "sentence-64" }];
+    expect(compactIndexFor(ids, "sentence-44", 0)).toBe(1);
+    expect(compactIndexFor([{ id: "sentence-0" }, { id: "sentence-64" }], "sentence-44", 1)).toBe(1);
+    expect(compactIndexFor(ids, null, 9)).toBe(2);
+    expect(compactIndexFor([], "sentence-0", 0)).toBe(0);
   });
 
   it("uses one badge, header and tab total for the compact sentence fixture", () => {

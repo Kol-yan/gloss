@@ -8,7 +8,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager};
 
-use crate::api::{OwnWord, ProgramKind, Suggestion, SuggestionCategory, WritingEvent, WritingEventKind};
+use crate::api::{
+    OwnWord, ProgramKind, Suggestion, SuggestionCategory, WritingEvent, WritingEventKind,
+    WritingEventsResponse,
+};
 use crate::state::{self, AppState, lock};
 
 pub const PASTE_THRESHOLD_UTF16: usize = 12;
@@ -200,16 +203,44 @@ fn send_events(app: &AppHandle, events: Vec<WritingEvent>) {
         let Some(session) = tauri::async_runtime::block_on(state::working_session(&state)) else {
             return;
         };
-        let mut delivered = false;
-        for batch in events.chunks(MAX_EVENTS_PER_REQUEST) {
-            if tauri::async_runtime::block_on(state.client.record_writing_events(&session, batch)).is_ok() {
-                delivered = true;
-            }
-        }
-        if delivered {
-            crate::daily_words::request_refresh(&app);
-        }
+        let today = crate::daily_words::utc_today();
+        deliver_and_refresh(
+            &events,
+            &today,
+            |batch| tauri::async_runtime::block_on(state.client.record_writing_events(&session, batch)).ok(),
+            || crate::daily_words::request_refresh(&app),
+        );
     });
+}
+
+/// Sends batches and reports whether any successful answer recorded an
+/// independent use. A failed batch refreshes nothing; the next successful
+/// independent event or the day timer will ask again.
+fn deliver_events<F>(events: &[WritingEvent], today: &str, mut deliver: F) -> bool
+where
+    F: FnMut(&[WritingEvent]) -> Option<WritingEventsResponse>,
+{
+    let mut counted = false;
+    for batch in events.chunks(MAX_EVENTS_PER_REQUEST) {
+        if let Some(response) = deliver(batch) {
+            counted |= response.counted_independent_use_on(today);
+        }
+    }
+    counted
+}
+
+/// Delivery plus the one side effect that depends on it. The refresh closure
+/// is injected so tests can count calls without an app handle.
+fn deliver_and_refresh<F, R>(events: &[WritingEvent], today: &str, deliver: F, refresh: R) -> bool
+where
+    F: FnMut(&[WritingEvent]) -> Option<WritingEventsResponse>,
+    R: FnOnce(),
+{
+    let counted = deliver_events(events, today, deliver);
+    if counted {
+        refresh();
+    }
+    counted
 }
 
 fn program_kind(name: &str) -> ProgramKind {
@@ -727,6 +758,35 @@ fn utc_day_from_epoch_days(days: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::RecordedWritingEvent;
+
+    fn record_response_on(day: &str, kinds: &[WritingEventKind]) -> WritingEventsResponse {
+        WritingEventsResponse {
+            recorded: kinds
+                .iter()
+                .enumerate()
+                .map(|(index, kind)| RecordedWritingEvent {
+                    word_id: format!("word-{index}"),
+                    kind: *kind,
+                    day: day.into(),
+                })
+                .collect(),
+        }
+    }
+
+    fn record_response(kinds: &[WritingEventKind]) -> WritingEventsResponse {
+        record_response_on("2026-11-19", kinds)
+    }
+
+    fn writing_event(index: usize) -> WritingEvent {
+        WritingEvent {
+            word_id: format!("word-{index}"),
+            kind: WritingEventKind::IndependentWriting,
+            day: "2026-11-19".into(),
+            occurred_at: "2026-11-19T08:00:00.123Z".into(),
+            program_kind: ProgramKind::Documents,
+        }
+    }
 
     fn own_word(id: &str, text: &str) -> OwnWord {
         OwnWord { id: id.to_owned(), text: text.to_owned() }
@@ -928,6 +988,70 @@ mod tests {
         assert!(!capabilities.contains("keyboard"));
         assert!(!plist.contains("inputmonitoring"));
         assert!(!plist.contains("keyboard"));
+    }
+
+    #[test]
+    fn word_refresh_waits_for_a_successful_today_independent_recording() {
+        const TODAY: &str = "2026-11-19";
+        let events: Vec<_> = (0..=MAX_EVENTS_PER_REQUEST).map(writing_event).collect();
+
+        let mut calls = 0;
+        assert!(!deliver_events(&events, TODAY, |_| {
+            calls += 1;
+            None
+        }));
+        assert_eq!(calls, 2, "failed batches never ask for a word refresh");
+
+        assert!(!deliver_events(&events, TODAY, |_| Some(record_response(&[]))));
+        assert!(!deliver_events(&events, TODAY, |_| Some(record_response(&[WritingEventKind::AssistedUse]))));
+        assert!(!deliver_events(&events, TODAY, |_| Some(record_response(&[WritingEventKind::OwnWordWrong]))));
+        assert!(
+            !deliver_events(&events, TODAY, |_| {
+                Some(record_response_on("2026-11-18", &[WritingEventKind::IndependentWriting]))
+            }),
+            "an old-day echo cannot change today's words"
+        );
+
+        // A counted independent word today in any batch is enough to refresh
+        // once, while an assisted-only batch before it does not.
+        let mut calls = 0;
+        let counted = deliver_events(&events, TODAY, |batch| {
+            calls += 1;
+            let kind = if calls == 2 { WritingEventKind::IndependentWriting } else { WritingEventKind::AssistedUse };
+            assert!(!batch.is_empty());
+            Some(record_response(&[kind]))
+        });
+        assert!(counted);
+        assert_eq!(calls, 2);
+
+        // The refresh side effect runs once, and only for an independent word
+        // recorded today: failed, empty, assisted-only and old-day deliveries
+        // ask for nothing.
+        let mut refreshes = 0;
+        assert!(!deliver_and_refresh(&events, TODAY, |_| None, || refreshes += 1));
+        assert!(!deliver_and_refresh(&events, TODAY, |_| Some(record_response(&[])), || refreshes += 1));
+        assert!(!deliver_and_refresh(
+            &events,
+            TODAY,
+            |_| Some(record_response(&[WritingEventKind::AssistedUse])),
+            || refreshes += 1,
+        ));
+        assert!(!deliver_and_refresh(
+            &events,
+            TODAY,
+            |_| Some(record_response_on("2026-11-18", &[WritingEventKind::IndependentWriting])),
+            || refreshes += 1,
+        ));
+        assert_eq!(refreshes, 0);
+        assert!(deliver_and_refresh(
+            &events,
+            TODAY,
+            |_| Some(record_response(&[WritingEventKind::IndependentWriting])),
+            || refreshes += 1,
+        ));
+        assert_eq!(refreshes, 1);
+
+        assert!(!deliver_events(&[], TODAY, |_| panic!("an empty event list is never sent")));
     }
 
     #[test]

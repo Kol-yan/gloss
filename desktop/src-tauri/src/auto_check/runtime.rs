@@ -52,9 +52,8 @@ enum Event {
     /// The model answered for changed sentences (never the whole document).
     ModelAnswer {
         token: u64,
-        /// Raw field text the request was about; stale answers are dropped.
-        text: String,
-        suggestions: Vec<Suggestion>,
+        /// Cache generation captured before the request left.
+        generation: u64,
     },
     /// The pointer moved (AppKit screen points, origin bottom-left).
     MouseMoved { x: f64, y: f64 },
@@ -68,6 +67,17 @@ enum Event {
     Stop,
 }
 
+impl Event {
+    /// Whether handling this event may observe or read the frontmost surface.
+    /// Pointer motion and scrolling read nothing themselves: the pointer only
+    /// hit-tests an already drawn layout, and a scroll only moves lines that
+    /// were already gated. Anything they show (badge, card, underlines) is
+    /// gated where it is drawn, so an idle pointer never asks the gate.
+    fn needs_privacy_check(&self) -> bool {
+        !matches!(self, Event::MouseMoved { .. } | Event::Scrolled)
+    }
+}
+
 static SENDER: Mutex<Option<Sender<Event>>> = Mutex::new(None);
 static WATCHER: Mutex<Option<Watcher>> = Mutex::new(None);
 /// Keeps the field's element so the panel can apply its fixes later.
@@ -79,7 +89,6 @@ static LEVELS: LazyLock<Mutex<LevelStore>> = LazyLock::new(|| Mutex::new(LevelSt
 /// When changed sentences last went to the model, per field; fed on every
 /// keystroke, read after each local check answered.
 static MODEL: LazyLock<Mutex<ModelSchedule>> = LazyLock::new(|| Mutex::new(ModelSchedule::default()));
-
 thread_local! {
     // Main thread only: the AppKit subscriptions of the running reader.
     static SUBSCRIPTIONS: RefCell<Option<events::Subscriptions>> = const { RefCell::new(None) };
@@ -125,7 +134,12 @@ fn caret_zone(line: Rect, visible: Option<Rect>) -> Option<Rect> {
 /// One suggestion as the shared card renderer reads it; with its sentence
 /// the renderer draws the "Correct the sentence" layout (label, the marked
 /// sentence as the accept button, Dismiss, See more).
-fn suggestion_json(suggestion: &Suggestion, group: Option<&SentenceGroup>) -> serde_json::Value {
+fn suggestion_json(
+    suggestions: &[Suggestion],
+    suggestion: &Suggestion,
+    group: Option<&SentenceGroup>,
+    checking: bool,
+) -> serde_json::Value {
     let mut model = serde_json::json!({
         "id": suggestion.id,
         "original": suggestion.original,
@@ -134,8 +148,20 @@ fn suggestion_json(suggestion: &Suggestion, group: Option<&SentenceGroup>) -> se
         "source": suggestion.source,
         "category": format!("{:?}", suggestion.category).to_lowercase(),
         "meaningChange": suggestion.meaning_change,
+        // True while the model answer for this sentence is still on its way;
+        // the row shows a quiet Checking state instead of a partial fix.
+        "checking": checking,
+        "includesModelRewrite": false,
     });
     if let Some(group) = group {
+        let rewrite = super::cardview::group_is_rewrite(suggestions, group);
+        // A sentence with a model answer is ready even while other sentences
+        // in the same field are still being checked.
+        model["checking"] = serde_json::Value::Bool(checking && group_tab(suggestions, group) != "ai");
+        let meaning = super::cardview::group_meaning_change(suggestions, group);
+        model["includesModelRewrite"] = serde_json::Value::Bool(rewrite);
+        // A mixed grammar+style sentence flags the whole row once.
+        model["meaningChange"] = serde_json::Value::Bool(suggestion.meaning_change || meaning);
         model["sentenceGroup"] = serde_json::json!({ "start": group.start, "end": group.end, "fixes": group.fixes });
         model["sentenceParts"] = group
             .parts
@@ -148,8 +174,17 @@ fn suggestion_json(suggestion: &Suggestion, group: Option<&SentenceGroup>) -> se
 }
 
 /// JSON view model the card webview renders (`card-view` event).
-fn card_json(suggestion: &Suggestion, token: u64, group: Option<&SentenceGroup>) -> String {
-    serde_json::json!({ "token": token, "suggestion": suggestion_json(suggestion, group) }).to_string()
+/// `checking` is true while the model answer for this sentence is still on
+/// its way; the card shows a quiet Checking state over the local fix.
+fn card_json(
+    suggestions: &[Suggestion],
+    suggestion: &Suggestion,
+    token: u64,
+    group: Option<&SentenceGroup>,
+    checking: bool,
+) -> String {
+    serde_json::json!({ "token": token, "suggestion": suggestion_json(suggestions, suggestion, group, checking) })
+        .to_string()
 }
 
 /// JSON view model the compact window renders (`compact-view` event): one
@@ -168,12 +203,13 @@ fn compact_json(
     index: usize,
     token: u64,
     failed: Option<&str>,
+    model_pending: bool,
 ) -> String {
     let items: Vec<serde_json::Value> = groups
         .iter()
         .filter_map(|group| {
             let first = *group.fixes.first()?;
-            let mut item = suggestion_json(&suggestions[first], Some(group));
+            let mut item = suggestion_json(suggestions, &suggestions[first], Some(group), model_pending);
             item["id"] = serde_json::Value::String(format!("sentence-{}", group.start));
             item["token"] = serde_json::json!(first);
             Some(item)
@@ -183,7 +219,7 @@ fn compact_json(
         .iter()
         .filter_map(|group| {
             let first = *group.fixes.first()?;
-            let mut row = suggestion_json(&suggestions[first], Some(group));
+            let mut row = suggestion_json(suggestions, &suggestions[first], Some(group), model_pending);
             row["id"] = serde_json::Value::String(format!("sentence-{}", group.start));
             row["token"] = serde_json::json!(first);
             row["tab"] = serde_json::Value::String(group_tab(suggestions, group).to_owned());
@@ -330,6 +366,56 @@ impl PrivacyRetry {
     }
 }
 
+/// The privacy verdict of the event currently being handled. It is reset at
+/// the start of every dispatch and never carried to the next event, so a lock
+/// or a focus change can never reuse a stale "allowed". Within one event,
+/// every reader-level guard shares the verdict, so one event checks the gate
+/// at most once.
+#[derive(Debug, Default)]
+struct EventVerdict {
+    verdict: Option<bool>,
+}
+
+impl EventVerdict {
+    fn reset(&mut self) {
+        self.verdict = None;
+    }
+
+    /// Ask the gate once, then reuse its answer for the rest of the event.
+    fn allowed(&mut self, probe: impl FnOnce() -> bool) -> bool {
+        match self.verdict {
+            Some(allowed) => allowed,
+            None => {
+                let allowed = probe();
+                self.verdict = Some(allowed);
+                allowed
+            }
+        }
+    }
+}
+
+/// Whether the guard before handling this event must ask the privacy gate.
+/// Security transitions and Stop never do (the transition path clears and
+/// only re-reads after an unlock); pointer motion and scrolling read nothing.
+fn handle_needs_gate(event: &Event) -> bool {
+    !matches!(event, Event::SecurityTransition { .. } | Event::Stop) && event.needs_privacy_check()
+}
+
+/// Whether the timer guard after handling an event must ask the gate: only
+/// when some deadline is actually due. The reader loop calls `run_due` after
+/// every event, so this is what keeps an idle pointer event free.
+fn due_needs_gate(now: Instant, deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|at| at <= now)
+}
+
+/// One reader-loop turn: the event guard followed by the timer guard. The
+/// production loop makes the same two decisions in `handle` and `run_due`;
+/// tests drive this to count probes over a stream of events.
+#[cfg(test)]
+fn turn_needs_gate(event: &Event, now: Instant, deadline: Option<Instant>) -> bool {
+    handle_needs_gate(event) || due_needs_gate(now, deadline)
+}
+
 struct Reader {
     app: AppHandle,
     sender: Sender<Event>,
@@ -354,6 +440,8 @@ struct Reader {
     compact_open: bool,
     /// Metadata-only recheck armed while a security surface is frontmost.
     privacy_retry: PrivacyRetry,
+    /// One privacy verdict per reader-loop turn (event guard plus timer guard).
+    verdict: EventVerdict,
 }
 
 impl Reader {
@@ -377,6 +465,7 @@ impl Reader {
             dismissals: Dismissals::default(),
             compact_open: false,
             privacy_retry: PrivacyRetry::default(),
+            verdict: EventVerdict::default(),
         }
     }
 
@@ -397,6 +486,11 @@ impl Reader {
                     Err(_) => break,
                 },
             };
+            // One privacy verdict per loop turn: the event guard and the timer
+            // guard share it, so a turn with a due timer probes at most once.
+            // Timeout-only turns reset too, so the retry path never reuses an
+            // old verdict. Nested platform read/show guards stay independent.
+            self.verdict.reset();
             match event {
                 Some(Event::Stop) => break,
                 Some(event) => self.handle(event),
@@ -408,16 +502,26 @@ impl Reader {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at(), self.privacy_retry.due_at()]
+        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at(), self.privacy_retry.due_at(), lock(&MODEL).due_at()]
             .into_iter()
             .flatten()
             .min()
     }
 
+    /// The privacy verdict for this event: asked at most once and shared by
+    /// every guard in the same dispatch. Nested content reads still consult
+    /// the platform gate again where they actually read or draw.
+    fn text_access_allowed(&mut self) -> bool {
+        let app = self.app.clone();
+        self.verdict.allowed(|| {
+            app.try_state::<AppState>().is_some_and(|state| state.platform.text_access_allowed())
+        })
+    }
+
     /// True when the frontmost surface may not be observed or read: a lock
     /// screen, a system security prompt, or an unconfirmed app.
-    fn reading_is_blocked(&self) -> bool {
-        self.app.try_state::<AppState>().is_none_or(|state| !state.platform.text_access_allowed())
+    fn reading_is_blocked(&mut self) -> bool {
+        !self.text_access_allowed()
     }
 
     /// A lock or a system security surface appeared: everything drawn and
@@ -440,20 +544,19 @@ impl Reader {
         self.suggestions.clear();
         self.layout = Layout::default();
         self.cards = CardView::default();
-        *lock(&MODEL) = ModelSchedule::default();
+        lock(&MODEL).clear();
         with_watcher(|watcher| *watcher = Watcher::default());
         self.privacy_retry.blocked(Instant::now());
     }
 
     fn handle(&mut self, event: Event) {
         let now = Instant::now();
-        match &event {
-            Event::SecurityTransition { .. } | Event::Stop => {}
-            _ if self.reading_is_blocked() => {
-                self.security_clear();
-                return;
-            }
-            _ => {}
+        // Pointer and wheel events skip this guard: they read nothing and
+        // their show paths gate themselves, so an idle mouse move costs no
+        // privacy check.
+        if handle_needs_gate(&event) && self.reading_is_blocked() {
+            self.security_clear();
+            return;
         }
         match event {
             Event::SecurityTransition { locked } => self.security_transition(locked),
@@ -485,7 +588,7 @@ impl Reader {
                 }
             }
             Event::Answer { token, text, suggestions } => self.answered(token, &text, suggestions),
-            Event::ModelAnswer { token, text, suggestions } => self.model_answered(token, &text, suggestions),
+            Event::ModelAnswer { token, generation } => self.model_answered(token, generation),
             Event::MouseMoved { x, y } => self.pointer_moved(x, y),
             Event::CardIntent(intent) => self.card_intent(intent),
             #[cfg(debug_assertions)]
@@ -494,6 +597,13 @@ impl Reader {
     }
 
     fn run_due(&mut self, now: Instant) {
+        // Nothing due means nothing to draw or measure, so no privacy verdict
+        // is asked. This is what keeps an idle pointer event free: the loop
+        // calls run_due after every event, but with no timer due it returns
+        // here before touching the gate.
+        if !due_needs_gate(now, self.next_deadline()) {
+            return;
+        }
         // A security transition switches the reader off until the surface is
         // allowed again; no timer may draw or measure in between.
         if self.reading_is_blocked() {
@@ -516,6 +626,27 @@ impl Reader {
         {
             self.run_action(action);
         }
+        // The model pause is a real deadline in the event loop: once the
+        // local check already answered for the current text, changed
+        // sentences go to the same AI proofread the panel uses even when no
+        // further local answer arrives. Cached hunks for the current text
+        // apply without any re-send.
+        if lock(&MODEL).due(now) {
+            let current = with_watcher(|watcher| {
+                watcher
+                    .field
+                    .as_ref()
+                    .filter(|field| field.checked.as_deref() == Some(field.value.as_str()))
+                    .map(|field| (field.token, field.value.clone()))
+            });
+            // Never hold the MODEL guard across `run_action`: the temporary
+            // would live for the whole `if let` body and deadlock.
+            let due_request = current
+                .and_then(|(token, raw)| lock(&MODEL).after_local_check(token, &raw, now).map(|sentences| (token, sentences)));
+            if let Some((token, sentences)) = due_request {
+                self.run_action(Action::CheckModel { token, sentences });
+            }
+        }
         let actions = self.lines.tick(now);
         self.apply(actions);
         if self.second_probe.as_ref().is_some_and(|pending| now >= pending.at) {
@@ -533,7 +664,7 @@ impl Reader {
         }
         // Never observe, probe or read a lock screen or a system security
         // prompt; unknown frontmost apps fail closed too.
-        if !state.platform.text_access_allowed() {
+        if !self.text_access_allowed() {
             self.security_clear();
             return;
         }
@@ -683,11 +814,11 @@ impl Reader {
     }
 
     fn take_field(&mut self, field: TextField, app_name: &str) {
-        let Some(state) = self.app.try_state::<AppState>() else { return };
-        if !state.platform.text_access_allowed() {
+        if !self.text_access_allowed() {
             self.security_clear();
             return;
         }
+        let Some(state) = self.app.try_state::<AppState>() else { return };
         let now = Instant::now();
         let same_field = self.field.as_ref().is_some_and(|current| current.token == field.token);
         let previous = with_watcher(|watcher| {
@@ -704,9 +835,25 @@ impl Reader {
         }
         let actions = with_watcher(|watcher| update_focus(watcher, Some((field.value.clone(), field.token)), now));
         // Every keystroke restarts the model pause; the schedule answers
-        // after the local check for the same text completes.
-        if self.field.as_ref().is_some_and(|current| current.token == field.token && current.value != field.value) {
+        // after the local check for the same text completes. A fresh focus
+        // on a nonempty field arms the model too, so the first text never
+        // waits for a keystroke that never comes.
+        if !same_field && let Some(previous) = self.field.as_ref() {
+            lock(&MODEL).forget(previous.token);
+        }
+        let model_arm = if !same_field {
+            !field.value.trim().is_empty() && field.value.chars().count() <= MAX_CHARS
+        } else {
+            self.field.as_ref().is_some_and(|current| current.token == field.token && current.value != field.value)
+        };
+        let checkable = !field.value.trim().is_empty() && field.value.chars().count() <= MAX_CHARS;
+        if model_arm && checkable {
             lock(&MODEL).typed(field.token, &field.value, now);
+        } else if model_arm {
+            // Cleared (empty, blanks only, or too long): nothing to ask the
+            // model, so drop the pending wait instead of leaving an expired
+            // deadline that spins the loop.
+            lock(&MODEL).forget(field.token);
         }
         // A slice that moved with scrolling is not an edit by the learner.
         if let Some(previous) = previous.filter(|previous| previous != &field.value)
@@ -719,14 +866,14 @@ impl Reader {
         let line_actions = if !same_field {
             self.marks.clear();
             self.suggestions.clear();
-            self.layout = Layout::default();
+                self.layout = Layout::default();
             self.frame_key = None;
             self.close_card_state();
             self.lines.focused()
         } else if text_changed {
             self.marks.clear();
             self.suggestions.clear();
-            self.layout = Layout::default();
+                self.layout = Layout::default();
             { let fx = self.hover.typed(); self.apply_hover(&fx); }
             self.close_card_state();
             self.lines.typed()
@@ -772,7 +919,10 @@ impl Reader {
         }
         let groups = self.sentence_groups();
         let group = groups.iter().find(|group| group.fixes.contains(&index));
-        let view = card_json(&suggestion, token, group);
+        let field_token = self.field.as_ref().map(|field| field.token).unwrap_or(0);
+        let checking = lock(&MODEL).pending_for(field_token)
+            && group.is_none_or(|group| !super::cardview::group_is_rewrite(&self.suggestions, group));
+        let view = card_json(&self.suggestions, &suggestion, token, group, checking);
         let highlight = group.and_then(|group| self.sentence_overlay(group));
         let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
         let app = self.app.clone();
@@ -956,11 +1106,28 @@ impl Reader {
         if !dismissed.is_empty() {
             if let Some(field) = self.field.as_ref() {
                 let text = crate::text::normalize(&field.value);
+                let units: Vec<u16> = text.encode_utf16().collect();
+                let sentence_of = |start: usize| {
+                    ModelSchedule::sentence_text_at(&text, start).or_else(|| {
+                        // Fallback: slice the normalized text directly.
+                        let end = units.len();
+                        (start <= end)
+                            .then(|| String::from_utf16_lossy(&units[start..end]))
+                            .map(|slice| slice.trim().to_owned())
+                            .filter(|slice| !slice.is_empty())
+                    })
+                };
+                let token = field.token;
                 for suggestion in &dismissed {
                     for effect in self.cards.dismissed(&suggestion.id) {
                         let _ = effect;
                     }
                     self.dismissals.dismiss(&text, suggestion);
+                    // Text-keyed: a model answer landing later carries new
+                    // ids, so only the sentence text suppresses it.
+                    if let Some(sentence) = sentence_of(suggestion.start) {
+                        lock(&MODEL).dismiss_sentence(token, &sentence);
+                    }
                 }
             } else {
                 for suggestion in &dismissed {
@@ -1046,7 +1213,8 @@ impl Reader {
     fn refresh_compact(&mut self, failed: Option<String>) {
         let groups = self.sentence_groups();
         let token = self.field.as_ref().map(|field| field.token).unwrap_or(0);
-        let view = compact_json(&self.suggestions, &groups, 0, token, failed.as_deref());
+        let model_pending = lock(&MODEL).pending_for(self.field.as_ref().map(|field| field.token).unwrap_or(0));
+        let view = compact_json(&self.suggestions, &groups, 0, token, failed.as_deref(), model_pending);
         let _ = self.app.emit_to("panel", "compact-view", view);
     }
 
@@ -1086,7 +1254,8 @@ impl Reader {
             let _ = effect;
         }
         let token = self.field.as_ref().map(|field| field.token).unwrap_or(0);
-        let view = compact_json(&self.suggestions, &groups, 0, token, None);
+        let model_pending = lock(&MODEL).pending_for(self.field.as_ref().map(|field| field.token).unwrap_or(0));
+        let view = compact_json(&self.suggestions, &groups, 0, token, None, model_pending);
         self.compact_open = true;
         let app = self.app.clone();
         let _ = self.app.run_on_main_thread(move || {
@@ -1111,14 +1280,14 @@ impl Reader {
     }
 
     fn answered(&mut self, token: u64, text: &str, suggestions: Vec<Suggestion>) {
-        let app = self.app.clone();
-        let Some(state) = app.try_state::<AppState>() else { return };
         // A stale answer that arrives after a security transition is dropped
         // before touching the badge, the lines or the card.
-        if !state.platform.text_access_allowed() {
+        if !self.text_access_allowed() {
             self.security_clear();
             return;
         }
+        let app = self.app.clone();
+        let Some(state) = app.try_state::<AppState>() else { return };
         if !state.settings().check_as_you_type {
             return;
         }
@@ -1136,18 +1305,27 @@ impl Reader {
         if self.field.as_ref().map(|field| field.token) != Some(token) {
             return;
         }
-        self.marks = marks_for(&raw_text, &suggestions);
-        self.suggestions = suggestions;
+        // Reapply cached sentence answers over every local response. Ranges
+        // are recomputed for the current normalized text, so edits elsewhere
+        // never restore a superseded local guess.
+        let cached = lock(&MODEL).cached_suggestions(token, &raw_text);
+        let merged = super::cardview::merge_model_answer(&suggestions, &cached);
+        self.suggestions = lock(&MODEL).filter_dismissed(token, &raw_text, merged);
+        self.marks = marks_for(&raw_text, &self.suggestions);
         let total = self.sentence_groups().len();
         let actions = with_watcher(|watcher| answer_field(watcher, token, &raw_text, total));
         for action in actions {
             self.run_action(action);
         }
         // The local check answered after the model pause: changed sentences
-        // go to the same AI proofread the panel uses.
+        // go to the same AI proofread the panel uses. The guard is dropped
+        // before `run_action` runs (see above).
         let model = lock(&MODEL).after_local_check(token, &raw_text, Instant::now());
         if let Some(sentences) = model {
             self.run_action(Action::CheckModel { token, sentences });
+        }
+        if self.compact_open {
+            self.refresh_compact(None);
         }
         let underlined = self.level() == Some(Level::A) && !self.marks.is_empty();
         let actions = self.lines.counted(underlined);
@@ -1310,110 +1488,123 @@ impl Reader {
 
     /// Sends only the changed sentences to the same AI proofread the panel
     /// uses, then merges the answers into the marks. Never the whole
-    /// document: `sentences` is already bounded by `ai_schedule`. Skipped
-    /// while the panel is open (its own path covers AI) and whenever the
-    /// text moved on meanwhile.
+    /// document: `sentences` is already bounded by `ai_schedule`. The
+    /// compact window is a panel webview itself, so no `panel_visible`
+    /// suppression: the automatic path and the compact/AI path share one
+    /// result through the scheduler cache. Skipped whenever the text moved
+    /// on meanwhile.
     fn dispatch_model_check(&self, token: u64, sentences: &[ai_schedule::Sentence]) {
         let Some(raw) = with_watcher(|watcher| {
             watcher.field.as_ref().filter(|field| field.token == token).map(|field| field.value.clone())
         }) else {
             return;
         };
-        let slices: Vec<(String, usize)> = sentences
-            .iter()
-            .filter_map(|sentence| raw.get(sentence.start..sentence.end).map(|slice| (slice.to_owned(), sentence.start)))
-            .collect();
-        if slices.is_empty() {
-            return;
-        }
+        let slices: Vec<String> = sentences.iter().map(|sentence| sentence.text.clone()).collect();
+        let generation = lock(&MODEL).generation();
         let app = self.app.clone();
         std::thread::spawn(move || {
             let Some(state) = app.try_state::<AppState>() else { return };
-            if !state.settings().check_as_you_type {
-                return;
-            }
-            if windows::panel_visible(&app) {
-                return;
-            }
-            let unchanged = with_watcher(|watcher| {
-                watcher.field.as_ref().is_some_and(|field| field.token == token && field.value == raw)
-            });
-            if !unchanged {
-                return;
-            }
-            let full_map = PositionMap::new(&raw);
-            let mut merged: Vec<Suggestion> = Vec::new();
-            for (slice, byte_start) in &slices {
-                let slice_map = PositionMap::new(slice);
-                let normalized = slice_map.normalized().to_owned();
-                if normalized.trim().is_empty() {
-                    continue;
+            for slice in &slices {
+                let current = lock(&MODEL).generation() == generation
+                    && state.settings().check_as_you_type
+                    && with_watcher(|watcher| {
+                        watcher.field.as_ref().is_some_and(|field| field.token == token && field.value == raw)
+                    });
+                if !current {
+                    break;
                 }
-                let response =
-                    match tauri::async_runtime::block_on(crate::check::proofread_with_recovery(&state, &normalized)) {
-                        Ok(response) => response,
-                        Err(error) => {
-                            log::info!("[gloss] as-you-type: model proofread unavailable ({error:?})");
-                            continue;
+                let normalized = crate::text::normalize(slice);
+                let answer = match tauri::async_runtime::block_on(
+                    crate::check::proofread_with_recovery(&state, &normalized),
+                ) {
+                    Ok(response) => ai_schedule::CachedAnswer::Ready(response.suggestions.into_iter().map(|suggestion| {
+                        ai_schedule::CachedHunk {
+                            start: suggestion.start,
+                            end: suggestion.end,
+                            original: suggestion.original,
+                            replacement: suggestion.replacement,
+                            reason: suggestion.reason,
+                            category: format!("{:?}", suggestion.category).to_lowercase(),
+                            meaning_change: suggestion.meaning_change,
                         }
-                    };
-                let raw_base = raw.get(..*byte_start).map(crate::text::utf16_len).unwrap_or(0);
-                let Some(norm_base) = full_map.to_normalized(raw_base) else { continue };
-                for mut suggestion in response.suggestions {
-                    let (raw_start, raw_end) = match slice_map.raw_range(suggestion.start, suggestion.end) {
-                        Some(range) => range,
-                        None => continue,
-                    };
-                    let (norm_start, norm_end) = match (
-                        full_map.to_normalized(raw_base + raw_start),
-                        full_map.to_normalized(raw_base + raw_end),
-                    ) {
-                        (Some(start), Some(end)) if start >= norm_base && end >= start => (start, end),
-                        _ => continue,
-                    };
-                    suggestion.start = norm_start;
-                    suggestion.end = norm_end;
-                    merged.push(suggestion);
+                    }).collect()),
+                    Err(_) => {
+                        log::info!("[gloss] as-you-type: model proofread unavailable");
+                        ai_schedule::CachedAnswer::Unavailable
+                    }
+                };
+                // Check and mutation share one guard: a privacy clear between
+                // the HTTP response and this write cannot revive old data.
+                if !lock(&MODEL).finish(generation, token, slice, answer) {
+                    return;
                 }
+                send(Event::ModelAnswer { token, generation });
             }
-            if merged.is_empty() {
-                return;
+            let fresh = {
+                let mut model = lock(&MODEL);
+                if model.generation() != generation {
+                    false
+                } else {
+                    model.mark_landed(token, &slices);
+                    true
+                }
+            };
+            if fresh {
+                // Includes empty/error outcomes and text edited elsewhere:
+                // the reader rebases only exact cached sentence matches.
+                send(Event::ModelAnswer { token, generation });
             }
-            send(Event::ModelAnswer { token, text: raw.clone(), suggestions: merged });
         });
     }
 
-    /// Merges model suggestions into the current marks: new ids are added,
-    /// the actionable-sentence count changes, and the card can show them.
-    /// Stale answers for older text are dropped, like local ones.
-    fn model_answered(&mut self, token: u64, raw: &str, suggestions: Vec<Suggestion>) {
+    /// Every surface reads the same cached sentence results. A response for
+    /// an older document can still update an unchanged sentence, while a
+    /// changed sentence and a cleared generation cannot receive its edits.
+    fn model_answered(&mut self, token: u64, generation: u64) {
         if self.reading_is_blocked() {
             self.security_clear();
             return;
         }
-        let current = with_watcher(|watcher| {
-            watcher.field.as_ref().is_some_and(|field| field.token == token && field.value == raw)
-        });
-        if !current || self.field.as_ref().map(|field| field.token) != Some(token) {
+        let Some(raw) = with_watcher(|watcher| {
+            watcher.field.as_ref().filter(|field| field.token == token).map(|field| field.value.clone())
+        }) else { return };
+        if self.field.as_ref().map(|field| field.token) != Some(token) {
             return;
         }
-        let mut merged = std::mem::take(&mut self.suggestions);
-        for suggestion in suggestions {
-            if !merged.iter().any(|known| known.id == suggestion.id) {
-                merged.push(suggestion);
+        let cached = {
+            let mut model = lock(&MODEL);
+            if model.generation() != generation {
+                return;
             }
-        }
-        merged.sort_by_key(|suggestion| (suggestion.start, suggestion.end));
-        self.suggestions = merged;
-        self.marks = marks_for(raw, &self.suggestions);
+            model.resume_pending(token, &raw, Instant::now());
+            model.cached_suggestions(token, &raw)
+        };
+        let open_sentence = self.cards.open_token().and_then(|open| {
+            self.sentence_groups().into_iter()
+                .find(|group| group.fixes.contains(&(open as usize)))
+                .map(|group| (group.start, group.end))
+        });
+        let local = self.suggestions.iter().filter(|suggestion| suggestion.source == "local").cloned().collect::<Vec<_>>();
+        self.suggestions = super::cardview::merge_model_answer(&local, &cached);
+        self.marks = marks_for(&raw, &self.suggestions);
         let total = self.sentence_groups().len();
-        let actions = with_watcher(|watcher| answer_field(watcher, token, raw, total));
+        let actions = with_watcher(|watcher| answer_field(watcher, token, &raw, total));
         for action in actions {
             self.run_action(action);
         }
         let underlined = self.level() == Some(Level::A) && !self.marks.is_empty();
         let actions = self.lines.counted(underlined);
         self.apply(actions);
+        if let Some((start, end)) = open_sentence {
+            let groups = self.sentence_groups();
+            if let Some(group) = groups.iter().find(|group| group.start == start && group.end == end)
+                && let Some(&first) = group.fixes.first()
+            {
+                self.open_card(first as u64);
+            } else {
+                self.close_card();
+            }
+        }
         if self.compact_open {
             self.refresh_compact(None);
         }
@@ -1441,12 +1632,12 @@ impl Reader {
     /// field of the app in front is read: a stale retained field must not
     /// make a password field or a new app look like the previous target.
     fn check_locally(&mut self) {
-        let app = self.app.clone();
-        let Some(state) = app.try_state::<AppState>() else { return };
-        if !state.platform.text_access_allowed() {
+        if !self.text_access_allowed() {
             self.security_clear();
             return;
         }
+        let app = self.app.clone();
+        let Some(state) = app.try_state::<AppState>() else { return };
         let Some(frontmost) = state.platform.focused_app() else { return };
         if state.platform.is_own_app(frontmost) {
             return;
@@ -1464,6 +1655,13 @@ impl Reader {
     fn clear_current_field(&mut self) {
         { let fx = self.hover.escaped(); self.apply_hover(&fx); }
         self.close_card_state();
+        // No field, no model wait: an expired pause with no text to check
+        // would otherwise spin the event loop on privacy checks.
+        if let Some(field) = self.field.as_ref() {
+            lock(&MODEL).forget(field.token);
+        } else {
+            lock(&MODEL).clear();
+        }
         if let Some(state) = self.app.try_state::<AppState>() {
             *lock(&state.local_field_check) = None;
         }
@@ -1975,7 +2173,9 @@ mod tests {
     #[test]
     fn card_and_compact_models_carry_token_and_text() {
         let made = suggestion(0, 2, SuggestionCategory::Error);
-        let view: serde_json::Value = serde_json::from_str(&card_json(&made, 4, None)).expect("card model is JSON");
+        let made_list = [made.clone()];
+        let view: serde_json::Value =
+            serde_json::from_str(&card_json(&made_list, &made, 4, None, false)).expect("card model is JSON");
         assert_eq!(view["token"], 4);
         assert_eq!(view["suggestion"]["original"], made.original.as_str());
         assert!(view["suggestion"].get("sentenceParts").is_none(), "no sentence, no sentence layout");
@@ -2023,7 +2223,7 @@ mod tests {
         let groups = sentence_groups(text, &suggestions, |_| false);
         let group = groups.iter().find(|group| group.fixes.contains(&0));
         let view: serde_json::Value =
-            serde_json::from_str(&card_json(&suggestions[0], 0, group)).expect("card model is JSON");
+            serde_json::from_str(&card_json(&suggestions, &suggestions[0], 0, group, false)).expect("card model is JSON");
         let card = &view["suggestion"];
         assert_eq!(card["sentenceCorrected"], "She went to work yesterday and bought an apple.");
         assert_eq!(card["sentenceGroup"]["fixes"], serde_json::json!([0, 1]));
@@ -2054,7 +2254,7 @@ mod tests {
         assert_eq!(watcher.badge_text().as_deref(), Some("3"));
 
         let full: serde_json::Value = serde_json::from_str(
-            &compact_json(&suggestions, &groups, 9, 7, Some("buyed a-local")),
+            &compact_json(&suggestions, &groups, 9, 7, Some("buyed a-local"), false),
         )
         .expect("compact model is JSON");
         assert_eq!(full["token"], 7);
@@ -2083,12 +2283,92 @@ mod tests {
             suggestion
         }).collect();
         let local_groups = sentence_groups(text, &local, |_| false);
-        let local_model: serde_json::Value = serde_json::from_str(&compact_json(&local, &local_groups, 0, 7, None)).unwrap();
+        let local_model: serde_json::Value = serde_json::from_str(&compact_json(&local, &local_groups, 0, 7, None, true)).unwrap();
+        assert_eq!(local_model["rows"][0]["checking"], true, "local-only rows show Checking while the model is due");
         assert_eq!(local_model["total"], 3);
         assert_eq!(local_model["counts"], serde_json::json!({ "checks": 3, "ai": 0, "learning": 0 }));
         assert_eq!(watcher.badge_text().as_deref(), Some("3"), "the local-only badge, header and Checks tab all show 3");
 
         assert_eq!(full["failed"], "buyed a-local", "the refused suggestion carries the Copy fix notice");
+    }
+
+    /// The three-sentence check text shared with the recorded fixture and
+    /// the shared UI tests.
+    const CHECK_TEXT: &str = "She go to work yesterday and buyed a apple. I want to explain you the situation. \
+Their is many reasons why we should of left earlier.";
+
+    #[test]
+    fn suggestion_rows_carry_checking_and_rewrite_flags() {
+        let local = fix_source(CHECK_TEXT, "go", "went", "local");
+        let local_list = [local.clone()];
+        let groups = sentence_groups(CHECK_TEXT, &local_list, |_| false);
+        let group = groups.iter().find(|group| group.fixes.contains(&0)).expect("local group");
+        let waiting: serde_json::Value = serde_json::from_str(
+            &card_json(&local_list, &local, 0, Some(group), true),
+        )
+        .expect("card model is JSON");
+        assert_eq!(waiting["suggestion"]["checking"], true, "local-only rows show Checking while due");
+        assert_eq!(
+            waiting["suggestion"]["includesModelRewrite"], false,
+            "a plain local fix is no rewrite"
+        );
+        let answered: serde_json::Value = serde_json::from_str(
+            &card_json(&local_list, &local, 0, Some(group), false),
+        )
+        .expect("card model is JSON");
+        assert_eq!(answered["suggestion"]["checking"], false, "nothing pending, nothing checking");
+    }
+
+    #[test]
+    fn a_mixed_local_sentence_is_no_model_rewrite() {
+        let text = "Their is many reasons.";
+        let mut grammar = fix_source(text, "Their is", "There are", "local");
+        grammar.meaning_change = false;
+        let mut style = fix_source(text, "many reasons", "numerous reasons", "local");
+        style.category = SuggestionCategory::Style;
+        style.meaning_change = true;
+        let suggestions = [grammar, style];
+        let groups = sentence_groups(text, &suggestions, |_| false);
+        assert_eq!(groups.len(), 1, "one actionable sentence, not two rows");
+        let row: serde_json::Value = serde_json::from_str(
+            &compact_json(&suggestions, &groups, 0, 7, None, false),
+        )
+        .expect("compact model is JSON");
+        assert_eq!(row["rows"][0]["includesModelRewrite"], false, "local style is no model rewrite");
+        assert_eq!(row["rows"][0]["meaningChange"], true, "one meaning-changing fix flags the row");
+        assert_eq!(row["rows"][0]["tab"], "checks", "local fixes stay in Checks");
+        assert_eq!(row["total"], 1, "the row never splits or flickers");
+    }
+
+    #[test]
+    fn a_failed_model_check_keeps_the_local_fix_quietly() {
+        // No model configured, no key, or a model error: the atomically
+        // merged local fix stays, and the visible copy says nothing
+        // technical. Only the learner-facing prose fields are checked, never
+        // the serialized `category` key.
+        let local = fix_source(CHECK_TEXT, "go", "went", "local");
+        let existing = [local.clone()];
+        let merged = crate::auto_check::cardview::merge_model_answer(&existing, &[]);
+        assert_eq!(merged.len(), existing.len(), "the local fix remains");
+        assert_eq!(merged[0].replacement, existing[0].replacement, "an empty model answer keeps the local fix");
+        let groups = sentence_groups(CHECK_TEXT, &merged, |_| false);
+        let compact: serde_json::Value = serde_json::from_str(
+            &compact_json(&merged, &groups, 0, 7, None, false),
+        )
+        .expect("compact model is JSON");
+        let rows = compact["rows"].as_array().expect("rows");
+        assert!(!rows.is_empty(), "the local fix stays without a model");
+        for row in rows {
+            for field in ["original", "replacement", "reason"] {
+                let prose = row[field].as_str().unwrap_or("");
+                assert!(
+                    !prose.to_lowercase().contains("api")
+                        && !prose.to_lowercase().contains("unauthorized")
+                        && !prose.to_lowercase().contains("fetch"),
+                    "no technical wording in {field}, got {prose}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2127,5 +2407,162 @@ mod tests {
         assert_eq!(actions, vec![Action::HideBadge, Action::Arm(DEBOUNCE)]);
         assert!(!watcher.due(t0 + DEBOUNCE));
         assert_eq!(watcher.take_due(later + DEBOUNCE), Some(Action::CheckLocally));
+    }
+
+    #[test]
+    fn pointer_and_scroll_events_never_ask_the_privacy_gate() {
+        for event in [Event::MouseMoved { x: 1.0, y: 2.0 }, Event::Scrolled] {
+            assert!(!event.needs_privacy_check(), "the event reads nothing itself");
+            assert!(!handle_needs_gate(&event), "the event guard is skipped");
+        }
+        for event in [
+            Event::Activated,
+            Event::Notice(7, Notice::FocusChanged),
+            Event::Notice(7, Notice::AppDeactivated),
+            Event::Answer { token: 1, text: "He go.".into(), suggestions: Vec::new() },
+        ] {
+            assert!(event.needs_privacy_check());
+            assert!(handle_needs_gate(&event), "every other event keeps the guard");
+        }
+        // A lock or unlock and Stop clear or stop without a gate; an unlock
+        // re-reads through refresh, which asks its own verdict.
+        for event in [
+            Event::SecurityTransition { locked: true },
+            Event::SecurityTransition { locked: false },
+            Event::Stop,
+        ] {
+            assert!(!handle_needs_gate(&event));
+        }
+    }
+
+    /// The measured count: one turn is the production sequence `handle(event)`
+    /// then `run_due(now)`, driven through the same gate decisions the reader
+    /// loop uses. No GUI, AppHandle or Accessibility call is involved; a
+    /// "privacy check" here is one call to the platform verdict probe.
+    #[test]
+    fn a_hundred_idle_mouse_moves_make_zero_privacy_checks() {
+        let mut verdict = EventVerdict::default();
+        let now = Instant::now();
+        let mut checks = 0;
+        for _ in 0..100 {
+            // No suggestions, no underlines and nothing armed: next_deadline
+            // is None, exactly as with an idle pointer.
+            verdict.reset();
+            if turn_needs_gate(&Event::MouseMoved { x: 10.0, y: 20.0 }, now, None) {
+                verdict.allowed(|| {
+                    checks += 1;
+                    true
+                });
+            }
+            if due_needs_gate(now, None) {
+                checks += 1;
+            }
+        }
+        assert_eq!(checks, 0, "an idle pointer must not read the surface");
+    }
+
+    #[test]
+    fn an_idle_pointer_turn_does_not_gate_but_a_due_timer_does() {
+        let now = Instant::now();
+        let moved = Event::MouseMoved { x: 0.0, y: 0.0 };
+        assert!(!turn_needs_gate(&moved, now, None), "idle: neither guard asks");
+        assert!(!turn_needs_gate(&moved, now, Some(now + Duration::from_millis(1))), "not due yet");
+        assert!(turn_needs_gate(&moved, now, Some(now)), "a due timer must still check the surface");
+    }
+
+    #[test]
+    fn the_security_retry_deadline_still_gates_pointer_events() {
+        // A security clear arms the metadata-only retry; a pointer event whose
+        // turn is at that deadline must resume through the normal guard.
+        let now = Instant::now();
+        let mut retry = PrivacyRetry::default();
+        retry.blocked(now);
+        let moved = Event::MouseMoved { x: 0.0, y: 0.0 };
+        assert!(!turn_needs_gate(&moved, now, retry.due_at()), "not due before the retry");
+        assert!(turn_needs_gate(&moved, now + PRIVACY_RETRY, retry.due_at()), "the retry wakes the guard");
+        assert!(retry.take_due(now + PRIVACY_RETRY));
+    }
+
+    #[test]
+    fn one_event_asks_the_gate_once_and_a_new_event_asks_again() {
+        let mut verdict = EventVerdict::default();
+        let mut checks = 0;
+        verdict.reset();
+        assert!(verdict.allowed(|| {
+            checks += 1;
+            true
+        }));
+        // refresh and take_field run inside the same event and reuse it.
+        assert!(verdict.allowed(|| {
+            checks += 1;
+            true
+        }));
+        assert_eq!(checks, 1, "one event, one verdict");
+        // Activation, a focus change or a lock/unlock starts a new event.
+        verdict.reset();
+        assert!(verdict.allowed(|| {
+            checks += 1;
+            true
+        }));
+        assert_eq!(checks, 2, "no verdict survives into the next event");
+    }
+
+    #[test]
+    fn same_turn_event_and_timer_guards_share_one_verdict() {
+        // Mirrors the production loop: handle(event) then run_due(now) with a
+        // single verdict reset at the start of the turn.
+        let now = Instant::now();
+        let mut verdict = EventVerdict::default();
+        let mut checks = 0;
+        let event = Event::Activated;
+        verdict.reset();
+        if handle_needs_gate(&event) {
+            assert!(verdict.allowed(|| {
+                checks += 1;
+                true
+            }));
+        }
+        let deadline = Some(now); // a timer is due in the same turn
+        if due_needs_gate(now, deadline) {
+            assert!(verdict.allowed(|| {
+                checks += 1;
+                true
+            }));
+        }
+        assert_eq!(checks, 1, "same turn, one verdict, one probe");
+    }
+
+    #[test]
+    fn the_next_turn_starts_fresh_and_denies_again() {
+        let mut verdict = EventVerdict::default();
+        let mut checks = 0;
+        verdict.reset(); // first turn: allowed
+        assert!(verdict.allowed(|| {
+            checks += 1;
+            true
+        }));
+        verdict.reset(); // next turn, e.g. after lock: denied, not reused
+        assert!(!verdict.allowed(|| {
+            checks += 1;
+            false
+        }));
+        assert_eq!(checks, 2, "a new turn probes again, never reuses");
+    }
+
+    #[test]
+    fn a_denied_verdict_is_reused_without_a_second_probe() {
+        let mut verdict = EventVerdict::default();
+        let mut checks = 0;
+        assert!(!verdict.allowed(|| {
+            checks += 1;
+            false
+        }));
+        // A nested guard in the same event must not turn a denial into a
+        // second system check; the event is dropped as blocked either way.
+        assert!(!verdict.allowed(|| {
+            checks += 1;
+            true
+        }));
+        assert_eq!(checks, 1);
     }
 }

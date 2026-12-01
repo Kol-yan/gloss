@@ -154,8 +154,13 @@ pub fn layout(
     let Some(visible) = visible else {
         return Layout::default();
     };
-    let mut lines = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
     let mut rejected = 0;
+    // One underline layer per word: overlapping fixes (local plus model for
+    // the same sentence) share the same geometry, so identical rects
+    // collapse into a single line whatever their tone. An error keeps its red
+    // over a style blue on the same word.
+    let mut seen: std::collections::HashMap<(u64, u64, u64, u64), usize> = std::collections::HashMap::new();
     for (index, fix) in fixes.iter().enumerate() {
         if fix.end > units || fix.start >= fix.end {
             continue;
@@ -175,6 +180,16 @@ pub fn layout(
                 }
                 continue;
             };
+            let key = (clipped.x.to_bits(), clipped.y.to_bits(), clipped.width.to_bits(), clipped.height.to_bits());
+            if let Some(&at) = seen.get(&key) {
+                // Same word underlined twice (local plus model): one layer.
+                // An error wins over a style tone on the same geometry.
+                if fix.tone == Tone::Error && lines[at].tone != Tone::Error {
+                    lines[at] = Line { fix: index, tone: fix.tone, rect: clipped };
+                }
+                continue;
+            }
+            seen.insert(key, lines.len());
             lines.push(Line { fix: index, tone: fix.tone, rect: clipped });
         }
     }
@@ -360,6 +375,25 @@ mod tests {
         assert_eq!(Tone::Error.rgb(), (184, 64, 42));
         assert_eq!(Tone::Style.rgb(), (59, 120, 181));
         assert_eq!(Tone::default(), Tone::Error);
+    }
+
+    #[test]
+    fn overlapping_fixes_draw_one_underline_layer() {
+        // The local "go" fix and the model "go" fix share one word: two
+        // fixes, one identical rect, one drawn line.
+        let fixes = [Fix::new(3, 5).unwrap(), Fix::new(3, 5).unwrap()];
+        let doubled = layout(&fixes, 26, Some(visible()), |_| {
+            vec![Rect { x: 100.0, y: 200.0, width: 18.0, height: 20.0 }]
+        });
+        assert_eq!(doubled.lines.len(), 1, "no doubled red lines under one word");
+        // One layer per word whatever the tone: the error red wins over the
+        // style blue on the same geometry.
+        let mixed = [Fix::new(3, 5).unwrap().with_tone(Tone::Style), Fix::new(3, 5).unwrap()];
+        let single = layout(&mixed, 26, Some(visible()), |_| {
+            vec![Rect { x: 100.0, y: 200.0, width: 18.0, height: 20.0 }]
+        });
+        assert_eq!(single.lines.len(), 1, "one layer for one word");
+        assert_eq!(single.lines[0].tone, Tone::Error, "the error red wins");
     }
 
     #[test]

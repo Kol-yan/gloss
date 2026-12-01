@@ -438,6 +438,23 @@ describe("dictation island states", () => {
     expect(styles).toMatch(/\.island-transcript\.today-words\s*\{[^}]*text-overflow:\s*ellipsis/);
     expect(styles).toMatch(/\.dictation-island \.island\s*\{[^}]*inset:\s*8px/);
   });
+
+  it("styles Today as a quiet reminder, distinct from live speech", () => {
+    const styles = readFileSync("desktop/src/styles.css", "utf8");
+    const today = styles.match(/\.island-transcript\.today-words\s*\{([^}]*)\}/)?.[1] ?? "";
+    const interim = styles.match(/\.island-transcript\.interim\s*\{([^}]*)\}/)?.[1] ?? "";
+    // Fails on the old same-style rule: Today must not read as live words.
+    expect(today).toMatch(/color:\s*var\(--accent-strong\)/);
+    expect(today).not.toMatch(/var\(--ink-muted\)/);
+    expect(today).toMatch(/font-size:\s*0\.80rem/);
+    expect(today).toMatch(/font-weight:\s*500/);
+    expect(interim).toMatch(/color:\s*var\(--ink-muted\)/);
+    expect(interim).not.toMatch(/font-size:\s*0\.80rem/);
+    // Same line, same pill geometry, still ellipsized.
+    expect(today).toMatch(/white-space:\s*nowrap/);
+    expect(today).toMatch(/text-overflow:\s*ellipsis/);
+    expect(styles).not.toMatch(/\.island-transcript\.today-words\s*\{[^}]*(?:width|height|padding|margin)/);
+  });
 });
 
 describe("dictation settings", () => {
