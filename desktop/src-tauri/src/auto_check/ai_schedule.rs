@@ -31,6 +31,22 @@ pub const MAX_MODEL_TOTAL_CHARS: usize = 6000;
 /// A single sentence longer than this is never sent on its own.
 /// Same value as the contracts' per-sentence budget via `MAX_TEXT_LENGTH`.
 pub const MAX_MODEL_SENTENCE_CHARS: usize = 6000;
+/// Monotonic backoff between model-outage retries of one sentence, saturating
+/// at the last step. Index is the consecutive failure count minus one, so the
+/// first retry waits 5s, then 15s, 60s, then 300s forever.
+pub const MODEL_RETRY_BACKOFF: [Duration; 4] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+];
+
+/// Backoff delay after `failures` consecutive outages (1-based), saturating
+/// at the last step.
+pub fn retry_delay(failures: u32) -> Duration {
+    let index = failures.saturating_sub(1) as usize;
+    MODEL_RETRY_BACKOFF[index.min(MODEL_RETRY_BACKOFF.len() - 1)]
+}
 /// Fixed writing context of the model answer. The desktop writing role is
 /// English-only today, so there is no learner language setting; a change to
 /// the model, prompt or language bumps this version and with it the cache
@@ -200,18 +216,20 @@ impl CachedHunk {
     }
 }
 
-/// One cached model answer per sentence text: success (possibly empty) or a
-/// soft failure. Keyed by the exact normalized, trimmed sentence text plus
+/// One cached model answer per sentence text: a `Ready` answer, possibly
+/// empty. Outages are never cached; they wait on the backoff schedule.
+/// Keyed by the exact normalized, trimmed sentence text plus
 /// the fixed writing context, so the same sentence is reused across fields,
 /// offsets and windows and never sent twice in one app session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CachedAnswer {
     /// The model answered: per-sentence hunks, rebased onto any text that
-    /// still holds the sentence (may be empty when the sentence is clean).
+    /// still holds the sentence (may be empty when the sentence is clean,
+    /// and an empty answer stays cached: clean text is never retried).
     Ready(Vec<CachedHunk>),
-    /// No model configured, no key, or a model error: keep the local fix,
-    /// no technical wording. An unchanged sentence is not retried
-    /// automatically; a settings change or an app restart allows it.
+    /// No model configured, no key, or a model error: never cached for the
+    /// session. The sentence is retried on the monotonic [`MODEL_RETRY_BACKOFF`]
+    /// schedule, at most once per sentence per backoff step.
     Unavailable,
 }
 
@@ -245,10 +263,6 @@ impl ModelCache {
         self.entries.clear();
     }
 
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
 }
 
 /// Schedules model requests for one field: remembers what the model last saw
@@ -259,6 +273,11 @@ pub struct ModelSchedule {
     /// The one field whose typing pause is currently armed. Focus changes and
     /// clears detach it without touching the content cache.
     last_typed: Option<(u64, String, Instant)>,
+    /// The field the learner is currently in (token and exact text). Typed,
+    /// answered and resumed observations maintain it; detach and suspend
+    /// clear it. Retry deadlines are only exposed for this field's sentences,
+    /// so another field's outage can never spin the event loop.
+    active: Option<(u64, String)>,
     /// Bumped only by a real context change (settings write, account/model
     /// replacement); background workers fence their cache writes against it.
     generation: u64,
@@ -269,46 +288,88 @@ pub struct ModelSchedule {
     /// Dismissed sentence texts for the whole session, as (hash, text) so a
     /// hash collision never suppresses another sentence.
     dismissed: HashSet<(u64, String)>,
-    /// Shared content cache: success, empty and failure answers alike. This
-    /// is also the completed set: a cached sentence is never re-sent, so no
+    /// Shared content cache: success answers only (empty included). Failures
+    /// are never cached; they live in `retry` below.
+    /// This is also the completed set: a cached sentence is never re-sent, so no
     /// forever-suppressed sent list and no eviction are needed.
     pub cache: ModelCache,
+    /// Per-sentence outage state keyed by normalized text: (consecutive
+    /// failures, next retry deadline). Removed on the first `Ready` answer.
+    retry: HashMap<String, (u32, Instant)>,
 }
 
 impl ModelSchedule {
-    /// Empty schedule: nothing typed, nothing sent, nothing dismissed.
-    pub fn new() -> Self {
-        Self::default()
+    /// True while a model answer for this field's text may still arrive:
+    /// one of its sentences is on the way, or its pause is armed and at
+    /// least one sentence is actually eligible (uncached, not dismissed, not
+    /// oversized, retry due). All-cached text, dismissals, oversized
+    /// sentences and backoff waits never show Checking. A response that
+    /// survives a focus change is matched by sentence text, not by the old
+    /// field token.
+    pub fn pending_for(&self, token: u64, value: &str) -> bool {
+        self.pending_for_at(token, value, Instant::now())
     }
 
-    /// True while a model answer for this field's text may still arrive:
-    /// its pause is armed, or one of its sentences is on the way. Drives the
-    /// quiet Checking state on local-only rows. A response that survives a
-    /// focus change is matched by sentence text, not by the old field token.
-    pub fn pending_for(&self, token: u64, value: &str) -> bool {
-        if self.last_typed.as_ref().is_some_and(|(current, _, _)| *current == token) {
+    /// Deterministic `pending_for` for tests: same rule with an explicit clock.
+    pub fn pending_for_at(&self, token: u64, value: &str, now: Instant) -> bool {
+        let text = crate::text::normalize(value);
+        let sentences = split_sentences(&text);
+        if sentences.iter().any(|sentence| {
+            self.in_flight.contains(&crate::text::normalize(&sentence.text))
+        }) {
             return true;
         }
-        let text = crate::text::normalize(value);
-        split_sentences(&text).iter().any(|sentence| {
-            self.in_flight.contains(&crate::text::normalize(&sentence.text))
-        })
+        if !self.last_typed.as_ref().is_some_and(|(current, _, _)| *current == token) {
+            return false;
+        }
+        sentences.iter().any(|sentence| self.is_eligible(&sentence.text, now))
     }
 
-    /// The field's value changed to `value`; restarts the model pause. A
-    /// cached answer, including an unavailable one, is kept: unchanged text
-    /// is not retried until a settings change or an app restart.
+    /// Whether this sentence text would actually be sent now: not dismissed,
+    /// not oversized, no cached answer, nothing in flight, and no unexpired
+    /// backoff wait.
+    fn is_eligible(&self, sentence: &str, now: Instant) -> bool {
+        let key = crate::text::normalize(sentence);
+        if key.encode_utf16().count() > MAX_MODEL_SENTENCE_CHARS {
+            return false;
+        }
+        if self.is_dismissed(&key) {
+            return false;
+        }
+        if self.cache.get(&key).is_some() {
+            return false;
+        }
+        if self.in_flight.contains(&key) {
+            return false;
+        }
+        if let Some((_, next)) = self.retry.get(&key) {
+            if now < *next {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The field's value changed to `value`; restarts the model pause and
+    /// marks this field active for outage retries. A cached `Ready` answer
+    /// (empty included) is kept; an outage is retried on the backoff
+    /// schedule, never cached.
     pub fn typed(&mut self, token: u64, value: &str, now: Instant) {
         self.last_typed = Some((token, value.to_owned(), now));
+        self.active = Some((token, value.to_owned()));
     }
 
     /// Detach the pause when focus leaves, the field is cleared, or the text
     /// is no longer checkable. Cached answers, dismissals and requests
     /// already on the way stay: they belong to the app session, not the
-    /// field.
+    /// field. Also clears the active field, so this field's retry deadlines
+    /// stop feeding the event loop.
     pub fn detach(&mut self, token: u64) {
         if self.last_typed.as_ref().is_some_and(|(current, _, _)| *current == token) {
             self.last_typed = None;
+        }
+        if self.active.as_ref().is_some_and(|(current, _)| *current == token) {
+            self.active = None;
         }
     }
 
@@ -329,31 +390,61 @@ impl ModelSchedule {
 
     /// Called under the same lock as the generation check: a worker from
     /// before a context change cannot repopulate the cache or clear a newer
-    /// request's flight.
+    /// request's flight. `Ready` (including empty) caches and clears the
+    /// retry state; `Unavailable` is never cached and instead arms the next
+    /// monotonic backoff deadline, once per sentence per step.
     pub fn finish(&mut self, generation: u64, sentence: &str, answer: CachedAnswer) -> bool {
+        self.finish_at(generation, sentence, answer, Instant::now())
+    }
+
+    /// Deterministic `finish` for tests: same rule with an explicit clock.
+    pub fn finish_at(
+        &mut self,
+        generation: u64,
+        sentence: &str,
+        answer: CachedAnswer,
+        now: Instant,
+    ) -> bool {
         if generation != self.generation {
             return false;
         }
-        self.cache.insert(sentence, answer);
+        let key = crate::text::normalize(sentence.trim());
+        match answer {
+            CachedAnswer::Ready(hunks) => {
+                self.cache.insert(&key, CachedAnswer::Ready(hunks));
+                self.retry.remove(&key);
+            }
+            CachedAnswer::Unavailable => {
+                let failures = self.retry.get(&key).map(|(count, _)| *count).unwrap_or(0).saturating_add(1);
+                let next = now + retry_delay(failures);
+                self.retry.insert(key, (failures, next));
+            }
+        }
         self.mark_landed(&[sentence.to_owned()]);
         true
     }
 
-    /// A batch can finish after another sentence was edited. Resume only
-    /// unsent work, preserving an existing typing pause.
+    /// Consecutive outage count for this sentence text (0 when never failed
+    /// or already answered). Tests pin the saturating backoff through it.
+    #[cfg(test)]
+    pub fn retry_count(&self, sentence: &str) -> u32 {
+        let key = crate::text::normalize(sentence.trim());
+        self.retry.get(&key).map(|(count, _)| *count).unwrap_or(0)
+    }
+
+    /// A batch can finish after another sentence was edited, or a retry
+    /// deadline can come due with no keystroke. Resume only unsent work,
+    /// preserving an existing typing pause. The runtime calls this after
+    /// every completion so `due_at` picks up the next backoff deadline
+    /// without the user typing.
     pub fn resume_pending(&mut self, token: u64, value: &str, now: Instant) {
-        if self.last_typed.is_some() || self.pending_for(token, value) {
+        if self.last_typed.is_some() || self.pending_for_at(token, value, now) {
             return;
         }
-        let missing = split_sentences(value).iter().any(|sentence| {
-            let key = crate::text::normalize(&sentence.text);
-            key.encode_utf16().count() <= MAX_MODEL_SENTENCE_CHARS
-                && !self.is_dismissed(&key)
-                && self.cache.get(&key).is_none()
-                && !self.in_flight.contains(&key)
-        });
+        let missing = split_sentences(value).iter().any(|sentence| self.is_eligible(&sentence.text, now));
         if missing {
             self.last_typed = Some((token, value.to_owned(), now));
+            self.active = Some((token, value.to_owned()));
         }
     }
 
@@ -400,36 +491,53 @@ impl ModelSchedule {
     /// The learner dismissed the suggestion for this exact sentence text: it
     /// is not sent or drawn again for the rest of the session, even after the
     /// field is cleared and restored. Keyed by (hash, full text) so a hash
-    /// collision with another sentence never suppresses it.
+    /// collision with another sentence never suppresses it. Also drops any
+    /// outage retry for the text: dismissed sentences have no deadline.
     pub fn dismiss_sentence(&mut self, sentence: &str) {
         let sentence = crate::text::normalize(sentence.trim());
-        self.dismissed.insert((sentence_hash(&sentence), sentence));
+        self.dismissed.insert((sentence_hash(&sentence), sentence.clone()));
+        self.retry.remove(&sentence);
     }
 
     /// A transient privacy gate, focus loss or clear: erase the pending pause
     /// and prevent it from dispatching, but keep answers and dismissals in
-    /// private session memory. In-flight responses may still cache.
+    /// private session memory. In-flight responses may still cache. Also
+    /// clears the active field, so its retry deadlines stop feeding the
+    /// event loop until the learner types again.
     pub fn suspend(&mut self) {
         self.last_typed = None;
+        self.active = None;
     }
 
     /// A real context change (writing model/provider settings, account or
-    /// engine replacement): empty the session cache and dismissals, and bump
-    /// the generation so responses from before the change never land.
+    /// engine replacement): empty the session cache, dismissals and outage
+    /// backoff, and bump the generation so responses from before the change
+    /// never land.
     pub fn invalidate(&mut self) {
         self.last_typed = None;
+        self.active = None;
         self.in_flight.clear();
         self.dismissed.clear();
         self.cache.clear();
+        self.retry.clear();
         self.generation = self.generation.wrapping_add(1);
     }
 
     /// Defensive disarm for an expired pause whose field is no longer the
     /// current checked text. Keeps the event loop from waking forever on a
-    /// deadline that can no longer send anything.
+    /// deadline that can no longer send anything. An expired retry with no
+    /// armed pause belongs to no current field either, so its wake source is
+    /// dropped too; a live field re-arms through `typed`/`resume_pending`.
     pub fn expire(&mut self, now: Instant) {
-        if self.due(now) {
+        if self
+            .last_typed
+            .as_ref()
+            .is_some_and(|(_, _, at)| now >= *at + MODEL_PAUSE)
+        {
             self.last_typed = None;
+        }
+        if self.last_typed.is_none() && self.active_retry_due().is_some_and(|at| now >= at) {
+            self.active = None;
         }
     }
 
@@ -439,11 +547,47 @@ impl ModelSchedule {
         self.generation
     }
 
-    /// When the model pause fires for the last typed value, if anything is
-    /// still pending. Feeds the event loop's `next_deadline`, so a model
-    /// request no longer waits for a second local answer.
+    /// When the model pause fires for the last typed value, otherwise the
+    /// earliest outage-retry deadline of the active field. Feeds the event
+    /// loop's `next_deadline`, so a model request no longer waits for a
+    /// second local answer and a backoff retry is scheduled automatically
+    /// without the user typing. An armed pause always keeps its own 800ms
+    /// deadline even while an old sentence still waits out a long backoff:
+    /// the new text must not wait 300s for an unrelated outage. Never
+    /// exposes retries of another field, of dismissed sentences, or of
+    /// sentences already in flight: those can never dispatch, so they must
+    /// never wake the loop.
     pub fn due_at(&self) -> Option<Instant> {
-        self.last_typed.as_ref().map(|(_, _, at)| *at + MODEL_PAUSE)
+        if let Some((_, _, at)) = self.last_typed.as_ref() {
+            return Some(*at + MODEL_PAUSE);
+        }
+        self.active_retry_due()
+    }
+
+    /// Earliest retry deadline among the active field's sentences that could
+    /// actually dispatch: skips dismissed, cached, oversized and in-flight
+    /// sentences, and anything outside the active field.
+    fn active_retry_due(&self) -> Option<Instant> {
+        let (_, value) = self.active.as_ref()?;
+        let mut best: Option<Instant> = None;
+        let mut seen = HashSet::new();
+        for sentence in split_sentences(&crate::text::normalize(value)) {
+            let key = crate::text::normalize(&sentence.text);
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            if key.encode_utf16().count() > MAX_MODEL_SENTENCE_CHARS
+                || self.is_dismissed(&key)
+                || self.cache.get(&key).is_some()
+                || self.in_flight.contains(&key)
+            {
+                continue;
+            }
+            if let Some((_, next)) = self.retry.get(&key) {
+                best = Some(best.map_or(*next, |current| current.min(*next)));
+            }
+        }
+        best
     }
 
     /// True once the model pause has passed with nothing newer.
@@ -457,20 +601,39 @@ impl ModelSchedule {
     /// the pause when it fired, even when everything is already cached or
     /// dismissed: otherwise the event loop would spin on an expired deadline
     /// with a privacy check on every turn.
+    ///
+    /// A due outage retry dispatches even with no pause armed: the event loop
+    /// wakes on the retry deadline (`due_at`) and the local answer arriving
+    /// after it carries the retry out, with no keystroke. Only sentences
+    /// whose backoff already elapsed go out on that path; fresh sentences
+    /// still wait for the typing pause.
     pub fn after_local_check(&mut self, token: u64, value: &str, now: Instant) -> Option<Vec<Sentence>> {
-        let (_, typed_text, typed_at) = self.last_typed.as_ref()?;
-        if typed_text != value {
+        // Only the active field may dispatch: a detached field, a dismissal
+        // or another field's answer never sends, so no deadline can spin the
+        // loop from anywhere else. Typed and resume maintain the active
+        // field; this only reads it.
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(|(current, text)| *current == token && text == value)
+        {
             return None;
         }
-        let (current_token, _, _) = self.last_typed.clone()?;
-        if current_token != token {
-            return None;
-        }
-        let _ = typed_at;
-        let last_at = self.last_typed.as_ref().map(|(_, _, at)| *at)?;
-        if now.duration_since(last_at) < MODEL_PAUSE {
-            return None;
-        }
+        let paused = match self.last_typed.as_ref() {
+            Some((current_token, typed_text, last_at))
+                if *current_token == token && typed_text == value =>
+            {
+                if now.duration_since(*last_at) < MODEL_PAUSE {
+                    return None;
+                }
+                true
+            }
+            _ => {
+                // No armed pause for this field: only a due retry may go.
+                return self.dispatch_due_retries(now);
+            }
+        };
+        let _ = paused;
         // The pause fired: disarm it first, whatever follows.
         self.last_typed = None;
         let mut picked = Vec::new();
@@ -486,16 +649,63 @@ impl ModelSchedule {
             if !picked_texts.insert(key.clone()) {
                 continue;
             }
-            // A cached answer (success, empty or failure) is reused, never
+            // A cached Ready answer (empty included) is reused, never
             // re-sent: the automatic path and the compact/AI path share it.
-            // A request already on its way is not sent twice either.
+            // A request already on its way is not sent twice either, and a
+            // sentence inside its backoff wait is skipped until its retry
+            // deadline: at most one send per sentence per backoff step.
             if self.cache.get(&sentence.text).is_some()
                 || self.in_flight.contains(&key)
             {
                 continue;
             }
-            if sentence.text.chars().count() > MAX_MODEL_SENTENCE_CHARS {
+            if let Some((_, next)) = self.retry.get(&key) {
+                if now < *next {
+                    continue;
+                }
+            }
+            if sentence.text.encode_utf16().count() > MAX_MODEL_SENTENCE_CHARS {
                 continue;
+            }
+            if picked.len() >= MAX_MODEL_SENTENCES || chars + sentence.text.len() > MAX_MODEL_TOTAL_CHARS {
+                break;
+            }
+            chars += sentence.text.len();
+            picked.push(sentence);
+        }
+        if picked.is_empty() {
+            return None;
+        }
+        self.mark_in_flight(&picked);
+        Some(picked)
+    }
+
+    /// Sends only outage retries whose backoff already elapsed: one send per
+    /// sentence per backoff step, without an armed pause. Fresh (never
+    /// failed) sentences never go out here; they wait for the typing pause.
+    /// `None` leaves every deadline untouched: a future retry still wakes the
+    /// loop once, an in-flight batch leaves no deadline at all.
+    fn dispatch_due_retries(&mut self, now: Instant) -> Option<Vec<Sentence>> {
+        let current = self.active.as_ref().map(|(_, value)| value.clone()).unwrap_or_default();
+        let normalized = crate::text::normalize(&current);
+        let mut picked = Vec::new();
+        let mut picked_texts = HashSet::new();
+        let mut chars = 0usize;
+        for sentence in split_sentences(&normalized) {
+            let key = crate::text::normalize(&sentence.text);
+            if !picked_texts.insert(key.clone()) {
+                continue;
+            }
+            if self.is_dismissed(&key)
+                || self.cache.get(&key).is_some()
+                || self.in_flight.contains(&key)
+                || key.encode_utf16().count() > MAX_MODEL_SENTENCE_CHARS
+            {
+                continue;
+            }
+            match self.retry.get(&key) {
+                Some((_, next)) if now >= *next => {}
+                _ => continue,
             }
             if picked.len() >= MAX_MODEL_SENTENCES || chars + sentence.text.len() > MAX_MODEL_TOTAL_CHARS {
                 break;
@@ -541,6 +751,7 @@ impl ModelSchedule {
 }
 
 #[cfg(test)]
+#[deny(dead_code)]
 mod tests {
     use super::*;
     use crate::auto_check::MAX_CHARS;
@@ -678,6 +889,55 @@ mod tests {
         assert_eq!(calls, 3, "an unchanged sentence is never sent twice in one app session");
     }
 
+    #[test]
+    fn recorded_answers_survive_a_space_and_an_outage_retry() {
+        // K.2/K.3 over recorded answers: all three fixture sentences cached,
+        // a trailing space shows no Checking even before the pause passes,
+        // and an outage replays into the same five recorded hunks.
+        let text = fixture_text();
+        let mut schedule = ModelSchedule::default();
+        let mut calls = 0;
+        assert_eq!(check(&mut schedule, 7, &text, &mut calls), 3);
+        let now = Instant::now();
+        let spaced = format!("{text} ");
+        schedule.typed(7, &spaced, now);
+        assert!(
+            !schedule.pending_for_at(7, &spaced, now),
+            "recorded answers plus a space are not Checking before the pause"
+        );
+        assert_cached_five(&schedule, &spaced);
+
+        // Same recorded answers, fresh schedule: outage, backoff, retry.
+        let mut retry = ModelSchedule::default();
+        let generation = retry.generation();
+        let start = Instant::now();
+        retry.typed(7, &text, start - MODEL_PAUSE - Duration::from_millis(10));
+        let picked = retry.after_local_check(7, &text, start).expect("first send");
+        assert_eq!(picked.len(), 3);
+        let target = picked[0].text.clone();
+        assert!(retry.finish_at(generation, &target, CachedAnswer::Unavailable, start));
+        retry.resume_pending(7, &text, start);
+        for sentence in &picked[1..] {
+            assert!(retry.finish_at(
+                generation,
+                &sentence.text,
+                CachedAnswer::Ready(fixture_hunks(&sentence.text)),
+                start
+            ));
+        }
+        assert!(
+            !retry.pending_for_at(7, &text, start),
+            "the backoff wait after an outage is not Checking"
+        );
+        assert_eq!(retry.due_at(), Some(start + MODEL_RETRY_BACKOFF[0]));
+        let at_due = start + MODEL_RETRY_BACKOFF[0] + Duration::from_millis(50);
+        let again = retry.after_local_check(7, &text, at_due).expect("the due retry sends");
+        assert_eq!(again.len(), 1, "exactly the failed sentence retries");
+        assert_eq!(again[0].text, target);
+        assert!(retry.finish_at(generation, &target, CachedAnswer::Ready(fixture_hunks(&target)), at_due));
+        assert_cached_five(&retry, &text);
+    }
+
     /// All five recorded model hunks apply to the fixture text with valid
     /// originals: the session cache never silently drops a sentence.
     fn assert_cached_five(schedule: &ModelSchedule, text: &str) {
@@ -693,6 +953,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn one_word_edit_sends_only_the_changed_sentence_and_undo_adds_nothing() {
         let text = fixture_text();
         let edited = text.replacen("many", "some", 1);
@@ -837,18 +1098,39 @@ mod tests {
     }
 
     #[test]
-    fn one_landing_keeps_other_sentences_checking_and_errors_do_not_retry_themselves() {
+    fn one_landing_keeps_other_sentences_checking_and_outages_retry_with_backoff() {
         let text = "She go. He go.";
         let mut schedule = ModelSchedule::default();
         let picked = request(&mut schedule, 7, text).unwrap();
         let generation = schedule.generation();
-        assert!(schedule.finish(generation, &picked[0].text, CachedAnswer::Unavailable));
+        let now = Instant::now();
+        assert!(schedule.finish_at(generation, &picked[0].text, CachedAnswer::Unavailable, now));
+        assert_eq!(schedule.retry_count(&picked[0].text), 1);
         assert!(schedule.pending_for(7, text), "the other sentence is still in flight");
-        schedule.resume_pending(7, text, Instant::now());
-        assert_eq!(schedule.due_at(), None, "no new queue while the batch is running");
-        assert!(schedule.finish(generation, &picked[1].text, CachedAnswer::Ready(Vec::new())));
-        schedule.resume_pending(7, text, Instant::now());
-        assert!(!schedule.pending_for(7, text), "failure is cached without a retry loop");
+        schedule.resume_pending(7, text, now);
+        assert!(schedule.finish_at(generation, &picked[1].text, CachedAnswer::Ready(Vec::new()), now));
+        // Outage is never cached: nothing eligible until the backoff elapses.
+        assert!(schedule.cache.get(&picked[0].text).is_none(), "outages are not cached");
+        assert!(
+            !schedule.pending_for_at(7, text, now),
+            "backoff wait is not Checking and never spins the loop"
+        );
+        // The retry is scheduled automatically: resume arms it once due.
+        let retry_at = now + MODEL_RETRY_BACKOFF[0];
+        assert!(schedule.due_at().is_some_and(|at| at <= retry_at), "retry has a deadline");
+        schedule.resume_pending(7, text, retry_at);
+        assert!(schedule.pending_for_at(7, text, retry_at), "the failed sentence retries once due");
+        let again = {
+            let (typed_at, at) = (retry_at - MODEL_PAUSE - Duration::from_millis(10), retry_at);
+            schedule.typed(7, text, typed_at);
+            schedule.after_local_check(7, text, at).expect("retry sends once")
+        };
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].text, picked[0].text);
+        assert!(schedule.finish_at(generation, &again[0].text, CachedAnswer::Ready(Vec::new()), retry_at));
+        assert_eq!(schedule.retry_count(&again[0].text), 0, "a Ready answer clears the retry");
+        schedule.resume_pending(7, text, retry_at);
+        assert!(!schedule.pending_for_at(7, text, retry_at), "Ready (even empty) stays cached");
     }
 
     #[test]
@@ -1000,14 +1282,218 @@ mod tests {
     }
 
     #[test]
-    fn a_cached_failure_is_not_retried_until_the_context_changes() {
+    fn outage_retries_once_per_backoff_step_and_saturates() {
+        assert_eq!(
+            MODEL_RETRY_BACKOFF,
+            [
+                Duration::from_secs(5),
+                Duration::from_secs(15),
+                Duration::from_secs(60),
+                Duration::from_secs(300)
+            ]
+        );
         let mut schedule = ModelSchedule::default();
-        schedule.cache.insert("She go to school.", CachedAnswer::Unavailable);
-        assert_eq!(request(&mut schedule, 7, "She go to school."), None);
-        schedule.detach(7);
-        assert_eq!(request(&mut schedule, 8, "She go to school."), None, "a refocus is not a retry");
+        let generation = schedule.generation();
+        let start = Instant::now();
+        let sentence = "She go to school.";
+        // Four outages walk the four steps, then saturate at 300s.
+        let mut now = start;
+        for (failures, wait) in [1u32, 2, 3, 4, 5, 6].iter().zip([5u64, 15, 60, 300, 300, 300]) {
+            schedule.typed(7, sentence, now - MODEL_PAUSE - Duration::from_millis(10));
+            assert!(
+                schedule.after_local_check(7, sentence, now).is_some(),
+                "due retry sends (failure {failures})"
+            );
+            assert!(schedule.finish_at(generation, sentence, CachedAnswer::Unavailable, now));
+            assert_eq!(schedule.retry_count(sentence), *failures);
+            assert_eq!(retry_delay(*failures), Duration::from_secs(wait));
+            // Repeated edits and refocus inside the wait never re-send.
+            for token in [7u64, 8] {
+                schedule.typed(token, sentence, now);
+                schedule.typed(token, &format!("{sentence} "), now + Duration::from_millis(100));
+            }
+            assert!(!schedule.pending_for_at(7, sentence, now + Duration::from_millis(100)));
+            schedule.typed(7, sentence, now + Duration::from_millis(100) - MODEL_PAUSE - Duration::from_millis(10));
+            assert_eq!(
+                schedule.after_local_check(7, sentence, now + Duration::from_millis(100)),
+                None,
+                "backoff wait sends nothing"
+            );
+            now += Duration::from_secs(wait);
+        }
+        // A settings change clears the backoff; the next pause sends again.
         schedule.invalidate();
-        assert!(request(&mut schedule, 8, "She go to school.").is_some(), "a settings change allows the retry");
+        assert_eq!(schedule.retry_count(sentence), 0);
+        schedule.typed(7, sentence, now - MODEL_PAUSE - Duration::from_millis(10));
+        assert!(schedule.after_local_check(7, sentence, now).is_some());
+    }
+
+    #[test]
+    fn outage_retry_dispatches_without_typing_and_leaves_no_timer_in_flight() {
+        // Full runtime sequence: type, pause fires, request leaves, outage
+        // lands, resume at landing, loop wakes on the deadline, and the
+        // local answer arriving after it carries the retry out with no
+        // keystroke in between.
+        let mut schedule = ModelSchedule::default();
+        let generation = schedule.generation();
+        let text = "She go to school.";
+        let start = Instant::now();
+        schedule.typed(7, text, start);
+        let at_send = start + MODEL_PAUSE + Duration::from_millis(10);
+        let picked = schedule.after_local_check(7, text, at_send).expect("pause sends");
+        assert_eq!(picked.len(), 1);
+        let at_landing = at_send + Duration::from_millis(50);
+        assert!(schedule.finish_at(generation, &picked[0].text, CachedAnswer::Unavailable, at_landing));
+        schedule.resume_pending(7, text, at_landing);
+        assert!(!schedule.pending_for_at(7, text, at_landing), "backoff wait is not Checking");
+        let retry_at = at_landing + MODEL_RETRY_BACKOFF[0];
+        assert_eq!(schedule.due_at(), Some(retry_at), "the retry is scheduled without typing");
+        let due = schedule.after_local_check(7, text, retry_at).expect("due retry sends");
+        assert_eq!(due.len(), 1, "exactly one request, no duplicate");
+        assert_eq!(due[0].text, picked[0].text);
+        assert_eq!(schedule.due_at(), None, "no expired timer while the retry is in flight");
+        assert!(schedule.pending_for_at(7, text, retry_at), "the retry flight is Checking");
+    }
+
+    #[test]
+    fn detached_dismissed_and_foreign_fields_expose_no_retry_deadline() {
+        let mut schedule = ModelSchedule::default();
+        let generation = schedule.generation();
+        let text = "She go to school.";
+        let other = "Dogs are friendly.";
+        let start = Instant::now();
+        schedule.typed(7, text, start);
+        let at_send = start + MODEL_PAUSE + Duration::from_millis(10);
+        let picked = schedule.after_local_check(7, text, at_send).expect("pause sends");
+        let at_landing = at_send + Duration::from_millis(50);
+        assert!(schedule.finish_at(generation, &picked[0].text, CachedAnswer::Unavailable, at_landing));
+        schedule.resume_pending(7, text, at_landing);
+        let retry_at = at_landing + MODEL_RETRY_BACKOFF[0];
+        assert_eq!(schedule.due_at(), Some(retry_at));
+        // Another field's answer cannot steal the retry and cannot spin.
+        assert_eq!(schedule.after_local_check(8, other, retry_at), None);
+        schedule.typed(8, other, at_landing);
+        let soon = at_landing + Duration::from_millis(100);
+        assert_eq!(schedule.after_local_check(8, other, soon), None, "fresh text waits for its pause");
+        // Detach the retrying field: no retry deadline anywhere.
+        schedule.detach(7);
+        assert_eq!(schedule.due_at(), Some(at_landing + MODEL_PAUSE), "only field 8's pause remains");
+        schedule.detach(8);
+        assert_eq!(schedule.due_at(), None, "detached retries never wake the loop");
+        assert_eq!(schedule.after_local_check(7, text, retry_at), None, "detached retries never send");
+        assert!(!schedule.pending_for_at(7, text, retry_at));
+        // Dismissing the sentence drops its deadline too.
+        schedule.dismiss_sentence(&picked[0].text);
+        assert_eq!(schedule.retry_count(&picked[0].text), 0, "dismissal drops the retry");
+        schedule.typed(7, text, retry_at);
+        assert!(!schedule.pending_for_at(7, text, retry_at), "dismissed is not Checking");
+        let later = retry_at + MODEL_PAUSE + Duration::from_millis(10);
+        assert_eq!(schedule.after_local_check(7, text, later), None);
+        assert_eq!(schedule.due_at(), None, "dismissed retries never wake the loop");
+    }
+
+    #[test]
+    fn new_sentences_do_not_wait_for_an_old_backoff() {
+        // One sentence fails and waits out its backoff; a freshly typed
+        // sentence in the same field still goes out at the typing pause.
+        let mut schedule = ModelSchedule::default();
+        let generation = schedule.generation();
+        let old = "She go to school.";
+        let start = Instant::now();
+        schedule.typed(7, old, start - MODEL_PAUSE - Duration::from_millis(10));
+        let picked = schedule.after_local_check(7, old, start).expect("first send");
+        assert!(schedule.finish_at(generation, &picked[0].text, CachedAnswer::Unavailable, start));
+        let retry_at = start + MODEL_RETRY_BACKOFF[0];
+        let mixed = "She go to school. Dogs are friendly.";
+        let typed_at = start + Duration::from_millis(100);
+        schedule.typed(7, mixed, typed_at);
+        assert_eq!(schedule.due_at(), Some(typed_at + MODEL_PAUSE), "the pause stays 800ms, not 300s");
+        assert!(schedule.pending_for_at(7, mixed, typed_at), "the new sentence is Checking");
+        let at_pause = typed_at + MODEL_PAUSE + Duration::from_millis(10);
+        assert!(at_pause < retry_at, "the pause fires long before the backoff elapses");
+        let sent = schedule.after_local_check(7, mixed, at_pause).expect("new sentence goes at the pause");
+        assert_eq!(
+            sent.iter().map(|sentence| sentence.text.as_str()).collect::<Vec<_>>(),
+            ["Dogs are friendly."],
+            "only the new sentence goes; the old one keeps waiting"
+        );
+        assert_eq!(schedule.retry_count(old), 1, "the old outage is untouched");
+        assert_eq!(schedule.due_at(), Some(retry_at), "the old retry still has its own deadline");
+    }
+
+    #[test]
+    fn expire_drops_an_expired_retry_with_no_live_field() {
+        // The runtime calls expire when no field is current and no local
+        // debounce is armed: an expired retry must not wake the loop forever.
+        let mut schedule = ModelSchedule::default();
+        let generation = schedule.generation();
+        let text = "She go to school.";
+        let start = Instant::now();
+        schedule.typed(7, text, start - MODEL_PAUSE - Duration::from_millis(10));
+        let picked = schedule.after_local_check(7, text, start).expect("first send");
+        let at_landing = start + Duration::from_millis(50);
+        assert!(schedule.finish_at(generation, &picked[0].text, CachedAnswer::Unavailable, at_landing));
+        schedule.resume_pending(7, text, at_landing);
+        let retry_at = at_landing + MODEL_RETRY_BACKOFF[0];
+        assert_eq!(schedule.due_at(), Some(retry_at));
+        schedule.expire(retry_at);
+        assert_eq!(schedule.due_at(), None, "no expired retry wakes the loop");
+        assert!(!schedule.pending_for_at(7, text, retry_at));
+        assert_eq!(schedule.retry_count(&picked[0].text), 1, "the count survives; only the wake source is dropped");
+    }
+
+    #[test]
+    fn duplicate_in_flight_and_backoff_sentences_send_once() {
+        let mut schedule = ModelSchedule::default();
+        let generation = schedule.generation();
+        let now = Instant::now();
+        let value = "She go. She go.  She go.";
+        schedule.typed(7, value, now - MODEL_PAUSE - Duration::from_millis(10));
+        let picked = schedule.after_local_check(7, value, now).expect("pause fired");
+        assert_eq!(picked.len(), 1, "identical normalized text goes out once per batch");
+        // Same text while in flight: nothing more, even from another field.
+        schedule.typed(8, value, now);
+        assert!(!schedule.pending_for_at(8, value, now) || schedule.pending_for_at(7, value, now));
+        schedule.typed(7, value, now - MODEL_PAUSE - Duration::from_millis(10));
+        assert_eq!(schedule.after_local_check(7, value, now), None, "in flight is not re-sent");
+        assert!(schedule.finish_at(generation, &picked[0].text, CachedAnswer::Unavailable, now));
+        // Backoff: repeated edits, refocus and resume never bypass the wait.
+        schedule.resume_pending(8, value, now);
+        assert!(!schedule.pending_for_at(8, value, now));
+        schedule.typed(8, value, now - MODEL_PAUSE - Duration::from_millis(10));
+        assert_eq!(schedule.after_local_check(8, value, now), None);
+    }
+
+    #[test]
+    fn cached_whitespace_mixed_dismissed_and_oversized_never_pend() {
+        let mut schedule = ModelSchedule::default();
+        let generation = schedule.generation();
+        let now = Instant::now();
+        let cached = "She go.";
+        assert!(schedule.finish_at(generation, cached, CachedAnswer::Ready(Vec::new()), now));
+        // All cached, plus trailing whitespace: no Checking, nothing due.
+        let spaced = "  She go.  ";
+        schedule.typed(7, spaced, now - MODEL_PAUSE - Duration::from_millis(10));
+        assert!(!schedule.pending_for_at(7, spaced, now), "cached whitespace is not Checking");
+        assert_eq!(schedule.after_local_check(7, spaced, now), None);
+        assert_eq!(schedule.due_at(), None, "no deadline without eligible work");
+        // Mixed cached + new: only the new sentence goes out.
+        let mixed = "She go. Dogs are friendly.";
+        schedule.typed(7, mixed, now - MODEL_PAUSE - Duration::from_millis(10));
+        assert!(schedule.pending_for_at(7, mixed, now), "the new sentence pends");
+        let picked = schedule.after_local_check(7, mixed, now).expect("new sentence due");
+        assert_eq!(
+            picked.iter().map(|sentence| sentence.text.as_str()).collect::<Vec<_>>(),
+            ["Dogs are friendly."]
+        );
+        assert!(schedule.finish_at(generation, "Dogs are friendly.", CachedAnswer::Ready(Vec::new()), now));
+        // Dismissed and oversized: never pending.
+        schedule.dismiss_sentence(cached);
+        schedule.typed(7, cached, now);
+        assert!(!schedule.pending_for_at(7, cached, now), "dismissed is not Checking");
+        let big = format!("{}.", "word ".repeat(MAX_MODEL_SENTENCE_CHARS + 10));
+        schedule.typed(9, &big, now);
+        assert!(!schedule.pending_for_at(9, &big, now), "oversized is not Checking");
     }
 
     #[test]
