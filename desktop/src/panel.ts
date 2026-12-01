@@ -363,6 +363,7 @@ function renderCompactView(model: CompactViewModel, index = model.index) {
         const found = find(id);
         if (found) void invoke("card_copy_fix", { token: found.token }).catch(() => undefined);
       },
+      outlinedDismiss: true,
       // The arrows draw the next sentence in place; fit after each draw.
       onPreview: (id) => {
         track(id);
