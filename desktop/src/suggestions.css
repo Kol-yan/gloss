@@ -86,6 +86,101 @@
   background: #d6efe8;
 }
 
+/* A disabled Accept never invites a click: neutral gray, full opacity, and
+   the same flat look on hover, focus and active — never the teal fill.
+   Specificity beats the global button:disabled rule in styles.css, and
+   suggestions.css loads after it. */
+.compact .caccept:disabled,
+.compact .caccept:disabled:hover,
+.compact .caccept:disabled:focus,
+.compact .caccept:disabled:active,
+.card-window .sl-accept:disabled,
+.card-window .sl-accept:disabled:hover,
+.card-window .sl-accept:disabled:focus,
+.card-window .sl-accept:disabled:active,
+body.compact-mode .list-host .sl-accept:disabled,
+body.compact-mode .list-host .sl-accept:disabled:hover {
+  color: #51656e;
+  background: #e4e0d8;
+  border-color: #c9c3b8;
+  opacity: 1;
+  box-shadow: none;
+  transform: none;
+  cursor: default;
+}
+
+/* Ready card actions: primary Accept and quiet Dismiss side by side,
+   overriding the column layout styles.css gives .card-window .sl-row. */
+.card-window .sl-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.card-window .sl-accept {
+  flex: none;
+}
+.card-window .sl-senttext {
+  display: block;
+  flex-basis: 100%;
+  font-size: 16px;
+  line-height: 1.45;
+  color: #203139;
+}
+.card-window .sl-senttext del,
+.compact .sl-senttext del,
+body.compact-mode .list-host .sl-senttext del {
+  color: #a03a26;
+}
+.card-window .sl-senttext ins,
+.compact .sl-senttext ins,
+body.compact-mode .list-host .sl-senttext ins {
+  color: #0b5a43;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+/* Explicit Accept reads as the primary action: dark teal fill, white text,
+   like the compact window's ready Accept. */
+.card-window .sl-accept,
+body.compact-mode .list-host .sl-accept {
+  flex: none;
+  border: 1px solid #0a665f;
+  border-radius: 999px;
+  padding: 6px 14px;
+  color: #fff;
+  background: #0a665f;
+  font-weight: 650;
+}
+.card-window .sl-accept:hover:not(:disabled),
+body.compact-mode .list-host .sl-accept:hover:not(:disabled) {
+  background: #084f4a;
+  border-color: #084f4a;
+}
+
+/* Selectable list rows (desktop full list): the whole excerpt is one
+   keyboard control; the expanded diff below keeps its own actions. */
+.list .sl-select {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.list .sl-select .sl-excerpt { padding: 9px 0; }
+.list .sl-expanded .sl { padding-top: 0; }
+.sl-excerpt { cursor: default; }
+
+/* Native window height caps: long sentences scroll inside the window while
+   the actions stay reachable below the scroll area. */
+.card-window { max-height: 320px; overflow: hidden; }
+.card-window .sl-senttext { max-height: 140px; overflow-y: auto; min-width: 0; }
+.compact { max-height: 560px; overflow-y: auto; }
+
 /* The sentence keeps the local preview while the model checks, but reads as
    waiting: muted, default cursor and no hover fill that invites a click. */
 .card-window .sl-sentfix:disabled,
@@ -98,3 +193,22 @@ body.compact-mode .list-host .sl-sentfix:disabled {
 .compact .sl-sentfix:disabled:hover {
   background: none;
 }
+
+.compact .sl-senttext,
+body.compact-mode .list-host .sl-senttext {
+  font-size: 16px;
+  line-height: 1.45;
+  color: #203139;
+}
+.list .sl-select:hover:not(:disabled),
+.list .sl-select:focus-visible {
+  background: #f1eee8;
+}
+
+.list > [role="listitem"] {
+  padding: 9px 0;
+  border-bottom: 1px solid #e1dbd1;
+}
+.list > [role="listitem"]:last-child { border-bottom: 0; }
+.list .sl-select .sl-excerpt { padding: 0; }
+.list .sl-expanded { margin-top: 6px; }

@@ -2,8 +2,9 @@ import { byId, errorMessage, invoke, listen, payloadOf } from "./bridge";
 import { remaining, type PanelAction, type PanelView, type Suggestion } from "./types";
 import { brandFragment } from "./brand";
 import { renderCardLine, type CardSuggestion } from "../../src/shared/suggestions/ui/card";
+import { renderSentenceExcerpt } from "./suggestion-excerpt";
 import { compactIndexFor, renderCompact } from "../../src/shared/suggestions/ui/compact";
-import { renderList } from "../../src/shared/suggestions/ui/list";
+import { listSelectedFor, renderList } from "../../src/shared/suggestions/ui/list";
 
 const title = byId<HTMLSpanElement>("title");
 const content = byId<HTMLElement>("content");
@@ -290,6 +291,7 @@ let compactView: CompactViewModel | null = null;
 let compactTab = "checks";
 let compactExpanded = false;
 let compactSelectedId: string | null = null;
+let compactSelectedIndex = 0;
 
 function acceptFix(token: number) {
   void invoke("card_accept", { token, replacement: null }).catch(() => undefined);
@@ -313,6 +315,7 @@ function leaveCompact() {
   compactView = null;
   compactExpanded = false;
   compactSelectedId = null;
+  compactSelectedIndex = 0;
   document.body.classList.remove("compact-mode");
 }
 
@@ -343,9 +346,13 @@ function renderCompactView(model: CompactViewModel, index = model.index) {
     host,
     { items, index: items.length ? kept : 0, emptyText: "No suggestions.", failedId: model.failed ?? undefined },
     {
+      // The row carries no controls of its own: the sentence reads as text
+      // (the original while checking, the confirmed diff once ready) with
+      // its category and warnings intact. The single footer Accept and the
+      // outlined Dismiss below stay the only actions.
       renderLine: (item, slot) => {
         const found = find(item.id);
-        if (found) slot.append(renderCardLine(found, { apply: () => acceptFix(found.token) }));
+        if (found) slot.append(renderCardLine(found, { explicitAccept: true, plainCheckingOriginal: true }));
       },
       onApply: (id) => {
         const found = find(id);
@@ -382,6 +389,14 @@ function renderFullList(model: CompactViewModel, tab: string) {
   compactExpanded = true;
   const rows = (Array.isArray(model.rows) ? model.rows : []).map((row) => ({ ...row, tab: row.tab ?? "checks" }));
   const host = element("div", "list-host");
+  // Grammarly-style expansion: every row is selectable by click or keyboard;
+  // the selected row opens its diff with its own Accept and Dismiss while
+  // the rest stay readable excerpts. The selection survives model updates
+  // and row focus is kept where feasible.
+  const visible = rows.filter((row) => row.tab === tab);
+  const selected = listSelectedFor(visible, compactSelectedId, compactSelectedIndex);
+  compactSelectedId = selected;
+  if (selected !== null) compactSelectedIndex = visible.findIndex((row) => row.id === selected);
   renderList(
     host,
     { rows, tab, counts: model.counts, emptyText: "No suggestions." },
@@ -390,9 +405,43 @@ function renderFullList(model: CompactViewModel, tab: string) {
         if (compactView) renderFullList(compactView, next);
         else renderFullList(model, next);
       },
-      renderRow: (row, slot) => {
+      selectedId: selected,
+      onSelect: (id) => {
+        compactSelectedId = id;
+        const at = visible.findIndex((row) => row.id === id);
+        if (at >= 0) compactSelectedIndex = at;
+        const found = rows.find((item) => item.id === id);
+        if (found) void invoke("compact_preview", { token: found.token }).catch(() => undefined);
+        if (compactView) renderFullList(compactView, compactTab);
+        else renderFullList(model, tab);
+        content.querySelector<HTMLElement>(`[data-focus="select:${CSS.escape(id)}"]`)?.focus?.();
+      },
+      renderRow: (row, slot, selectedRow) => {
         const found = rows.find((item) => item.id === row.id);
-        if (found) slot.append(renderCardLine(found, { apply: () => acceptFix(found.token) }));
+        if (!found) return;
+        if (selectedRow === true) {
+          // The selected row keeps a category header as its control label;
+          // the expanded diff below is the only full body, so the source
+          // is never repeated.
+          const head = element("p", "sl-cat", "Correctness · Correct the sentence");
+          slot.append(head);
+          return;
+        }
+        slot.append(renderSentenceExcerpt(found));
+      },
+      renderExpanded: (row, slot) => {
+        const found = rows.find((item) => item.id === row.id);
+        if (found) {
+          const line = renderCardLine(found, {
+            apply: () => acceptFix(found.token),
+            dismiss: () => dismissFix(found.token),
+            explicitAccept: true,
+            plainCheckingOriginal: true,
+          });
+          // The row's selection control already names the category.
+          line.querySelector(".sl-cat")?.remove();
+          slot.append(line);
+        }
       },
     },
   );

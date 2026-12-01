@@ -55,6 +55,9 @@ export type CardSuggestion = {
   meaningChange?: boolean | null;
   sentenceParts?: Array<{ kind: string; text: string }> | null;
   sentenceCorrected?: string | null;
+  /** The sentence as written before any fix: while the model answer is on
+   * its way the row shows this plain text, never the unconfirmed fix. */
+  sentenceOriginal?: string | null;
   sentenceGroup?: unknown;
   /** The model answer for this sentence is still on its way: the stable
    * local row stays, with a quiet Checking state beside it. */
@@ -69,9 +72,17 @@ export type CardHandlers = {
   dismiss?: () => void;
   seeMore?: () => void;
   addToDictionary?: () => void;
-  /** The Mac card wants Dismiss as an outlined pill. The host stylesheet
-   * draws it; the shared CSS and every other host keep the text link. */
+  /** Hosts can request an outlined Dismiss pill in their own stylesheet;
+   * the shared default remains a text link. */
   outlinedDismiss?: boolean;
+  /** Desktop opt-in: a separate primary Accept control beside the sentence.
+   * The shared default keeps the sentence itself as the only apply control,
+   * so the extension card renders byte-for-byte as before. */
+  explicitAccept?: boolean;
+  /** Desktop opt-in: while the model answer is on its way the row shows the
+   * original sentence as plain text, never the unconfirmed fix. The shared
+   * default keeps the previous checking row, so other hosts look unchanged. */
+  plainCheckingOriginal?: boolean;
 };
 
 export const KIND_LABELS: Record<string, string> = {
@@ -257,18 +268,33 @@ export function renderSuggestionLine(suggestion: CardSuggestion, handlers: CardH
   return line;
 }
 
+/** The sentence as written, without any unconfirmed fix: the checking row
+ * reads this plain text, so nothing looks like a fix before the model
+ * confirms it. Hosts pass the saved original; otherwise the untouched parts
+ * of the local diff are joined and inserted words are left out. */
+export function sentenceOriginalText(suggestion: CardSuggestion): string {
+  const saved = String(suggestion.sentenceOriginal ?? "");
+  if (saved) return saved;
+  const parts = Array.isArray(suggestion.sentenceParts) ? suggestion.sentenceParts : null;
+  if (parts) return parts.filter((part) => part.kind !== "inserted").map((part) => part.text).join("");
+  return "";
+}
+
 function changeMeetsChange(previous: string, kind: string): boolean {
   return (previous === "removed" && kind === "inserted") || (previous === "inserted" && kind === "removed");
 }
 
 /** One sentence suggestion: category line, the sentence with the fix
- * (removed struck through, inserted bold), one primary Accept (the fixed
- * sentence itself), Dismiss (an outlined pill on the Mac) and a See more
- * text link. While the model answer is on its way the stable local row stays
- * with a quiet Checking state, and its sentence control is natively disabled
- * so the unconfirmed local fix cannot be applied; the model fix replaces it.
- * A model rewrite says so in the category line, and a group-level meaning
- * warning reads once under the row. */
+ * (removed struck through, inserted bold), one deliberate Accept, Dismiss
+ * (a quiet text link unless the host asks for the Mac outlined pill) and a
+ * See more text link. Desktop hosts opt in to a non-button sentence body
+ * with a separate Accept control (`explicitAccept`); the shared default
+ * keeps the sentence itself as the apply control, so the extension card and
+ * its checking row render exactly as before. While the model answer is on
+ * its way the desktop row shows the original sentence as plain text
+ * (`plainCheckingOriginal`) with a quiet Checking state; the shared default
+ * keeps the previous checking row. A model rewrite says so in the category
+ * line, and a group-level meaning warning reads once under the row. */
 export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHandlers = {}): Element {
   const checking = suggestion.checking === true;
   const line = el("div", { className: "sl", "data-kind": "correction" });
@@ -285,37 +311,65 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
     rewrite.setAttribute("title", "Part of this fix was rewritten by the model");
     line.append(rewrite);
   }
-  const fix = el("button", {
-    className: "sl-fix sl-sentfix", type: "button",
-    "aria-label": `Apply fix for sentence: ${String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "")}`,
-    "data-focus": "fix",
-  });
-  (fix as HTMLButtonElement).disabled = checking;
-  if (checking) {
-    // The local row is only a preview until the model confirms it: a native
-    // disabled control keeps the click, Enter and Space from applying it.
-    fix.setAttribute("aria-disabled", "true");
-  } else {
-    wire(fix, () => handlers.apply?.());
-  }
-  const parts = Array.isArray(suggestion.sentenceParts) ? suggestion.sentenceParts : null;
-  if (parts) {
-    let previous = "";
-    for (const part of parts) {
-      // A struck word and its replacement read as two words ("go went"),
-      // never glued together ("gowent").
-      if (changeMeetsChange(previous, part.kind)) fix.append(ownerDoc().createTextNode(" "));
-      previous = part.kind;
-      if (part.kind === "removed") fix.append(fragment("del", part.text));
-      else if (part.kind === "inserted") {
-        const ins = el("ins", { text: part.text });
-        fix.append(ins);
-      } else fix.append(ownerDoc().createTextNode(part.text));
+  const originalText = sentenceOriginalText(suggestion);
+  const fixedText = String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "");
+  const desktopBody = handlers.explicitAccept === true;
+  const plainOriginal = checking && handlers.plainCheckingOriginal === true;
+  if (desktopBody) {
+    // The sentence reads as text, never as a button: one deliberate Accept
+    // below applies it, natively disabled while the model answer is away.
+    const body = el("div", { className: "sl-text sl-senttext" });
+    const parts = Array.isArray(suggestion.sentenceParts) ? suggestion.sentenceParts : null;
+    if (plainOriginal || !parts) {
+      // While checking: the original sentence as written, no struck or
+      // inserted words. Ready without parts: the corrected sentence text.
+      body.append(ownerDoc().createTextNode(plainOriginal ? originalText : fixedText));
+    } else {
+      let previous = "";
+      for (const part of parts) {
+        // A struck word and its replacement read as two words ("go went"),
+        // never glued together ("gowent").
+        if (changeMeetsChange(previous, part.kind)) body.append(ownerDoc().createTextNode(" "));
+        previous = part.kind;
+        if (part.kind === "removed") body.append(fragment("del", part.text));
+        else if (part.kind === "inserted") body.append(el("ins", { text: part.text }));
+        else body.append(ownerDoc().createTextNode(part.text));
+      }
     }
+    line.append(body);
   } else {
-    fix.append(fragment("span", String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "")));
+    const fix = el("button", {
+      className: "sl-fix sl-sentfix", type: "button",
+      "aria-label": `Apply fix for sentence: ${fixedText}`,
+      "data-focus": "fix",
+    });
+    (fix as HTMLButtonElement).disabled = checking;
+    if (checking) {
+      // The local row is only a preview until the model confirms it: a native
+      // disabled control keeps the click, Enter and Space from applying it.
+      fix.setAttribute("aria-disabled", "true");
+    } else {
+      wire(fix, () => handlers.apply?.());
+    }
+    const parts = Array.isArray(suggestion.sentenceParts) ? suggestion.sentenceParts : null;
+    if (parts) {
+      let previous = "";
+      for (const part of parts) {
+        // A struck word and its replacement read as two words ("go went"),
+        // never glued together ("gowent").
+        if (changeMeetsChange(previous, part.kind)) fix.append(ownerDoc().createTextNode(" "));
+        previous = part.kind;
+        if (part.kind === "removed") fix.append(fragment("del", part.text));
+        else if (part.kind === "inserted") {
+          const ins = el("ins", { text: part.text });
+          fix.append(ins);
+        } else fix.append(ownerDoc().createTextNode(part.text));
+      }
+    } else {
+      fix.append(fragment("span", fixedText));
+    }
+    line.append(fix);
   }
-  line.append(fix);
   if (checking) {
     const pending = el("p", { className: "sl-checking", text: "Checking…" });
     pending.setAttribute("role", "status");
@@ -325,6 +379,24 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
     line.append(el("p", { className: "sl-warn", text: "This may change what you mean. Check it before applying." }));
   }
   const row = el("div", { className: "sl-row" });
+  if (typeof handlers.apply === "function" && handlers.explicitAccept === true) {
+    // Desktop opt-in: one deliberate Accept control with the fix in its
+    // label — present but natively disabled while the model answer is on
+    // its way, so no unconfirmed fix can slip in. The shared default keeps
+    // the sentence as the only apply control, so other hosts render as
+    // before.
+    const accept = el("button", {
+      className: "sl-fix sl-accept", type: "button",
+      "aria-label": checking
+        ? `Accept suggestion, checking: ${originalText}`
+        : `Accept fix: ${fixedText}`,
+      "data-focus": "accept", text: "Accept",
+    });
+    (accept as HTMLButtonElement).disabled = checking;
+    if (checking) accept.setAttribute("aria-disabled", "true");
+    else wire(accept, () => handlers.apply?.());
+    row.append(accept);
+  }
   if (typeof handlers.dismiss === "function") {
     // The outlined pill is Mac-only: the host asks for it and styles the
     // extra class in its own stylesheet, so the shared text link and the
@@ -351,5 +423,18 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
  * the single-finding line otherwise. Order matches the extension card. */
 export function renderCardLine(suggestion: CardSuggestion, handlers: CardHandlers = {}): Element {
   if (suggestion.sentenceGroup) return renderSentenceLine(suggestion, handlers);
+  if (handlers.explicitAccept === true && typeof suggestion.replacement === "string") {
+    // A fragment can arrive without a sentence group. It uses the same
+    // waiting and action rules while the other hosts keep their own layout.
+    return renderSentenceLine({
+      ...suggestion,
+      sentenceOriginal: String(suggestion.original ?? ""),
+      sentenceCorrected: suggestion.replacement,
+      sentenceParts: [
+        { kind: "removed", text: String(suggestion.original ?? "") },
+        { kind: "inserted", text: suggestion.replacement },
+      ],
+    }, handlers);
+  }
   return renderSuggestionLine(suggestion, handlers);
 }
