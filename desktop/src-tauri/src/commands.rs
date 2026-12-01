@@ -459,6 +459,10 @@ pub async fn ai_settings_request(
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
+            if writing_context_changed(&method, &path, body.as_deref()) {
+                crate::auto_check::runtime::invalidate_model_cache();
+            }
             Ok(text)
         }
         Err(error) => {
@@ -473,6 +477,21 @@ pub async fn ai_settings_request(
             Err(error.learner_message(&state.origin()))
         }
     }
+}
+
+/// A successful write to the writing model choice or to any provider key
+/// changes the answers the model gives. The desktop writing context is a
+/// fixed English role, so the key is the sentence text plus a fixed context
+/// version; these writes invalidate the whole session cache.
+fn writing_context_changed(method: &str, path: &str, body: Option<&str>) -> bool {
+    let provider_key = matches!(method, "PUT" | "DELETE") && provider_key_provider(path).is_some();
+    let writing_choice = method == "PUT"
+        && path == "/api/ai-settings/choice"
+        && body
+            .and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+            .and_then(|body| body.get("task").and_then(serde_json::Value::as_str).map(str::to_owned))
+            .is_some_and(|task| task == "writing");
+    provider_key || writing_choice
 }
 
 fn provider_key_provider(path: &str) -> Option<String> {
@@ -732,5 +751,22 @@ mod tests {
         assert_eq!(attempts, 2);
         assert!(!enabled);
         assert!(disabled);
+    }
+    #[test]
+    fn writing_model_and_provider_key_writes_change_the_cache_context() {
+        assert!(writing_context_changed(
+            "PUT",
+            "/api/ai-settings/choice",
+            Some(r#"{"task":"writing","primary":{"provider":"groq","model":"openai/gpt-oss-120b"}}"#),
+        ));
+        assert!(!writing_context_changed(
+            "PUT",
+            "/api/ai-settings/choice",
+            Some(r#"{"task":"dictation","primary":{"provider":"groq","model":"openai/gpt-oss-120b"}}"#),
+        ));
+        assert!(writing_context_changed("PUT", "/api/ai-settings/keys/groq", Some("{}")));
+        assert!(writing_context_changed("DELETE", "/api/ai-settings/keys/groq", None));
+        assert!(!writing_context_changed("POST", "/api/ai-settings/keys/groq/test", Some("{}")));
+        assert!(!writing_context_changed("GET", "/api/ai-settings", None));
     }
 }

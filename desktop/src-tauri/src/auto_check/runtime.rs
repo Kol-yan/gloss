@@ -157,7 +157,10 @@ fn suggestion_json(
         let rewrite = super::cardview::group_is_rewrite(suggestions, group);
         // A sentence with a model answer is ready even while other sentences
         // in the same field are still being checked.
-        model["checking"] = serde_json::Value::Bool(checking && group_tab(suggestions, group) != "ai");
+        model["checking"] = serde_json::Value::Bool(super::cardview::sentence_checking(
+            checking,
+            group_tab(suggestions, group),
+        ));
         let meaning = super::cardview::group_meaning_change(suggestions, group);
         model["includesModelRewrite"] = serde_json::Value::Bool(rewrite);
         // A mixed grammar+style sentence flags the whole row once.
@@ -416,6 +419,30 @@ fn turn_needs_gate(event: &Event, now: Instant, deadline: Option<Instant>) -> bo
     handle_needs_gate(event) || due_needs_gate(now, deadline)
 }
 
+/// Applies the focus policy without touching session answers or dismissals.
+/// Kept separate from Accessibility so tests exercise the same mutation as
+/// `Reader::take_field`, including clearing and restoring the field.
+fn apply_focus_pause(
+    schedule: &mut ai_schedule::ModelSchedule,
+    previous_token: Option<u64>,
+    same_field: bool,
+    text_changed: bool,
+    token: u64,
+    value: &str,
+    now: Instant,
+) {
+    if !same_field {
+        if let Some(previous) = previous_token {
+            schedule.detach(previous);
+        }
+    }
+    match ai_schedule::focus_pause(same_field, text_changed, value, MAX_CHARS) {
+        ai_schedule::FocusPause::Arm => schedule.typed(token, value, now),
+        ai_schedule::FocusPause::Detach => schedule.detach(token),
+        ai_schedule::FocusPause::Keep => {}
+    }
+}
+
 struct Reader {
     app: AppHandle,
     sender: Sender<Event>,
@@ -544,7 +571,7 @@ impl Reader {
         self.suggestions.clear();
         self.layout = Layout::default();
         self.cards = CardView::default();
-        lock(&MODEL).clear();
+        lock(&MODEL).suspend();
         with_watcher(|watcher| *watcher = Watcher::default());
         self.privacy_retry.blocked(Instant::now());
     }
@@ -641,10 +668,20 @@ impl Reader {
             });
             // Never hold the MODEL guard across `run_action`: the temporary
             // would live for the whole `if let` body and deadlock.
+            let has_current = current.is_some();
             let due_request = current
                 .and_then(|(token, raw)| lock(&MODEL).after_local_check(token, &raw, now).map(|sentences| (token, sentences)));
             if let Some((token, sentences)) = due_request {
                 self.run_action(Action::CheckModel { token, sentences });
+            } else {
+                // The local debounce (350ms) always fires before the model
+                // pause (800ms) and marks the checked text at dispatch, so an
+                // expired pause with no current checked text and no local
+                // debounce armed can never send: disarm it.
+                let local_due = with_watcher(|watcher| watcher.due_at().is_some());
+                if ai_schedule::disarm_expired_model_wait(has_current, local_due) {
+                    lock(&MODEL).expire(now);
+                }
             }
         }
         let actions = self.lines.tick(now);
@@ -837,24 +874,10 @@ impl Reader {
         // Every keystroke restarts the model pause; the schedule answers
         // after the local check for the same text completes. A fresh focus
         // on a nonempty field arms the model too, so the first text never
-        // waits for a keystroke that never comes.
-        if !same_field && let Some(previous) = self.field.as_ref() {
-            lock(&MODEL).forget(previous.token);
-        }
-        let model_arm = if !same_field {
-            !field.value.trim().is_empty() && field.value.chars().count() <= MAX_CHARS
-        } else {
-            self.field.as_ref().is_some_and(|current| current.token == field.token && current.value != field.value)
-        };
-        let checkable = !field.value.trim().is_empty() && field.value.chars().count() <= MAX_CHARS;
-        if model_arm && checkable {
-            lock(&MODEL).typed(field.token, &field.value, now);
-        } else if model_arm {
-            // Cleared (empty, blanks only, or too long): nothing to ask the
-            // model, so drop the pending wait instead of leaving an expired
-            // deadline that spins the loop.
-            lock(&MODEL).forget(field.token);
-        }
+        // waits for a keystroke that never comes. Focus changes and clears
+        // only detach the pause: answers and requests in session memory stay.
+        let previous_token = (!same_field).then(|| self.field.as_ref().map(|field| field.token)).flatten();
+        apply_focus_pause(&mut lock(&MODEL), previous_token, same_field, text_changed, field.token, &field.value, now);
         // A slice that moved with scrolling is not an edit by the learner.
         if let Some(previous) = previous.filter(|previous| previous != &field.value)
             && field.slice.is_none()
@@ -920,8 +943,8 @@ impl Reader {
         let groups = self.sentence_groups();
         let group = groups.iter().find(|group| group.fixes.contains(&index));
         let field_token = self.field.as_ref().map(|field| field.token).unwrap_or(0);
-        let checking = lock(&MODEL).pending_for(field_token)
-            && group.is_none_or(|group| !super::cardview::group_is_rewrite(&self.suggestions, group));
+        let field_value = self.field.as_ref().map(|field| field.value.clone()).unwrap_or_default();
+        let checking = lock(&MODEL).pending_for(field_token, &field_value);
         let view = card_json(&self.suggestions, &suggestion, token, group, checking);
         let highlight = group.and_then(|group| self.sentence_overlay(group));
         let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
@@ -1053,6 +1076,23 @@ impl Reader {
             self.close_card();
             return;
         };
+        // Same predicate as the card JSON: a local sentence the model has not
+        // confirmed must not be written while Checking. A sentence that
+        // already carries a model fix is confirmed and may apply even while
+        // another sentence is still in flight.
+        let text = crate::text::normalize(&field.value);
+        let groups = sentence_groups(&text, &self.suggestions, |suggestion| {
+            self.cards.is_dismissed(&suggestion.id)
+        });
+        let Some(group) = groups.iter().find(|group| group.fixes.contains(&index)) else {
+            self.close_card();
+            return;
+        };
+        let model_pending = lock(&MODEL).pending_for(field.token, &field.value);
+        if super::cardview::sentence_checking(model_pending, group_tab(&self.suggestions, group)) {
+            log::info!("[gloss] as-you-type: accept blocked while the model checks the sentence");
+            return;
+        }
         let pending = accept::request_for(&field.value, &self.suggestions, index, |suggestion| {
             self.cards.is_dismissed(&suggestion.id)
         });
@@ -1126,7 +1166,7 @@ impl Reader {
                     // Text-keyed: a model answer landing later carries new
                     // ids, so only the sentence text suppresses it.
                     if let Some(sentence) = sentence_of(suggestion.start) {
-                        lock(&MODEL).dismiss_sentence(token, &sentence);
+                        lock(&MODEL).dismiss_sentence(&sentence);
                     }
                 }
             } else {
@@ -1213,7 +1253,8 @@ impl Reader {
     fn refresh_compact(&mut self, failed: Option<String>) {
         let groups = self.sentence_groups();
         let token = self.field.as_ref().map(|field| field.token).unwrap_or(0);
-        let model_pending = lock(&MODEL).pending_for(self.field.as_ref().map(|field| field.token).unwrap_or(0));
+        let field_value = self.field.as_ref().map(|field| field.value.clone()).unwrap_or_default();
+        let model_pending = lock(&MODEL).pending_for(token, &field_value);
         let view = compact_json(&self.suggestions, &groups, 0, token, failed.as_deref(), model_pending);
         let _ = self.app.emit_to("panel", "compact-view", view);
     }
@@ -1254,7 +1295,8 @@ impl Reader {
             let _ = effect;
         }
         let token = self.field.as_ref().map(|field| field.token).unwrap_or(0);
-        let model_pending = lock(&MODEL).pending_for(self.field.as_ref().map(|field| field.token).unwrap_or(0));
+        let field_value = self.field.as_ref().map(|field| field.value.clone()).unwrap_or_default();
+        let model_pending = lock(&MODEL).pending_for(token, &field_value);
         let view = compact_json(&self.suggestions, &groups, 0, token, None, model_pending);
         self.compact_open = true;
         let app = self.app.clone();
@@ -1308,9 +1350,9 @@ impl Reader {
         // Reapply cached sentence answers over every local response. Ranges
         // are recomputed for the current normalized text, so edits elsewhere
         // never restore a superseded local guess.
-        let cached = lock(&MODEL).cached_suggestions(token, &raw_text);
+        let cached = lock(&MODEL).cached_suggestions(&raw_text);
         let merged = super::cardview::merge_model_answer(&suggestions, &cached);
-        self.suggestions = lock(&MODEL).filter_dismissed(token, &raw_text, merged);
+        self.suggestions = lock(&MODEL).filter_dismissed(&raw_text, merged);
         self.marks = marks_for(&raw_text, &self.suggestions);
         let total = self.sentence_groups().len();
         let actions = with_watcher(|watcher| answer_field(watcher, token, &raw_text, total));
@@ -1504,6 +1546,10 @@ impl Reader {
         let app = self.app.clone();
         std::thread::spawn(move || {
             let Some(state) = app.try_state::<AppState>() else { return };
+            // How many sentences actually left. On a text change the queue
+            // stops, and the unsent tail is released so it is not stuck
+            // "in flight" forever; a sentence already sent is never repeated.
+            let mut sent = 0usize;
             for slice in &slices {
                 let current = lock(&MODEL).generation() == generation
                     && state.settings().check_as_you_type
@@ -1513,6 +1559,7 @@ impl Reader {
                 if !current {
                     break;
                 }
+                sent += 1;
                 let normalized = crate::text::normalize(slice);
                 let answer = match tauri::async_runtime::block_on(
                     crate::check::proofread_with_recovery(&state, &normalized),
@@ -1533,9 +1580,9 @@ impl Reader {
                         ai_schedule::CachedAnswer::Unavailable
                     }
                 };
-                // Check and mutation share one guard: a privacy clear between
-                // the HTTP response and this write cannot revive old data.
-                if !lock(&MODEL).finish(generation, token, slice, answer) {
+                // A context change between the response and this write
+                // cannot restore answers from the previous settings.
+                if !lock(&MODEL).finish(generation, slice, answer) {
                     return;
                 }
                 send(Event::ModelAnswer { token, generation });
@@ -1545,7 +1592,8 @@ impl Reader {
                 if model.generation() != generation {
                     false
                 } else {
-                    model.mark_landed(token, &slices);
+                    // Release the sentences this run never sent.
+                    model.mark_landed(&slices[sent..]);
                     true
                 }
             };
@@ -1559,25 +1607,30 @@ impl Reader {
 
     /// Every surface reads the same cached sentence results. A response for
     /// an older document can still update an unchanged sentence, while a
-    /// changed sentence and a cleared generation cannot receive its edits.
-    fn model_answered(&mut self, token: u64, generation: u64) {
+    /// changed sentence and a cleared generation cannot receive its edits. A
+    /// completion for a stale token still refreshes the current field when it
+    /// carries the same sentences: the cache is text-keyed, so only exact
+    /// text matches reach the marks.
+    fn model_answered(&mut self, _token: u64, generation: u64) {
         if self.reading_is_blocked() {
             self.security_clear();
             return;
         }
-        let Some(raw) = with_watcher(|watcher| {
-            watcher.field.as_ref().filter(|field| field.token == token).map(|field| field.value.clone())
-        }) else { return };
-        if self.field.as_ref().map(|field| field.token) != Some(token) {
-            return;
-        }
+        let current = with_watcher(|watcher| {
+            watcher
+                .field
+                .as_ref()
+                .filter(|field| self.field.as_ref().map(|current| current.token) == Some(field.token))
+                .map(|field| (field.token, field.value.clone()))
+        });
+        let Some((current_token, raw)) = current else { return };
         let cached = {
             let mut model = lock(&MODEL);
             if model.generation() != generation {
                 return;
             }
-            model.resume_pending(token, &raw, Instant::now());
-            model.cached_suggestions(token, &raw)
+            model.resume_pending(current_token, &raw, Instant::now());
+            model.cached_suggestions(&raw)
         };
         let open_sentence = self.cards.open_token().and_then(|open| {
             self.sentence_groups().into_iter()
@@ -1588,7 +1641,7 @@ impl Reader {
         self.suggestions = super::cardview::merge_model_answer(&local, &cached);
         self.marks = marks_for(&raw, &self.suggestions);
         let total = self.sentence_groups().len();
-        let actions = with_watcher(|watcher| answer_field(watcher, token, &raw, total));
+        let actions = with_watcher(|watcher| answer_field(watcher, current_token, &raw, total));
         for action in actions {
             self.run_action(action);
         }
@@ -1658,9 +1711,9 @@ impl Reader {
         // No field, no model wait: an expired pause with no text to check
         // would otherwise spin the event loop on privacy checks.
         if let Some(field) = self.field.as_ref() {
-            lock(&MODEL).forget(field.token);
+            lock(&MODEL).detach(field.token);
         } else {
-            lock(&MODEL).clear();
+            lock(&MODEL).suspend();
         }
         if let Some(state) = self.app.try_state::<AppState>() {
             *lock(&state.local_field_check) = None;
@@ -1980,6 +2033,13 @@ pub fn badge_frame() -> Option<(f64, f64, f64, f64)> {
     lock(&BADGE_FRAME).or_else(|| last_field().and_then(|field| field.frame))
 }
 
+/// A successful writing-model or provider-key write changes what the model
+/// answers: empty the session sentence cache and fence older responses. The
+/// desktop writing context is English-only and has no language setting.
+pub fn invalidate_model_cache() {
+    lock(&MODEL).invalidate();
+}
+
 /// Re-reads the setting after it changed in the settings window.
 pub fn settings_changed(app: &AppHandle) {
     let state = app.state::<AppState>();
@@ -2004,6 +2064,65 @@ pub fn stop_for_permission(app: &AppHandle) {
 mod tests {
     use super::*;
     use crate::auto_check::DEBOUNCE;
+
+    fn answered_hunk() -> ai_schedule::CachedHunk {
+        ai_schedule::CachedHunk {
+            start: 4,
+            end: 6,
+            original: "go".into(),
+            replacement: "went".into(),
+            reason: "Past simple.".into(),
+            category: "error".into(),
+            meaning_change: false,
+        }
+    }
+
+    /// The real focus mutation, not the pause helper alone: uncheckable text
+    /// (empty, blanks, too long) leaves no deadline while recorded answers
+    /// and dismissals stay in session memory.
+    #[test]
+    fn focus_mutation_detaches_uncheckable_text_and_keeps_session_memory() {
+        let uncheckable =
+            ["".to_owned(), "   \n\t".to_owned(), "a".repeat(MAX_CHARS + 1)];
+        for value in uncheckable {
+            let mut schedule = ai_schedule::ModelSchedule::default();
+            schedule.cache.insert(
+                "She go to school.",
+                ai_schedule::CachedAnswer::Ready(vec![answered_hunk()]),
+            );
+            schedule.dismiss_sentence("Dogs are friendly.");
+            let start = Instant::now();
+            schedule.typed(7, "She go to school.", start);
+            assert!(schedule.due_at().is_some());
+            apply_focus_pause(&mut schedule, None, true, true, 7, &value, start);
+            assert_eq!(schedule.due_at(), None, "nothing to ask the model");
+            assert!(schedule.cache.get("She go to school.").is_some(), "answers stay");
+            assert!(schedule.is_dismissed("Dogs are friendly."), "dismissals stay");
+        }
+    }
+
+    /// Restored or new-token text rearms the pause, but the recorded session
+    /// answers mean the dispatch sends nothing: the counter stays at zero.
+    #[test]
+    fn focus_mutation_rearms_restored_text_without_resending() {
+        let text = "She go to school. Dogs are friendly.";
+        let mut schedule = ai_schedule::ModelSchedule::default();
+        for sentence in ["She go to school.", "Dogs are friendly."] {
+            schedule.cache.insert(sentence, ai_schedule::CachedAnswer::Ready(vec![]));
+        }
+        let now = Instant::now();
+        apply_focus_pause(&mut schedule, Some(7), false, false, 8, text, now);
+        assert_eq!(schedule.due_at(), Some(now + ai_schedule::MODEL_PAUSE), "restored text rearms");
+        let mut calls = 0;
+        let later = now + ai_schedule::MODEL_PAUSE + Duration::from_millis(10);
+        if let Some(picked) = schedule.after_local_check(8, text, later) {
+            calls += picked.len();
+            schedule.mark_landed(&picked.iter().map(|sentence| sentence.text.clone()).collect::<Vec<_>>());
+        }
+        assert_eq!(calls, 0, "no resend for unchanged cached sentences");
+        assert_eq!(schedule.due_at(), None, "the pause is consumed");
+    }
+
 
     #[test]
     fn privacy_retry_wakes_once_after_the_surface_is_allowed() {
