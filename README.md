@@ -15,7 +15,7 @@ Try the hosted app at [gloss.li](https://gloss.li).
 | Surface | State |
 |---|---|
 | Web app | Landing page at `/`; editor at `/editor`; no sign-in, with a guest workspace and optional OpenRouter key. |
-| Browser extension ([`extension/`](extension/README.md)) | Chromium beta, locally packaged with device-local Harper checks and session-bound AI/Learning requests. Firefox is not supported yet. |
+| Browser extension ([`extension/`](extension/README.md)) | Chromium beta, locally packaged with device-local Harper checks and session-bound AI/Learning requests. Firefox (140 or newer) in preview as an unsigned temporary add-on, with the limits listed in the extension guide. |
 | Desktop app ([`desktop/`](desktop/README.md)) | macOS, beta. |
 
 ## How a word moves from passive to active
@@ -160,7 +160,9 @@ session and do not include the page address, title, or referrer. The extension
 stores no provider keys and does not support visitor BYOK workspaces. See
 [what the learning features send](docs/learning-loop.md#5-text-sent-for-learning-features).
 
-Firefox is not supported yet. See the
+Chrome and other Chromium browsers are supported. Firefox is in preview: it
+loads as an unsigned temporary add-on and has the limits listed under
+[known limits](extension/README.md#known-limits). See the
 [extension installation and setup guide](extension/README.md#install).
 
 ## Desktop app
