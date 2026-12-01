@@ -300,7 +300,7 @@ function clampPcm16(value: number): number {
  * releases the provider's ids, so a reused id starts a new segment.
  */
 export class SpeechSegments {
-  private readonly segments: Array<{ key: number; committed?: string; partial?: string; held?: string }> = [];
+  private readonly segments: Array<{ key: number; committed?: string; partial?: string; held?: string; mid?: boolean }> = [];
   private readonly open = new Map<string, number>();
   private anonymous: number | null = null;
   private next = 0;
@@ -313,24 +313,33 @@ export class SpeechSegments {
     } else {
       segment.partial = text;
       segment.held = undefined;
+      segment.mid = false;
     }
   }
 
   delta(id: string | undefined, delta: string): void {
     const segment = this.segment(this.keyFor(id));
-    segment.committed = (segment.committed ?? "") + delta;
+    const previous = segment.committed ?? "";
+    segment.committed = previous + delta;
     segment.held = undefined;
     if (segment.partial === undefined) return;
     if (startsWithWords(segment.committed, segment.partial)) {
       segment.partial = undefined;
+      segment.mid = false;
       return;
     }
+    // A partial that already starts with the words committed before this delta
+    // is a whole hypothesis of the segment (its first word may repeat), not a
+    // tail: leave it for the display join to show once.
+    if (startsWithWords(segment.partial, previous)) return;
     // A token-by-token commit may cover only the leading words of a
     // provisional tail (delta "test " over partial "test again"): consume the
     // matched prefix and keep the uncovered remainder. Only a delta that
     // actually carried letters or numbers may consume, so an empty or
     // punctuation-only delta never eats a genuine repeat of the tail.
-    segment.partial = consumePartialPrefix(segment.partial, delta);
+    const rest = consumePartialPrefix(segment.partial, delta);
+    segment.partial = rest?.text;
+    segment.mid = rest?.mid ?? false;
   }
 
   final(id: string | undefined, text: string): void {
@@ -349,7 +358,7 @@ export class SpeechSegments {
     return this.segments.map((segment) => renderSegment(segment)).reduce(joinTranscriptText, "");
   }
 
-  private segment(key: number): { key: number; committed?: string; partial?: string; held?: string } {
+  private segment(key: number): { key: number; committed?: string; partial?: string; held?: string; mid?: boolean } {
     let segment = this.segments.find((item) => item.key === key);
     if (!segment) {
       segment = { key };
@@ -372,33 +381,60 @@ export class SpeechSegments {
   }
 }
 
-function renderSegment(segment: { committed?: string; partial?: string; held?: string }): string {
+function renderSegment(segment: { committed?: string; partial?: string; held?: string; mid?: boolean }): string {
   const committed = segment.committed ?? "";
   const pending = segment.partial ?? segment.held ?? "";
   if (!committed.trim()) return pending;
   if (!pending.trim()) return committed;
   // A whole hypothesis repeats the committed words; a tail continues them.
-  return startsWithWords(pending, committed) ? pending : joinTranscriptText(committed, pending);
+  if (startsWithWords(pending, committed)) return pending;
+  // The commit stopped inside a word of the tail ("test" of "testing"): the
+  // rest continues that word without a space.
+  return segment.mid && segment.partial !== undefined ? `${committed}${pending}` : joinTranscriptText(committed, pending);
 }
 
-function consumePartialPrefix(partial: string, delta: string): string | undefined {
+function consumePartialPrefix(partial: string, delta: string): { text: string; mid: boolean } | undefined {
   const normalize = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "");
   const carried = normalize(delta).split(/\s+/).filter(Boolean);
-  if (carried.length === 0) return partial;
-  const spans: Array<{ word: string; end: number }> = [];
+  const keep = { text: partial, mid: false };
+  if (carried.length === 0) return keep;
+  const spans: Array<{ word: string; start: number; end: number }> = [];
   for (const match of partial.matchAll(/\S+/gu)) {
     const word = normalize(match[0]);
-    if (word) spans.push({ word, end: match.index + match[0].length });
+    if (word) spans.push({ word, start: match.index, end: match.index + match[0].length });
   }
-  if (spans.length === 0) return partial;
+  if (spans.length === 0) return keep;
   const covered = Math.min(carried.length, spans.length);
-  for (let index = 0; index < covered; index += 1) {
-    if (spans[index]!.word !== carried[index]) return partial;
+  if (carried.length > spans.length) {
+    for (let index = 0; index < covered; index += 1) {
+      if (spans[index]!.word !== carried[index]) return keep;
+    }
+    return undefined;
   }
+  for (let index = 0; index < covered - 1; index += 1) {
+    if (spans[index]!.word !== carried[index]) return keep;
+  }
+  const last = carried.length - 1;
+  const span = spans[last];
+  const word = carried[last]!;
+  if (span && span.word !== word) {
+    // A delta that ends inside a word ("test" while the tail says "testing")
+    // consumes only the letters it carried; the rest continues the word.
+    if (!/[\p{L}\p{N}]$/u.test(delta) || !span.word.startsWith(word)) return keep;
+    let seen = 0;
+    let cut = span.start;
+    for (const char of partial.slice(span.start, span.end)) {
+      if (/[\p{L}\p{N}]/u.test(char)) seen += 1;
+      cut += char.length;
+      if (seen === word.length) break;
+    }
+    return { text: partial.slice(cut), mid: true };
+  }
+  if (!span) return keep;
   if (spans.length <= carried.length) return undefined;
-  const remainder = partial.slice(spans[carried.length - 1]!.end).trimStart();
+  const remainder = partial.slice(span.end).trimStart();
   if (!normalize(remainder).split(/\s+/).filter(Boolean).length) return undefined;
-  return remainder;
+  return { text: remainder, mid: false };
 }
 
 function startsWithWords(text: string, prefix: string): boolean {

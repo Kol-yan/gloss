@@ -182,18 +182,18 @@ describe("live transcript segments", () => {
     {
       name: "empty and punctuation-only deltas never consume a genuine repeat",
       events: [
-        { kind: "delta", id: "a", payload: "This is the second test." },
+        { kind: "delta", id: "a", payload: "This is the second test" },
         { kind: "partial", id: "a", payload: "" },
         { kind: "partial", id: "a", payload: "test" },
         { kind: "delta", id: "a", payload: "" },
         { kind: "delta", id: "a", payload: "." },
       ],
       frames: [
-        "This is the second test.",
-        "This is the second test.",
+        "This is the second test",
+        "This is the second test",
+        "This is the second test test",
+        "This is the second test test",
         "This is the second test. test",
-        "This is the second test. test",
-        "This is the second test.. test",
       ],
       finalEvent: { kind: "final", id: "a", payload: "This is the second test. Test." },
       finalText: "This is the second test. Test.",
@@ -257,6 +257,49 @@ describe("live transcript segments", () => {
       ],
       finalEvent: { kind: "final", id: "a", payload: "This is test (Again)." },
       finalText: "This is test (Again).",
+    },
+    {
+      name: "whole hypothesis repeating its first word shows once",
+      events: [
+        { kind: "delta", id: "a", payload: "Go " },
+        { kind: "partial", id: "a", payload: "go go now" },
+        { kind: "delta", id: "a", payload: "go " },
+        { kind: "delta", id: "a", payload: "now." },
+      ],
+      frames: ["Go ", "go go now", "go go now", "Go go now."],
+      finalEvent: { kind: "final", id: "a", payload: "Go go now." },
+      finalText: "Go go now.",
+    },
+    {
+      name: "delta splitting a word never shows the word twice",
+      events: [
+        { kind: "delta", id: "a", payload: "This is the second " },
+        { kind: "partial", id: "a", payload: "testing" },
+        { kind: "delta", id: "a", payload: "test" },
+        { kind: "delta", id: "a", payload: "ing." },
+        { kind: "partial", id: "b", payload: "And" },
+      ],
+      frames: [
+        "This is the second ",
+        "This is the second testing",
+        "This is the second testing",
+        "This is the second testing.",
+        "This is the second testing. And",
+      ],
+      finalEvent: { kind: "final", id: "b", payload: "And more." },
+      finalText: "This is the second testing. And more.",
+    },
+    {
+      name: "split word inside a longer tail keeps the rest",
+      events: [
+        { kind: "delta", id: "a", payload: "We are " },
+        { kind: "partial", id: "a", payload: "testing again" },
+        { kind: "delta", id: "a", payload: "test" },
+        { kind: "delta", id: "a", payload: "ing " },
+      ],
+      frames: ["We are ", "We are testing again", "We are testing again", "We are testing again"],
+      finalEvent: { kind: "final", id: "a", payload: "We are testing again." },
+      finalText: "We are testing again.",
     },
   ])("recorded sequence: $name", ({ events, frames, finalEvent, finalText }) => {
     const segments = new SpeechSegments();
