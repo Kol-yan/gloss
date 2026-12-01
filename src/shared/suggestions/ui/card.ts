@@ -33,6 +33,8 @@ export const CARD_CSS = [
   ".sl-cat { flex-basis: 100%; font-size: 12px; font-weight: 600; color: #51656e; display: flex; align-items: center; gap: 4px; }",
   ".sl-cat-ic { width: 14px; height: 14px; flex: none; }",
   ".sl-cat-info { color: #8a9aa0; font-weight: 400; }",
+  ".sl-rewrite { flex-basis: 100%; margin: 0; font-size: 12px; font-weight: 400; color: #2b5a8a; }",
+  ".sl-checking { flex-basis: 100%; margin: 0; font-size: 12px; color: #51656e; }",
   ".sl-sentfix { display: inline; }",
   ".sl-sentfix del { color: #a03a26; text-decoration: line-through; }",
   ".sl-sentfix ins { color: #0b5a43; font-weight: 700; text-decoration: none; }",
@@ -54,6 +56,12 @@ export type CardSuggestion = {
   sentenceParts?: Array<{ kind: string; text: string }> | null;
   sentenceCorrected?: string | null;
   sentenceGroup?: unknown;
+  /** The model answer for this sentence is still on its way: the stable
+   * local row stays, with a quiet Checking state beside it. */
+  checking?: boolean | null;
+  /** The sentence fix came from the model, not the local checks: the row
+   * says so instead of reading as a plain local correction. */
+  includesModelRewrite?: boolean | null;
 };
 
 export type CardHandlers = {
@@ -251,8 +259,11 @@ function changeMeetsChange(previous: string, kind: string): boolean {
 }
 
 /** One sentence suggestion: category line, the sentence with the fix
- * (removed struck through, inserted bold), Dismiss and See more buttons.
- * Clicking the fixed sentence applies the whole-sentence fix. */
+ * (removed struck through, inserted bold), one primary Accept (the fixed
+ * sentence itself), Dismiss and See more text links. While the model answer
+ * is on its way the stable local row stays with a quiet Checking state; the
+ * model fix replaces it. A model rewrite says so in the category line, and
+ * a group-level meaning warning reads once under the row. */
 export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHandlers = {}): Element {
   const line = el("div", { className: "sl", "data-kind": "correction" });
   const cat = el("p", { className: "sl-cat" });
@@ -261,6 +272,13 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
   info.setAttribute("aria-hidden", "true");
   cat.append(info);
   line.append(cat);
+  if (suggestion.includesModelRewrite) {
+    // Its own line under the category: the full sentence already wraps on a
+    // 320px card, so the rewrite note never joins that row.
+    const rewrite = el("p", { className: "sl-rewrite", text: "Includes a model rewrite" });
+    rewrite.setAttribute("title", "Part of this fix was rewritten by the model");
+    line.append(rewrite);
+  }
   const fix = el("button", {
     className: "sl-fix sl-sentfix", type: "button",
     "aria-label": `Apply fix for sentence: ${String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "")}`,
@@ -285,6 +303,14 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
     fix.append(fragment("span", String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "")));
   }
   line.append(fix);
+  if (suggestion.checking) {
+    const pending = el("p", { className: "sl-checking", text: "Checking…" });
+    pending.setAttribute("role", "status");
+    line.append(pending);
+  }
+  if (suggestion.meaningChange) {
+    line.append(el("p", { className: "sl-warn", text: "This may change what you mean. Check it before applying." }));
+  }
   const row = el("div", { className: "sl-row" });
   if (typeof handlers.dismiss === "function") {
     const dismiss = el("button", {

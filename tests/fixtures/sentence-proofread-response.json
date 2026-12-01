@@ -1,0 +1,123 @@
+{
+  "provenance": "Model hunks recorded from the repository mock provider (buildProofreadMessages, mockProviderFetch, parseProofreadOutput, resolveProofread in check mode; no network, no live model, no cost). Local hunks are illustrative of the offline checker. All ranges are UTF-16 units into text and were verified to slice their originals.",
+  "text": "She go to work yesterday and buyed a apple. I want to explain you the situation. Their is many reasons why we should of left earlier.",
+  "sentences": [
+    {
+      "sentence": "She go to work yesterday and buyed a apple.",
+      "start": 0,
+      "end": 43,
+      "local": [
+        {
+          "original": "go",
+          "replacement": "goes",
+          "start": 4,
+          "end": 6,
+          "reason": "Third person singular.",
+          "category": "error",
+          "meaningChange": false
+        },
+        {
+          "original": "buyed a",
+          "replacement": "bought an",
+          "start": 29,
+          "end": 36,
+          "reason": "Irregular past and article.",
+          "category": "error",
+          "meaningChange": false
+        }
+      ],
+      "model": [
+        {
+          "original": "go",
+          "replacement": "went",
+          "start": 4,
+          "end": 6,
+          "reason": "Use the past tense “went” with “yesterday”.",
+          "category": "error",
+          "meaningChange": false
+        },
+        {
+          "original": "buyed a",
+          "replacement": "bought an",
+          "start": 29,
+          "end": 36,
+          "reason": "The past tense of “buy” is “bought”.",
+          "category": "error",
+          "meaningChange": false
+        }
+      ]
+    },
+    {
+      "sentence": "I want to explain you the situation.",
+      "start": 44,
+      "end": 80,
+      "local": [
+        {
+          "original": "explain you",
+          "replacement": "explain to you",
+          "start": 54,
+          "end": 65,
+          "reason": "Missing preposition.",
+          "category": "error",
+          "meaningChange": false
+        }
+      ],
+      "model": [
+        {
+          "original": "you the situation",
+          "replacement": "the situation to you",
+          "start": 62,
+          "end": 79,
+          "reason": "The verb “explain” takes the thing explained first, then “to” plus the person.",
+          "category": "error",
+          "meaningChange": false
+        }
+      ]
+    },
+    {
+      "sentence": "Their is many reasons why we should of left earlier.",
+      "start": 81,
+      "end": 133,
+      "local": [
+        {
+          "original": "Their",
+          "replacement": "There",
+          "start": 81,
+          "end": 86,
+          "reason": "Wrong homophone.",
+          "category": "error",
+          "meaningChange": false
+        },
+        {
+          "original": "should of",
+          "replacement": "should have",
+          "start": 110,
+          "end": 119,
+          "reason": "Verb form after a modal.",
+          "category": "error",
+          "meaningChange": false
+        }
+      ],
+      "model": [
+        {
+          "original": "Their is",
+          "replacement": "There are",
+          "start": 81,
+          "end": 89,
+          "reason": "Use “there are” with a plural subject.",
+          "category": "error",
+          "meaningChange": false
+        },
+        {
+          "original": "of",
+          "replacement": "have",
+          "start": 117,
+          "end": 119,
+          "reason": "After “should”, use “have”, not “of”.",
+          "category": "error",
+          "meaningChange": false
+        }
+      ]
+    }
+  ]
+}

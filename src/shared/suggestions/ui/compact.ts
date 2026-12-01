@@ -56,9 +56,21 @@ function button(className: string, text: string, label: string, onClick: () => v
   return node;
 }
 
+/** Keeps the selected sentence across model updates: the same id stays
+ * selected at its new position; otherwise the previous index clamps. */
+export function compactIndexFor(items: Array<{ id: string }>, previousId: string | null, previousIndex: number): number {
+  if (!items.length) return 0;
+  if (previousId !== null) {
+    const at = items.findIndex((item) => item.id === previousId);
+    if (at >= 0) return at;
+  }
+  return Math.max(0, Math.min(previousIndex, items.length - 1));
+}
+
 /** Renders the compact window into `root`: title row with count, the
- * current row (drawn by the host through `renderLine`), Accept/Dismiss and
- * the previous/next arrows with wrap-around. */
+ * current row (drawn by the host through `renderLine`), one primary Accept,
+ * a Dismiss text link and the previous/next arrows with wrap-around. With
+ * no rows the window reads a single empty line and offers no Show more. */
 export function renderCompact(root: Element, model: CompactModel, handlers: CompactHandlers = {}): void {
   root.replaceChildren();
   root.classList.add("compact");
@@ -70,10 +82,12 @@ export function renderCompact(root: Element, model: CompactModel, handlers: Comp
     count.setAttribute("aria-label", `${items.length} suggestions`);
     titleRow.append(count);
   }
-  const more = el("button", "lnk", "Show more");
-  more.setAttribute("type", "button");
-  more.addEventListener("click", () => handlers.onShowMore?.());
-  titleRow.append(more);
+  if (items.length) {
+    const more = el("button", "lnk", "Show more");
+    more.setAttribute("type", "button");
+    more.addEventListener("click", () => handlers.onShowMore?.());
+    titleRow.append(more);
+  }
   root.append(titleRow);
   if (!items.length) {
     root.append(el("p", "empty", model.emptyText || "No suggestions."));
@@ -109,10 +123,9 @@ export function renderCompact(root: Element, model: CompactModel, handlers: Comp
   const accept = button("caccept", "Accept", `Accept suggestion ${index + 1} of ${items.length}`, () =>
     handlers.onApply?.(current.id),
   );
-  const dismiss = button("caccept", "Dismiss", `Dismiss suggestion ${index + 1} of ${items.length}`, () =>
+  const dismiss = button("lnk", "Dismiss", `Dismiss suggestion ${index + 1} of ${items.length}`, () =>
     handlers.onDismiss?.(current.id),
   );
-  dismiss.setAttribute("style", "background:transparent;color:#0a665f;");
   const next = button("cnavbtn", "›", "Next suggestion", () => {
     const following = (index + 1) % items.length;
     renderCompact(root, { ...model, index: following }, handlers);

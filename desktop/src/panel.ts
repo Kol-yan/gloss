@@ -2,7 +2,7 @@ import { byId, errorMessage, invoke, listen, payloadOf } from "./bridge";
 import { remaining, type PanelAction, type PanelView, type Suggestion } from "./types";
 import { brandFragment } from "./brand";
 import { renderCardLine, type CardSuggestion } from "../../src/shared/suggestions/ui/card";
-import { renderCompact } from "../../src/shared/suggestions/ui/compact";
+import { compactIndexFor, renderCompact } from "../../src/shared/suggestions/ui/compact";
 import { renderList } from "../../src/shared/suggestions/ui/list";
 
 const title = byId<HTMLSpanElement>("title");
@@ -284,6 +284,12 @@ type CompactViewModel = {
 };
 
 let compactView: CompactViewModel | null = null;
+// The expanded full list keeps its tab and selected sentence across model
+// updates: a model answer re-renders in place instead of resetting to the
+// Checks tab and the first row.
+let compactTab = "checks";
+let compactExpanded = false;
+let compactSelectedId: string | null = null;
 
 function acceptFix(token: number) {
   void invoke("card_accept", { token, replacement: null }).catch(() => undefined);
@@ -305,20 +311,37 @@ function fitCompact() {
 
 function leaveCompact() {
   compactView = null;
+  compactExpanded = false;
+  compactSelectedId = null;
   document.body.classList.remove("compact-mode");
 }
 
 function renderCompactView(model: CompactViewModel, index = model.index) {
+  if (!model || !Array.isArray(model.items)) return;
+  const previousItems = compactView && Array.isArray(compactView.items) ? compactView.items : [];
+  const wasExpanded = compactExpanded && compactView !== null;
   compactView = model;
   document.body.classList.add("compact-mode");
   title.textContent = "gloss";
   actions.replaceChildren();
   const items = Array.isArray(model.items) ? model.items : [];
+  // The same sentence stays selected at its new position; a removed one
+  // falls back to the nearest kept row.
+  const previousId =
+    compactSelectedId ?? (previousItems[index] && previousItems[index].id) ?? null;
+  const kept = compactIndexFor(items, previousId, index);
   const find = (id: string) => items.find((item) => item.id === id);
+  const track = (id: string) => {
+    compactSelectedId = id;
+  };
+  if (wasExpanded) {
+    renderFullList(model, compactTab);
+    return;
+  }
   const host = element("div");
   renderCompact(
     host,
-    { items, index, emptyText: "No suggestions here.", failedId: model.failed ?? undefined },
+    { items, index: items.length ? kept : 0, emptyText: "No suggestions.", failedId: model.failed ?? undefined },
     {
       renderLine: (item, slot) => {
         const found = find(item.id);
@@ -332,13 +355,17 @@ function renderCompactView(model: CompactViewModel, index = model.index) {
         const found = find(id);
         if (found) dismissFix(found.token);
       },
-      onShowMore: () => renderFullList(model, "checks"),
+      onShowMore: () => {
+        compactExpanded = true;
+        renderFullList(model, compactTab);
+      },
       onCopyFix: (id) => {
         const found = find(id);
         if (found) void invoke("card_copy_fix", { token: found.token }).catch(() => undefined);
       },
       // The arrows draw the next sentence in place; fit after each draw.
       onPreview: (id) => {
+        track(id);
         const found = find(id);
         if (found) void invoke("compact_preview", { token: found.token }).catch(() => undefined);
         queueMicrotask(fitCompact);
@@ -350,13 +377,18 @@ function renderCompactView(model: CompactViewModel, index = model.index) {
 }
 
 function renderFullList(model: CompactViewModel, tab: string) {
+  compactTab = tab;
+  compactExpanded = true;
   const rows = (Array.isArray(model.rows) ? model.rows : []).map((row) => ({ ...row, tab: row.tab ?? "checks" }));
   const host = element("div", "list-host");
   renderList(
     host,
-    { rows, tab, counts: model.counts },
+    { rows, tab, counts: model.counts, emptyText: "No suggestions." },
     {
-      onTab: (next) => renderFullList(model, next),
+      onTab: (next) => {
+        if (compactView) renderFullList(compactView, next);
+        else renderFullList(model, next);
+      },
       renderRow: (row, slot) => {
         const found = rows.find((item) => item.id === row.id);
         if (found) slot.append(renderCardLine(found, { apply: () => acceptFix(found.token) }));
