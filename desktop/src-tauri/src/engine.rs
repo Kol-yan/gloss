@@ -1198,6 +1198,13 @@ mod production_path_tests {
         env::temp_dir().join(format!("gloss-engine-{label}-{}-{nanos}", std::process::id()))
     }
 
+    /// The production engine test only uses this isolated root/data layout
+    /// with the mock model environment, never the real app config. The shared
+    /// settings guard fails before any IO on traversal or symlink escapes.
+    fn assert_engine_test_root_isolated(root: &Path) {
+        crate::settings::assert_test_store_isolated(root);
+    }
+
     fn fake_node(dir: &Path) -> PathBuf {
         fs::create_dir_all(dir).expect("create the fake Node directory");
         let node = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
@@ -1273,7 +1280,8 @@ mod production_path_tests {
     /// Mock-only model environment for the real practice routes. It mirrors
     /// `tests/e2e/env.ts`: the mock provider answers, `AI_ENABLED` stays on,
     /// and the keys are format-only placeholders (the mock sends nothing, and
-    /// the base URL is unreachable on purpose). No real keys, no live models.
+    /// the base URL is unreachable on purpose). Embedded local mode is pinned
+    /// by the spawn itself, so it is not repeated here. No real keys, no live models.
     fn mock_model_environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
         let hosted_placeholder = ["sk", "or", "v1", "hosted-placeholder-key"].join("-");
         [
@@ -1296,6 +1304,7 @@ mod production_path_tests {
     fn production_engine(node: &PathBuf, server_dir: &PathBuf, label: &str) -> (EmbeddedEngine, PathBuf) {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_nanos();
         let root = env::temp_dir().join(format!("gloss-engine-production-{label}-{}-{nanos}", std::process::id()));
+        assert_engine_test_root_isolated(&root);
         let data = root.join("data");
         fs::create_dir_all(server_dir).expect("the standalone dir exists");
         let paths = EnginePaths {
@@ -1316,6 +1325,71 @@ mod production_path_tests {
 
     fn json_body(response: &Response) -> serde_json::Value {
         serde_json::from_slice(&response.body).expect("a JSON response body")
+    }
+
+    #[test]
+    fn guard_rejects_real_engine_paths_before_io() {
+        for forbidden in [
+            PathBuf::from("/gloss-test-outside-temp-store"),
+            PathBuf::from("/gloss-test-outside-temp-store").join("data"),
+            env::temp_dir().join("..").join("gloss-test-outside-temp-store"),
+        ] {
+            let result = std::panic::catch_unwind(|| assert_engine_test_root_isolated(&forbidden));
+            assert!(result.is_err(), "guard must fail before IO");
+        }
+        assert_engine_test_root_isolated(&unique_temp_dir("guard"));
+    }
+
+    /// Exercises the real isolated stores the engine test relies on: a temp
+    /// settings store, a temp mock guest-session store and the in-memory
+    /// provider key store. No bundle is needed, so this runs everywhere and
+    /// proves the isolation guards accept genuine temp paths end to end.
+    #[test]
+    fn isolated_test_stores_round_trip_without_real_paths() {
+        use crate::credentials::{Credentials, StoredSession};
+        use crate::provider_keys::{MemoryProviderKeyStore, ProviderKeyCredential, remove_and_sync, save_and_sync};
+        use crate::settings::SettingsStore;
+
+        let root = unique_temp_dir("stores");
+        assert_engine_test_root_isolated(&root);
+        let settings_dir = root.join("settings");
+        let sessions_dir = root.join("sessions");
+
+        let settings_store = SettingsStore::new(&settings_dir);
+        let mut settings = settings_store.load();
+        settings.check_shortcut = "Alt+Shift+K".into();
+        settings_store.save(&settings).expect("save to the isolated temp settings store");
+        assert_eq!(SettingsStore::new(&settings_dir).load().check_shortcut, "Alt+Shift+K");
+
+        let credentials = Credentials::new(&sessions_dir);
+        let origin = "https://gloss.example";
+        credentials.delete(origin);
+        let session = StoredSession {
+            token: ["abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJ0123-_Q"].concat(),
+            cookie_name: "glossy_session".into(),
+            owned: true,
+        };
+        credentials.save(origin, &session);
+        assert_eq!(Credentials::new(&sessions_dir).load(origin), Some(session.clone()));
+        credentials.delete(origin);
+        assert_eq!(Credentials::new(&sessions_dir).load(origin), None);
+
+        let keys = MemoryProviderKeyStore::default();
+        let credential = ProviderKeyCredential {
+            provider: "groq".into(),
+            key: "test-only-key".into(),
+            label: None,
+            address: None,
+            models: Vec::new(),
+            added_at: "2026-11-21T12:00:00.000Z".into(),
+        };
+        let saved = save_and_sync(&keys, &credential).expect("memory provider key sync");
+        assert!(saved == vec![credential.clone()]);
+        let (removed, remaining) = remove_and_sync(&keys, "groq").expect("memory provider key removal");
+        assert!(removed == Some(credential));
+        assert!(remaining.is_empty());
+
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1369,9 +1443,27 @@ mod production_path_tests {
             Some(key_body.as_bytes()),
         );
         assert_eq!(key.status, 200, "mock provider key: {}", String::from_utf8_lossy(&key.body));
-        let mut credential = json_body(&key)["storedKey"].clone();
-        credential.as_object_mut().expect("stored key metadata is an object")
+        let key_json = json_body(&key);
+        assert_eq!(
+            key_json.get("ok"),
+            Some(&serde_json::Value::Bool(true)),
+            "the mock key check passes before any metadata is read: {}",
+            serde_json::to_string(&key_json).unwrap_or_default()
+        );
+        let mut credential = key_json["storedKey"].clone();
+        assert!(
+            credential.is_object(),
+            "embedded local mode returns storedKey metadata: {}",
+            serde_json::to_string(&key_json).unwrap_or_default()
+        );
+        credential
+            .as_object_mut()
+            .expect("storedKey is an object")
             .insert("key".into(), serde_json::Value::String(placeholder_key));
+        let native_store = crate::provider_keys::MemoryProviderKeyStore::default();
+        let credential = serde_json::from_value(credential).expect("mock provider credential");
+        let credentials = crate::provider_keys::save_and_sync(&native_store, &credential)
+            .expect("save the mock credential in the isolated native store");
         let pushed = raw_request(
             &origin,
             "PUT",
@@ -1381,7 +1473,7 @@ mod production_path_tests {
                 ("X-Gloss-Local-Secret", &launch_secret),
                 ("Content-Type", "application/json"),
             ],
-            Some(serde_json::json!({ "credentials": [credential] }).to_string().as_bytes()),
+            Some(serde_json::json!({ "credentials": credentials }).to_string().as_bytes()),
         );
         assert_eq!(pushed.status, 200, "provider key sync: {}", String::from_utf8_lossy(&pushed.body));
 

@@ -170,6 +170,8 @@ pub struct SettingsStore {
 
 impl SettingsStore {
     pub fn new(dir: &Path) -> Self {
+        #[cfg(test)]
+        assert_test_store_isolated(dir);
         Self { path: dir.join("settings.json") }
     }
 
@@ -180,6 +182,8 @@ impl SettingsStore {
     /// A missing or unreadable file gives the defaults; a value that no
     /// longer validates falls back to its default rather than blocking start.
     pub fn load(&self) -> Settings {
+        #[cfg(test)]
+        assert_test_store_isolated(&self.path);
         let existed = self.path.exists();
         let mut settings: Settings =
             fs::read(&self.path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
@@ -216,12 +220,16 @@ impl SettingsStore {
 
     /// Writes a temporary file and renames it, so a crash never leaves half a file.
     pub fn save(&self, settings: &Settings) -> std::io::Result<()> {
+        #[cfg(test)]
+        assert_test_store_isolated(&self.path);
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir)?;
         }
         let mut persisted = settings.clone();
         prune_disabled_until(&mut persisted.disabled_until);
         let tmp = self.path.with_extension("json.tmp");
+        #[cfg(test)]
+        assert_test_store_isolated(&tmp);
         {
             let mut file = fs::File::create(&tmp)?;
             persisted.server_url = DEFAULT_SERVER_URL.to_owned();
@@ -285,6 +293,51 @@ pub fn checking_suppressed_at(name: &str, settings: &Settings, now: u64) -> bool
         return false;
     }
     is_extension_browser(wanted) || program_is_disabled(wanted, &settings.disabled_programs) || snoozed_at(wanted, &settings.disabled_until, now)
+}
+
+/// Test isolation guard: fails before any IO when a test store points outside
+/// the system temp directory, uses parent traversal, or resolves through a
+/// symlink escape. No global HOME reassignment is used. Panics carry no paths.
+#[cfg(test)]
+pub fn assert_test_store_isolated(dir: &std::path::Path) {
+    use std::path::Component;
+    if dir.components().any(|part| part == Component::ParentDir) {
+        panic!("test store escapes isolation: path traversal");
+    }
+    let allowed = allowed_test_roots();
+    if allowed.is_empty() {
+        panic!("test store escapes isolation: no isolated root");
+    }
+    // The leaf may not exist yet: canonicalize the nearest existing ancestor
+    // so a symlink parent is caught before any read or write.
+    let mut ancestor = dir;
+    let resolved = loop {
+        if let Ok(canonical) = std::fs::canonicalize(ancestor) {
+            break canonical;
+        }
+        match ancestor.parent() {
+            Some(parent) => ancestor = parent,
+            None => panic!("test store escapes isolation: outside the system temp directory"),
+        }
+    };
+    if !allowed.iter().any(|root| resolved.starts_with(root)) {
+        panic!("test store escapes isolation: outside the system temp directory");
+    }
+}
+
+/// Canonical temp roots a test store may live under: the system temp
+/// directory plus `/tmp`, which macOS keeps as an alias tests already use.
+#[cfg(test)]
+fn allowed_test_roots() -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    for candidate in [std::env::temp_dir(), std::path::PathBuf::from("/tmp")] {
+        if let Ok(canonical) = std::fs::canonicalize(&candidate) {
+            if !roots.iter().any(|root| root == &canonical) {
+                roots.push(canonical);
+            }
+        }
+    }
+    roots
 }
 
 #[cfg(test)]
@@ -428,6 +481,46 @@ mod tests {
         assert!(!checking_suppressed_at("Notes", &settings, 1_000 + SNOOZE_SECONDS));
         assert!(!checking_suppressed_at("Notes", &settings, 1_000 + SNOOZE_SECONDS + 1));
         assert!(!checking_suppressed_at("", &settings, 1_000));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guard_catches_symlink_parent_escape_before_io() {
+        let root = std::env::temp_dir().join(format!("gloss-settings-link-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink("/", root.join("link")).unwrap();
+        let leaf = root.join("link").join("gloss-test-leaf");
+        let result = std::panic::catch_unwind(|| assert_test_store_isolated(&leaf));
+        assert!(result.is_err(), "symlink parent escape must fail before IO");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guard_rechecks_settings_file_symlinks_before_loading() {
+        let root = std::env::temp_dir().join(format!("gloss-settings-file-link-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = SettingsStore::new(&root);
+        std::os::unix::fs::symlink("/", root.join("settings.json")).unwrap();
+        let result = std::panic::catch_unwind(|| store.load());
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(result.is_err(), "the file guard must run before reading a symlink target");
+    }
+
+    #[test]
+    fn guard_rejects_real_and_traversal_paths_before_io() {
+        // Constructors only assign the path, so these probes touch nothing.
+        for forbidden in [
+            std::path::PathBuf::from("/gloss-test-outside-temp-store"),
+            std::path::PathBuf::from("/gloss-test-outside-temp-store").join("settings"),
+            std::env::temp_dir().join("..").join("gloss-test-outside-temp-store"),
+        ] {
+            let result = std::panic::catch_unwind(|| SettingsStore::new(&forbidden));
+            assert!(result.is_err(), "constructor guard must fail before IO");
+        }
+        let dir = std::env::temp_dir().join(format!("gloss-settings-guard-{}", uuid::Uuid::new_v4()));
+        assert_test_store_isolated(&dir);
+        let _ = SettingsStore::new(&dir);
     }
 
     #[test]

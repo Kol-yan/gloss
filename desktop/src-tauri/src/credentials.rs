@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+#[allow(dead_code)]
 const SERVICE: &str = "gloss desktop session";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +44,8 @@ pub struct Credentials {
 
 impl Credentials {
     pub fn new(dir: &std::path::Path) -> Self {
+        #[cfg(test)]
+        crate::settings::assert_test_store_isolated(dir);
         Self {
             path: dir.join("guest-sessions.json"),
             memory: Mutex::new(HashMap::new()),
@@ -97,6 +100,8 @@ impl Credentials {
     }
 
     fn read_file(&self) -> HashMap<String, Option<StoredSession>> {
+        #[cfg(test)]
+        crate::settings::assert_test_store_isolated(&self.path);
         std::fs::read(&self.path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
     }
 
@@ -110,11 +115,15 @@ impl Credentials {
 
     fn write_file(&self, sessions: &HashMap<String, Option<StoredSession>>) -> std::io::Result<()> {
         use std::io::Write;
+        #[cfg(test)]
+        crate::settings::assert_test_store_isolated(&self.path);
         let dir = self.path.parent().expect("session file has a config directory");
         std::fs::create_dir_all(dir)?;
         // A unique, exclusively created sibling prevents following a preexisting
         // symlink and preserves atomic replacement on the same filesystem.
         let temporary = dir.join(format!(".guest-session-{}", uuid::Uuid::new_v4()));
+        #[cfg(test)]
+        crate::settings::assert_test_store_isolated(&temporary);
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -144,7 +153,7 @@ fn valid_session(session: &StoredSession) -> bool {
 /// This is the only Keychain access in the application, for one-time migration.
 /// Both legacy Keychain UI and authenticated-item UI are disabled. A locked or
 /// signature-protected item is skipped; guest enrollment handles the absence.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 #[allow(dead_code)]
 fn migrate_without_prompt(origin: &str) -> Option<StoredSession> {
     use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
@@ -190,6 +199,12 @@ fn migrate_without_prompt(origin: &str) -> Option<StoredSession> {
     })
 }
 
+#[cfg(all(target_os = "macos", test))]
+#[allow(dead_code)]
+fn migrate_without_prompt(_origin: &str) -> Option<StoredSession> {
+    panic!("Keychain migration is forbidden in tests");
+}
+
 #[cfg(not(target_os = "macos"))]
 #[allow(dead_code)]
 fn migrate_without_prompt(_origin: &str) -> Option<StoredSession> {
@@ -205,6 +220,7 @@ mod tests {
     fn persists_private_origin_scoped_sessions_and_keeps_migration_tombstones() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::path::PathBuf::from("/tmp").join(format!("gloss-session-test-{}", uuid::Uuid::new_v4()));
+        crate::settings::assert_test_store_isolated(&dir);
         let origin = "https://gloss.example";
         let store = Credentials::new(&dir);
         // Seed a tombstone so tests never query a real credential store.
@@ -223,6 +239,41 @@ mod tests {
         assert!(restarted.read_file().contains_key(origin));
         assert_eq!(restarted.read_file().len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guard_rechecks_session_file_symlinks_before_loading() {
+        let root = std::env::temp_dir().join(format!("gloss-session-file-link-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Credentials::new(&root);
+        std::os::unix::fs::symlink("/", root.join("guest-sessions.json")).unwrap();
+        let result = std::panic::catch_unwind(|| store.load("https://gloss.example"));
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(result.is_err(), "the file guard must run before reading a symlink target");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[should_panic(expected = "Keychain migration is forbidden in tests")]
+    fn migration_guard_fails_before_keychain_access() {
+        migrate_without_prompt("https://gloss.example");
+    }
+
+    #[test]
+    fn guard_rejects_real_and_traversal_credential_paths_before_io() {
+        // Constructors only assign the path, so these probes touch nothing.
+        for forbidden in [
+            std::path::PathBuf::from("/gloss-test-outside-temp-store"),
+            std::path::PathBuf::from("/gloss-test-outside-temp-store").join("sessions"),
+            std::env::temp_dir().join("..").join("gloss-test-outside-temp-store"),
+        ] {
+            let result = std::panic::catch_unwind(|| Credentials::new(&forbidden));
+            assert!(result.is_err(), "constructor guard must fail before IO");
+        }
+        let dir = std::env::temp_dir().join(format!("gloss-session-guard-{}", uuid::Uuid::new_v4()));
+        crate::settings::assert_test_store_isolated(&dir);
+        let _ = Credentials::new(&dir);
     }
 
     #[test]
