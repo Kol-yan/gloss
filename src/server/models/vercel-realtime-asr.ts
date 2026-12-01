@@ -320,7 +320,17 @@ export class SpeechSegments {
     const segment = this.segment(this.keyFor(id));
     segment.committed = (segment.committed ?? "") + delta;
     segment.held = undefined;
-    if (segment.partial !== undefined && startsWithWords(segment.committed, segment.partial)) segment.partial = undefined;
+    if (segment.partial === undefined) return;
+    if (startsWithWords(segment.committed, segment.partial)) {
+      segment.partial = undefined;
+      return;
+    }
+    // A token-by-token commit may cover only the leading words of a
+    // provisional tail (delta "test " over partial "test again"): consume the
+    // matched prefix and keep the uncovered remainder. Only a delta that
+    // actually carried letters or numbers may consume, so an empty or
+    // punctuation-only delta never eats a genuine repeat of the tail.
+    segment.partial = consumePartialPrefix(segment.partial, delta);
   }
 
   final(id: string | undefined, text: string): void {
@@ -369,6 +379,26 @@ function renderSegment(segment: { committed?: string; partial?: string; held?: s
   if (!pending.trim()) return committed;
   // A whole hypothesis repeats the committed words; a tail continues them.
   return startsWithWords(pending, committed) ? pending : joinTranscriptText(committed, pending);
+}
+
+function consumePartialPrefix(partial: string, delta: string): string | undefined {
+  const normalize = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "");
+  const carried = normalize(delta).split(/\s+/).filter(Boolean);
+  if (carried.length === 0) return partial;
+  const spans: Array<{ word: string; end: number }> = [];
+  for (const match of partial.matchAll(/\S+/gu)) {
+    const word = normalize(match[0]);
+    if (word) spans.push({ word, end: match.index + match[0].length });
+  }
+  if (spans.length === 0) return partial;
+  const covered = Math.min(carried.length, spans.length);
+  for (let index = 0; index < covered; index += 1) {
+    if (spans[index]!.word !== carried[index]) return partial;
+  }
+  if (spans.length <= carried.length) return undefined;
+  const remainder = partial.slice(spans[carried.length - 1]!.end).trimStart();
+  if (!normalize(remainder).split(/\s+/).filter(Boolean).length) return undefined;
+  return remainder;
 }
 
 function startsWithWords(text: string, prefix: string): boolean {
