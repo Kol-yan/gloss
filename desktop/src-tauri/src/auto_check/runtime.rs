@@ -571,7 +571,11 @@ impl Reader {
         self.suggestions.clear();
         self.layout = Layout::default();
         self.cards = CardView::default();
-        lock(&MODEL).suspend();
+        // Hard privacy boundary (lock, secure prompt, denied surface):
+        // no sentence text, answer, dismissal or in-flight request
+        // survives; late worker responses are fenced by the generation.
+        lock(&MODEL).invalidate();
+        self.dismissals = Dismissals::default();
         with_watcher(|watcher| *watcher = Watcher::default());
         self.privacy_retry.blocked(Instant::now());
     }
@@ -744,12 +748,25 @@ impl Reader {
         match focus {
             Focus::Field(field) => self.take_field(field, app_name),
             Focus::Unreadable { frame, text_role } => {
+                // Unreadable covers secure prompt surfaces as well as
+                // non-text controls: treat it as a hard boundary.
+                lock(&MODEL).invalidate();
+                self.dismissals = Dismissals::default();
                 self.clear_current_field();
                 if text_role && self.level() == Some(Level::C) {
                     self.show_unavailable(frame);
                 }
             }
-            Focus::Nothing => self.clear_current_field(),
+            Focus::Nothing => {
+                // `read_focus` returns Nothing for a password field too
+                // (`platform/macos.rs`: secure fields are never read), with
+                // no separate signal at this level — so every Nothing
+                // focus is a hard boundary. Ordinary empty-field typing
+                // keeps its cache through `apply_focus_pause`, not here.
+                lock(&MODEL).invalidate();
+                self.dismissals = Dismissals::default();
+                self.clear_current_field()
+            },
         }
     }
 
@@ -1157,7 +1174,6 @@ impl Reader {
                             .filter(|slice| !slice.is_empty())
                     })
                 };
-                let token = field.token;
                 for suggestion in &dismissed {
                     for effect in self.cards.dismissed(&suggestion.id) {
                         let _ = effect;
@@ -1723,6 +1739,12 @@ impl Reader {
         crate::writing::clear_observations();
         self.field = None;
         self.marks.clear();
+        // Textual state goes with the field: stale suggestions, layout and
+        // card dismissals must not outlive a focus loss, even though the
+        // session cache decision (detach vs invalidate) is made by callers.
+        self.suggestions.clear();
+        self.layout = Layout::default();
+        self.cards = CardView::default();
         self.frame_key = None;
         let line_actions = self.lines.cleared();
         self.apply(line_actions);
@@ -1733,8 +1755,15 @@ impl Reader {
     }
 
     /// The app is out of reach: switched off, permission gone.
+    /// Hard privacy boundary: the shared sentence cache, dismissals and
+    /// in-flight requests are erased and late responses fenced, on top of
+    /// the ordinary field clear. Same erasure happens on every Nothing or
+    /// Unreadable focus (a password field is indistinguishable there) and
+    /// on the security clear; ordinary field focus and clears keep memory.
     fn forget_app(&mut self) {
         self.clear_current_field();
+        lock(&MODEL).invalidate();
+        self.dismissals = Dismissals::default();
         if let Some((_, old)) = self.observed.take() {
             drop_on_main(&self.app, old);
         }
@@ -2048,6 +2077,8 @@ pub fn settings_changed(app: &AppHandle) {
     } else {
         *lock(&state.local_field_check) = None;
         stop_reader(app);
+        // Checking switched off: no sentence text or answer stays cached.
+        lock(&MODEL).invalidate();
         windows::hide_badge(app);
     }
 }
@@ -2055,6 +2086,8 @@ pub fn settings_changed(app: &AppHandle) {
 /// Stops Accessibility reads and removes the badge after permission is revoked.
 pub fn stop_for_permission(app: &AppHandle) {
     stop_reader(app);
+    // Accessibility revoked: erase every cached sentence text and answer.
+    lock(&MODEL).invalidate();
     *lock(&app.state::<AppState>().local_field_check) = None;
     crate::writing::clear_observations();
     windows::hide_badge(app);
@@ -2121,6 +2154,59 @@ mod tests {
         }
         assert_eq!(calls, 0, "no resend for unchanged cached sentences");
         assert_eq!(schedule.due_at(), None, "the pause is consumed");
+    }
+
+    /// Hard privacy boundaries (app off, secure field, lock, permission,
+    /// account/model change) share one helper: `invalidate` empties cached
+    /// texts, answers, dismissals and in-flight requests, and a late worker
+    /// response from before the boundary cannot repopulate the cache.
+    /// Recorded fixture answers (no live model), not constructed hunks.
+    #[test]
+    fn hard_boundary_invalidate_empties_session_and_fences_late_answers() {
+        const SENTENCE_FIXTURE: &str =
+            include_str!("../../../../tests/fixtures/sentence-proofread-response.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(SENTENCE_FIXTURE).expect("fixture parses");
+        let entry = fixture["sentences"].as_array().expect("fixture sentences")[0].clone();
+        let sentence = entry["sentence"].as_str().expect("fixture sentence").to_owned();
+        let hunks: Vec<ai_schedule::CachedHunk> = entry["model"]
+            .as_array()
+            .expect("model hunks")
+            .iter()
+            .map(|hunk| ai_schedule::CachedHunk {
+                start: hunk["start"].as_u64().expect("hunk start") as usize,
+                end: hunk["end"].as_u64().expect("hunk end") as usize,
+                original: hunk["original"].as_str().expect("original").to_owned(),
+                replacement: hunk["replacement"].as_str().expect("replacement").to_owned(),
+                reason: hunk["reason"].as_str().unwrap_or("").to_owned(),
+                category: hunk["category"].as_str().unwrap_or("").to_owned(),
+                meaning_change: hunk["meaningChange"].as_bool().unwrap_or(false),
+            })
+            .collect();
+        assert!(!hunks.is_empty(), "recorded model answer");
+        let mut schedule = ai_schedule::ModelSchedule::default();
+        schedule.cache.insert(&sentence, ai_schedule::CachedAnswer::Ready(hunks.clone()));
+        schedule.dismiss_sentence("Dogs are friendly.");
+        schedule.typed(7, &sentence, Instant::now());
+        schedule.mark_in_flight(&[ai_schedule::Sentence {
+            text: sentence.clone(),
+            start: 0,
+            end: sentence.encode_utf16().count(),
+            hash: ai_schedule::sentence_hash(&sentence),
+        }]);
+        let before = schedule.generation();
+        schedule.invalidate();
+        assert!(schedule.cache.get(&sentence).is_none(), "texts and answers are erased");
+        assert!(!schedule.is_dismissed("Dogs are friendly."), "dismissals are erased");
+        assert!(!schedule.pending_for(7, &sentence), "in-flight and pause are gone");
+        assert!(
+            !schedule.finish(before, &sentence, ai_schedule::CachedAnswer::Ready(hunks)),
+            "late response fenced by the generation"
+        );
+        assert!(schedule.cache.get(&sentence).is_none(), "late response cannot repopulate");
+        // Ordinary focus keeps session memory: covered by
+        // `focus_mutation_detaches_uncheckable_text_and_keeps_session_memory`
+        // and `focus_mutation_rearms_restored_text_without_resending`.
     }
 
 

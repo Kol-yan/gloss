@@ -232,6 +232,9 @@ pub fn save_disabled_programs(app: AppHandle, programs: Vec<String>) -> CommandR
     let state = app.state::<AppState>();
     let next = Settings { disabled_programs: settings::normalize_program_names(programs), ..state.settings() };
     save(&state, next)?;
+    // The list can disable a previously checked app while another is in
+    // front, so do not wait for the reader to encounter the blocked app.
+    crate::auto_check::runtime::invalidate_model_cache();
     crate::auto_check::runtime::settings_changed(&app);
     state::publish(&app);
     Ok(state.overview())
