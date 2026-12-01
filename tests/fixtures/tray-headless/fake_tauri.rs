@@ -36,6 +36,9 @@ impl Manager for AppHandle {
 
 impl AppHandle {
     pub fn run_on_main_thread<F: FnOnce() + Send + 'static>(&self, task: F) -> Result<()> {
+        if fake::fail_dispatch() {
+            return Err(Error::FailedToReceiveMessage);
+        }
         if fake::deferred() {
             fake::queue_main(Box::new(task));
         } else {
@@ -44,7 +47,9 @@ impl AppHandle {
         Ok(())
     }
 
-    pub fn exit(&self, _code: i32) {}
+    pub fn exit(&self, _code: i32) {
+        fake::note_exit();
+    }
 }
 
 impl tauri_plugin_opener::OpenerExt for AppHandle {
@@ -96,6 +101,14 @@ pub mod menu {
         pub id: MenuId,
     }
 
+    impl MenuEvent {
+        pub fn with_id(id: &str) -> Self {
+            Self {
+                id: MenuId(id.to_owned()),
+            }
+        }
+    }
+
     pub trait IsMenuItem<R> {
         fn kind(&self) -> MenuItemKind<R>;
     }
@@ -130,6 +143,18 @@ pub mod menu {
             if fake::fail_build() {
                 return Err(super::Error::MenuError);
             }
+            if fake::fail_full_items() {
+                let id: MenuId = id.into();
+                if id.as_ref() != "settings" && id.as_ref() != "quit" {
+                    return Err(super::Error::MenuError);
+                }
+                return Ok(Self {
+                    id,
+                    text: text.as_ref().to_owned(),
+                    enabled,
+                    _runtime: PhantomData,
+                });
+            }
             Ok(Self {
                 id: id.into(),
                 text: text.as_ref().to_owned(),
@@ -138,10 +163,15 @@ pub mod menu {
             })
         }
 
-        pub fn set_accelerator<A: AsRef<str>>(&self, _accelerator: Option<A>) -> Result<()> {
-            if fake::fail_build() {
+        pub fn set_accelerator<A: AsRef<str>>(&self, accelerator: Option<A>) -> Result<()> {
+            // A recorded malformed accelerator is rejected before native
+            // mutation, matching the library parser's error contract.
+            let value = accelerator.as_ref().map(AsRef::as_ref);
+            if fake::fail_accelerator() || fake::fail_build() || value == Some("not-a-shortcut") {
+                fake::set_check_accelerator(false);
                 return Err(super::Error::MenuError);
             }
+            fake::set_check_accelerator(value.is_some());
             Ok(())
         }
 
@@ -187,6 +217,18 @@ pub mod menu {
             if fake::fail_build() {
                 return Err(super::Error::MenuError);
             }
+            if fake::fail_full_items() {
+                let id: MenuId = id.into();
+                if id.as_ref() != "settings" && id.as_ref() != "quit" {
+                    return Err(super::Error::MenuError);
+                }
+                return Ok(Self {
+                    id,
+                    text: text.as_ref().to_owned(),
+                    checked,
+                    _runtime: PhantomData,
+                });
+            }
             Ok(Self {
                 id: id.into(),
                 text: text.as_ref().to_owned(),
@@ -219,7 +261,7 @@ pub mod menu {
 
     impl<R> PredefinedMenuItem<R> {
         pub fn separator<M>(_manager: &M) -> Result<Self> {
-            if fake::fail_build() {
+            if fake::fail_build() || fake::fail_full_items() {
                 return Err(super::Error::MenuError);
             }
             Ok(Self { _runtime: PhantomData })
@@ -294,6 +336,9 @@ pub mod menu {
             _manager: &M,
             items: &[&dyn IsMenuItem<Wry>],
         ) -> Result<Self> {
+            if fake::fail_root() {
+                return Err(super::Error::MenuError);
+            }
             let menu = Self::fresh();
             for item in items {
                 menu.append(*item)?;
@@ -301,9 +346,12 @@ pub mod menu {
             Ok(menu)
         }
 
-        pub fn items(&self) -> Result<Vec<MenuItemKind<Wry>>> {
-            Ok(self.rows.lock().unwrap().clone())
-        }
+            pub fn items(&self) -> Result<Vec<MenuItemKind<Wry>>> {
+                if fake::fail_snapshot() {
+                    return Err(super::Error::MenuError);
+                }
+                Ok(self.rows.lock().unwrap().clone())
+            }
 
         pub fn append(&self, item: &dyn IsMenuItem<Wry>) -> Result<()> {
             if fake::fail_append() {
@@ -404,14 +452,18 @@ pub mod tray {
             self
         }
 
-        pub fn on_menu_event<F>(self, _handler: F) -> Self
+        pub fn on_menu_event<F>(self, handler: F) -> Self
         where
             F: Fn(&AppHandle, MenuEvent) + Send + Sync + 'static,
         {
+            fake::store_menu_handler(Box::new(handler));
             self
         }
 
         pub fn build(self, _app: &AppHandle) -> Result<TrayIcon> {
+            if fake::fail_icon() {
+                return Err(super::Error::MenuError);
+            }
             fake::tray_build(self.menu);
             Ok(TrayIcon)
         }
@@ -423,6 +475,7 @@ pub mod tray {
 pub mod fake {
     use super::menu::Menu;
     use super::menu::MenuItemKind;
+    use super::AppHandle;
     use super::Wry;
     use super::Any;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -462,6 +515,17 @@ pub mod fake {
     static DEFERRED: AtomicBool = AtomicBool::new(false);
     static FAIL_BUILD: AtomicBool = AtomicBool::new(false);
     static FAIL_APPEND: AtomicBool = AtomicBool::new(false);
+    static FAIL_ACCELERATOR: AtomicBool = AtomicBool::new(false);
+    static CHECK_ACCELERATOR: AtomicBool = AtomicBool::new(false);
+    static FAIL_FULL_ITEMS: AtomicBool = AtomicBool::new(false);
+    static FAIL_ROOT: AtomicBool = AtomicBool::new(false);
+    static FAIL_ICON: AtomicBool = AtomicBool::new(false);
+    static FAIL_SNAPSHOT: AtomicBool = AtomicBool::new(false);
+    static FAIL_DISPATCH: AtomicBool = AtomicBool::new(false);
+    static HANDLER: OnceLock<Mutex<Option<Box<dyn Fn(&AppHandle, super::menu::MenuEvent) + Send + Sync>>>> =
+        OnceLock::new();
+    static SETTINGS_OPENS: AtomicU64 = AtomicU64::new(0);
+    static EXITS: AtomicU64 = AtomicU64::new(0);
     static FAIL_REMOVE_AT: OnceLock<Mutex<Option<usize>>> = OnceLock::new();
     static STATE: OnceLock<&'static (dyn Any + Send + Sync)> = OnceLock::new();
 
@@ -488,6 +552,14 @@ pub mod fake {
         DEFERRED.store(false, Ordering::SeqCst);
         FAIL_BUILD.store(false, Ordering::SeqCst);
         FAIL_APPEND.store(false, Ordering::SeqCst);
+        FAIL_ACCELERATOR.store(false, Ordering::SeqCst);
+        FAIL_FULL_ITEMS.store(false, Ordering::SeqCst);
+        FAIL_ROOT.store(false, Ordering::SeqCst);
+        FAIL_ICON.store(false, Ordering::SeqCst);
+        FAIL_SNAPSHOT.store(false, Ordering::SeqCst);
+        FAIL_DISPATCH.store(false, Ordering::SeqCst);
+        SETTINGS_OPENS.store(0, Ordering::SeqCst);
+        EXITS.store(0, Ordering::SeqCst);
     }
 
     pub fn set_app_state(state: &'static (dyn Any + Send + Sync)) {
@@ -596,6 +668,89 @@ pub mod fake {
 
     pub fn fail_append() -> bool {
         FAIL_APPEND.load(Ordering::SeqCst)
+    }
+
+    pub fn set_check_accelerator(present: bool) {
+        CHECK_ACCELERATOR.store(present, Ordering::SeqCst);
+    }
+
+    pub fn check_accelerator() -> bool {
+        CHECK_ACCELERATOR.load(Ordering::SeqCst)
+    }
+
+    pub fn set_fail_accelerator(fail: bool) {
+        FAIL_ACCELERATOR.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn fail_accelerator() -> bool {
+        FAIL_ACCELERATOR.load(Ordering::SeqCst)
+    }
+
+    pub fn set_fail_full_items(fail: bool) {
+        FAIL_FULL_ITEMS.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn fail_full_items() -> bool {
+        FAIL_FULL_ITEMS.load(Ordering::SeqCst)
+    }
+
+    pub fn set_fail_root(fail: bool) {
+        FAIL_ROOT.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn fail_root() -> bool {
+        FAIL_ROOT.load(Ordering::SeqCst)
+    }
+
+    pub fn set_fail_icon(fail: bool) {
+        FAIL_ICON.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn fail_icon() -> bool {
+        FAIL_ICON.load(Ordering::SeqCst)
+    }
+
+    pub fn set_fail_snapshot(fail: bool) {
+        FAIL_SNAPSHOT.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn fail_snapshot() -> bool {
+        FAIL_SNAPSHOT.load(Ordering::SeqCst)
+    }
+
+    pub fn set_fail_dispatch(fail: bool) {
+        FAIL_DISPATCH.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn fail_dispatch() -> bool {
+        FAIL_DISPATCH.load(Ordering::SeqCst)
+    }
+
+    pub fn store_menu_handler(handler: Box<dyn Fn(&AppHandle, super::menu::MenuEvent) + Send + Sync>) {
+        *HANDLER.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(handler);
+    }
+
+    pub fn fire_menu_event(id: &str) {
+        let handler = HANDLER.get_or_init(|| Mutex::new(None)).lock().unwrap();
+        if let Some(handler) = handler.as_ref() {
+            handler(&AppHandle, super::menu::MenuEvent::with_id(id));
+        }
+    }
+
+    pub fn note_settings_open() {
+        SETTINGS_OPENS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn settings_opens() -> u64 {
+        SETTINGS_OPENS.load(Ordering::SeqCst)
+    }
+
+    pub fn note_exit() {
+        EXITS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn exits() -> u64 {
+        EXITS.load(Ordering::SeqCst)
     }
 
     pub fn set_fail_remove_at(position: Option<usize>) {

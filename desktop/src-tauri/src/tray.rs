@@ -1,7 +1,10 @@
 //! The menu-bar (macOS) or tray (Windows, Linux) icon and its menu. It is the
 //! app's only permanent surface; there is no Dock icon.
 
-use std::sync::{LazyLock, Mutex};
+use std::sync::{
+    LazyLock, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
@@ -25,14 +28,18 @@ const TOGGLE_APP_ITEM: &str = "toggle-app";
 const SNOOZE_APP_ITEM: &str = "snooze-app";
 
 // Cheap handles; they are cloned out of the state so no lock is held while a
-// call waits for the main thread. The root menu is created once with the full
-// initial menu and stays attached for the tray's whole life: refreshes only
+// call waits for the main thread. Once a full or minimal root attaches, it
+// stays attached for the tray's whole life: ordinary refreshes only
 // append and remove its rows, so a click can never race a `set_menu` swap or
 // drop the native root while macOS tracks it in a nested event loop.
 #[derive(Clone)]
 pub struct TrayHandles {
     tray: TrayIcon,
-    root: Menu<tauri::Wry>,
+    root: Option<Menu<tauri::Wry>>,
+    /// True when the attached root holds the full menu. A minimal or missing
+    /// root never counts as published full content: `root.is_some()` alone
+    /// says nothing about what is on screen.
+    full: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,33 +85,112 @@ impl MenuGate {
 
 static MENU_GATE: LazyLock<Mutex<MenuGate>> = LazyLock::new(|| Mutex::new(MenuGate::default()));
 
+static WARNED_ACCELERATOR: AtomicBool = AtomicBool::new(false);
+static WARNED_FULL_BUILD: AtomicBool = AtomicBool::new(false);
+static WARNED_REFRESH_BUILD: AtomicBool = AtomicBool::new(false);
+static WARNED_ROOT_BUILD: AtomicBool = AtomicBool::new(false);
+static WARNED_APPEND: AtomicBool = AtomicBool::new(false);
+static WARNED_REMOVE: AtomicBool = AtomicBool::new(false);
+static WARNED_SNAPSHOT: AtomicBool = AtomicBool::new(false);
+static WARNED_DISPATCH: AtomicBool = AtomicBool::new(false);
+
+fn warn_once(flag: &AtomicBool, message: &'static str) {
+    if !flag.swap(true, Ordering::SeqCst) {
+        log::warn!("{message}");
+    }
+}
+
+/// The recorded gate content always matches an attached root, so a fallback
+/// never blocks a later retry: only a full root records its content, while a
+/// minimal or missing root leaves the gate empty.
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let initial = menu_content(app);
-    let items = build_items(app, &initial)?;
-    let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = items.iter().map(|item| item as &dyn IsMenuItem<tauri::Wry>).collect();
-    let root = Menu::with_items(app, &refs)?;
-    let tray = TrayIconBuilder::with_id("gloss")
-        .menu(&root)
+    let handles = attach_tray(app, &initial)?;
+    let full = handles.full;
+    *lock(&app.state::<AppState>().tray) = Some(handles);
+    if full {
+        lock(&MENU_GATE).record(initial);
+    } else {
+        // A minimal or missing root is not the full content: leave the gate
+        // empty so the next refresh publishes (or attaches) the full menu.
+        lock(&MENU_GATE).content = None;
+    }
+    refresh_on_main(app);
+    Ok(())
+}
+
+/// One attach attempt: the builder keeps the same attached root for the tray's
+/// whole life, so a click can never race a menu swap. The returned flag tells
+/// whether the root holds the full menu; only then may the caller record the
+/// content in the gate.
+fn attach_tray(app: &AppHandle, content: &MenuContent) -> tauri::Result<TrayHandles> {
+    let (root, full) = build_any_root(app, content);
+    let mut builder = TrayIconBuilder::with_id("gloss")
         .icon(Image::from_bytes(ICON)?)
         .icon_as_template(true)
         .tooltip("gloss")
         .show_menu_on_left_click(true)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "check" => check::start(app),
-            "dictate" => dictation::toggle(app),
-            "toggle-app" => toggle_front_program(app),
-            "snooze-app" => snooze_front_program(app),
-            "open" => open_editor(app),
-            "settings" => windows::show_settings(app),
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .build(app)?;
+        .on_menu_event(menu_event_handler());
+    if let Some(root) = root.as_ref() {
+        builder = builder.menu(root);
+    } else {
+        warn_once(&WARNED_ROOT_BUILD, "[gloss] menu: menu unavailable; starting with an icon only");
+    }
+    // Menu errors were handled above. Icon creation itself can still fail.
+    let tray = builder.build(app)?;
 
-    *lock(&app.state::<AppState>().tray) = Some(TrayHandles { tray, root });
-    lock(&MENU_GATE).record(initial);
-    refresh_on_main(app);
-    Ok(())
+    Ok(TrayHandles { tray, root, full })
+}
+
+/// Builds a root holding the full menu when possible, else the minimal menu.
+/// Returns the root with a flag telling whether it holds the full menu; None
+/// means no native menu could be created at all.
+fn build_any_root(app: &AppHandle, content: &MenuContent) -> (Option<Menu<tauri::Wry>>, bool) {
+    let full_items = build_items(app, content);
+    if full_items.is_err() {
+        warn_once(&WARNED_FULL_BUILD, "[gloss] menu: full menu could not be built; using minimal menu");
+    }
+    match full_items {
+        Ok(items) => {
+            let refs: Vec<&dyn IsMenuItem<tauri::Wry>> =
+                items.iter().map(|item| item as &dyn IsMenuItem<tauri::Wry>).collect();
+            match Menu::with_items(app, &refs) {
+                Ok(root) => (Some(root), true),
+                Err(_) => {
+                    warn_once(
+                        &WARNED_ROOT_BUILD,
+                        "[gloss] menu: menu root could not be attached; trying minimal menu",
+                    );
+                    (build_minimal_root(app), false)
+                }
+            }
+        }
+        Err(_) => (build_minimal_root(app), false),
+    }
+}
+
+fn menu_event_handler() -> impl Fn(&AppHandle, tauri::menu::MenuEvent) + Send + Sync + 'static {
+    |app, event| match event.id.as_ref() {
+        "check" => check::start(app),
+        "dictate" => dictation::toggle(app),
+        "toggle-app" => toggle_front_program(app),
+        "snooze-app" => snooze_front_program(app),
+        "open" => open_editor(app),
+        "settings" => windows::show_settings(app),
+        "quit" => app.exit(0),
+        _ => {}
+    }
+}
+
+/// A minimal attached root with working Settings and Quit rows. Returns None
+/// only when no native menu can be created at all.
+fn build_minimal_root(app: &AppHandle) -> Option<Menu<tauri::Wry>> {
+    let items = match build_minimal_items(app) {
+        Ok(items) => items,
+        Err(_) => return None,
+    };
+    let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = items.iter().map(|item| item as &dyn IsMenuItem<tauri::Wry>).collect();
+    Menu::with_items(app, &refs).ok()
 }
 
 /// The menu bar items for the app in front, Grammarly-style: absent without
@@ -130,7 +216,12 @@ pub fn front_app_menu(front: Option<&str>, stored: &settings::Settings) -> Optio
 /// swap. No mutex is held across a native call.
 pub fn refresh(app: &AppHandle) {
     let owner = app.clone();
-    let _ = app.clone().run_on_main_thread(move || refresh_on_main(&owner));
+    if app.clone().run_on_main_thread(move || refresh_on_main(&owner)).is_err() {
+        warn_once(
+            &WARNED_DISPATCH,
+            "[gloss] menu: menu refresh could not be scheduled; keeping the current menu",
+        );
+    }
 }
 
 /// One gate decision shared by the real refresh path and its tests: a refresh
@@ -156,10 +247,33 @@ where
 
 fn refresh_on_main(app: &AppHandle) {
     let content = menu_content(app);
-    publish_menu_if_changed(&MENU_GATE, content, |content| {
-        let Some(handles) = handles(app) else { return false };
-        publish_menu(app, &handles, content)
-    });
+    // Recovery for an icon-only start: attach the first root to the held tray
+    // without replacing the icon resource. This guarded initial attachment is
+    // the only `set_menu` call in the codebase; the normal refresh path below
+    // never swaps the root, so a click can never race a menu swap.
+    let Some(mut held) = handles(app) else { return };
+    if held.root.is_none() {
+        let (root, full) = build_any_root(app, &content);
+        if let Some(root) = root {
+            if held.tray.set_menu(Some(root.clone())).is_ok() {
+                held.root = Some(root);
+                held.full = full;
+            } else {
+                warn_once(&WARNED_ROOT_BUILD, "[gloss] menu: menu root could not be attached; keeping the icon only");
+            }
+        }
+        if held.full {
+            lock(&MENU_GATE).record(content);
+        } else {
+            lock(&MENU_GATE).content = None;
+        }
+        *lock(&app.state::<AppState>().tray) = Some(held);
+        return;
+    }
+    if publish_menu_if_changed(&MENU_GATE, content, |content| publish_menu(app, &held, content)) {
+        held.full = true;
+        *lock(&app.state::<AppState>().tray) = Some(held);
+    }
 }
 
 fn menu_content(app: &AppHandle) -> MenuContent {
@@ -202,7 +316,18 @@ fn menu_content(app: &AppHandle) -> MenuContent {
 /// removes the residue and leaves exactly one fresh set.
 /// `append` receives the new row's index, `remove_at` a position and reports
 /// success. Used by the real refresh and by the fake-backend tests below.
-pub(crate) fn publish_rows<A, R>(old_count: usize, new_count: usize, mut append: A, mut remove_at: R) -> bool
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PublishFailure {
+    Append,
+    Remove,
+}
+
+pub(crate) fn publish_rows<A, R>(
+    old_count: usize,
+    new_count: usize,
+    mut append: A,
+    mut remove_at: R,
+) -> Result<(), PublishFailure>
 where
     A: FnMut(usize) -> bool,
     R: FnMut(usize) -> bool,
@@ -213,7 +338,7 @@ where
             for _ in 0..appended {
                 let _ = remove_at(old_count);
             }
-            return false;
+            return Err(PublishFailure::Append);
         }
         appended += 1;
     }
@@ -222,31 +347,69 @@ where
         if !remove_at(0) {
             // The complete new set stays attached together with the old
             // residue; the retry snapshots these rows and cleans them.
-            return false;
+            return Err(PublishFailure::Remove);
         }
         removed += 1;
     }
-    true
+    Ok(())
 }
 
 fn publish_menu(app: &AppHandle, handles: &TrayHandles, content: &MenuContent) -> bool {
-    let Ok(before) = handles.root.items() else { return false };
+    // Icon-only after a total native failure: nothing is attached, so there
+    // is nothing to update; the next refresh retries the full attach.
+    let Some(root) = handles.root.as_ref() else { return true };
+    let before = match root.items() {
+        Ok(before) => before,
+        Err(_) => {
+            warn_once(
+                &WARNED_SNAPSHOT,
+                "[gloss] menu: menu rows could not be read; keeping the current menu",
+            );
+            return false;
+        }
+    };
     let old_count = before.len();
-    let Ok(built) = build_items(app, content) else { return false };
+    let built = match build_items(app, content) {
+        Ok(built) => built,
+        Err(_) => {
+            warn_once(
+                &WARNED_REFRESH_BUILD,
+                "[gloss] menu: menu update could not be built; keeping the current menu",
+            );
+            return false;
+        }
+    };
     let new_count = built.len();
     let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = built.iter().map(|item| item as &dyn IsMenuItem<tauri::Wry>).collect();
-    publish_rows(
+    match publish_rows(
         old_count,
         new_count,
-        |index| handles.root.append(refs[index]).is_ok(),
-        |position| matches!(handles.root.remove_at(position), Ok(Some(_))),
-    )
+        |index| root.append(refs[index]).is_ok(),
+        |position| matches!(root.remove_at(position), Ok(Some(_))),
+    ) {
+        Ok(()) => true,
+        Err(PublishFailure::Append) => {
+            warn_once(
+                &WARNED_APPEND,
+                "[gloss] menu: menu rows could not be added; keeping the current menu",
+            );
+            false
+        }
+        Err(PublishFailure::Remove) => {
+            warn_once(
+                &WARNED_REMOVE,
+                "[gloss] menu: menu rows could not be removed; keeping the current menu",
+            );
+            false
+        }
+    }
 }
 
 /// Builds every required row off the attached root and only then lets
-/// `publish_menu` swap them in. A missing word row, header, separator or
-/// accelerator fails the whole build, so the gate is not recorded and the
-/// next refresh retries with the old full menu still attached.
+/// `publish_menu` swap them in. A missing word row, header or separator fails
+/// the whole build, so the gate is not recorded and the next refresh retries
+/// with the old full menu still attached. A bad accelerator never fails the
+/// build: the item stays without its shortcut.
 fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<MenuItemKind<tauri::Wry>>> {
     let mut items: Vec<MenuItemKind<tauri::Wry>> = Vec::new();
     if !content.words.is_empty() {
@@ -262,11 +425,15 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     }
 
     let status = MenuItem::with_id(app, STATUS_ITEM, content.status.as_str(), false, None::<&str>)?;
-    // Set before anything attaches, so a failing accelerator fails the whole
-    // build instead of leaving partial state.
-    // Shown at the right edge of the menu; it is not registered from here.
+    // This label does not register a shortcut. A rejected accelerator leaves
+    // the newly created item without a shortcut and never blocks the menu.
     let check_item = MenuItem::with_id(app, CHECK_ITEM, "Check selected text", true, None::<&str>)?;
-    check_item.set_accelerator(Some(content.check_shortcut.as_str()))?;
+    if check_item.set_accelerator(Some(content.check_shortcut.as_str())).is_err() {
+        warn_once(
+            &WARNED_ACCELERATOR,
+            "[gloss] menu: check shortcut could not be applied; item shown without shortcut",
+        );
+    }
     let dictate = MenuItem::with_id(app, DICTATE_ITEM, content.dictate.as_str(), true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open gloss editor", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
@@ -299,6 +466,14 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     items.push(MenuItemKind::Predefined(separator3));
     items.push(MenuItemKind::MenuItem(quit));
     Ok(items)
+}
+
+/// The minimal menu attached when the full menu cannot be built: it always
+/// starts gloss with an icon and a working menu of Settings and Quit gloss.
+fn build_minimal_items(app: &AppHandle) -> tauri::Result<Vec<MenuItemKind<tauri::Wry>>> {
+    let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit gloss", true, None::<&str>)?;
+    Ok(vec![MenuItemKind::MenuItem(settings_item), MenuItemKind::MenuItem(quit)])
 }
 
 fn front_app_name(app: &AppHandle) -> Option<String> {
@@ -465,7 +640,7 @@ mod tests {
     #[test]
     fn publish_rows_appends_before_removing_and_never_empties() {
         let root = FakeRoot::full();
-        assert!(publish_rows(root.snapshot().len(), 3, |i| root.append(i), |p| root.remove_at(p)));
+        assert!(publish_rows(root.snapshot().len(), 3, |i| root.append(i), |p| root.remove_at(p)).is_ok());
         assert_eq!(*root.appended.borrow(), vec![0, 1, 2]);
         assert_eq!(*root.removed.borrow(), vec![0, 0, 0]);
         assert_eq!(root.snapshot(), vec!["new-0", "new-1", "new-2"]);
@@ -475,11 +650,14 @@ mod tests {
     fn publish_rows_failed_append_keeps_the_old_full_menu() {
         let root = FakeRoot::full();
         root.fail_append_from.set(Some(1));
-        assert!(!publish_rows(root.snapshot().len(), 2, |i| root.append(i), |p| root.remove_at(p)));
+        assert_eq!(
+            publish_rows(root.snapshot().len(), 2, |i| root.append(i), |p| root.remove_at(p)),
+            Err(PublishFailure::Append)
+        );
         assert_eq!(root.snapshot(), vec!["old-0", "old-1", "old-2"]);
         // A later refresh retries against the same unchanged full menu.
         root.fail_append_from.set(None);
-        assert!(publish_rows(root.snapshot().len(), 2, |i| root.append(i), |p| root.remove_at(p)));
+        assert!(publish_rows(root.snapshot().len(), 2, |i| root.append(i), |p| root.remove_at(p)).is_ok());
         assert_eq!(root.snapshot(), vec!["new-0", "new-1"]);
     }
 
@@ -487,13 +665,16 @@ mod tests {
     fn publish_rows_failed_removal_keeps_the_new_set_and_lets_the_gate_retry() {
         let root = FakeRoot::full();
         root.fail_remove_at.set(Some(0));
-        assert!(!publish_rows(root.snapshot().len(), 2, |i| root.append(i), |p| root.remove_at(p)));
+        assert_eq!(
+            publish_rows(root.snapshot().len(), 2, |i| root.append(i), |p| root.remove_at(p)),
+            Err(PublishFailure::Remove)
+        );
         // The complete new set stays attached next to the old residue.
         assert_eq!(root.snapshot(), vec!["old-0", "old-1", "old-2", "new-0", "new-1"]);
         root.fail_remove_at.set(None);
         // The retry snapshots these rows, appends one fresh set and removes
         // the residue, leaving exactly one set.
-        assert!(publish_rows(root.snapshot().len(), 2, |i| root.append(i), |p| root.remove_at(p)));
+        assert!(publish_rows(root.snapshot().len(), 2, |i| root.append(i), |p| root.remove_at(p)).is_ok());
         assert_eq!(root.snapshot(), vec!["new-0", "new-1"]);
     }
 
@@ -502,10 +683,13 @@ mod tests {
         let root = FakeRoot::full();
         // The second removal call fails, after one old row already left.
         root.fail_remove_call.set(Some(1));
-        assert!(!publish_rows(root.snapshot().len(), 2, |i| root.append(i), |p| root.remove_at(p)));
+        assert_eq!(
+            publish_rows(root.snapshot().len(), 2, |i| root.append(i), |p| root.remove_at(p)),
+            Err(PublishFailure::Remove)
+        );
         assert_eq!(root.snapshot(), vec!["old-1", "old-2", "new-0", "new-1"]);
         root.fail_remove_call.set(None);
-        assert!(publish_rows(root.snapshot().len(), 2, |i| root.append(i), |p| root.remove_at(p)));
+        assert!(publish_rows(root.snapshot().len(), 2, |i| root.append(i), |p| root.remove_at(p)).is_ok());
         assert_eq!(root.snapshot(), vec!["new-0", "new-1"]);
     }
 

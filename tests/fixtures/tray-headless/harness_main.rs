@@ -100,15 +100,21 @@ fn scenario_open_menu_refresh() {
 
 fn scenario_build_failure() {
     seed_full();
-    tauri::fake::set_fail_build(true);
+    tauri::fake::set_fail_full_items(true);
     let failed = tray::build(&app()).is_err();
-    tauri::fake::set_fail_build(false);
+    tauri::fake::set_fail_full_items(false);
     let stored = state::lock(&app().state::<state::AppState>().tray).is_some();
     println!("build_failed={}", failed as u8);
     println!("tray_stored={}", stored as u8);
     println!("backing_rows={}", tauri::fake::backing_rows());
-    tray::build(&app()).expect("tray build after the failure clears");
+    println!("signature={}", tauri::fake::backing_signature());
+    println!("warns={}", log::__counter::warns());
+    let root_before = tauri::fake::backing_id();
+    tauri::fake::first_click();
+    tray::refresh(&app());
     println!("rows_after_recovery={}", tauri::fake::backing_rows());
+    println!("root_same={}", (tauri::fake::backing_id() == root_before) as u8);
+    println!("tracking={}", tauri::fake::tracking() as u8);
 }
 
 fn scenario_retry_append() {
@@ -179,14 +185,137 @@ fn scenario_repeated() {
     println!("backing_rows={}", tauri::fake::backing_rows());
 }
 
+fn scenario_bad_accelerator() {
+    seed_full();
+    state::lock(&app().state::<state::AppState>().settings).check_shortcut = "not-a-shortcut".into();
+    let ok = tray::build(&app()).is_ok();
+    println!("build_ok={}", ok as u8);
+    println!("backing_rows={}", tauri::fake::backing_rows());
+    println!("shortcut_present={}", tauri::fake::check_accelerator() as u8);
+    println!("messages={}", log::__counter::messages());
+    println!("signature={}", tauri::fake::backing_signature());
+    println!("warns={}", log::__counter::warns());
+}
+
+fn scenario_all_items_failed() {
+    seed_full();
+    tauri::fake::set_fail_build(true);
+    let ok = tray::build(&app()).is_ok();
+    let stored = state::lock(&app().state::<state::AppState>().tray).is_some();
+    println!("build_ok={}", ok as u8);
+    println!("tray_stored={}", stored as u8);
+    println!("backing_rows={}", tauri::fake::backing_rows());
+    println!("warns={}", log::__counter::warns());
+    tauri::fake::set_fail_build(false);
+}
+
+fn scenario_refresh_warn_once() {
+    seed_full();
+    tray::build(&app()).expect("tray build");
+    changed_after_dictation_stop();
+    tauri::fake::set_fail_full_items(true);
+    tray::refresh(&app());
+    tray::refresh(&app());
+    tauri::fake::set_fail_full_items(false);
+    println!("warns={}", log::__counter::warns());
+    println!("backing_rows={}", tauri::fake::backing_rows());
+}
+
+fn scenario_root_failure() {
+    seed_full();
+    tauri::fake::set_fail_root(true);
+    let ok = tray::build(&app()).is_ok();
+    let stored = state::lock(&app().state::<state::AppState>().tray).is_some();
+    println!("build_ok={}", ok as u8);
+    println!("tray_stored={}", stored as u8);
+    println!("backing_rows={}", tauri::fake::backing_rows());
+    println!("warns_before_recovery={}", log::__counter::warns());
+    // The icon stays without a menu; the next refresh attaches the first
+    // root to the held tray without replacing the icon.
+    tauri::fake::set_fail_root(false);
+    tray::refresh(&app());
+    println!("rows_after_recovery={}", tauri::fake::backing_rows());
+    println!("recovered={}", (tauri::fake::backing_rows() == 17) as u8);
+    println!("warns={}", log::__counter::warns());
+}
+
+fn scenario_repeated_errors_warn_once() {
+    seed_full();
+    tauri::fake::set_fail_accelerator(true);
+    let ok1 = tray::build(&app()).is_ok();
+    let ok2 = tray::build(&app()).is_ok();
+    tauri::fake::set_fail_accelerator(false);
+    tauri::fake::set_fail_full_items(true);
+    let ok3 = tray::build(&app()).is_ok();
+    let ok4 = tray::build(&app()).is_ok();
+    tauri::fake::set_fail_full_items(false);
+    tauri::fake::set_fail_root(true);
+    let ok5 = tray::build(&app()).is_ok();
+    let ok6 = tray::build(&app()).is_ok();
+    tauri::fake::set_fail_root(false);
+    seed_full();
+    tray::build(&app()).expect("tray build");
+    changed_after_dictation_stop();
+    tauri::fake::set_fail_full_items(true);
+    tray::refresh(&app());
+    tray::refresh(&app());
+    tray::refresh(&app());
+    tauri::fake::set_fail_full_items(false);
+    tauri::fake::set_fail_append(true);
+    tray::refresh(&app());
+    tray::refresh(&app());
+    tauri::fake::set_fail_append(false);
+    tauri::fake::set_fail_remove_at(Some(0));
+    tray::refresh(&app());
+    tray::refresh(&app());
+    tauri::fake::set_fail_remove_at(None);
+    tauri::fake::set_fail_snapshot(true);
+    tray::refresh(&app());
+    tray::refresh(&app());
+    tauri::fake::set_fail_snapshot(false);
+    tauri::fake::set_fail_dispatch(true);
+    tray::refresh(&app());
+    tray::refresh(&app());
+    tauri::fake::set_fail_dispatch(false);
+    tray::refresh(&app());
+    println!(
+        "build_ok_all={}",
+        (ok1 && ok2 && ok3 && ok4 && ok5 && ok6) as u8
+    );
+    println!("warns={}", log::__counter::warns());
+    println!("messages={}", log::__counter::messages());
+    println!("backing_rows={}", tauri::fake::backing_rows());
+}
+
+fn scenario_minimal_dispatch() {
+    seed_full();
+    tauri::fake::set_fail_full_items(true);
+    tray::build(&app()).expect("tray build with minimal menu");
+    tauri::fake::set_fail_full_items(false);
+    println!("signature={}", tauri::fake::backing_signature());
+    tauri::fake::fire_menu_event("settings");
+    tauri::fake::fire_menu_event("quit");
+    tauri::fake::fire_menu_event("no-such-item");
+    println!("settings_opens={}", tauri::fake::settings_opens());
+    println!("exits={}", tauri::fake::exits());
+    println!("warns={}", log::__counter::warns());
+}
+
 fn main() {
     tauri::fake::set_app_state(state::state());
     tauri::fake::reset();
+    log::__counter::reset();
     match std::env::args().nth(1).unwrap_or_default().as_str() {
         "initial" => scenario_initial(),
         "click_during_refresh" => scenario_click_during_refresh(),
         "open_menu_refresh" => scenario_open_menu_refresh(),
         "build_failure" => scenario_build_failure(),
+        "bad_accelerator" => scenario_bad_accelerator(),
+        "all_items_failed" => scenario_all_items_failed(),
+        "root_failure" => scenario_root_failure(),
+        "repeated_errors_warn_once" => scenario_repeated_errors_warn_once(),
+        "minimal_dispatch" => scenario_minimal_dispatch(),
+        "refresh_warn_once" => scenario_refresh_warn_once(),
         "retry_append" => scenario_retry_append(),
         "retry_build" => scenario_retry_build(),
         "retry_reverted_content" => scenario_retry_reverted_content(),
