@@ -71,11 +71,8 @@ describe("extension store package", () => {
     expect(chrome).not.toHaveProperty("browser_specific_settings");
     expect(fixedChrome.key).toBeTruthy();
 
-    expect(firefox.background).toEqual({
-      service_worker: "background.js",
-      type: "module",
-      scripts: ["background.js"],
-    });
+    expect(firefox.background).toEqual({ type: "module", scripts: ["background.js"] });
+    expect(firefox.background).not.toHaveProperty("service_worker");
     expect(firefox.browser_specific_settings).toMatchObject({
       gecko: {
         id: "{e29035ac-6fe1-400e-9267-aadecd6a5123}",
@@ -83,15 +80,12 @@ describe("extension store package", () => {
         data_collection_permissions: manifest.browser_specific_settings.gecko.data_collection_permissions,
       },
     });
+    expect(firefox.browser_specific_settings).toMatchObject({ gecko_android: { strict_min_version: "142.0" } });
     expect(firefox).not.toHaveProperty("key");
     expect(fixedFirefox).not.toHaveProperty("key");
     expect(firefox.permissions).toEqual(chrome.permissions);
     expect(firefox.host_permissions).toEqual(chrome.host_permissions);
-    expect(firefoxTestHarness.background).toEqual({
-      service_worker: "writing-test-worker.js",
-      type: "module",
-      scripts: ["writing-test-worker.js"],
-    });
+    expect(firefoxTestHarness.background).toEqual({ type: "module", scripts: ["writing-test-worker.js"] });
     expect(referencedFiles({ ...firefox, background: { scripts: ["firefox-background.js"] } }))
       .toContain("firefox-background.js");
   });
@@ -148,11 +142,7 @@ describe("extension store package", () => {
       expect(path.dirname(firefoxDirectory)).toBe(path.dirname(chromeDirectory));
       expect(chromeManifest).not.toHaveProperty("browser_specific_settings");
       expect(chromeManifest.background).toEqual({ service_worker: "background.js", type: "module" });
-      expect(firefoxManifest.background).toEqual({
-        service_worker: "background.js",
-        type: "module",
-        scripts: ["background.js"],
-      });
+      expect(firefoxManifest.background).toEqual({ type: "module", scripts: ["background.js"] });
       expect(firefoxManifest.browser_specific_settings.gecko.strict_min_version).toBe("140.0");
       expect(firefoxManifest.browser_specific_settings.gecko.data_collection_permissions).toEqual(
         manifest.browser_specific_settings.gecko.data_collection_permissions,
