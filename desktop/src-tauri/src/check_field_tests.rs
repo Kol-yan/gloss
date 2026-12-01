@@ -50,6 +50,7 @@ impl Platform for TestPlatform {
 struct MockApi {
     origin: String,
     calls: Arc<AtomicUsize>,
+    empty: Arc<AtomicUsize>,
     proofread_texts: Arc<Mutex<Vec<String>>>,
     stopped: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -62,9 +63,11 @@ impl MockApi {
         listener.set_nonblocking(true).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let calls = Arc::new(AtomicUsize::new(0));
+        let empty = Arc::new(AtomicUsize::new(0));
         let proofread_texts = Arc::new(Mutex::new(Vec::new()));
         let stopped = Arc::new(AtomicBool::new(false));
-        let (count, stop, captured_texts) = (calls.clone(), stopped.clone(), proofread_texts.clone());
+        let (count, seen_empty, stop, captured_texts) =
+            (calls.clone(), empty.clone(), stopped.clone(), proofread_texts.clone());
         let thread = std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -94,6 +97,12 @@ impl MockApi {
                         }
                     }
                 }
+                // A cancelled parallel connection sends zero bytes; acknowledge
+                // it without counting a call or asserting on a route.
+                if bytes.is_empty() {
+                    seen_empty.fetch_add(1, Ordering::SeqCst);
+                    continue;
+                }
                 let request = String::from_utf8(bytes).unwrap();
                 let body = if request.starts_with("POST /api/proofread ") {
                     let n = count.fetch_add(1, Ordering::SeqCst) + 1;
@@ -121,11 +130,12 @@ impl MockApi {
                     })
                     .to_string()
                 };
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                // A disconnected peer must not kill the test server.
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
         let directory = std::path::Path::new("/tmp").join(format!("gloss-field-check-{}", uuid::Uuid::new_v4()));
-        Self { origin, calls, proofread_texts, stopped, thread: Some(thread), directory }
+        Self { origin, calls, empty, proofread_texts, stopped, thread: Some(thread), directory }
     }
 
     fn state(&self, platform: Arc<dyn Platform>) -> AppState {
@@ -208,4 +218,59 @@ fn model_suggestion_ranges_are_rebased_from_just_the_opened_paragraph() {
     assert_eq!((rebased[0].start, rebased[0].end), (12, 17));
     let invalid = super::tests::suggestion("ai-2", 14, 18, "bad!", "good");
     assert!(rebase_suggestions(vec![invalid], "short text", 12).is_empty());
+}
+
+#[test]
+fn empty_connection_is_acknowledged_and_later_requests_still_work() {
+    fn wait_for(value: &AtomicUsize, want: usize, what: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while value.load(Ordering::SeqCst) < want {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    fn raw_get(addr: &str, path: &str) -> String {
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        write!(stream, "GET {path} HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+    let api = MockApi::new();
+    let addr = api.origin.trim_start_matches("http://").to_owned();
+    // Simulate a cancelled parallel connection: open and close, zero bytes.
+    drop(std::net::TcpStream::connect(&addr).unwrap());
+    wait_for(&api.empty, 1, "empty connection ack");
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0, "empty connection must not count");
+    assert!(api.proofread_texts.lock().unwrap().is_empty());
+
+    let response = raw_get(&addr, "/api/me");
+    assert!(response.contains("200 OK"), "GET /api/me failed: {response}");
+    assert!(response.contains("hosted"), "unexpected /api/me body: {response}");
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(api.empty.load(Ordering::SeqCst), 1);
+    drop(api);
+}
+
+#[test]
+fn parallel_mock_servers_shut_down_cleanly_after_empty_connections() {
+    let handles: Vec<_> = (0..2)
+        .map(|_| {
+            std::thread::spawn(|| {
+                let api = MockApi::new();
+                let addr = api.origin.trim_start_matches("http://").to_owned();
+                drop(std::net::TcpStream::connect(&addr).unwrap());
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while api.empty.load(Ordering::SeqCst) < 1 {
+                    assert!(std::time::Instant::now() < deadline, "timed out waiting for empty ack");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                drop(api);
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
 }
