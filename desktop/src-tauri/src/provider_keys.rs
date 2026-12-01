@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use crate::api::{self, ApiError, ApiResult, Session};
 
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
 const KEYCHAIN_SERVICE: &str = "com.gloss.desktop.provider-keys";
 const PROVIDERS: &[&str] = &[
     "groq", "soniox", "vercel", "openrouter", "meta", "gemini-compatible", "openai",
@@ -50,7 +51,22 @@ pub trait ProviderKeyStore: Send + Sync {
 #[derive(Default)]
 pub struct SystemProviderKeyStore;
 
-#[cfg(target_os = "macos")]
+#[cfg(test)]
+impl ProviderKeyStore for SystemProviderKeyStore {
+    fn get(&self, _provider: &str) -> Result<Option<ProviderKeyCredential>, ProviderKeyStoreError> {
+        panic!("SystemProviderKeyStore is forbidden in tests: use MemoryProviderKeyStore");
+    }
+
+    fn set(&self, _credential: &ProviderKeyCredential) -> Result<(), ProviderKeyStoreError> {
+        panic!("SystemProviderKeyStore is forbidden in tests: use MemoryProviderKeyStore");
+    }
+
+    fn remove(&self, _provider: &str) -> Result<(), ProviderKeyStoreError> {
+        panic!("SystemProviderKeyStore is forbidden in tests: use MemoryProviderKeyStore");
+    }
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
 impl ProviderKeyStore for SystemProviderKeyStore {
     fn get(&self, provider: &str) -> Result<Option<ProviderKeyCredential>, ProviderKeyStoreError> {
         let entry = keyring::Entry::new(KEYCHAIN_SERVICE, provider).map_err(|_| ProviderKeyStoreError::Unavailable)?;
@@ -80,7 +96,7 @@ impl ProviderKeyStore for SystemProviderKeyStore {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(test)))]
 impl ProviderKeyStore for SystemProviderKeyStore {
     fn get(&self, _provider: &str) -> Result<Option<ProviderKeyCredential>, ProviderKeyStoreError> {
         Err(ProviderKeyStoreError::Unavailable)
@@ -230,6 +246,22 @@ mod tests {
             provider: provider.into(), key: key.into(), label: Some("test account".into()), address: None,
             models: Vec::new(), added_at: "2026-11-21T12:00:00.000Z".into(),
         }
+    }
+
+    #[test]
+    fn system_store_panics_before_keychain_access_in_tests() {
+        let store = SystemProviderKeyStore;
+        for probe in [
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.get("groq"))).is_err(),
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.set(&credential("groq", "test-only-key-value"))
+            })).is_err(),
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.remove("groq"))).is_err(),
+        ] {
+            assert!(probe, "system Keychain store must panic before IO in tests");
+        }
+        let memory = MemoryProviderKeyStore::default();
+        assert!(memory.get("groq").unwrap().is_none());
     }
 
     #[test]

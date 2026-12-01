@@ -102,12 +102,71 @@ describe("tray menu stays attached through dictation refreshes", () => {
     expect(Number(opened["min_rows"])).toBeGreaterThan(0);
   });
 
-  it("fails the startup build before any tray exists", { timeout: 180_000 }, () => {
+  it("starts with a minimal menu when the full menu cannot be built", { timeout: 180_000 }, () => {
     const failed = facts(binary, "build_failure");
-    expect(failed["build_failed"]).toBe("1");
-    expect(failed["tray_stored"]).toBe("0");
-    expect(failed["backing_rows"]).toBe("0");
+    expect(failed["build_failed"]).toBe("0");
+    expect(failed["tray_stored"]).toBe("1");
+    expect(failed["backing_rows"]).toBe("2");
+    expect(failed["signature"]).toContain("Settings");
+    expect(failed["signature"]).toContain("Quit gloss");
+    expect(Number(failed["warns"])).toBeGreaterThan(0);
     expect(failed["rows_after_recovery"]).toBe("17");
+    expect(failed["root_same"]).toBe("1");
+    expect(failed["tracking"]).toBe("1");
+  });
+
+  it("keeps the affected item without a shortcut when the accelerator is invalid", { timeout: 180_000 }, () => {
+    const bad = facts(binary, "bad_accelerator");
+    expect(bad["build_ok"]).toBe("1");
+    expect(bad["backing_rows"]).toBe("17");
+    expect(bad["signature"]).toContain("Check selected text");
+    expect(bad["shortcut_present"]).toBe("0");
+    expect(bad["messages"]).not.toContain("not-a-shortcut");
+    expect(Number(bad["warns"])).toBeGreaterThan(0);
+  });
+
+  it("still starts with an icon when no native menu item can be created", { timeout: 180_000 }, () => {
+    const failed = facts(binary, "all_items_failed");
+    expect(failed["build_ok"]).toBe("1");
+    expect(failed["tray_stored"]).toBe("1");
+    expect(failed["backing_rows"]).toBe("0");
+    expect(Number(failed["warns"])).toBeGreaterThan(0);
+  });
+
+  it("still starts with an icon when the menu root cannot be attached", { timeout: 180_000 }, () => {
+    const failed = facts(binary, "root_failure");
+    expect(failed["build_ok"]).toBe("1");
+    expect(failed["tray_stored"]).toBe("1");
+    expect(failed["backing_rows"]).toBe("0");
+    expect(Number(failed["warns_before_recovery"])).toBeGreaterThan(0);
+    expect(failed["rows_after_recovery"]).toBe("17");
+    expect(failed["recovered"]).toBe("1");
+  });
+
+  it("logs each repeated build, update, append and dispatch failure once per kind", { timeout: 180_000 }, () => {
+    const repeated = facts(binary, "repeated_errors_warn_once");
+    expect(repeated["build_ok_all"]).toBe("1");
+    expect(repeated["warns"]).toBe("8");
+    const messages = repeated["messages"].split("|");
+    expect(new Set(messages).size).toBe(8);
+    expect(messages.every((line) => line.startsWith("[gloss] menu:"))).toBe(true);
+    expect(repeated["messages"]).not.toMatch(/TextEdit|delay|receive|hotel|Control\+Alt\+G/);
+    expect(repeated["backing_rows"]).toBe("17");
+  });
+
+  it("keeps working Settings and Quit handlers on the minimal menu", { timeout: 180_000 }, () => {
+    const minimal = facts(binary, "minimal_dispatch");
+    expect(minimal["signature"]).toContain("Settings");
+    expect(minimal["signature"]).toContain("Quit gloss");
+    expect(minimal["settings_opens"]).toBe("1");
+    expect(minimal["exits"]).toBe("1");
+    expect(Number(minimal["warns"])).toBeGreaterThan(0);
+  });
+
+  it("logs a failed menu update once and keeps the current menu", { timeout: 180_000 }, () => {
+    const retried = facts(binary, "refresh_warn_once");
+    expect(retried["backing_rows"]).toBe("17");
+    expect(Number(retried["warns"])).toBe(1);
   });
 
   it("keeps the old full menu on a failed append and publishes on retry", { timeout: 180_000 }, () => {
@@ -143,9 +202,15 @@ describe("tray menu stays attached through dictation refreshes", () => {
 
   it("never replaces or drops the attached root in the refresh path", () => {
     const source = productionSource();
-    expect(source).toMatch(/\.menu\(&root\)/);
-    expect(source.indexOf(".menu(&root)")).toBeLessThan(source.indexOf(".build(app)"));
-    expect(source).not.toMatch(/\.set_menu\(/);
+    expect(source).toMatch(/\.menu\(root\)/);
+    expect(source.indexOf(".menu(root)")).toBeLessThan(source.indexOf(".build(app)"));
     expect(source).toContain("fn publish_rows");
+    // Exactly one guarded initial attachment may use set_menu, only when no
+    // root is attached yet; the normal refresh path never swaps the root.
+    expect(source.split(".set_menu(").length - 1).toBe(1);
+    expect(source).toMatch(/held\.root\.is_none\(\)/);
+    expect(source).toContain("fn publish_menu");
+    const publishStart = source.indexOf("fn publish_menu(app:");
+    expect(source.slice(publishStart).indexOf(".set_menu(")).toBe(-1);
   });
 });
