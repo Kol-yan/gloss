@@ -69,6 +69,9 @@ export type CardHandlers = {
   dismiss?: () => void;
   seeMore?: () => void;
   addToDictionary?: () => void;
+  /** The Mac card wants Dismiss as an outlined pill. The host stylesheet
+   * draws it; the shared CSS and every other host keep the text link. */
+  outlinedDismiss?: boolean;
 };
 
 export const KIND_LABELS: Record<string, string> = {
@@ -260,11 +263,14 @@ function changeMeetsChange(previous: string, kind: string): boolean {
 
 /** One sentence suggestion: category line, the sentence with the fix
  * (removed struck through, inserted bold), one primary Accept (the fixed
- * sentence itself), Dismiss and See more text links. While the model answer
- * is on its way the stable local row stays with a quiet Checking state; the
- * model fix replaces it. A model rewrite says so in the category line, and
- * a group-level meaning warning reads once under the row. */
+ * sentence itself), Dismiss (an outlined pill on the Mac) and a See more
+ * text link. While the model answer is on its way the stable local row stays
+ * with a quiet Checking state, and its sentence control is natively disabled
+ * so the unconfirmed local fix cannot be applied; the model fix replaces it.
+ * A model rewrite says so in the category line, and a group-level meaning
+ * warning reads once under the row. */
 export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHandlers = {}): Element {
+  const checking = suggestion.checking === true;
   const line = el("div", { className: "sl", "data-kind": "correction" });
   const cat = el("p", { className: "sl-cat" });
   cat.append("Correctness · Correct the sentence ");
@@ -284,7 +290,14 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
     "aria-label": `Apply fix for sentence: ${String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "")}`,
     "data-focus": "fix",
   });
-  wire(fix, () => handlers.apply?.());
+  (fix as HTMLButtonElement).disabled = checking;
+  if (checking) {
+    // The local row is only a preview until the model confirms it: a native
+    // disabled control keeps the click, Enter and Space from applying it.
+    fix.setAttribute("aria-disabled", "true");
+  } else {
+    wire(fix, () => handlers.apply?.());
+  }
   const parts = Array.isArray(suggestion.sentenceParts) ? suggestion.sentenceParts : null;
   if (parts) {
     let previous = "";
@@ -303,7 +316,7 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
     fix.append(fragment("span", String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "")));
   }
   line.append(fix);
-  if (suggestion.checking) {
+  if (checking) {
     const pending = el("p", { className: "sl-checking", text: "Checking…" });
     pending.setAttribute("role", "status");
     line.append(pending);
@@ -313,8 +326,12 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
   }
   const row = el("div", { className: "sl-row" });
   if (typeof handlers.dismiss === "function") {
+    // The outlined pill is Mac-only: the host asks for it and styles the
+    // extra class in its own stylesheet, so the shared text link and the
+    // extension look stay unchanged. Dismiss stays enabled while checking.
     const dismiss = el("button", {
-      className: "sl-dismiss-text", type: "button", "aria-label": "Dismiss", "data-focus": "dismiss", text: "Dismiss",
+      className: handlers.outlinedDismiss ? "sl-dismiss-text sl-dismiss-outline" : "sl-dismiss-text",
+      type: "button", "aria-label": "Dismiss", "data-focus": "dismiss", text: "Dismiss",
     });
     wire(dismiss, () => handlers.dismiss?.());
     row.append(dismiss);

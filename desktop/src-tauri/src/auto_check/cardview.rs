@@ -66,6 +66,14 @@ pub fn group_tab(suggestions: &[Suggestion], group: &SentenceGroup) -> &'static 
     if has_model_fix { "ai" } else { "checks" }
 }
 
+/// Shared inline-check predicate for the card JSON and the Rust Accept
+/// guard. A local-only sentence is still waiting for the model and must not
+/// be accepted; a sentence that already carries a model fix is confirmed and
+/// stays actionable while other sentences are still checked.
+pub fn sentence_checking(model_pending: bool, tab: &str) -> bool {
+    model_pending && tab != "ai"
+}
+
 /// Whether the sentence group includes a rewrite the person should see: a
 /// model style/expression edit, with or without a grammar fix. Neither a
 /// local style suggestion nor plain model grammar claims a model rewrite.
@@ -326,6 +334,14 @@ impl CardView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checking_blocks_local_rows_only() {
+        assert!(sentence_checking(true, "checks"), "a local sentence waits for the model");
+        assert!(!sentence_checking(true, "ai"), "a confirmed model sentence applies while another waits");
+        assert!(!sentence_checking(false, "checks"), "nothing pending, nothing checking");
+        assert!(!sentence_checking(false, "ai"));
+    }
 
     #[test]
     fn card_opens_and_closes() {

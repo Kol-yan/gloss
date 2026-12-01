@@ -32,10 +32,16 @@ export type CompactHandlers = {
   onPreview?: (id: string) => void;
   onCopyFix?: (id: string) => void;
   renderLine?: (item: { id: string }, host: Element) => void;
+  /** The Mac compact window wants Dismiss as an outlined pill. The host
+   * stylesheet draws it; the shared CSS and every other host keep the text
+   * link. */
+  outlinedDismiss?: boolean;
 };
 
 export type CompactModel = {
-  items: Array<{ id: string }>;
+  items: Array<{ id: string; /** The sentence's model answer is still on its
+   * way: the Accept control is disabled until the answer lands. */
+    checking?: boolean | null }>;
   index: number;
   emptyText?: string;
   failedId?: string;
@@ -69,8 +75,10 @@ export function compactIndexFor(items: Array<{ id: string }>, previousId: string
 
 /** Renders the compact window into `root`: title row with count, the
  * current row (drawn by the host through `renderLine`), one primary Accept,
- * a Dismiss text link and the previous/next arrows with wrap-around. With
- * no rows the window reads a single empty line and offers no Show more. */
+ * Dismiss (an outlined pill on the Mac) and the previous/next arrows with
+ * wrap-around. While the selected sentence waits for the model, its Accept
+ * stays natively disabled and Dismiss stays usable. With no rows the window
+ * reads a single empty line and offers no Show more. */
 export function renderCompact(root: Element, model: CompactModel, handlers: CompactHandlers = {}): void {
   root.replaceChildren();
   root.classList.add("compact");
@@ -116,15 +124,32 @@ export function renderCompact(root: Element, model: CompactModel, handlers: Comp
     root.append(copy);
   }
   const nav = el("div", "cnav");
+  const checking = current.checking === true;
   const prev = button("cnavbtn", "‹", "Previous suggestion", () => {
     const next = (index + items.length - 1) % items.length;
     renderCompact(root, { ...model, index: next }, handlers);
   });
-  const accept = button("caccept", "Accept", `Accept suggestion ${index + 1} of ${items.length}`, () =>
-    handlers.onApply?.(current.id),
+  const accept = el("button", "caccept", "Accept");
+  accept.setAttribute("type", "button");
+  accept.setAttribute(
+    "aria-label",
+    checking
+      ? `Accept suggestion ${index + 1} of ${items.length}, checking`
+      : `Accept suggestion ${index + 1} of ${items.length}`,
   );
-  const dismiss = button("lnk", "Dismiss", `Dismiss suggestion ${index + 1} of ${items.length}`, () =>
-    handlers.onDismiss?.(current.id),
+  (accept as HTMLButtonElement).disabled = checking;
+  if (checking) {
+    // Accept must not send an unconfirmed local fix while the model answer
+    // is in flight; the visible Checking state explains the wait.
+    accept.setAttribute("aria-disabled", "true");
+  } else {
+    accept.addEventListener("click", () => handlers.onApply?.(current.id));
+  }
+  const dismiss = button(
+    handlers.outlinedDismiss ? "lnk sl-dismiss-outline" : "lnk",
+    "Dismiss",
+    `Dismiss suggestion ${index + 1} of ${items.length}`,
+    () => handlers.onDismiss?.(current.id),
   );
   const next = button("cnavbtn", "›", "Next suggestion", () => {
     const following = (index + 1) % items.length;

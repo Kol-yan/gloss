@@ -30,6 +30,7 @@ function render(view: CardViewModel): void {
     seeMore: () => {
       void invoke("card_see_more", { token: view.token });
     },
+    outlinedDismiss: true,
   };
   host.append(renderCardLine(view.suggestion, handlers));
   // The window grows or shrinks to the card; Rust keeps it under the word.

@@ -66,3 +66,35 @@
 .list .sl { padding: 9px 0; border-bottom: 1px solid #e1dbd1; }
 .list .sl:last-child { border-bottom: 0; }
 .empty { margin: 12px 0; color: #51656e; text-align: center; font-size: 13px; }
+
+/* Mac-only: the card and compact hosts opt into an outlined Dismiss pill.
+   The shared text-link class stays the neutral default everywhere else, so
+   the extension keeps its current look. */
+.card-window .sl-dismiss-text.sl-dismiss-outline,
+.compact .lnk.sl-dismiss-outline {
+  padding: 4px 12px;
+  border: 1px solid #0a665f;
+  border-radius: 999px;
+  background: transparent;
+  color: #0a665f;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.card-window .sl-dismiss-text.sl-dismiss-outline:hover:not(:disabled),
+.compact .lnk.sl-dismiss-outline:hover:not(:disabled) {
+  background: #d6efe8;
+}
+
+/* The sentence keeps the local preview while the model checks, but reads as
+   waiting: muted, default cursor and no hover fill that invites a click. */
+.card-window .sl-sentfix:disabled,
+.compact .sl-sentfix:disabled,
+body.compact-mode .list-host .sl-sentfix:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.card-window .sl-sentfix:disabled:hover,
+.compact .sl-sentfix:disabled:hover {
+  background: none;
+}
