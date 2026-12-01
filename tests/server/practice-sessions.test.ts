@@ -107,6 +107,7 @@ import { chatReply, fetchMock, login, installApp, db, makeWav, seedExpression } 
 import { normalizeWord } from "@/server/learning/priority/intake";
 import { pickSessionWords, recordUnscoredPracticeAttempt } from "@/server/learning/priority/engine";
 import { recordOwnUse, wordsOfTheDay } from "@/server/learning/today";
+import { recordAppLearningEvents } from "@/server/learning/service";
 import { getConfig } from "@/server/config";
 import { containsPhrase } from "@/server/practice/text";
 import { starterSet } from "@/server/learning/starter";
@@ -1863,6 +1864,24 @@ describe("lesson around the words of the day", () => {
     expect(positions[1] - positions[0]).toBeGreaterThan(1);
     expect(rebuilt.rows.at(-1)).toMatchObject({ kind: "use_in_sentence", answerMode: "output" });
     expect(rebuilt.rows.filter((row) => row.kind !== "use_in_sentence").every((row) => row.answerMode !== "output")).toBe(true);
+  });
+
+  it("keeps a prepared lesson when a daily word only gets help or a wrong own word, but not own use", async () => {
+    const { learner } = seedLearnerDay();
+    const now = new Date();
+    const day = now.toISOString().slice(0, 10);
+    const daily = dailyIds(learner);
+    const prepared = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID() }, { now });
+    const report = (kind: "assisted_use" | "own_word_wrong" | "independent_writing", programKind: "mail" | "chat" | "browser") =>
+      recordAppLearningEvents(learner.learner, { events: [{ wordId: daily[0], kind, day, programKind }] }, { db: db(), now });
+
+    // Help from a suggestion and a wrong own word are not own use of the word.
+    report("assisted_use", "mail");
+    report("own_word_wrong", "chat");
+    expect(findActivePracticeSession(learner.learner.id, { db: db(), now })?.sessionId).toBe(prepared.sessionId);
+
+    report("independent_writing", "browser");
+    expect(findActivePracticeSession(learner.learner.id, { db: db(), now })).toBeNull();
   });
 
   it("keeps the engine's lesson when there are no words of the day", async () => {

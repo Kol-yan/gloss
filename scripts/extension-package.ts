@@ -40,10 +40,16 @@ export function firefoxManifest(manifest: Manifest): Manifest {
   const gecko = settings?.gecko as Record<string, unknown> | undefined;
   if (!gecko) throw new Error("Firefox manifest requires browser_specific_settings.gecko");
 
-  copy.background = { ...background, scripts: [serviceWorker] };
+  // Firefox ignores `service_worker` and warns about it, so its package keeps
+  // only the event-page `scripts` entry that runs the same module.
+  const { service_worker: _serviceWorker, ...eventPage } = background ?? {};
+  copy.background = { ...eventPage, scripts: [serviceWorker] };
+  // Desktop Firefox 140 introduced the built-in data-collection consent;
+  // Firefox for Android supports the same key from 142.
   copy.browser_specific_settings = {
     ...settings,
     gecko: { ...gecko, strict_min_version: "140.0" },
+    gecko_android: { strict_min_version: "142.0" },
   };
   return copy;
 }

@@ -22,5 +22,6 @@ Changes to the gloss browser extension.
   popup offers **Open gloss** when there is none yet.
 * **Your own server.** Works with gloss.li by default; a self-hosted server can
   be set in the settings, with **Check connection** to confirm it works.
-* Supports Chrome, Edge and other Chromium browsers. Firefox is not supported
-  yet.
+* Supports Chrome, Edge and other Chromium browsers. Firefox 140 or newer is
+  in preview: it loads as an unsigned temporary add-on from the Firefox
+  package folder, and the known limits are listed in the extension guide.

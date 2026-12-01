@@ -386,11 +386,14 @@ export function findActivePracticeSession(
       FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal`)
       .all(learnerId, String(session.id)) as Array<{ expression_id: string; word_text: string; meaning: string }>;
     const { start, end } = utcDayBounds(deps.now ?? new Date());
+    // Only the learner's own typing or speech uses up a word of the day. Help
+    // from a suggestion and a wrong own word are stored in the same table.
     const dailyWordUsedAfterPreparation = tx.prepare(`SELECT 1
       FROM practice_session_items i JOIN word_use_events u
         ON u.learner_id = i.learner_id AND u.word_id = i.expression_id
       WHERE i.learner_id = ? AND i.session_id = ?
         AND json_extract(i.exercise_json, '$.isWordOfDay') = 1
+        AND u.kind IN ('independent_writing', 'independent_speaking')
         AND u.created_at >= ? AND u.created_at < ?
       LIMIT 1`).get(learnerId, String(session.id), start, end);
     const stale = Boolean(dailyWordUsedAfterPreparation) || items.length !== Number(session.total) || items.some((item) => {

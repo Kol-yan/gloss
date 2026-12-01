@@ -260,7 +260,7 @@ describe("learner-facing reasons", () => {
     expect(reasonFor(word({ expressionId: "a", source: "starter" })))
       .toBe("This word was in your starting vocabulary set.");
     expect(reasonFor(word({ expressionId: "a", status: "hidden" }))).toBe("You hid this word for now.");
-    expect(dailyReasonFor(word({ expressionId: "a", status: "active" }), true))
+    expect(dailyReasonFor(word({ expressionId: "a", status: "active", realUseCount: 2 }), true))
       .toBe("You have used this word on your own, so a quick review is due, and it stays on today's list.");
   });
 

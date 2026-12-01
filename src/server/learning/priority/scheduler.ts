@@ -65,13 +65,19 @@ export function priorityScore(word: StoredWord, ctx: PriorityContext): number {
 // One plain sentence using the learner's saved facts and progress.
 export function reasonFor(word: StoredWord): string {
   if (word.status === "hidden") return "You hid this word for now.";
-  if (word.status === "active") return "You have used this word on your own, so a quick review is due.";
+  // A word with own use never reads as unused, whatever its status or answers.
+  if (word.status === "active") {
+    return word.realUseCount > 0
+      ? "You have used this word on your own, so a quick review is due."
+      : "A quick review of this word is due.";
+  }
+  if (word.realUseCount === 1) return "You have used this word on your own once, so keep using it.";
+  if (word.realUseCount > 1) return "You have used this word on your own more than once, so keep using it.";
   if (word.status === "ready") {
     return isKnownButUnused(word)
       ? "You know this word but have not used it on your own yet."
       : "You are ready to use this word on your own.";
   }
-  if (word.realUseCount > 0) return "You have used this word on your own once, so keep using it.";
   if (word.consecutiveErrors > 0) return "This word was tricky last time, so you can try it again.";
   if (word.answers > 0) return "You are still learning this word, so a quick review is due.";
   if (isUserSaved(word)) {

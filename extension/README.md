@@ -1,6 +1,6 @@
 # gloss browser extension
 
-A Manifest V3 extension for Chrome that brings gloss to the pages you read and
+A Manifest V3 extension for Chrome (and, as a preview, Firefox) that brings gloss to the pages you read and
 the fields you write in:
 
 - **Add to My words**: select a word or a short phrase on any site, right-click,
@@ -34,7 +34,7 @@ Load the extension, then visit `https://gloss.li` to start your workspace.
 2. Open `chrome://extensions` and turn on **Developer mode**.
 3. Choose **Load unpacked** and select the generated package folder.
 
-**Firefox**
+**Firefox (preview, 140 or newer)**
 
 1. Run `npm run extension:package` from the repository root and use the printed
    Firefox package folder.
@@ -43,6 +43,9 @@ Load the extension, then visit `https://gloss.li` to start your workspace.
 3. Select `manifest.json` inside the printed Firefox package folder. For the
    fixed output, this is `gloss-extension-firefox`, beside `gloss-extension`.
    The temporary add-on is removed when that Firefox session ends.
+4. Website access can be reviewed in `about:addons` on the add-on's
+   **Permissions** tab. If access is turned off there, checks do not run on
+   pages until it is allowed again.
 
 ## Set up
 
@@ -163,8 +166,8 @@ exposed to web pages.
 
 The manifest also declares Firefox data-collection metadata for website content
 and personal communications, because eligible typed text may be sent to the
-configured gloss server for checking or Learning. This metadata does not make
-Firefox supported.
+configured gloss server for checking or Learning. Firefox shows it in the
+install prompt.
 
 ## How it works
 
@@ -267,9 +270,12 @@ excludes packaging source, tests, `README.md`, `CHANGELOG` and `store/`. The
 build checks that every file named by each manifest is present and keeps the
 default server at `https://gloss.li`. The Chrome store manifest removes only
 the Firefox-specific `browser_specific_settings` block; permissions are
-unchanged. The Firefox package keeps its Gecko metadata and uses Firefox's
-background scripts alongside the service-worker entry Chrome uses. Its minimum
-Firefox version is 140 for the built-in data-collection consent.
+unchanged. The Firefox package keeps its Gecko metadata and replaces the
+service-worker entry with the event-page `scripts` entry Firefox uses (Firefox
+ignores `service_worker` and warns about it). Its minimum desktop Firefox
+version is 140 and its Android minimum is 142, the first versions with the
+built-in data-collection consent. Both bundles come from the same source;
+`web-ext lint` on the Firefox folder reports no errors and no warnings.
 The listing text, permission justifications, data disclosure and shot list
 are in `store/`.
 
@@ -289,11 +295,18 @@ or an owner-installed browser.
 
 ## Known limits
 
-- The Firefox package is loaded temporarily through `about:debugging` and is
-  not signed. Firefox behavior for the Mac app bridge, external `gloss://`
-  links, and long-running AI checks still needs an integration check. The
-  current automated extension-loading coverage targets Chromium, so Firefox
-  integration remains a manual check.
+- Firefox is a preview. The package is loaded temporarily through
+  `about:debugging`, is not signed, is not on the Firefox add-on store and
+  disappears when Firefox quits. It was checked in headless Firefox 161 on
+  macOS with local fixtures and a mock server: underlines and the badge in a
+  plain textarea and a contenteditable field, the hover card, Accept, the
+  writing panel, and turning a site off. Not checked in Firefox: the Mac app
+  bridge and `gloss://` links, the toolbar popup opened from the toolbar, the
+  context menu, Windows and Linux, Firefox for Android (declared as 142 or
+  newer but never run), and long-running AI checks with a real model. The
+  automated extension-loading tests still target Chromium only; the Firefox
+  check is a manual script run, and the page looks the same in both browsers
+  apart from font rendering and the browser's own scrollbar and resize grip.
 - Owner-installed Chrome, Firefox and Edge behavior has not been verified;
   automated Chromium coverage does not exercise the real browser context menu.
 - Content scripts run in matching HTTP and HTTPS frames. Site settings follow
