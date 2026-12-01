@@ -106,19 +106,130 @@ fn is_plain_text_role(role: &str) -> bool {
     matches!(role, "AXTextArea" | "AXTextField" | "AXComboBox")
 }
 
+/// Metadata-only view of one accessibility node: role, subrole, whether the
+/// app marks it editable, and whether `AXValue` is settable
+/// (`AXUIElementIsAttributeSettable` answers without reading any text).
+/// Never carries text, values or selections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NodeMeta {
+    pub role: String,
+    pub subrole: Option<String>,
+    pub editable: bool,
+    pub value_settable: bool,
+}
+
+/// Whether one node is a password field, from role and subrole only: secure
+/// always wins over editable, even when a secure root also claims editable
+/// or settable.
+fn node_is_secure(meta: &NodeMeta) -> bool {
+    is_secure_field(&meta.role, meta.subrole.as_deref())
+}
+
+/// Whether one node is a typing place on its own: an ordinary text role, or
+/// the app marking it editable, or `AXValue` settable. Terminal nodes are
+/// read themselves; their children are never descended into.
+fn node_is_terminal(meta: &NodeMeta) -> bool {
+    is_plain_text_role(&meta.role) || meta.editable || meta.value_settable
+}
+
+/// The shared metadata-only classifier: one generic breadth-first walk over
+/// node metadata. `metadata` reads one node's metadata (never text);
+/// `children` lists a node's children, or `Err` when they cannot be fully
+/// verified. The root's metadata is read first: a secure root denies and a
+/// terminal root allows before any child is ever requested. Deeper secure
+/// nodes deny immediately; terminal nodes stop that branch without
+/// descending; wrappers that are neither keep the total-node and depth
+/// bounds, and any truncated walk denies. `true` means the focus is secure
+/// (deny reading), `false` means it may be read.
+///
+/// Both the native adapter (live AX reads) and the fixture adapter (recorded
+/// synthetic trees) use this one function, so tests exercise the shipped
+/// algorithm instead of a disconnected model.
+fn classify_metadata<T>(
+    root: T,
+    metadata: &mut impl FnMut(&T) -> NodeMeta,
+    children: &mut impl FnMut(&T, usize) -> Result<Vec<T>, ()>,
+) -> bool {
+    // Secure always wins, even when the node also claims editable/settable.
+    let root_meta = metadata(&root);
+    if node_is_secure(&root_meta) {
+        return true;
+    }
+    // An editable root is terminal: read it, never look below it, and never
+    // apply the wrapper traversal limits to its subtree.
+    if node_is_terminal(&root_meta) {
+        return false;
+    }
+    let Ok(mut level) = children(&root, SECURE_SCAN_NODE_BUDGET) else { return true };
+    let mut budget = SECURE_SCAN_NODE_BUDGET;
+    for _ in 0..SECURE_SCAN_MAX_DEPTH {
+        if level.is_empty() {
+            return false;
+        }
+        let mut next = Vec::new();
+        for node in level {
+            if budget == 0 {
+                return true;
+            }
+            budget -= 1;
+            let meta = metadata(&node);
+            if node_is_secure(&meta) {
+                return true;
+            }
+            // An encountered editable node is terminal too: no descent, no
+            // budget spent on its children, no depth charge.
+            if node_is_terminal(&meta) {
+                continue;
+            }
+            let Ok(kids) = children(&node, budget.saturating_sub(next.len())) else { return true };
+            next.extend(kids);
+        }
+        level = next;
+    }
+    // Depth exhausted with nodes still unverified: fail closed.
+    !level.is_empty()
+}
+
+/// The live metadata of one element: role and subrole first, then
+/// editability and the value-settable probe only when the role alone does
+/// not decide. The settable probe (`AXUIElementIsAttributeSettable`) answers
+/// without reading any text. Secure roles never reach the probes.
+unsafe fn live_meta(element: &AXUIElement) -> NodeMeta {
+    // SAFETY: attribute reads on a retained element; statuses are checked.
+    unsafe {
+        let (role, subrole) = child_role(element);
+        if is_secure_field(&role, subrole.as_deref()) || is_plain_text_role(&role) {
+            return NodeMeta { role, subrole, editable: false, value_settable: false };
+        }
+        NodeMeta {
+            role,
+            subrole,
+            editable: is_true(element, "AXEditable"),
+            value_settable: value_is_settable(element),
+        }
+    }
+}
+
+/// Whether the focused root is decided from its own metadata (secure or
+/// terminal: read it or deny it) rather than by searching its subtree.
+fn root_is_self(meta: &NodeMeta) -> bool {
+    node_is_secure(meta) || node_is_terminal(meta)
+}
+
 /// The classifier body for a surface whose session and frontmost process
 /// have already passed `privacy_denial`. One access verdict must run that
 /// pre-check exactly once; the caller owns it. Never calls the full guard,
 /// which would call back into this classifier.
 ///
 /// The frontmost focus is classified from metadata only: the focused
-/// element's role and subrole, then a bounded walk over the roles and
-/// subroles of its descendants. Reads no `AXValue`, no `AXStringValue`, no
-/// selected text, at any depth. A subtree too large to verify within the
-/// node budget fails closed.
+/// element's role, subrole, editability and value-settability, then a
+/// bounded walk over the same metadata of its descendants. Reads no
+/// `AXValue`, no `AXStringValue`, no selected text, at any depth. A subtree
+/// too large to verify within the node budget fails closed.
 unsafe fn secure_focus_metadata_after_precheck() -> bool {
     // SAFETY: every AX call below uses valid elements and attribute names and
-    // checks its status; only role, subrole and children are requested.
+    // checks its status; only role, subrole, editability, the settable probe
+    // and children are requested, never a value.
     unsafe {
         let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else { return false };
         let application = AXUIElement::new_application(frontmost.processIdentifier());
@@ -128,35 +239,13 @@ unsafe fn secure_focus_metadata_after_precheck() -> bool {
         else {
             return false;
         };
-        let (role, subrole) = child_role(&focused);
-        if is_secure_field(&role, subrole.as_deref()) {
-            return true;
-        }
-        if is_plain_text_role(&role) {
-            return false;
-        }
-        let mut budget = SECURE_SCAN_NODE_BUDGET;
-        let Ok(mut level) = child_elements(&focused, budget) else { return true };
-        for _ in 0..SECURE_SCAN_MAX_DEPTH {
-            if level.is_empty() {
-                return false;
-            }
-            let mut next = Vec::new();
-            for element in level {
-                if budget == 0 {
-                    return true;
-                }
-                budget -= 1;
-                if element_role_is_secure(&element) {
-                    return true;
-                }
-                let Ok(children) = child_elements(&element, budget.saturating_sub(next.len())) else { return true };
-                next.extend(children);
-            }
-            level = next;
-        }
-        // Depth exhausted with nodes still unverified: fail closed.
-        !level.is_empty()
+        // The native adapter reads live AX metadata through the shared
+        // classifier: no arena, no overlapping borrows.
+        // SAFETY: every call uses retained elements; statuses are checked.
+        let mut metadata = |element: &CFRetained<AXUIElement>| unsafe { live_meta(element) };
+        let mut children =
+            |element: &CFRetained<AXUIElement>, cap: usize| unsafe { child_elements(element, cap) };
+        classify_metadata(focused, &mut metadata, &mut children)
     }
 }
 
@@ -195,13 +284,6 @@ unsafe fn child_elements(element: &AXUIElement, cap: usize) -> Result<Vec<CFReta
         }
         Ok(out)
     }
-}
-
-/// Whether one element is a password field, from its role and subrole only.
-unsafe fn element_role_is_secure(element: &AXUIElement) -> bool {
-    // SAFETY: the caller passes a retained element; only role attributes.
-    let (role, subrole) = unsafe { child_role(element) };
-    is_secure_field(&role, subrole.as_deref())
 }
 
 /// The full guard for every read, probe, draw and show path: the session and
@@ -865,8 +947,8 @@ pub(crate) mod text_geometry {
     use std::ptr::NonNull;
 
     use super::{
-        ax_range, ax_range_value, copy_attribute, element_for, is_secure_field, is_true, register,
-        text_access_allowed_now, text_subtree,
+        ax_range, ax_range_value, copy_attribute, element_for, is_secure_field, is_true, live_meta, register,
+        root_is_self, text_access_allowed_now, text_subtree,
     };
     use crate::auto_check::underlines::{Rect, intersect};
     use crate::platform::TextField;
@@ -927,7 +1009,14 @@ pub(crate) mod text_geometry {
             else {
                 return Focus::Nothing;
             };
-            read_element(text_subtree(focused))
+            // A secure or terminal focused root is read (or denied) itself;
+            // only an undecided wrapper is searched below. The subtree
+            // search itself is unchanged (dictation paths rely on it).
+            let owned: CFRetained<AXUIElement> = focused;
+            if root_is_self(&live_meta(&owned)) {
+                return read_element(owned);
+            }
+            read_element(text_subtree(owned))
         }
     }
 
@@ -942,7 +1031,9 @@ pub(crate) mod text_geometry {
             }
             let frame = frame_of(&element);
             let text_role =
-                matches!(role.as_str(), "AXTextArea" | "AXTextField" | "AXComboBox") || is_true(&element, "AXEditable");
+                matches!(role.as_str(), "AXTextArea" | "AXTextField" | "AXComboBox")
+                    || is_true(&element, "AXEditable")
+                    || super::value_is_settable(&element);
             let Some((value, slice)) = read_text(&element) else {
                 return Focus::Unreadable { frame, text_role };
             };
@@ -1320,20 +1411,42 @@ mod tests {
         let source = include_str!("macos.rs");
         // The metadata body runs only after the session and process check;
         // it must never call the full guard or the subtree search, and it
-        // must never name a value attribute.
+        // must never name a value attribute. The bounded walk lives in the
+        // shared `classify_metadata`, used by the native and fixture
+        // adapters alike.
         let metadata = fn_source(source, "unsafe fn secure_focus_metadata_after_precheck");
         assert!(!metadata.contains("privacy_denial"), "the pre-check belongs to the caller, exactly once");
         assert!(!metadata.contains("text_access_allowed_now"), "the full guard calls the classifier, not back");
         assert!(!metadata.contains("text_subtree"), "classification never walks a value-holding subtree");
-        assert!(metadata.contains("SECURE_SCAN_NODE_BUDGET"), "traversal is bounded by a total node budget");
-        assert!(metadata.contains("SECURE_SCAN_MAX_DEPTH"), "traversal depth is bounded");
-        assert!(metadata.contains("budget == 0"), "an unverifiable subtree fails closed");
-        for helper in ["unsafe fn child_elements", "unsafe fn element_role_is_secure", "unsafe fn child_role"] {
+        assert!(metadata.contains("classify_metadata"), "one shared algorithm for native and fixture adapters");
+        let shared = fn_source(source, "fn classify_metadata<T>(");
+        assert!(shared.contains("SECURE_SCAN_NODE_BUDGET"), "traversal is bounded by a total node budget");
+        assert!(shared.contains("SECURE_SCAN_MAX_DEPTH"), "traversal depth is bounded");
+        assert!(shared.contains("budget == 0"), "an unverifiable subtree fails closed");
+        assert!(shared.contains("node_is_terminal"), "editable nodes terminate the walk");
+        assert!(!shared.contains("AXStringValue"), "the shared walk never names a value attribute");
+        assert!(!shared.contains("AXSelectedText"), "the shared walk never names a selection attribute");
+        // Every real metadata reader stays value-free; only the separate
+        // settable probe names AXValue, and it never copies an attribute.
+        for helper in ["unsafe fn child_elements", "unsafe fn child_role", "unsafe fn live_meta"] {
             let body = fn_source(source, helper);
             for attribute in ["\"AXValue\"", "\"AXStringValue\"", "\"AXSelectedText\""] {
                 assert!(!body.contains(attribute), "{helper} must not read {attribute}");
             }
         }
+        // The focused root is decided from its own metadata before any
+        // subtree search: secure and terminal roots never descend.
+        let focus = fn_source(source, "pub fn read_focus()");
+        assert!(focus.contains("live_meta"), "read_focus reads the root metadata itself");
+        let decide = focus.find("root_is_self").expect("read_focus decides on the root first");
+        let search = focus.find("text_subtree").expect("read_focus falls back to the subtree search");
+        assert!(decide < search, "a secure or terminal root is read itself, never searched below");
+        // The settable probe names AXValue for AXUIElementIsAttributeSettable
+        // only: metadata, never a value read.
+        let settable = fn_source(source, "unsafe fn value_is_settable");
+        assert!(settable.contains("is_attribute_settable"), "settable is probed, never read");
+        assert!(!settable.contains("copy_attribute"), "the settable probe reads no value");
+        assert!(!settable.contains("AXStringValue"), "the settable probe reads no string value");
         // The standalone classifier keeps its own pre-AX check for callers
         // that have not checked the surface yet.
         let wrapper = fn_source(source, "unsafe fn secure_focus_metadata()");
@@ -1408,6 +1521,240 @@ mod tests {
         assert!(element_for(token).is_some(), "another field clone still owns the target");
         drop(second);
         assert!(element_for(token).is_none(), "the last lease releases the registry's native reference");
+    }
+
+    /// A synthetic accessibility tree: metadata only, never app content.
+    /// The committed JSON fixtures under `tests/fixtures/accessibility/`
+    /// are deserialized below and driven through the shared classifier;
+    /// the programmatic builders cover extra wrapper stress shapes.
+    #[derive(Debug, Clone)]
+    struct FixtureNode {
+        meta: NodeMeta,
+        children: Vec<FixtureNode>,
+    }
+
+    fn fixture_node(value: &serde_json::Value) -> FixtureNode {
+        FixtureNode {
+            meta: NodeMeta {
+                role: value.get("role").and_then(|role| role.as_str()).unwrap_or_default().to_owned(),
+                subrole: value.get("subrole").and_then(|subrole| subrole.as_str()).map(str::to_owned),
+                editable: value.get("editable").and_then(|flag| flag.as_bool()).unwrap_or(false),
+                value_settable: value.get("value_settable").and_then(|flag| flag.as_bool()).unwrap_or(false),
+            },
+            children: value
+                .get("children")
+                .and_then(|children| children.as_array())
+                .map(|children| children.iter().map(fixture_node).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn leaf() -> FixtureNode {
+        FixtureNode {
+            meta: NodeMeta { role: "AXStaticText".into(), subrole: None, editable: false, value_settable: false },
+            children: vec![],
+        }
+    }
+
+    /// A huge subtree: 70 leaves plus one branch deeper than the depth
+    /// limit, mirroring the recorded fixture layout.
+    fn huge_subtree() -> Vec<FixtureNode> {
+        let mut kids: Vec<FixtureNode> = (0..70).map(|_| leaf()).collect();
+        kids.push(FixtureNode {
+            meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
+            children: vec![FixtureNode {
+                meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
+                children: vec![FixtureNode {
+                    meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
+                    children: vec![leaf()],
+                }],
+            }],
+        });
+        kids
+    }
+
+    fn meta(role: &str, subrole: Option<&str>, editable: bool, value_settable: bool) -> NodeMeta {
+        NodeMeta { role: role.into(), subrole: subrole.map(str::to_owned), editable, value_settable }
+    }
+
+    /// The fixture adapter: drives the SAME `classify_metadata` the native
+    /// adapter uses, over `&FixtureNode` handles. Returns the verdict
+    /// (`true` = secure, deny) and how many child requests ran, so tests
+    /// prove terminal roots request no children.
+    fn classify_fixture<'a>(tree: &'a FixtureNode) -> (bool, usize) {
+        let mut requests = 0usize;
+        let mut metadata = |node: &&'a FixtureNode| node.meta.clone();
+        let mut children = |node: &&'a FixtureNode, cap: usize| -> Result<Vec<&'a FixtureNode>, ()> {
+            requests += 1;
+            if node.children.len() > cap {
+                return Err(());
+            }
+            Ok(node.children.iter().collect())
+        };
+        let secure = classify_metadata(tree, &mut metadata, &mut children);
+        (secure, requests)
+    }
+
+    /// The actual committed fixtures: Mail and Notes carry a plain
+    /// `AXTextArea` (which already passed the baseline walk), while the
+    /// Slack-style editable group and the Chrome-style settable web area
+    /// are the cases the old walk lost to truncation.
+    fn fixture_tree(name: &str) -> FixtureNode {
+        let text = match name {
+            "mail" => include_str!("../../tests/fixtures/accessibility/mail_textarea.json"),
+            "notes" => include_str!("../../tests/fixtures/accessibility/notes_textarea.json"),
+            "slack" => include_str!("../../tests/fixtures/accessibility/slack_group_editable.json"),
+            "chrome" => include_str!("../../tests/fixtures/accessibility/chrome_webarea_settable.json"),
+            "password" => include_str!("../../tests/fixtures/accessibility/password_secure.json"),
+            _ => panic!("unknown fixture"),
+        };
+        let value: serde_json::Value = serde_json::from_str(text).expect("fixture parses");
+        fixture_node(&value)
+    }
+
+    #[test]
+    fn editable_roots_are_terminal_despite_huge_subtrees() {
+        // Slack-style and Chrome-style roots were denied before: the old
+        // walk descended into their 70+ nodes and failed closed on the
+        // truncated subtree. Mail/Notes plain text areas already passed and
+        // must keep passing.
+        for name in ["mail", "notes", "slack", "chrome"] {
+            let tree = fixture_tree(name);
+            let (secure, _) = classify_fixture(&tree);
+            assert!(!secure, "{name}: a terminal root is read itself, never denied by its subtree");
+        }
+    }
+
+    #[test]
+    fn terminal_roots_request_no_children() {
+        for name in ["mail", "notes", "slack", "chrome"] {
+            let tree = fixture_tree(name);
+            let (secure, requests) = classify_fixture(&tree);
+            assert!(!secure, "{name} allows");
+            assert_eq!(requests, 0, "{name}: a terminal root never requests children");
+        }
+    }
+
+    #[test]
+    fn editable_and_settable_paths_are_independent() {
+        // AXEditable true with settable false, and settable true with
+        // editable false, each terminate on their own.
+        let editable_only = FixtureNode {
+            meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: true, value_settable: false },
+            children: vec![FixtureNode {
+                meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
+                children: (0..70)
+                    .map(|_| FixtureNode {
+                        meta: NodeMeta { role: "AXStaticText".into(), subrole: None, editable: false, value_settable: false },
+                        children: vec![],
+                    })
+                    .collect(),
+            }],
+        };
+        let settable_only = FixtureNode {
+            meta: NodeMeta { role: "AXWebArea".into(), subrole: None, editable: false, value_settable: true },
+            children: vec![FixtureNode {
+                meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
+                children: (0..70)
+                    .map(|_| FixtureNode {
+                        meta: NodeMeta { role: "AXStaticText".into(), subrole: None, editable: false, value_settable: false },
+                        children: vec![],
+                    })
+                    .collect(),
+            }],
+        };
+        for (name, tree) in [("editable-only", editable_only), ("settable-only", settable_only)] {
+            let (secure, expansions) = classify_fixture(&tree);
+            assert!(!secure, "{name} terminates the walk");
+            assert_eq!(expansions, 0, "{name} requests no children");
+        }
+    }
+
+    #[test]
+    fn secure_root_denies_even_when_claiming_editable_and_settable() {
+        let (secure, _) = classify_fixture(&fixture_tree("password"));
+        assert!(secure, "a secure root denies despite editable and settable claims");
+        // A nested password field inside an ordinary wrapper denies too.
+        let nested = FixtureNode {
+            meta: NodeMeta { role: "AXWindow".into(), subrole: None, editable: false, value_settable: false },
+            children: vec![FixtureNode {
+                meta: NodeMeta {
+                    role: "AXTextField".into(),
+                    subrole: Some("AXSecureTextField".into()),
+                    editable: false,
+                    value_settable: false,
+                },
+                children: vec![],
+            }],
+        };
+        assert!(classify_fixture(&nested).0, "a nested secure field denies");
+    }
+
+    #[test]
+    fn non_editable_wrappers_keep_budget_and_depth_limits() {
+        // A plain wrapper over the huge synthetic subtree fails closed:
+        // 71 children exceed the 64-node budget, and one branch runs deeper
+        // than the depth limit.
+        let wide = FixtureNode { meta: meta("AXWindow", None, false, false), children: huge_subtree() };
+        assert!(classify_fixture(&wide).0, "an unverifiable wrapper subtree fails closed");
+        // A plain wrapper chain deeper than the depth limit fails closed.
+        let mut deep = FixtureNode { meta: meta("AXStaticText", None, false, false), children: vec![] };
+        for _ in 0..(SECURE_SCAN_MAX_DEPTH + 1) {
+            deep = FixtureNode { meta: meta("AXGroup", None, false, false), children: vec![deep] };
+        }
+        assert!(classify_fixture(&deep).0, "depth exhaustion with unverified nodes fails closed");
+        // An encountered editable node stops its branch: a huge editable
+        // subtree inside a small wrapper allows.
+        let mixed = FixtureNode {
+            meta: meta("AXWindow", None, false, false),
+            children: vec![FixtureNode { meta: meta("AXGroup", None, true, false), children: huge_subtree() }],
+        };
+        let (secure, requests) = classify_fixture(&mixed);
+        assert!(!secure, "an encountered editable node terminates its branch");
+        assert_eq!(requests, 1, "only the root's children are requested; the editable node's never are");
+    }
+
+    #[test]
+    fn depth_alone_cannot_deny_an_editable_root() {
+        // Slack/Chrome shapes with only the final deep branch and none of
+        // the 70 wide leaves: depth beyond the limit must not deny a root
+        // that is terminal on its own metadata.
+        for name in ["slack", "chrome"] {
+            let mut tree = fixture_tree(name);
+            let deep = tree.children.pop().expect("the deep branch is last");
+            tree.children = vec![deep];
+            let (secure, requests) = classify_fixture(&tree);
+            assert!(!secure, "{name}: depth below a terminal root never denies");
+            assert_eq!(requests, 0, "{name}: a terminal root never requests children");
+        }
+    }
+
+    #[test]
+    fn a_terminal_branch_never_hides_a_secure_sibling() {
+        // A wrapper holding a huge editable child next to a password field
+        // must still deny: the terminal branch allows itself, but the
+        // unscanned secure sibling is still visited and denies.
+        let mixed = FixtureNode {
+            meta: meta("AXWindow", None, false, false),
+            children: vec![
+                FixtureNode { meta: meta("AXGroup", None, true, false), children: huge_subtree() },
+                fixture_tree("password"),
+            ],
+        };
+        let (secure, _) = classify_fixture(&mixed);
+        assert!(secure, "a secure sibling denies even next to a terminal branch");
+    }
+
+    #[test]
+    fn the_root_decision_matches_all_fixtures() {
+        // Every recorded fixture root (including the secure one) is decided
+        // from its own metadata; an ordinary wrapper is not.
+        for name in ["mail", "notes", "slack", "chrome", "password"] {
+            assert!(root_is_self(&fixture_tree(name).meta), "{name}: the root decides itself");
+        }
+        let wrapper =
+            FixtureNode { meta: meta("AXWindow", None, false, false), children: vec![leaf()] };
+        assert!(!root_is_self(&wrapper.meta), "an ordinary wrapper is searched below");
     }
 
     #[test]
