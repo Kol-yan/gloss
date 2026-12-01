@@ -1,3 +1,4 @@
+import "./zod-jitless";
 import * as documentState from "@/shared/writing/editor-reducer";
 import * as localLint from "@/shared/writing/local-lint";
 import * as sentenceDetection from "@/shared/writing/sentence-detect";
