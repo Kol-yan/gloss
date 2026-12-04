@@ -105,6 +105,9 @@ pub fn open_field(app: &AppHandle, field: TextField) {
     let app = app.clone();
     thread::spawn(move || {
         let state = app.state::<AppState>();
+        if !state.platform.writing_target_allowed(&field) {
+            return;
+        }
         let Some(current) = state.platform.read_text_field(&field) else {
             notice(&app, generation, "Couldn't read this field", "Return to the field and try again.", None);
             return;
@@ -284,6 +287,16 @@ pub(crate) async fn proofread_with_recovery(
     proofread_with_session(state, text).await.map(|(response, _)| response)
 }
 
+/// A local writing pause never reaches the network or revokes the session.
+/// A private or extension-owned surface may appear while the session resolves;
+/// both must stop dispatch without treating the session as invalid.
+fn proofread_writing_paused() -> crate::api::ApiError {
+    crate::api::ApiError::Server {
+        code: "writing_paused".into(),
+        message: "Writing checks are paused here.".into(),
+    }
+}
+
 async fn proofread_with_session(
     state: &AppState,
     text: &str,
@@ -291,11 +304,22 @@ async fn proofread_with_session(
     let Some(session) = state::working_session(state).await else {
         return Err(crate::api::ApiError::Unauthorized);
     };
+    // Recheck the live writing guard after the await: the marker can appear
+    // while capture or the session was resolving.
+    if !state.platform.writing_access_allowed() {
+        log::info!("[gloss] check: writing paused before dispatch");
+        return Err(proofread_writing_paused());
+    }
     match state.client.proofread(&session, text).await {
         Err(error) if error.is_unauthorized() => {
             log::info!("[gloss] proofread refused the session; starting a new local session and retrying once");
             state.credentials.delete(&state.origin());
             let Some(fresh) = state::working_session(state).await else { return Err(error) };
+            // Recheck again before the retry dispatch, for the same reason.
+            if !state.platform.writing_access_allowed() {
+                log::info!("[gloss] check: writing paused before the retry dispatch");
+                return Err(proofread_writing_paused());
+            }
             state.client.proofread(&fresh, text).await.map(|response| (response, fresh))
         }
         other => other.map(|response| (response, session)),
@@ -331,6 +355,13 @@ fn run(app: AppHandle, generation: u64) {
         );
         return;
     };
+
+    // An explicit check stands aside too when the browser extension owns the
+    // focused field: no read, no send, no panel.
+    if !state.platform.writing_access_allowed() {
+        log::info!("[gloss] check: the focused surface is not writable by gloss");
+        return;
+    }
 
     // The field is read first: its selection is the checked text when the
     // app exposes it, and Apply writes back into the same element.
@@ -500,6 +531,9 @@ pub fn preview(state: &AppState, chosen: &[String]) -> Result<String, String> {
 pub fn apply_default_fixes(app: &AppHandle) -> Result<String, String> {
     let state = app.state::<AppState>();
     let field = crate::auto_check::runtime::last_field().ok_or("No field.")?;
+    if !state.platform.writing_target_allowed(&field) {
+        return Err("The focused surface is managed by the gloss extension.".into());
+    }
     let current = state.platform.read_text_field(&field).ok_or("Couldn't read this field.")?;
     let normalized = text::normalize(&current.value);
     let suggestions = local_suggestions(&state, &current, &normalized);
@@ -560,6 +594,9 @@ fn prepare_apply(
 ) -> Result<ApplyPlan, String> {
     if result.automatic {
         let Source::Field { field, .. } = &result.source else { return Err("No field.".into()) };
+        if !platform.writing_target_allowed(field) {
+            return Err("The focused surface is managed by the gloss extension.".into());
+        }
         let current = platform.read_text_field(field).ok_or("Couldn't read this field. Return to it and try again.")?;
         if current.token != field.token {
             return Err("The field changed. Return to it and try again.".into());
@@ -575,10 +612,20 @@ fn prepare_apply(
 /// records the applied suggestions as accepted.
 pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
     let state = app.state::<AppState>();
+    if !state.platform.writing_access_allowed() {
+        return Err("The focused surface is managed by the gloss extension.".into());
+    }
     let (result, focus, generation) = {
         let panel = lock(&state.panel);
         (panel.result.clone().ok_or("Nothing to apply.")?, panel.focus, panel.generation)
     };
+    // The result may still point at a field that became extension-owned
+    // after the panel opened: no route (Accessibility or paste) may write it.
+    if let Source::Field { field, .. } = &result.source
+        && !state.platform.writing_target_allowed(field)
+    {
+        return Err("The focused surface is managed by the gloss extension.".into());
+    }
     let corrected = match prepare_apply(state.platform.as_ref(), &result, &chosen)? {
         ApplyPlan::Refresh(current) => {
             open_field(app, current);

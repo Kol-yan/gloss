@@ -339,6 +339,11 @@ struct SecondProbe {
 /// restores one refresh once the surface is allowed again.
 const PRIVACY_RETRY: Duration = Duration::from_millis(400);
 
+/// While a DOM-backed field is in front, recheck ownership this often so a
+/// marker added at idle switches the reader off without waiting for another
+/// accessibility notification. Metadata only; never runs for native fields.
+const OWNERSHIP_RECHECK: Duration = Duration::from_millis(400);
+
 /// Pure recheck policy for a denied surface: armed on every security clear,
 /// fired once, disarmed by any refresh that runs on an allowed surface.
 #[derive(Debug, Default)]
@@ -348,7 +353,11 @@ struct PrivacyRetry {
 
 impl PrivacyRetry {
     fn blocked(&mut self, now: Instant) {
-        self.at = Some(now + PRIVACY_RETRY);
+        self.after(now, PRIVACY_RETRY);
+    }
+
+    fn after(&mut self, now: Instant, delay: Duration) {
+        self.at = Some(now + delay);
     }
 
     fn refreshed(&mut self) {
@@ -467,6 +476,9 @@ struct Reader {
     compact_open: bool,
     /// Metadata-only recheck armed while a security surface is frontmost.
     privacy_retry: PrivacyRetry,
+    /// Metadata-only recheck armed while a DOM-backed browser field is in
+    /// front, so an extension marker added at idle is noticed.
+    ownership_retry: PrivacyRetry,
     /// One privacy verdict per reader-loop turn (event guard plus timer guard).
     verdict: EventVerdict,
 }
@@ -492,6 +504,7 @@ impl Reader {
             dismissals: Dismissals::default(),
             compact_open: false,
             privacy_retry: PrivacyRetry::default(),
+            ownership_retry: PrivacyRetry::default(),
             verdict: EventVerdict::default(),
         }
     }
@@ -529,7 +542,7 @@ impl Reader {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at(), self.privacy_retry.due_at(), lock(&MODEL).due_at()]
+        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at(), self.privacy_retry.due_at(), self.ownership_retry.due_at(), lock(&MODEL).due_at()]
             .into_iter()
             .flatten()
             .min()
@@ -538,17 +551,18 @@ impl Reader {
     /// The privacy verdict for this event: asked at most once and shared by
     /// every guard in the same dispatch. Nested content reads still consult
     /// the platform gate again where they actually read or draw.
-    fn text_access_allowed(&mut self) -> bool {
+    fn writing_access_allowed(&mut self) -> bool {
         let app = self.app.clone();
         self.verdict.allowed(|| {
-            app.try_state::<AppState>().is_some_and(|state| state.platform.text_access_allowed())
+            app.try_state::<AppState>().is_some_and(|state| state.platform.writing_access_allowed())
         })
     }
 
     /// True when the frontmost surface may not be observed or read: a lock
-    /// screen, a system security prompt, or an unconfirmed app.
+    /// screen, a system security prompt, an unconfirmed app or a browser
+    /// field the gloss extension owns.
     fn reading_is_blocked(&mut self) -> bool {
-        !self.text_access_allowed()
+        !self.writing_access_allowed()
     }
 
     /// A lock or a system security surface appeared: everything drawn and
@@ -578,6 +592,7 @@ impl Reader {
         self.dismissals = Dismissals::default();
         with_watcher(|watcher| *watcher = Watcher::default());
         self.privacy_retry.blocked(Instant::now());
+        self.ownership_retry = PrivacyRetry::default();
     }
 
     fn handle(&mut self, event: Event) {
@@ -646,6 +661,12 @@ impl Reader {
         if self.privacy_retry.take_due(now) {
             self.refresh();
         }
+        // A DOM-backed field in front stays on a quiet metadata recheck so a
+        // marker added at idle is noticed; when the marker is absent it only
+        // re-arms and reads nothing.
+        if self.ownership_retry.take_due(now) && self.field.as_ref().is_some_and(|field| field.dom_backed) {
+            self.ownership_retry.after(now, OWNERSHIP_RECHECK);
+        }
         if self.hover.due(now)
             && let Some(effect) = self.hover.poll(now)
         {
@@ -705,7 +726,7 @@ impl Reader {
         }
         // Never observe, probe or read a lock screen or a system security
         // prompt; unknown frontmost apps fail closed too.
-        if !self.text_access_allowed() {
+        if !self.writing_access_allowed() {
             self.security_clear();
             return;
         }
@@ -868,7 +889,7 @@ impl Reader {
     }
 
     fn take_field(&mut self, field: TextField, app_name: &str) {
-        if !self.text_access_allowed() {
+        if !self.writing_access_allowed() {
             self.security_clear();
             return;
         }
@@ -903,6 +924,11 @@ impl Reader {
         }
         keep_field(&field);
         self.field = Some(field);
+        if self.field.as_ref().is_some_and(|field| field.dom_backed) {
+            self.ownership_retry.after(now, OWNERSHIP_RECHECK);
+        } else {
+            self.ownership_retry = PrivacyRetry::default();
+        }
         let line_actions = if !same_field {
             self.marks.clear();
             self.suggestions.clear();
@@ -1340,7 +1366,7 @@ impl Reader {
     fn answered(&mut self, token: u64, text: &str, suggestions: Vec<Suggestion>) {
         // A stale answer that arrives after a security transition is dropped
         // before touching the badge, the lines or the card.
-        if !self.text_access_allowed() {
+        if !self.writing_access_allowed() {
             self.security_clear();
             return;
         }
@@ -1567,8 +1593,11 @@ impl Reader {
             // "in flight" forever; a sentence already sent is never repeated.
             let mut sent = 0usize;
             for slice in &slices {
+                // Recheck the live writing guard before every dispatch: the
+                // extension marker can appear after this queue was built.
                 let current = lock(&MODEL).generation() == generation
                     && state.settings().check_as_you_type
+                    && state.platform.writing_access_allowed()
                     && with_watcher(|watcher| {
                         watcher.field.as_ref().is_some_and(|field| field.token == token && field.value == raw)
                     });
@@ -1598,7 +1627,9 @@ impl Reader {
                 };
                 // A context change between the response and this write
                 // cannot restore answers from the previous settings.
-                if !lock(&MODEL).finish(generation, slice, answer) {
+                // A surface that became extension-owned meanwhile drops the
+                // answer instead of caching it.
+                if !state.platform.writing_access_allowed() || !lock(&MODEL).finish(generation, slice, answer) {
                     return;
                 }
                 send(Event::ModelAnswer { token, generation });
@@ -1701,7 +1732,7 @@ impl Reader {
     /// field of the app in front is read: a stale retained field must not
     /// make a password field or a new app look like the previous target.
     fn check_locally(&mut self) {
-        if !self.text_access_allowed() {
+        if !self.writing_access_allowed() {
             self.security_clear();
             return;
         }

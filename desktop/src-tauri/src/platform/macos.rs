@@ -30,6 +30,7 @@ use super::{
     PrivacyPane, TextField,
 };
 use super::privacy_gate::is_secure_field;
+use super::writing_guard::{self, SurfaceMeta};
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -349,6 +350,159 @@ pub(super) fn text_access_allowed_now() -> bool {
     !unsafe { secure_focus_metadata_after_precheck() }
 }
 
+/// The DOM class tokens an element exposes to Accessibility. `None` means the
+/// app does not answer for `AXDOMClassList`, which is ordinary outside browser
+/// content. Apple SDK `AXWebConstants.h` defines the attribute as an array of
+/// strings; Chromium splits the DOM class attribute into those tokens. Reads
+/// metadata only, never a value or selection.
+unsafe fn dom_class_list(element: &AXUIElement) -> Option<Vec<String>> {
+    // SAFETY: an element without a DOM class list answers with an error.
+    unsafe {
+        let classes = copy_attribute(element, "AXDOMClassList")?.downcast::<CFArray>().ok()?;
+        let mut out = Vec::with_capacity(classes.count().max(0) as usize);
+        for index in 0..classes.count() {
+            let raw = classes.value_at_index(index);
+            let Some(pointer) = NonNull::new(raw.cast_mut()) else { continue };
+            if let Ok(class) = CFRetained::retain(pointer.cast::<CFType>()).downcast::<CFString>() {
+                out.push(class.to_string());
+            }
+        }
+        Some(out)
+    }
+}
+
+/// One node's ownership metadata: role and DOM class tokens only.
+unsafe fn ownership_meta(element: &AXUIElement) -> SurfaceMeta {
+    // SAFETY: role and class tokens are metadata attributes.
+    unsafe {
+        let (role, _) = child_role(element);
+        SurfaceMeta { role, classes: dom_class_list(element).unwrap_or_default() }
+    }
+}
+
+/// The parent used for the bounded ancestry walk. Reads `AXParent` only;
+/// Chromium skips ignored ancestors, so a reliable marker lives on the field
+/// itself or an exposed ancestor.
+unsafe fn ownership_parent(element: &AXUIElement) -> Option<CFRetained<AXUIElement>> {
+    // SAFETY: attribute read on a retained element; the status is checked.
+    unsafe { copy_attribute(element, "AXParent")?.downcast::<AXUIElement>().ok() }
+}
+
+/// Whether the focused browser field (or a candidate the fallback search
+/// would pick) carries the extension marker. Metadata only: role,
+/// `AXDOMClassList` and `AXParent`, never text or a value. When focus is a
+/// wrapper, its direct children are the candidates `text_subtree` would probe
+/// for a value; each candidate's bounded ancestry is checked before any probe.
+unsafe fn extension_owns_focus() -> bool {
+    // SAFETY: the caller runs after the privacy precheck; every AX call below
+    // reads metadata only and checks its status.
+    unsafe {
+        let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else { return false };
+        let application = AXUIElement::new_application(frontmost.processIdentifier());
+        let _ = application.set_messaging_timeout(0.4);
+        // The same root selection as `read_focus`: the focused element when
+        // present, otherwise the focused window. A window root is a normal
+        // wrapper and is scanned below.
+        let Some(focused) = ["AXFocusedUIElement", "AXFocusedWindow"]
+            .iter()
+            .find_map(|name| copy_attribute(&application, name))
+            .and_then(|value| value.downcast::<AXUIElement>().ok())
+        else {
+            return false;
+        };
+        if ownership_ancestry_owned(&focused) {
+            return true;
+        }
+        let meta = live_meta(&focused);
+        if root_is_self(&meta) {
+            // A terminal/native text field is never searched for children on
+            // every guard. Only the wrapper path that `read_focus_from` would
+            // fall back from checks candidates.
+            return false;
+        }
+        !matches!(ownership_children_block(&focused), writing_guard::CandidateVerdict::Clear)
+    }
+}
+
+/// Bounded ancestry from one retained element. Metadata only.
+unsafe fn ownership_ancestry_owned(element: &CFRetained<AXUIElement>) -> bool {
+    let mut parent = |node: &CFRetained<AXUIElement>| unsafe { ownership_parent(node) };
+    let mut meta = |node: &CFRetained<AXUIElement>| unsafe { ownership_meta(node) };
+    writing_guard::ancestry_owned(element.clone(), &mut parent, &mut meta)
+}
+
+/// Check the fallback candidates of a wrapper without any value probe. A
+/// candidate set over the cap, or one whose child metadata cannot be read, is
+/// `Unverified`; both deny rather than read an unexamined child.
+unsafe fn ownership_children_block(element: &CFRetained<AXUIElement>) -> writing_guard::CandidateVerdict {
+    // SAFETY: children and class metadata are read on retained elements; a
+    // missing class list is ordinary outside browser content.
+    unsafe {
+        let Some(children) = copy_attribute(element, "AXChildren").and_then(|value| value.downcast::<CFArray>().ok())
+        else {
+            return writing_guard::CandidateVerdict::Clear;
+        };
+        let count = children.count().max(0) as usize;
+        writing_guard::candidates_verdict(count, |index| {
+            let raw = children.value_at_index(index as isize);
+            let Some(pointer) = NonNull::new(raw.cast_mut()) else { return None };
+            let Ok(child) = CFRetained::retain(pointer.cast::<CFType>()).downcast::<AXUIElement>() else {
+                return None;
+            };
+            Some(
+                writing_guard::has_marker(&dom_class_list(&child).unwrap_or_default())
+                    || ownership_ancestry_owned(&child),
+            )
+        })
+    }
+}
+
+/// Select and bound the fallback for writing only. The shared `text_subtree`
+/// is unchanged, so the candidate metadata check runs before its first value
+/// probe. `None` denies the fallback and is never turned into a read.
+unsafe fn writing_fallback(element: CFRetained<AXUIElement>) -> Option<CFRetained<AXUIElement>> {
+    match unsafe { ownership_children_block(&element) } {
+        writing_guard::CandidateVerdict::Clear => Some(unsafe { text_subtree(element) }),
+        writing_guard::CandidateVerdict::Owned | writing_guard::CandidateVerdict::Unverified => None,
+    }
+}
+
+/// The writing guard for an already-retained target, combining the current
+/// surface check (privacy denial and secure focus) with the retained
+/// element's own ownership marker. A stale target is denied when the target
+/// itself is marked, even if whatever currently has focus would allow.
+pub(super) fn writing_target_allowed_now(field: &TextField) -> bool {
+    if privacy_denial().is_some() {
+        return false;
+    }
+    // SAFETY: the classifier reads the current focus metadata only.
+    if unsafe { secure_focus_metadata_after_precheck() } {
+        return false;
+    }
+    let Some(element) = element_for(field.token) else { return false };
+    // SAFETY: the retained element belongs to this field; metadata only.
+    !unsafe { ownership_ancestry_owned(&element) }
+}
+
+/// The full writing guard: privacy precheck first, then the metadata-only
+/// secure-focus classifier, then the extension ownership marker. The order
+/// matters: a lock screen or password prompt never reaches the DOM walk, and
+/// a secure field always wins over a marker. No value, selection or text is
+/// requested at any step.
+pub(super) fn writing_access_allowed_now() -> bool {
+    writing_guard::writing_allowed(
+        || privacy_denial().is_some(),
+        || {
+            // SAFETY: the classifier reads role, subrole and children only.
+            unsafe { secure_focus_metadata_after_precheck() }
+        },
+        || {
+            // SAFETY: the ownership walk reads role, class tokens and parents.
+            unsafe { extension_owns_focus() }
+        },
+    )
+}
+
 const MAX_APP_ICON_PNG_BYTES: usize = 160 * 1024;
 const APP_ICON_EDGE_PX: usize = 64;
 
@@ -487,6 +641,14 @@ impl Platform for MacPlatform {
 
     fn text_access_allowed(&self) -> bool {
         text_access_allowed_now()
+    }
+
+    fn writing_access_allowed(&self) -> bool {
+        writing_access_allowed_now()
+    }
+
+    fn writing_target_allowed(&self, field: &TextField) -> bool {
+        writing_target_allowed_now(field)
     }
 
     fn read_text_field(&self, field: &TextField) -> Option<TextField> {
@@ -830,8 +992,18 @@ unsafe fn read_field(element: CFRetained<AXUIElement>) -> Option<TextField> {
             )
             .map(|((x, y), (width, height))| (x, y, width, height));
         let editable = is_true(&element, "AXEditable") || value_is_settable(&element);
+        let dom_backed = dom_class_list(&element).is_some();
         let lease = register(element);
-        Some(TextField { value, selection, frame, editable, token: lease.token, slice: None, lease: Some(lease) })
+        Some(TextField {
+            value,
+            selection,
+            frame,
+            editable,
+            token: lease.token,
+            slice: None,
+            dom_backed,
+            lease: Some(lease),
+        })
     }
 }
 
@@ -997,9 +1169,10 @@ pub(crate) mod text_geometry {
     use std::ptr::NonNull;
 
     use super::{
-        ax_range, ax_range_value, copy_attribute, element_for, is_control_role, is_plain_text_role, is_true,
-        live_meta, node_is_secure, node_is_terminal, read_if_text, register, root_is_self,
-        text_access_allowed_now, text_subtree, NodeMeta,
+        ax_range, ax_range_value, copy_attribute, dom_class_list, element_for, is_control_role,
+        is_plain_text_role, is_true, live_meta, node_is_secure, node_is_terminal, read_if_text, register,
+        root_is_self, text_access_allowed_now, writing_access_allowed_now, writing_fallback,
+        writing_target_allowed_now, NodeMeta,
     };
     use crate::auto_check::underlines::{Rect, intersect};
     use crate::platform::TextField;
@@ -1056,8 +1229,22 @@ pub(crate) mod text_geometry {
         meta: &NodeMeta,
         root: T,
         nothing: R,
-        mut read: impl FnMut(T) -> R,
+        read: impl FnMut(T) -> R,
         mut fallback: impl FnMut(T) -> T,
+        is_unreadable: impl Fn(&R) -> bool,
+    ) -> R {
+        read_focus_from_checked(meta, root, nothing, read, |target| Some(fallback(target)), is_unreadable)
+    }
+
+    /// Like [`read_focus_from`] but the fallback may refuse: `None` returns
+    /// `nothing` without reading the target. The writing path uses this to
+    /// check bounded candidate metadata before the shared value probes run.
+    pub fn read_focus_from_checked<T: Clone, R>(
+        meta: &NodeMeta,
+        root: T,
+        nothing: R,
+        mut read: impl FnMut(T) -> R,
+        mut fallback: impl FnMut(T) -> Option<T>,
         is_unreadable: impl Fn(&R) -> bool,
     ) -> R {
         if node_is_secure(meta) {
@@ -1067,14 +1254,18 @@ pub(crate) mod text_geometry {
             return nothing;
         }
         if !root_is_self(meta) {
-            let target = fallback(root);
-            return read(target);
+            return match fallback(root) {
+                Some(target) => read(target),
+                None => nothing,
+            };
         }
         if is_plain_text_role(&meta.role) {
             let verdict = read(root.clone());
             if is_unreadable(&verdict) {
-                let target = fallback(root);
-                return read(target);
+                return match fallback(root) {
+                    Some(target) => read(target),
+                    None => nothing,
+                };
             }
             return verdict;
         }
@@ -1084,7 +1275,7 @@ pub(crate) mod text_geometry {
     /// Reads the focused element of the frontmost app. The lock screen and
     /// the system password prompts are never read, even for classification.
     pub fn read_focus() -> Focus {
-        if !text_access_allowed_now() {
+        if !writing_access_allowed_now() {
             return Focus::Nothing;
         }
         // SAFETY: every AX call uses retained elements and checks its status.
@@ -1109,12 +1300,12 @@ pub(crate) mod text_geometry {
             // roots never scan.
             let owned: CFRetained<AXUIElement> = focused;
             let meta = live_meta(&owned);
-            read_focus_from(
+            read_focus_from_checked(
                 &meta,
                 owned,
                 Focus::Nothing,
                 |element| read_element(element),
-                |element| text_subtree(element),
+                |element| writing_fallback(element),
                 |verdict| matches!(verdict, Focus::Unreadable { .. }),
             )
         }
@@ -1150,6 +1341,7 @@ pub(crate) mod text_geometry {
                     .and_then(|value| ax_range(&value))
                     .map(|range| (range.location.max(0) as usize, range.length.max(0) as usize));
                 let editable = editable_now || settable_now;
+                let dom_backed = dom_class_list(&element).is_some();
                 let lease = register(element);
                 Focus::Field(TextField {
                     value,
@@ -1158,6 +1350,7 @@ pub(crate) mod text_geometry {
                     editable,
                     token: lease.token,
                     slice,
+                    dom_backed,
                     lease: Some(lease),
                 })
             })
@@ -1229,7 +1422,7 @@ pub(crate) mod text_geometry {
 
     /// Visible part and visible text range of the field.
     pub fn geometry(field: &TextField) -> Option<FieldGeometry> {
-        if !text_access_allowed_now() {
+        if !writing_target_allowed_now(field) {
             return None;
         }
         let element = element_for(field.token)?;
@@ -1256,7 +1449,7 @@ pub(crate) mod text_geometry {
 
     /// `AXBoundsForRange` for one UTF-16 range of the field.
     pub fn bounds_for_range(field: &TextField, start: usize, length: usize) -> Option<Rect> {
-        if !text_access_allowed_now() {
+        if !writing_target_allowed_now(field) {
             return None;
         }
         let element = element_for(field.token)?;
@@ -1274,7 +1467,7 @@ pub(crate) mod text_geometry {
 
     /// `AXLineForIndex`: the visual line that holds a UTF-16 index.
     pub fn line_for_index(field: &TextField, index: usize) -> Option<usize> {
-        if !text_access_allowed_now() {
+        if !writing_target_allowed_now(field) {
             return None;
         }
         let element = element_for(field.token)?;
@@ -1288,7 +1481,7 @@ pub(crate) mod text_geometry {
 
     /// `AXRangeForLine`: the UTF-16 `(location, length)` of a visual line.
     pub fn range_for_line(field: &TextField, line: usize) -> Option<(usize, usize)> {
-        if !text_access_allowed_now() {
+        if !writing_target_allowed_now(field) {
             return None;
         }
         let element = element_for(field.token)?;
@@ -1559,8 +1752,8 @@ mod tests {
         assert!(generic.contains("root_is_self"), "the generic decides on the root first");
         assert!(generic.contains("is_unreadable"), "only unreadable verdicts fall back, never nothing");
         assert!(generic.contains("is_plain_text_role"), "plain roots keep their own read first");
-        let search = focus.find("text_subtree").expect("read_focus falls back to the subtree search");
-        let wire = focus.find("read_focus_from").expect("read_focus wires the shared generic");
+        let search = focus.find("writing_fallback").expect("read_focus falls back to the checked search");
+        let wire = focus.find("read_focus_from_checked").expect("read_focus wires the checked generic");
         assert!(wire < search, "the fallback runs inside the shared generic, after the root decision");
         // The settable probe names AXValue for AXUIElementIsAttributeSettable
         // only: metadata, never a value read.
@@ -1581,6 +1774,49 @@ mod tests {
         let secure = fn_source(source, "unsafe fn focused_element_is_secure");
         assert!(!secure.contains("text_subtree"), "secure classification stays metadata-only");
         assert!(secure.contains("secure_focus_metadata"));
+    }
+
+    #[test]
+    fn a_focused_wrapper_checks_child_markers_before_any_value_probe() {
+        let source = include_str!("macos.rs");
+        // The focused element is the root when present, otherwise the
+        // focused window, exactly as read_focus selects it. A window root is
+        // a wrapper whose candidates are checked below.
+        let guard = fn_source(source, "unsafe fn extension_owns_focus");
+        assert!(
+            guard.contains("\"AXFocusedUIElement\", \"AXFocusedWindow\""),
+            "the ownership guard uses the same root-selection fallback as read_focus"
+        );
+        assert!(guard.contains("root_is_self"), "root metadata decides whether candidates are scanned");
+        let root_decision = guard.find("root_is_self").expect("root decision");
+        let candidate_scan = guard.find("ownership_children_block").expect("wrapper candidates are checked");
+        assert!(root_decision < candidate_scan, "terminal roots skip candidate scanning");
+        let children = fn_source(source, "unsafe fn ownership_children_block");
+        assert!(children.contains("candidates_verdict"), "the bounded candidate policy is shared");
+        assert!(children.contains("dom_class_list"), "candidate ownership comes from class metadata");
+        assert!(children.contains("ownership_ancestry_owned"), "a nested marker is found by bounded ancestry");
+        assert!(!children.contains("AXValue"), "no candidate value is probed before the marker check");
+        assert!(!children.contains("AXStringValue"), "no candidate string is probed before the marker check");
+        // The writing read_focus runs the ownership guard and uses the
+        // writing-specific fallback that checks candidates before the shared
+        // value-probing search.
+        let focus = fn_source(source, "pub fn read_focus()");
+        let gate = focus.find("writing_access_allowed_now").expect("read_focus gates writing");
+        let search = focus.find("writing_fallback").expect("read_focus uses the checked fallback");
+        assert!(gate < search, "ownership is decided before the checked fallback");
+        let checked = fn_source(source, "unsafe fn writing_fallback");
+        let candidates = checked.find("ownership_children_block").expect("candidates checked first");
+        let subtree = checked.find("text_subtree").expect("the shared search still follows");
+        assert!(candidates < subtree, "candidate metadata is checked before text_subtree probes values");
+    }
+
+    #[test]
+    fn a_retained_target_is_checked_by_its_own_marker() {
+        let source = include_str!("macos.rs");
+        let target = fn_source(source, "pub(super) fn writing_target_allowed_now");
+        assert!(target.contains("element_for(field.token)"), "the retained element is examined");
+        assert!(target.contains("ownership_ancestry_owned"), "the target's own marker decides");
+        assert!(!target.contains("AXFocusedUIElement"), "a retained target does not fall back to current focus");
     }
 
     #[test]
@@ -2048,6 +2284,30 @@ mod tests {
             assert_eq!(verdict, Verdict::Nothing, "{role} denies before any read");
             assert_eq!((reads.get(), fallbacks.get()), (0, 0), "{role} records zero root and zero child reads");
         }
+        // A refused fallback denies without reading the target: unreadable
+        // plain root plus a writing-style `None` fallback performs exactly one
+        // root read and zero target reads.
+        {
+            use text_geometry::read_focus_from_checked;
+            let reads = std::cell::Cell::new(0usize);
+            let fallbacks = std::cell::Cell::new(0usize);
+            let verdict = read_focus_from_checked(
+                &meta("AXTextArea", None, false, false),
+                "root-silent",
+                Verdict::Nothing,
+                |_: &str| {
+                    reads.set(reads.get() + 1);
+                    Verdict::Unreadable
+                },
+                |_: &str| {
+                    fallbacks.set(fallbacks.get() + 1);
+                    None::<&str>
+                },
+                is_unreadable,
+            );
+            assert_eq!(verdict, Verdict::Nothing, "a refused fallback denies");
+            assert_eq!((reads.get(), fallbacks.get()), (1, 1), "one root read, zero target reads");
+        }
         for role in ["AXWindow", "AXGroup"] {
             let fallbacks = std::cell::Cell::new(0usize);
             let verdict = read_focus_from(
@@ -2115,9 +2375,11 @@ mod tests {
         // Live wiring: the native reader runs this same shared generic.
         let source = include_str!("macos.rs");
         let focus = fn_source(source, "pub fn read_focus()");
-        assert!(focus.contains("read_focus_from"), "native read_focus runs the shared generic");
-        assert!(focus.contains("text_subtree"), "the fallback searches children");
+        assert!(focus.contains("read_focus_from_checked"), "native read_focus runs the checked generic");
+        assert!(focus.contains("writing_fallback"), "the fallback is writing-specific");
         assert!(focus.contains("Unreadable"), "only unreadable verdicts fall back");
+        let checked = fn_source(source, "unsafe fn writing_fallback");
+        assert!(checked.contains("text_subtree"), "the shared search runs only after candidate metadata");
     }
 
     #[test]

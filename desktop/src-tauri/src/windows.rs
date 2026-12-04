@@ -377,7 +377,7 @@ pub fn hide_badge(app: &AppHandle) {
 /// over it. Hide paths stay allowed. A missing app state fails closed.
 #[cfg(target_os = "macos")]
 fn showing_is_allowed(app: &AppHandle) -> bool {
-    app.try_state::<crate::state::AppState>().is_some_and(|state| state.platform.text_access_allowed())
+    app.try_state::<crate::state::AppState>().is_some_and(|state| state.platform.writing_access_allowed())
 }
 
 /// Shows the one-suggestion card under `word` (Accessibility points, top-left

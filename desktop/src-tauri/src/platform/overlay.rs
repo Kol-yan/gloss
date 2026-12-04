@@ -78,7 +78,7 @@ pub fn show(frame: Rect, lines: &[Line]) {
 /// A lock screen, a system security prompt or a secure focus in front hides
 /// the overlay instead: a stale queued draw must never appear over one.
 pub fn show_with_highlights(frame: Rect, highlights: &[Highlight], lines: &[Line]) {
-    if !super::macos::text_access_allowed_now() {
+    if !super::macos::writing_access_allowed_now() {
         hide();
         return;
     }

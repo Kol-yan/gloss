@@ -1,0 +1,11 @@
+{
+  "focus": [
+    {"role": "AXGroup", "classes": []},
+    {"role": "AXWebArea", "classes": []}
+  ],
+  "fallback": [
+    {"role": "AXTextField", "classes": ["gloss-extension-owned"]},
+    {"role": "AXGroup", "classes": []},
+    {"role": "AXWebArea", "classes": []}
+  ]
+}

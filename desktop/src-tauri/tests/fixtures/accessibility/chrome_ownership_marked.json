@@ -1,0 +1,7 @@
+{
+  "focus": [
+    {"role": "AXTextField", "classes": ["gloss-extension-owned"]},
+    {"role": "AXGroup", "classes": []},
+    {"role": "AXWebArea", "classes": []}
+  ]
+}

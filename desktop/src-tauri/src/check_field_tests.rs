@@ -6,11 +6,26 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-struct TestPlatform(Mutex<Option<TextField>>);
+struct TestPlatform {
+    field: Mutex<Option<TextField>>,
+    writing: AtomicBool,
+}
+
+impl TestPlatform {
+    fn allowed() -> Self {
+        Self { field: Mutex::new(None), writing: AtomicBool::new(true) }
+    }
+    fn writing_denied() -> Self {
+        Self { field: Mutex::new(None), writing: AtomicBool::new(false) }
+    }
+}
 
 impl Platform for TestPlatform {
     fn read_text_field(&self, field: &TextField) -> Option<TextField> {
-        self.0.lock().unwrap().clone().filter(|now| now.token == field.token)
+        self.field.lock().unwrap().clone().filter(|now| now.token == field.token)
+    }
+    fn writing_access_allowed(&self) -> bool {
+        self.writing.load(Ordering::SeqCst)
     }
     fn focused_app(&self) -> Option<FocusedApp> {
         panic!("must not inspect focused apps")
@@ -178,7 +193,7 @@ fn paragraph_for_ai_uses_only_the_caret_paragraph_and_utf16_offsets() {
 #[test]
 fn the_proofread_stub_is_not_called_until_the_panel_opens_and_receives_only_its_paragraph() {
     let api = MockApi::new();
-    let state = api.state(Arc::new(TestPlatform(Mutex::new(None))));
+    let state = api.state(Arc::new(TestPlatform::allowed()));
     state.engine_ready.store(true, Ordering::Release);
     let raw = "A quiet first paragraph.\n\nShe go to school.";
     let caret = raw.encode_utf16().count();
@@ -197,6 +212,25 @@ fn the_proofread_stub_is_not_called_until_the_panel_opens_and_receives_only_its_
     let opened = opened.unwrap();
     assert!(opened.is_ok(), "proofread request failed: {:?}", opened.err());
     assert_eq!(api.proofread_texts.lock().unwrap().as_slice(), &["She go to school."]);
+}
+
+#[test]
+fn denied_writing_sends_zero_proofread_calls() {
+    let api = MockApi::new();
+    let state = api.state(Arc::new(TestPlatform::writing_denied()));
+    let paragraph = "She go to school.";
+    let result = tauri::async_runtime::block_on(proofread_with_session(&state, paragraph));
+    let error = match result {
+        Err(error) => error,
+        Ok(_) => panic!("denied writing must not dispatch"),
+    };
+    match error {
+        crate::api::ApiError::Server { ref code, .. } => assert_eq!(code, "writing_paused"),
+        other => panic!("wrong denial error: {other:?}"),
+    }
+    assert!(!error.is_unauthorized(), "an ownership denial must not revoke the session");
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0, "denied writing must not reach proofread");
+    assert!(api.proofread_texts.lock().unwrap().is_empty());
 }
 
 #[test]

@@ -3,6 +3,7 @@
 //! implementation; Windows and Linux use the portable fallback for now.
 
 pub mod privacy_gate;
+pub mod writing_guard;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -105,6 +106,11 @@ pub struct TextField {
     /// field's text. Such a value must never be written back as the whole
     /// field.
     pub slice: Option<usize>,
+    /// True when the element exposes a DOM class list (`AXDOMClassList`), as
+    /// Chromium fields do. Only such fields can belong to the browser
+    /// extension and only they need the bounded ownership recheck.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub dom_backed: bool,
     /// Shared native ownership keeps cloned watcher and panel targets alive.
     #[cfg(target_os = "macos")]
     pub(crate) lease: Option<Arc<macos::FieldLease>>,
@@ -163,6 +169,21 @@ pub trait Platform: Send + Sync {
     /// probe and read path consults it first. The portable fallback allows.
     fn text_access_allowed(&self) -> bool {
         true
+    }
+    /// Whether writing assistance (as-you-type checks, badges, underlines and
+    /// explicit checks) may touch the frontmost surface right now. A browser
+    /// field owned by the gloss extension is excluded even though dictation
+    /// may still use `text_access_allowed` there. The portable fallback keeps
+    /// the text-access answer.
+    fn writing_access_allowed(&self) -> bool {
+        self.text_access_allowed()
+    }
+    /// Whether an already-retained field may still be read or written. The
+    /// native implementation rechecks that field's own ownership marker, not
+    /// just whatever currently has focus. The portable fallback keeps the
+    /// frontmost writing answer.
+    fn writing_target_allowed(&self, _field: &TextField) -> bool {
+        self.writing_access_allowed()
     }
     /// Forgets a field the app no longer uses, so its element is released.
     fn release_text_field(&self, _field: &TextField) {}

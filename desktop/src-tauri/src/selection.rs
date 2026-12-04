@@ -641,6 +641,7 @@ mod tests {
             editable: true,
             token: 1,
             slice: None,
+            dom_backed: false,
             #[cfg(target_os = "macos")]
             lease: None,
         };
@@ -661,6 +662,7 @@ mod tests {
             editable,
             token,
             slice: None,
+            dom_backed: false,
             #[cfg(target_os = "macos")]
             lease: None,
         }

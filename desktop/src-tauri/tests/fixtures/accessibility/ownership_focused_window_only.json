@@ -1,0 +1,6 @@
+{
+  "focus": [
+    {"role": "AXWindow", "classes": ["gloss-extension-owned"]},
+    {"role": "AXApplication", "classes": []}
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "focus": [
+    {"role": "AXTextField", "classes": []},
+    {"role": "AXGroup", "classes": []},
+    {"role": "AXWebArea", "classes": []}
+  ]
+}

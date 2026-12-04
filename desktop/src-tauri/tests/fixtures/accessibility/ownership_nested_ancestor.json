@@ -1,0 +1,8 @@
+{
+  "focus": [
+    {"role": "AXStaticText", "classes": []},
+    {"role": "AXGroup", "classes": ["gloss-extension-owned"]},
+    {"role": "AXGroup", "classes": []},
+    {"role": "AXWebArea", "classes": []}
+  ]
+}

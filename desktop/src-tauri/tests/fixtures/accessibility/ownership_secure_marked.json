@@ -1,0 +1,5 @@
+{
+  "focus": [
+    {"role": "AXTextField", "subrole": "AXSecureTextField", "classes": ["gloss-extension-owned"]}
+  ]
+}

@@ -78,18 +78,30 @@ impl<'a> LiveField<'a> {
 
 impl FieldAccess for LiveField<'_> {
     fn read(&mut self) -> Option<String> {
+        if !self.platform.writing_target_allowed(&self.field) {
+            return None;
+        }
         self.platform.reread_text_field(&self.field).map(|(value, _)| value)
     }
 
     fn selection(&mut self) -> Option<(usize, usize)> {
+        if !self.platform.writing_target_allowed(&self.field) {
+            return None;
+        }
         self.platform.reread_text_field(&self.field).and_then(|(_, selection)| selection)
     }
 
     fn select(&mut self, start: usize, length: usize) -> bool {
+        if !self.platform.writing_target_allowed(&self.field) {
+            return false;
+        }
         self.platform.select_field_range(&self.field, start, length)
     }
 
     fn replace_selection(&mut self, text: &str) -> bool {
+        if !self.platform.writing_target_allowed(&self.field) {
+            return false;
+        }
         self.platform.replace_field_selection(&self.field, text)
     }
 
@@ -102,6 +114,9 @@ impl FieldAccess for LiveField<'_> {
     fn paste(&mut self, text: &str) -> bool {
         // The selection was just set and read back, so the paste replaces
         // exactly the refused span; the clipboard is restored afterwards.
+        if !self.platform.writing_target_allowed(&self.field) {
+            return false;
+        }
         crate::selection::insert(self.platform, text).is_ok()
     }
 

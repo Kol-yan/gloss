@@ -1,0 +1,6 @@
+{
+  "focus": [
+    {"role": "AXGroup", "classes": ["gloss-extension-owned"]},
+    {"role": "AXWebArea", "classes": []}
+  ]
+}
