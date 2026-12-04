@@ -644,7 +644,7 @@ fn forms(word: &str) -> HashSet<String> {
         let stem = &word[..word.len() - 2];
         result.insert(stem.to_owned());
         if ends_double(stem) {
-            result.insert(stem[..stem.len() - 1].to_owned());
+            result.insert(without_last_char(stem).to_owned());
         }
         result.insert(word[..word.len() - 1].to_owned());
     }
@@ -653,7 +653,7 @@ fn forms(word: &str) -> HashSet<String> {
         result.insert(stem.to_owned());
         result.insert(format!("{stem}e"));
         if ends_double(stem) {
-            result.insert(stem[..stem.len() - 1].to_owned());
+            result.insert(without_last_char(stem).to_owned());
         }
     }
     if word.ends_with("ly") && word.len() > 4 && !["early", "hardly", "barely"].contains(&word.as_str()) {
@@ -671,13 +671,20 @@ fn forms(word: &str) -> HashSet<String> {
     if ["ch", "sh", "x", "z", "o"].iter().any(|ending| word.ends_with(ending)) {
         result.insert(format!("{word}es"));
     }
-    if word.ends_with('y') && word.len() > 1 && !["a", "e", "i", "o", "u"].contains(&&word[word.len() - 2..]) {
+    if word.ends_with('y') && word.chars().rev().nth(1).is_some_and(|letter| !matches!(letter, 'a' | 'e' | 'i' | 'o' | 'u')) {
         result.insert(format!("{}ies", &word[..word.len() - 1]));
         result.insert(format!("{}ied", &word[..word.len() - 1]));
     }
     result.insert(if word.ends_with('e') { format!("{word}d") } else { format!("{word}ed") });
     result.insert(if word.ends_with('e') { format!("{}ing", &word[..word.len() - 1]) } else { format!("{word}ing") });
     result
+}
+
+/// `word` without its last character, whatever its width in bytes.
+fn without_last_char(word: &str) -> &str {
+    let mut chars = word.chars();
+    chars.next_back();
+    chars.as_str()
 }
 
 fn ends_double(word: &str) -> bool {
@@ -758,6 +765,29 @@ fn utc_day_from_epoch_days(days: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn changed_text_reports_utf16_offsets_for_awkward_text() {
+        for before in crate::text::corpus::texts() {
+            for after in crate::text::corpus::texts() {
+                if let Some((start, end, text)) = changed_text(&before, &after) {
+                    let units: Vec<u16> = after.encode_utf16().collect();
+                    assert!(start <= end && end <= units.len(), "{start}..{end} in {after:?}");
+                    assert_eq!(String::from_utf16(&units[start..end]).unwrap(), text);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn word_forms_never_cut_inside_a_multi_byte_character() {
+        // Own words are matched through ASCII-only tokens, but `forms` takes
+        // any string and must not depend on that.
+        for word in ["\u{e9}y", "\u{e9}\u{e9}ed", "\u{e9}\u{e9}ing", "\u{43f}\u{440}\u{438}y", "caf\u{e9}ly", "\u{1F600}y", "\u{1F600}\u{1F600}ed"] {
+            let forms = forms(word);
+            assert!(forms.contains(&word.to_ascii_lowercase()), "{word:?}");
+        }
+    }
+
     use crate::api::RecordedWritingEvent;
 
     fn record_response_on(day: &str, kinds: &[WritingEventKind]) -> WritingEventsResponse {

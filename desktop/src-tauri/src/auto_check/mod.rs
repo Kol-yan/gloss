@@ -28,6 +28,8 @@ pub mod write_back;
 pub mod runtime;
 pub mod ai_schedule;
 pub mod underlines;
+#[cfg(test)]
+mod text_safety_tests;
 
 use std::time::{Duration, Instant};
 

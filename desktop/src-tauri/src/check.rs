@@ -855,6 +855,20 @@ pub fn run_action<R: tauri::Runtime>(app: &AppHandle<R>, action: PanelAction) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn paragraph_and_caret_lookups_accept_every_offset_in_awkward_text() {
+        for text in crate::text::corpus::texts() {
+            let length = crate::text::utf16_len(&text);
+            for caret in 0..=length + 1 {
+                let (paragraph, range) = paragraph_at_caret(&text, Some((caret, caret)));
+                assert!(range.start <= range.end && range.end <= length, "{range:?} in {text:?}");
+                assert_eq!(crate::text::utf16_len(paragraph), range.end - range.start);
+                let _ = normalized_caret(&text, Some((caret, caret)));
+            }
+            let _ = paragraph_at_caret(&text, None);
+        }
+    }
+
     use super::*;
     use crate::api::SuggestionCategory;
 
