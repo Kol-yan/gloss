@@ -136,8 +136,10 @@ pub fn split_sentences(text: &str) -> Vec<Sentence> {
         let boundary = end_mark == text.len() || after.chars().all(|ch| ch.is_whitespace());
         if boundary {
             let mut end = end_mark;
-            while end < text.len() && text[end..].chars().next().is_some_and(|ch| ch.is_whitespace() && ch != '\n') {
-                end += 1;
+            // Step by whole characters: a no-break or thin space after the
+            // period is several bytes long.
+            while let Some(ch) = text[end..].chars().next().filter(|ch| ch.is_whitespace() && *ch != '\n') {
+                end += ch.len_utf8();
             }
             push_sentence(&mut out, text, start, end_mark);
             start = end;
@@ -757,6 +759,19 @@ mod tests {
     use crate::auto_check::MAX_CHARS;
 
     const SENTENCE_FIXTURE: &str = include_str!("../../../../tests/fixtures/sentence-proofread-response.json");
+
+    #[test]
+    fn split_sentences_steps_over_multi_byte_spaces_after_a_period() {
+        for space in ['\u{a0}', '\u{2009}', '\u{202f}', '\u{3000}'] {
+            let text = format!("She go home.{space}{space}It is late.{space}");
+            let sentences = split_sentences(&text);
+            let texts: Vec<&str> = sentences.iter().map(|sentence| sentence.text.as_str()).collect();
+            assert_eq!(texts, ["She go home.", "It is late."], "space U+{:04X}", space as u32);
+            for sentence in &sentences {
+                assert_eq!(&text[sentence.start..sentence.end], sentence.text);
+            }
+        }
+    }
 
     fn paused() -> (Instant, Instant) {
         let typed_at = Instant::now() - MODEL_PAUSE - Duration::from_millis(10);
