@@ -30,7 +30,11 @@ function render(view: CardViewModel): void {
     seeMore: () => {
       void invoke("card_see_more", { token: view.token });
     },
-    outlinedDismiss: true,
+    // Grammarly-style ready card: full diff as text, one deliberate Accept,
+    // quiet text Dismiss and See more. While checking the row reads the
+    // original sentence with a disabled Accept. No outlined pill on the card.
+    explicitAccept: true,
+    plainCheckingOriginal: true,
   };
   host.append(renderCardLine(view.suggestion, handlers));
   // The window grows or shrinks to the card; Rust keeps it under the word.

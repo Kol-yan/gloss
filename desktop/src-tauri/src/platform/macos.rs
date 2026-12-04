@@ -106,19 +106,180 @@ fn is_plain_text_role(role: &str) -> bool {
     matches!(role, "AXTextArea" | "AXTextField" | "AXComboBox")
 }
 
+/// Roles that can carry readable text. Plain roles are ordinary typing
+/// places; rich `AXGroup`/`AXWebArea` roots cover contenteditable-style
+/// editors; `AXStaticText` covers readonly text children that the
+/// plain-root fallback may select. Numeric and control roles (sliders,
+/// steppers, checkboxes, buttons, indicators, scroll bars, ...) are absent,
+/// so a settable numeric `AXValue` never looks like a text field.
+fn is_text_capable_role(role: &str) -> bool {
+    matches!(role, "AXTextArea" | "AXTextField" | "AXComboBox" | "AXGroup" | "AXWebArea" | "AXStaticText")
+}
+
+/// Numeric and other non-text controls: a settable `AXValue` on one of
+/// these never carries text. This single list backs both the focus denial
+/// below and the read gate, so the two can never disagree about a role.
+fn is_control_role(role: &str) -> bool {
+    matches!(
+        role,
+        "AXSlider"
+            | "AXStepper"
+            | "AXCheckBox"
+            | "AXRadioButton"
+            | "AXButton"
+            | "AXProgressIndicator"
+            | "AXIncrementor"
+            | "AXScrollBar"
+            | "AXColorWell"
+            | "AXDisclosureTriangle"
+            | "AXValueIndicator"
+            | "AXPopUpButton"
+    )
+}
+
+/// The shared read gate for one element's role: secure fields and numeric
+/// or other non-text controls yield `None` without running `read`, so no
+/// text or geometry probe ever runs for them. Both the live reader and the
+/// tests use this one function.
+fn read_if_text<T>(role: &str, subrole: Option<&str>, read: impl FnOnce() -> T) -> Option<T> {
+    if is_secure_field(role, subrole) {
+        return None;
+    }
+    // The shared control list denies first, so the read gate and the
+    // focus denial below can never disagree about a role.
+    if is_control_role(role) || !is_text_capable_role(role) {
+        return None;
+    }
+    Some(read())
+}
+
+/// Metadata-only view of one accessibility node: role, subrole, whether the
+/// app marks it editable, and whether `AXValue` is settable
+/// (`AXUIElementIsAttributeSettable` answers without reading any text).
+/// Never carries text, values or selections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NodeMeta {
+    pub role: String,
+    pub subrole: Option<String>,
+    pub editable: bool,
+    pub value_settable: bool,
+}
+
+/// Whether one node is a password field, from role and subrole only: secure
+/// always wins over editable, even when a secure root also claims editable
+/// or settable.
+fn node_is_secure(meta: &NodeMeta) -> bool {
+    is_secure_field(&meta.role, meta.subrole.as_deref())
+}
+
+/// Whether one node is a typing place on its own: a text-capable role that
+/// is either an ordinary text role or marked editable / value-settable. The
+/// role gate comes first, so an editable or settable numeric control (a
+/// slider, stepper, checkbox, ...) is never terminal. Only a terminal *root*
+/// is read without descending; deeper nodes are still scanned for nested
+/// secure fields within the walk bounds.
+fn node_is_terminal(meta: &NodeMeta) -> bool {
+    is_text_capable_role(&meta.role)
+        && (is_plain_text_role(&meta.role) || meta.editable || meta.value_settable)
+}
+
+/// The shared metadata-only classifier: one generic breadth-first walk over
+/// node metadata. `metadata` reads one node's metadata (never text);
+/// `children` lists a node's children, or `Err` when they cannot be fully
+/// verified. The root's metadata is read first: a secure root denies and a
+/// terminal root allows before any child is ever requested (editable nodes
+/// terminate the walk at the root only, so rich roots stay child-free).
+/// Deeper secure nodes deny immediately; deeper editable nodes are still
+/// scanned for nested secure fields within the total-node and depth
+/// bounds, and any truncated walk denies. `true` means the focus is secure
+/// (deny reading), `false` means it may be read.
+///
+/// Both the native adapter (live AX reads) and the fixture adapter (recorded
+/// synthetic trees) use this one function, so tests exercise the shipped
+/// algorithm instead of a disconnected model.
+fn classify_metadata<T>(
+    root: T,
+    metadata: &mut impl FnMut(&T) -> NodeMeta,
+    children: &mut impl FnMut(&T, usize) -> Result<Vec<T>, ()>,
+) -> bool {
+    // Secure always wins, even when the node also claims editable/settable.
+    let root_meta = metadata(&root);
+    if node_is_secure(&root_meta) {
+        return true;
+    }
+    // An editable root is terminal: read it, never look below it, and never
+    // apply the wrapper traversal limits to its subtree.
+    if node_is_terminal(&root_meta) {
+        return false;
+    }
+    let Ok(mut level) = children(&root, SECURE_SCAN_NODE_BUDGET) else { return true };
+    let mut budget = SECURE_SCAN_NODE_BUDGET;
+    for _ in 0..SECURE_SCAN_MAX_DEPTH {
+        if level.is_empty() {
+            return false;
+        }
+        let mut next = Vec::new();
+        for node in level {
+            if budget == 0 {
+                return true;
+            }
+            budget -= 1;
+            let meta = metadata(&node);
+            if node_is_secure(&meta) {
+                return true;
+            }
+            // An encountered editable node does NOT terminate its branch:
+            // a password field nested inside an editable descendant must
+            // still deny. Descent stays bounded by budget and depth.
+            let Ok(kids) = children(&node, budget.saturating_sub(next.len())) else { return true };
+            next.extend(kids);
+        }
+        level = next;
+    }
+    // Depth exhausted with nodes still unverified: fail closed.
+    !level.is_empty()
+}
+
+/// The live metadata of one element: role and subrole first, then
+/// editability and the value-settable probe only when the role alone does
+/// not decide. The settable probe (`AXUIElementIsAttributeSettable`) answers
+/// without reading any text. Secure roles never reach the probes.
+unsafe fn live_meta(element: &AXUIElement) -> NodeMeta {
+    // SAFETY: attribute reads on a retained element; statuses are checked.
+    unsafe {
+        let (role, subrole) = child_role(element);
+        if is_secure_field(&role, subrole.as_deref()) || is_plain_text_role(&role) {
+            return NodeMeta { role, subrole, editable: false, value_settable: false };
+        }
+        NodeMeta {
+            role,
+            subrole,
+            editable: is_true(element, "AXEditable"),
+            value_settable: value_is_settable(element),
+        }
+    }
+}
+
+/// Whether the focused root is decided from its own metadata (secure or
+/// terminal: read it or deny it) rather than by searching its subtree.
+fn root_is_self(meta: &NodeMeta) -> bool {
+    node_is_secure(meta) || node_is_terminal(meta)
+}
+
 /// The classifier body for a surface whose session and frontmost process
 /// have already passed `privacy_denial`. One access verdict must run that
 /// pre-check exactly once; the caller owns it. Never calls the full guard,
 /// which would call back into this classifier.
 ///
 /// The frontmost focus is classified from metadata only: the focused
-/// element's role and subrole, then a bounded walk over the roles and
-/// subroles of its descendants. Reads no `AXValue`, no `AXStringValue`, no
-/// selected text, at any depth. A subtree too large to verify within the
-/// node budget fails closed.
+/// element's role, subrole, editability and value-settability, then a
+/// bounded walk over the same metadata of its descendants. Reads no
+/// `AXValue`, no `AXStringValue`, no selected text, at any depth. A subtree
+/// too large to verify within the node budget fails closed.
 unsafe fn secure_focus_metadata_after_precheck() -> bool {
     // SAFETY: every AX call below uses valid elements and attribute names and
-    // checks its status; only role, subrole and children are requested.
+    // checks its status; only role, subrole, editability, the settable probe
+    // and children are requested, never a value.
     unsafe {
         let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else { return false };
         let application = AXUIElement::new_application(frontmost.processIdentifier());
@@ -128,35 +289,13 @@ unsafe fn secure_focus_metadata_after_precheck() -> bool {
         else {
             return false;
         };
-        let (role, subrole) = child_role(&focused);
-        if is_secure_field(&role, subrole.as_deref()) {
-            return true;
-        }
-        if is_plain_text_role(&role) {
-            return false;
-        }
-        let mut budget = SECURE_SCAN_NODE_BUDGET;
-        let Ok(mut level) = child_elements(&focused, budget) else { return true };
-        for _ in 0..SECURE_SCAN_MAX_DEPTH {
-            if level.is_empty() {
-                return false;
-            }
-            let mut next = Vec::new();
-            for element in level {
-                if budget == 0 {
-                    return true;
-                }
-                budget -= 1;
-                if element_role_is_secure(&element) {
-                    return true;
-                }
-                let Ok(children) = child_elements(&element, budget.saturating_sub(next.len())) else { return true };
-                next.extend(children);
-            }
-            level = next;
-        }
-        // Depth exhausted with nodes still unverified: fail closed.
-        !level.is_empty()
+        // The native adapter reads live AX metadata through the shared
+        // classifier: no arena, no overlapping borrows.
+        // SAFETY: every call uses retained elements; statuses are checked.
+        let mut metadata = |element: &CFRetained<AXUIElement>| unsafe { live_meta(element) };
+        let mut children =
+            |element: &CFRetained<AXUIElement>, cap: usize| unsafe { child_elements(element, cap) };
+        classify_metadata(focused, &mut metadata, &mut children)
     }
 }
 
@@ -195,13 +334,6 @@ unsafe fn child_elements(element: &AXUIElement, cap: usize) -> Result<Vec<CFReta
         }
         Ok(out)
     }
-}
-
-/// Whether one element is a password field, from its role and subrole only.
-unsafe fn element_role_is_secure(element: &AXUIElement) -> bool {
-    // SAFETY: the caller passes a retained element; only role attributes.
-    let (role, subrole) = unsafe { child_role(element) };
-    is_secure_field(&role, subrole.as_deref())
 }
 
 /// The full guard for every read, probe, draw and show path: the session and
@@ -865,8 +997,9 @@ pub(crate) mod text_geometry {
     use std::ptr::NonNull;
 
     use super::{
-        ax_range, ax_range_value, copy_attribute, element_for, is_secure_field, is_true, register,
-        text_access_allowed_now, text_subtree,
+        ax_range, ax_range_value, copy_attribute, element_for, is_control_role, is_plain_text_role, is_true,
+        live_meta, node_is_secure, node_is_terminal, read_if_text, register, root_is_self,
+        text_access_allowed_now, text_subtree, NodeMeta,
     };
     use crate::auto_check::underlines::{Rect, intersect};
     use crate::platform::TextField;
@@ -907,6 +1040,47 @@ pub(crate) mod text_geometry {
         pub electron: bool,
     }
 
+    /// The root-vs-fallback decision behind `read_focus`, over closures so
+    /// the live reader and the tests run the same code path. A secure root
+    /// answers `nothing` before any read runs. An undecided wrapper searches
+    /// below. A rich terminal root is read itself and never scans a huge
+    /// subtree. A plain text root keeps whatever its own read returns,
+    /// except an unreadable verdict, which falls back to the child search
+    /// (secure fallback children still block inside `fallback`). A verdict
+    /// of nothing (the root may have turned secure between the metadata
+    /// probe and the read) is preserved as-is and never falls back. A
+    /// focused numeric or other non-text control denies before either
+    /// closure runs, so the child search never reads a value underneath
+    /// a control; ordinary undecided wrappers still fall back.
+    pub fn read_focus_from<T: Clone, R>(
+        meta: &NodeMeta,
+        root: T,
+        nothing: R,
+        mut read: impl FnMut(T) -> R,
+        mut fallback: impl FnMut(T) -> T,
+        is_unreadable: impl Fn(&R) -> bool,
+    ) -> R {
+        if node_is_secure(meta) {
+            return nothing;
+        }
+        if is_control_role(&meta.role) {
+            return nothing;
+        }
+        if !root_is_self(meta) {
+            let target = fallback(root);
+            return read(target);
+        }
+        if is_plain_text_role(&meta.role) {
+            let verdict = read(root.clone());
+            if is_unreadable(&verdict) {
+                let target = fallback(root);
+                return read(target);
+            }
+            return verdict;
+        }
+        read(root)
+    }
+
     /// Reads the focused element of the frontmost app. The lock screen and
     /// the system password prompts are never read, even for classification.
     pub fn read_focus() -> Focus {
@@ -927,7 +1101,22 @@ pub(crate) mod text_geometry {
             else {
                 return Focus::Nothing;
             };
-            read_element(text_subtree(focused))
+            // A secure or terminal focused root is read (or denied) itself;
+            // only an undecided wrapper is searched below. The subtree
+            // search itself is unchanged (dictation paths rely on it).
+            // A plain text root with no readable field falls back to the
+            // child search; secure children still block the fallback, rich
+            // roots never scan.
+            let owned: CFRetained<AXUIElement> = focused;
+            let meta = live_meta(&owned);
+            read_focus_from(
+                &meta,
+                owned,
+                Focus::Nothing,
+                |element| read_element(element),
+                |element| text_subtree(element),
+                |verdict| matches!(verdict, Focus::Unreadable { .. }),
+            )
         }
     }
 
@@ -936,31 +1125,46 @@ pub(crate) mod text_geometry {
         unsafe {
             let role = string_attribute(&element, "AXRole").unwrap_or_default();
             let subrole = string_attribute(&element, "AXSubrole");
-            // Password fields are never read and never marked.
-            if is_secure_field(&role, subrole.as_deref()) {
-                return Focus::Nothing;
-            }
-            let frame = frame_of(&element);
-            let text_role =
-                matches!(role.as_str(), "AXTextArea" | "AXTextField" | "AXComboBox") || is_true(&element, "AXEditable");
-            let Some((value, slice)) = read_text(&element) else {
-                return Focus::Unreadable { frame, text_role };
-            };
-            let selection = copy_attribute(&element, "AXSelectedTextRange")
-                .and_then(|value| value.downcast::<AXValue>().ok())
-                .and_then(|value| ax_range(&value))
-                .map(|range| (range.location.max(0) as usize, range.length.max(0) as usize));
-            let editable = is_true(&element, "AXEditable") || super::value_is_settable(&element);
-            let lease = register(element);
-            Focus::Field(TextField {
-                value,
-                selection,
-                frame: frame.map(|rect| (rect.x, rect.y, rect.width, rect.height)),
-                editable,
-                token: lease.token,
-                slice,
-                lease: Some(lease),
+            // Password fields are never read and never marked. Numeric and
+            // other non-text controls are ignored before any text or
+            // geometry read: no badge, no "unavailable" mark, no reading.
+            // The shared gate runs first; only its closure reads geometry
+            // and text.
+            let Some(focus) = read_if_text(&role, subrole.as_deref(), || {
+                let frame = frame_of(&element);
+                // The exact terminal decision shared with the classifier: only
+                // editable/settable signals on text-capable roles count.
+                let editable_now = is_true(&element, "AXEditable");
+                let settable_now = super::value_is_settable(&element);
+                let text_role = node_is_terminal(&NodeMeta {
+                    role: role.clone(),
+                    subrole: subrole.clone(),
+                    editable: editable_now,
+                    value_settable: settable_now,
+                });
+                let Some((value, slice)) = read_text(&element) else {
+                    return Focus::Unreadable { frame, text_role };
+                };
+                let selection = copy_attribute(&element, "AXSelectedTextRange")
+                    .and_then(|value| value.downcast::<AXValue>().ok())
+                    .and_then(|value| ax_range(&value))
+                    .map(|range| (range.location.max(0) as usize, range.length.max(0) as usize));
+                let editable = editable_now || settable_now;
+                let lease = register(element);
+                Focus::Field(TextField {
+                    value,
+                    selection,
+                    frame: frame.map(|rect| (rect.x, rect.y, rect.width, rect.height)),
+                    editable,
+                    token: lease.token,
+                    slice,
+                    lease: Some(lease),
+                })
             })
+            else {
+                return Focus::Nothing;
+            };
+            focus
         }
     }
 
@@ -1320,20 +1524,50 @@ mod tests {
         let source = include_str!("macos.rs");
         // The metadata body runs only after the session and process check;
         // it must never call the full guard or the subtree search, and it
-        // must never name a value attribute.
+        // must never name a value attribute. The bounded walk lives in the
+        // shared `classify_metadata`, used by the native and fixture
+        // adapters alike.
         let metadata = fn_source(source, "unsafe fn secure_focus_metadata_after_precheck");
         assert!(!metadata.contains("privacy_denial"), "the pre-check belongs to the caller, exactly once");
         assert!(!metadata.contains("text_access_allowed_now"), "the full guard calls the classifier, not back");
         assert!(!metadata.contains("text_subtree"), "classification never walks a value-holding subtree");
-        assert!(metadata.contains("SECURE_SCAN_NODE_BUDGET"), "traversal is bounded by a total node budget");
-        assert!(metadata.contains("SECURE_SCAN_MAX_DEPTH"), "traversal depth is bounded");
-        assert!(metadata.contains("budget == 0"), "an unverifiable subtree fails closed");
-        for helper in ["unsafe fn child_elements", "unsafe fn element_role_is_secure", "unsafe fn child_role"] {
+        assert!(metadata.contains("classify_metadata"), "one shared algorithm for native and fixture adapters");
+        let shared = fn_source(source, "fn classify_metadata<T>(");
+        assert!(shared.contains("SECURE_SCAN_NODE_BUDGET"), "traversal is bounded by a total node budget");
+        assert!(shared.contains("SECURE_SCAN_MAX_DEPTH"), "traversal depth is bounded");
+        assert!(shared.contains("budget == 0"), "an unverifiable subtree fails closed");
+        assert!(shared.contains("node_is_terminal"), "a terminal root is read itself, never descended");
+        assert!(!shared.contains("AXStringValue"), "the shared walk never names a value attribute");
+        assert!(!shared.contains("AXSelectedText"), "the shared walk never names a selection attribute");
+        // Every real metadata reader stays value-free; only the separate
+        // settable probe names AXValue, and it never copies an attribute.
+        for helper in ["unsafe fn child_elements", "unsafe fn child_role", "unsafe fn live_meta"] {
             let body = fn_source(source, helper);
             for attribute in ["\"AXValue\"", "\"AXStringValue\"", "\"AXSelectedText\""] {
                 assert!(!body.contains(attribute), "{helper} must not read {attribute}");
             }
         }
+        // The focused root is decided from its own metadata through the
+        // shared generic: secure roots deny before any read, terminal roots
+        // are read themselves, and only unreadable plain roots fall back.
+        let focus = fn_source(source, "pub fn read_focus()");
+        assert!(focus.contains("live_meta"), "read_focus reads the root metadata itself");
+        assert!(focus.contains("read_focus_from"), "read_focus runs the shared root-vs-fallback generic");
+        let generic = fn_source(source, "pub fn read_focus_from");
+        assert!(generic.contains("node_is_secure"), "secure roots deny before any read");
+        assert!(generic.contains("is_control_role"), "controls deny before the root or child read");
+        assert!(generic.contains("root_is_self"), "the generic decides on the root first");
+        assert!(generic.contains("is_unreadable"), "only unreadable verdicts fall back, never nothing");
+        assert!(generic.contains("is_plain_text_role"), "plain roots keep their own read first");
+        let search = focus.find("text_subtree").expect("read_focus falls back to the subtree search");
+        let wire = focus.find("read_focus_from").expect("read_focus wires the shared generic");
+        assert!(wire < search, "the fallback runs inside the shared generic, after the root decision");
+        // The settable probe names AXValue for AXUIElementIsAttributeSettable
+        // only: metadata, never a value read.
+        let settable = fn_source(source, "unsafe fn value_is_settable");
+        assert!(settable.contains("is_attribute_settable"), "settable is probed, never read");
+        assert!(!settable.contains("copy_attribute"), "the settable probe reads no value");
+        assert!(!settable.contains("AXStringValue"), "the settable probe reads no string value");
         // The standalone classifier keeps its own pre-AX check for callers
         // that have not checked the surface yet.
         let wrapper = fn_source(source, "unsafe fn secure_focus_metadata()");
@@ -1408,6 +1642,526 @@ mod tests {
         assert!(element_for(token).is_some(), "another field clone still owns the target");
         drop(second);
         assert!(element_for(token).is_none(), "the last lease releases the registry's native reference");
+    }
+
+    /// A synthetic accessibility tree: metadata only, never app content.
+    /// The committed JSON fixtures under `tests/fixtures/accessibility/`
+    /// are deserialized below and driven through the shared classifier;
+    /// the programmatic builders cover extra wrapper stress shapes.
+    #[derive(Debug, Clone)]
+    struct FixtureNode {
+        meta: NodeMeta,
+        children: Vec<FixtureNode>,
+    }
+
+    fn fixture_node(value: &serde_json::Value) -> FixtureNode {
+        FixtureNode {
+            meta: NodeMeta {
+                role: value.get("role").and_then(|role| role.as_str()).unwrap_or_default().to_owned(),
+                subrole: value.get("subrole").and_then(|subrole| subrole.as_str()).map(str::to_owned),
+                editable: value.get("editable").and_then(|flag| flag.as_bool()).unwrap_or(false),
+                value_settable: value.get("value_settable").and_then(|flag| flag.as_bool()).unwrap_or(false),
+            },
+            children: value
+                .get("children")
+                .and_then(|children| children.as_array())
+                .map(|children| children.iter().map(fixture_node).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn leaf() -> FixtureNode {
+        FixtureNode {
+            meta: NodeMeta { role: "AXStaticText".into(), subrole: None, editable: false, value_settable: false },
+            children: vec![],
+        }
+    }
+
+    /// A huge subtree: 70 leaves plus one branch deeper than the depth
+    /// limit, mirroring the recorded fixture layout.
+    fn huge_subtree() -> Vec<FixtureNode> {
+        let mut kids: Vec<FixtureNode> = (0..70).map(|_| leaf()).collect();
+        kids.push(FixtureNode {
+            meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
+            children: vec![FixtureNode {
+                meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
+                children: vec![FixtureNode {
+                    meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
+                    children: vec![leaf()],
+                }],
+            }],
+        });
+        kids
+    }
+
+    fn meta(role: &str, subrole: Option<&str>, editable: bool, value_settable: bool) -> NodeMeta {
+        NodeMeta { role: role.into(), subrole: subrole.map(str::to_owned), editable, value_settable }
+    }
+
+    /// The fixture adapter: drives the SAME `classify_metadata` the native
+    /// adapter uses, over `&FixtureNode` handles. Returns the verdict
+    /// (`true` = secure, deny) and how many child requests ran, so tests
+    /// prove terminal roots request no children.
+    fn classify_fixture<'a>(tree: &'a FixtureNode) -> (bool, usize) {
+        let mut requests = 0usize;
+        let mut metadata = |node: &&'a FixtureNode| node.meta.clone();
+        let mut children = |node: &&'a FixtureNode, cap: usize| -> Result<Vec<&'a FixtureNode>, ()> {
+            requests += 1;
+            if node.children.len() > cap {
+                return Err(());
+            }
+            Ok(node.children.iter().collect())
+        };
+        let secure = classify_metadata(tree, &mut metadata, &mut children);
+        (secure, requests)
+    }
+
+    /// The actual committed fixtures: Mail and Notes carry a plain
+    /// `AXTextArea` (which already passed the baseline walk), while the
+    /// Slack-style editable group and the Chrome-style settable web area
+    /// are the cases the old walk lost to truncation.
+    fn fixture_tree(name: &str) -> FixtureNode {
+        let text = match name {
+            "mail" => include_str!("../../tests/fixtures/accessibility/mail_textarea.json"),
+            "notes" => include_str!("../../tests/fixtures/accessibility/notes_textarea.json"),
+            "slack" => include_str!("../../tests/fixtures/accessibility/slack_group_editable.json"),
+            "chrome" => include_str!("../../tests/fixtures/accessibility/chrome_webarea_settable.json"),
+            "password" => include_str!("../../tests/fixtures/accessibility/password_secure.json"),
+            "nested_password" => {
+                include_str!("../../tests/fixtures/accessibility/wrapper_editable_nested_password.json")
+            }
+            "slider" => include_str!("../../tests/fixtures/accessibility/slider_settable.json"),
+            _ => panic!("unknown fixture"),
+        };
+        let value: serde_json::Value = serde_json::from_str(text).expect("fixture parses");
+        fixture_node(&value)
+    }
+
+    #[test]
+    fn editable_roots_are_terminal_despite_huge_subtrees() {
+        // Slack-style and Chrome-style roots were denied before: the old
+        // walk descended into their 70+ nodes and failed closed on the
+        // truncated subtree. Mail/Notes plain text areas already passed and
+        // must keep passing.
+        for name in ["mail", "notes", "slack", "chrome"] {
+            let tree = fixture_tree(name);
+            let (secure, _) = classify_fixture(&tree);
+            assert!(!secure, "{name}: a terminal root is read itself, never denied by its subtree");
+        }
+    }
+
+    #[test]
+    fn terminal_roots_request_no_children() {
+        for name in ["mail", "notes", "slack", "chrome"] {
+            let tree = fixture_tree(name);
+            let (secure, requests) = classify_fixture(&tree);
+            assert!(!secure, "{name} allows");
+            assert_eq!(requests, 0, "{name}: a terminal root never requests children");
+        }
+    }
+
+    #[test]
+    fn editable_and_settable_paths_are_independent() {
+        // AXEditable true with settable false, and settable true with
+        // editable false, each terminate on their own.
+        let editable_only = FixtureNode {
+            meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: true, value_settable: false },
+            children: vec![FixtureNode {
+                meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
+                children: (0..70)
+                    .map(|_| FixtureNode {
+                        meta: NodeMeta { role: "AXStaticText".into(), subrole: None, editable: false, value_settable: false },
+                        children: vec![],
+                    })
+                    .collect(),
+            }],
+        };
+        let settable_only = FixtureNode {
+            meta: NodeMeta { role: "AXWebArea".into(), subrole: None, editable: false, value_settable: true },
+            children: vec![FixtureNode {
+                meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
+                children: (0..70)
+                    .map(|_| FixtureNode {
+                        meta: NodeMeta { role: "AXStaticText".into(), subrole: None, editable: false, value_settable: false },
+                        children: vec![],
+                    })
+                    .collect(),
+            }],
+        };
+        for (name, tree) in [("editable-only", editable_only), ("settable-only", settable_only)] {
+            let (secure, expansions) = classify_fixture(&tree);
+            assert!(!secure, "{name} terminates the walk");
+            assert_eq!(expansions, 0, "{name} requests no children");
+        }
+    }
+
+    #[test]
+    fn secure_root_denies_even_when_claiming_editable_and_settable() {
+        let (secure, _) = classify_fixture(&fixture_tree("password"));
+        assert!(secure, "a secure root denies despite editable and settable claims");
+        // A nested password field inside an ordinary wrapper denies too.
+        let nested = FixtureNode {
+            meta: NodeMeta { role: "AXWindow".into(), subrole: None, editable: false, value_settable: false },
+            children: vec![FixtureNode {
+                meta: NodeMeta {
+                    role: "AXTextField".into(),
+                    subrole: Some("AXSecureTextField".into()),
+                    editable: false,
+                    value_settable: false,
+                },
+                children: vec![],
+            }],
+        };
+        assert!(classify_fixture(&nested).0, "a nested secure field denies");
+    }
+
+    #[test]
+    fn non_editable_wrappers_keep_budget_and_depth_limits() {
+        // A plain wrapper over the huge synthetic subtree fails closed:
+        // 71 children exceed the 64-node budget, and one branch runs deeper
+        // than the depth limit.
+        let wide = FixtureNode { meta: meta("AXWindow", None, false, false), children: huge_subtree() };
+        assert!(classify_fixture(&wide).0, "an unverifiable wrapper subtree fails closed");
+        // A plain wrapper chain deeper than the depth limit fails closed.
+        let mut deep = FixtureNode { meta: meta("AXStaticText", None, false, false), children: vec![] };
+        for _ in 0..(SECURE_SCAN_MAX_DEPTH + 1) {
+            deep = FixtureNode { meta: meta("AXGroup", None, false, false), children: vec![deep] };
+        }
+        assert!(classify_fixture(&deep).0, "depth exhaustion with unverified nodes fails closed");
+        // An encountered editable node no longer stops its branch: a
+        // huge editable subtree inside a small wrapper fails closed on the
+        // budget, and a nested password beneath an editable child denies.
+        let mixed = FixtureNode {
+            meta: meta("AXWindow", None, false, false),
+            children: vec![FixtureNode { meta: meta("AXGroup", None, true, false), children: huge_subtree() }],
+        };
+        let (secure, requests) = classify_fixture(&mixed);
+        assert!(secure, "an editable descendant is still scanned within budget/depth limits");
+        assert_eq!(requests, 2, "the root and editable child both request children");
+    }
+
+    #[test]
+    fn nested_password_beneath_editable_child_denies_at_depth_two() {
+        // wrapper -> editable group -> secure field must deny; the
+        // editable middle must not hide the password.
+        let tree = FixtureNode {
+            meta: meta("AXWindow", None, false, false),
+            children: vec![FixtureNode {
+                meta: meta("AXGroup", None, true, false),
+                children: vec![FixtureNode {
+                    meta: meta("AXTextField", Some("AXSecureTextField"), false, false),
+                    children: vec![],
+                }],
+            }],
+        };
+        let (secure, requests) = classify_fixture(&tree);
+        assert!(secure, "a password nested beneath an editable child denies");
+        assert_eq!(requests, 2, "the root and editable child are scanned before secure denial");
+        // The same shape from the committed fixture.
+        assert!(classify_fixture(&fixture_tree("nested_password")).0, "fixture: nested password denies");
+        // A terminal focused rich root itself stays child-free.
+        for name in ["slack", "chrome"] {
+            let tree = fixture_tree(name);
+            let (secure, requests) = classify_fixture(&tree);
+            assert!(!secure, "{name} terminal root allows");
+            assert_eq!(requests, 0, "{name} terminal root requests no children");
+        }
+    }
+
+    #[test]
+    fn numeric_controls_are_never_terminal_and_never_read() {
+        // A slider, stepper or checkbox with a settable numeric AXValue is
+        // not a text field.
+        for role in [
+            "AXSlider",
+            "AXStepper",
+            "AXCheckBox",
+            "AXRadioButton",
+            "AXButton",
+            "AXProgressIndicator",
+            "AXIncrementor",
+            "AXScrollBar",
+            "AXColorWell",
+            "AXDisclosureTriangle",
+            "AXValueIndicator",
+            "AXPopUpButton",
+        ] {
+            assert!(!is_text_capable_role(role), "{role} carries no readable text");
+            assert!(is_control_role(role), "{role} is denied by the shared control list");
+            let settable = meta(role, None, false, true);
+            assert!(!node_is_terminal(&settable), "{role}: settable alone never terminates");
+            let editable = meta(role, None, true, false);
+            assert!(!node_is_terminal(&editable), "{role}: editable alone never terminates");
+        }
+        // Text-capable roles keep their signals, including readonly text.
+        for role in ["AXTextArea", "AXTextField", "AXComboBox", "AXGroup", "AXWebArea", "AXStaticText"] {
+            assert!(is_text_capable_role(role), "{role} stays text-capable");
+        }
+        assert!(node_is_terminal(&meta("AXTextArea", None, false, false)));
+        assert!(node_is_terminal(&meta("AXGroup", None, true, false)));
+        assert!(node_is_terminal(&meta("AXWebArea", None, false, true)));
+        // The live reader guards through the same generic callback the
+        // tests drive here: controls record zero reads, before any text
+        // or geometry probe could run.
+        let source = include_str!("macos.rs");
+        let reader = fn_source(source, "unsafe fn read_element");
+        assert!(reader.contains("read_if_text"), "read_element guards through the shared callback");
+        assert!(reader.contains("node_is_terminal"), "read_element shares the terminal decision");
+        let gate = reader.find("read_if_text").expect("role gate exists");
+        let frame = reader.find("frame_of").expect("geometry read exists");
+        let text = reader.find("read_text").expect("text read exists");
+        assert!(gate < frame && gate < text, "controls are ignored before any text/geometry read");
+        let text_reads = std::cell::Cell::new(0usize);
+        let probe = |role: &str, subrole: Option<&str>| {
+            read_if_text(role, subrole, || {
+                text_reads.set(text_reads.get() + 1);
+            })
+        };
+        for role in ["AXSlider", "AXIncrementor", "AXScrollBar", "AXColorWell", "AXDisclosureTriangle", "AXValueIndicator", "AXPopUpButton"] {
+            assert!(probe(role, None).is_none(), "{role} records no read");
+        }
+        assert!(probe("AXSlider", None).is_none());
+        assert!(probe("AXTextField", Some("AXSecureTextField")).is_none());
+        assert!(probe(&fixture_tree("slider").meta.role.clone(), None).is_none(), "slider fixture records zero reads");
+        assert_eq!(text_reads.get(), 0, "controls and secure nodes record zero reads");
+        assert!(probe("AXTextArea", None).is_some());
+        assert_eq!(text_reads.get(), 1, "plain text still reads");
+    }
+
+    #[test]
+    fn plain_root_keeps_text_and_falls_back_only_when_unreadable() {
+        // The live focus path and these fakes run the same generic
+        // function. A tiny stand-in verdict keeps the decision logic
+        // testable without Accessibility: unreadable roots fall back to
+        // the child string, nothing verdicts never do (the root may have
+        // turned secure between the metadata probe and the read), and an
+        // empty-string field counts as readable.
+        use text_geometry::read_focus_from;
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Verdict {
+            Nothing,
+            Unreadable,
+            Field(String),
+        }
+        let is_unreadable = |verdict: &Verdict| matches!(verdict, Verdict::Unreadable);
+        let reads = std::cell::Cell::new(0usize);
+        let fallbacks = std::cell::Cell::new(0usize);
+        let read = |node: &str| {
+            reads.set(reads.get() + 1);
+            match node {
+                "root-text" | "child-text" => Verdict::Field(node.to_owned()),
+                "root-empty" => Verdict::Field(String::new()),
+                "root-nothing" | "secure-child" => Verdict::Nothing,
+                _ => Verdict::Unreadable,
+            }
+        };
+        let fallback = |_: &str| {
+            fallbacks.set(fallbacks.get() + 1);
+            "child-text"
+        };
+        let run = |role: &str, node: &'static str| {
+            reads.set(0);
+            fallbacks.set(0);
+            let verdict = read_focus_from(
+                &meta(role, None, false, false),
+                node,
+                Verdict::Nothing,
+                read,
+                fallback,
+                is_unreadable,
+            );
+            (verdict, reads.get(), fallbacks.get())
+        };
+        // Every plain role keeps its whole root string with no child scan.
+        for role in ["AXTextArea", "AXTextField", "AXComboBox"] {
+            let (verdict, reads, fallbacks) = run(role, "root-text");
+            assert_eq!(verdict, Verdict::Field("root-text".to_owned()), "{role} keeps the full root string");
+            assert_eq!((reads, fallbacks), (1, 0), "{role} requests no children");
+        }
+        // An empty-string field is readable: no fallback.
+        let (verdict, reads, fallbacks) = run("AXTextArea", "root-empty");
+        assert_eq!(verdict, Verdict::Field(String::new()), "empty string is readable, not unreadable");
+        assert_eq!((reads, fallbacks), (1, 0), "empty string never falls back");
+        // An unreadable plain root falls back to the child string.
+        let (verdict, reads, fallbacks) = run("AXTextArea", "root-silent");
+        assert_eq!(verdict, Verdict::Field("child-text".to_owned()), "unreadable root reads the child string");
+        assert_eq!((reads, fallbacks), (2, 1), "root read plus one fallback child read");
+        // A secure fallback child still blocks the fallback.
+        let reads = std::cell::Cell::new(0usize);
+        let fallbacks = std::cell::Cell::new(0usize);
+        let verdict = read_focus_from(
+            &meta("AXTextArea", None, false, false),
+            "root-silent",
+            Verdict::Nothing,
+            |node: &str| {
+                reads.set(reads.get() + 1);
+                match node {
+                    "secure-child" => Verdict::Nothing,
+                    _ => Verdict::Unreadable,
+                }
+            },
+            |_: &str| {
+                fallbacks.set(fallbacks.get() + 1);
+                "secure-child"
+            },
+            is_unreadable,
+        );
+        assert_eq!(verdict, Verdict::Nothing, "secure child blocks the fallback");
+        assert_eq!((reads.get(), fallbacks.get()), (2, 1), "fallback runs once, then denies");
+        // A nothing verdict (root turned secure mid-read) is preserved.
+        let (verdict, reads, fallbacks) = run("AXTextArea", "root-nothing");
+        assert_eq!(verdict, Verdict::Nothing, "nothing never falls back");
+        assert_eq!((reads, fallbacks), (1, 0), "nothing requests no children");
+        // A focused control denies before either closure runs: even a
+        // child carrying a string is never reached, because the fallback
+        // itself never starts. Ordinary undecided wrappers still fall back.
+        for role in [
+            "AXSlider",
+            "AXStepper",
+            "AXCheckBox",
+            "AXRadioButton",
+            "AXButton",
+            "AXProgressIndicator",
+            "AXIncrementor",
+            "AXScrollBar",
+            "AXColorWell",
+            "AXDisclosureTriangle",
+            "AXValueIndicator",
+            "AXPopUpButton",
+        ] {
+            let reads = std::cell::Cell::new(0usize);
+            let fallbacks = std::cell::Cell::new(0usize);
+            let verdict = read_focus_from(
+                &meta(role, None, false, true),
+                "root",
+                Verdict::Nothing,
+                |_: &str| {
+                    reads.set(reads.get() + 1);
+                    Verdict::Field("root".to_owned())
+                },
+                |_: &str| {
+                    fallbacks.set(fallbacks.get() + 1);
+                    "child-text"
+                },
+                is_unreadable,
+            );
+            assert_eq!(verdict, Verdict::Nothing, "{role} denies before any read");
+            assert_eq!((reads.get(), fallbacks.get()), (0, 0), "{role} records zero root and zero child reads");
+        }
+        for role in ["AXWindow", "AXGroup"] {
+            let fallbacks = std::cell::Cell::new(0usize);
+            let verdict = read_focus_from(
+                &meta(role, None, false, false),
+                "root",
+                Verdict::Nothing,
+                |node: &str| Verdict::Field(node.to_owned()),
+                |_: &str| {
+                    fallbacks.set(fallbacks.get() + 1);
+                    "child-text"
+                },
+                is_unreadable,
+            );
+            assert_eq!(verdict, Verdict::Field("child-text".to_owned()), "{role} wrapper still falls back");
+            assert_eq!(fallbacks.get(), 1, "{role} wrapper searches below");
+        }
+        // A secure root answers nothing before any read runs.
+        let reads = std::cell::Cell::new(0usize);
+        let verdict = read_focus_from(
+            &meta("AXTextField", Some("AXSecureTextField"), false, false),
+            "root-text",
+            Verdict::Nothing,
+            |_: &str| {
+                reads.set(reads.get() + 1);
+                Verdict::Field("root-text".to_owned())
+            },
+            |node: &str| node,
+            is_unreadable,
+        );
+        assert_eq!(verdict, Verdict::Nothing, "secure root denies");
+        assert_eq!(reads.get(), 0, "secure denies before any read");
+        // A rich terminal root is read itself and never scans a huge
+        // subtree, readable or not.
+        for m in [meta("AXGroup", None, true, false), meta("AXWebArea", None, false, true)] {
+            let fallbacks = std::cell::Cell::new(0usize);
+            let verdict = read_focus_from(
+                &m,
+                "root-silent",
+                Verdict::Nothing,
+                |_: &str| Verdict::Unreadable,
+                |_: &str| {
+                    fallbacks.set(fallbacks.get() + 1);
+                    "child-text"
+                },
+                is_unreadable,
+            );
+            assert_eq!(verdict, Verdict::Unreadable, "rich root returns its own verdict");
+            assert_eq!(fallbacks.get(), 0, "rich root never scans a huge subtree");
+        }
+        // An undecided wrapper always searches below and never reads itself.
+        let reads = std::cell::Cell::new(0usize);
+        let verdict = read_focus_from(
+            &meta("AXWindow", None, false, false),
+            "root-text",
+            Verdict::Nothing,
+            |node: &str| {
+                reads.set(reads.get() + 1);
+                Verdict::Field(node.to_owned())
+            },
+            |_: &str| "child-text",
+            is_unreadable,
+        );
+        assert_eq!(verdict, Verdict::Field("child-text".to_owned()), "wrapper searches below");
+        assert_eq!(reads.get(), 1, "wrapper reads the fallback target once");
+        // Live wiring: the native reader runs this same shared generic.
+        let source = include_str!("macos.rs");
+        let focus = fn_source(source, "pub fn read_focus()");
+        assert!(focus.contains("read_focus_from"), "native read_focus runs the shared generic");
+        assert!(focus.contains("text_subtree"), "the fallback searches children");
+        assert!(focus.contains("Unreadable"), "only unreadable verdicts fall back");
+    }
+
+    #[test]
+    fn depth_alone_cannot_deny_an_editable_root() {
+        // Slack/Chrome shapes with only the final deep branch and none of
+        // the 70 wide leaves: depth beyond the limit must not deny a root
+        // that is terminal on its own metadata.
+        for name in ["slack", "chrome"] {
+            let mut tree = fixture_tree(name);
+            let deep = tree.children.pop().expect("the deep branch is last");
+            tree.children = vec![deep];
+            let (secure, requests) = classify_fixture(&tree);
+            assert!(!secure, "{name}: depth below a terminal root never denies");
+            assert_eq!(requests, 0, "{name}: a terminal root never requests children");
+        }
+    }
+
+    #[test]
+    fn a_terminal_branch_never_hides_a_secure_sibling() {
+        // A wrapper holding a huge editable child next to a password field
+        // must still deny: every descendant branch is scanned within the
+        // bounds, so the secure sibling denies (and the huge branch fails
+        // closed on truncation).
+        let mixed = FixtureNode {
+            meta: meta("AXWindow", None, false, false),
+            children: vec![
+                FixtureNode { meta: meta("AXGroup", None, true, false), children: huge_subtree() },
+                fixture_tree("password"),
+            ],
+        };
+        let (secure, _) = classify_fixture(&mixed);
+        assert!(secure, "a secure sibling denies even next to a terminal branch");
+    }
+
+    #[test]
+    fn the_root_decision_matches_all_fixtures() {
+        // Every recorded fixture root (including the secure one) is decided
+        // from its own metadata; an ordinary wrapper is not.
+        for name in ["mail", "notes", "slack", "chrome", "password"] {
+            assert!(root_is_self(&fixture_tree(name).meta), "{name}: the root decides itself");
+        }
+        let wrapper =
+            FixtureNode { meta: meta("AXWindow", None, false, false), children: vec![leaf()] };
+        assert!(!root_is_self(&wrapper.meta), "an ordinary wrapper is searched below");
     }
 
     #[test]

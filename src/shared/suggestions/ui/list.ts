@@ -40,7 +40,14 @@ export type ListModel = {
 
 export type ListHandlers = {
   onTab?: (tab: string) => void;
-  renderRow?: (row: ListRow, host: Element) => void;
+  renderRow?: (row: ListRow, host: Element, selected?: boolean) => void;
+  /** Desktop opt-in: rows become selectable controls. The selected row
+   * renders through `renderExpanded` (diff with its own Accept and Dismiss)
+   * while the rest keep their compact excerpt. Without these handlers every
+   * row renders through `renderRow` exactly as before. */
+  onSelect?: (id: string) => void;
+  renderExpanded?: (row: ListRow, host: Element) => void;
+  selectedId?: string | null;
 };
 
 /** Per-tab counts for the rows the full list shows. */
@@ -55,6 +62,20 @@ function el(tag: string, className?: string, text?: string): Element {
   if (className) node.setAttribute("class", className);
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+/** Keeps the expanded row across model updates: the same id stays selected
+ * when still visible; otherwise the nearest kept visible index is selected,
+ * so one row stays actionable after a dismiss, a tab switch or an update. */
+export function listSelectedFor(
+  rows: readonly ListRow[],
+  previousId: string | null,
+  previousIndex: number,
+): string | null {
+  if (!rows.length) return null;
+  if (previousId !== null && rows.some((row) => row.id === previousId)) return previousId;
+  const at = Math.max(0, Math.min(previousIndex, rows.length - 1));
+  return rows[at].id;
 }
 
 /** Renders the tab bar and the rows of the active tab into `root`. Row
@@ -81,13 +102,32 @@ export function renderList(root: Element, model: ListModel, handlers: ListHandle
     const list = el("div", "list");
     list.setAttribute("role", "list");
     list.setAttribute("aria-label", `${LIST_TAB_LABELS[model.tab as ListTab] ?? model.tab} suggestions`);
-    for (const row of visible) {
+    for (const [index, row] of visible.entries()) {
       const slot = el("div", undefined);
       slot.setAttribute("role", "listitem");
       slot.setAttribute("data-id", row.id);
-      handlers.renderRow?.(row, slot);
+      if (typeof handlers.onSelect === "function") {
+        // Grammarly-style expansion: every row is a keyboard control; the
+        // selected one opens its diff with Accept and Dismiss below it.
+        const selectable = el("button", "sl-select");
+        selectable.setAttribute("type", "button");
+        selectable.setAttribute("aria-expanded", String(handlers.selectedId === row.id));
+        selectable.setAttribute("aria-label", `Review suggestion ${index + 1} of ${visible.length}`);
+        selectable.setAttribute("data-focus", `select:${row.id}`);
+        selectable.addEventListener("click", () => handlers.onSelect?.(row.id));
+        handlers.renderRow?.(row, selectable, handlers.selectedId === row.id);
+        slot.append(selectable);
+        if (handlers.selectedId === row.id && typeof handlers.renderExpanded === "function") {
+          const expanded = el("div", "sl-expanded");
+          handlers.renderExpanded(row, expanded);
+          slot.append(expanded);
+        }
+      } else {
+        handlers.renderRow?.(row, slot, false);
+      }
       const line = slot.firstElementChild;
-      if (line) list.append(line);
+      if (typeof handlers.onSelect === "function") list.append(slot);
+      else if (line) list.append(line);
       else list.append(slot);
     }
     body.append(list);
