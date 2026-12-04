@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { accountLines, checksLine, highlightLine } from "../extension/lib/status.mjs";
+import { accountLines, checksLine, extensionSwitchLine, highlightLine } from "../extension/lib/status.mjs";
 import { DEFAULT_SETTINGS, MAX_OFF_SITES, displaySite, pageChecks, readSettings } from "../extension/lib/settings.mjs";
 import { describe, expect, it } from "vitest";
 
@@ -88,6 +88,7 @@ function createMainHarness() {
   const replies: Deferred<PageAnswer>[] = [];
   const enabled: boolean[] = [];
   let stopCount = 0;
+  let ownershipStopCount = 0;
   const listeners: {
     onChanged?: (changes: Record<string, unknown>, area: string) => void;
     onMessage?: (message: { type: string }, sender: { id: string }, sendResponse: (value: unknown) => void) => boolean;
@@ -97,6 +98,7 @@ function createMainHarness() {
       id: "test-extension",
       onMessage: { addListener(listener: NonNullable<typeof listeners.onMessage>) { listeners.onMessage = listener; } },
       sendMessage(message: { type: string }) {
+        if (!extension.runtime.id) return Promise.reject(new Error("extension context is gone"));
         if (message.type !== "page") return Promise.resolve({ ok: true });
         const reply = deferred<PageAnswer>();
         replies.push(reply);
@@ -110,6 +112,7 @@ function createMainHarness() {
     location: { hostname: "site.invalid", origin: "https://site.invalid" },
     glossUi: { showToast() {} },
     glossHighlight: { stop() { stopCount++; }, state: () => ({ on: false }) },
+    glossBrowserOwnership: { start() {}, stop() { ownershipStopCount++; } },
     glossWritingChecks: {
       setEnabled(value: boolean) { enabled.push(value); },
       unsupportedEditorOnPage: () => null,
@@ -119,6 +122,8 @@ function createMainHarness() {
     replies,
     enabled,
     get stopCount() { return stopCount; },
+    get ownershipStopCount() { return ownershipStopCount; },
+    orphan() { extension.runtime.id = ""; },
     storageChanged(changes: Record<string, unknown>, area: string) {
       listeners.onChanged?.(changes, area);
     },
@@ -177,6 +182,7 @@ function createPopupHarness(
   for (const id of [
     "controls-section", "site-buttons", "checks-status", "highlight", "highlight-status",
     "account", "account-note", "open-app-row", "settings", "open-app",
+    "browser-checks", "browser-checks-status",
   ]) elements.set(id, new PopupElement());
   const createdButtons: PopupButton[] = [];
   let currentChecks = { on: !initiallyOff, offHere: initiallyOff, pausedHere: false, globalOff: false, isApp: false };
@@ -234,6 +240,7 @@ function createPopupHarness(
     readSettings,
     accountLines,
     checksLine,
+    extensionSwitchLine,
     highlightLine,
     brandFragment: (value: unknown) => value,
   };
@@ -325,6 +332,21 @@ describe("extension lifecycle boundaries", () => {
     await turn();
     expect(main.enabled.at(-1)).toBe(false);
     expect(main.stopCount).toBe(0);
+  });
+
+  it("stops ownership immediately when a send finds the extension orphaned", async () => {
+    const main = createMainHarness();
+    main.replies[0].resolve({ ok: true, checks: onChecks });
+    await turn();
+    expect(main.enabled.at(-1)).toBe(true);
+
+    main.orphan();
+    main.storageChanged({ checksOffSites: { newValue: [] } }, "local");
+    await turn();
+
+    expect(main.enabled.at(-1)).toBe(false);
+    expect(main.stopCount).toBeGreaterThanOrEqual(1);
+    expect(main.ownershipStopCount).toBe(1);
   });
 
   it("stops Highlight immediately when the configured server origin changes", async () => {

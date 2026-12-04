@@ -48,6 +48,7 @@
         "content/geometry.js",
         "content/panel.js",
         "content/writing-controller.js",
+        "content/browser-ownership.js",
         "content/main.js"
       ],
       "run_at": "document_idle"

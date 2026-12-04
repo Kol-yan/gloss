@@ -122,6 +122,7 @@ describe("extension store package", () => {
     expect(files).toContain("background.js");
     expect(files).toContain("content/main.js");
     expect(files).toContain("content/field-policy.js");
+    expect(files).toContain("content/browser-ownership.js");
     expect(files).toContain("options.html");
     expect(files).toContain("icons/icon-128.png");
     expect(files).toContain("lib/extension-api.js");

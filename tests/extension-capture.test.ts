@@ -129,6 +129,8 @@ describe("extension manifest", () => {
     expect(script.all_frames).toBe(true);
     expect(script.js[0]).toBe("lib/extension-api.js");
     expect(script.js[1]).toBe("content/words.js");
+    expect(script.js).toContain("content/browser-ownership.js");
+    expect(script.js.indexOf("content/browser-ownership.js")).toBeLessThan(script.js.indexOf("content/main.js"));
     expect(script.js.at(-1)).toBe("content/main.js");
     for (const file of [...script.js, ...(script.css ?? [])]) expect(() => readFileSync(`extension/${file}`)).not.toThrow();
   });

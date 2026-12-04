@@ -25,6 +25,7 @@
       if (!ext.runtime?.id) {
         checks.setEnabled(false);
         highlight.stop();
+        globalThis.glossBrowserOwnership?.stop?.();
       }
       return { ok: false, error: "unavailable" };
     }
@@ -91,5 +92,9 @@
     void refreshChecks();
   });
 
+  // The ownership marker follows the browser-wide switch only. It stays set
+  // while this site is off or paused, so the Mac app does not enter fields the
+  // extension's browser owns.
+  void globalThis.glossBrowserOwnership?.start?.();
   void refreshChecks();
 })();

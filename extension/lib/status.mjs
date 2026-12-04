@@ -63,9 +63,17 @@ export function highlightLine(state) {
 export function checksLine(checks, editor = null) {
   if (!checks) return "";
   if (checks.isApp) return "The gloss editor checks your writing itself.";
-  if (checks.globalOff) return "Writing checks are off on all sites. Turn them on in Settings.";
+  if (checks.globalOff) return "Writing checks are off in this browser.";
   if (checks.offHere) return "gloss does not check text fields on this site.";
   if (checks.pausedHere) return "Checks are paused on this site for a while. They turn back on by themselves.";
   if (["Ace", "Monaco", "CodeMirror"].includes(editor)) return "This kind of editor is not supported yet";
   return "Text fields are checked after you pause typing.";
+}
+
+// The extension toolbar's browser-wide switch. It decides which product owns
+// text fields in this browser: the extension while on, the Mac app while off.
+export function extensionSwitchLine(enabled) {
+  return enabled
+    ? "The extension checks supported text fields. The Mac app steps aside there."
+    : "Extension checks are off in this browser. gloss for Mac can check text if it is running.";
 }

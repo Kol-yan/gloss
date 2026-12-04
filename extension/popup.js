@@ -1,10 +1,12 @@
 import { MAX_OFF_SITES, displaySite } from "./lib/settings.mjs";
-import { accountLines, checksLine, highlightLine } from "./lib/status.mjs";
+import { accountLines, checksLine, extensionSwitchLine, highlightLine } from "./lib/status.mjs";
 import { brandFragment } from "./lib/brand.mjs";
 import { extensionApi } from "./lib/extension-api.mjs";
 
 const ext = extensionApi.api;
 const $ = (id) => document.getElementById(id);
+const browserChecks = $("browser-checks");
+const browserChecksStatus = $("browser-checks-status");
 
 let tab = null;
 let page = null;
@@ -64,7 +66,21 @@ async function refreshSite() {
   showChecks(page?.checks ?? null);
 }
 
+function withBrowserSwitch(checks) {
+  if (!checks) return checks;
+  // The content script applies storage changes asynchronously. Recompute the
+  // browser-wide part from the switch we just confirmed, then derive `on` from
+  // the page flags. This covers both stale on -> off and stale globalOff -> on.
+  const globalOff = browserChecks.checked !== true;
+  return {
+    ...checks,
+    globalOff,
+    on: !globalOff && !checks.offHere && !checks.pausedHere && !checks.isApp,
+  };
+}
+
 function showChecks(checks) {
+  checks = withBrowserSwitch(checks);
   $("controls-section").hidden = !page?.ok;
   const host = page?.host ?? null;
   const site = displaySite(host);
@@ -94,6 +110,26 @@ function showChecks(checks) {
   }
 }
 
+function showBrowserChecks(enabled) {
+  browserChecks.checked = enabled;
+  browserChecksStatus.textContent = extensionSwitchLine(enabled);
+}
+
+// The browser-wide switch belongs to the browser profile, not to the page, so
+// it stays available even when the current tab cannot run the content script.
+async function loadBrowserChecks() {
+  browserChecks.disabled = true;
+  let enabled = true;
+  try {
+    const stored = await ext.storage.local.get({ checksEnabled: true });
+    enabled = stored?.checksEnabled !== false;
+  } catch {
+    enabled = true;
+  }
+  showBrowserChecks(enabled);
+  browserChecks.disabled = false;
+}
+
 // There is no sign-in screen anywhere: a browser without a gloss session gets
 // one from the site itself, so the popup offers a single way forward.
 async function loadAccount() {
@@ -112,6 +148,7 @@ async function loadAccount() {
 }
 
 async function init() {
+  await loadBrowserChecks();
   void loadAccount();
   try {
     [tab] = await ext.tabs.query({ active: true, currentWindow: true });
@@ -130,6 +167,28 @@ async function init() {
   showHighlight(page.highlight);
   showChecks(page.checks);
 }
+
+browserChecks.addEventListener("change", async () => {
+  const on = browserChecks.checked;
+  const previous = !on;
+  browserChecks.disabled = true;
+  try {
+    const answer = await send({ type: "settings.write", patch: { checksEnabled: on } });
+    if (!answer?.ok) {
+      browserChecks.checked = previous;
+      browserChecksStatus.textContent = "The setting could not be saved. Please try again.";
+      return;
+    }
+    showBrowserChecks(on);
+    if (page?.checks) showChecks(page.checks);
+    await refreshSite();
+  } catch {
+    browserChecks.checked = previous;
+    browserChecksStatus.textContent = "The setting could not be saved. Please try again.";
+  } finally {
+    browserChecks.disabled = false;
+  }
+});
 
 $("highlight").addEventListener("change", async () => {
   const on = $("highlight").checked;

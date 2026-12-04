@@ -738,12 +738,12 @@ describe("extension toasts and status lines", () => {
     expect(highlightLine({ on: true, matches: 4, words: 3 })).toBe("4 words from My words are marked on this page.");
     expect(highlightLine({ on: true, matches: 0, words: 0 })).toContain("My words is empty");
     expect(highlightLine({ on: false, error: "unsupported" })).toContain("cannot highlight");
-    expect(checksLine({ on: false, offHere: false, globalOff: true, isApp: false })).toContain("off on all sites");
+    expect(checksLine({ on: false, offHere: false, globalOff: true, isApp: false })).toContain("off in this browser");
     expect(checksLine(null)).toBe("");
     expect(checksLine({ on: false, offHere: true, globalOff: false, isApp: false }, "Monaco"))
       .toBe("gloss does not check text fields on this site.");
     expect(checksLine({ on: false, offHere: false, globalOff: true, isApp: false }, "CodeMirror"))
-      .toBe("Writing checks are off on all sites. Turn them on in Settings.");
+      .toBe("Writing checks are off in this browser.");
     for (const editor of ["Ace", "Monaco", "CodeMirror"]) {
       expect(checksLine({ on: true, offHere: false, globalOff: false, isApp: false }, editor))
         .toBe("This kind of editor is not supported yet");
