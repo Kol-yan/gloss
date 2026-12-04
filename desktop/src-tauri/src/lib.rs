@@ -14,6 +14,7 @@ mod dictation_state;
 mod engine;
 mod island;
 mod learning_journal;
+mod logging;
 mod platform;
 mod provider_keys;
 mod push_to_talk;
@@ -444,6 +445,8 @@ fn url_decode(value: &str) -> Option<String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before anything starts a thread: a panic must reach the log.
+    logging::install_panic_hook();
     let app = tauri::Builder::default()
         // Must come first: a second launch only opens the settings window.
         // A second launch (also how Windows and Linux pass a `gloss://` link)
@@ -454,7 +457,7 @@ pub fn run() {
                 None => windows::show_settings(app),
             }
         }))
-        .plugin(tauri_plugin_log::Builder::new().level(log::LevelFilter::Info).build())
+        .plugin(logging::plugin_builder().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(shortcuts::handle).build())
         .setup(|app| {

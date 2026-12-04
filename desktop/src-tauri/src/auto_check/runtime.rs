@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::api::{Suggestion, SuggestionCategory};
+use crate::logging::{guarded, guarded_step};
 use crate::platform::observer::{self, Notice};
 use crate::platform::text_geometry::{self as geometry, AppIdentity, Focus};
 use crate::platform::{self, TextField, events, overlay};
@@ -307,6 +308,73 @@ pub fn start(app: &AppHandle) {
     log::info!("[gloss] as-you-type: watching the frontmost text field");
 }
 
+/// Sends the queued sentences to the model one at a time and caches each
+/// answer. Runs on its own thread, wrapped in `guarded` by the caller.
+fn run_model_queue(app: &AppHandle, token: u64, generation: u64, raw: &str, slices: &[String]) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    // How many sentences actually left. On a text change the queue
+    // stops, and the unsent tail is released so it is not stuck
+    // "in flight" forever; a sentence already sent is never repeated.
+    let mut sent = 0usize;
+    for slice in slices {
+        // Recheck the live writing guard before every dispatch: the
+        // extension marker can appear after this queue was built.
+        let current = lock(&MODEL).generation() == generation
+            && state.settings().check_as_you_type
+            && state.platform.writing_access_allowed()
+            && with_watcher(|watcher| {
+                watcher.field.as_ref().is_some_and(|field| field.token == token && field.value == raw)
+            });
+        if !current {
+            break;
+        }
+        sent += 1;
+        let normalized = crate::text::normalize(slice);
+        let answer = match tauri::async_runtime::block_on(
+            crate::check::proofread_with_recovery(&state, &normalized),
+        ) {
+            Ok(response) => ai_schedule::CachedAnswer::Ready(response.suggestions.into_iter().map(|suggestion| {
+                ai_schedule::CachedHunk {
+                    start: suggestion.start,
+                    end: suggestion.end,
+                    original: suggestion.original,
+                    replacement: suggestion.replacement,
+                    reason: suggestion.reason,
+                    category: format!("{:?}", suggestion.category).to_lowercase(),
+                    meaning_change: suggestion.meaning_change,
+                }
+            }).collect()),
+            Err(_) => {
+                log::info!("[gloss] as-you-type: model proofread unavailable");
+                ai_schedule::CachedAnswer::Unavailable
+            }
+        };
+        // A context change between the response and this write
+        // cannot restore answers from the previous settings.
+        // A surface that became extension-owned meanwhile drops the
+        // answer instead of caching it.
+        if !state.platform.writing_access_allowed() || !lock(&MODEL).finish(generation, slice, answer) {
+            return;
+        }
+        send(Event::ModelAnswer { token, generation });
+    }
+    let fresh = {
+        let mut model = lock(&MODEL);
+        if model.generation() != generation {
+            false
+        } else {
+            // Release the sentences this run never sent.
+            model.mark_landed(&slices[sent..]);
+            true
+        }
+    };
+    if fresh {
+        // Includes empty/error outcomes and text edited elsewhere:
+        // the reader rebases only exact cached sentence matches.
+        send(Event::ModelAnswer { token, generation });
+    }
+}
+
 fn stop_reader(app: &AppHandle) {
     if let Some(sender) = lock(&SENDER).take() {
         let _ = sender.send(Event::Stop);
@@ -531,14 +599,27 @@ impl Reader {
             // Timeout-only turns reset too, so the retry path never reuses an
             // old verdict. Nested platform read/show guards stay independent.
             self.verdict.reset();
+            // A panic while handling one event costs that event only: the
+            // hook has already logged where, and the reader clears its state
+            // and re-reads the frontmost field on the privacy recheck timer.
             match event {
                 Some(Event::Stop) => break,
-                Some(event) => self.handle(event),
+                Some(event) => {
+                    guarded_step(&mut self, "as-you-type: event", |reader| reader.handle(event), Reader::recover);
+                }
                 None => {}
             }
-            self.run_due(Instant::now());
+            guarded_step(&mut self, "as-you-type: timers", |reader| reader.run_due(Instant::now()), Reader::recover);
         }
         self.shutdown();
+    }
+
+    /// After a panic the reader state may be half updated: drop all of it and
+    /// let the recheck timer read the frontmost field again from scratch.
+    fn recover(&mut self) {
+        // Armed first, so the reader resumes even if the clearing panics too.
+        self.privacy_retry.blocked(Instant::now());
+        self.security_clear();
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -1586,70 +1667,16 @@ impl Reader {
         let slices: Vec<String> = sentences.iter().map(|sentence| sentence.text.clone()).collect();
         let generation = lock(&MODEL).generation();
         let app = self.app.clone();
-        std::thread::spawn(move || {
-            let Some(state) = app.try_state::<AppState>() else { return };
-            // How many sentences actually left. On a text change the queue
-            // stops, and the unsent tail is released so it is not stuck
-            // "in flight" forever; a sentence already sent is never repeated.
-            let mut sent = 0usize;
-            for slice in &slices {
-                // Recheck the live writing guard before every dispatch: the
-                // extension marker can appear after this queue was built.
-                let current = lock(&MODEL).generation() == generation
-                    && state.settings().check_as_you_type
-                    && state.platform.writing_access_allowed()
-                    && with_watcher(|watcher| {
-                        watcher.field.as_ref().is_some_and(|field| field.token == token && field.value == raw)
-                    });
-                if !current {
-                    break;
-                }
-                sent += 1;
-                let normalized = crate::text::normalize(slice);
-                let answer = match tauri::async_runtime::block_on(
-                    crate::check::proofread_with_recovery(&state, &normalized),
-                ) {
-                    Ok(response) => ai_schedule::CachedAnswer::Ready(response.suggestions.into_iter().map(|suggestion| {
-                        ai_schedule::CachedHunk {
-                            start: suggestion.start,
-                            end: suggestion.end,
-                            original: suggestion.original,
-                            replacement: suggestion.replacement,
-                            reason: suggestion.reason,
-                            category: format!("{:?}", suggestion.category).to_lowercase(),
-                            meaning_change: suggestion.meaning_change,
-                        }
-                    }).collect()),
-                    Err(_) => {
-                        log::info!("[gloss] as-you-type: model proofread unavailable");
-                        ai_schedule::CachedAnswer::Unavailable
-                    }
-                };
-                // A context change between the response and this write
-                // cannot restore answers from the previous settings.
-                // A surface that became extension-owned meanwhile drops the
-                // answer instead of caching it.
-                if !state.platform.writing_access_allowed() || !lock(&MODEL).finish(generation, slice, answer) {
-                    return;
-                }
-                send(Event::ModelAnswer { token, generation });
-            }
-            let fresh = {
-                let mut model = lock(&MODEL);
-                if model.generation() != generation {
-                    false
-                } else {
-                    // Release the sentences this run never sent.
-                    model.mark_landed(&slices[sent..]);
-                    true
-                }
-            };
-            if fresh {
-                // Includes empty/error outcomes and text edited elsewhere:
-                // the reader rebases only exact cached sentence matches.
-                send(Event::ModelAnswer { token, generation });
+        let spawned = std::thread::Builder::new().name("gloss-model-check".into()).spawn(move || {
+            // A panic ends this run only; the in-flight sentences are released
+            // by dropping the generation, so the next pause sends them again.
+            if guarded("as-you-type: model check", move || run_model_queue(&app, token, generation, &raw, &slices)).is_none() {
+                lock(&MODEL).invalidate();
             }
         });
+        if spawned.is_err() {
+            log::warn!("[gloss] as-you-type: the model check could not start");
+        }
     }
 
     /// Every surface reads the same cached sentence results. A response for

@@ -64,5 +64,7 @@ tauri = { version = "2.12", default-features = false, features = ["test"] }
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+# Unwind, so a panic on a background thread is caught where the work is
+# guarded (see src/logging.rs) instead of quitting the app.
+panic = "unwind"
 strip = true
