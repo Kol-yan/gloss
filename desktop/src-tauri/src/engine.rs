@@ -1453,7 +1453,7 @@ mod production_path_tests {
         let mut credential = key_json["storedKey"].clone();
         assert!(
             credential.is_object(),
-            "embedded local mode returns storedKey metadata: {}",
+            "embedded local mode returns storedKey metadata (a standalone bundle built before the Keychain change answers only {{\"ok\":true}}: rebuild it with `npm run build`): {}",
             serde_json::to_string(&key_json).unwrap_or_default()
         );
         credential
