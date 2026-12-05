@@ -56,7 +56,10 @@ enum Event {
         token: u64,
         /// Cache generation captured before the request left.
         generation: u64,
+        provider_status: ProviderStatus,
     },
+    /// A proofread route learned or enforced the shared provider pause.
+    ProviderPauseChanged,
     /// The pointer moved (AppKit screen points, origin bottom-left).
     MouseMoved { x: f64, y: f64 },
     /// Position-only press signals (no key text): a mouse down or a key
@@ -74,6 +77,12 @@ enum Event {
     #[cfg(debug_assertions)]
     Simulate(String),
     Stop,
+}
+
+enum ProviderStatus {
+    Unchanged,
+    Paused { until_ms: u64, deadline: Instant },
+    Resumed,
 }
 
 impl Event {
@@ -205,7 +214,22 @@ fn card_json(
     group: Option<&SentenceGroup>,
     checking: bool,
 ) -> String {
-    serde_json::json!({ "token": token, "suggestion": suggestion_json(suggestions, suggestion, group, checking) })
+    card_json_with_pause(suggestions, suggestion, token, group, checking, None)
+}
+
+fn card_json_with_pause(
+    suggestions: &[Suggestion],
+    suggestion: &Suggestion,
+    token: u64,
+    group: Option<&SentenceGroup>,
+    checking: bool,
+    provider_pause_until_ms: Option<u64>,
+) -> String {
+    serde_json::json!({
+        "token": token,
+        "suggestion": suggestion_json(suggestions, suggestion, group, checking),
+        "providerPauseUntil": provider_pause_until_ms,
+    })
         .to_string()
 }
 
@@ -226,6 +250,18 @@ fn compact_json(
     token: u64,
     failed: Option<&str>,
     model_pending: bool,
+) -> String {
+    compact_json_with_pause(suggestions, groups, index, token, failed, model_pending, None)
+}
+
+fn compact_json_with_pause(
+    suggestions: &[Suggestion],
+    groups: &[SentenceGroup],
+    index: usize,
+    token: u64,
+    failed: Option<&str>,
+    model_pending: bool,
+    provider_pause_until_ms: Option<u64>,
 ) -> String {
     let items: Vec<serde_json::Value> = groups
         .iter()
@@ -257,6 +293,7 @@ fn compact_json(
         "index": index,
         "total": items.len(),
         "counts": { "checks": checks, "ai": ai, "learning": 0 },
+        "providerPauseUntil": provider_pause_until_ms,
     });
     if let Some(failed) = failed {
         model["failed"] = serde_json::Value::String(failed.to_owned());
@@ -354,71 +391,200 @@ pub fn start(app: &AppHandle) {
     log::info!("[gloss] as-you-type: watching the frontmost text field");
 }
 
-/// Sends the queued sentences to the model one at a time and caches each
-/// answer. Runs on its own thread, wrapped in `guarded` by the caller.
-fn run_model_queue(app: &AppHandle, token: u64, generation: u64, raw: &str, slices: &[String]) {
+/// Builds one bounded request for the changed sentences and caches each
+/// sentence's part of the answer. Runs on its own thread, wrapped in
+/// `guarded` by the caller.
+fn run_model_queue(app: &AppHandle, token: u64, generation: u64, raw: &str, queued: &[ai_schedule::Sentence]) {
+    let slices: Vec<String> = queued.iter().map(|sentence| sentence.text.clone()).collect();
     let Some(state) = app.try_state::<AppState>() else { return };
-    // How many sentences actually left. On a text change the queue
-    // stops, and the unsent tail is released so it is not stuck
-    // "in flight" forever; a sentence already sent is never repeated.
-    let mut sent = 0usize;
-    for slice in slices {
-        // Recheck the live writing guard before every dispatch: the
-        // extension marker can appear after this queue was built.
-        let current = lock(&MODEL).generation() == generation
-            && state.settings().check_as_you_type
-            && state.platform.writing_access_allowed()
-            && with_watcher(|watcher| {
-                watcher.field.as_ref().is_some_and(|field| field.token == token && field.value == raw)
-            });
-        if !current {
-            break;
-        }
-        sent += 1;
-        let normalized = crate::text::normalize(slice);
-        let answer = match tauri::async_runtime::block_on(
-            crate::check::proofread_with_recovery(&state, &normalized),
-        ) {
-            Ok(response) => ai_schedule::CachedAnswer::Ready(response.suggestions.into_iter().map(|suggestion| {
-                ai_schedule::CachedHunk {
-                    start: suggestion.start,
-                    end: suggestion.end,
-                    original: suggestion.original,
-                    replacement: suggestion.replacement,
-                    reason: suggestion.reason,
-                    category: format!("{:?}", suggestion.category).to_lowercase(),
-                    meaning_change: suggestion.meaning_change,
-                }
-            }).collect()),
-            Err(_) => {
-                log::info!("[gloss] as-you-type: model proofread unavailable");
-                ai_schedule::CachedAnswer::Unavailable
-            }
-        };
-        // A context change between the response and this write
-        // cannot restore answers from the previous settings.
-        // A surface that became extension-owned meanwhile drops the
-        // answer instead of caching it.
-        if !state.platform.writing_access_allowed() || !lock(&MODEL).finish(generation, slice, answer) {
-            return;
-        }
-        send(Event::ModelAnswer { token, generation });
+    // Recheck the live writing guard immediately before dispatch: the
+    // extension marker can appear after this queue was built.
+    let current = lock(&MODEL).generation() == generation
+        && state.settings().check_as_you_type
+        && state.platform.writing_access_allowed()
+        && with_watcher(|watcher| {
+            watcher.field.as_ref().is_some_and(|field| field.token == token && field.value == raw)
+        });
+    if !current {
+        lock(&MODEL).mark_landed(&slices);
+        return;
     }
-    let fresh = {
-        let mut model = lock(&MODEL);
-        if model.generation() != generation {
-            false
-        } else {
-            // Release the sentences this run never sent.
-            model.mark_landed(&slices[sent..]);
-            true
+
+    let pause_revision = lock(&MODEL).provider_pause_revision();
+    let (result, request_text, request_sentences) = request_model_batch(queued, |text, normalized| {
+        tauri::async_runtime::block_on(crate::check::proofread_sentences_with_recovery(&state, text, normalized))
+    });
+    let provider_pause = if let Err(crate::api::ApiError::ProviderPaused { retry_at_ms }) = &result {
+        let (_, suggested_deadline) = clamp_provider_deadline(*retry_at_ms, Instant::now());
+        let deadline = {
+            let mut model = lock(&MODEL);
+            model.park_after_provider_pause(&slices, suggested_deadline);
+            model.provider_pause_until().unwrap_or(suggested_deadline)
+        };
+        Some(ProviderStatus::Paused { until_ms: unix_deadline_for_monotonic(deadline), deadline })
+    } else {
+        None
+    };
+    if !state.platform.writing_access_allowed() {
+        lock(&MODEL).mark_landed(&slices);
+        if let Some(provider_status) = provider_pause {
+            send(Event::ModelAnswer { token, generation, provider_status });
+        }
+        return;
+    }
+
+    let mut model = lock(&MODEL);
+    if model.generation() != generation {
+        drop(model);
+        if let Some(provider_status) = provider_pause {
+            send(Event::ModelAnswer { token, generation, provider_status });
+        }
+        return;
+    }
+    let provider_status = match result {
+        Ok(response) => {
+            if cache_model_batch_response(
+                &mut model,
+                generation,
+                &request_text,
+                &request_sentences,
+                response.suggestions,
+            ).is_none() {
+                return;
+            }
+            provider_status_after_success(&mut model, pause_revision, Instant::now())
+        }
+        Err(crate::api::ApiError::ProviderPaused { retry_at_ms }) => {
+            provider_pause.unwrap_or_else(|| {
+                let (_, deadline) = clamp_provider_deadline(retry_at_ms, Instant::now());
+                model.park_after_provider_pause(&slices, deadline);
+                let deadline = model.provider_pause_until().unwrap_or(deadline);
+                ProviderStatus::Paused { until_ms: unix_deadline_for_monotonic(deadline), deadline }
+            })
+        }
+        Err(_) => {
+            log::info!("[gloss] as-you-type: model proofread unavailable");
+            for sentence in &slices {
+                if !model.finish(generation, sentence, ai_schedule::CachedAnswer::Unavailable) {
+                    return;
+                }
+            }
+            ProviderStatus::Unchanged
         }
     };
-    if fresh {
-        // Includes empty/error outcomes and text edited elsewhere:
-        // the reader rebases only exact cached sentence matches.
-        send(Event::ModelAnswer { token, generation });
+    drop(model);
+    // Includes empty/error outcomes and text edited elsewhere: the reader
+    // rebases only exact cached sentence matches.
+    send(Event::ModelAnswer { token, generation, provider_status });
+}
+
+fn normalize_model_batch(queued: &[ai_schedule::Sentence]) -> Vec<String> {
+    queued.iter().map(|sentence| crate::text::normalize(&sentence.text)).collect()
+}
+
+fn model_batch_text(queued: &[ai_schedule::Sentence]) -> String {
+    normalize_model_batch(queued).join(" ")
+}
+
+/// The production queue-to-transport boundary: normalize once, then send the
+/// exact same sentence sequence represented by the joined request text.
+fn request_model_batch<T>(
+    queued: &[ai_schedule::Sentence],
+    request: impl FnOnce(&str, &[String]) -> T,
+) -> (T, String, Vec<String>) {
+    let sentences = normalize_model_batch(queued);
+    let text = sentences.join(" ");
+    let result = request(&text, &sentences);
+    (result, text, sentences)
+}
+
+fn cache_model_batch_response(
+    model: &mut ModelSchedule,
+    generation: u64,
+    text: &str,
+    sentences: &[String],
+    suggestions: Vec<Suggestion>,
+) -> Option<Vec<Vec<ai_schedule::CachedHunk>>> {
+    let grouped = group_model_hunks(text, sentences, suggestions);
+    for (sentence, hunks) in sentences.iter().zip(grouped.iter()) {
+        if !model.finish(generation, sentence, ai_schedule::CachedAnswer::Ready(hunks.clone())) {
+            return None;
+        }
     }
+    Some(grouped)
+}
+
+/// A success may release only a pause that was already known when its
+/// request left. A late success must preserve a newer pause learned from a
+/// second in-flight request.
+fn provider_status_after_success(
+    model: &mut ModelSchedule,
+    request_pause_revision: u64,
+    now: Instant,
+) -> ProviderStatus {
+    let active_deadline = model.provider_pause_until().filter(|until| now < *until);
+    if model.provider_pause_revision() != request_pause_revision
+        && let Some(deadline) = active_deadline
+    {
+        return ProviderStatus::Paused {
+            until_ms: unix_deadline_for_monotonic(deadline),
+            deadline,
+        };
+    }
+    model.clear_provider_pause();
+    ProviderStatus::Resumed
+}
+
+/// Rebase a combined proofread response into the sentence-local cache. The
+/// API's ranges are UTF-16 offsets into the normalized request text.
+fn group_model_hunks(text: &str, sentences: &[String], suggestions: Vec<Suggestion>) -> Vec<Vec<ai_schedule::CachedHunk>> {
+    debug_assert_eq!(text, sentences.join(" "));
+    let mut groups = vec![Vec::new(); sentences.len()];
+    let mut base = 0usize;
+    let ranges = sentences.iter().enumerate().map(|(index, sentence)| {
+        let end = base + sentence.encode_utf16().count();
+        let range = (index, base, end);
+        base = end + usize::from(index + 1 < sentences.len());
+        range
+    }).collect::<Vec<_>>();
+    for suggestion in suggestions {
+        let Some((index, base, _)) = ranges.iter().copied().find(|(_, base, end)| {
+            suggestion.start >= *base && suggestion.end <= *end && suggestion.start <= suggestion.end
+        }) else {
+            continue;
+        };
+        groups[index].push(ai_schedule::CachedHunk {
+            start: suggestion.start - base,
+            end: suggestion.end - base,
+            original: suggestion.original,
+            replacement: suggestion.replacement,
+            reason: suggestion.reason,
+            category: format!("{:?}", suggestion.category).to_lowercase(),
+            meaning_change: suggestion.meaning_change,
+        });
+    }
+    groups
+}
+
+fn clamp_provider_deadline(retry_at_ms: u64, now: Instant) -> (u64, Instant) {
+    let unix_now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64;
+    const MAX_PAUSE_MS: u64 = 24 * 60 * 60 * 1000;
+    let deadline_ms = retry_at_ms.clamp(unix_now_ms, unix_now_ms.saturating_add(MAX_PAUSE_MS));
+    let wait = Duration::from_millis(deadline_ms.saturating_sub(unix_now_ms));
+    (deadline_ms, now + wait)
+}
+
+fn unix_deadline_for_monotonic(deadline: Instant) -> u64 {
+    let unix_now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64;
+    unix_now_ms.saturating_add(deadline.saturating_duration_since(Instant::now()).as_millis() as u64)
 }
 
 fn stop_reader(app: &AppHandle) {
@@ -635,6 +801,16 @@ struct Reader {
     ownership_retry: PrivacyRetry,
     /// One privacy verdict per reader-loop turn (event guard plus timer guard).
     verdict: EventVerdict,
+    /// The safe provider retry deadline displayed in the card and compact
+    /// window. Provider details never cross the Rust boundary.
+    provider_pause_until_ms: Option<u64>,
+    /// Monotonic wake-up for the deadline above, including while no field is
+    /// active so the notice clears when the provider pause ends.
+    provider_pause_deadline: Option<Instant>,
+    /// Headless observation of badge visibility; zero fixes keeps the pause
+    /// window reachable without inventing a correction.
+    #[cfg(test)]
+    test_badge_fixes: Option<usize>,
 }
 
 /// Native placement inputs for the compact window: the badge anchor, the
@@ -648,6 +824,8 @@ struct CompactPlacement {
 
 impl Reader {
     fn new(app: AppHandle, sender: Sender<Event>) -> Self {
+        let provider_pause_deadline = lock(&MODEL).provider_pause_until();
+        let provider_pause_until_ms = provider_pause_deadline.map(unix_deadline_for_monotonic);
         Self {
             app: Some(app),
             #[cfg(test)]
@@ -685,6 +863,10 @@ impl Reader {
             privacy_retry: PrivacyRetry::default(),
             ownership_retry: PrivacyRetry::default(),
             verdict: EventVerdict::default(),
+            provider_pause_until_ms,
+            provider_pause_deadline,
+            #[cfg(test)]
+            test_badge_fixes: None,
         }
     }
 
@@ -734,7 +916,7 @@ impl Reader {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at(), self.privacy_retry.due_at(), self.ownership_retry.due_at(), lock(&MODEL).due_at()]
+        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at(), self.privacy_retry.due_at(), self.ownership_retry.due_at(), self.provider_pause_deadline, lock(&MODEL).due_at()]
             .into_iter()
             .flatten()
             .min()
@@ -856,6 +1038,9 @@ impl Reader {
             self.security_clear();
             return;
         }
+        if self.sync_provider_pause(now) {
+            self.refresh_pause_notices();
+        }
         match event {
             Event::SecurityTransition { locked } => self.security_transition(locked),
             Event::Stop => {}
@@ -903,7 +1088,10 @@ impl Reader {
                 }
             }
             Event::Answer { token, text, suggestions } => self.answered(token, &text, suggestions),
-            Event::ModelAnswer { token, generation } => self.model_answered(token, generation),
+            Event::ModelAnswer { token, generation, provider_status } => {
+                self.model_answered(token, generation, provider_status)
+            }
+            Event::ProviderPauseChanged => self.refresh_pause_notices(),
             Event::MouseMoved { x, y } => self.pointer_moved(x, y),
             Event::CardIntent(intent) => self.card_intent(intent),
             #[cfg(debug_assertions)]
@@ -912,11 +1100,15 @@ impl Reader {
     }
 
     fn run_due(&mut self, now: Instant) {
+        // Expire the service-only pause before the privacy gate. It carries no
+        // learner text, so clearing it is safe on a denied surface and keeps
+        // a past pause deadline from becoming a zero-timeout loop.
+        let pause_changed = self.sync_provider_pause(now);
         // Nothing due means nothing to draw or measure, so no privacy verdict
         // is asked. This is what keeps an idle pointer event free: the loop
         // calls run_due after every event, but with no timer due it returns
         // here before touching the gate.
-        if !due_needs_gate(now, self.next_deadline()) {
+        if !due_needs_gate(now, self.next_deadline()) && !pause_changed {
             return;
         }
         // A security transition switches the reader off until the surface is
@@ -924,6 +1116,9 @@ impl Reader {
         if self.reading_is_blocked() {
             self.security_clear();
             return;
+        }
+        if pause_changed {
+            self.refresh_pause_notices();
         }
         // The metadata-only recheck fired: one refresh, which disarms itself
         // on an allowed surface or re-arms through the blocked guard above.
@@ -1446,7 +1641,14 @@ impl Reader {
         let field_token = self.field.as_ref().map(|field| field.token).unwrap_or(0);
         let field_value = self.field.as_ref().map(|field| field.value.clone()).unwrap_or_default();
         let checking = lock(&MODEL).pending_for(field_token, &field_value);
-        let view = card_json(&self.suggestions, &suggestion, token, group, checking);
+        let view = card_json_with_pause(
+            &self.suggestions,
+            &suggestion,
+            token,
+            group,
+            checking,
+            self.provider_pause_until_ms,
+        );
         let highlight = group.and_then(|group| self.sentence_overlay(group));
         let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
         let Some(app) = self.app() else { return };
@@ -1953,7 +2155,15 @@ impl Reader {
         let token = self.field.as_ref().map(|field| field.token).unwrap_or(0);
         let field_value = self.field.as_ref().map(|field| field.value.clone()).unwrap_or_default();
         let model_pending = lock(&MODEL).pending_for(token, &field_value);
-        let view = compact_json(&self.suggestions, &groups, 0, token, failed.as_deref(), model_pending);
+        let view = compact_json_with_pause(
+            &self.suggestions,
+            &groups,
+            0,
+            token,
+            failed.as_deref(),
+            model_pending,
+            self.provider_pause_until_ms,
+        );
         if let Some(app) = self.app() {
             let _ = app.emit_to("panel", "compact-view", view);
         }
@@ -1983,7 +2193,15 @@ impl Reader {
         let token = self.field.as_ref().map(|field| field.token).unwrap_or(0);
         let field_value = self.field.as_ref().map(|field| field.value.clone()).unwrap_or_default();
         let model_pending = lock(&MODEL).pending_for(token, &field_value);
-        let view = compact_json(&self.suggestions, &groups, 0, token, None, model_pending);
+        let view = compact_json_with_pause(
+            &self.suggestions,
+            &groups,
+            0,
+            token,
+            None,
+            model_pending,
+            self.provider_pause_until_ms,
+        );
         self.compact_open = true;
         COMPACT_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
         self.compact_source_pid = self.observed_pid();
@@ -2191,19 +2409,38 @@ impl Reader {
     fn run_action(&mut self, action: Action) {
         match action {
             Action::HideBadge => {
-                if let Some(app) = self.app() {
-                    windows::hide_badge(&app);
+                if self.pause_notice_badge_should_show() {
+                    self.set_badge(Some(self.sentence_groups().len()));
+                } else {
+                    self.set_badge(None);
                 }
             }
             Action::ShowBadge { fixes, .. } => {
-                let Some(app) = self.app() else { return };
-                self.place_badge();
-                windows::show_badge(&app, fixes);
-                let _ = app.emit_to("badge", "badge", fixes);
+                self.set_badge(Some(fixes));
             }
             Action::Arm(_) => log::debug!("[gloss] as-you-type: check armed"),
             Action::CheckLocally => self.check_locally(),
             Action::CheckModel { token, sentences } => self.dispatch_model_check(token, &sentences),
+        }
+    }
+
+    fn pause_notice_badge_should_show(&self) -> bool {
+        self.field.is_some() && self.provider_pause_deadline.is_some()
+    }
+
+    fn set_badge(&mut self, fixes: Option<usize>) {
+        #[cfg(test)]
+        {
+            self.test_badge_fixes = fixes;
+        }
+        let Some(app) = self.app() else { return };
+        match fixes {
+            Some(fixes) => {
+                self.place_badge();
+                windows::show_badge(&app, fixes);
+                let _ = app.emit_to("badge", "badge", fixes);
+            }
+            None => windows::hide_badge(&app),
         }
     }
 
@@ -2220,13 +2457,13 @@ impl Reader {
         }) else {
             return;
         };
-        let slices: Vec<String> = sentences.iter().map(|sentence| sentence.text.clone()).collect();
         let generation = lock(&MODEL).generation();
         let Some(app) = self.app() else { return };
+        let sentences = sentences.to_vec();
         let spawned = std::thread::Builder::new().name("gloss-model-check".into()).spawn(move || {
             // A panic ends this run only; the in-flight sentences are released
             // by dropping the generation, so the next pause sends them again.
-            if guarded("as-you-type: model check", move || run_model_queue(&app, token, generation, &raw, &slices)).is_none() {
+            if guarded("as-you-type: model check", move || run_model_queue(&app, token, generation, &raw, &sentences)).is_none() {
                 lock(&MODEL).invalidate();
             }
         });
@@ -2241,7 +2478,18 @@ impl Reader {
     /// completion for a stale token still refreshes the current field when it
     /// carries the same sentences: the cache is text-keyed, so only exact
     /// text matches reach the marks.
-    fn model_answered(&mut self, _token: u64, generation: u64) {
+    fn model_answered(&mut self, _token: u64, generation: u64, provider_status: ProviderStatus) {
+        match provider_status {
+            ProviderStatus::Paused { until_ms, deadline } => {
+                self.provider_pause_until_ms = Some(until_ms);
+                self.provider_pause_deadline = Some(deadline);
+            }
+            ProviderStatus::Resumed => {
+                self.provider_pause_until_ms = None;
+                self.provider_pause_deadline = None;
+            }
+            ProviderStatus::Unchanged => {}
+        }
         if self.reading_is_blocked() {
             self.security_clear();
             return;
@@ -2253,10 +2501,15 @@ impl Reader {
                 .filter(|field| self.field.as_ref().map(|current| current.token) == Some(field.token))
                 .map(|field| (field.token, field.value.clone()))
         });
-        let Some((current_token, raw)) = current else { return };
+        let Some((current_token, raw)) = current else {
+            self.refresh_pause_notices();
+            return;
+        };
         let cached = {
             let mut model = lock(&MODEL);
             if model.generation() != generation {
+                drop(model);
+                self.refresh_pause_notices();
                 return;
             }
             model.resume_pending(current_token, &raw, Instant::now());
@@ -2291,6 +2544,42 @@ impl Reader {
         if self.compact_open {
             self.refresh_compact(None);
         }
+        self.refresh_pause_notices();
+    }
+
+    fn refresh_pause_notices(&mut self) {
+        if self.pause_notice_badge_should_show() {
+            self.set_badge(Some(self.sentence_groups().len()));
+        } else if self.suggestions.is_empty() {
+            self.set_badge(None);
+        }
+        if let Some(token) = self.cards.open_token() {
+            self.open_card(token);
+        }
+        if self.compact_open {
+            self.refresh_compact(None);
+        }
+    }
+
+    /// Mirrors the shared scheduler pause into the card and compact view
+    /// models. A stale request can teach the pause after a focus or privacy
+    /// transition, so every allowed event and deadline turn resynchronizes it.
+    fn sync_provider_pause(&mut self, now: Instant) -> bool {
+        let deadline = {
+            let mut model = lock(&MODEL);
+            match model.provider_pause_until() {
+                Some(until) if now >= until => {
+                    model.clear_provider_pause();
+                    None
+                }
+                other => other,
+            }
+        };
+        let until_ms = deadline.map(unix_deadline_for_monotonic);
+        let changed = self.provider_pause_deadline != deadline || self.provider_pause_until_ms != until_ms;
+        self.provider_pause_deadline = deadline;
+        self.provider_pause_until_ms = until_ms;
+        changed
     }
 
     /// The badge goes to the corner of the visible part of the field.
@@ -2728,6 +3017,36 @@ pub fn invalidate_model_cache() {
     lock(&MODEL).invalidate();
 }
 
+/// The proofread client checks this immediately before its HTTP request so a
+/// queued or manually opened proofread cannot bypass the scheduler pause.
+pub fn provider_pause_retry_at_ms() -> Option<u64> {
+    let now = Instant::now();
+    let mut model = lock(&MODEL);
+    match model.provider_pause_until() {
+        Some(until) if now < until => Some(unix_deadline_for_monotonic(until)),
+        Some(_) => {
+            model.clear_provider_pause();
+            None
+        }
+        None => None,
+    }
+}
+
+/// Record a provider pause learned by any proofread path and refresh an open
+/// card or compact window. The server-provided timestamp is safe; no provider
+/// response body crosses this boundary.
+pub fn note_provider_pause(retry_at_ms: u64) -> u64 {
+    let (_, suggested_deadline) = clamp_provider_deadline(retry_at_ms, Instant::now());
+    let deadline = {
+        let mut model = lock(&MODEL);
+        model.pause_provider_until(suggested_deadline);
+        model.provider_pause_until().unwrap_or(suggested_deadline)
+    };
+    let until_ms = unix_deadline_for_monotonic(deadline);
+    send(Event::ProviderPauseChanged);
+    until_ms
+}
+
 /// Re-reads the setting after it changed in the settings window.
 pub fn settings_changed(app: &AppHandle) {
     let state = app.state::<AppState>();
@@ -2767,6 +3086,219 @@ mod tests {
             category: "error".into(),
             meaning_change: false,
         }
+    }
+
+    #[test]
+    fn three_sentence_edit_uses_one_request_and_rebases_recorded_hunks() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../../tests/fixtures/sentence-proofread-response.json"))
+            .expect("recorded sentence fixture parses");
+        let sentences = fixture["sentences"].as_array().expect("recorded sentences");
+        let text = fixture["text"].as_str().expect("recorded text");
+        let mut schedule = ModelSchedule::default();
+        let start = Instant::now();
+        schedule.typed(7, text, start - ai_schedule::MODEL_PAUSE - Duration::from_millis(10));
+        let queued = schedule.after_local_check(7, text, start).expect("production scheduler queues the edit");
+        let slices: Vec<String> = queued
+            .iter()
+            .map(|sentence| sentence.text.clone())
+            .collect();
+        assert_eq!(slices.len(), 3, "fixture is one field edit with three changed sentences");
+
+        // Replay the previous per-sentence dispatch policy against these same
+        // recorded sentences: it performs one transport call for each one.
+        let mut baseline_calls = 0;
+        for sentence in &queued {
+            let _ = request_model_batch(std::slice::from_ref(sentence), |_, _| {
+                baseline_calls += 1;
+            });
+        }
+        assert_eq!(baseline_calls, 3, "the pre-batch policy issues three requests");
+
+        let mut recorded = Vec::new();
+        for (sentence_index, sentence) in sentences.iter().enumerate() {
+            for hunk in sentence["model"].as_array().expect("recorded model hunks") {
+                let category = match hunk["category"].as_str().unwrap_or("error") {
+                    "style" => SuggestionCategory::Style,
+                    "expression" => SuggestionCategory::Expression,
+                    _ => SuggestionCategory::Error,
+                };
+                recorded.push(Suggestion {
+                    id: format!("recorded-{sentence_index}-{}", recorded.len()),
+                    source: "model".into(),
+                    category,
+                    start: hunk["start"].as_u64().expect("UTF-16 start") as usize,
+                    end: hunk["end"].as_u64().expect("UTF-16 end") as usize,
+                    original: hunk["original"].as_str().expect("original").into(),
+                    replacement: hunk["replacement"].as_str().expect("replacement").into(),
+                    reason: hunk["reason"].as_str().expect("reason").into(),
+                    meaning_change: hunk["meaningChange"].as_bool().unwrap_or(false),
+                    meaning: None,
+                    ipa: None,
+                });
+            }
+        }
+
+        let mut calls = 0;
+        let (response, request_text, normalized) = request_model_batch(&queued, |request_text, request_sentences| {
+            calls += 1;
+            assert_eq!(request_text, text);
+            assert_eq!(request_sentences, slices);
+            recorded
+        });
+        let generation = schedule.generation();
+        let grouped = cache_model_batch_response(&mut schedule, generation, &request_text, &normalized, response)
+            .expect("the recorded answer lands in the production sentence cache");
+
+        assert_eq!(calls, 1, "one three-sentence edit makes one proofread request");
+        assert_eq!(baseline_calls, 3);
+        assert_eq!(grouped.len(), 3);
+        assert_eq!(grouped.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1, 2]);
+        assert_eq!(grouped[0][0].original, "go");
+        assert_eq!(grouped[1][0].original, "you the situation");
+        assert_eq!(grouped[2][0].original, "Their is");
+        assert_eq!(grouped[1][0].start, 18, "second sentence ranges are sentence-local in cache");
+        assert_eq!(schedule.cached_suggestions(text).len(), 5, "all recorded ranges remain applicable");
+    }
+
+    #[test]
+    fn batch_answer_uses_exact_sentence_boundaries_with_abbreviations() {
+        let slices = vec!["For example, e.g. this case.".to_owned(), "We has a dog.".to_owned()];
+        let queued = slices
+            .iter()
+            .scan(0usize, |start, sentence| {
+                let item = ai_schedule::Sentence { text: sentence.clone(), start: *start, end: *start + sentence.len(), hash: 0 };
+                *start = item.end + 1;
+                Some(item)
+            })
+            .collect::<Vec<_>>();
+        let text = model_batch_text(&queued);
+        let start = text.find("has").expect("second sentence has correction");
+        let base = text[..start].encode_utf16().count();
+        let response = vec![suggestion(base, base + 3, SuggestionCategory::Error)];
+
+        let grouped = group_model_hunks(&text, &slices, response);
+
+        assert_eq!(grouped.len(), 2);
+        assert!(grouped[0].is_empty());
+        assert_eq!(grouped[1].len(), 1, "heuristic abbreviation splitting cannot shift the second sentence");
+        assert_eq!(grouped[1][0].start, 3);
+        assert_eq!(grouped[1][0].end, 6);
+    }
+
+    #[test]
+    fn request_text_and_sentences_share_nfc_crlf_normalization_and_utf16_ranges() {
+        let raw = "Cafe\u{301} has a dog.\r\nWe has a dog.";
+        let queued = ai_schedule::split_sentences(raw);
+        let mut observed = None;
+        let (_response, text, sentences) = request_model_batch(&queued, |request_text, request_sentences| {
+            observed = Some((request_text.to_owned(), request_sentences.to_vec()));
+            Vec::<Suggestion>::new()
+        });
+
+        assert_eq!(text, "Café has a dog. We has a dog.");
+        assert_eq!(sentences, ["Café has a dog.", "We has a dog."]);
+        assert_eq!(observed, Some((text.clone(), sentences.clone())));
+        let byte = text.rfind("has").expect("second sentence has the recorded correction");
+        let start = crate::text::utf16_len(&text[..byte]);
+        let grouped = group_model_hunks(&text, &sentences, vec![suggestion(start, start + 3, SuggestionCategory::Error)]);
+        assert_eq!(grouped[1][0].start, 3);
+        assert_eq!(grouped[1][0].end, 6);
+    }
+
+    #[test]
+    fn a_three_sentence_batch_makes_no_transport_calls_during_a_long_pause() {
+        let text = "She go. He go. They go.";
+        let mut schedule = ModelSchedule::default();
+        let start = Instant::now();
+        schedule.typed(7, text, start - ai_schedule::MODEL_PAUSE - Duration::from_millis(10));
+        let first = schedule.after_local_check(7, text, start).expect("initial fixture request is due");
+        let queued = first.iter().map(|sentence| sentence.text.clone()).collect::<Vec<_>>();
+        let until = start + Duration::from_secs(24 * 60 * 60);
+        schedule.park_after_provider_pause(&queued, until);
+        let mut transport_calls = 0;
+
+        for now in [start + Duration::from_secs(1), until - Duration::from_millis(1)] {
+            if let Some(batch) = schedule.after_local_check(7, text, now) {
+                let _ = request_model_batch(&batch, |_, _| transport_calls += 1);
+            }
+        }
+        assert_eq!(transport_calls, 0, "daily Retry-After blocks external proofread dispatch");
+
+        let resumed = schedule.after_local_check(7, text, until).expect("the same batch wakes at expiry");
+        let _ = request_model_batch(&resumed, |_, _| transport_calls += 1);
+        assert_eq!(transport_calls, 1, "one recorded transport call resumes the batch");
+    }
+
+    #[test]
+    fn older_success_does_not_clear_a_newer_provider_pause_or_hide_its_notice() {
+        let mut model = ModelSchedule::default();
+        let start = Instant::now();
+        model.typed(7, "She go.", start - ai_schedule::MODEL_PAUSE - Duration::from_millis(10));
+        let first = model.after_local_check(7, "She go.", start).expect("request A dispatches");
+        let request_revision = model.provider_pause_revision();
+        let next_text = "She go. We has a dog.";
+        model.typed(7, next_text, start + Duration::from_millis(1));
+        let second = model.after_local_check(7, next_text, start + Duration::from_secs(1))
+            .expect("request B dispatches while A remains in flight");
+        assert_eq!(second.len(), 1);
+        let deadline = start + Duration::from_secs(60 * 60);
+        let second_text = second.iter().map(|sentence| sentence.text.clone()).collect::<Vec<_>>();
+        model.park_after_provider_pause(&second_text, deadline);
+
+        let status = provider_status_after_success(&mut model, request_revision, start + Duration::from_secs(2));
+        assert!(matches!(status, ProviderStatus::Paused { deadline: until, .. } if until == deadline));
+        assert_eq!(model.provider_pause_until(), Some(deadline));
+        assert!(model.after_local_check(7, next_text, start + Duration::from_secs(3)).is_none());
+        assert_eq!(first.len(), 1, "the original successful request stays distinct from B");
+    }
+
+    #[test]
+    fn provider_pause_notice_state_is_carried_for_card_and_compact_views() {
+        let suggestions = vec![suggestion(4, 6, SuggestionCategory::Error)];
+        let groups = sentence_groups("She go to school.", &suggestions, |_| false);
+        let until = 1_796_500_000_000_u64;
+        let card: serde_json::Value = serde_json::from_str(&card_json_with_pause(
+            &suggestions,
+            &suggestions[0],
+            0,
+            groups.first(),
+            false,
+            Some(until),
+        ))
+        .unwrap();
+        let cleared_card: serde_json::Value = serde_json::from_str(&card_json_with_pause(
+            &suggestions,
+            &suggestions[0],
+            0,
+            groups.first(),
+            false,
+            None,
+        ))
+        .unwrap();
+        let compact: serde_json::Value = serde_json::from_str(&compact_json_with_pause(
+            &suggestions,
+            &groups,
+            0,
+            1,
+            None,
+            false,
+            Some(until),
+        ))
+        .unwrap();
+        let cleared_compact: serde_json::Value = serde_json::from_str(&compact_json_with_pause(
+            &suggestions,
+            &groups,
+            0,
+            1,
+            None,
+            false,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(card["providerPauseUntil"], until);
+        assert_eq!(compact["providerPauseUntil"], until);
+        assert!(cleared_card["providerPauseUntil"].is_null());
+        assert!(cleared_compact["providerPauseUntil"].is_null());
     }
 
     /// The real focus mutation, not the pause helper alone: uncheckable text
@@ -3596,6 +4128,9 @@ mod reader_key_window_tests {
                 privacy_retry: PrivacyRetry::default(),
                 ownership_retry: PrivacyRetry::default(),
                 verdict: EventVerdict::default(),
+                provider_pause_until_ms: None,
+                provider_pause_deadline: None,
+                test_badge_fixes: None,
             };
             let field = TextField {
                 value: "She go to school.".into(),
@@ -3670,6 +4205,57 @@ mod reader_key_window_tests {
             *lock(&LEVELS) = LevelStore::default();
             let _ = std::fs::remove_dir_all(&self._dir);
         }
+    }
+
+    #[test]
+    fn zero_suggestion_pause_keeps_the_badge_openable_and_clears_after_resume() {
+        let mut fix = Fixture::session(false);
+        fix.reader.suggestions.clear();
+        let now = Instant::now();
+        let until = now + Duration::from_secs(60 * 60);
+        lock(&MODEL).pause_provider_until(until);
+        assert!(fix.reader.sync_provider_pause(now));
+        fix.reader.refresh_pause_notices();
+
+        assert_eq!(fix.reader.test_badge_fixes, Some(0), "the zero-fix badge makes the notice reachable");
+        let paused: serde_json::Value = serde_json::from_str(&compact_json_with_pause(
+            &[], &[], 0, 7, None, false, Some(unix_deadline_for_monotonic(until)),
+        )).unwrap();
+        assert_eq!(paused["total"], 0, "the notice does not fabricate a correction");
+        assert!(paused["providerPauseUntil"].as_u64().is_some());
+
+        fix.reader.test_placement = Some(CompactPlacement {
+            badge: (10.0, 10.0, 64.0, 40.0),
+            caret: (10.0, 60.0, 400.0, 15.0),
+            screen: (0.0, 0.0, 1440.0, 900.0),
+        });
+        fix.reader.open_compact(7);
+        assert!(fix.reader.compact_open, "the badge opens the shared notice window with no fixes");
+
+        assert!(fix.reader.sync_provider_pause(until + Duration::from_millis(1)));
+        fix.reader.refresh_pause_notices();
+        assert_eq!(fix.reader.test_badge_fixes, None, "the pause badge disappears when checks resume");
+        let cleared: serde_json::Value = serde_json::from_str(&compact_json_with_pause(&[], &[], 0, 7, None, false, None)).unwrap();
+        assert!(cleared["providerPauseUntil"].is_null());
+    }
+
+    #[test]
+    fn expired_pause_on_a_denied_surface_does_not_leave_a_due_timer() {
+        let mut fix = Fixture::session(false);
+        let expired = Instant::now() - Duration::from_millis(1);
+        lock(&MODEL).pause_provider_until(expired);
+        fix.reader.provider_pause_deadline = Some(expired);
+        fix.reader.provider_pause_until_ms = Some(unix_deadline_for_monotonic(expired));
+        fix.stub.allowed.store(false, Ordering::SeqCst);
+
+        let now = Instant::now();
+        fix.reader.run_due(now);
+
+        assert_eq!(lock(&MODEL).provider_pause_until(), None, "the expired service deadline is cleared before denial");
+        assert_eq!(fix.reader.provider_pause_deadline, None);
+        assert_eq!(fix.reader.provider_pause_until_ms, None);
+        assert!(fix.reader.field.is_none(), "the privacy boundary still clears the field");
+        assert!(fix.reader.next_deadline().is_none_or(|deadline| deadline > now), "only a future metadata retry remains");
     }
 
     /// The Dia sequence from the live log: the panel holds the key while the

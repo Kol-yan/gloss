@@ -382,9 +382,12 @@ struct ApiErrorBody {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ApiErrorDetail {
     code: String,
     message: String,
+    #[serde(default)]
+    retry_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -392,6 +395,10 @@ pub enum ApiError {
     /// The server answered with its own error code and learner-safe message.
     #[error("{message}")]
     Server { code: String, message: String },
+    /// The writing provider is temporarily paused. The deadline is supplied
+    /// by the server as a Unix timestamp in milliseconds, never provider text.
+    #[error("provider paused")]
+    ProviderPaused { retry_at_ms: u64 },
     #[error("network")]
     Network,
     #[error("bad response")]
@@ -413,6 +420,9 @@ impl ApiError {
     /// for learners; everything else gets a fixed sentence, never raw details.
     pub fn learner_message(&self, origin: &str) -> String {
         match self {
+            ApiError::ProviderPaused { .. } => {
+                "AI checks are paused for now. Spelling and grammar checks still work.".into()
+            }
             ApiError::Server { code, .. } if code == "unauthorized" => {
                 "Your workspace has ended. Try again to reconnect.".into()
             }
@@ -766,8 +776,52 @@ impl Client {
     }
 
     pub async fn proofread(&self, session: &Session, text: &str) -> ApiResult<ProofreadResponse> {
+        self.proofread_request(session, text, None).await
+    }
+
+    pub async fn proofread_sentences(
+        &self,
+        session: &Session,
+        text: &str,
+        sentences: &[String],
+    ) -> ApiResult<ProofreadResponse> {
+        self.proofread_request(session, text, Some(sentences)).await
+    }
+
+    async fn proofread_request(
+        &self,
+        session: &Session,
+        text: &str,
+        sentences: Option<&[String]>,
+    ) -> ApiResult<ProofreadResponse> {
+        self.proofread_request_with_pause(
+            session,
+            text,
+            sentences,
+            crate::auto_check::runtime::provider_pause_retry_at_ms(),
+        )
+        .await
+    }
+
+    async fn proofread_request_with_pause(
+        &self,
+        session: &Session,
+        text: &str,
+        sentences: Option<&[String]>,
+        provider_pause_until_ms: Option<u64>,
+    ) -> ApiResult<ProofreadResponse> {
+        if let Some(retry_at_ms) = provider_pause_until_ms {
+            return Err(ApiError::ProviderPaused { retry_at_ms });
+        }
         // The id lets the server answer a retried request from its record.
-        let body = serde_json::json!({ "requestId": uuid::Uuid::new_v4().to_string(), "text": text });
+        let body = match sentences {
+            Some(sentences) => serde_json::json!({
+                "requestId": uuid::Uuid::new_v4().to_string(),
+                "text": text,
+                "sentences": sentences,
+            }),
+            None => serde_json::json!({ "requestId": uuid::Uuid::new_v4().to_string(), "text": text }),
+        };
         let started = Instant::now();
         let response = self
             .http
@@ -784,6 +838,9 @@ impl Client {
         let status = response.status().as_u16();
         let result = parse(response).await;
         log::info!("[gloss] proofread: HTTP status={status} elapsed_ms={}", started.elapsed().as_millis());
+        if let Err(ApiError::ProviderPaused { retry_at_ms }) = &result {
+            crate::auto_check::runtime::note_provider_pause(*retry_at_ms);
+        }
         result
     }
 
@@ -1156,6 +1213,13 @@ async fn error_from_response(response: reqwest::Response) -> ApiError {
 
 fn error_from_body(status: StatusCode, body: Option<&[u8]>) -> ApiError {
     match body.and_then(|b| serde_json::from_slice::<ApiErrorBody>(b).ok()) {
+        Some(parsed)
+            if status == StatusCode::TOO_MANY_REQUESTS
+                && parsed.error.code == "rate_limited"
+                && parsed.error.retry_at.is_some_and(|deadline| deadline > 0) =>
+        {
+            ApiError::ProviderPaused { retry_at_ms: parsed.error.retry_at.unwrap_or_default() }
+        }
         Some(parsed) => ApiError::Server { code: parsed.error.code, message: parsed.error.message },
         None if status == StatusCode::UNAUTHORIZED => {
             ApiError::Server { code: "unauthorized".into(), message: String::new() }
@@ -1483,6 +1547,56 @@ mod tests {
     }
 
     #[test]
+    fn maps_only_safe_rate_limit_deadlines_to_provider_pause() {
+        let body = br#"{"error":{"code":"rate_limited","message":"Do not show provider text","retryAt":1796500000000}}"#;
+        let error = error_from_body(StatusCode::TOO_MANY_REQUESTS, Some(body));
+        assert!(matches!(error, ApiError::ProviderPaused { retry_at_ms: 1796500000000 }));
+        assert_eq!(
+            error.learner_message("https://gloss.li"),
+            "AI checks are paused for now. Spelling and grammar checks still work."
+        );
+
+        let other_code = br#"{"error":{"code":"provider_key_rejected","message":"Safe server message","retryAt":1796500000000}}"#;
+        assert!(matches!(
+            error_from_body(StatusCode::TOO_MANY_REQUESTS, Some(other_code)),
+            ApiError::Server { code, .. } if code == "provider_key_rejected"
+        ));
+        let missing_deadline = br#"{"error":{"code":"rate_limited","message":"Wait","retryAt":0}}"#;
+        assert!(matches!(
+            error_from_body(StatusCode::TOO_MANY_REQUESTS, Some(missing_deadline)),
+            ApiError::Server { code, .. } if code == "rate_limited"
+        ));
+    }
+
+    #[test]
+    fn does_not_send_proofread_during_a_provider_pause() {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = probe.local_addr().unwrap();
+        drop(probe);
+        let session = Session {
+            server: Url::parse(&format!("http://{address}")).unwrap(),
+            token: TOKEN.into(),
+            cookie_name: SESSION_COOKIE.into(),
+            owned: true,
+        };
+        let result = tauri::async_runtime::block_on(Client::new().proofread_request_with_pause(
+            &session,
+            "private text",
+            None,
+            Some(1_796_500_000_000),
+        ));
+        let error = match result {
+            Err(error) => error,
+            Ok(_) => panic!("a remembered pause must stop before opening a connection"),
+        };
+        assert!(matches!(error, ApiError::ProviderPaused { retry_at_ms: 1_796_500_000_000 }));
+        assert_eq!(
+            error.learner_message("http://127.0.0.1"),
+            "AI checks are paused for now. Spelling and grammar checks still work."
+        );
+    }
+
+    #[test]
     fn proofread_logs_status_and_elapsed_without_text_or_tokens() {
         use std::io::{Read, Write};
         use std::sync::Mutex;
@@ -1539,6 +1653,14 @@ mod tests {
                 if status == "disconnect" {
                     continue;
                 }
+                if status == "200 OK" {
+                    let sent: serde_json::Value = serde_json::from_slice(
+                        &request[header_end..header_end + content_length],
+                    )
+                    .unwrap();
+                    assert_eq!(sent["text"], "private-request-text");
+                    assert_eq!(sent["sentences"], serde_json::json!(["private-request-text"]));
+                }
                 let body = if status == "200 OK" {
                     r#"{"textHash":"h","suggestions":[],"quota":{"used":1,"limit":20}}"#
                 } else {
@@ -1554,7 +1676,7 @@ mod tests {
         let session = Session { server, token: TOKEN.into(), cookie_name: SESSION_COOKIE.into(), owned: true };
         tauri::async_runtime::block_on(async {
             let client = Client::new();
-            assert!(client.proofread(&session, "private-request-text").await.is_ok());
+            assert!(client.proofread_sentences(&session, "private-request-text", &["private-request-text".into()]).await.is_ok());
             assert!(matches!(client.proofread(&session, "private-request-text").await, Err(ApiError::Server { .. })));
             assert!(matches!(client.proofread(&session, "private-request-text").await, Err(ApiError::Network)));
         });

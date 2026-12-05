@@ -146,7 +146,7 @@ pub fn open_field(app: &AppHandle, field: TextField) {
         let (paragraph, range) = paragraph_at_caret(&normalized, Some((caret, 0)));
         let model_result = crate::auto_check::request_ai_if_panel_opened(
             windows::panel_visible(&app) && !paragraph.trim().is_empty(),
-            || tauri::async_runtime::block_on(proofread_with_session(&state, paragraph)),
+            || tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None)),
         );
         let (response, session) = match model_result {
             Some(Ok(result)) => result,
@@ -284,7 +284,15 @@ pub(crate) async fn proofread_with_recovery(
     state: &AppState,
     text: &str,
 ) -> Result<ProofreadResponse, crate::api::ApiError> {
-    proofread_with_session(state, text).await.map(|(response, _)| response)
+    proofread_with_session(state, text, None).await.map(|(response, _)| response)
+}
+
+pub(crate) async fn proofread_sentences_with_recovery(
+    state: &AppState,
+    text: &str,
+    sentences: &[String],
+) -> Result<ProofreadResponse, crate::api::ApiError> {
+    proofread_with_session(state, text, Some(sentences)).await.map(|(response, _)| response)
 }
 
 /// A local writing pause never reaches the network or revokes the session.
@@ -300,6 +308,7 @@ fn proofread_writing_paused() -> crate::api::ApiError {
 async fn proofread_with_session(
     state: &AppState,
     text: &str,
+    sentences: Option<&[String]>,
 ) -> Result<(ProofreadResponse, Session), crate::api::ApiError> {
     let Some(session) = state::working_session(state).await else {
         return Err(crate::api::ApiError::Unauthorized);
@@ -310,7 +319,7 @@ async fn proofread_with_session(
         log::info!("[gloss] check: writing paused before dispatch");
         return Err(proofread_writing_paused());
     }
-    match state.client.proofread(&session, text).await {
+    match send_proofread_request(state, &session, text, sentences).await {
         Err(error) if error.is_unauthorized() => {
             log::info!("[gloss] proofread refused the session; starting a new local session and retrying once");
             state.credentials.delete(&state.origin());
@@ -320,9 +329,21 @@ async fn proofread_with_session(
                 log::info!("[gloss] check: writing paused before the retry dispatch");
                 return Err(proofread_writing_paused());
             }
-            state.client.proofread(&fresh, text).await.map(|response| (response, fresh))
+            send_proofread_request(state, &fresh, text, sentences).await.map(|response| (response, fresh))
         }
         other => other.map(|response| (response, session)),
+    }
+}
+
+async fn send_proofread_request(
+    state: &AppState,
+    session: &Session,
+    text: &str,
+    sentences: Option<&[String]>,
+) -> Result<ProofreadResponse, crate::api::ApiError> {
+    match sentences {
+        Some(sentences) => state.client.proofread_sentences(session, text, sentences).await,
+        None => state.client.proofread(session, text).await,
     }
 }
 

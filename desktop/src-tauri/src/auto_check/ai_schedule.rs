@@ -298,6 +298,16 @@ pub struct ModelSchedule {
     /// Per-sentence outage state keyed by normalized text: (consecutive
     /// failures, next retry deadline). Removed on the first `Ready` answer.
     retry: HashMap<String, (u32, Instant)>,
+    /// One global provider pause deadline for the whole app session, learned
+    /// from the engine's `retryAt` hint (for example a 429 `retry-after`).
+    /// While `now < provider_pause_until` no writing-model request may leave,
+    /// whatever field is active. Focus loss, clear, detach and `suspend`
+    /// never touch it; only an explicit [`ModelSchedule::clear_provider_pause`]
+    /// drops it (runtime calls that at expiry or on a successful response).
+    provider_pause_until: Option<Instant>,
+    /// Changes whenever a provider reports a pause, so a request already in
+    /// flight cannot clear a pause learned after it was sent.
+    provider_pause_revision: u64,
 }
 
 impl ModelSchedule {
@@ -322,6 +332,9 @@ impl ModelSchedule {
             return true;
         }
         if !self.last_typed.as_ref().is_some_and(|(current, _, _)| *current == token) {
+            return false;
+        }
+        if self.provider_paused_at(now) {
             return false;
         }
         sentences.iter().any(|sentence| self.is_eligible(&sentence.text, now))
@@ -506,15 +519,86 @@ impl ModelSchedule {
     /// private session memory. In-flight responses may still cache. Also
     /// clears the active field, so its retry deadlines stop feeding the
     /// event loop until the learner types again.
+    ///
+    /// The global provider pause deliberately survives this: focus loss and
+    /// privacy clears must never re-enable model calls that the provider
+    /// itself told us to stop. Runtime clears it at expiry instead.
     pub fn suspend(&mut self) {
         self.last_typed = None;
         self.active = None;
+    }
+
+    /// Remember one global provider pause until `until`. A later deadline
+    /// extends an earlier one, so two overlapping 429 hints never shorten the
+    /// wait. Runtime calls this from the engine's `retryAt` and calls
+    /// [`ModelSchedule::clear_provider_pause`] when that deadline has passed
+    /// or a response proves the provider is back.
+    pub fn pause_provider_until(&mut self, until: Instant) {
+        self.provider_pause_revision = self.provider_pause_revision.wrapping_add(1);
+        self.provider_pause_until = Some(match self.provider_pause_until {
+            Some(current) => current.max(until),
+            None => until,
+        });
+    }
+
+    /// Monotonic version captured immediately before a model request leaves.
+    pub fn provider_pause_revision(&self) -> u64 {
+        self.provider_pause_revision
+    }
+
+    /// Release the batch whose provider response established the pause, then
+    /// make those exact sentences eligible again at the safe retry deadline.
+    /// The existing backoff count is retained, but a provider pause does not
+    /// consume another transient-failure attempt.
+    pub fn park_after_provider_pause(&mut self, sentences: &[String], until: Instant) {
+        self.pause_provider_until(until);
+        let retry_at = self.provider_pause_until.unwrap_or(until);
+        self.mark_landed(sentences);
+        for sentence in sentences {
+            let key = crate::text::normalize(sentence.trim());
+            if key.is_empty()
+                || key.encode_utf16().count() > MAX_MODEL_SENTENCE_CHARS
+                || self.is_dismissed(&key)
+                || self.cache.get(&key).is_some()
+            {
+                continue;
+            }
+            let (attempts, next) = self.retry.get(&key).copied().unwrap_or((0, retry_at));
+            self.retry.insert(key, (attempts, next.max(retry_at)));
+        }
+    }
+
+    /// Drop the global provider pause. Called at its expiry or on a
+    /// successful model response; the scheduler itself never clears it on a
+    /// focus/privacy transition.
+    pub fn clear_provider_pause(&mut self) {
+        self.provider_pause_until = None;
+    }
+
+    /// The one global provider pause deadline, if any, for the notice and
+    /// the runtime's own wake-up bookkeeping.
+    pub fn provider_pause_until(&self) -> Option<Instant> {
+        self.provider_pause_until
+    }
+
+    /// Whether model requests are paused at `now`. The deadline itself is
+    /// already clear: a send is allowed exactly at `until`.
+    fn provider_paused_at(&self, now: Instant) -> bool {
+        self.provider_pause_until.is_some_and(|until| now < until)
     }
 
     /// A real context change (writing model/provider settings, account or
     /// engine replacement): empty the session cache, dismissals and outage
     /// backoff, and bump the generation so responses from before the change
     /// never land.
+    ///
+    /// The global provider pause deliberately survives this call because the
+    /// runtime reuses `invalidate` for focus loss and hard privacy boundaries;
+    /// dropping the pause there would re-enable provider calls that the
+    /// provider itself rate-limited. A provider or key replacement could
+    /// justify clearing the pause, but model-cache invalidation is also used
+    /// for unrelated privacy/settings transitions and does not identify the
+    /// paused provider. Keep the pause until expiry or a successful response.
     pub fn invalidate(&mut self) {
         self.last_typed = None;
         self.active = None;
@@ -559,11 +643,28 @@ impl ModelSchedule {
     /// exposes retries of another field, of dismissed sentences, or of
     /// sentences already in flight: those can never dispatch, so they must
     /// never wake the loop.
+    ///
+    /// A global provider pause clamps the wake to the later of the next send
+    /// and the pause deadline: an otherwise-due send never spins on a past
+    /// deadline while paused, and the parked changed sentences stay active
+    /// for retry. The pause deadline itself is always surfaced while it is
+    /// still ahead, even with no active field, so runtime can clear the
+    /// notice at expiry; once it has passed and there is no eligible work,
+    /// `due_at` returns `None` instead of waking forever.
     pub fn due_at(&self) -> Option<Instant> {
-        if let Some((_, _, at)) = self.last_typed.as_ref() {
-            return Some(*at + MODEL_PAUSE);
+        self.due_at_at(Instant::now())
+    }
+
+    /// Deterministic `due_at` for tests: same rule with an explicit clock.
+    pub fn due_at_at(&self, now: Instant) -> Option<Instant> {
+        let work = match self.last_typed.as_ref() {
+            Some((_, _, at)) => Some(*at + MODEL_PAUSE),
+            None => self.active_retry_due(),
+        };
+        match self.provider_pause_until {
+            Some(until) if now < until => Some(work.map_or(until, |at| at.max(until))),
+            _ => work,
         }
-        self.active_retry_due()
     }
 
     /// Earliest retry deadline among the active field's sentences that could
@@ -594,7 +695,7 @@ impl ModelSchedule {
 
     /// True once the model pause has passed with nothing newer.
     pub fn due(&self, now: Instant) -> bool {
-        self.due_at().is_some_and(|at| now >= at)
+        self.due_at_at(now).is_some_and(|at| now >= at)
     }
 
     /// Called after the local check for `value` answered. Returns the
@@ -609,6 +710,11 @@ impl ModelSchedule {
     /// after it carries the retry out, with no keystroke. Only sentences
     /// whose backoff already elapsed go out on that path; fresh sentences
     /// still wait for the typing pause.
+    ///
+    /// A global provider pause returns `None` before its deadline without
+    /// consuming the armed pause or the retry deadline: `due_at` parks the
+    /// wake on the pause and the same changed sentences dispatch once it
+    /// ends.
     pub fn after_local_check(&mut self, token: u64, value: &str, now: Instant) -> Option<Vec<Sentence>> {
         // Only the active field may dispatch: a detached field, a dismissal
         // or another field's answer never sends, so no deadline can spin the
@@ -619,6 +725,9 @@ impl ModelSchedule {
             .as_ref()
             .is_some_and(|(current, text)| *current == token && text == value)
         {
+            return None;
+        }
+        if self.provider_paused_at(now) {
             return None;
         }
         let paused = match self.last_typed.as_ref() {
@@ -1156,6 +1265,110 @@ mod tests {
         assert_eq!(schedule.due_at(), Some(now + MODEL_PAUSE));
         schedule.resume_pending(7, "She go.", now + Duration::from_millis(500));
         assert_eq!(schedule.due_at(), Some(now + MODEL_PAUSE));
+    }
+
+    #[test]
+    fn provider_pause_retries_the_landed_three_sentence_batch_once_at_expiry() {
+        // Fixed clock: model the real request -> HTTP 429 -> retryAt path.
+        // The request is marked in flight before the provider pause arrives;
+        // once the error lands, the parked work is no longer Checking.
+        let text = "She go. He go. They go.";
+        let mut schedule = ModelSchedule::default();
+        let start = Instant::now();
+        let pause_until = start + Duration::from_secs(24 * 60 * 60);
+        schedule.typed(7, text, start - MODEL_PAUSE - Duration::from_millis(10));
+        let sent = schedule.after_local_check(7, text, start).expect("initial batch dispatches");
+        let sent_text = sent.iter().map(|sentence| sentence.text.clone()).collect::<Vec<_>>();
+        assert_eq!(sent_text.iter().map(String::as_str).collect::<Vec<_>>(), ["She go.", "He go.", "They go."]);
+        assert!(schedule.pending_for_at(7, text, start), "the HTTP flight is still pending");
+
+        schedule.park_after_provider_pause(&sent_text, pause_until);
+        assert_eq!(schedule.provider_pause_until(), Some(pause_until));
+        assert!(!schedule.pending_for_at(7, text, start), "parked work is not Checking");
+        assert_eq!(
+            schedule.due_at_at(start),
+            Some(pause_until),
+            "the retry is parked on the provider deadline"
+        );
+        assert_eq!(schedule.after_local_check(7, text, start), None, "no second send while paused");
+        assert_eq!(
+            schedule.after_local_check(7, text, pause_until - Duration::from_millis(1)),
+            None,
+            "still no send one millisecond before the deadline"
+        );
+        assert_eq!(
+            schedule.due_at_at(pause_until - Duration::from_millis(1)),
+            Some(pause_until),
+            "the paused send neither spins nor misses the deadline"
+        );
+        let picked = schedule.after_local_check(7, text, pause_until).expect("the landed batch resumes at expiry");
+        assert_eq!(
+            picked.iter().map(|sentence| sentence.text.as_str()).collect::<Vec<_>>(),
+            ["She go.", "He go.", "They go."],
+            "the same three changed sentences resume together"
+        );
+        assert!(schedule.pending_for_at(7, text, pause_until), "the resumed request is now in flight");
+        assert_eq!(
+            schedule.after_local_check(7, text, pause_until),
+            None,
+            "the same flight is never sent twice"
+        );
+        let generation = schedule.generation();
+        for sentence in &picked {
+            assert!(schedule.finish_at(generation, &sentence.text, CachedAnswer::Ready(Vec::new()), pause_until));
+        }
+        assert_eq!(
+            schedule.after_local_check(7, text, pause_until + Duration::from_millis(1)),
+            None,
+            "landed answers are not re-sent"
+        );
+        assert_eq!(schedule.due_at_at(pause_until), None, "no expired deadline spins the loop");
+    }
+
+    #[test]
+    fn provider_pause_wakes_due_at_without_a_field_and_quiets_after_expiry() {
+        // Runtime needs a wake at the pause deadline even with no active
+        // field so it can clear the notice; after the deadline with no
+        // eligible work it must not wake again.
+        let now = Instant::now();
+        let until = now + Duration::from_secs(60 * 60);
+        let mut schedule = ModelSchedule::default();
+        schedule.pause_provider_until(until);
+        assert_eq!(schedule.due_at_at(now), Some(until), "the notice deadline wakes the loop");
+        schedule.suspend();
+        assert_eq!(schedule.due_at_at(now), Some(until), "suspend keeps the notice wake");
+        assert_eq!(schedule.due_at_at(until), None, "no active work, no spin after expiry");
+        // A later hint extends the remembered pause instead of shortening it.
+        schedule.pause_provider_until(until + Duration::from_secs(60));
+        assert_eq!(schedule.provider_pause_until(), Some(until + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn provider_pause_survives_suspend_detach_and_invalidate_until_explicit_clear() {
+        // Focus loss, detach and privacy suspend must not re-enable calls
+        // during a remembered provider pause. The runtime also reuses
+        // `invalidate` for focus/privacy clears, so it must preserve the
+        // pause too; only an explicit clear (runtime's settings change or
+        // the pause expiry) drops it.
+        let now = Instant::now();
+        let until = now + Duration::from_secs(24 * 60 * 60);
+        let mut schedule = ModelSchedule::default();
+        schedule.pause_provider_until(until);
+        schedule.typed(7, "She go.", now);
+        schedule.detach(7);
+        assert_eq!(schedule.provider_pause_until(), Some(until), "detach keeps the pause");
+        schedule.suspend();
+        assert_eq!(schedule.provider_pause_until(), Some(until), "privacy suspend keeps the pause");
+        schedule.invalidate();
+        assert_eq!(schedule.provider_pause_until(), Some(until), "focus/privacy invalidate keeps the pause");
+        schedule.typed(8, "She go.", now);
+        assert_eq!(
+            schedule.after_local_check(8, "She go.", until - Duration::from_millis(1)),
+            None,
+            "a fresh field cannot bypass the remembered pause"
+        );
+        schedule.clear_provider_pause();
+        assert_eq!(schedule.provider_pause_until(), None, "only an explicit clear drops the pause");
     }
 
     #[test]
