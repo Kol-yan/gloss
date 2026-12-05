@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CARD_CSS,
   kindLabel,
   kindOf,
   renderCardLine,
+  renderProviderPauseNotice,
   renderSentenceLine,
   renderSuggestionLine,
   shorten,
@@ -119,6 +120,36 @@ function installShim(): void {
 installShim();
 
 describe("shared suggestions ui", () => {
+  it("shows one safe pause notice with a Settings link, then clears it without a deadline", () => {
+    let opened = 0;
+    const rendered = renderProviderPauseNotice(Date.now() + 60 * 60 * 1000, () => { opened += 1; });
+    expect(rendered).not.toBeNull();
+    const notice = rendered as unknown as El;
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.textContent).toContain("AI checks paused until");
+    expect(notice.textContent).toContain("Spelling and grammar checks still work.");
+    const link = notice.queryAll("button")[0];
+    expect(link.textContent).toBe("Settings, Providers");
+    link.listeners.get("click")?.();
+    expect(opened).toBe(1);
+    expect(renderProviderPauseNotice(undefined, () => undefined)).toBeNull();
+    expect(renderProviderPauseNotice(Date.now() - 1, () => undefined)).toBeNull();
+  });
+
+  it("includes the local date when the provider pause crosses midnight", () => {
+    const now = new Date(2026, 11, 5, 12, 0, 0);
+    const deadline = new Date(2026, 11, 6, 12, 30, 0);
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    try {
+      const notice = renderProviderPauseNotice(deadline.getTime(), () => undefined) as unknown as El;
+      const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(deadline);
+      expect(notice.textContent).toContain(`until ${date} at`);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders the card line in card order: struck original, correction control, Dismiss, See more", () => {
     const applied: Array<string | undefined> = [];
     const seen: string[] = [];

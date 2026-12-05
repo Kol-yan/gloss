@@ -54,6 +54,9 @@ it("renders the card page from the shared card renderer", () => {
   expect(html).toContain('id="card"');
   expect(html).toContain("/src/card.ts");
   const source = readFileSync("desktop/src/card.ts", "utf8");
+  expect(source).toContain("renderProviderPauseNotice");
+  expect(source).toContain("providerPauseUntil");
+  expect(source).toContain('page: "providers"');
   expect(source).toContain("renderCardLine");
   expect(source).toContain("card-view");
   expect(source).toContain("Escape");

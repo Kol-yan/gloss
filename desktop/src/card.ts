@@ -3,7 +3,12 @@
 // Hovering into the window keeps it open, leaving or Esc closes it; the
 // Rust side owns the Hover state machine.
 import { byId, invoke, listen, payloadOf } from "./bridge";
-import { renderCardLine, type CardHandlers, type CardSuggestion } from "../../src/shared/suggestions/ui/card";
+import {
+  renderCardLine,
+  renderProviderPauseNotice,
+  type CardHandlers,
+  type CardSuggestion,
+} from "../../src/shared/suggestions/ui/card";
 
 // Styles come from the linked suggestions.css: the app CSP (style-src
 // 'self') forbids injected <style> tags.
@@ -12,6 +17,7 @@ const host = byId<HTMLElement>("card");
 type CardViewModel = {
   suggestion: CardSuggestion;
   token: number;
+  providerPauseUntil?: number | null;
 };
 
 function clear(): void {
@@ -20,6 +26,10 @@ function clear(): void {
 
 function render(view: CardViewModel): void {
   clear();
+  const notice = renderProviderPauseNotice(view.providerPauseUntil, () => {
+    void invoke("open_settings_page", { page: "providers" }).catch(() => undefined);
+  });
+  if (notice) host.append(notice);
   const handlers: CardHandlers = {
     apply: (replacement?: string) => {
       void invoke("card_accept", { token: view.token, replacement: replacement ?? null });

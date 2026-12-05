@@ -1,7 +1,7 @@
 import { byId, errorMessage, invoke, listen, payloadOf } from "./bridge";
 import { remaining, type PanelAction, type PanelView, type Suggestion } from "./types";
 import { brandFragment } from "./brand";
-import { renderCardLine, type CardSuggestion } from "../../src/shared/suggestions/ui/card";
+import { renderCardLine, renderProviderPauseNotice, type CardSuggestion } from "../../src/shared/suggestions/ui/card";
 import { renderSentenceExcerpt } from "./suggestion-excerpt";
 import { compactIndexFor, renderCompact } from "../../src/shared/suggestions/ui/compact";
 import { listSelectedFor, renderList } from "../../src/shared/suggestions/ui/list";
@@ -282,7 +282,14 @@ type CompactViewModel = {
   total: number;
   counts?: { checks: number; ai: number; learning: number };
   failed?: string | null;
+  providerPauseUntil?: number | null;
 };
+
+function providerPauseNotice(until: number | null | undefined): Element | null {
+  return renderProviderPauseNotice(until, () => {
+    void invoke("open_settings_page", { page: "providers" }).catch(() => undefined);
+  });
+}
 
 let compactView: CompactViewModel | null = null;
 // The expanded full list keeps its tab and selected sentence across model
@@ -381,6 +388,8 @@ function renderCompactView(model: CompactViewModel, index = model.index) {
     },
   );
   content.replaceChildren(host);
+  const notice = providerPauseNotice(model.providerPauseUntil);
+  if (notice) content.prepend(notice);
   fitCompact();
 }
 
@@ -446,6 +455,8 @@ function renderFullList(model: CompactViewModel, tab: string) {
     },
   );
   content.replaceChildren(host);
+  const notice = providerPauseNotice(model.providerPauseUntil);
+  if (notice) content.prepend(notice);
   fitCompact();
 }
 
