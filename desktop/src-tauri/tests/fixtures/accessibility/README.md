@@ -25,6 +25,19 @@ subrole, editability, value-settability) — no text, values, or selections.
   contenteditable host once the Chromium tree appears.
 - `electron_delayed_group.json` — a synthetic editable `AXGroup` with
   `AXGroup` children: the alternate assumed shape of the same host.
+- `unusual_unknown_editable.json` — an editable `AXUnknown` root: an
+  unusual editor role that must terminate the walk through its editability
+  signal, not a role whitelist.
+- `unusual_scrollarea_settable.json` — a value-settable `AXScrollArea` root.
+- `unusual_cell_editable.json` — an editable `AXCell` root.
+- `unusual_layoutarea_settable.json` — a value-settable `AXLayoutArea` root.
+- `unusual_secure_subrole.json` — a secure `AXUnknown` root that also
+  claims editable and settable: secure must win with zero reads.
+
+The four `unusual_*` editor fixtures carry a deep branch below the root, so
+a walk that descends into a terminal root would fail closed instead of
+reading the root itself. Each is a metadata-only assumed role shape, never
+a recording.
 
 Both `electron_delayed_*` trees are assumed shapes derived from Electron's
 `docs/tutorial/accessibility.md` (`AXManualAccessibility`-gated Chromium

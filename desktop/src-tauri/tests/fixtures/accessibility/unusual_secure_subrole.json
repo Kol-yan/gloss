@@ -1,0 +1,11 @@
+{
+  "role": "AXUnknown",
+  "subrole": "AXSecureTextField",
+  "editable": true,
+  "value_settable": true,
+  "synthetic": true,
+  "synthetic_basis": "Apple kAXSecureTextFieldSubrole on an unusual role; secure must win, not a recording",
+  "children": [
+    {"role": "AXStaticText", "subrole": null, "editable": false, "value_settable": false, "children": []}
+  ]
+}

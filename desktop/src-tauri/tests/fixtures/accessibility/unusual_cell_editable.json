@@ -1,0 +1,18 @@
+{
+  "role": "AXCell",
+  "subrole": null,
+  "editable": true,
+  "value_settable": false,
+  "synthetic": true,
+  "synthetic_basis": "Apple AXRoleConstants and existing macOS reader shapes; assumed unusual editor role, not a recording",
+  "children": [
+    {"role": "AXStaticText", "subrole": null, "editable": false, "value_settable": false, "children": []},
+    {"role": "AXGroup", "subrole": null, "editable": false, "value_settable": false, "children": [
+      {"role": "AXGroup", "subrole": null, "editable": false, "value_settable": false, "children": [
+        {"role": "AXGroup", "subrole": null, "editable": false, "value_settable": false, "children": [
+          {"role": "AXStaticText", "subrole": null, "editable": false, "value_settable": false, "children": []}
+        ]}
+      ]}
+    ]}
+  ]
+}

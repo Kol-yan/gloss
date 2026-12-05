@@ -107,12 +107,12 @@ fn is_plain_text_role(role: &str) -> bool {
     matches!(role, "AXTextArea" | "AXTextField" | "AXComboBox")
 }
 
-/// Roles that can carry readable text. Plain roles are ordinary typing
-/// places; rich `AXGroup`/`AXWebArea` roots cover contenteditable-style
-/// editors; `AXStaticText` covers readonly text children that the
-/// plain-root fallback may select. Numeric and control roles (sliders,
-/// steppers, checkboxes, buttons, indicators, scroll bars, ...) are absent,
-/// so a settable numeric `AXValue` never looks like a text field.
+/// Roles that can carry readable text without an editability signal. Plain
+/// roles are ordinary typing places; rich `AXGroup`/`AXWebArea` roots cover
+/// contenteditable-style editors; `AXStaticText` covers readonly text
+/// children that the plain-root fallback may select. This whitelist is the
+/// static fallback only: editable and value-settable signals make any other
+/// non-control role readable too, so unusual editor roles are not lost.
 fn is_text_capable_role(role: &str) -> bool {
     matches!(role, "AXTextArea" | "AXTextField" | "AXComboBox" | "AXGroup" | "AXWebArea" | "AXStaticText")
 }
@@ -138,17 +138,22 @@ fn is_control_role(role: &str) -> bool {
     )
 }
 
-/// The shared read gate for one element's role: secure fields and numeric
-/// or other non-text controls yield `None` without running `read`, so no
-/// text or geometry probe ever runs for them. Both the live reader and the
-/// tests use this one function.
-fn read_if_text<T>(role: &str, subrole: Option<&str>, read: impl FnOnce() -> T) -> Option<T> {
-    if is_secure_field(role, subrole) {
+/// The shared read gate for one element's metadata: secure fields and
+/// numeric or other non-text controls yield `None` without running `read`,
+/// so no text or geometry probe ever runs for them. Any role with a positive
+/// editable or value-settable signal is readable, and the known
+/// text-capable whitelist still covers readonly static text. Both the live
+/// reader and the tests use this one function.
+fn read_if_text<T>(meta: &NodeMeta, read: impl FnOnce() -> T) -> Option<T> {
+    if node_is_secure(meta) {
         return None;
     }
     // The shared control list denies first, so the read gate and the
     // focus denial below can never disagree about a role.
-    if is_control_role(role) || !is_text_capable_role(role) {
+    if is_control_role(&meta.role) {
+        return None;
+    }
+    if !node_is_terminal(meta) && !is_text_capable_role(&meta.role) {
         return None;
     }
     Some(read())
@@ -173,14 +178,17 @@ fn node_is_secure(meta: &NodeMeta) -> bool {
     is_secure_field(&meta.role, meta.subrole.as_deref())
 }
 
-/// Whether one node is a typing place on its own: a text-capable role that
-/// is either an ordinary text role or marked editable / value-settable. The
-/// role gate comes first, so an editable or settable numeric control (a
-/// slider, stepper, checkbox, ...) is never terminal. Only a terminal *root*
-/// is read without descending; deeper nodes are still scanned for nested
+/// Whether one node is a typing place on its own: secure nodes and explicit
+/// controls never are; an ordinary text role, or any role with a positive
+/// editable or value-settable signal, is. Rich editors with unusual roles
+/// (`AXUnknown`, `AXScrollArea`, `AXCell`, `AXLayoutArea`, ...) therefore
+/// terminate the walk and are read themselves, while the control list still
+/// keeps sliders, steppers and checkboxes out. Only a terminal *root* is
+/// read without descending; deeper nodes are still scanned for nested
 /// secure fields within the walk bounds.
 fn node_is_terminal(meta: &NodeMeta) -> bool {
-    is_text_capable_role(&meta.role)
+    !node_is_secure(meta)
+        && !is_control_role(&meta.role)
         && (is_plain_text_role(&meta.role) || meta.editable || meta.value_settable)
 }
 
@@ -1367,25 +1375,24 @@ pub(crate) mod text_geometry {
     unsafe fn read_element(element: CFRetained<AXUIElement>) -> Focus {
         // SAFETY: the caller passes a retained element; attributes are checked.
         unsafe {
-            let role = string_attribute(&element, "AXRole").unwrap_or_default();
-            let subrole = string_attribute(&element, "AXSubrole");
+            // One metadata read decides security and terminality with the
+            // same classifier the guard uses. Secure roles never probe
+            // editability; plain roles keep the cheap role-only decision.
+            let meta = live_meta(&element);
+            let plain = is_plain_text_role(&meta.role);
             // Password fields are never read and never marked. Numeric and
             // other non-text controls are ignored before any text or
             // geometry read: no badge, no "unavailable" mark, no reading.
             // The shared gate runs first; only its closure reads geometry
             // and text.
-            let Some(focus) = read_if_text(&role, subrole.as_deref(), || {
+            let Some(focus) = read_if_text(&meta, || {
                 let frame = frame_of(&element);
-                // The exact terminal decision shared with the classifier: only
-                // editable/settable signals on text-capable roles count.
-                let editable_now = is_true(&element, "AXEditable");
-                let settable_now = super::value_is_settable(&element);
-                let text_role = node_is_terminal(&NodeMeta {
-                    role: role.clone(),
-                    subrole: subrole.clone(),
-                    editable: editable_now,
-                    value_settable: settable_now,
-                });
+                // The exact terminal decision shared with the classifier:
+                // plain roles, or any non-control role with a positive
+                // editable/settable signal.
+                let editable_now = if plain { is_true(&element, "AXEditable") } else { meta.editable };
+                let settable_now = if plain { super::value_is_settable(&element) } else { meta.value_settable };
+                let text_role = node_is_terminal(&meta);
                 let Some((value, slice)) = read_text(&element) else {
                     return Focus::Unreadable { frame, text_role };
                 };
@@ -2109,6 +2116,19 @@ mod tests {
             "electron_group" => {
                 include_str!("../../tests/fixtures/accessibility/electron_delayed_group.json")
             }
+            "unusual_unknown" => {
+                include_str!("../../tests/fixtures/accessibility/unusual_unknown_editable.json")
+            }
+            "unusual_scrollarea" => {
+                include_str!("../../tests/fixtures/accessibility/unusual_scrollarea_settable.json")
+            }
+            "unusual_cell" => include_str!("../../tests/fixtures/accessibility/unusual_cell_editable.json"),
+            "unusual_layoutarea" => {
+                include_str!("../../tests/fixtures/accessibility/unusual_layoutarea_settable.json")
+            }
+            "unusual_secure" => {
+                include_str!("../../tests/fixtures/accessibility/unusual_secure_subrole.json")
+            }
             _ => panic!("unknown fixture"),
         };
         let value: serde_json::Value = serde_json::from_str(text).expect("fixture parses");
@@ -2291,7 +2311,7 @@ mod tests {
         assert!(gate < frame && gate < text, "controls are ignored before any text/geometry read");
         let text_reads = std::cell::Cell::new(0usize);
         let probe = |role: &str, subrole: Option<&str>| {
-            read_if_text(role, subrole, || {
+            read_if_text(&meta(role, subrole, false, false), || {
                 text_reads.set(text_reads.get() + 1);
             })
         };
@@ -2304,6 +2324,60 @@ mod tests {
         assert_eq!(text_reads.get(), 0, "controls and secure nodes record zero reads");
         assert!(probe("AXTextArea", None).is_some());
         assert_eq!(text_reads.get(), 1, "plain text still reads");
+    }
+
+    #[test]
+    fn unusual_editable_roles_are_terminal_and_child_free() {
+        // Editors with unusual roles count through their editability or
+        // settability signals, not through a role whitelist.
+        for (name, role) in [
+            ("unusual_unknown", "AXUnknown"),
+            ("unusual_scrollarea", "AXScrollArea"),
+            ("unusual_cell", "AXCell"),
+            ("unusual_layoutarea", "AXLayoutArea"),
+        ] {
+            let tree = fixture_tree(name);
+            assert_eq!(tree.meta.role, role, "{name}: fixture role");
+            assert!(node_is_terminal(&tree.meta), "{name}: a positive signal terminates");
+            assert!(root_is_self(&tree.meta), "{name}: the root decides itself");
+            let (secure, requests) = classify_fixture(&tree);
+            assert!(!secure, "{name}: terminal root allows");
+            assert_eq!(requests, 0, "{name}: terminal root requests no children");
+            let reads = std::cell::Cell::new(0usize);
+            assert!(read_if_text(&tree.meta, || reads.set(reads.get() + 1)).is_some(), "{name}: the gate allows the read");
+            assert_eq!(reads.get(), 1, "{name}: one gated read");
+        }
+        // A secure subrole always wins, even on an unusual editable role.
+        for role in ["AXUnknown", "AXScrollArea", "AXCell", "AXLayoutArea"] {
+            let secure = meta(role, Some("AXSecureTextField"), true, true);
+            assert!(!node_is_terminal(&secure), "{role}: secure is never terminal");
+            let reads = std::cell::Cell::new(0usize);
+            assert!(read_if_text(&secure, || reads.set(reads.get() + 1)).is_none(), "{role}: secure records zero reads");
+            assert_eq!(reads.get(), 0, "{role}: secure never runs the value callback");
+        }
+        assert!(classify_fixture(&fixture_tree("unusual_secure")).0, "fixture: secure subrole on an unusual role denies");
+        // The static-text fallback still reads readonly text without a signal.
+        let readonly = meta("AXStaticText", None, false, false);
+        assert!(read_if_text(&readonly, || "text").is_some(), "readonly static text stays readable");
+        // A role with no positive signal and no whitelist entry is not read.
+        let bare = meta("AXUnknown", None, false, false);
+        assert!(read_if_text(&bare, || "text").is_none(), "no signal and no whitelist means no read");
+    }
+
+    #[test]
+    fn plain_fields_keep_live_editable_probes_after_the_gate() {
+        // `live_meta` deliberately skips the editable/settable probes for
+        // plain roles as a speed shortcut, so the reader must still probe
+        // the real flags inside the gated closure. Otherwise an ordinary
+        // AXTextArea would look readonly and Apply/selection would stop.
+        let source = include_str!("macos.rs");
+        let reader = fn_body(source, "unsafe fn read_element");
+        let gate = reader.find("read_if_text").expect("the shared gate runs first");
+        let editable = reader.find("is_true(&element, \"AXEditable\")").expect("the live editable probe survives");
+        let settable = reader.find("value_is_settable(&element)").expect("the live settable probe survives");
+        assert!(gate < editable, "plain fields probe editable only after the gate");
+        assert!(gate < settable, "plain fields probe settable only after the gate");
+        assert!(reader.contains("let editable = editable_now || settable_now"), "the field keeps its real editability");
     }
 
     #[test]
