@@ -400,6 +400,7 @@ struct SecondProbe {
     at: Instant,
     pid: i32,
     first: Verdict,
+    attempt: usize,
 }
 
 /// How long after a security clear the reader rechecks the surface through
@@ -799,6 +800,10 @@ impl Reader {
 
     /// Reads the frontmost app's focus after a focus, text or app change.
     fn refresh(&mut self) {
+        self.refresh_with_probe(false);
+    }
+
+    fn refresh_with_probe(&mut self, activated: bool) {
         let app = self.app.clone();
         let Some(state) = app.try_state::<AppState>() else { return };
         if state.platform.accessibility() != platform::Permission::Granted {
@@ -842,7 +847,7 @@ impl Reader {
         let started = Instant::now();
         let focus = geometry::read_focus();
         let read_time = started.elapsed();
-        self.maybe_probe(&focus, read_time);
+        self.maybe_probe(&focus, read_time, activated);
         self.take_focus(focus, &app_name);
     }
 
@@ -911,14 +916,14 @@ impl Reader {
     /// Probes the app at its first focus (and after its update, which is a
     /// new version key). An app on level C is probed again once a field of it
     /// can be read.
-    fn maybe_probe(&mut self, focus: &Focus, read_time: Duration) {
+    fn maybe_probe(&mut self, focus: &Focus, read_time: Duration, activated: bool) {
         if self.reading_is_blocked() {
             self.security_clear();
             return;
         }
         let Some(front) = self.front.as_ref() else { return };
         let stored = lock(&LEVELS).get(&front.key);
-        let due = match stored {
+        let due = (activated && front.identity.electron) || match stored {
             None => true,
             Some(Level::C) => matches!(focus, Focus::Field(_)),
             Some(_) => false,
@@ -927,12 +932,15 @@ impl Reader {
             return;
         }
         let (verdict, timings) = probe_focus(focus, read_time);
-        if front.identity.electron && verdict != Verdict::Level(Level::A) {
-            self.second_probe =
-                Some(SecondProbe { at: Instant::now() + probe::ELECTRON_SECOND_PROBE, pid: front.pid, first: verdict });
-            return;
-        }
         self.record(verdict, &timings);
+        if probe::warmup_needs_retry(verdict, front.identity.electron, true, 0) {
+            self.second_probe = Some(SecondProbe {
+                at: Instant::now() + probe::warmup_retry_delay(0).expect("first warmup delay"),
+                pid: front.pid,
+                first: verdict,
+                attempt: 0,
+            });
+        }
     }
 
     fn finish_second_probe(&mut self) {
@@ -941,17 +949,33 @@ impl Reader {
             self.security_clear();
             return;
         }
-        if self.front.as_ref().map(|front| front.pid) != Some(pending.pid) {
+        // Reader history does not establish current focus. A timer must
+        // never read gloss's own window or a different foreground app.
+        let current_pid = self.app.try_state::<AppState>()
+            .and_then(|state| state.platform.focused_app()).map(|app| app.pid);
+        if self.front.as_ref().map(|front| front.pid) != Some(pending.pid)
+            || current_pid != Some(pending.pid)
+        {
             return;
         }
         let started = Instant::now();
         let focus = geometry::read_focus();
-        let read_time = started.elapsed();
-        let (second, timings) = probe_focus(&focus, read_time);
-        self.record(probe::combine(pending.first, second), &timings);
+        let (second, timings) = probe_focus(&focus, started.elapsed());
+        let combined = probe::combine(pending.first, second);
+        self.record(combined, &timings);
         let name = self.front.as_ref().map(|front| front.identity.name.clone()).unwrap_or_default();
+        let attempt = pending.attempt + 1;
+        if probe::warmup_needs_retry(second, true, true, attempt) {
+            self.second_probe = Some(SecondProbe {
+                at: Instant::now() + probe::warmup_retry_delay(attempt).expect("bounded warmup delay"),
+                pid: pending.pid,
+                first: combined,
+                attempt,
+            });
+        } else if matches!(focus, Focus::Nothing) && probe::empty_focus_has_no_target(true, attempt) {
+            log::info!("[gloss] probe-warmup result=no-focused-target");
+        }
         self.take_focus(focus, &name);
-        // Marks counted while the probe was pending are drawn now.
         if self.level() == Some(Level::A) && !self.marks.is_empty() && !self.lines.has_marks() {
             let actions = self.lines.counted(true);
             self.apply(actions);

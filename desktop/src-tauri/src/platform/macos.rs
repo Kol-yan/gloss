@@ -1967,6 +1967,12 @@ mod tests {
                 include_str!("../../tests/fixtures/accessibility/wrapper_editable_nested_password.json")
             }
             "slider" => include_str!("../../tests/fixtures/accessibility/slider_settable.json"),
+            "electron_textarea" => {
+                include_str!("../../tests/fixtures/accessibility/electron_delayed_textarea.json")
+            }
+            "electron_group" => {
+                include_str!("../../tests/fixtures/accessibility/electron_delayed_group.json")
+            }
             _ => panic!("unknown fixture"),
         };
         let value: serde_json::Value = serde_json::from_str(text).expect("fixture parses");
@@ -2162,6 +2168,57 @@ mod tests {
         assert_eq!(text_reads.get(), 0, "controls and secure nodes record zero reads");
         assert!(probe("AXTextArea", None).is_some());
         assert_eq!(text_reads.get(), 1, "plain text still reads");
+    }
+
+    #[test]
+    fn delayed_electron_roots_read_themselves_and_empty_focus_reads_nothing() {
+        // Synthetic Electron trees (assumed shapes from the Electron
+        // accessibility docs and the existing reader shapes, not
+        // recordings): the editable AXTextArea and the editable AXGroup
+        // are terminal, so the production generic reads each root itself
+        // with no child scan and no sibling search.
+        use text_geometry::read_focus_from_checked;
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Verdict {
+            Nothing,
+            Field(String),
+        }
+        let is_unreadable = |_: &Verdict| false;
+        for name in ["electron_textarea", "electron_group"] {
+            let tree = fixture_tree(name);
+            let (secure, requests) = classify_fixture(&tree);
+            assert!(!secure, "{name}: terminal root allows");
+            assert_eq!(requests, 0, "{name}: terminal root requests no children");
+            let reads = std::cell::Cell::new(0usize);
+            let fallbacks = std::cell::Cell::new(0usize);
+            let verdict = read_focus_from_checked(
+                &tree.meta,
+                "root",
+                Verdict::Nothing,
+                |_: &str| {
+                    reads.set(reads.get() + 1);
+                    Verdict::Field("root".to_owned())
+                },
+                |_: &str| {
+                    fallbacks.set(fallbacks.get() + 1);
+                    None::<&str>
+                },
+                is_unreadable,
+            );
+            assert_eq!(verdict, Verdict::Field("root".to_owned()), "{name}: the root is read itself");
+            assert_eq!((reads.get(), fallbacks.get()), (1, 0), "{name}: no child scan, no sibling search");
+        }
+        // An empty focused element (the delayed-tree case: `AXFocusedUIElement`
+        // still missing after the bounded retries) never reaches the generic
+        // at all: `read_focus` answers `Nothing` before any metadata or text
+        // read, so no badge is manufactured and no sibling is scanned. This
+        // is structural evidence — the live function needs Accessibility —
+        // asserting the order in the shipped source.
+        let source = include_str!("macos.rs");
+        let focus = fn_source(source, "pub fn read_focus()");
+        let no_element = focus.find("return Focus::Nothing").expect("missing element denies first");
+        let first_read = focus.find("live_meta").expect("metadata comes later");
+        assert!(no_element < first_read, "an empty focused element denies before any read");
     }
 
     #[test]

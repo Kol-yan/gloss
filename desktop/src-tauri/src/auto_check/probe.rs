@@ -75,8 +75,44 @@ pub const MIN_LINE_HEIGHT: f64 = 4.0;
 pub const MAX_LINE_HEIGHT: f64 = 200.0;
 /// Slack for edges that land just outside the field or screen.
 pub const EDGE_TOLERANCE: f64 = 2.0;
-/// Electron apps often answer the first probe too early; ask again.
-pub const ELECTRON_SECOND_PROBE: Duration = Duration::from_millis(300);
+/// Bounded warmup retries on app activation for delayed Electron trees:
+/// a Chromium tree may need time after `AXManualAccessibility` is accepted
+/// (see Electron docs `docs/tutorial/accessibility.md`), so an early read
+/// can see an empty or unreadable field even when the level cache already
+/// holds B or C. Retries run only on activation, never in background.
+pub const WARMUP_RETRY_DELAYS: [Duration; 3] =
+    [Duration::from_millis(300), Duration::from_millis(600), Duration::from_millis(1200)];
+/// Maximum warmup attempts after the initial read.
+pub const WARMUP_RETRY_MAX: usize = WARMUP_RETRY_DELAYS.len();
+
+/// Delay before warmup attempt `attempt` (0-based); None when exhausted.
+pub fn warmup_retry_delay(attempt: usize) -> Option<Duration> {
+    WARMUP_RETRY_DELAYS.get(attempt).copied()
+}
+
+/// Whether an activated Electron app should read the focus again after
+/// `attempt` warmup reads. Pure: no I/O, no timers. `current` is the verdict
+/// of the read just taken: only a fresh `Level::A` stops the retries. Cached
+/// levels are history, not proof — a cached A never blocks a retry when the
+/// current read sees nothing. Non-Electron and non-activation reads never
+/// retry.
+pub fn warmup_needs_retry(current: Verdict, electron: bool, activated: bool, attempt: usize) -> bool {
+    if !electron || !activated {
+        return false;
+    }
+    if current == Verdict::Level(Level::A) {
+        return false;
+    }
+    attempt < WARMUP_RETRY_MAX
+}
+/// Honest fallback when `AXFocusedUIElement` stays empty after the bounded
+/// warmup retries: no readable focused target means no badge, no check and
+/// no window badge, and no scan of siblings or unfocused fields (the window
+/// fallback belongs to the privacy lane). The gray "unavailable" mark stays
+/// reserved for a text-role frame that exists but cannot be read.
+pub fn empty_focus_has_no_target(electron: bool, attempt: usize) -> bool {
+    electron && attempt >= WARMUP_RETRY_MAX
+}
 /// Unusable redraws in a row before a good app is demoted to B.
 pub const GARBAGE_STRIKES: u32 = 3;
 
@@ -510,5 +546,81 @@ mod tests {
         assert_eq!(store.garbage(&key), None);
         assert_eq!(store.garbage(&key), None);
         assert_eq!(store.garbage(&key), Some(Level::B));
+    }
+
+    #[test]
+    fn warmup_retries_any_non_a_verdict_on_activation_only() {
+        // The policy keys on the verdict just read, never on the cache: a
+        // cached A must not block a retry when the current read sees
+        // nothing (Retry), an unreadable field (C) or garbage bounds (B).
+        for current in [Verdict::Retry, Verdict::Level(Level::B), Verdict::Level(Level::C)] {
+            assert!(warmup_needs_retry(current, true, true, 0));
+            assert!(warmup_needs_retry(current, true, true, WARMUP_RETRY_MAX - 1));
+            assert!(!warmup_needs_retry(current, true, true, WARMUP_RETRY_MAX));
+        }
+        assert!(!warmup_needs_retry(Verdict::Level(Level::A), true, true, 0), "a fresh A stops");
+        assert!(!warmup_needs_retry(Verdict::Retry, false, true, 0), "native apps never retry");
+        assert!(!warmup_needs_retry(Verdict::Retry, true, false, 0), "background reads never retry");
+    }
+
+    #[test]
+    fn warmup_delays_are_bounded_and_increasing() {
+        let delays: Vec<Duration> = (0..WARMUP_RETRY_MAX).filter_map(warmup_retry_delay).collect();
+        assert_eq!(delays.len(), WARMUP_RETRY_MAX, "exactly three warmup reads");
+        assert_eq!(delays, vec![Duration::from_millis(300), Duration::from_millis(600), Duration::from_millis(1200)]);
+        assert_eq!(warmup_retry_delay(WARMUP_RETRY_MAX), None, "no fourth read");
+    }
+
+    #[test]
+    fn delayed_electron_tree_recovers_to_a() {
+        // First activation read sees an empty field (Retry); the delayed
+        // tree then reads sane bounds, and the combined verdict is A.
+        let mut empty = reading();
+        empty.text_units = Some(0);
+        assert_eq!(judge(&empty), Verdict::Retry);
+        assert_eq!(combine(judge(&empty), judge(&reading())), Verdict::Level(Level::A));
+    }
+
+    #[test]
+    fn exhausted_empty_focus_has_no_target_and_hides_the_badge() {
+        use super::super::{Action, Watcher};
+        // Every warmup read sees nothing measurable: judge never
+        // manufactures a level from empty reads.
+        let mut empty = reading();
+        empty.text_units = Some(0);
+        let mut verdict = judge(&empty);
+        for _ in 1..WARMUP_RETRY_MAX {
+            verdict = combine(verdict, judge(&empty));
+        }
+        assert_eq!(verdict, Verdict::Retry, "empty reads stay Retry, never a level");
+        // Retries are still due while attempts remain, then stop. A fresh
+        // Retry retries even where the cache holds A: the cache is
+        // history, not proof the current tree is readable.
+        assert!(warmup_needs_retry(Verdict::Retry, true, true, WARMUP_RETRY_MAX - 1));
+        assert!(!warmup_needs_retry(Verdict::Retry, true, true, WARMUP_RETRY_MAX));
+        // Exhausted: honest fallback, no manufactured window badge.
+        assert!(empty_focus_has_no_target(true, WARMUP_RETRY_MAX));
+        assert!(!empty_focus_has_no_target(true, WARMUP_RETRY_MAX - 1));
+        assert!(!empty_focus_has_no_target(false, WARMUP_RETRY_MAX));
+        // The watcher path for "no readable focused target": focus to
+        // nothing hides the badge and arms no check.
+        let mut watcher = Watcher::default();
+        let actions = watcher.focus(None, std::time::Instant::now());
+        assert_eq!(actions, vec![Action::HideBadge]);
+        assert_eq!(watcher.badge_text(), None);
+        assert_eq!(watcher.due_at(), None);
+    }
+
+    #[test]
+    fn runtime_wires_warmup_retries_beyond_the_single_300ms_probe() {
+        // Baseline-red until the runtime lane lands: the event loop must
+        // schedule the bounded warmup policy, not just the one 300 ms
+        // second probe that a Retry verdict silently ends. This guards the
+        // shipped wiring textually; the behaviour itself is verified by the
+        // pure-policy tests above. Native delivery is checked separately.
+        let runtime = include_str!("runtime.rs");
+        assert!(runtime.contains("warmup_retry_delay"), "the loop schedules warmup delays");
+        assert!(runtime.contains("warmup_needs_retry"), "the loop asks the warmup policy");
+        assert!(runtime.contains("empty_focus_has_no_target"), "exhaustion falls back honestly");
     }
 }

@@ -20,6 +20,18 @@ subrole, editability, value-settability) — no text, values, or selections.
   middle must not hide the nested password.
 - `slider_settable.json` — an `AXSlider` with settable `AXValue`: a numeric
   control that must never count as a text field.
+- `electron_delayed_textarea.json` — a synthetic editable `AXTextArea` with
+  `AXGroup` children: the assumed shape of a delayed Electron
+  contenteditable host once the Chromium tree appears.
+- `electron_delayed_group.json` — a synthetic editable `AXGroup` with
+  `AXGroup` children: the alternate assumed shape of the same host.
+
+Both `electron_delayed_*` trees are assumed shapes derived from Electron's
+`docs/tutorial/accessibility.md` (`AXManualAccessibility`-gated Chromium
+tree) and the existing macOS reader shapes (`AXTextArea`/`AXGroup`
+children); they are never recordings of a running app and carry metadata
+only. Each file marks itself with `synthetic: true` and a
+`synthetic_basis` string naming that basis.
 
 The first five variants hold 70+ nodes with one branch deeper than the
 classifier depth limit, so a walk that descends below a terminal root would fail closed on
