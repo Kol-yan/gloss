@@ -572,7 +572,38 @@ fn apply_focus_pause(
 }
 
 struct Reader {
-    app: AppHandle,
+    /// None in headless tests: every native path below goes through the
+    /// `app()` gate, so production keeps the same algorithm and tests drive
+    /// the same `take_focus`/`handle` methods with a stub platform instead
+    /// of a fake AppHandle.
+    app: Option<AppHandle>,
+    /// Headless-test AppState (stub platform and settings): consulted by
+    /// `with_state` when there is no app. Never set in production.
+    #[cfg(test)]
+    test_state: Option<std::sync::Arc<AppState>>,
+    /// Headless-test override for the own-key signal: the mock app owns no
+    /// real windows, so tests force the key-window reading instead.
+    #[cfg(test)]
+    test_own_key: Option<bool>,
+    /// Headless-test record of the last compact hide reason, set by
+    /// `close_compact` next to the native hide.
+    #[cfg(test)]
+    last_compact_hide: Option<CompactHideReason>,
+    #[cfg(test)]
+    last_card_hide: Option<&'static str>,
+    /// Headless-test placement for `open_compact`: the whole open path runs
+    /// with these scripted values instead of live window reads, while every
+    /// state mutation below stays production code.
+    #[cfg(test)]
+    test_placement: Option<CompactPlacement>,
+    /// Headless-test observed source pid: tests never subscribe to the
+    /// native observer, so the policy snapshot reads this scripted pid.
+    #[cfg(test)]
+    test_observed_pid: Option<i32>,
+    /// Headless-test focus queue: `read_focus` below serves these scripted
+    /// values instead of the live accessibility read.
+    #[cfg(test)]
+    test_focus_queue: std::collections::VecDeque<Focus>,
     sender: Sender<Event>,
     observed: Option<(i32, observer::Observation)>,
     front: Option<FrontApp>,
@@ -606,10 +637,33 @@ struct Reader {
     verdict: EventVerdict,
 }
 
+/// Native placement inputs for the compact window: the badge anchor, the
+/// caret zone and the screen, all in Accessibility points.
+#[derive(Debug, Clone, Copy)]
+struct CompactPlacement {
+    badge: (f64, f64, f64, f64),
+    caret: (f64, f64, f64, f64),
+    screen: (f64, f64, f64, f64),
+}
+
 impl Reader {
     fn new(app: AppHandle, sender: Sender<Event>) -> Self {
         Self {
-            app,
+            app: Some(app),
+            #[cfg(test)]
+            test_state: None,
+            #[cfg(test)]
+            test_own_key: None,
+            #[cfg(test)]
+            last_compact_hide: None,
+            #[cfg(test)]
+            last_card_hide: None,
+            #[cfg(test)]
+            test_placement: None,
+            #[cfg(test)]
+            test_observed_pid: None,
+            #[cfg(test)]
+            test_focus_queue: std::collections::VecDeque::new(),
             sender,
             observed: None,
             front: None,
@@ -636,7 +690,7 @@ impl Reader {
 
     fn run(mut self, receiver: Receiver<Event>) {
         loop {
-            if self.app.try_state::<AppState>().is_none() {
+            if self.with_state(|_| ()).is_none() {
                 break;
             }
             let event = match self.next_deadline() {
@@ -689,11 +743,70 @@ impl Reader {
     /// The privacy verdict for this event: asked at most once and shared by
     /// every guard in the same dispatch. Nested content reads still consult
     /// the platform gate again where they actually read or draw.
+    /// Resolves the app state without borrowing the reader: the event verdict
+    /// below takes `&mut`, so the gate inputs are snapshotted as owned data
+    /// first and the state is read through them, never through `&self`.
+    fn gate_inputs(&self) -> (Option<AppHandle>, Option<String>) {
+        (
+            self.app(),
+            self.front.as_ref().map(|front| front.identity.name.clone()),
+        )
+    }
+
     fn writing_access_allowed(&mut self) -> bool {
-        let app = self.app.clone();
-        self.verdict.allowed(|| {
-            app.try_state::<AppState>().is_some_and(|state| state.platform.writing_access_allowed())
+        // The general event gate covers the retained source too: while
+        // gloss's own window holds the key the frontmost app is still the
+        // source, so the gate checks the retained source name and only falls
+        // back to the current front elsewhere. A source switched off
+        // meanwhile clears on the next event instead of waiting for a focus
+        // read. An unconfirmed frontmost app fails closed.
+        let (app, retained_name) = self.gate_inputs();
+        #[cfg(test)]
+        let test_state = self.test_state.clone();
+        self.verdict.allowed(move || {
+            #[cfg(test)]
+            if let Some(state) = test_state.as_ref() {
+                return Self::event_gate(state, &retained_name);
+            }
+            let Some(app) = app.as_ref() else { return false };
+            let Some(state) = app.try_state::<AppState>() else { return false };
+            Self::event_gate(&state, &retained_name)
         })
+    }
+
+    /// The per-event surface gate: the retained source name while gloss owns
+    /// the front, otherwise the current frontmost app name. Metadata only.
+    fn event_gate(state: &AppState, retained_name: &Option<String>) -> bool {
+        let Some(frontmost) = state.platform.focused_app() else {
+            return false;
+        };
+        let name = if state.platform.is_own_app(frontmost) {
+            retained_name.clone().unwrap_or_default()
+        } else {
+            state.platform.app_name(frontmost).unwrap_or_default()
+        };
+        if name.is_empty() {
+            return false;
+        }
+        Self::surface_allowed(state, &name)
+    }
+
+    /// Shared surface gate for every reader path: a switched-off check, a
+    /// revoked Accessibility permission, a switched-off (or denied) source
+    /// app and the platform's own writing verdict must all allow. Metadata
+    /// only, never the retained text.
+    fn surface_allowed(state: &AppState, app_name: &str) -> bool {
+        let settings = state.settings();
+        if !settings.check_as_you_type {
+            return false;
+        }
+        if state.platform.accessibility() != platform::Permission::Granted {
+            return false;
+        }
+        if super::read_if_enabled(app_name, &settings, || ()).is_none() {
+            return false;
+        }
+        state.platform.writing_access_allowed()
     }
 
     /// True when the frontmost surface may not be observed or read: a lock
@@ -719,7 +832,7 @@ impl Reader {
     /// the surface is allowed again.
     fn security_clear(&mut self) {
         self.close_compact(CompactHideReason::Privacy);
-        self.forget_app();
+        self.forget_app(CompactHideReason::Privacy);
         self.second_probe = None;
         self.suggestions.clear();
         self.layout = Layout::default();
@@ -761,7 +874,10 @@ impl Reader {
                         self.apply(actions);
                     }
                     Notice::AppDeactivated => {
-                        { let fx = self.hover.app_deactivated(); self.apply_hover_with_reason(&fx, "app-deactivated"); }
+                        if !self.preserve_missing_focus() {
+                            let fx = self.hover.app_deactivated();
+                            self.apply_hover_with_reason(&fx, "app-deactivated");
+                        }
                         // Never closes the compact here: own badge/panel
                         // activation posts this for the source app, and a
                         // real switch away closes through the activation
@@ -875,10 +991,10 @@ impl Reader {
     }
 
     fn refresh_with_probe(&mut self, activated: bool) {
-        let app = self.app.clone();
+        let Some(app) = self.app() else { return };
         let Some(state) = app.try_state::<AppState>() else { return };
         if state.platform.accessibility() != platform::Permission::Granted {
-            self.forget_app();
+            self.forget_app(CompactHideReason::Privacy);
             return;
         }
         // Never observe, probe or read a lock screen or a system security
@@ -909,7 +1025,7 @@ impl Reader {
             if self.observed.is_some() || self.field.is_some() {
                 log::info!("[gloss] as-you-type: skipped switched-off program {app_name:?}");
             }
-            self.forget_app();
+            self.forget_app(CompactHideReason::Privacy);
             return;
         }
         if self.observed.as_ref().map(|(pid, _)| *pid) != Some(frontmost.pid) {
@@ -922,29 +1038,181 @@ impl Reader {
         self.take_focus(focus, &app_name);
     }
 
+    /// The app for native paths that stay unchanged: empty in headless
+    /// tests, where those paths no-op instead of touching windows.
+    fn app(&self) -> Option<AppHandle> {
+        self.app.clone()
+    }
+
+    /// Reads the AppState without holding a borrow of the reader: production
+    /// resolves it through the managed app, headless tests through the
+    /// injected stub. The closure only reads; mutations happen after it
+    /// returns, so the reader stays mutable throughout.
+    fn with_state<R>(&self, read: impl FnOnce(&AppState) -> R) -> Option<R> {
+        #[cfg(test)]
+        if let Some(state) = self.test_state.clone() {
+            return Some(read(&state));
+        }
+        let app = self.app()?;
+        let state = app.try_state::<AppState>()?;
+        Some(read(&state))
+    }
+
+    /// Runs a main-thread closure only when there is a real app: headless
+    /// tests record the boundary instead (see `close_compact`).
+    fn run_on_main(&self, task: impl FnOnce() + Send + 'static) {
+        if let Some(app) = self.app() {
+            let _ = app.run_on_main_thread(task);
+        }
+    }
+
+    /// True while gloss's own suggestion window (panel or card) holds the
+    /// key. A nonactivating panel never moves the frontmost app, so the key
+    /// window is the only signal that clicks or typing inside gloss must not
+    /// close the compact.
+    fn own_key_now(&self) -> bool {
+        #[cfg(test)]
+        if let Some(forced) = self.test_own_key {
+            return forced;
+        }
+        self.app().is_some_and(|app| windows::suggestion_window_focused(&app))
+    }
+
+    /// Native placement inputs for the compact window, kept in one seam so
+    /// headless tests can run the whole open path with scripted values: the
+    /// state mutation in `open_compact` stays production code, only these
+    /// live window reads are replaced.
+    fn compact_placement(&self, field_frame: (f64, f64, f64, f64)) -> CompactPlacement {
+        #[cfg(test)]
+        if let Some(placed) = self.test_placement {
+            return placed;
+        }
+        #[cfg(test)]
+        assert!(self.app.is_some(), "headless placement must be scripted");
+        let badge = self.app().and_then(|app| windows::badge_dot_rect(&app)).unwrap_or(field_frame);
+        let visible = self.field.as_ref().and_then(geometry::geometry).and_then(|current| current.visible);
+        let caret = self
+            .field
+            .as_ref()
+            .and_then(|field| {
+                let index = field.selection.map(|(location, length)| location + length)?;
+                let line = geometry::line_for_index(field, index)?;
+                let (start, length) = geometry::range_for_line(field, line)?;
+                geometry::bounds_for_range(field, start, length.max(1))
+            })
+            .and_then(|line| caret_zone(line, visible))
+            .or_else(|| visible.map(|rect| Rect { height: 20.0, ..rect }))
+            .map(|rect| (rect.x, rect.y, rect.width, rect.height))
+            .unwrap_or(badge);
+        let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
+        CompactPlacement {
+            badge,
+            caret,
+            screen: (screen.x, screen.y, screen.width, screen.height),
+        }
+    }
+
+    /// Scripted focus input for headless tests, the live accessibility read
+    /// in production. Lets tests drive the real `finish_second_probe` and
+    /// `check_locally` reads without touching the system.
+    fn read_focus(&mut self) -> Focus {
+        #[cfg(test)]
+        if self.app.is_none() {
+            return self.test_focus_queue.pop_front().expect("headless focus must be scripted");
+        }
+        geometry::read_focus()
+    }
+
+    /// The observed source pid: the live observer subscription in production,
+    /// a scripted pid in headless tests (which never subscribe to the native
+    /// observer).
+    fn observed_pid(&self) -> Option<i32> {
+        #[cfg(test)]
+        if let Some(pid) = self.test_observed_pid {
+            return Some(pid);
+        }
+        self.observed.as_ref().map(|(pid, _)| *pid)
+    }
+
+    /// Fresh metadata gate for a missing focus: asked directly, never through
+    /// the per-event cached verdict, so a Nothing read after an allowed
+    /// event cannot bypass a password, a lock, a revoked permission, a
+    /// switched-off check or a switched-off source app. Reads metadata only,
+    /// never the retained text.
+    fn fresh_writing_allowed(&self, app_name: &str) -> bool {
+        self.with_state(|state| Self::surface_allowed(state, app_name))
+            .unwrap_or(false)
+    }
+
+    /// Whether an empty, unreadable or nil focus must keep the saved field,
+    /// panel and card: gloss's own window holds the key, a real suggestion
+    /// session was retained before, and the front is still the confirmed
+    /// source app or gloss itself. A merely open flag without the key never
+    /// preserves, and an unconfirmed or third-party front never does either.
+    fn preserve_missing_focus(&self) -> bool {
+        if self.field.is_none() || !self.own_key_now() {
+            return false;
+        }
+        // A real suggestion session was retained before: the open compact,
+        // the open hover card or the card behind it. A bare field alone is
+        // not enough, and a card-only session never sets the compact pid.
+        let session = self.compact_open
+            || self.hover.open_token().is_some()
+            || self.cards.open_token().is_some();
+        if !session {
+            return false;
+        }
+        self.with_state(|state| {
+            let Some(frontmost) = state.platform.focused_app() else {
+                return false;
+            };
+            state.platform.is_own_app(frontmost)
+                || self.front.as_ref().is_some_and(|front| front.pid == frontmost.pid)
+        })
+        .unwrap_or(false)
+    }
+
     fn take_focus(&mut self, focus: Focus, app_name: &str) {
         match focus {
             Focus::Field(field) => self.take_field(field, app_name),
             Focus::Unreadable { frame, text_role } => {
-                // Unreadable covers secure prompt surfaces as well as
-                // non-text controls: treat it as a hard boundary.
-                lock(&MODEL).invalidate();
-                self.dismissals = Dismissals::default();
-                self.clear_current_field(CompactHideReason::Privacy);
-                if text_role && self.level() == Some(Level::C) {
-                    self.show_unavailable(frame);
-                }
+                self.take_missing_focus(app_name, Some((frame, text_role)))
             }
-            Focus::Nothing => {
-                // `read_focus` returns Nothing for a password field too
-                // (`platform/macos.rs`: secure fields are never read), with
-                // no separate signal at this level — so every Nothing
-                // focus is a hard boundary. Ordinary empty-field typing
-                // keeps its cache through `apply_focus_pause`, not here.
-                lock(&MODEL).invalidate();
-                self.dismissals = Dismissals::default();
-                self.clear_current_field(CompactHideReason::Privacy)
-            },
+            Focus::Nothing => self.take_missing_focus(app_name, None),
+        }
+    }
+
+    /// The frontmost app reports an empty, unreadable or nil focus behind a
+    /// browser (or nowhere at all). The fresh metadata gate runs first: a
+    /// denied surface is a hard privacy boundary and clears everything
+    /// through the security path (no badge may survive on it). An allowed
+    /// plain loss hides with `focus-lost` and erases the session cache; an
+    /// allowed loss while gloss's own window holds the key keeps the saved
+    /// field, panel and card untouched.
+    fn take_missing_focus(&mut self, app_name: &str, unreadable: Option<(Option<Rect>, bool)>) {
+        if !self.fresh_writing_allowed(app_name) {
+            // Unreadable covers secure prompt surfaces as well as non-text
+            // controls; `read_focus` also returns Nothing for a password
+            // field (`platform/macos.rs`: secure fields are never read).
+            // Either is a hard boundary while the gate denies it: the
+            // security clear also drops the observed app, the front record
+            // and every pending check.
+            self.security_clear();
+            return;
+        }
+        if self.preserve_missing_focus() {
+            return;
+        }
+        // An ordinary loss keeps the previous erasure: the session cache and
+        // dismissals go exactly as before, only the hide reason changes to
+        // `focus-lost`. Only the confirmed own-key retention above preserves
+        // the generation.
+        lock(&MODEL).invalidate();
+        self.dismissals = Dismissals::default();
+        let (frame, text_role) = unreadable.unwrap_or((None, false));
+        self.clear_current_field(CompactHideReason::FocusLost);
+        if text_role && self.level() == Some(Level::C) {
+            self.show_unavailable(frame);
         }
     }
 
@@ -954,8 +1222,9 @@ impl Reader {
             self.security_clear();
             return;
         }
-        if let Some((_, old)) = self.observed.take() {
-            drop_on_main(&self.app, old);
+        if let Some((_, old)) = self.observed.take()
+            && let Some(app) = self.app() {
+            drop_on_main(&app, old);
         }
         let sender = self.sender.clone();
         match observer::observe(pid, move |notice| {
@@ -1029,15 +1298,16 @@ impl Reader {
         }
         // Reader history does not establish current focus. A timer must
         // never read gloss's own window or a different foreground app.
-        let current_pid = self.app.try_state::<AppState>()
-            .and_then(|state| state.platform.focused_app()).map(|app| app.pid);
+        let current_pid = self
+            .with_state(|state| state.platform.focused_app().map(|app| app.pid))
+            .flatten();
         if self.front.as_ref().map(|front| front.pid) != Some(pending.pid)
             || current_pid != Some(pending.pid)
         {
             return;
         }
         let started = Instant::now();
-        let focus = geometry::read_focus();
+        let focus = self.read_focus();
         let (second, timings) = probe_focus(&focus, started.elapsed());
         let combined = probe::combine(pending.first, second);
         self.record(combined, &timings);
@@ -1076,7 +1346,8 @@ impl Reader {
             self.security_clear();
             return;
         }
-        let Some(state) = self.app.try_state::<AppState>() else { return };
+        let Some(app) = self.app() else { return };
+        let Some(state) = app.try_state::<AppState>() else { return };
         let now = Instant::now();
         let same_field = self.field.as_ref().is_some_and(|current| current.token == field.token);
         let previous = with_watcher(|watcher| {
@@ -1178,8 +1449,8 @@ impl Reader {
         let view = card_json(&self.suggestions, &suggestion, token, group, checking);
         let highlight = group.and_then(|group| self.sentence_overlay(group));
         let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
-        let app = self.app.clone();
-        let _ = self.app.run_on_main_thread(move || {
+        let Some(app) = self.app() else { return };
+        self.run_on_main(move || {
             windows::show_card(&app, &view, (word.x, word.y, word.width, word.height), (screen.x, screen.y, screen.width, screen.height));
             // The hovered sentence gets the soft pink background; the
             // underlines stay drawn on top of it.
@@ -1230,11 +1501,14 @@ impl Reader {
     /// Hides the hover card with a cause-specific static code. The native
     /// helper logs the actual hide once, so this path logs nothing itself.
     fn close_card(&mut self, reason: &'static str) {
+        #[cfg(test)]
+        { self.last_card_hide = Some(reason); }
         for effect in self.cards.closed() {
             let _ = effect;
         }
-        let app = self.app.clone();
-        let _ = self.app.run_on_main_thread(move || {
+        let app = self.app();
+        self.run_on_main(move || {
+            let Some(app) = app else { return };
             windows::hide_card(&app, reason);
             let _ = app.emit_to("card", "card-hide", ());
         });
@@ -1244,15 +1518,27 @@ impl Reader {
 
     /// App activation: own badge/panel activation never closes; a real
     /// switch to another app closes with `other-app`; returning to the source
-    /// closes as a return to editing.
+    /// closes as a return to editing. A nonactivating panel keeps the source
+    /// frontmost, so an own key window counts as own activation too.
     fn activated(&mut self) {
         if !self.compact_open {
             self.refresh_with_probe(true);
             return;
         }
-        let Some(state) = self.app.try_state::<AppState>() else { return };
-        let Some(frontmost) = state.platform.focused_app() else { return };
-        let kind = if state.platform.is_own_app(frontmost) {
+        let own_key = self.own_key_now();
+        let Some((frontmost, own_app)) = self.with_state(|state| {
+            state
+                .platform
+                .focused_app()
+                .map(|frontmost| (frontmost, state.platform.is_own_app(frontmost)))
+        })
+        .flatten() else {
+            return;
+        };
+        // An own key window counts as own activation only while the front is
+        // still the confirmed source (or gloss itself, covered above): a
+        // third-party front must close even with a stale key signal.
+        let kind = if own_app || (own_key && self.compact_source_pid == Some(frontmost.pid)) {
             ActivationKind::OwnFront
         } else if self.compact_source_pid == Some(frontmost.pid) {
             ActivationKind::SourceFront
@@ -1271,16 +1557,17 @@ impl Reader {
     }
 
     /// Own app front right now (badge/panel activation): refresh-triggered
-    /// caret closes are skipped while gloss is front.
+    /// caret closes are skipped while gloss is front. An own key window
+    /// counts as front too: the nonactivating panel never moves the
+    /// frontmost app away from the source.
     fn own_front_now(&self) -> bool {
-        self.app
-            .try_state::<AppState>()
-            .and_then(|state| state.platform.focused_app())
-            .is_some_and(|frontmost| {
-                self.app
-                    .try_state::<AppState>()
-                    .is_some_and(|state| state.platform.is_own_app(frontmost))
-            })
+        if self.own_key_now() {
+            return true;
+        }
+        self.with_state(|state| {
+            state.platform.focused_app().is_some_and(|frontmost| state.platform.is_own_app(frontmost))
+        })
+        .unwrap_or(false)
     }
 
     /// Snapshot the production policy decides on: front pid observed now,
@@ -1289,12 +1576,10 @@ impl Reader {
     fn compact_snapshot(&self, _event_pid: i32) -> CompactSnapshot {
         CompactSnapshot {
             compact_open: self.compact_open,
-            observed_pid: self.observed.as_ref().map(|(pid, _)| *pid),
+            observed_pid: self.observed_pid(),
             front_pid: self
-                .app
-                .try_state::<AppState>()
-                .and_then(|state| state.platform.focused_app())
-                .map(|frontmost| frontmost.pid),
+                .with_state(|state| state.platform.focused_app().map(|frontmost| frontmost.pid))
+                .flatten(),
             own_pid: None,
             source_token: self.compact_source_token.or_else(|| self.field.as_ref().map(|field| field.token)),
             event_token: self.field.as_ref().map(|field| field.token),
@@ -1317,6 +1602,11 @@ impl Reader {
         if self.compact_open && snap.front_pid != snap.observed_pid {
             return;
         }
+        // Late source notices arriving while gloss's own window holds the key
+        // (a click or typing inside the panel) never close the compact.
+        if self.compact_open && self.own_key_now() {
+            return;
+        }
         // Focus/value notifications can repeat without an edit. The read in
         // refresh compares the actual token/value before closing the window.
         // Destruction is the one notice that proves the retained target gone.
@@ -1337,6 +1627,10 @@ impl Reader {
     fn notice_selection(&mut self, pid: i32, now: Instant) {
         let snap = self.compact_snapshot(pid);
         if self.compact_open && snap.front_pid != snap.observed_pid {
+            return;
+        }
+        // Same as `notice_field`: typing inside the key window never closes.
+        if self.compact_open && self.own_key_now() {
             return;
         }
         if compact_policy::notice_closes(NoticeKind::SelectionChanged, snap).is_some() {
@@ -1370,15 +1664,25 @@ impl Reader {
         if !self.compact_open {
             return;
         }
-        let Some(state) = self.app.try_state::<AppState>() else { return };
-        let current = state.platform.focused_app();
+        // The nonactivating panel keeps the key while the source stays
+        // frontmost: an own key window counts as own, like an own front.
+        let own_key = self.own_key_now();
+        let Some((current_pid, current_is_own)) = self.with_state(|state| {
+            let current = state.platform.focused_app();
+            (
+                current.map(|frontmost| frontmost.pid),
+                current.is_some_and(|frontmost| state.platform.is_own_app(frontmost)),
+            )
+        }) else {
+            return;
+        };
         let snap = compact_policy::PressSnapshot {
             compact_open: true,
             source_pid: self.compact_source_pid,
-            observed_pid: self.observed.as_ref().map(|(pid, _)| *pid),
+            observed_pid: self.observed_pid(),
             origin_pid,
-            current_pid: current.map(|frontmost| frontmost.pid),
-            current_is_own: current.is_some_and(|frontmost| state.platform.is_own_app(frontmost)),
+            current_pid,
+            current_is_own: current_is_own || own_key,
         };
         if compact_policy::press_closes(snap).is_some() {
             self.close_compact(CompactHideReason::SourceClickedOrTyped);
@@ -1388,9 +1692,10 @@ impl Reader {
     fn close_card_state(&mut self, reason: CompactHideReason) {
         // Hover card closes on every focus/text change; the compact only
         // through the typed reason path (hover behaviour stays separate).
-        let effects = match self.hover.open_token() {
-            Some(_) => vec![HoverEffect::CloseCard],
-            None => Vec::new(),
+        let effects = if self.hover.open_token().is_some() || self.cards.open_token().is_some() {
+            vec![HoverEffect::CloseCard]
+        } else {
+            Vec::new()
         };
         self.apply_hover_with_reason(&effects, reason.as_str());
         let _ = self.cards.text_changed();
@@ -1412,8 +1717,13 @@ impl Reader {
             let _ = effect;
         }
         let code = reason.as_str();
-        let app = self.app.clone();
-        let _ = self.app.run_on_main_thread(move || {
+        #[cfg(test)]
+        {
+            self.last_compact_hide = Some(reason);
+        }
+        let app = self.app();
+        self.run_on_main(move || {
+            let Some(app) = app else { return };
             windows::hide_panel(&app, code);
             let _ = app.emit_to("panel", "compact-hide", ());
         });
@@ -1449,7 +1759,9 @@ impl Reader {
             }
             CardIntent::SeeMore { token } => self.open_compact(token),
             CardIntent::BadgeDrag { dx, dy } => {
-                windows::note_badge_drag(&self.app, dx, dy);
+                if let Some(app) = self.app() {
+                    windows::note_badge_drag(&app, dx, dy);
+                }
             }
         }
     }
@@ -1487,7 +1799,7 @@ impl Reader {
             return;
         };
         let Some(platform) =
-            self.app.try_state::<AppState>().map(|state| state.platform.clone()) else {
+            self.with_state(|state| state.platform.clone()) else {
                 self.close_card("no-platform");
                 return;
             };
@@ -1495,7 +1807,9 @@ impl Reader {
         match accept::apply(platform.as_ref(), &field, &pending) {
             accept::Applied::Written { text, replacements, .. } => {
                 log::info!("[gloss] as-you-type: accepted fix written into the field");
-                crate::writing::record_assisted(&self.app, &replacements, &program);
+                if let Some(app) = self.app() {
+                    crate::writing::record_assisted(&app, &replacements, &program);
+                }
                 let before = crate::text::normalize(&field.value);
                 let after = crate::text::normalize(&text);
                 self.suggestions =
@@ -1575,9 +1889,8 @@ impl Reader {
             self.cards.is_dismissed(&suggestion.id)
         });
         let Some(pending) = pending else { return };
-        let Some(state) = self.app.try_state::<AppState>() else { return };
-        let copied = state
-            .platform
+        let Some(platform) = self.with_state(|state| state.platform.clone()) else { return };
+        let copied = platform
             .clipboard()
             .map(|mut board| board.write_text(&pending.corrected, false))
             .unwrap_or(false);
@@ -1590,7 +1903,7 @@ impl Reader {
         let groups = self.sentence_groups();
         let Some(group) = groups.iter().find(|group| group.fixes.contains(&index)) else { return };
         let highlight = self.sentence_overlay(group);
-        let _ = self.app.run_on_main_thread(move || {
+        self.run_on_main(move || {
             if let Some((frame, highlights, lines)) = highlight {
                 overlay::show_with_highlights(frame, &highlights, &lines);
             }
@@ -1641,7 +1954,9 @@ impl Reader {
         let field_value = self.field.as_ref().map(|field| field.value.clone()).unwrap_or_default();
         let model_pending = lock(&MODEL).pending_for(token, &field_value);
         let view = compact_json(&self.suggestions, &groups, 0, token, failed.as_deref(), model_pending);
-        let _ = self.app.emit_to("panel", "compact-view", view);
+        if let Some(app) = self.app() {
+            let _ = app.emit_to("panel", "compact-view", view);
+        }
     }
 
     /// The app refused the write through both routes: the compact window
@@ -1659,22 +1974,8 @@ impl Reader {
         let Some(field_frame) = badge_frame() else { return };
         // The compact window opens over the round badge itself, not over the
         // whole field, and keeps off the line the caret is on.
-        let badge = windows::badge_dot_rect(&self.app).unwrap_or(field_frame);
-        let visible = self.field.as_ref().and_then(geometry::geometry).and_then(|current| current.visible);
-        let caret = self
-            .field
-            .as_ref()
-            .and_then(|field| {
-                let index = field.selection.map(|(location, length)| location + length)?;
-                let line = geometry::line_for_index(field, index)?;
-                let (start, length) = geometry::range_for_line(field, line)?;
-                geometry::bounds_for_range(field, start, length.max(1))
-            })
-            .and_then(|line| caret_zone(line, visible))
-            .or_else(|| visible.map(|rect| Rect { height: 20.0, ..rect }))
-            .map(|rect| (rect.x, rect.y, rect.width, rect.height))
-            .unwrap_or(badge);
-        let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
+        let placed = self.compact_placement(field_frame);
+        let (badge, caret, screen) = (placed.badge, placed.caret, placed.screen);
         let groups = self.sentence_groups();
         for effect in self.cards.compact_opened(groups.len()) {
             let _ = effect;
@@ -1685,11 +1986,12 @@ impl Reader {
         let view = compact_json(&self.suggestions, &groups, 0, token, None, model_pending);
         self.compact_open = true;
         COMPACT_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.compact_source_pid = self.observed.as_ref().map(|(pid, _)| *pid);
+        self.compact_source_pid = self.observed_pid();
         self.compact_source_token = self.field.as_ref().map(|field| field.token);
-        let app = self.app.clone();
-        let _ = self.app.run_on_main_thread(move || {
-            windows::show_compact(&app, &view, badge, caret, (screen.x, screen.y, screen.width, screen.height));
+        let app = self.app();
+        self.run_on_main(move || {
+            let Some(app) = app else { return };
+            windows::show_compact(&app, &view, badge, caret, screen);
         });
     }
 
@@ -1700,7 +2002,7 @@ impl Reader {
             self.security_clear();
             return;
         }
-        let app = self.app.clone();
+        let Some(app) = self.app() else { return };
         let Some(state) = app.try_state::<AppState>() else { return };
         if !state.settings().check_as_you_type {
             return;
@@ -1759,7 +2061,7 @@ impl Reader {
     fn hide_lines(&mut self) {
         if self.overlay_shown {
             self.overlay_shown = false;
-            let _ = self.app.run_on_main_thread(overlay::hide);
+            self.run_on_main(overlay::hide);
         }
     }
 
@@ -1829,7 +2131,7 @@ impl Reader {
             (_, Some(window)) => {
                 let frame = underlines::to_appkit(window, geometry::main_screen_height());
                 self.overlay_shown = true;
-                let _ = self.app.run_on_main_thread(move || overlay::show(frame, &lines));
+                self.run_on_main(move || overlay::show(frame, &lines));
             }
         }
         log::debug!("[gloss] lines: {count} drawn after {requests} requests");
@@ -1888,11 +2190,16 @@ impl Reader {
 
     fn run_action(&mut self, action: Action) {
         match action {
-            Action::HideBadge => windows::hide_badge(&self.app),
+            Action::HideBadge => {
+                if let Some(app) = self.app() {
+                    windows::hide_badge(&app);
+                }
+            }
             Action::ShowBadge { fixes, .. } => {
+                let Some(app) = self.app() else { return };
                 self.place_badge();
-                windows::show_badge(&self.app, fixes);
-                let _ = self.app.emit_to("badge", "badge", fixes);
+                windows::show_badge(&app, fixes);
+                let _ = app.emit_to("badge", "badge", fixes);
             }
             Action::Arm(_) => log::debug!("[gloss] as-you-type: check armed"),
             Action::CheckLocally => self.check_locally(),
@@ -1915,7 +2222,7 @@ impl Reader {
         };
         let slices: Vec<String> = sentences.iter().map(|sentence| sentence.text.clone()).collect();
         let generation = lock(&MODEL).generation();
-        let app = self.app.clone();
+        let Some(app) = self.app() else { return };
         let spawned = std::thread::Builder::new().name("gloss-model-check".into()).spawn(move || {
             // A panic ends this run only; the in-flight sentences are released
             // by dropping the generation, so the next pause sends them again.
@@ -2001,7 +2308,9 @@ impl Reader {
     fn show_unavailable(&self, frame: Option<Rect>) {
         let Some(frame) = frame else { return };
         *lock(&BADGE_FRAME) = Some((frame.x, frame.y, frame.width, frame.height));
-        windows::show_unavailable_badge(&self.app);
+        if let Some(app) = self.app() {
+            windows::show_unavailable_badge(&app);
+        }
     }
 
     /// Checks the current field text in the background. Only the focused
@@ -2012,20 +2321,43 @@ impl Reader {
             self.security_clear();
             return;
         }
-        let app = self.app.clone();
-        let Some(state) = app.try_state::<AppState>() else { return };
-        let Some(frontmost) = state.platform.focused_app() else { return };
-        if state.platform.is_own_app(frontmost) {
+        // The pending check timer must not read the source while gloss's own
+        // key window sits on it: same guard as the activation path, before
+        // any app handle or focus read.
+        if self.own_key_now() {
             return;
         }
-        let app_name = state.platform.app_name(frontmost).unwrap_or_default();
-        let focus = super::read_if_enabled(&app_name, &state.settings(), geometry::read_focus);
+        let Some((own_front, app_name, settings)) = self.with_state(|state| {
+            let frontmost = state.platform.focused_app()?;
+            Some((
+                state.platform.is_own_app(frontmost),
+                state.platform.app_name(frontmost).unwrap_or_default(),
+                state.settings(),
+            ))
+        }).flatten() else { return };
+        if own_front {
+            return;
+        }
+        let focus = super::read_if_enabled(&app_name, &settings, || self.read_focus());
         let Some(Focus::Field(field)) = focus else {
             log::info!("[gloss] as-you-type: no field to check");
-            self.clear_current_field(CompactHideReason::SourceFieldChanged);
+            self.take_check_missing_focus(focus, &app_name);
             return;
         };
-        dispatch_local_check(&app, &field);
+        if let Some(app) = self.app() {
+            dispatch_local_check(&app, &field);
+        }
+    }
+
+    /// A missing or unreadable focus on the check timer goes through the
+    /// same missing-focus path as the reader: `focus-lost` for a plain loss,
+    /// the privacy path for a denied surface, preservation under the own key.
+    fn take_check_missing_focus(&mut self, focus: Option<Focus>, app_name: &str) {
+        match focus {
+            Some(Focus::Field(_)) => {}
+            Some(focus @ (Focus::Nothing | Focus::Unreadable { .. })) => self.take_focus(focus, app_name),
+            None => self.take_focus(Focus::Nothing, app_name),
+        }
     }
 
     fn clear_current_field(&mut self, reason: CompactHideReason) {
@@ -2038,9 +2370,9 @@ impl Reader {
         } else {
             lock(&MODEL).suspend();
         }
-        if let Some(state) = self.app.try_state::<AppState>() {
+        let _ = self.with_state(|state| {
             *lock(&state.local_field_check) = None;
-        }
+        });
         *lock(&LAST_FIELD) = None;
         *lock(&BADGE_FRAME) = None;
         crate::writing::clear_observations();
@@ -2061,18 +2393,20 @@ impl Reader {
         }
     }
 
-    /// The app is out of reach: switched off, permission gone.
-    /// Hard privacy boundary: the shared sentence cache, dismissals and
-    /// in-flight requests are erased and late responses fenced, on top of
-    /// the ordinary field clear. Same erasure happens on every Nothing or
-    /// Unreadable focus (a password field is indistinguishable there) and
-    /// on the security clear; ordinary field focus and clears keep memory.
-    fn forget_app(&mut self) {
-        self.clear_current_field(CompactHideReason::OtherApp);
+    /// The app is out of reach: switched off, permission lost or a security
+    /// clear. Callers supply the boundary reason for every surface.
+    /// The reason propagates to the card and the panel: a real privacy
+    /// boundary never logs `other-app`. Either way the shared sentence
+    /// cache, dismissals and in-flight requests are erased and late
+    /// responses fenced, on top of the ordinary field clear; ordinary field
+    /// focus and clears keep memory.
+    fn forget_app(&mut self, reason: CompactHideReason) {
+        self.clear_current_field(reason);
         lock(&MODEL).invalidate();
         self.dismissals = Dismissals::default();
-        if let Some((_, old)) = self.observed.take() {
-            drop_on_main(&self.app, old);
+        if let Some((_, old)) = self.observed.take()
+            && let Some(app) = self.app() {
+            drop_on_main(&app, old);
         }
         self.front = None;
         self.second_probe = None;
@@ -2101,7 +2435,9 @@ impl Reader {
             self.apply(line_actions);
         }
         self.field = Some(field.clone());
-        dispatch_local_check(&self.app, &field);
+        if let Some(app) = self.app() {
+            dispatch_local_check(&app, &field);
+        }
         keep_field(&field);
         for action in actions {
             self.run_action(action);
@@ -2112,13 +2448,15 @@ impl Reader {
         self.hide_lines();
         self.compact_open = false;
         COMPACT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
-        let app = self.app.clone();
-        let _ = self.app.run_on_main_thread(move || {
+        let app = self.app();
+        self.run_on_main(move || {
+            let Some(app) = app else { return };
             windows::hide_card(&app, "shutdown");
             windows::hide_panel(&app, "shutdown");
         });
-        if let Some((_, old)) = self.observed.take() {
-            drop_on_main(&self.app, old);
+        if let Some((_, old)) = self.observed.take()
+            && let Some(app) = self.app() {
+            drop_on_main(&app, old);
         }
     }
 }
@@ -3090,5 +3428,516 @@ Their is many reasons why we should of left earlier.";
             true
         }));
         assert_eq!(checks, 1);
+    }
+}
+
+/// Headless Reader tests for the key-window focus rules.
+/// A real `Reader` is driven through the production methods (`take_focus`,
+/// `activated`, `source_pressed`, `notice_field`, `notice_selection`,
+/// `maybe_probe`); only the app handle is absent. State comes from a fresh
+/// isolated `SettingsStore` plus a stub platform, never from the owner's
+/// store or keys. No test below touches a real window, the native observer,
+/// the overlay, or any `geometry`/screen read: the compact is opened by
+/// setting the same flags `open_compact` sets, and any unexpected native
+/// call panics in the stub. The global reader singletons are serialized and
+/// reset by the fixture, so parallel tests never leak into each other.
+#[cfg(test)]
+mod reader_key_window_tests {
+    use super::*;
+    use crate::platform::{Clipboard, EditKey, FocusedApp, Permission, Platform, PlatformError, PrivacyPane};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::MutexGuard;
+
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    /// Stub platform: answers focus, names, ownership and the writing gate
+    /// from scripted values. Everything that would touch the system panics,
+    /// so a stray native call fails the test instead of reaching the Mac.
+    struct StubPlatform {
+        front: Mutex<Option<i32>>,
+        own_pid: i32,
+        allowed: AtomicBool,
+        secure: AtomicBool,
+        permission: AtomicBool,
+        names: Mutex<HashMap<i32, String>>,
+    }
+
+    impl StubPlatform {
+        fn dia(own_pid: i32) -> Self {
+            Self {
+                front: Mutex::new(Some(100)),
+                own_pid,
+                allowed: AtomicBool::new(true),
+                secure: AtomicBool::new(false),
+                permission: AtomicBool::new(true),
+                names: Mutex::new(HashMap::from([
+                    (100, "Dia".to_owned()),
+                    (300, "Other".to_owned()),
+                ])),
+            }
+        }
+    }
+
+    impl Platform for StubPlatform {
+        fn focused_app(&self) -> Option<FocusedApp> {
+            self.front.lock().unwrap().map(|pid| FocusedApp { pid })
+        }
+        fn app_name(&self, app: FocusedApp) -> Option<String> {
+            self.names.lock().unwrap().get(&app.pid).cloned()
+        }
+        fn is_own_app(&self, app: FocusedApp) -> bool {
+            app.pid == self.own_pid
+        }
+        fn writing_access_allowed(&self) -> bool {
+            use crate::platform::privacy_gate::{self, Gate, ProcessIdentity, SessionState};
+            let identity = ProcessIdentity { process_name: "Dia".into(), bundle_id: None };
+            self.allowed.load(Ordering::SeqCst) && privacy_gate::decide(
+                Some(SessionState { locked: false, on_console: true, login_done: true }),
+                Some(&identity),
+                self.secure.load(Ordering::SeqCst),
+            ) == Gate::Allowed
+        }
+        fn activate(&self, app: FocusedApp) -> bool {
+            let _ = app;
+            panic!("must not activate apps")
+        }
+        fn accessibility(&self) -> Permission {
+            if self.permission.load(Ordering::SeqCst) { Permission::Granted } else { Permission::Missing }
+        }
+        fn selected_text(&self) -> Option<String> {
+            panic!("must not read selections")
+        }
+        fn wait_for_modifier_release(&self) {
+            panic!("must not synthesize input")
+        }
+        fn send_edit_key(&self, _: EditKey) -> Result<(), PlatformError> {
+            panic!("must not synthesize input")
+        }
+        fn clipboard(&self) -> Result<Box<dyn Clipboard>, PlatformError> {
+            panic!("must not touch the clipboard")
+        }
+        fn request_accessibility(&self) {
+            panic!("must not request permissions")
+        }
+        fn open_privacy_settings(&self, _: PrivacyPane) -> bool {
+            panic!("must not open settings")
+        }
+    }
+
+    struct Fixture {
+        _serial: MutexGuard<'static, ()>,
+        reader: Reader,
+        stub: std::sync::Arc<StubPlatform>,
+        state: std::sync::Arc<AppState>,
+        _dir: PathBuf,
+        key: AppKey,
+        generation: u64,
+    }
+
+    impl Fixture {
+        /// Serialized fixture with a fresh isolated store, a stub platform
+        /// and a Reader holding a live Dia session. Pass true for the
+        /// badge-click compact session, false for a card-only session (the
+        /// hover card behind it stands in for the native card open, whose
+        /// effect is skipped headless).
+        fn session(open_compact: bool) -> Self {
+            let serial = lock(&SERIAL);
+            *lock(&WATCHER) = None;
+            *lock(&MODEL) = ModelSchedule::default();
+            COMPACT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+            *lock(&LAST_FIELD) = None;
+            *lock(&BADGE_FRAME) = None;
+            *lock(&LEVELS) = LevelStore::default();
+            let dir = std::env::temp_dir().join(format!("gloss-key-window-{}", uuid::Uuid::new_v4()));
+            let mut state = AppState::new(crate::settings::SettingsStore::new(&dir));
+            let stub = std::sync::Arc::new(StubPlatform::dia(999));
+            state.platform = stub.clone();
+            let state = std::sync::Arc::new(state);
+            let (_sender, _receiver) = std::sync::mpsc::channel();
+            let key = AppKey { bundle: "com.dia".into(), version: "1".into() };
+            let mut reader = Reader {
+                app: None,
+                test_state: Some(state.clone()),
+                test_own_key: None,
+                last_compact_hide: None,
+                last_card_hide: None,
+                test_placement: None,
+                test_observed_pid: None,
+                test_focus_queue: std::collections::VecDeque::new(),
+                sender: _sender,
+                observed: None,
+                front: Some(FrontApp {
+                    pid: 100,
+                    identity: AppIdentity {
+                        name: "Dia".into(),
+                        bundle: "com.dia".into(),
+                        version: "1".into(),
+                        electron: false,
+                    },
+                    key: key.clone(),
+                }),
+                manual: HashSet::new(),
+                second_probe: None,
+                field: None,
+                marks: Vec::new(),
+                lines: Lines::default(),
+                frame_key: None,
+                overlay_shown: false,
+                hover: Hover::default(),
+                cards: CardView::default(),
+                layout: Layout::default(),
+                suggestions: Vec::new(),
+                dismissals: Dismissals::default(),
+                compact_open: false,
+                compact_source_pid: None,
+                compact_source_token: None,
+                privacy_retry: PrivacyRetry::default(),
+                ownership_retry: PrivacyRetry::default(),
+                verdict: EventVerdict::default(),
+            };
+            let field = TextField {
+                value: "She go to school.".into(),
+                selection: None,
+                frame: Some((10.0, 10.0, 400.0, 40.0)),
+                editable: true,
+                token: 7,
+                slice: None,
+                dom_backed: true,
+                #[cfg(target_os = "macos")]
+                lease: None,
+            };
+            let suggestion = Suggestion {
+                id: "go-local".into(),
+                source: "local".into(),
+                category: SuggestionCategory::Error,
+                start: 4,
+                end: 6,
+                original: "go".into(),
+                replacement: "went".into(),
+                reason: "Past simple.".into(),
+                meaning_change: false,
+                meaning: None,
+                ipa: None,
+            };
+            reader.field = Some(field.clone());
+            reader.suggestions = vec![suggestion];
+            lock(&MODEL).cache.insert(&field.value, ai_schedule::CachedAnswer::Ready(vec![]));
+            *lock(&LAST_FIELD) = Some(field);
+            *lock(&BADGE_FRAME) = Some((10.0, 10.0, 400.0, 40.0));
+            lock(&LEVELS).record(key.clone(), Level::A);
+            reader.test_observed_pid = Some(100);
+            if open_compact {
+                // The real open path through the badge-click intent: scripted
+                // placement replaces only the live window reads, while every
+                // flag below is set by the production `open_compact`.
+                reader.test_placement = Some(CompactPlacement {
+                    badge: (10.0, 10.0, 64.0, 40.0),
+                    caret: (10.0, 60.0, 400.0, 15.0),
+                    screen: (0.0, 0.0, 1440.0, 900.0),
+                });
+                reader.card_intent(CardIntent::SeeMore { token: 7 });
+                assert!(reader.compact_open && compact_is_open());
+                assert_eq!(reader.compact_source_pid, Some(100));
+                assert_eq!(reader.compact_source_token, Some(7));
+            } else {
+                for effect in reader.cards.opened(3) {
+                    let _ = effect;
+                }
+                assert!(!reader.compact_open);
+            }
+            let generation = lock(&MODEL).generation();
+            Fixture { _serial: serial, reader, stub, state, _dir: dir, key, generation }
+        }
+
+        fn open_compact_session() -> Self {
+            Self::session(true)
+        }
+
+        fn nothing(&mut self) {
+            self.reader.take_focus(Focus::Nothing, "Dia");
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            *lock(&WATCHER) = None;
+            *lock(&MODEL) = ModelSchedule::default();
+            COMPACT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+            *lock(&LAST_FIELD) = None;
+            *lock(&BADGE_FRAME) = None;
+            *lock(&LEVELS) = LevelStore::default();
+            let _ = std::fs::remove_dir_all(&self._dir);
+        }
+    }
+
+    /// The Dia sequence from the live log: the panel holds the key while the
+    /// browser reports empty focus again and again. Everything stays: the
+    /// field, the panel, the suggestions and the session generation. Then a
+    /// password gate hides with `privacy`, never `focus-lost`.
+    #[test]
+    fn own_key_survives_repeated_nothing_then_password_hides_with_privacy() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        fix.reader.handle(Event::Activated);
+        for _ in 0..3 {
+            fix.nothing();
+            fix.reader.take_focus(Focus::Unreadable { frame: None, text_role: false }, "Dia");
+        }
+        assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7));
+        assert_eq!(fix.reader.suggestions.len(), 1);
+        assert!(fix.reader.compact_open && compact_is_open());
+        assert_eq!(fix.reader.last_compact_hide, None);
+        assert_eq!(lock(&MODEL).generation(), fix.generation);
+        assert!(lock(&MODEL).cache.get("She go to school.").is_some());
+        assert_eq!(*lock(&LAST_FIELD), fix.reader.field);
+        // The gate denies (a password behind the key window): the security
+        // path clears everything with `privacy`.
+        assert!(fix.reader.writing_access_allowed(), "prime the event's allowed verdict");
+        fix.stub.secure.store(true, Ordering::SeqCst);
+        fix.nothing();
+        assert!(!fix.reader.compact_open && !compact_is_open());
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::Privacy));
+        assert!(fix.reader.field.is_none());
+        assert!(lock(&LAST_FIELD).is_none());
+        assert!(fix.reader.front.is_none() && fix.reader.observed.is_none());
+        assert_ne!(lock(&MODEL).generation(), fix.generation);
+        assert!(lock(&MODEL).cache.get("She go to school.").is_none());
+        assert!(!lock(&MODEL).finish(
+            fix.generation,
+            "She go to school.",
+            ai_schedule::CachedAnswer::Ready(vec![]),
+        ));
+    }
+
+    /// A plain loss with the key elsewhere hides with `focus-lost` and keeps
+    /// the previous erasure: the session cache and dismissals go exactly as
+    /// before, only the reason changes. Only the confirmed own-key retention
+    /// preserves the generation.
+    #[test]
+    fn plain_loss_without_key_hides_with_focus_lost_and_erases_as_before() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(false);
+        fix.nothing();
+        assert!(!fix.reader.compact_open);
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::FocusLost));
+        assert!(fix.reader.field.is_none());
+        assert_ne!(lock(&MODEL).generation(), fix.generation);
+    }
+
+    /// An open flag alone never preserves: no key window, no session kept.
+    #[test]
+    fn open_flag_without_key_never_preserves() {
+        let mut fix = Fixture::open_compact_session();
+        assert!(fix.reader.compact_open);
+        fix.nothing();
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::FocusLost));
+        assert!(fix.reader.field.is_none());
+    }
+
+    /// A lock clears at once with `privacy`: card and panel share the reason.
+    #[test]
+    fn lock_clears_immediately_with_privacy() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        fix.reader.security_transition(true);
+        assert!(!fix.reader.compact_open);
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::Privacy));
+        assert!(fix.reader.field.is_none() && lock(&LAST_FIELD).is_none());
+    }
+
+    /// A switched-off source is a privacy boundary for a missing focus.
+    #[test]
+    fn disabled_source_hides_with_privacy() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        lock(&fix.state.settings).disabled_programs.push("Dia".into());
+        fix.nothing();
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::Privacy));
+        assert!(fix.reader.field.is_none());
+    }
+
+    #[test]
+    fn disabled_source_hides_on_an_event_while_gloss_is_front() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        *lock(&fix.stub.front) = Some(999);
+        lock(&fix.state.settings).disabled_programs.push("Dia".into());
+        fix.reader.handle(Event::CardIntent(CardIntent::HoverEnter));
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::Privacy));
+        assert!(fix.reader.field.is_none());
+    }
+
+    #[test]
+    fn disabled_check_hides_before_handling_an_own_window_event() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        lock(&fix.state.settings).check_as_you_type = false;
+        fix.reader.handle(Event::CardIntent(CardIntent::HoverEnter));
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::Privacy));
+        assert!(fix.reader.field.is_none());
+    }
+
+    #[test]
+    fn revoked_permission_overrides_the_cached_event_verdict() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        assert!(fix.reader.writing_access_allowed());
+        fix.stub.permission.store(false, Ordering::SeqCst);
+        fix.nothing();
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::Privacy));
+        assert!(fix.reader.field.is_none());
+    }
+
+    #[test]
+    fn secure_field_hides_a_card_only_session_with_privacy() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_own_key = Some(true);
+        fix.stub.secure.store(true, Ordering::SeqCst);
+        fix.nothing();
+        assert_eq!(fix.reader.last_card_hide, Some("privacy"));
+        assert_eq!(fix.reader.cards.open_token(), None);
+        assert!(fix.reader.field.is_none());
+    }
+
+    /// A denied gate never leaves the stale unavailable badge behind: the
+    /// security path clears the frame too.
+    #[test]
+    fn denied_unreadable_clears_without_unavailable_badge() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        fix.stub.allowed.store(false, Ordering::SeqCst);
+        fix.reader.take_focus(
+            Focus::Unreadable { frame: Some(Rect { x: 1.0, y: 2.0, width: 3.0, height: 4.0 }), text_role: true },
+            "Dia",
+        );
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::Privacy));
+        assert!(fix.reader.field.is_none());
+        assert!(lock(&BADGE_FRAME).is_none());
+    }
+
+    /// Clicks and typing inside the key window never close the compact; a
+    /// real source click with the key elsewhere still closes.
+    #[test]
+    fn source_click_closes_only_without_key() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        fix.reader.source_pressed(Some(100));
+        assert!(fix.reader.compact_open);
+        fix.reader.test_own_key = Some(false);
+        fix.reader.source_pressed(Some(100));
+        assert!(!fix.reader.compact_open);
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::SourceClickedOrTyped));
+    }
+
+    /// A third-party front never preserves, even with a stale key signal.
+    #[test]
+    fn third_party_front_never_preserves() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        *fix.stub.front.lock().unwrap() = Some(300);
+        fix.nothing();
+        assert!(!fix.reader.compact_open);
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::FocusLost));
+        assert!(fix.reader.field.is_none());
+    }
+
+    /// Late source notices arriving while gloss holds the key never close;
+    /// returning to the source with the key elsewhere still closes.
+    #[test]
+    fn late_notices_inside_key_window_do_not_close() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        fix.reader.notice_field(100, Notice::ValueChanged);
+        fix.reader.notice_selection(100, Instant::now());
+        assert!(fix.reader.compact_open);
+        fix.reader.test_own_key = Some(false);
+        fix.reader.activated();
+        assert!(!fix.reader.compact_open);
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::SourceClickedOrTyped));
+    }
+
+    /// An own key with a third-party front still closes on activation: the
+    /// key signal never overrides a real switch away.
+    #[test]
+    fn activation_to_other_app_closes_despite_stale_key() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        *fix.stub.front.lock().unwrap() = Some(300);
+        fix.reader.activated();
+        assert!(!fix.reader.compact_open);
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::OtherApp));
+    }
+
+    /// A card-only session (no compact pid) is preserved by the key window
+    /// while the retained source stays frontmost.
+    #[test]
+    fn card_only_session_preserves_on_key() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_own_key = Some(true);
+        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated));
+        fix.nothing();
+        assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7));
+        assert_eq!(lock(&MODEL).generation(), fix.generation);
+        assert_eq!(fix.reader.last_compact_hide, None);
+        assert_eq!(fix.reader.cards.open_token(), Some(3));
+        assert_eq!(fix.reader.last_card_hide, None);
+    }
+
+    /// The pending check timer never reads the source while gloss's own key
+    /// window sits on it: no hide, no field clear, no native read.
+    #[test]
+    fn check_timer_skips_the_source_under_the_own_key() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        fix.reader.check_locally();
+        assert!(fix.reader.compact_open);
+        assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7));
+        assert_eq!(fix.reader.last_compact_hide, None);
+        assert_eq!(lock(&MODEL).generation(), fix.generation);
+    }
+
+    /// The warmup contract on the production probe path: a saved A for
+    /// an Electron app survives a fresh unreadable (text-role) read, and the
+    /// real series end — repeated production `finish_second_probe` reads —
+    /// keeps A through every bounded retry. A text-role C would lower a
+    /// stored A without the floor, so this test is red on the baseline.
+    #[test]
+    fn warmup_series_keeps_saved_level_a_to_the_final_read() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.front.as_mut().unwrap().identity.electron = true;
+        fix.reader.test_own_key = Some(true);
+        let unreadable_c = Focus::Unreadable { frame: None, text_role: true };
+        fix.reader.maybe_probe(&unreadable_c, Duration::from_millis(1), true);
+        assert_eq!(lock(&LEVELS).get(&fix.key), Some(Level::A));
+        {
+            let pending = fix.reader.second_probe.as_ref().expect("electron warmup retries");
+            assert_eq!(pending.attempt, 0);
+            assert!(pending.at <= Instant::now() + Duration::from_secs(30));
+            assert_eq!(pending.first, Verdict::Level(Level::A));
+            assert_eq!(
+                probe::combine(pending.first, Verdict::Level(Level::C)),
+                Verdict::Level(Level::A),
+            );
+        }
+        // The honest end of the series: scripted C, Nothing and C reads
+        // through the real finish path until the bounded retries stop.
+        fix.reader.test_focus_queue.extend([
+            Focus::Unreadable { frame: None, text_role: true },
+            Focus::Nothing,
+            Focus::Unreadable { frame: None, text_role: true },
+        ]);
+        for _ in 0..5 {
+            if fix.reader.second_probe.is_none() {
+                break;
+            }
+            fix.reader.finish_second_probe();
+            assert_eq!(lock(&LEVELS).get(&fix.key), Some(Level::A), "every series read keeps A");
+        }
+        assert!(fix.reader.second_probe.is_none(), "the series ends bounded");
+        assert_eq!(lock(&LEVELS).get(&fix.key), Some(Level::A));
+        // The compact opened from the badge survived the whole series.
+        assert!(fix.reader.compact_open);
     }
 }

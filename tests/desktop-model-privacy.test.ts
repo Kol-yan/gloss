@@ -30,41 +30,27 @@ function fnBody(source: string, name: string): string {
   throw new Error(`unbalanced braces in fn ${name}`);
 }
 
-// Extracts a `Variant => { ... }` or `Variant => expr,` match arm body.
-function armBody(fnSource: string, variant: string): string {
-  const tag = variant;
-  const at = fnSource.indexOf(tag);
-  expect(at >= 0, `arm ${variant} exists`).toBe(true);
-  const arrow = fnSource.indexOf("=>", at);
-  expect(arrow >= 0, `arm ${variant} has a body`).toBe(true);
-  const open = fnSource.indexOf("{", arrow);
-  expect(open >= 0, `arm ${variant} has a body`).toBe(true);
-  let depth = 0;
-  for (let i = open; i < fnSource.length; i++) {
-    if (fnSource[i] === "{") depth++;
-    else if (fnSource[i] === "}") {
-      depth--;
-      if (depth === 0) return fnSource.slice(open, i + 1);
-    }
-  }
-  throw new Error(`unbalanced braces in arm ${variant}`);
-}
-
 describe("hard privacy boundaries erase the shared model memory", () => {
   const runtime = read(RUNTIME);
 
-  it("secure field (Focus::Nothing, indistinguishable from empty focus) invalidates", () => {
+  it("empty and unreadable focus share a fresh privacy gate before the own-key exception", () => {
     const takeFocus = fnBody(runtime, "take_focus");
-    const nothing = armBody(takeFocus, "Focus::Nothing");
-    expect(nothing).toContain("invalidate()");
-    expect(nothing).toContain("Dismissals::default()");
+    expect(takeFocus).toContain("Focus::Nothing => self.take_missing_focus(app_name, None)");
+    expect(takeFocus).toContain("self.take_missing_focus(app_name, Some((frame, text_role)))");
+    const missing = fnBody(runtime, "take_missing_focus");
+    expect(missing).toContain("self.security_clear()");
+    expect(missing.indexOf("fresh_writing_allowed")).toBeGreaterThanOrEqual(0);
+    expect(missing.indexOf("fresh_writing_allowed")).toBeLessThan(missing.indexOf("self.security_clear()"));
+    expect(missing.indexOf("self.security_clear()")).toBeLessThan(missing.indexOf("preserve_missing_focus"));
   });
 
-  it("unreadable focus (text cannot be checked) invalidates", () => {
-    const takeFocus = fnBody(runtime, "take_focus");
-    const unreadable = armBody(takeFocus, "Focus::Unreadable");
-    expect(unreadable).toContain("invalidate()");
-    expect(unreadable).toContain("Dismissals::default()");
+  it("ordinary focus loss still invalidates outside the confirmed own-key exception", () => {
+    const missing = fnBody(runtime, "take_missing_focus");
+    expect(missing).toContain("invalidate()");
+    expect(missing).toContain("Dismissals::default()");
+    expect(missing.indexOf("preserve_missing_focus")).toBeGreaterThanOrEqual(0);
+    expect(missing.indexOf("preserve_missing_focus")).toBeLessThan(missing.indexOf("invalidate()"));
+    expect(missing.indexOf("invalidate()")).toBeLessThan(missing.indexOf("clear_current_field(CompactHideReason::FocusLost)"));
   });
 
   it("switched-off app (forget_app) invalidates and resets dismissals", () => {

@@ -11,6 +11,10 @@ pub enum CompactHideReason {
     SourceClickedOrTyped,
     OtherApp,
     Privacy,
+    /// The focus went empty or unreadable while the privacy gate stayed
+    /// allowed: a plain loss, never a privacy boundary. Logged as
+    /// `focus-lost` so the next live log tells the two apart.
+    FocusLost,
     Escape,
     AcceptDismiss,
     PanelDismiss,
@@ -24,6 +28,7 @@ impl CompactHideReason {
             CompactHideReason::SourceClickedOrTyped => "source-click-or-type",
             CompactHideReason::OtherApp => "other-app",
             CompactHideReason::Privacy => "privacy",
+            CompactHideReason::FocusLost => "focus-lost",
             CompactHideReason::Escape => "escape",
             CompactHideReason::AcceptDismiss => "accept-dismiss",
             CompactHideReason::PanelDismiss => "panel-dismiss",
@@ -266,6 +271,7 @@ mod tests {
             (CompactHideReason::SourceClickedOrTyped, "source-click-or-type"),
             (CompactHideReason::OtherApp, "other-app"),
             (CompactHideReason::Privacy, "privacy"),
+            (CompactHideReason::FocusLost, "focus-lost"),
             (CompactHideReason::Escape, "escape"),
             (CompactHideReason::AcceptDismiss, "accept-dismiss"),
             (CompactHideReason::PanelDismiss, "panel-dismiss"),

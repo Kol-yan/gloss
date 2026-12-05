@@ -360,6 +360,19 @@ pub fn settings_closed(app: &AppHandle) {
     let _ = app;
 }
 
+/// True while gloss's own suggestion window (the panel or the card) holds
+/// the keyboard focus: the window is known, visible, and focused. Only the
+/// panel and the card count: badge, settings and dictation focus never
+/// preserve a reading session. An error, a hidden window or someone else's
+/// window reads as not focused, never as focused.
+pub fn suggestion_window_focused(app: &AppHandle) -> bool {
+    [PANEL, CARD].iter().any(|name| {
+        app.get_webview_window(*name).is_some_and(|window| {
+            window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
+        })
+    })
+}
+
 pub fn hide_panel<R: Runtime>(app: &AppHandle<R>, reason: &'static str) {
     if let Some(window) = app.get_webview_window(PANEL) {
         if window.is_visible().unwrap_or(false) {
