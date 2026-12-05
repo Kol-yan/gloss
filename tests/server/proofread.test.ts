@@ -19,9 +19,13 @@ vi.mock("next/headers", () => ({
 
 import { POST as proofreadRoute } from "@/app/api/proofread/route";
 import { POST as decisionRoute } from "@/app/api/suggestions/[id]/route";
+import { createByokSession } from "@/server/auth/byok";
 import { createInvite, redeemInvite } from "@/server/auth/invites";
 import { getBudgetStatus, reserve, setAiEnabled } from "@/server/budget";
+import { loadConfig } from "@/server/config";
 import { closeDb, getDb } from "@/server/db";
+import { errorResponse } from "@/server/http";
+import { proofread as proofreadService } from "@/server/proofread/service";
 
 const db_ = () => getDb();
 
@@ -143,6 +147,56 @@ async function json(response: Response) {
 // --- tests ---------------------------------------------------------------
 
 describe("POST /api/proofread", () => {
+  it("returns a safe capped retry deadline for a BYOK provider pause and settles at zero", async () => {
+    const now = new Date();
+    const learner = createByokSession({ db: db_(), now }).learner;
+    const pauseKey = ["sk", "or", "v1", "proofread-pause-1234567890-abcdefgh"].join("-");
+    const firstRequestId = requestId();
+    const secondRequestId = requestId();
+    const config = { ...loadConfig(process.env), modelMock: false };
+    const deps = {
+      db: db_(),
+      now,
+      config,
+      providerAccess: {
+        provider: "openrouter" as const,
+        apiKey: pauseKey,
+        connections: { openrouter: pauseKey },
+        learnerId: learner.id,
+      },
+    };
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      error: { code: 429, message: "provider body is not for the learner" },
+    }), { status: 429, headers: { "Retry-After": "172800" } }));
+
+    const firstError = await proofreadService(learner, { requestId: firstRequestId, text: "A short sentence." }, deps)
+      .then(() => null, (error: unknown) => error);
+    const response = errorResponse(firstError);
+    const first = ApiError.parse(await json(response));
+    expect(response.status).toBe(429);
+    expect(first.error).toMatchObject({
+      code: "rate_limited",
+      message: "Please wait a moment before trying again.",
+      retryAt: expect.any(Number),
+    });
+    expect(first.error.message).not.toContain("provider body");
+    expect(first.error.retryAt).toBeGreaterThanOrEqual(now.getTime() + 24 * 60 * 60 * 1000 - 1_000);
+    expect(first.error.retryAt).toBeLessThanOrEqual(now.getTime() + 24 * 60 * 60 * 1000 + 1_000);
+
+    const secondError = await proofreadService(learner, { requestId: secondRequestId, text: "Another sentence." }, deps)
+      .then(() => null, (error: unknown) => error);
+    expect(secondError).toMatchObject({ retryAtMs: first.error.retryAt });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const reservations = db_().prepare(
+      "SELECT status, actual_cost_micros FROM usage_reservations WHERE request_id IN (?, ?)",
+    ).all(firstRequestId, secondRequestId);
+    expect(reservations).toHaveLength(2);
+    expect(reservations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: "settled", actual_cost_micros: 0 }),
+      expect.objectContaining({ status: "settled", actual_cost_micros: 0 }),
+    ]));
+  });
+
   it("creates suggestions with correct ranges, including after an emoji, and settles the cost", async () => {
     login();
     const text = "I has a dog 😀. She go to school every days.";
@@ -219,6 +273,24 @@ describe("POST /api/proofread", () => {
     expect(errors.length).toBeGreaterThan(3);
     const applied = [...errors].reverse().reduce((t, s) => t.slice(0, s.start) + s.replacement + t.slice(s.end), text);
     expect(applied).toBe(corrected);
+  });
+
+  it("uses the desktop's explicit sentence boundaries for batched proofreads", async () => {
+    login();
+    const text = "For example, e.g. this case. We has a dog.";
+    const sentences = ["For example, e.g. this case.", "We has a dog."];
+    fetchMock.mockResolvedValueOnce(modelReply([
+      fix(1, "We have a dog.", [
+        { original: "has", replacement: "have", reason: "I takes have." },
+      ]),
+    ]));
+
+    const body = ProofreadResponse.parse(await json(await post({ requestId: requestId(), text, sentences })));
+    const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(sent.messages[1].content).toContain("[0] For example, e.g. this case.");
+    expect(sent.messages[1].content).toContain("[1] We has a dog.");
+    expect(body.suggestions).toHaveLength(1);
+    expect(body.suggestions[0].start).toBe(text.indexOf("has"));
   });
 
   it("returns the proofread quota after the call, also on replay", async () => {

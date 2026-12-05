@@ -18,6 +18,7 @@ import {
 import {
   ModelHttpError,
   ModelNotConfiguredError,
+  ModelQuotaError,
   ModelOutputError,
   ModelTimeoutError,
   UnknownModelError,
@@ -66,8 +67,9 @@ export function jsonError(
   code: ApiErrorCode,
   status: number = DEFAULT_STATUS[code],
   message: string = MESSAGES[code],
+  retryAt?: number,
 ): Response {
-  const body: ApiError = { error: { code, message } };
+  const body: ApiError = { error: { code, message, ...(retryAt === undefined ? {} : { retryAt }) } };
   return Response.json(body, { status, headers: NO_STORE });
 }
 
@@ -108,7 +110,9 @@ export function errorResponse(error: unknown): Response {
       ? jsonError("quota_exceeded", 429, "Today's audio allowance is used up.")
       : jsonError("quota_exceeded");
   }
-  if (error instanceof RateLimitedError) return jsonError("rate_limited");
+  if (error instanceof RateLimitedError) {
+    return jsonError("rate_limited", 429, undefined, error.retryAtMs);
+  }
   if (error instanceof BudgetExhaustedError) return jsonError("budget_exhausted");
   if (error instanceof AiDisabledError) return jsonError("ai_disabled");
   if (error instanceof InvalidInviteError || error instanceof NotFoundError) {
@@ -125,6 +129,9 @@ export function errorResponse(error: unknown): Response {
   if (error instanceof ModelTimeoutError) {
     console.warn("[gloss] model request incomplete:", error.reason, error.latencyMs);
     return jsonError("model_unavailable", 503);
+  }
+  if (error instanceof ModelQuotaError && error.status === 429 && error.retryAtMs !== undefined) {
+    return jsonError("rate_limited", 429, undefined, error.retryAtMs);
   }
   if (error instanceof ModelHttpError) {
     console.warn("[gloss] model provider status:", error.status);

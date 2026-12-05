@@ -30,7 +30,7 @@ export class QuotaExceededError extends Error {
 }
 
 export class RateLimitedError extends Error {
-  constructor(readonly retryAfterMs = 0) {
+  constructor(readonly retryAfterMs = 0, readonly retryAtMs?: number) {
     super("Request rate limit reached");
     this.name = "RateLimitedError";
   }

@@ -49,6 +49,14 @@ export const ProofreadRequest = z.object({
   // returns the stored result instead of calling the model again.
   requestId: z.uuid(),
   text: z.string().min(1).max(MAX_TEXT_LENGTH),
+  // The desktop can supply the exact changed sentences it selected. This
+  // keeps server sentence numbering aligned with the desktop sentence cache.
+  sentences: z.array(z.string().min(1).max(MAX_TEXT_LENGTH).refine((sentence) => sentence.trim() === sentence))
+    .min(1).max(MAX_DETECT_SENTENCES).optional(),
+}).superRefine((request, context) => {
+  if (request.sentences && request.text !== request.sentences.join(" ")) {
+    context.addIssue({ code: "custom", path: ["sentences"], message: "Sentences must match the request text." });
+  }
 });
 export type ProofreadRequest = z.infer<typeof ProofreadRequest>;
 
@@ -1018,6 +1026,8 @@ export const ApiError = z.object({
     code: ApiErrorCode,
     // Short, learner-safe sentence. Never a provider message or stack trace.
     message: z.string(),
+    // Optional local deadline for a provider pause. It contains no provider body.
+    retryAt: z.number().int().positive().optional(),
   }),
 });
 export type ApiError = z.infer<typeof ApiError>;

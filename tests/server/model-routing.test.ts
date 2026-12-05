@@ -4,6 +4,7 @@ import { reserve, settle } from "@/server/budget";
 import { documentedQuotaAnswer } from "@/server/budget/provider-request";
 import { chatWithRoute, transcribeWithAccess } from "@/server/budget/model-call";
 import { loadConfig } from "@/server/config";
+import { ApiError } from "@/shared/contracts";
 import { RateLimitedError } from "@/server/errors";
 import { errorResponse } from "@/server/http";
 import { ModelHttpError, ModelNotConfiguredError, ModelTimeoutError } from "@/server/models/errors";
@@ -341,25 +342,44 @@ describe("BYOK task routes and documented quota fallback", () => {
   it("honors Retry-After per key without storing the key or calling again during the pause", async () => {
     const state = setup();
     const pauseKey = ["sk", "or", "v1", "pause-test-1234567890-abcdefgh"].join("-");
+    const startedAt = Date.now();
     state.route = {
       ...state.route,
       apiKey: pauseKey,
       connections: { ...state.route.connections, openrouter: pauseKey },
     };
     const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(
-      { error: { code: 429, message: "Rate limit exceeded" } },
-      { status: 429, headers: { "Retry-After": "30" } },
+      { error: { code: 429, message: "provider body is not for the learner" } },
+      { status: 429, headers: { "Retry-After": "172800" } },
     ));
     vi.stubGlobal("fetch", fetchMock);
     try {
-      await expect(chatWithRoute(chat, state.route, config,
-        { reservation: state.reservation, db: state.temp.db, now: NOW })).rejects.toBeInstanceOf(ModelHttpError);
+      const firstError = await chatWithRoute(chat, state.route, config,
+        { reservation: state.reservation, db: state.temp.db, now: NOW }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(firstError).toMatchObject({
+          retryAtMs: expect.any(Number),
+        });
+      const response = errorResponse(firstError);
+      const body = ApiError.parse(await response.json());
+      expect(response.status).toBe(429);
+      expect(body.error).toMatchObject({
+        code: "rate_limited",
+        message: "Please wait a moment before trying again.",
+      });
+      expect(body.error.message).not.toContain("provider body");
+      expect(body.error.retryAt).toBeGreaterThanOrEqual(startedAt + 24 * 60 * 60 * 1000 - 1_000);
+      expect(body.error.retryAt).toBeLessThanOrEqual(startedAt + 24 * 60 * 60 * 1000 + 1_000);
       settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
 
       const nextReservation = reserve({ learnerId: state.learner.id, kind: "proofread", role: "proofread",
         requestId: crypto.randomUUID(), units: 1, maxCostMicros: 0 }, { db: state.temp.db, now: NOW, config });
       await expect(chatWithRoute(chat, state.route, config,
-        { reservation: nextReservation, db: state.temp.db, now: NOW })).rejects.toBeInstanceOf(RateLimitedError);
+        { reservation: nextReservation, db: state.temp.db, now: NOW })).rejects.toMatchObject({
+          retryAtMs: expect.any(Number),
+        });
       expect(fetchMock).toHaveBeenCalledOnce();
       const tables = state.temp.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
         .all() as Array<{ name: string }>;

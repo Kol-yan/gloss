@@ -193,9 +193,10 @@ export async function sendProviderRequest(
 
   const latencyMs = elapsed();
   if (status < 200 || status >= 300) {
+    let retryAtMs: number | undefined;
     if (status === 429 && retryAfter && context.deps.reservation.fundingSource === "byok" &&
       !context.deps.config.modelMock) {
-      rememberProviderPause(context.deps.providerCall, retryAfter);
+      retryAtMs = rememberProviderPause(context.deps.providerCall, retryAfter);
     }
     const quota = documentedQuotaAnswer(
       context.deps.providerCall.provider, status, errorText, errorHeaders, context.deps.providerCall.operation,
@@ -204,7 +205,10 @@ export async function sendProviderRequest(
       if (context.dispatchKind === "primary" && context.deps.reservation.fundingSource === "byok") {
         markFallbackEligible(context, context.deps.providerCall.provider, new Date().toISOString());
       }
-      throw new ModelQuotaError(context.deps.providerCall.provider, quota, status, latencyMs);
+      throw new ModelQuotaError(context.deps.providerCall.provider, quota, status, latencyMs, retryAtMs);
+    }
+    if (retryAtMs !== undefined) {
+      throw new RateLimitedError(0, retryAtMs);
     }
     const unavailable = documentedAvailabilityAnswer(context.deps.providerCall.provider, status, errorText);
     if (unavailable) {
@@ -236,14 +240,14 @@ function enforceProviderPause(policy: ProviderCallPolicy): void {
     providerPauses.delete(identity);
     return;
   }
-  throw new RateLimitedError();
+  throw new RateLimitedError(0, until);
 }
 
-function rememberProviderPause(policy: ProviderCallPolicy, retryAfter: string): void {
+function rememberProviderPause(policy: ProviderCallPolicy, retryAfter: string): number | undefined {
   const now = Date.now();
   const seconds = /^\d+$/.test(retryAfter) ? Number(retryAfter) : null;
   const requestedUntil = seconds === null ? Date.parse(retryAfter) : now + seconds * 1000;
-  if (!Number.isFinite(requestedUntil) || requestedUntil <= now) return;
+  if (!Number.isFinite(requestedUntil) || requestedUntil <= now) return undefined;
   const until = Math.min(requestedUntil, now + MAX_RETRY_AFTER_MS);
   const identity = providerPauseIdentity(policy);
   if (!providerPauses.has(identity) && providerPauses.size >= MAX_PROVIDER_PAUSES) {
@@ -251,6 +255,7 @@ function rememberProviderPause(policy: ProviderCallPolicy, retryAfter: string): 
     if (oldest !== undefined) providerPauses.delete(oldest);
   }
   providerPauses.set(identity, until);
+  return until;
 }
 
 async function readLimitedText(body: ReadableStream<Uint8Array> | null): Promise<string> {

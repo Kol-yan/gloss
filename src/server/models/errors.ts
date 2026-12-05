@@ -39,6 +39,7 @@ export class ModelQuotaError extends ModelHttpError {
     readonly answerCode: string,
     status: number,
     latencyMs: number,
+    readonly retryAtMs?: number,
   ) {
     super(status, latencyMs);
     this.name = "ModelQuotaError";

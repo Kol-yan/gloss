@@ -15,7 +15,7 @@ import { getQuotaUsage, markUnknown, reserve, settle, type Reservation } from ".
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate, learnerScope, type Row } from "../db";
 import type { ServerDeps } from "../deps";
-import { ConflictError, InvalidRequestError } from "../errors";
+import { ConflictError, InvalidRequestError, RateLimitedError } from "../errors";
 import { newId } from "../ids";
 import { staleBefore } from "../stale";
 import { ModelHttpError, ModelNotConfiguredError, ModelOutputError, ModelTimeoutError } from "../models/errors";
@@ -42,17 +42,33 @@ export async function proofread(
   deps: ProofreadDeps = {},
 ): Promise<ProofreadResponse> {
   const mode = deps.mode ?? "check";
+  const text = normalizeText(input.text);
+  const sentences = requestSentences(text, input.sentences);
   return runCheckJob(learner, input, {
     purpose: "proofread",
     quotaKind: "proofread",
     role: PROOFREAD_ROLE,
-    messages: buildProofreadMessages(splitSentences(normalizeText(input.text)), mode),
+    messages: buildProofreadMessages(sentences, mode),
     jsonSchema: PROOFREAD_JSON_SCHEMA,
     parse: (content) => {
       const output = parseProofreadOutput(content);
-      return output ? resolveProofread(splitSentences(normalizeText(input.text)), output, mode) : null;
+      return output ? resolveProofread(sentences, output, mode) : null;
     },
   }, deps);
+}
+
+function requestSentences(text: string, requested: string[] | undefined) {
+  if (!requested) return splitSentences(text);
+  const sentences = requested.map((sentence) => normalizeText(sentence));
+  if (sentences.some((sentence, index) => sentence !== requested[index]) || sentences.join(" ") !== text) {
+    throw new InvalidRequestError();
+  }
+  let start = 0;
+  return sentences.map((sentence, index) => {
+    const range = { index, start, end: start + sentence.length, text: sentence };
+    start = range.end + (index < sentences.length - 1 ? 1 : 0);
+    return range;
+  });
 }
 
 // Both jobs share atomic reservation, persistence and decision handling. Only
@@ -255,7 +271,7 @@ interface Bookkeeping {
 function closeFailedRun(b: Bookkeeping, error: unknown, latencyMs: number): void {
   immediate((tx) => {
     const deps = { db: tx, now: b.now };
-    if (error instanceof ModelHttpError) {
+    if (error instanceof ModelHttpError || error instanceof RateLimitedError) {
       settle(b.reservation.id, 0, deps);
       updateRun(tx, b.runId, b.learnerId, "failed", latencyMs, undefined, 0);
     } else if (error instanceof ModelOutputError) {
