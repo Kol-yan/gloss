@@ -267,16 +267,58 @@ fn root_is_self(meta: &NodeMeta) -> bool {
     node_is_secure(meta) || node_is_terminal(meta)
 }
 
+/// Selects the focus root for every reader in this module: the focused
+/// element when present, otherwise the focused window. Generic over the
+/// handle so the native AX adapter and the synthetic fixture tests share
+/// exactly one order. A focused window is a normal wrapper and is
+/// classified or searched exactly like a focused element.
+fn select_focus<T>(
+    focused_element: impl FnOnce() -> Option<T>,
+    focused_window: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    focused_element().or_else(focused_window)
+}
+
+/// The native focus root: `AXFocusedUIElement` first, `AXFocusedWindow`
+/// otherwise. Metadata roots only; no value is requested.
+unsafe fn ax_focus_root(application: &AXUIElement) -> Option<CFRetained<AXUIElement>> {
+    // SAFETY: attribute reads on a retained application proxy; statuses are
+    // checked, and the shared selector keeps this order identical to the
+    // reader and the fixture adapter.
+    unsafe {
+        select_focus(
+            || {
+                copy_attribute(application, "AXFocusedUIElement")
+                    .and_then(|value| value.downcast::<AXUIElement>().ok())
+            },
+            || {
+                copy_attribute(application, "AXFocusedWindow")
+                    .and_then(|value| value.downcast::<AXUIElement>().ok())
+            },
+        )
+    }
+}
+
+/// The classifier body for one already-selected focus root: the same shared
+/// metadata walk the fixture adapter runs. Reads no value at any depth.
+unsafe fn classify_element(focused: CFRetained<AXUIElement>) -> bool {
+    // SAFETY: every call uses retained elements; statuses are checked.
+    let mut metadata = |element: &CFRetained<AXUIElement>| unsafe { live_meta(element) };
+    let mut children = |element: &CFRetained<AXUIElement>, cap: usize| unsafe { child_elements(element, cap) };
+    classify_metadata(focused, &mut metadata, &mut children)
+}
+
 /// The classifier body for a surface whose session and frontmost process
 /// have already passed `privacy_denial`. One access verdict must run that
 /// pre-check exactly once; the caller owns it. Never calls the full guard,
 /// which would call back into this classifier.
 ///
-/// The frontmost focus is classified from metadata only: the focused
-/// element's role, subrole, editability and value-settability, then a
-/// bounded walk over the same metadata of its descendants. Reads no
-/// `AXValue`, no `AXStringValue`, no selected text, at any depth. A subtree
-/// too large to verify within the node budget fails closed.
+/// The frontmost focus is selected by [`ax_focus_root`] (focused element
+/// else focused window) and classified from metadata only: role, subrole,
+/// editability and value-settability, then a bounded walk over the same
+/// metadata of its descendants. Reads no `AXValue`, no `AXStringValue`, no
+/// selected text, at any depth. A subtree too large to verify within the
+/// node budget fails closed.
 unsafe fn secure_focus_metadata_after_precheck() -> bool {
     // SAFETY: every AX call below uses valid elements and attribute names and
     // checks its status; only role, subrole, editability, the settable probe
@@ -285,18 +327,10 @@ unsafe fn secure_focus_metadata_after_precheck() -> bool {
         let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else { return false };
         let application = AXUIElement::new_application(frontmost.processIdentifier());
         let _ = application.set_messaging_timeout(0.4);
-        let Some(focused) = copy_attribute(&application, "AXFocusedUIElement")
-            .and_then(|value| value.downcast::<AXUIElement>().ok())
-        else {
-            return false;
-        };
+        let Some(focused) = ax_focus_root(&application) else { return false };
         // The native adapter reads live AX metadata through the shared
-        // classifier: no arena, no overlapping borrows.
-        // SAFETY: every call uses retained elements; statuses are checked.
-        let mut metadata = |element: &CFRetained<AXUIElement>| unsafe { live_meta(element) };
-        let mut children =
-            |element: &CFRetained<AXUIElement>, cap: usize| unsafe { child_elements(element, cap) };
-        classify_metadata(focused, &mut metadata, &mut children)
+        // classifier: the focused window fallback gets the full check too.
+        classify_element(focused)
     }
 }
 
@@ -400,27 +434,29 @@ unsafe fn extension_owns_focus() -> bool {
         let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else { return false };
         let application = AXUIElement::new_application(frontmost.processIdentifier());
         let _ = application.set_messaging_timeout(0.4);
-        // The same root selection as `read_focus`: the focused element when
-        // present, otherwise the focused window. A window root is a normal
-        // wrapper and is scanned below.
-        let Some(focused) = ["AXFocusedUIElement", "AXFocusedWindow"]
-            .iter()
-            .find_map(|name| copy_attribute(&application, name))
-            .and_then(|value| value.downcast::<AXUIElement>().ok())
-        else {
-            return false;
-        };
-        if ownership_ancestry_owned(&focused) {
+        // The same root selection as `read_focus` and the classifier.
+        let Some(focused) = ax_focus_root(&application) else { return false };
+        extension_owns_focus_element(&focused)
+    }
+}
+
+/// Whether one already-selected focus root carries the extension marker.
+/// The reader reuses this for the element it selected, so the marker check
+/// and the value read can never examine different roots.
+unsafe fn extension_owns_focus_element(focused: &CFRetained<AXUIElement>) -> bool {
+    // SAFETY: metadata only on retained elements; statuses are checked.
+    unsafe {
+        if ownership_ancestry_owned(focused) {
             return true;
         }
-        let meta = live_meta(&focused);
+        let meta = live_meta(focused);
         if root_is_self(&meta) {
             // A terminal/native text field is never searched for children on
             // every guard. Only the wrapper path that `read_focus_from` would
             // fall back from checks candidates.
             return false;
         }
-        !matches!(ownership_children_block(&focused), writing_guard::CandidateVerdict::Clear)
+        !matches!(ownership_children_block(focused), writing_guard::CandidateVerdict::Clear)
     }
 }
 
@@ -1169,10 +1205,10 @@ pub(crate) mod text_geometry {
     use std::ptr::NonNull;
 
     use super::{
-        ax_range, ax_range_value, copy_attribute, dom_class_list, element_for, is_control_role,
-        is_plain_text_role, is_true, live_meta, node_is_secure, node_is_terminal, read_if_text, register,
-        root_is_self, text_access_allowed_now, writing_access_allowed_now, writing_fallback,
-        writing_target_allowed_now, NodeMeta,
+        NodeMeta, ax_focus_root, ax_range, ax_range_value, classify_element, copy_attribute, dom_class_list,
+        element_for, extension_owns_focus_element, is_control_role, is_plain_text_role, is_true, live_meta,
+        node_is_secure, node_is_terminal, privacy_denial, read_if_text, register, root_is_self,
+        text_access_allowed_now, writing_fallback, writing_target_allowed_now,
     };
     use crate::auto_check::underlines::{Rect, intersect};
     use crate::platform::TextField;
@@ -1272,10 +1308,35 @@ pub(crate) mod text_geometry {
         read(root)
     }
 
+    /// The whole `read_focus` decision before any value probe, over
+    /// closures: the saved selected element is classified once, the
+    /// ownership guard then decides whether it may be read, and only then
+    /// the shared root-vs-fallback reader runs. A missing element, a secure
+    /// verdict or an ownership marker answers `nothing` without calling
+    /// `read`. Tests drive this with synthetic trees and count value
+    /// callbacks.
+    pub fn read_selected_focus<T: Clone, R>(
+        selected: Option<T>,
+        secure: impl FnOnce(&T) -> bool,
+        owned: impl FnOnce(&T) -> bool,
+        nothing: R,
+        meta: impl FnOnce(&T) -> NodeMeta,
+        read: impl FnMut(T) -> R,
+        fallback: impl FnMut(T) -> Option<T>,
+        is_unreadable: impl Fn(&R) -> bool,
+    ) -> R {
+        let Some(selected) = selected else { return nothing };
+        if secure(&selected) || owned(&selected) {
+            return nothing;
+        }
+        let meta = meta(&selected);
+        read_focus_from_checked(&meta, selected, nothing, read, fallback, is_unreadable)
+    }
+
     /// Reads the focused element of the frontmost app. The lock screen and
     /// the system password prompts are never read, even for classification.
     pub fn read_focus() -> Focus {
-        if !writing_access_allowed_now() {
+        if privacy_denial().is_some() {
             return Focus::Nothing;
         }
         // SAFETY: every AX call uses retained elements and checks its status.
@@ -1285,25 +1346,17 @@ pub(crate) mod text_geometry {
             };
             let application = AXUIElement::new_application(frontmost.processIdentifier());
             let _ = application.set_messaging_timeout(MESSAGING_TIMEOUT);
-            let Some(focused) = ["AXFocusedUIElement", "AXFocusedWindow"]
-                .iter()
-                .find_map(|name| copy_attribute(&application, name))
-                .and_then(|value| value.downcast::<AXUIElement>().ok())
-            else {
-                return Focus::Nothing;
-            };
-            // A secure or terminal focused root is read (or denied) itself;
-            // only an undecided wrapper is searched below. The subtree
-            // search itself is unchanged (dictation paths rely on it).
-            // A plain text root with no readable field falls back to the
-            // child search; secure children still block the fallback, rich
-            // roots never scan.
-            let owned: CFRetained<AXUIElement> = focused;
-            let meta = live_meta(&owned);
-            read_focus_from_checked(
-                &meta,
-                owned,
+            // Select once: the same saved root is classified and read. The
+            // full metadata walk runs before any value probe, so a secure
+            // descendant of a focused window fallback denies even when the
+            // current guard would pick a different element later.
+            let selected = ax_focus_root(&application);
+            read_selected_focus(
+                selected,
+                |element| classify_element(element.clone()),
+                |element| extension_owns_focus_element(element),
                 Focus::Nothing,
+                |element| live_meta(element),
                 |element| read_element(element),
                 |element| writing_fallback(element),
                 |verdict| matches!(verdict, Focus::Unreadable { .. }),
@@ -1712,6 +1765,28 @@ mod tests {
         &rest[..end]
     }
 
+    /// The exact source of one function at any indentation, brace-matched.
+    /// Used for functions inside the `text_geometry` module, where the
+    /// column-zero heuristic of [`fn_source`] would over-capture.
+    fn fn_body<'a>(source: &'a str, marker: &str) -> &'a str {
+        let start = source.find(marker).expect("guarded function exists");
+        let open = start + source[start..].find('{').expect("function body opens");
+        let mut depth = 0usize;
+        for (index, byte) in source.bytes().enumerate().skip(open) {
+            match byte {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &source[start..=index];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("guarded function closes");
+    }
+
     #[test]
     fn privacy_call_graph_has_no_recursion_and_no_value_reads() {
         let source = include_str!("macos.rs");
@@ -1724,7 +1799,9 @@ mod tests {
         assert!(!metadata.contains("privacy_denial"), "the pre-check belongs to the caller, exactly once");
         assert!(!metadata.contains("text_access_allowed_now"), "the full guard calls the classifier, not back");
         assert!(!metadata.contains("text_subtree"), "classification never walks a value-holding subtree");
-        assert!(metadata.contains("classify_metadata"), "one shared algorithm for native and fixture adapters");
+        assert!(metadata.contains("classify_element"), "one shared algorithm for native and fixture adapters");
+        let element = fn_source(source, "unsafe fn classify_element");
+        assert!(element.contains("classify_metadata"), "one shared algorithm for native and fixture adapters");
         let shared = fn_source(source, "fn classify_metadata<T>(");
         assert!(shared.contains("SECURE_SCAN_NODE_BUDGET"), "traversal is bounded by a total node budget");
         assert!(shared.contains("SECURE_SCAN_MAX_DEPTH"), "traversal depth is bounded");
@@ -1741,11 +1818,17 @@ mod tests {
             }
         }
         // The focused root is decided from its own metadata through the
-        // shared generic: secure roots deny before any read, terminal roots
-        // are read themselves, and only unreadable plain roots fall back.
+        // saved-element gate: secure roots deny before any read, terminal
+        // roots are read themselves, and only unreadable plain roots fall
+        // back.
         let focus = fn_source(source, "pub fn read_focus()");
         assert!(focus.contains("live_meta"), "read_focus reads the root metadata itself");
-        assert!(focus.contains("read_focus_from"), "read_focus runs the shared root-vs-fallback generic");
+        assert!(focus.contains("ax_focus_root"), "read_focus uses the shared focus selection");
+        assert!(focus.contains("read_selected_focus"), "read_focus gates the saved element before reading");
+        let saved = fn_body(source, "pub fn read_selected_focus<T: Clone, R>");
+        assert!(saved.contains("secure"), "the saved element is classified before any read");
+        assert!(saved.contains("owned"), "the saved element ownership is checked before any read");
+        assert!(saved.contains("read_focus_from_checked"), "the shared root-vs-fallback reader follows");
         let generic = fn_source(source, "pub fn read_focus_from");
         assert!(generic.contains("node_is_secure"), "secure roots deny before any read");
         assert!(generic.contains("is_control_role"), "controls deny before the root or child read");
@@ -1753,8 +1836,8 @@ mod tests {
         assert!(generic.contains("is_unreadable"), "only unreadable verdicts fall back, never nothing");
         assert!(generic.contains("is_plain_text_role"), "plain roots keep their own read first");
         let search = focus.find("writing_fallback").expect("read_focus falls back to the checked search");
-        let wire = focus.find("read_focus_from_checked").expect("read_focus wires the checked generic");
-        assert!(wire < search, "the fallback runs inside the shared generic, after the root decision");
+        let wire = focus.find("read_selected_focus").expect("read_focus wires the saved-element gate");
+        assert!(wire < search, "the fallback runs after the saved-element gate");
         // The settable probe names AXValue for AXUIElementIsAttributeSettable
         // only: metadata, never a value read.
         let settable = fn_source(source, "unsafe fn value_is_settable");
@@ -1777,16 +1860,69 @@ mod tests {
     }
 
     #[test]
+    fn focus_selection_is_one_shared_order_for_guard_and_reader() {
+        // The tiny shared selector is the same code for the native adapter
+        // and the fixture tests: focused element first, focused window
+        // otherwise.
+        assert_eq!(select_focus(|| Some("element"), || Some("window")), Some("element"));
+        assert_eq!(select_focus(|| None::<&str>, || Some("window")), Some("window"));
+        assert_eq!(select_focus(|| None::<&str>, || None), None);
+        let source = include_str!("macos.rs");
+        let guard = fn_source(source, "unsafe fn secure_focus_metadata_after_precheck");
+        assert!(guard.contains("ax_focus_root"), "the classifier selects focus through the shared adapter");
+        let focus = fn_source(source, "pub fn read_focus()");
+        assert!(focus.contains("ax_focus_root"), "the reader selects focus through the same adapter");
+        // The full classifier runs on the saved root before the reader.
+        // The call name appears before its closure argument, so assert the
+        // selection-before-call order here and the secure/owned/read order
+        // inside the generic.
+        let selected = focus.find("let selected = ax_focus_root").expect("the reader saves the selected root");
+        let gate = focus.find("read_selected_focus").expect("the gate runs before reading");
+        assert!(selected < gate, "selection comes before the saved-element gate");
+        assert!(focus.contains("classify_element"), "the saved root is classified");
+        let saved = fn_body(source, "pub fn read_selected_focus<T: Clone, R>");
+        let secure = saved.find("secure(&selected)").expect("secure check");
+        let owned = saved.find("owned(&selected)").expect("ownership check");
+        let read = saved.find("read_focus_from_checked").expect("shared reader");
+        assert!(secure < owned, "secure wins before the ownership marker");
+        assert!(owned < read, "both gates deny before the shared reader");
+        // A window fallback with a secure field at depth two never reaches a
+        // value callback: the full classifier denies before the reader.
+        let tree = fixture_tree("nested_password");
+        let reads = std::cell::Cell::new(0usize);
+        let selected: Option<&FixtureNode> = Some(&tree);
+        let verdict = text_geometry::read_selected_focus(
+            selected,
+            |node: &&FixtureNode| classify_fixture(*node).0,
+            |_: &&FixtureNode| false,
+            "nothing",
+            |node: &&FixtureNode| node.meta.clone(),
+            |_: &FixtureNode| {
+                reads.set(reads.get() + 1);
+                "field"
+            },
+            |_: &FixtureNode| Some(&tree),
+            |_: &&str| false,
+        );
+        assert_eq!(verdict, "nothing", "the secure depth-2 window fallback denies");
+        assert_eq!(reads.get(), 0, "zero value callbacks run for a secure fallback");
+    }
+
+    #[test]
     fn a_focused_wrapper_checks_child_markers_before_any_value_probe() {
         let source = include_str!("macos.rs");
         // The focused element is the root when present, otherwise the
         // focused window, exactly as read_focus selects it. A window root is
-        // a wrapper whose candidates are checked below.
-        let guard = fn_source(source, "unsafe fn extension_owns_focus");
-        assert!(
-            guard.contains("\"AXFocusedUIElement\", \"AXFocusedWindow\""),
-            "the ownership guard uses the same root-selection fallback as read_focus"
-        );
+        // a wrapper whose candidates are checked below. The selector keeps
+        // the order in one place for the classifier, the reader and the
+        // ownership guard.
+        let selector = fn_source(source, "unsafe fn ax_focus_root");
+        let element = selector.find("\"AXFocusedUIElement\"").expect("focused element is first");
+        let window = selector.find("\"AXFocusedWindow\"").expect("focused window is the fallback");
+        assert!(element < window, "the shared selector tries the focused element first");
+        let selector_fn = fn_source(source, "fn select_focus<T>(");
+        assert!(selector_fn.contains("or_else"), "the shared selector is one fallback order");
+        let guard = fn_source(source, "unsafe fn extension_owns_focus_element");
         assert!(guard.contains("root_is_self"), "root metadata decides whether candidates are scanned");
         let root_decision = guard.find("root_is_self").expect("root decision");
         let candidate_scan = guard.find("ownership_children_block").expect("wrapper candidates are checked");
@@ -1797,11 +1933,11 @@ mod tests {
         assert!(children.contains("ownership_ancestry_owned"), "a nested marker is found by bounded ancestry");
         assert!(!children.contains("AXValue"), "no candidate value is probed before the marker check");
         assert!(!children.contains("AXStringValue"), "no candidate string is probed before the marker check");
-        // The writing read_focus runs the ownership guard and uses the
-        // writing-specific fallback that checks candidates before the shared
-        // value-probing search.
+        // The writing read_focus runs the ownership guard on the saved root
+        // and uses the writing-specific fallback that checks candidates
+        // before the shared value-probing search.
         let focus = fn_source(source, "pub fn read_focus()");
-        let gate = focus.find("writing_access_allowed_now").expect("read_focus gates writing");
+        let gate = focus.find("extension_owns_focus_element").expect("read_focus gates writing");
         let search = focus.find("writing_fallback").expect("read_focus uses the checked fallback");
         assert!(gate < search, "ownership is decided before the checked fallback");
         let checked = fn_source(source, "unsafe fn writing_fallback");
@@ -2432,7 +2568,9 @@ mod tests {
         // Live wiring: the native reader runs this same shared generic.
         let source = include_str!("macos.rs");
         let focus = fn_source(source, "pub fn read_focus()");
-        assert!(focus.contains("read_focus_from_checked"), "native read_focus runs the checked generic");
+        assert!(focus.contains("read_selected_focus"), "native read_focus gates the saved root");
+        let saved = fn_body(source, "pub fn read_selected_focus<T: Clone, R>");
+        assert!(saved.contains("read_focus_from_checked"), "the saved-root gate runs the checked generic");
         assert!(focus.contains("writing_fallback"), "the fallback is writing-specific");
         assert!(focus.contains("Unreadable"), "only unreadable verdicts fall back");
         let checked = fn_source(source, "unsafe fn writing_fallback");
