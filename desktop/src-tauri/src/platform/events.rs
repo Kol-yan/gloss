@@ -22,6 +22,7 @@ pub struct Subscriptions {
     activation: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     scroll: Option<Retained<AnyObject>>,
     mouse: Option<Retained<AnyObject>>,
+    presses: Option<(Retained<AnyObject>, Retained<AnyObject>)>,
     /// Distributed-notification observer tokens, owned by the center.
     security: Option<(*mut AnyObject, *mut AnyObject)>,
 }
@@ -60,7 +61,7 @@ pub fn subscribe(
     let scrolled = RcBlock::new(move |_event: NonNull<NSEvent>| on_scroll());
     let scroll = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &scrolled);
     let security = subscribe_security(on_locked, on_unlocked);
-    Subscriptions { activation, scroll, mouse: None, security }
+    Subscriptions { activation, scroll, mouse: None, presses: None, security }
 }
 
 /// Subscribes to the screen lock and unlock distributed notifications the
@@ -120,6 +121,38 @@ pub fn subscribe_mouse(on_move: impl Fn(f64, f64) + 'static) -> Option<Retained<
     NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::MouseMoved, &moved)
 }
 
+/// Position-only press signals (mouse down and key down): coordinates only,
+/// never key text. Gated by the reader to the current source app and never
+/// gloss's own window, so a click/typing into the same field closes the
+/// compact even when the selection did not change.
+pub fn subscribe_presses(
+    on_mouse_down: impl Fn(f64, f64) + 'static,
+    on_key_down: impl Fn() + 'static,
+) -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
+    let down = RcBlock::new(move |_event: NonNull<NSEvent>| {
+        let point = NSEvent::mouseLocation();
+        on_mouse_down(point.x, point.y);
+    });
+    let keys = RcBlock::new(move |_event: NonNull<NSEvent>| {
+        on_key_down();
+    });
+    let mouse = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDown, &down)?;
+    let Some(key) = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &keys) else {
+        // A partial subscription must not leave the mouse monitor installed.
+        unsafe { NSEvent::removeMonitor(&mouse) };
+        return None;
+    };
+    Some((mouse, key))
+}
+
+/// Keeps press monitors alive with the other subscriptions.
+pub fn attach_presses(
+    subscriptions: &mut Subscriptions,
+    monitors: Option<(Retained<AnyObject>, Retained<AnyObject>)>,
+) {
+    subscriptions.presses = monitors;
+}
+
 /// Keeps a mouse-move monitor alive with the other subscriptions.
 pub fn attach_mouse(subscriptions: &mut Subscriptions, monitor: Option<Retained<AnyObject>>) {
     subscriptions.mouse = monitor;
@@ -138,6 +171,11 @@ impl Drop for Subscriptions {
         if let Some(monitor) = self.mouse.take() {
             // SAFETY: the monitor is the one AppKit returned above.
             unsafe { NSEvent::removeMonitor(&monitor) };
+        }
+        if let Some((mouse, key)) = self.presses.take() {
+            // SAFETY: the monitors are the ones AppKit returned above.
+            unsafe { NSEvent::removeMonitor(&mouse) };
+            unsafe { NSEvent::removeMonitor(&key) };
         }
         if let Some((locked, unlocked)) = self.security.take()
             && let Some(class) = AnyClass::get(c"NSDistributedNotificationCenter")

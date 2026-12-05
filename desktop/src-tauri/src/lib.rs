@@ -537,6 +537,10 @@ pub fn run() {
                 api.prevent_close();
                 if window.label() == "panel" {
                     check::dismiss(window.app_handle(), true);
+                } else if window.label() == "card" {
+                    windows::hide_card(window.app_handle(), "native-close");
+                    #[cfg(target_os = "macos")]
+                    auto_check::runtime::card_escape();
                 } else {
                     let _ = window.hide();
                     windows::settings_closed(window.app_handle());

@@ -360,8 +360,11 @@ pub fn settings_closed(app: &AppHandle) {
     let _ = app;
 }
 
-pub fn hide_panel<R: Runtime>(app: &AppHandle<R>) {
+pub fn hide_panel<R: Runtime>(app: &AppHandle<R>, reason: &'static str) {
     if let Some(window) = app.get_webview_window(PANEL) {
+        if window.is_visible().unwrap_or(false) {
+            log::info!("[gloss] window-hide surface=panel reason={reason}");
+        }
         let _ = window.hide();
     }
 }
@@ -487,8 +490,11 @@ pub fn show_compact(
     let _ = window.show();
 }
 
-pub fn hide_card(app: &AppHandle) {
+pub fn hide_card(app: &AppHandle, reason: &'static str) {
     if let Some(window) = app.get_webview_window(CARD) {
+        if window.is_visible().unwrap_or(false) {
+            log::info!("[gloss] window-hide surface=card reason={reason}");
+        }
         let _ = window.hide();
     }
 }

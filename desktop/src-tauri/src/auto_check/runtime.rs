@@ -26,6 +26,7 @@ use crate::windows;
 
 use super::accept;
 use super::after_edit::{self, Dismissals};
+use super::compact_policy::{self, ActivationKind, CompactHideReason, CompactSnapshot, NoticeKind};
 use super::ai_schedule::{self, ModelSchedule};
 use super::cardview::{CardView, SentenceGroup, group_dismissal_indices, group_tab, group_tab_counts, sentence_groups};
 use super::hover::{Effect as HoverEffect, Hover};
@@ -58,6 +59,13 @@ enum Event {
     },
     /// The pointer moved (AppKit screen points, origin bottom-left).
     MouseMoved { x: f64, y: f64 },
+    /// Position-only press signals (no key text): a mouse down or a key
+    /// down while the compact is open. The front pid is captured at the
+    /// callback moment: a queued event must not be re-gated against a
+    /// front that moved on meanwhile.
+    SourcePressed { pid: Option<i32> },
+    /// The panel asked to dismiss (parent wires the native hide).
+    PanelDismiss,
     /// The login screen locked or unlocked, or a system security prompt
     /// appeared. Locked clears everything drawn and every pending check.
     SecurityTransition { locked: bool },
@@ -75,11 +83,21 @@ impl Event {
     /// were already gated. Anything they show (badge, card, underlines) is
     /// gated where it is drawn, so an idle pointer never asks the gate.
     fn needs_privacy_check(&self) -> bool {
-        !matches!(self, Event::MouseMoved { .. } | Event::Scrolled)
+        !matches!(self, Event::MouseMoved { .. } | Event::Scrolled | Event::PanelDismiss)
     }
 }
 
 static SENDER: Mutex<Option<Sender<Event>>> = Mutex::new(None);
+/// Whether the compact window is currently open. The reader mirror lives in
+/// `Reader::compact_open`; this atomic lets `check::on_blur` return early
+/// while the compact is active (a stale panel session must not dismiss it).
+static COMPACT_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True while the compact window is open; the panel blur path returns
+/// early then and the source/activation policy owns the closure.
+pub fn compact_is_open() -> bool {
+    COMPACT_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+}
 static WATCHER: Mutex<Option<Watcher>> = Mutex::new(None);
 /// Keeps the field's element so the panel can apply its fixes later.
 static LAST_FIELD: Mutex<Option<TextField>> = Mutex::new(None);
@@ -275,6 +293,10 @@ pub fn start(app: &AppHandle) {
     let moved = sender.clone();
     let locked = sender.clone();
     let unlocked = sender.clone();
+    let press_app = app.clone();
+    let pressed = sender.clone();
+    let type_app = app.clone();
+    let typed = sender.clone();
     let _ = app.run_on_main_thread(move || {
         let mut subscriptions = events::subscribe(
             move || {
@@ -296,6 +318,30 @@ pub fn start(app: &AppHandle) {
             let _ = moved.send(Event::MouseMoved { x, y: height - y_bottom });
         });
         events::attach_mouse(&mut subscriptions, monitor);
+        // The press callbacks run on the main thread at the press moment, so
+        // the front pid captured here is the press origin even if the event
+        // waits in the reader queue behind an app switch.
+        events::attach_presses(
+            &mut subscriptions,
+            events::subscribe_presses(
+                move |_, _| {
+                    if !compact_is_open() { return; }
+                    let pid = press_app
+                        .try_state::<AppState>()
+                        .and_then(|state| state.platform.focused_app())
+                        .map(|frontmost| frontmost.pid);
+                    let _ = pressed.send(Event::SourcePressed { pid });
+                },
+                move || {
+                    if !compact_is_open() { return; }
+                    let pid = type_app
+                        .try_state::<AppState>()
+                        .and_then(|state| state.platform.focused_app())
+                        .map(|frontmost| frontmost.pid);
+                    let _ = typed.send(Event::SourcePressed { pid });
+                },
+            ),
+        );
         SUBSCRIPTIONS.with(|cell| *cell.borrow_mut() = Some(subscriptions));
     });
     let reader = Reader::new(app.clone(), sender.clone());
@@ -379,10 +425,14 @@ fn stop_reader(app: &AppHandle) {
     if let Some(sender) = lock(&SENDER).take() {
         let _ = sender.send(Event::Stop);
     }
-    let _ = app.run_on_main_thread(|| {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
         SUBSCRIPTIONS.with(|cell| drop(cell.borrow_mut().take()));
         overlay::hide();
+        windows::hide_card(&handle, "shutdown");
+        windows::hide_panel(&handle, "shutdown");
     });
+    COMPACT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
     with_watcher(|watcher| *watcher = Watcher::default());
     *lock(&LAST_FIELD) = None;
     *lock(&BADGE_FRAME) = None;
@@ -543,6 +593,10 @@ struct Reader {
     /// back for the same sentence after edits elsewhere in the field.
     dismissals: Dismissals,
     compact_open: bool,
+    /// Source app and field the open compact belongs to: own activations
+    /// and late notices from another pid never close it.
+    compact_source_pid: Option<i32>,
+    compact_source_token: Option<u64>,
     /// Metadata-only recheck armed while a security surface is frontmost.
     privacy_retry: PrivacyRetry,
     /// Metadata-only recheck armed while a DOM-backed browser field is in
@@ -572,6 +626,8 @@ impl Reader {
             suggestions: Vec::new(),
             dismissals: Dismissals::default(),
             compact_open: false,
+            compact_source_pid: None,
+            compact_source_token: None,
             privacy_retry: PrivacyRetry::default(),
             ownership_retry: PrivacyRetry::default(),
             verdict: EventVerdict::default(),
@@ -662,6 +718,7 @@ impl Reader {
     /// Arms the metadata-only recheck so the reader resumes on its own once
     /// the surface is allowed again.
     fn security_clear(&mut self) {
+        self.close_compact(CompactHideReason::Privacy);
         self.forget_app();
         self.second_probe = None;
         self.suggestions.clear();
@@ -689,26 +746,40 @@ impl Reader {
         match event {
             Event::SecurityTransition { locked } => self.security_transition(locked),
             Event::Stop => {}
-            Event::Activated => self.refresh(),
+            Event::Activated => self.activated(),
             Event::Notice(pid, notice) => {
                 if self.observed.as_ref().map(|(observed, _)| *observed) != Some(pid) {
                     return;
                 }
                 match notice {
-                    Notice::FocusChanged | Notice::ValueChanged | Notice::ElementDestroyed => self.refresh(),
-                    Notice::SelectionChanged => self.caret_moved(now),
+                    Notice::FocusChanged | Notice::ValueChanged | Notice::ElementDestroyed => {
+                        self.notice_field(pid, notice)
+                    }
+                    Notice::SelectionChanged => self.notice_selection(pid, now),
                     Notice::WindowMoved | Notice::WindowResized => {
                         let actions = self.lines.moved(now);
                         self.apply(actions);
                     }
                     Notice::AppDeactivated => {
-                        { let fx = self.hover.app_deactivated(); self.apply_hover(&fx); }
-                        self.close_card_state();
+                        { let fx = self.hover.app_deactivated(); self.apply_hover_with_reason(&fx, "app-deactivated"); }
+                        // Never closes the compact here: own badge/panel
+                        // activation posts this for the source app, and a
+                        // real switch away closes through the activation
+                        // path with `other-app`. The same production policy
+                        // helper decides (always None for deactivation).
+                        let snap = self.compact_snapshot(pid);
+                        debug_assert!(compact_policy::notice_closes(
+                            NoticeKind::AppDeactivated,
+                            snap
+                        )
+                        .is_none());
                         let actions = self.lines.left();
                         self.apply(actions);
                     }
                 }
             }
+            Event::SourcePressed { pid } => self.source_pressed(pid),
+            Event::PanelDismiss => self.close_compact(CompactHideReason::PanelDismiss),
             Event::Scrolled => {
                 if self.lines.wants_scroll() {
                     let actions = self.lines.scrolled(now);
@@ -859,7 +930,7 @@ impl Reader {
                 // non-text controls: treat it as a hard boundary.
                 lock(&MODEL).invalidate();
                 self.dismissals = Dismissals::default();
-                self.clear_current_field();
+                self.clear_current_field(CompactHideReason::Privacy);
                 if text_role && self.level() == Some(Level::C) {
                     self.show_unavailable(frame);
                 }
@@ -872,7 +943,7 @@ impl Reader {
                 // keeps its cache through `apply_focus_pause`, not here.
                 lock(&MODEL).invalidate();
                 self.dismissals = Dismissals::default();
-                self.clear_current_field()
+                self.clear_current_field(CompactHideReason::Privacy)
             },
         }
     }
@@ -1039,14 +1110,14 @@ impl Reader {
             self.suggestions.clear();
                 self.layout = Layout::default();
             self.frame_key = None;
-            self.close_card_state();
+            self.close_card_state(CompactHideReason::SourceFieldChanged);
             self.lines.focused()
         } else if text_changed {
             self.marks.clear();
             self.suggestions.clear();
                 self.layout = Layout::default();
-            { let fx = self.hover.typed(); self.apply_hover(&fx); }
-            self.close_card_state();
+            { let fx = self.hover.typed(); self.apply_hover_with_reason(&fx, "source-edited"); }
+            self.close_card_state(CompactHideReason::SourceEdited);
             self.lines.typed()
         } else if !self.lines.is_front() {
             self.lines.back()
@@ -1071,10 +1142,14 @@ impl Reader {
     }
 
     fn apply_hover(&mut self, effects: &[HoverEffect]) {
+        self.apply_hover_with_reason(effects, "hover-exit");
+    }
+
+    fn apply_hover_with_reason(&mut self, effects: &[HoverEffect], reason: &'static str) {
         for effect in effects {
             match effect {
                 HoverEffect::OpenCard(token) => self.open_card(*token),
-                HoverEffect::CloseCard => self.close_card(),
+                HoverEffect::CloseCard => self.close_card(reason),
                 HoverEffect::StartOpenTimer(_)
                 | HoverEffect::StartCloseTimer(_)
                 | HoverEffect::CancelTimer => {}
@@ -1145,40 +1220,194 @@ impl Reader {
         Some((underlines::to_appkit(window, geometry::main_screen_height()), highlights, lines))
     }
 
-    fn close_card(&mut self) {
+    /// Hides the hover card with a cause-specific static code. The native
+    /// helper logs the actual hide once, so this path logs nothing itself.
+    fn close_card(&mut self, reason: &'static str) {
         for effect in self.cards.closed() {
             let _ = effect;
         }
         let app = self.app.clone();
         let _ = self.app.run_on_main_thread(move || {
-            windows::hide_card(&app);
+            windows::hide_card(&app, reason);
             let _ = app.emit_to("card", "card-hide", ());
         });
         // Redraw the plain underlines without the sentence highlight.
         self.measure();
     }
 
-    fn close_card_state(&mut self) {
+    /// App activation: own badge/panel activation never closes; a real
+    /// switch to another app closes with `other-app`; returning to the source
+    /// closes as a return to editing.
+    fn activated(&mut self) {
+        if !self.compact_open {
+            self.refresh_with_probe(true);
+            return;
+        }
+        let Some(state) = self.app.try_state::<AppState>() else { return };
+        let Some(frontmost) = state.platform.focused_app() else { return };
+        let kind = if state.platform.is_own_app(frontmost) {
+            ActivationKind::OwnFront
+        } else if self.compact_source_pid == Some(frontmost.pid) {
+            ActivationKind::SourceFront
+        } else {
+            ActivationKind::OtherFront
+        };
+        if let Some(reason) = compact_policy::activation_closes(kind, self.compact_open) {
+            self.close_compact(reason);
+            self.refresh_with_probe(true);
+        } else if matches!(kind, ActivationKind::OwnFront) {
+            let actions = self.lines.left();
+            self.apply(actions);
+        } else {
+            self.refresh_with_probe(true);
+        }
+    }
+
+    /// Own app front right now (badge/panel activation): refresh-triggered
+    /// caret closes are skipped while gloss is front.
+    fn own_front_now(&self) -> bool {
+        self.app
+            .try_state::<AppState>()
+            .and_then(|state| state.platform.focused_app())
+            .is_some_and(|frontmost| {
+                self.app
+                    .try_state::<AppState>()
+                    .is_some_and(|state| state.platform.is_own_app(frontmost))
+            })
+    }
+
+    /// Snapshot the production policy decides on: front pid observed now,
+    /// own pid excluded by the front gate (own front never equals the
+    /// observed source), delayed events from an old source fail the gate.
+    fn compact_snapshot(&self, _event_pid: i32) -> CompactSnapshot {
+        CompactSnapshot {
+            compact_open: self.compact_open,
+            observed_pid: self.observed.as_ref().map(|(pid, _)| *pid),
+            front_pid: self
+                .app
+                .try_state::<AppState>()
+                .and_then(|state| state.platform.focused_app())
+                .map(|frontmost| frontmost.pid),
+            own_pid: None,
+            source_token: self.compact_source_token.or_else(|| self.field.as_ref().map(|field| field.token)),
+            event_token: self.field.as_ref().map(|field| field.token),
+            text_changed: false,
+        }
+    }
+
+    /// Focus/value/element notices through the production policy helper, so
+    /// tests exercise the same decision the reader runs. Own activation and
+    /// stale delayed notices never close; a real source edit closes and
+    /// refreshes.
+    fn notice_field(&mut self, pid: i32, notice: Notice) {
+        let kind = match notice {
+            Notice::FocusChanged => NoticeKind::FocusChanged,
+            Notice::ValueChanged => NoticeKind::ValueChanged,
+            Notice::ElementDestroyed => NoticeKind::ElementDestroyed,
+            _ => return,
+        };
+        let mut snap = self.compact_snapshot(pid);
+        if self.compact_open && snap.front_pid != snap.observed_pid {
+            return;
+        }
+        // Focus/value notifications can repeat without an edit. The read in
+        // refresh compares the actual token/value before closing the window.
+        // Destruction is the one notice that proves the retained target gone.
+        if matches!(notice, Notice::ElementDestroyed) {
+            snap.event_token = None;
+        }
+        if matches!(notice, Notice::ElementDestroyed)
+            && let Some(reason) = compact_policy::notice_closes(kind, snap)
+        {
+            self.close_card_state(reason);
+        }
+        self.refresh();
+    }
+
+    /// Selection notice: same-field refresh with no new text never closes
+    /// the compact (Chromium reposts selection on focus return); a real
+    /// edit closes with `source-edited`.
+    fn notice_selection(&mut self, pid: i32, now: Instant) {
+        let snap = self.compact_snapshot(pid);
+        if self.compact_open && snap.front_pid != snap.observed_pid {
+            return;
+        }
+        if compact_policy::notice_closes(NoticeKind::SelectionChanged, snap).is_some() {
+            let _ = pid;
+            self.close_card_state(CompactHideReason::SourceEdited);
+        } else if self.own_front_now() {
+            return;
+        } else {
+            // Hover card still follows the caret; the compact stays.
+            let fx = self.hover.caret_moved();
+            self.apply_hover_with_reason(&fx, "source-selection");
+        }
+        if !self.lines.wants_scroll() {
+            return;
+        }
+        let Some(field) = self.field.as_ref() else { return };
+        let Some(current) = geometry::geometry(field) else { return };
+        if self.frame_key.map(|key| key.visible_range) != Some(current.visible_range) {
+            let actions = self.lines.scrolled(now);
+            self.apply(actions);
+        }
+    }
+
+    /// Position-only click/typing signal through the production policy
+    /// helper (`press_closes`, same as the tests): the origin pid captured
+    /// at the callback moment AND the still-current front pid must both be
+    /// the source. A queued source press arriving after own activation (or
+    /// any switch) never closes the wrong surface. Own-window presses never
+    /// close; no field or key content is read.
+    fn source_pressed(&mut self, origin_pid: Option<i32>) {
+        if !self.compact_open {
+            return;
+        }
+        let Some(state) = self.app.try_state::<AppState>() else { return };
+        let current = state.platform.focused_app();
+        let snap = compact_policy::PressSnapshot {
+            compact_open: true,
+            source_pid: self.compact_source_pid,
+            observed_pid: self.observed.as_ref().map(|(pid, _)| *pid),
+            origin_pid,
+            current_pid: current.map(|frontmost| frontmost.pid),
+            current_is_own: current.is_some_and(|frontmost| state.platform.is_own_app(frontmost)),
+        };
+        if compact_policy::press_closes(snap).is_some() {
+            self.close_compact(CompactHideReason::SourceClickedOrTyped);
+        }
+    }
+
+    fn close_card_state(&mut self, reason: CompactHideReason) {
+        // Hover card closes on every focus/text change; the compact only
+        // through the typed reason path (hover behaviour stays separate).
         let effects = match self.hover.open_token() {
             Some(_) => vec![HoverEffect::CloseCard],
             None => Vec::new(),
         };
-        self.apply_hover(&effects);
+        self.apply_hover_with_reason(&effects, reason.as_str());
         let _ = self.cards.text_changed();
-        self.hide_compact();
+        self.close_compact(reason);
     }
 
-    fn hide_compact(&mut self) {
+    /// Closes the open compact window with a typed reason. The native
+    /// helper logs the actual hide once with the static code, so this path
+    /// logs nothing itself (no duplicate line, no field text).
+    fn close_compact(&mut self, reason: CompactHideReason) {
         if !self.compact_open {
             return;
         }
         self.compact_open = false;
+        self.compact_source_pid = None;
+        self.compact_source_token = None;
+        COMPACT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
         for effect in self.cards.compact_closed() {
             let _ = effect;
         }
+        let code = reason.as_str();
         let app = self.app.clone();
         let _ = self.app.run_on_main_thread(move || {
-            windows::hide_panel(&app);
+            windows::hide_panel(&app, code);
             let _ = app.emit_to("panel", "compact-hide", ());
         });
     }
@@ -1193,8 +1422,10 @@ impl Reader {
                 { let fx = self.hover.pointer_left_card(now); self.apply_hover(&fx); }
             }
             CardIntent::Escape => {
-                { let fx = self.hover.escaped(); self.apply_hover(&fx); }
-                self.close_card();
+                { let fx = self.hover.escaped(); self.apply_hover_with_reason(&fx, "escape"); }
+                self.close_card("escape");
+                // Explicit Escape in the compact closes it too.
+                self.close_compact(CompactHideReason::Escape);
             }
             CardIntent::Accept { token, replacement } => {
                 let _ = replacement;
@@ -1221,7 +1452,7 @@ impl Reader {
     /// records it as assisted, and moves the state with the edit.
     fn accept_card(&mut self, index: usize) {
         let Some(field) = self.field.clone() else {
-            self.close_card();
+            self.close_card("stale-field");
             return;
         };
         // Same predicate as the card JSON: a local sentence the model has not
@@ -1233,7 +1464,7 @@ impl Reader {
             self.cards.is_dismissed(&suggestion.id)
         });
         let Some(group) = groups.iter().find(|group| group.fixes.contains(&index)) else {
-            self.close_card();
+            self.close_card("stale-sentence");
             return;
         };
         let model_pending = lock(&MODEL).pending_for(field.token, &field.value);
@@ -1245,12 +1476,12 @@ impl Reader {
             self.cards.is_dismissed(&suggestion.id)
         });
         let Some(pending) = pending else {
-            self.close_card();
+            self.close_card("stale-fix");
             return;
         };
         let Some(platform) =
             self.app.try_state::<AppState>().map(|state| state.platform.clone()) else {
-                self.close_card();
+                self.close_card("no-platform");
                 return;
             };
         let program = self.front.as_ref().map(|front| front.identity.name.clone()).unwrap_or_default();
@@ -1277,7 +1508,7 @@ impl Reader {
                 if matches!(refusal, Refusal::AppRefused) {
                     self.show_refusal(index);
                 } else {
-                    self.close_card();
+                    self.close_card("refused-write");
                 }
             }
         }
@@ -1383,7 +1614,7 @@ impl Reader {
         let underlined = self.level() == Some(Level::A) && !self.marks.is_empty();
         let actions = self.lines.counted(underlined);
         self.apply(actions);
-        self.close_card();
+        self.close_card("accept-dismiss-applied");
         // The highlight moves to the next sentence left, as after Accept in
         // the Windows reference; with nothing left the plain lines stay.
         let next = self.sentence_groups().into_iter().next().and_then(|group| group.fixes.into_iter().next());
@@ -1446,26 +1677,13 @@ impl Reader {
         let model_pending = lock(&MODEL).pending_for(token, &field_value);
         let view = compact_json(&self.suggestions, &groups, 0, token, None, model_pending);
         self.compact_open = true;
+        COMPACT_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.compact_source_pid = self.observed.as_ref().map(|(pid, _)| *pid);
+        self.compact_source_token = self.field.as_ref().map(|field| field.token);
         let app = self.app.clone();
         let _ = self.app.run_on_main_thread(move || {
             windows::show_compact(&app, &view, badge, caret, (screen.x, screen.y, screen.width, screen.height));
         });
-    }
-
-    /// The caret moved: lines are measured again only when the text on
-    /// screen changed with it. No Accessibility call without marks.
-    fn caret_moved(&mut self, now: Instant) {
-        { let fx = self.hover.caret_moved(); self.apply_hover(&fx); }
-        self.close_card_state();
-        if !self.lines.wants_scroll() {
-            return;
-        }
-        let Some(field) = self.field.as_ref() else { return };
-        let Some(current) = geometry::geometry(field) else { return };
-        if self.frame_key.map(|key| key.visible_range) != Some(current.visible_range) {
-            let actions = self.lines.scrolled(now);
-            self.apply(actions);
-        }
     }
 
     fn answered(&mut self, token: u64, text: &str, suggestions: Vec<Suggestion>) {
@@ -1753,7 +1971,7 @@ impl Reader {
             {
                 self.open_card(first as u64);
             } else {
-                self.close_card();
+                self.close_card("model-rebased");
             }
         }
         if self.compact_open {
@@ -1797,15 +2015,15 @@ impl Reader {
         let focus = super::read_if_enabled(&app_name, &state.settings(), geometry::read_focus);
         let Some(Focus::Field(field)) = focus else {
             log::info!("[gloss] as-you-type: no field to check");
-            self.clear_current_field();
+            self.clear_current_field(CompactHideReason::SourceFieldChanged);
             return;
         };
         dispatch_local_check(&app, &field);
     }
 
-    fn clear_current_field(&mut self) {
-        { let fx = self.hover.escaped(); self.apply_hover(&fx); }
-        self.close_card_state();
+    fn clear_current_field(&mut self, reason: CompactHideReason) {
+        { let fx = self.hover.escaped(); self.apply_hover_with_reason(&fx, reason.as_str()); }
+        self.close_card_state(reason);
         // No field, no model wait: an expired pause with no text to check
         // would otherwise spin the event loop on privacy checks.
         if let Some(field) = self.field.as_ref() {
@@ -1843,7 +2061,7 @@ impl Reader {
     /// Unreadable focus (a password field is indistinguishable there) and
     /// on the security clear; ordinary field focus and clears keep memory.
     fn forget_app(&mut self) {
-        self.clear_current_field();
+        self.clear_current_field(CompactHideReason::OtherApp);
         lock(&MODEL).invalidate();
         self.dismissals = Dismissals::default();
         if let Some((_, old)) = self.observed.take() {
@@ -1885,6 +2103,13 @@ impl Reader {
 
     fn shutdown(&mut self) {
         self.hide_lines();
+        self.compact_open = false;
+        COMPACT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            windows::hide_card(&app, "shutdown");
+            windows::hide_panel(&app, "shutdown");
+        });
         if let Some((_, old)) = self.observed.take() {
             drop_on_main(&self.app, old);
         }
@@ -2129,6 +2354,13 @@ pub fn card_copy_fix(token: u64) {
 pub fn compact_preview(token: u64) {
     send(Event::CardIntent(CardIntent::Preview { token }));
 }
+
+/// The panel asked to dismiss (parent wires the native hide in check.rs /
+/// windows.rs): sends the intent; the reader closes with `panel-dismiss`.
+pub fn dismiss_compact() {
+    send(Event::PanelDismiss);
+}
+
 
 /// The badge was dragged by (`dx`, `dy`) points.
 pub fn badge_drag(dx: f64, dy: f64) {

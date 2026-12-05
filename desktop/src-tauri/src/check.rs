@@ -665,7 +665,7 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
             windows::hide_badge(app);
         }
         end_session(&state);
-        windows::hide_panel(app);
+        windows::hide_panel(app, "apply");
         if let Some(session) = session.clone() {
             let hash = text_hash.clone();
             let chosen_for_log = chosen_for_log.clone();
@@ -685,7 +685,7 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
     }
     log::info!("[gloss] apply: the field did not take the text, pasting instead");
     end_session(&state);
-    windows::hide_panel(app);
+    windows::hide_panel(app, "apply");
 
     let app = app.clone();
     thread::spawn(move || {
@@ -812,10 +812,16 @@ fn end_session(state: &AppState) {
 /// Closes the panel. With `return_focus`, the app the selection came from
 /// gets focus back, as if the panel had never opened.
 pub fn dismiss<R: tauri::Runtime>(app: &AppHandle<R>, return_focus: bool) {
+    dismiss_with_reason(app, return_focus, "panel-dismiss");
+}
+
+fn dismiss_with_reason<R: tauri::Runtime>(app: &AppHandle<R>, return_focus: bool, reason: &'static str) {
+    #[cfg(target_os = "macos")]
+    crate::auto_check::runtime::dismiss_compact();
     let state = app.state::<AppState>();
     let focus = lock(&state.panel).focus.take();
     end_session(&state);
-    windows::hide_panel(app);
+    windows::hide_panel(app, reason);
     if return_focus && let Some(focus) = focus {
         let platform = state.platform.clone();
         thread::spawn(move || {
@@ -827,10 +833,16 @@ pub fn dismiss<R: tauri::Runtime>(app: &AppHandle<R>, return_focus: bool) {
 /// Clicking elsewhere closes a panel that is only showing a result or a
 /// message; a running check keeps its panel until the answer arrives.
 pub fn on_blur(app: &AppHandle) {
+    // The badge window owns its source-app event policy. A previous manual
+    // check may still have a Ready view in the reused panel session.
+    #[cfg(target_os = "macos")]
+    if crate::auto_check::runtime::compact_is_open() {
+        return;
+    }
     let state = app.state::<AppState>();
     let closable = matches!(lock(&state.panel).view, PanelView::Ready { .. } | PanelView::Notice { .. });
     if closable {
-        dismiss(app, false);
+        dismiss_with_reason(app, false, "panel-blur");
     }
 }
 

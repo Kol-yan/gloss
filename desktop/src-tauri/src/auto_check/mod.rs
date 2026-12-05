@@ -17,6 +17,7 @@
 pub mod harness;
 pub mod lines;
 pub mod cardview;
+pub mod compact_policy;
 pub mod accept;
 pub mod after_edit;
 pub mod hover;
