@@ -32,7 +32,8 @@ describe("delayed Electron tree wiring (structural)", () => {
   });
 
   it("keys retries on the current verdict, not the cached level", () => {
-    const body = probe.slice(probe.indexOf("fn warmup_needs_retry"));
+    const start = probe.indexOf("fn warmup_needs_retry");
+    const body = probe.slice(start, probe.indexOf("\n}", start) + 2);
     expect(body).toContain("current");
     expect(body).not.toContain("stored");
   });

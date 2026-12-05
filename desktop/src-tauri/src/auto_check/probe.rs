@@ -105,6 +105,26 @@ pub fn warmup_needs_retry(current: Verdict, electron: bool, activated: bool, att
     }
     attempt < WARMUP_RETRY_MAX
 }
+/// The cached level an Electron activation warmup must not lower. Only a
+/// stored A is history worth trusting through a delayed accessibility tree;
+/// a stored B or C stays ordinary history so a fresh read can still change
+/// it and the separate redraw garbage policy can still demote it.
+pub fn warmup_floor(stored: Option<Level>) -> Option<Level> {
+    match stored {
+        Some(Level::A) => Some(Level::A),
+        _ => None,
+    }
+}
+/// Applies the warmup floor from above to a fresh read. A seeded level wins
+/// over a fresh B, C or Retry, so a saved A survives an empty or unreadable
+/// tree until the bounded series ends. Without a seed the read is unchanged:
+/// warmup retries and redraw garbage demotion keep working as before.
+pub fn warmup_verdict(floor: Option<Level>, current: Verdict) -> Verdict {
+    match floor {
+        Some(level) => combine(Verdict::Level(level), current),
+        None => current,
+    }
+}
 /// Honest fallback when `AXFocusedUIElement` stays empty after the bounded
 /// warmup retries: no readable focused target means no badge, no check and
 /// no window badge, and no scan of siblings or unfocused fields (the window
@@ -569,6 +589,38 @@ mod tests {
         assert_eq!(delays.len(), WARMUP_RETRY_MAX, "exactly three warmup reads");
         assert_eq!(delays, vec![Duration::from_millis(300), Duration::from_millis(600), Duration::from_millis(1200)]);
         assert_eq!(warmup_retry_delay(WARMUP_RETRY_MAX), None, "no fourth read");
+    }
+
+    #[test]
+    fn only_a_cached_a_floors_an_electron_warmup() {
+        assert_eq!(warmup_floor(Some(Level::A)), Some(Level::A));
+        assert_eq!(warmup_floor(Some(Level::B)), None, "a stored B is not sticky");
+        assert_eq!(warmup_floor(Some(Level::C)), None, "a stored C is not sticky");
+        assert_eq!(warmup_floor(None), None);
+    }
+
+    #[test]
+    fn a_seeded_a_survives_fresh_b_c_and_retry() {
+        for current in [Verdict::Retry, Verdict::Level(Level::B), Verdict::Level(Level::C)] {
+            assert_eq!(
+                warmup_verdict(Some(Level::A), current),
+                Verdict::Level(Level::A),
+                "a saved A must not be lowered by a warmup read"
+            );
+        }
+        assert_eq!(warmup_verdict(Some(Level::A), Verdict::Level(Level::A)), Verdict::Level(Level::A));
+    }
+
+    #[test]
+    fn without_a_seed_warmup_reads_and_garbage_stay_unchanged() {
+        for current in [
+            Verdict::Retry,
+            Verdict::Level(Level::A),
+            Verdict::Level(Level::B),
+            Verdict::Level(Level::C),
+        ] {
+            assert_eq!(warmup_verdict(None, current), current);
+        }
     }
 
     #[test]

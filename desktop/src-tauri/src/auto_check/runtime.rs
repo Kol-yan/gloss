@@ -1003,12 +1003,19 @@ impl Reader {
             return;
         }
         let (verdict, timings) = probe_focus(focus, read_time);
-        self.record(verdict, &timings);
+        // A saved A seeds the activation series: the seeded first verdict
+        // keeps the store at A through every later combine, so an early
+        // empty or unreadable tree never lowers it. Without a saved A the
+        // read is used as is, so bounded retries and garbage demotion keep
+        // working. A stored A is only probed on activation, so the seed is
+        // inherently activation-scoped.
+        let recorded = probe::warmup_verdict(probe::warmup_floor(stored), verdict);
+        self.record(recorded, &timings);
         if probe::warmup_needs_retry(verdict, front.identity.electron, true, 0) {
             self.second_probe = Some(SecondProbe {
                 at: Instant::now() + probe::warmup_retry_delay(0).expect("first warmup delay"),
                 pid: front.pid,
-                first: verdict,
+                first: recorded,
                 attempt: 0,
             });
         }
