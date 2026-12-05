@@ -74,6 +74,13 @@ struct MockApi {
 
 impl MockApi {
     fn new() -> Self {
+        Self::new_with_timeout_setup(|stream, timeout| stream.set_read_timeout(Some(timeout)))
+    }
+
+    fn new_with_timeout_setup<F>(setup: F) -> Self
+    where
+        F: Fn(&std::net::TcpStream, std::time::Duration) -> std::io::Result<()> + Send + 'static,
+    {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -89,7 +96,11 @@ impl MockApi {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                     continue;
                 };
-                stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+                if setup(&stream, std::time::Duration::from_secs(2)).is_err() {
+                    // A connection whose timeout cannot be configured is dropped
+                    // without stopping the accept loop or counting a call.
+                    continue;
+                }
                 let mut bytes = Vec::new();
                 let mut buffer = [0; 4096];
                 loop {
@@ -254,6 +265,36 @@ fn model_suggestion_ranges_are_rebased_from_just_the_opened_paragraph() {
     assert!(rebase_suggestions(vec![invalid], "short text", 12).is_empty());
 }
 
+fn read_http_response<R: Read>(mut reader: R) -> std::io::Result<String> {
+    let mut response = Vec::new();
+    let mut byte = [0u8; 1];
+    while !response.ends_with(b"\r\n\r\n") {
+        reader.read_exact(&mut byte)?;
+        response.push(byte[0]);
+    }
+    let headers = String::from_utf8_lossy(&response[..response.len() - 4]);
+    let length = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().ok()).flatten()
+        })
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "response has no Content-Length"))?;
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body)?;
+    response.extend_from_slice(&body);
+    String::from_utf8(response)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "response is not UTF-8"))
+}
+
+fn raw_get(addr: &str, path: &str) -> String {
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    write!(stream, "GET {path} HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n").unwrap();
+    read_http_response(std::io::BufReader::new(stream))
+        .unwrap_or_else(|error| panic!("GET {path} returned an incomplete response: {error}"))
+}
+
 #[test]
 fn empty_connection_is_acknowledged_and_later_requests_still_work() {
     fn wait_for(value: &AtomicUsize, want: usize, what: &str) {
@@ -262,14 +303,6 @@ fn empty_connection_is_acknowledged_and_later_requests_still_work() {
             assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-    }
-    fn raw_get(addr: &str, path: &str) -> String {
-        let mut stream = std::net::TcpStream::connect(addr).unwrap();
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-        write!(stream, "GET {path} HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n").unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response
     }
     let api = MockApi::new();
     let addr = api.origin.trim_start_matches("http://").to_owned();
@@ -307,4 +340,85 @@ fn parallel_mock_servers_shut_down_cleanly_after_empty_connections() {
     for handle in handles {
         handle.join().unwrap();
     }
+}
+
+#[test]
+fn timeout_setup_error_closes_the_connection_and_later_requests_work() {
+    fn wait_for(value: &AtomicUsize, want: usize, what: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while value.load(Ordering::SeqCst) < want {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    // The first accepted connection gets a deterministic EINVAL from the
+    // timeout setup; every later connection uses the real setup.
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let injected = attempts.clone();
+    let api = MockApi::new_with_timeout_setup(move |stream, timeout| {
+        if injected.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(std::io::Error::from_raw_os_error(22));
+        }
+        stream.set_read_timeout(Some(timeout))
+    });
+    let addr = api.origin.trim_start_matches("http://").to_owned();
+    // Hold the first connection until the mock has attempted its setup.
+    let first = std::net::TcpStream::connect(&addr).unwrap();
+    wait_for(&attempts, 1, "injected timeout setup attempt");
+    drop(first);
+
+    let response = raw_get(&addr, "/api/me");
+    assert!(response.contains("200 OK"), "GET /api/me failed: {response}");
+    assert!(response.contains("hosted"), "unexpected /api/me body: {response}");
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        api.empty.load(Ordering::SeqCst),
+        0,
+        "a connection dropped by a failed timeout setup must not be counted as empty"
+    );
+    drop(api);
+}
+
+#[test]
+fn http_response_reader_stops_at_content_length_and_rejects_truncated_bodies() {
+    struct ResponseThenReset {
+        bytes: Vec<u8>,
+        offset: usize,
+    }
+
+    impl Read for ResponseThenReset {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.offset == self.bytes.len() {
+                return Err(std::io::Error::from_raw_os_error(54));
+            }
+            let n = (self.bytes.len() - self.offset).min(buffer.len());
+            buffer[..n].copy_from_slice(&self.bytes[self.offset..self.offset + n]);
+            self.offset += n;
+            Ok(n)
+        }
+    }
+
+    let body = "{\"accessMode\":\"hosted\"}";
+    let complete = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut complete_then_reset = ResponseThenReset { bytes: complete.into_bytes(), offset: 0 };
+    let response = read_http_response(&mut complete_then_reset)
+        .expect("a complete response followed by a reset must still be accepted");
+    assert!(response.contains("hosted"), "unexpected body: {response}");
+
+    let truncated = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        &body[..body.len() - 4]
+    );
+    let mut truncated_then_reset = ResponseThenReset { bytes: truncated.into_bytes(), offset: 0 };
+    assert!(
+        read_http_response(&mut truncated_then_reset).is_err(),
+        "a truncated body must not be accepted"
+    );
+
+    let mut empty = ResponseThenReset { bytes: Vec::new(), offset: 0 };
+    assert!(read_http_response(&mut empty).is_err(), "an empty response must not be accepted");
 }
