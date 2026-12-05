@@ -195,15 +195,6 @@ impl SettingsStore {
             settings.dictation_max_duration_minutes = DEFAULT_DICTATION_MAX_DURATION_MINUTES;
         }
         settings.disabled_programs = normalize_program_names(settings.disabled_programs);
-        // The extension owns its browsers: an old file may still list the
-        // browsers the Mac build used to show, and the person never sees them.
-        // Apps the person turned off themselves stay on the Block list.
-        let browsers_dropped =
-            settings.disabled_programs.iter().filter(|name| is_extension_browser(name)).count();
-        if browsers_dropped > 0 {
-            settings.disabled_programs.retain(|name| !is_extension_browser(name));
-            log::info!("[gloss] settings migrated: dropped {browsers_dropped} extension browsers");
-        }
         prune_disabled_until(&mut settings.disabled_until);
         // The old cross-platform default was only a fallback on macOS; the
         // current native default is Right Command. Preserve other custom keys.
@@ -281,8 +272,10 @@ pub fn snoozed_at(name: &str, until: &HashMap<String, u64>, now: u64) -> bool {
     until.iter().any(|(program, expires)| *expires > now && program.trim().eq_ignore_ascii_case(wanted))
 }
 
-/// Whether automatic checks stay off in `name`: the person turned it off,
-/// snoozed it for an hour, or the browser extension covers it there.
+/// Whether automatic checks stay off in `name`: the person turned it off
+/// on the Block list or snoozed it for an hour. A browser name alone does
+/// not suppress checks: extension ownership is decided by the marker the
+/// reader sees. Explicit Block list rows and snoozes still apply to browsers.
 pub fn checking_suppressed(name: &str, settings: &Settings) -> bool {
     checking_suppressed_at(name, settings, now_epoch())
 }
@@ -292,7 +285,7 @@ pub fn checking_suppressed_at(name: &str, settings: &Settings, now: u64) -> bool
     if wanted.is_empty() {
         return false;
     }
-    is_extension_browser(wanted) || program_is_disabled(wanted, &settings.disabled_programs) || snoozed_at(wanted, &settings.disabled_until, now)
+    program_is_disabled(wanted, &settings.disabled_programs) || snoozed_at(wanted, &settings.disabled_until, now)
 }
 
 /// Test isolation guard: fails before any IO when a test store points outside
@@ -471,9 +464,15 @@ mod tests {
         settings.disabled_programs = vec!["TextEdit".into()];
         assert!(checking_suppressed_at("textedit", &settings, 1_000));
         assert!(!checking_suppressed_at("Notes", &settings, 1_000));
-        // Extension browsers stay off without appearing on the Block list.
-        assert!(checking_suppressed_at("Google Chrome", &settings, 1_000));
-        assert!(!settings.disabled_programs.iter().any(|name| is_extension_browser(name)));
+        // Browsers are allowed by default: extension ownership is decided by
+        // the marker, so Chrome without the extension still gets checked.
+        // An explicit Block list row still switches a browser off.
+        for browser in ["Google Chrome", "Dia", "Arc", "Brave Browser", "Microsoft Edge"] {
+            assert!(!checking_suppressed_at(browser, &settings, 1_000), "{browser}");
+        }
+        settings.disabled_programs.push("Google Chrome".into());
+        assert!(checking_suppressed_at("google chrome", &settings, 1_000));
+        settings.disabled_programs.retain(|name| !is_extension_browser(name));
         // A one-hour snooze switches the app off, then expires by itself.
         settings.disabled_until.insert("Notes".into(), 1_000 + SNOOZE_SECONDS);
         assert!(checking_suppressed_at("Notes", &settings, 1_000));
@@ -523,27 +522,93 @@ mod tests {
         let _ = SettingsStore::new(&dir);
     }
 
+    /// Removes a test store even when an assertion panics before the end.
+    struct TempStoreDir(PathBuf);
+
+    impl TempStoreDir {
+        fn new(label: &str) -> Self {
+            Self(std::env::temp_dir().join(format!("gloss-settings-{label}-{}", uuid::Uuid::new_v4())))
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempStoreDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
-    fn saved_browsers_migrate_silently_while_kept_apps_stay() {
-        let dir = std::env::temp_dir().join(format!("gloss-migrate-{}", uuid::Uuid::new_v4()));
-        let store = SettingsStore::new(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join("settings.json"),
-            br#"{"disabledPrograms":["Google Chrome","Arc","TextEdit","My Notes"],"disabledUntil":{"Notes":1}}"#,
-        )
-        .unwrap();
-        let migrated = store.load();
-        assert_eq!(migrated.disabled_programs, vec!["TextEdit", "My Notes"]);
+    fn legacy_saved_browser_rows_survive_load_with_their_apps() {
+        let dir = TempStoreDir::new("legacy-browsers");
+        fs::create_dir_all(dir.path()).unwrap();
+        // Every browser the extension owns, saved with surrounding spaces,
+        // plus two apps the Mac build keeps on the Block list.
+        let mut legacy_names: Vec<String> =
+            EXTENSION_BROWSER_NAMES.iter().map(|name| format!("  {name} ")).collect();
+        legacy_names.extend(["Dia".to_owned(), " TextEdit ".to_owned()]);
+        let legacy = serde_json::json!({
+            "disabledPrograms": legacy_names,
+            "disabledUntil": { "Notes": 1u64 },
+        });
+        fs::write(dir.path().join("settings.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        let loaded = SettingsStore::new(dir.path()).load();
+        let mut expected: Vec<String> = EXTENSION_BROWSER_NAMES.iter().map(|name| (*name).to_owned()).collect();
+        expected.extend(["Dia".to_owned(), "TextEdit".to_owned()]);
+        // Rows keep their program and are normalized on load.
+        assert_eq!(loaded.disabled_programs, expected);
         // The long-expired snooze is dropped on load.
-        assert!(migrated.disabled_until.is_empty());
-        // Saving keeps the person's apps and drops expired snoozes.
-        store.save(&migrated).unwrap();
-        let saved: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.join("settings.json")).unwrap()).unwrap();
-        let programs: Vec<&str> =
-            saved["disabledPrograms"].as_array().unwrap().iter().filter_map(|name| name.as_str()).collect();
-        assert_eq!(programs, vec!["TextEdit", "My Notes"]);
-        fs::remove_dir_all(&dir).unwrap();
+        assert!(loaded.disabled_until.is_empty());
+    }
+
+    #[test]
+    fn saved_block_list_survives_save_and_a_fresh_load() {
+        let dir = TempStoreDir::new("reload-browsers");
+        let mut saved = Settings::default();
+        // Save loose names; a fresh load must normalize and keep every row.
+        saved.disabled_programs = EXTENSION_BROWSER_NAMES
+            .iter()
+            .map(|name| format!("  {name} "))
+            .chain([" Dia ".to_owned(), " TextEdit ".to_owned()])
+            .collect();
+        saved.disabled_until.insert("Expired".to_owned(), 1u64);
+        SettingsStore::new(dir.path()).save(&saved).unwrap();
+
+        let loaded = SettingsStore::new(dir.path()).load();
+        let mut expected: Vec<String> = EXTENSION_BROWSER_NAMES.iter().map(|name| (*name).to_owned()).collect();
+        expected.extend(["Dia".to_owned(), "TextEdit".to_owned()]);
+        assert_eq!(loaded.disabled_programs, expected);
+        assert!(loaded.disabled_until.is_empty());
+
+        // Each blocked program skips the reader before its field is read,
+        // matching with loose case and spaces.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for name in EXTENSION_BROWSER_NAMES.iter().copied().chain(["Dia", "TextEdit"]) {
+            let called = AtomicBool::new(false);
+            let field = crate::auto_check::read_if_enabled(&format!("  {} ", name.to_uppercase()), &loaded, || {
+                called.store(true, Ordering::SeqCst);
+                "field"
+            });
+            assert_eq!(field, None, "{name}");
+            assert!(!called.load(Ordering::SeqCst), "{name} read the field");
+        }
+
+        // An app that is not on the Block list still reaches the reader.
+        let allowed_called = AtomicBool::new(false);
+        let field = crate::auto_check::read_if_enabled("Notes", &loaded, || {
+            allowed_called.store(true, Ordering::SeqCst);
+            "field"
+        });
+        assert_eq!(field, Some("field"));
+        assert!(allowed_called.load(Ordering::SeqCst));
+
+        // Saving and loading again keeps the same Block list.
+        SettingsStore::new(dir.path()).save(&loaded).unwrap();
+        let reloaded = SettingsStore::new(dir.path()).load();
+        assert_eq!(reloaded.disabled_programs, expected);
     }
 }

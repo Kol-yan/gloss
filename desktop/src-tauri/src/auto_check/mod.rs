@@ -198,10 +198,11 @@ pub fn request_ai_if_panel_opened<T>(panel_opened: bool, request: impl FnOnce() 
 }
 
 /// Keeps Accessibility from reading a field where checks stay off: a program
-/// the person switched off, a one-hour snooze, or a browser the extension
-/// covers without appearing on the Block list. System security surfaces
-/// (the lock screen, the password and authorization prompts) are skipped
-/// here too, as defense in depth behind the native gate.
+/// the person switched off or a one-hour snooze. Browsers always reach the
+/// reader: extension ownership is decided by the marker, never by the app
+/// name. System security surfaces (the lock screen, the password and
+/// authorization prompts) are skipped here too, as defense in depth behind
+/// the native gate.
 pub fn read_if_enabled<T>(name: &str, settings: &crate::settings::Settings, read: impl FnOnce() -> T) -> Option<T> {
     if crate::platform::privacy_gate::denies_process_name(name) {
         return None;
@@ -236,10 +237,18 @@ mod tests {
         });
         assert_eq!(field, None);
         assert!(!called.load(Ordering::SeqCst));
-        // Extension browsers never reach the reader, without a Block list row.
-        let field = read_if_enabled("Google Chrome", &crate::settings::Settings::default(), || "field");
-        assert_eq!(field, None);
+        // Browsers reach the reader by default: extension ownership is
+        // decided by the marker, so Chrome without the extension (and Dia
+        // with the switch off) still gets checked.
+        for browser in ["Google Chrome", "Dia", "Arc", "Brave Browser", "Microsoft Edge"] {
+            let field = read_if_enabled(browser, &crate::settings::Settings::default(), || "field");
+            assert_eq!(field, Some("field"), "{browser}");
+        }
         assert!(crate::settings::is_extension_browser("Google Chrome"));
+        // An explicit Block list row still switches a browser off.
+        settings.disabled_programs = vec!["Google Chrome".into()];
+        let field = read_if_enabled("Google Chrome", &settings, || "field");
+        assert_eq!(field, None);
     }
 
     #[test]
