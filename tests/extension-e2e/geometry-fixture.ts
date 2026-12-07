@@ -39,6 +39,11 @@ const FULL_BODY = `
     <textarea class="field" id="move-field" aria-label="Field moved by layout">I typed somthing before the banner.</textarea>
   </div>
 
+  <div id="late-layout">
+    <div id="late-copy">Your page is ready.</div>
+    <textarea class="field" id="late-field" aria-label="Field moved by late text">I typed somthing after the notice.</textarea>
+  </div>
+
   <textarea class="field" id="apply-scroll-textarea" aria-label="Apply scrolling textarea"></textarea>
   <div class="field rich" id="apply-scroll-rich" contenteditable="true" aria-label="Apply scrolling rich field"></div>
   <input class="field" id="apply-scroll-input" type="text" aria-label="Apply scrolling input" value="A long sentence scrolls horizontally before the typo somthing.">
@@ -128,8 +133,23 @@ const STYLES = `
   }
   #scroller-field { width: 300px; height: 180px; margin: 4px; }
   #frame { display: block; width: 480px; height: 250px; margin: 20px; border: 1px solid #99a; }
+  #zoom-field { padding: 13px 19px; font: 18px/28px Georgia, serif; letter-spacing: 1.35px; }
+  #apply-scroll-textarea { padding: 15px 17px; font: 18px/29px Arial, sans-serif; letter-spacing: .8px; }
+  #apply-scroll-input { padding: 8px 19px; font: 17px/25px Verdana, sans-serif; letter-spacing: 1.1px; }
   .marker { height: 24px; margin: 20px; background: #f4eeee; }
   .banner { height: 90px; margin: 20px; background: #ddebf7; border: 1px solid #7aa; }
+  #late-layout {
+    box-sizing: border-box;
+    width: 540px;
+    height: 640px;
+    margin: 20px;
+    padding: 12px;
+    overflow: hidden;
+    border: 1px solid #99a;
+    background: #f8f8f8;
+  }
+  #late-copy { width: 480px; font: 18px/28px Arial, sans-serif; }
+  #late-field { margin-top: 20px; }
   .spacer { height: 500px; }
   #page-tail { height: 700px; }
 `;
@@ -153,3 +173,45 @@ export const GEOMETRY_FIXTURE_HTML = `<!doctype html>
 </body>
 </html>
 `;
+
+export const E_LAYOUT_FIXTURE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Local underline layout fixture</title>
+  <style>
+    :root { color-scheme: light; }
+    body { margin: 0; padding: 24px; background: #f4f7f6; color: #18302e; font: 15px/1.5 Arial, sans-serif; }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    p { margin: 0 0 20px; color: #526260; }
+    .layouts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .layout { min-width: 0; padding: 16px; border: 1px solid #d5dfdc; border-radius: 12px; background: #fff; }
+    label { display: block; margin-bottom: 10px; font-weight: 700; }
+    input, textarea { box-sizing: border-box; display: block; width: 100%; min-height: 84px; padding: 13px 19px; border: 2px solid #78908c; border-radius: 7px; background: #fff; color: #172421; font: 18px/28px Georgia, serif; letter-spacing: 1.2px; }
+    textarea { resize: none; white-space: pre-wrap; }
+    #e-single { min-height: 54px; white-space: pre; }
+    .nested { height: 102px; overflow: auto; border: 1px solid #c1d0cd; padding: 6px; }
+    #e-nested { width: 380px; }
+    @media (max-width: 700px) { body { padding: 14px; } .layouts { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>Underline alignment samples</h1>
+  <p>Local fixture only. The same marked word is shown in three field layouts.</p>
+  <main class="layouts">
+    <section class="layout">
+      <label for="e-flow">Wrapped textarea · page flow</label>
+      <textarea id="e-flow" aria-label="Wrapped textarea"></textarea>
+    </section>
+    <section class="layout">
+      <label for="e-nested">Scrollable textarea · nested layout</label>
+      <div class="nested"><textarea id="e-nested" aria-label="Scrollable textarea" wrap="off"></textarea></div>
+    </section>
+    <section class="layout">
+      <label for="e-single">Single-line input · wide font spacing</label>
+      <input id="e-single" aria-label="Single-line input" type="text">
+    </section>
+  </main>
+</body>
+</html>`;

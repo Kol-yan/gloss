@@ -30,6 +30,9 @@
   let handlers = {};
   let enabled = false;
   let resizeObserver = null;
+  let layoutObserver = null;
+  let positionFrame = 0;
+  const activeLayoutMotions = new Map();
   let speech = null;
   let utterance = null;
   let panelPointerId = null;
@@ -70,30 +73,102 @@
     for (const frame of panelFrames) window.cancelAnimationFrame(frame);
     panelTimers.clear();
     panelFrames.clear();
+    positionFrame = 0;
     panelPointerId = null;
     panelPointerClickSeen = false;
     panelRenderPending = false;
   }
 
+  function schedulePosition() {
+    if (!enabled || positionFrame) return;
+    positionFrame = schedulePanelFrame(() => {
+      positionFrame = 0;
+      position();
+      if (hasActiveLayoutMotion()) schedulePosition();
+    });
+  }
+
+  function fieldIsWithin(target) {
+    for (let ancestor = activeField; ancestor;) {
+      if (ancestor === target) return true;
+      ancestor = ancestor.parentElement ?? ancestor.getRootNode?.().host ?? null;
+    }
+    return false;
+  }
+
+  function hasActiveLayoutMotion() {
+    return [...activeLayoutMotions].some(([target, count]) => count > 0 && fieldIsWithin(target));
+  }
+
+  function onLayoutMotionStart(event) {
+    const target = event.target;
+    if (!fieldIsWithin(target)) return;
+    activeLayoutMotions.set(target, (activeLayoutMotions.get(target) ?? 0) + 1);
+    schedulePosition();
+  }
+
+  function onLayoutMotionEnd(event) {
+    const target = event.target;
+    const count = activeLayoutMotions.get(target) ?? 0;
+    if (count <= 0) return;
+    if (count <= 1) activeLayoutMotions.delete(target);
+    else activeLayoutMotions.set(target, count - 1);
+    schedulePosition();
+  }
+
   function attachLayoutListeners() {
     if (!enabled || layoutListenersAttached) return;
     layoutListenersAttached = true;
-    if (!resizeObserver && typeof ResizeObserver === "function") resizeObserver = new ResizeObserver(() => position());
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
-    window.addEventListener("orientationchange", position);
+    if (!resizeObserver && typeof ResizeObserver === "function") resizeObserver = new ResizeObserver(schedulePosition);
+    if (!layoutObserver && typeof MutationObserver === "function") {
+      layoutObserver = new MutationObserver((records) => {
+        const pageChanged = records.some((record) => {
+          if (isOwnNode(record.target)) return false;
+          if (record.type !== "childList") return true;
+          return [...record.addedNodes, ...record.removedNodes].some((node) => !isOwnNode(node));
+        });
+        if (pageChanged) schedulePosition();
+      });
+      layoutObserver.observe(document.documentElement, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ["class", "style", "hidden"],
+      });
+    }
+    window.addEventListener("resize", schedulePosition);
+    window.addEventListener("scroll", schedulePosition, true);
+    window.addEventListener("orientationchange", schedulePosition);
+    window.addEventListener("transitionrun", onLayoutMotionStart, true);
+    window.addEventListener("transitionend", onLayoutMotionEnd, true);
+    window.addEventListener("transitioncancel", onLayoutMotionEnd, true);
+    window.addEventListener("animationstart", onLayoutMotionStart, true);
+    window.addEventListener("animationend", onLayoutMotionEnd, true);
+    window.addEventListener("animationcancel", onLayoutMotionEnd, true);
+    document.fonts?.addEventListener?.("loadingdone", schedulePosition);
     speech?.addEventListener?.("voiceschanged", refreshVoiceControls);
   }
 
   function detachLayoutListeners() {
     if (!layoutListenersAttached) return;
     layoutListenersAttached = false;
-    window.removeEventListener("resize", position);
-    window.removeEventListener("scroll", position, true);
-    window.removeEventListener("orientationchange", position);
+    window.removeEventListener("resize", schedulePosition);
+    window.removeEventListener("scroll", schedulePosition, true);
+    window.removeEventListener("orientationchange", schedulePosition);
+    window.removeEventListener("transitionrun", onLayoutMotionStart, true);
+    window.removeEventListener("transitionend", onLayoutMotionEnd, true);
+    window.removeEventListener("transitioncancel", onLayoutMotionEnd, true);
+    window.removeEventListener("animationstart", onLayoutMotionStart, true);
+    window.removeEventListener("animationend", onLayoutMotionEnd, true);
+    window.removeEventListener("animationcancel", onLayoutMotionEnd, true);
+    document.fonts?.removeEventListener?.("loadingdone", schedulePosition);
     speech?.removeEventListener?.("voiceschanged", refreshVoiceControls);
+    layoutObserver?.disconnect();
+    layoutObserver = null;
     resizeObserver?.disconnect();
     resizeObserver = null;
+    activeLayoutMotions.clear();
   }
 
   function attachDocumentListeners() {
@@ -258,12 +333,16 @@
     if (!activeField) {
       widget?.remove();
       widget = null;
+      resizeObserver?.disconnect();
       if (rail) close(false);
       return;
     }
     getWidget();
     resizeObserver?.disconnect();
-    resizeObserver?.observe(activeField);
+    for (let ancestor = activeField; ancestor;) {
+      resizeObserver?.observe(ancestor);
+      ancestor = ancestor.parentElement ?? ancestor.getRootNode?.().host ?? null;
+    }
     position();
   }
 

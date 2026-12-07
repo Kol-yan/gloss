@@ -15,12 +15,12 @@
 
 import { expect, test, type CDPSession, type Frame, type Page } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { startHarness, type Harness } from "./harness";
-import { GEOMETRY_FIXTURE_HTML } from "./geometry-fixture";
+import { E_LAYOUT_FIXTURE_HTML, GEOMETRY_FIXTURE_HTML } from "./geometry-fixture";
 
 type Rect = { x: number; y: number; width: number; height: number };
 type WordRect = Rect & { baselineY: number; text: string };
@@ -49,6 +49,7 @@ type AxNode = {
 const WORD = "somthing";
 const FIXED = "something";
 const VIEWPORT = { width: 1000, height: 800 };
+const SHOTS_DIR = process.env.GLOSS_E_SHOTS_DIR?.trim() ?? "";
 const runFile = promisify(execFile);
 
 let packageParent = "";
@@ -129,7 +130,7 @@ async function waitForCard(cdp: CDPSession): Promise<void> {
   await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
     node.role?.value === "dialog" && node.name?.value === "Writing suggestion"), { timeout: 8_000 }).toBe(true);
   await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
-    node.role?.value === "button" && node.name?.value === `Replace ${WORD} with ${FIXED}`), { timeout: 8_000 }).toBe(true);
+    node.role?.value === "button" && node.name?.value === `Accept: ${WORD} to ${FIXED}`), { timeout: 8_000 }).toBe(true);
 }
 
 async function frameCardIsOpen(cdp: CDPSession): Promise<boolean> {
@@ -148,7 +149,7 @@ async function frameCardIsOpen(cdp: CDPSession): Promise<boolean> {
     && attr(node, "role") === "dialog"
     && attr(node, "aria-label") === "Writing suggestion"
     && descendants(node).some((child) => child.nodeName === "BUTTON"
-      && attr(child, "aria-label") === `Replace ${WORD} with ${FIXED}`));
+      && attr(child, "aria-label") === `Accept: ${WORD} to ${FIXED}`));
 }
 
 async function waitForFrameCard(cdp: CDPSession): Promise<void> {
@@ -158,7 +159,7 @@ async function waitForFrameCard(cdp: CDPSession): Promise<void> {
 async function clickApplyWithMouse(page: Page, cdp: CDPSession): Promise<void> {
   await waitForCard(cdp);
   const button = (await accessibilityNodes(cdp)).find((node) =>
-    node.role?.value === "button" && node.name?.value === `Replace ${WORD} with ${FIXED}`);
+    node.role?.value === "button" && node.name?.value === `Accept: ${WORD} to ${FIXED}`);
   if (!button) throw new Error("The Apply control was not found in the accessibility tree");
   const box = await axBox(cdp, button);
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -171,8 +172,49 @@ async function settle(target: Page | Frame): Promise<void> {
   await target.waitForTimeout(120);
 }
 
+async function saveFieldShot(page: Page, selector: string, name: string): Promise<void> {
+  if (!SHOTS_DIR) return;
+  await mkdir(SHOTS_DIR, { recursive: true });
+  const box = await page.locator(selector).boundingBox();
+  if (!box) throw new Error(`Cannot capture a screenshot without field ${selector}`);
+  const viewport = page.viewportSize();
+  if (!viewport) throw new Error("The harness page has no viewport");
+  const margin = 22;
+  const x = Math.max(0, box.x - margin);
+  const y = Math.max(0, box.y - margin);
+  await page.screenshot({
+    path: path.join(SHOTS_DIR, name),
+    clip: {
+      x,
+      y,
+      width: Math.max(1, Math.min(viewport.width - x, box.width + margin * 2)),
+      height: Math.max(1, Math.min(viewport.height - y, box.height + margin * 2)),
+    },
+  });
+}
+
 async function focusField(target: Page | Frame, selector: string): Promise<void> {
   await target.locator(selector).focus();
+}
+
+async function badgeMatchesFieldCorner(page: Page, cdp: CDPSession, selector: string): Promise<boolean> {
+  const badge = (await accessibilityNodes(cdp)).find((node) =>
+    node.role?.value === "button" && node.name?.value?.startsWith("Open gloss writing suggestions"));
+  const [badgeBox, fieldBox] = await Promise.all([
+    badge ? axBox(cdp, badge) : Promise.resolve(null), page.locator(selector).boundingBox(),
+  ]);
+  if (!badgeBox || !fieldBox) return false;
+  const viewportSize = page.viewportSize();
+  if (!viewportSize) return false;
+  const width = 28;
+  const margin = 8;
+  const short = fieldBox.height < 38;
+  let left = short ? fieldBox.x + fieldBox.width - width : fieldBox.x + fieldBox.width - width / 2;
+  let top = short ? fieldBox.y + fieldBox.height + 4 : fieldBox.y + fieldBox.height - width / 2;
+  if (top + width > viewportSize.height - margin) top = fieldBox.y - width - 4;
+  left = Math.max(margin, Math.min(left, viewportSize.width - width - margin));
+  top = Math.max(margin, Math.min(top, viewportSize.height - width - margin));
+  return Math.abs(badgeBox.x - left) <= 1 && Math.abs(badgeBox.y - top) <= 1;
 }
 
 async function drawInitialLines(instance: Harness, target: Page | Frame, scope: Scope = "main"): Promise<CDPSession> {
@@ -413,14 +455,14 @@ async function oracleAllWordRects(target: Page | Frame, selector: string): Promi
 }
 
 function collectLineNodes(node: CdpNode, scope: Scope, out: Array<{ node: CdpNode; scope: Scope }>): void {
-  if (node.nodeName === "GLOSS-UI") {
+  if (node.nodeName === "GLOSS-WRITING-PANEL" || node.nodeName === "GLOSS-UI") {
     for (const shadow of node.shadowRoots ?? []) collectLineNodes(shadow, scope, out);
   }
   for (const child of node.children ?? []) collectLineNodes(child, scope, out);
   if (node.contentDocument) collectLineNodes(node.contentDocument, "iframe", out);
   const attributes = node.attributes ?? [];
   const index = attributes.indexOf("class");
-  if (node.backendNodeId && index >= 0 && attributes[index + 1]?.split(/\s+/u).includes("line")) {
+  if (node.backendNodeId && index >= 0 && attributes[index + 1]?.split(/\s+/u).includes("gs-line")) {
     out.push({ node, scope });
   }
 }
@@ -568,6 +610,257 @@ test("matches an underline only with the range of its own hint", () => {
   expect(() => expectStable(measure(words, [underline(100)]), "own range")).not.toThrow();
   // An underline drawn under a neighboring word must fail, not match that word.
   expect(() => expectStable(measure(words, [underline(300)]), "neighbor range")).toThrow();
+});
+
+test("E1 keeps the badge and the remaining underline after card dismissal", async () => {
+  const previous = activeHarness();
+  await previous.close();
+  harness = null;
+  for (const viewport of [
+    { name: "desktop", size: { width: 1440, height: 960 } },
+    { name: "phone", size: { width: 390, height: 844 } },
+  ]) {
+    const instance = await startHarness({
+      extensionPath: packageDirectory,
+      fixtureHtml: GEOMETRY_FIXTURE_HTML,
+      viewport: viewport.size,
+    });
+    harness = instance;
+    const page = instance.page;
+    const cdp = await instance.context.newCDPSession(page);
+    try {
+      const field = page.locator("#zoom-field");
+      await field.focus();
+      await field.fill(`I typed ${WORD} here. I typed wrd there.`);
+      await expect.poll(async () => (await cdpLineBoxes(cdp)).filter((entry) => entry.scope === "main").length, {
+        timeout: 30_000,
+      }).toBeGreaterThanOrEqual(2);
+      await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
+        node.role?.value === "button" && node.name?.value === "Open gloss writing suggestions, 2 open"),
+      ).toBe(true);
+
+      const first = await oracleWordRects(page, "#zoom-field", WORD);
+      await hoverWord(page, page, first.words, "main");
+      await waitForCard(cdp);
+      const dismiss = (await accessibilityNodes(cdp)).find((node) =>
+        node.role?.value === "button" && node.name?.value?.includes("Dismiss"));
+      if (!dismiss) throw new Error("The suggestion card has no Dismiss button in the accessibility tree");
+      const dismissBox = await axBox(cdp, dismiss);
+      await page.mouse.click(dismissBox.x + dismissBox.width / 2, dismissBox.y + dismissBox.height / 2);
+
+      await expect.poll(async () => !(await accessibilityNodes(cdp)).some((node) =>
+        node.role?.value === "dialog" && node.name?.value === "Writing suggestion"),
+      ).toBe(true);
+      await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
+        node.role?.value === "button" && node.name?.value === "Open gloss writing suggestions, 1 open"),
+      ).toBe(true);
+      await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement | null)?.id))
+        .toBe("zoom-field");
+      await expect.poll(async () => (await cdpLineBoxes(cdp)).filter((entry) => entry.scope === "main").length)
+        .toBe(1);
+      const allWords = await oracleAllWordRects(page, "#zoom-field");
+      const remaining = measure(allWords, (await cdpLineBoxes(cdp)).map((entry) => entry.rect), "wrd");
+      expect(remaining).toHaveLength(1);
+      expectStable(remaining, "remaining word after card dismissal");
+
+      const remainingWord = await oracleWordRects(page, "#zoom-field", "wrd");
+      await hoverWord(page, page, remainingWord.words, "main");
+      await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
+        node.role?.value === "dialog" && node.name?.value === "Writing suggestion"),
+      ).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect.poll(async () => !(await accessibilityNodes(cdp)).some((node) =>
+        node.role?.value === "dialog" && node.name?.value === "Writing suggestion"),
+      ).toBe(true);
+      await expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
+        node.role?.value === "button" && node.name?.value === "Open gloss writing suggestions, 1 open"),
+      ).toBe(true);
+      await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement | null)?.id))
+        .toBe("zoom-field");
+      await saveFieldShot(page, "#zoom-field", `E-badge-after-card-dismiss-${viewport.name}.png`);
+    } finally {
+      await cdp.detach().catch(() => undefined);
+      await instance.close();
+      harness = null;
+    }
+  }
+});
+
+test("E2 aligns the underlines in three input and textarea layouts on desktop and phone widths", async () => {
+  const previous = activeHarness();
+  await previous.close();
+  harness = null;
+  for (const viewport of [
+    { name: "desktop", size: { width: 1440, height: 960 } },
+    { name: "phone", size: { width: 390, height: 844 } },
+  ]) {
+    const instance = await startHarness({
+      extensionPath: packageDirectory,
+      fixtureHtml: E_LAYOUT_FIXTURE_HTML,
+      viewport: viewport.size,
+    });
+    harness = instance;
+    const page = instance.page;
+    const cdp = await instance.context.newCDPSession(page);
+    try {
+      const samples = [
+        { selector: "#e-flow", value: "I typed somthing inside this wrapped field." },
+        { selector: "#e-nested", value: "A short somthing note in the nested textarea." },
+        { selector: "#e-single", value: "A long single-line note before somthing at the end." },
+      ];
+      for (const [index, sample] of samples.entries()) {
+        const field = page.locator(sample.selector);
+        await field.fill(sample.value);
+        await field.focus();
+        if (sample.selector === "#e-single") {
+          await field.evaluate((node) => {
+            const input = node as HTMLInputElement;
+            input.setSelectionRange(input.value.length, input.value.length);
+            input.scrollLeft = input.scrollWidth;
+          });
+        }
+        await expect.poll(async () => (await cdpLineBoxes(cdp)).filter((entry) => entry.scope === "main").length,
+          { timeout: 30_000 }).toBeGreaterThanOrEqual(index + 1);
+      }
+      await expect.poll(async () => (await cdpLineBoxes(cdp)).filter((entry) => entry.scope === "main").length, {
+        timeout: 30_000,
+      }).toBeGreaterThanOrEqual(3);
+      for (const sample of samples) {
+        const allWords = await oracleAllWordRects(page, sample.selector);
+        const fieldBox = await page.locator(sample.selector).boundingBox();
+        if (!fieldBox) throw new Error(`The layout field ${sample.selector} is not visible`);
+        const lines = (await cdpLineBoxes(cdp)).map((entry) => entry.rect).filter((line) =>
+          line.x < fieldBox.x + fieldBox.width && line.x + line.width > fieldBox.x
+          && line.y >= fieldBox.y && line.y <= fieldBox.y + fieldBox.height);
+        const measurements = measure(allWords, lines);
+        expect(measurements.length, `${viewport.name} ${sample.selector} must have a measured underline`).toBeGreaterThan(0);
+        expectStable(measurements, `${viewport.name} ${sample.selector}`);
+      }
+      await page.mouse.move(8, 8);
+      if (SHOTS_DIR) {
+        await mkdir(SHOTS_DIR, { recursive: true });
+        await page.screenshot({
+          path: path.join(SHOTS_DIR, `E-underlines-three-layouts-${viewport.name}.png`),
+          fullPage: true,
+        });
+      }
+    } finally {
+      await cdp.detach().catch(() => undefined);
+      await instance.close();
+      harness = null;
+    }
+  }
+});
+
+test("E3 keeps the badge at the field corner after scroll, resize and a late layout shift", async () => {
+  const previous = activeHarness();
+  await previous.close();
+  harness = null;
+  for (const viewport of [
+    { name: "desktop", size: { width: 1440, height: 960 } },
+    { name: "phone", size: { width: 390, height: 844 } },
+  ]) {
+    const instance = await startHarness({
+      extensionPath: packageDirectory,
+      fixtureHtml: GEOMETRY_FIXTURE_HTML,
+      viewport: viewport.size,
+    });
+    harness = instance;
+    const page = instance.page;
+    const cdp = await instance.context.newCDPSession(page);
+    try {
+      await focusField(page, "#move-field");
+      const field = page.locator("#move-field");
+      const matchesCorner = () => badgeMatchesFieldCorner(page, cdp, "#move-field");
+      await expect.poll(matchesCorner).toBe(true);
+
+      await page.evaluate(() => window.scrollBy(0, 180));
+      await expect.poll(matchesCorner).toBe(true);
+      await page.setViewportSize({ width: Math.min(viewport.size.width, 520), height: 760 });
+      await expect.poll(matchesCorner).toBe(true);
+
+      const before = await field.boundingBox();
+      await page.evaluate(() => {
+        const layout = document.getElementById("move-wrap");
+        if (!layout) throw new Error("The layout wrapper is missing");
+        layout.style.transition = "transform 180ms linear";
+        layout.style.transform = "translateY(0px)";
+        void layout.getBoundingClientRect().top;
+        requestAnimationFrame(() => { layout.style.transform = "translateY(90px)"; });
+      });
+      await expect.poll(async () => {
+        const box = await field.boundingBox();
+        return (box?.y ?? 0) > (before?.y ?? 0) + 10;
+      }).toBe(true);
+      for (const delay of [25, 50, 75, 100]) {
+        await page.waitForTimeout(delay);
+        await expect.poll(matchesCorner, { timeout: 120, intervals: [16] }).toBe(true);
+      }
+      const after = await field.boundingBox();
+      expect(after?.y ?? 0).toBeGreaterThan((before?.y ?? 0) + 40);
+      await saveFieldShot(page, "#move-field", `E-badge-late-layout-${viewport.name}.png`);
+    } finally {
+      await cdp.detach().catch(() => undefined);
+      await instance.close();
+      harness = null;
+    }
+  }
+});
+
+test("E3 keeps the badge pinned when late text reflows above the focused field", async () => {
+  const previous = activeHarness();
+  await previous.close();
+  harness = null;
+  for (const viewport of [
+    { name: "desktop", size: { width: 1440, height: 960 } },
+    { name: "phone", size: { width: 390, height: 844 } },
+  ]) {
+    const instance = await startHarness({
+      extensionPath: packageDirectory,
+      fixtureHtml: GEOMETRY_FIXTURE_HTML,
+      viewport: viewport.size,
+    });
+    harness = instance;
+    const page = instance.page;
+    const cdp = await instance.context.newCDPSession(page);
+    try {
+      const field = page.locator("#late-field");
+      await focusField(page, "#late-field");
+      await waitForLines(cdp);
+      await settle(page);
+      await page.evaluate(() => {
+        const active = document.querySelector("#late-field");
+        if (!active) throw new Error("The late-layout field is missing");
+        window.scrollBy(0, active.getBoundingClientRect().top - 180);
+      });
+      await expect.poll(() => badgeMatchesFieldCorner(page, cdp, "#late-field")).toBe(true);
+      const before = await field.boundingBox();
+      if (!before) throw new Error("The late-layout field is not visible");
+
+      await page.evaluate(() => {
+        const message = document.querySelector("#late-copy")?.firstChild;
+        if (!message || message.nodeType !== Node.TEXT_NODE) throw new Error("The late text node is missing");
+        message.nodeValue = "The page is preparing an update for this form before you can continue. ".repeat(5);
+      });
+
+      await expect.poll(async () => {
+        const after = await field.boundingBox();
+        return (after?.y ?? 0) - before.y;
+      }).toBeGreaterThan(140);
+      await expect.poll(() => badgeMatchesFieldCorner(page, cdp, "#late-field"), { timeout: 4_000 }).toBe(true);
+      if (SHOTS_DIR) {
+        await mkdir(SHOTS_DIR, { recursive: true });
+        await page.screenshot({
+          path: path.join(SHOTS_DIR, `E-badge-late-text-${viewport.name}.png`),
+          fullPage: true,
+        });
+      }
+    } finally {
+      await cdp.detach().catch(() => undefined);
+      await instance.close();
+      harness = null;
+    }
+  }
 });
 
 test("textarea scrolled inside itself keeps its underline under the word", async () => {
@@ -803,7 +1096,9 @@ test("mouse Apply changes the right text in a scrolled textarea", async () => {
   const field = page.locator("#apply-scroll-textarea");
   await focusField(page, "#apply-scroll-textarea");
   await field.evaluate((element) => {
-    element.scrollTop = 300;
+    const textarea = element as HTMLTextAreaElement;
+    const lineHeight = Number.parseFloat(getComputedStyle(textarea).lineHeight);
+    textarea.scrollTop = Math.max(0, lineHeight * 14 - 24);
     element.dispatchEvent(new Event("scroll", { bubbles: true }));
   });
   await settle(page);

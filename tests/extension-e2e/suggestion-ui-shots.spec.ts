@@ -20,6 +20,7 @@ import path from "node:path";
 const SHOT_DIR = process.env.GLOSS_UI_SHOTS_DIR?.trim() ?? "";
 const FRAMES_DIR = process.env.GLOSS_UI_SHOTS_FRAMES_DIR?.trim() ?? "";
 const PREFIX = process.env.GLOSS_UI_SHOTS_PREFIX?.trim() || "extension-";
+const ONLY = (process.env.GLOSS_UI_SHOTS_ONLY?.trim() ?? "").split(",").map((name) => name.trim()).filter(Boolean);
 const ROOT = process.cwd();
 
 type Box = { x: number; y: number; width: number; height: number };
@@ -385,6 +386,30 @@ const counterItems = () => [
 ];
 const COUNTER_MARKS = [...SAMPLE_MARKS, { text: AI_ORIGINAL, kind: "ai" }, { text: "very tired", kind: "learning" }];
 
+async function preparePendingIdentity(page: Page): Promise<void> {
+  const text = "I typed alpha. A second sentence changed.";
+  await run(page, (arg) => {
+    const { value } = arg as { value: string };
+    shots.setText(value);
+    shots.underline([]);
+    shots.panel({
+      tab: "ai",
+      counts: Reflect.get(globalThis, "GlossWriting").railIndicators([], 0, 0),
+      compactItems: [],
+      suggestions: [],
+      dismissedSuggestions: [],
+      dismissedAll: [],
+      flags: [],
+      flagCount: 0,
+      todayWords: [],
+      status: "Checking your account…",
+      setup: null,
+      empty: "",
+    });
+  }, { value: text });
+  await openWindow(page);
+}
+
 const FRAMES: Frame[] = [
   {
     name: "01-card-three-suggestions", frame: "M-01-card-three-suggestions", phone: true,
@@ -495,6 +520,38 @@ const FRAMES: Frame[] = [
         shots.panel({ compactItems: [] });
       }, null);
       await openWindow(page);
+    },
+  },
+  {
+    name: "privacy-pending-identity-compact", frame: null, phone: true,
+    draw: preparePendingIdentity,
+  },
+  {
+    name: "privacy-pending-identity-details", frame: null, phone: true,
+    draw: async (page, cdp) => {
+      await preparePendingIdentity(page);
+      const more = await axCenter(cdp, "button", (name) => name === "Show more");
+      await page.mouse.click(more.x, more.y);
+    },
+  },
+  {
+    name: "privacy-pending-badge-hover", frame: null, phone: true,
+    draw: async (page, cdp) => {
+      await preparePendingIdentity(page);
+      const more = await axCenter(cdp, "button", (name) => name === "Show more");
+      await page.mouse.click(more.x, more.y);
+      const badge = await page.evaluate(() => shots.badge());
+      if (!badge) throw new Error("The badge is not on screen");
+      await page.mouse.move((badge.left + badge.right) / 2, (badge.top + badge.bottom) / 2);
+    },
+  },
+  {
+    name: "privacy-pending-daily-reminder", frame: null, phone: true,
+    draw: async (page) => {
+      await run(page, () => {
+        shots.setText("A new paragraph starts here.");
+        shots.panel({ compactItems: [], scanning: true, todayWords: [] });
+      }, null);
     },
   },
   {
@@ -661,6 +718,8 @@ test.describe("suggestion UI shots from the extension content scripts", () => {
     const profile = await mkdtemp(path.join(tmpdir(), "gloss-ui-shots-"));
     let context: BrowserContext | null = null;
     const pairs: Array<{ product: string; frame: string | null; phone: boolean }> = [];
+    const selectedFrames = ONLY.length ? FRAMES.filter((frame) => ONLY.includes(frame.name)) : FRAMES;
+    if (selectedFrames.length !== ONLY.length && ONLY.length) throw new Error("An unknown screenshot state was requested");
     try {
       for (const viewport of [{ label: "", width: 1440, height: 900 }, { label: "-phone", width: 390, height: 844 }]) {
         context = await chromium.launchPersistentContext(profile, {
@@ -689,14 +748,14 @@ test.describe("suggestion UI shots from the extension content scripts", () => {
           await page.addScriptTag({ content: panelScript });
           await page.addScriptTag({ content: PAGE_HELPERS });
         };
-        for (const frame of FRAMES) {
+        for (const frame of selectedFrames) {
           if (phone && !frame.phone) continue;
           await prepare();
           await frame.draw(page, cdp);
           const file = await shoot(page, cdp, `${frame.name}${viewport.label}`, viewport.width);
           pairs.push({ product: file, frame: frame.frame ? `${frame.frame}${viewport.label}` : null, phone });
         }
-        if (!phone) {
+        if (!phone && !ONLY.length) {
           const badgeFiles: Array<{ label: string; file: string }> = [];
           for (const [index, badge] of BADGES.entries()) {
             await prepare();
