@@ -1121,6 +1121,21 @@
     });
   }
 
+  // A flagged range is only proofread while it is still a complete current
+  // sentence: the same start, end and text. A bare slice match also passes
+  // when typing extends the old sentence (the old text is a prefix of the new
+  // one), and the stale reply then duplicates the ending.
+  function flagSentenceIntact(text, flag) {
+    if (typeof text !== "string" || !flag || !Number.isInteger(flag.start) || !Number.isInteger(flag.end)) return false;
+    if (text.slice(flag.start, flag.end) !== flag.text) return false;
+    try {
+      return G.splitSentences(text).some((sentence) => sentence.start === flag.start
+        && sentence.end === flag.end && sentence.text === flag.text);
+    } catch {
+      return false;
+    }
+  }
+
   async function analyze(state, flag, options = {}) {
     const prefetch = options.prefetch === true;
     if (!identityFresh || (!prefetch && !isAIViewActive(state)) || !identity || !flag
@@ -1132,7 +1147,7 @@
     // paused visit and must not re-enter the resumed state.
     const pageGeneration = generation;
     const snapshot = readCurrent(state);
-    if (!snapshot || state.text.slice(flag.start, flag.end) !== flag.text) return;
+    if (!snapshot || !flagSentenceIntact(snapshot.text, flag)) return;
     const key = analysisKey(flag);
     const previous = state.analysisStatus.get(key);
     if (previous === "pending" || previous === "ready" || (previous === "failed" && options.retry !== true)) return;
@@ -1150,7 +1165,7 @@
     if (!fieldStillValid(state) || !sameIdentity(identity, expected) || expectedGeneration !== identityGeneration
       || pageGeneration !== generation) return;
     const current = readCurrent(state);
-    if (!current || current.text.slice(flag.start, flag.end) !== flag.text || !answer?.ok
+    if (!current || !flagSentenceIntact(current.text, flag) || !answer?.ok
       || !responseIdentityMatches(answer, expected) || typeof answer.contextToken !== "string"
       || !answer.contextToken || typeof answer.textHash !== "string" || !Array.isArray(answer.suggestions)) {
       state.analysisStatus.set(key, "failed");

@@ -2240,4 +2240,264 @@ describe("daily words identity privacy", () => {
     await h.flush();
     expect(h.reminders).toHaveLength(1);
   });
+
+});
+
+describe("stale sentence replies", () => {
+  it("drops the reply when typing extends the flagged prefix (Very interest -> interesting.ing)", async () => {
+    const pending = new Deferred<Message>();
+    const h = harness({
+      fieldKind: "textarea",
+      handler: (message) => (message.type === "analyze" ? pending.promise : undefined),
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "Very interest");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    const analyzed = h.messages.filter((message) => message.type === "analyze");
+    expect(analyzed).toHaveLength(1);
+    expect(analyzed[0].text).toBe("Very interest");
+    // Trusted typing continues while the reply is in flight: the old flagged
+    // sentence "Very interest" [0,13) is now a strict prefix of the current
+    // first sentence "Very interesting.".
+    h.change(input, "Very interesting. Thnks!");
+    pending.resolve({
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "hash", contextToken: "token",
+      suggestions: [{
+        id: "ai-interest", category: "error", start: 5, end: 13,
+        original: "interest", replacement: "interesting.", reason: "Spelling.", meaningChange: false,
+      }],
+    });
+    await h.flush();
+    await h.advance(16);
+    expect(input.value).toBe("Very interesting. Thnks!");
+    expect(h.panel.model?.suggestions ?? []).toEqual([]);
+  });
+
+  it.each([
+    { name: "suffix punctuation", before: "Very interest", after: "Very interest!" },
+    { name: "last-word extension", before: "I like appl", after: "I like apple" },
+    { name: "repeated suffix", before: "Ha ha", after: "Ha ha ha" },
+  ])("drops a stale reply for $name", async ({ before, after }) => {
+    const pending = new Deferred<Message>();
+    let analyzedText: unknown;
+    const h = harness({
+      fieldKind: "textarea",
+      handler: (message) => {
+        if (message.type !== "analyze") return undefined;
+        analyzedText = message.text;
+        return pending.promise;
+      },
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, before);
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    // Every case must really execute: the flagged sentence is analyzed once.
+    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(1);
+    expect(analyzedText).toBe(before);
+    const flagText = String(analyzedText);
+    h.change(input, after);
+    pending.resolve({
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "hash", contextToken: "token",
+      suggestions: [{
+        id: "ai-stale", category: "error", start: 0, end: flagText.length,
+        original: flagText, replacement: `${flagText}!`, reason: "Stale.", meaningChange: false,
+      }],
+    });
+    await h.flush();
+    await h.advance(16);
+    expect(input.value).toBe(after);
+    expect(h.panel.model?.suggestions ?? []).toEqual([]);
+  });
+
+  it("keeps the earlier sentence fix and accepts a fresh check once the next sentence is complete", async () => {
+    const pending = new Deferred<Message>();
+    const seen: unknown[] = [];
+    const h = harness({
+      fieldKind: "textarea",
+      handler: (message) => {
+        if (message.type !== "analyze") return undefined;
+        seen.push(message.text);
+        // The finished first sentence answers at once; the edited second
+        // sentence stays in flight while the user keeps typing.
+        if (message.text === "She go home.") {
+          const start = message.text.indexOf("go");
+          return {
+            ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+            textHash: "hash", contextToken: "token",
+            suggestions: [{
+              id: "ai-go", category: "error", start, end: start + 2,
+              original: "go", replacement: "went", reason: "Grammar.", meaningChange: false,
+            }],
+          };
+        }
+        return pending.promise;
+      },
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "She go home. I read book");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    expect(seen).toContain("She go home.");
+    // The user finishes the second sentence while its first reply is pending.
+    h.change(input, "She go home. I read books");
+    const staleText = String(seen.find((text) => text !== "She go home."));
+    pending.resolve({
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "hash", contextToken: "token",
+      suggestions: [{
+        id: "ai-stale", category: "error", start: 0, end: staleText.length,
+        original: staleText, replacement: `${staleText}!`, reason: "Stale.", meaningChange: false,
+      }],
+    });
+    await h.flush();
+    await h.advance(16);
+    // The stale reply is dropped but the earlier sentence fix survives.
+    const replacements = (h.panel.model?.suggestions as Message[] | undefined ?? []).map((item) => item.replacement);
+    expect(replacements).toContain("went");
+    expect(replacements).not.toContain(`${staleText}!`);
+    // Typing a new next sentence lets the completed sentence be checked again.
+    h.change(input, "She go home. I read books. Thnks!");
+    await h.advance(800);
+    await h.flush();
+    await h.advance(16);
+    expect(seen).toContain("I read books.");
+  });
+
+  it("accepts a valid reply for a complete sentence when a new next sentence is appended", async () => {
+    const pending = new Deferred<Message>();
+    const h = harness({
+      fieldKind: "textarea",
+      geometryRects: true,
+      handler: (message) => (message.type === "analyze" ? pending.promise : undefined),
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "Their is many reasons.");
+    await h.advance(800);
+    await h.flush();
+    await h.advance(16);
+    const analyzed = h.messages.filter((message) => message.type === "analyze");
+    expect(analyzed).toHaveLength(1);
+    expect(analyzed[0].text).toBe("Their is many reasons.");
+    // Appending a NEW next sentence leaves the checked sentence complete
+    // with the same start, end and text: the reply must still be accepted.
+    h.change(input, "Their is many reasons. And more.");
+    pending.resolve({
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "hash", contextToken: "token",
+      suggestions: [{
+        id: "ai-their", category: "error", start: 0, end: 5,
+        original: "Their", replacement: "There", reason: "Grammar.", meaningChange: false,
+      }],
+    });
+    await h.flush();
+    await h.advance(16);
+    // Compact items are tab-independent; the AI fix must be there.
+    const items = (h.panel.model?.compactItems as Message[] | undefined ?? []);
+    const fix = items.find((item) => item.suggestion?.replacement === "There")?.suggestion as Message;
+    expect(fix?.replacement).toBe("There");
+    // Accept writes exactly the preview.
+    const preview = input.value.slice(0, fix.start) + fix.replacement + input.value.slice(fix.end);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    (h.panel.handlers?.onApply as (id: string) => void)(String(fix.id));
+    await h.flush();
+    expect(input.value).toBe(preview);
+    expect(input.value).toBe("There is many reasons. And more.");
+  });
+
+  it("owner sentence: stale first-sentence hunk dropped, fresh Thanks kept and applied exactly", async () => {
+    const stalePending = new Deferred<Message>();
+    const seen: unknown[] = [];
+    const h = harness({
+      fieldKind: "textarea",
+      geometryRects: true,
+      handler: (message) => {
+        if (message.type !== "analyze") return undefined;
+        seen.push(message.text);
+        if (message.text === "Thnks!") {
+          return {
+            ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+            textHash: "hash", contextToken: "token",
+            suggestions: [{
+              id: "ai-thnks", category: "error", start: 0, end: 5,
+              original: "Thnks", replacement: "Thanks", reason: "Spelling.", meaningChange: false,
+            }],
+          };
+        }
+        if (message.text === "Very interesting.") {
+          return {
+            ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+            textHash: "hash", contextToken: "token", suggestions: [],
+          };
+        }
+        return stalePending.promise;
+      },
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "Very interest");
+    await h.advance(800);
+    await h.flush();
+    await h.advance(16);
+    expect(seen).toContain("Very interest");
+    // The suffix is typed while the first reply is still in flight.
+    h.change(input, "Very interesting. Thnks!");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    expect(seen).toContain("Very interesting.");
+    expect(seen).toContain("Thnks!");
+    stalePending.resolve({
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "hash", contextToken: "token",
+      suggestions: [{
+        id: "ai-interest", category: "error", start: 5, end: 13,
+        original: "interest", replacement: "interesting.", reason: "Spelling.", meaningChange: false,
+      }],
+    });
+    await h.flush();
+    await h.advance(16);
+    // No card may open over the first sentence once the stale hunk is gone.
+    // On the buggy build the hover opens the grouped correction card whose
+    // replacement is the duplicated "Very interesting.ing.".
+    const cards: Array<{ suggestion: Message }> = [];
+    h.context.glossUi.showCard = (_anchor: unknown, suggestion: Message) => {
+      cards.push({ suggestion });
+    };
+    h.fire("pointermove", input, { clientX: 66, clientY: 50 });
+    await h.advance(16);
+    expect(cards).toHaveLength(0);
+    const suggestions = (h.panel.model?.suggestions as Message[] | undefined ?? []);
+    const replacements = suggestions.map((item) => item.replacement);
+    expect(replacements).toContain("Thanks");
+    expect(replacements).not.toContain("interesting.");
+    // Accepting Thanks writes exactly the preview.
+    const thanks = suggestions.find((item) => item.replacement === "Thanks") as Message;
+    const preview = input.value.slice(0, thanks.start) + thanks.replacement + input.value.slice(thanks.end);
+    (h.panel.handlers?.onApply as (id: string) => void)(String(thanks.id));
+    await h.flush();
+    expect(input.value).toBe(preview);
+    expect(input.value).toBe("Very interesting. Thanks!");
+  });
 });
