@@ -433,10 +433,64 @@ pub fn hide_panel<R: Runtime>(app: &AppHandle<R>, reason: &'static str) {
     }
 }
 
+/// The explicit-check path (`check.rs` panel apply after an automatic
+/// write): both remaining callers hide the badge exactly there.
 pub fn hide_badge(app: &AppHandle) {
+    hide_badge_with(app, "apply-accepted");
+}
+
+/// Hides the badge window, logging one static reason code and no content.
+/// Automatic-check paths name their boundary; explicit Apply uses the
+/// `hide_badge` wrapper above.
+pub fn hide_badge_with(app: &AppHandle, reason: &'static str) {
     if let Some(window) = app.get_webview_window(BADGE) {
+        if window.is_visible().unwrap_or(false) {
+            log::info!("[gloss] window-hide surface=badge reason={reason}");
+        }
         let _ = window.hide();
     }
+}
+
+/// True while an own window that is not a suggestion surface (settings,
+/// dictation) holds the focus: a badge-press preservation never covers
+/// those. Focus, not visibility: a background settings window must not
+/// block the badge press.
+pub fn own_non_suggestion_window_focused(app: &AppHandle) -> bool {
+    ["settings", "dictation", "dictation-island"].iter().any(|label| {
+        app.get_webview_window(*label).is_some_and(|window| window.is_focused().unwrap_or(false))
+    })
+}
+
+/// Snapshot of a badge press taken at an own activation, before any async
+/// command and before the local monitor record may arrive (the platform
+/// promises no order between the two). Main thread only: returns `None`
+/// anywhere else. `Some((x, y, number))` carries the AppKit screen point
+/// (origin bottom-left) and the top native window number under it, which
+/// must equal the recorded badge number. A press whose top window is an
+/// own non-suggestion surface is never accepted. Metadata only, no content.
+#[cfg(target_os = "macos")]
+pub fn capture_badge_press_at_activation(app: &AppHandle) -> Option<(f64, f64, i64)> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSEvent, NSWindow};
+    let mtm = MainThreadMarker::new()?;
+    // An own non-suggestion surface owns the interaction instead.
+    if own_non_suggestion_window_focused(app) {
+        return None;
+    }
+    // The left button must be down right now: the click that brought gloss
+    // forward is still held (or was just released into this activation).
+    if (NSEvent::pressedMouseButtons() & 1) == 0 {
+        return None;
+    }
+    let badge_window = app.get_webview_window(BADGE)?;
+    if !badge_window.is_visible().unwrap_or(false) { return None; }
+    let badge = recorded_badge_window_number()?;
+    let point = NSEvent::mouseLocation();
+    // SAFETY: class method, main-thread marker held, metadata only. Zero
+    // excludes nothing: the top window under the point is wanted.
+    let top: i64 =
+        NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, 0, mtm) as i64;
+    (top == badge).then_some((point.x, point.y, badge))
 }
 
 /// False while a lock screen or a system password prompt is frontmost, the
@@ -617,6 +671,40 @@ fn make_non_activating(window: &tauri::WebviewWindow) {
 #[cfg(not(target_os = "macos"))]
 fn make_non_activating(_window: &tauri::WebviewWindow) {}
 
+/// The badge native window number, recorded on the main thread whenever the
+/// badge is ordered front (the badge window is created once, so the number
+/// is stable). The badge never takes focus, so its number is the exact
+/// identity of a badge press (matched against the local mousedown's event
+/// window), never coordinates alone. Zero means none recorded yet.
+#[cfg(target_os = "macos")]
+static BADGE_WINDOW_NUMBER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// The badge native window number, when one was recorded. Metadata only.
+#[cfg(target_os = "macos")]
+pub fn recorded_badge_window_number() -> Option<i64> {
+    let number = BADGE_WINDOW_NUMBER.load(std::sync::atomic::Ordering::SeqCst);
+    (number != 0).then_some(number)
+}
+
+/// Records the badge native window number. Main thread only: the caller
+/// owns dispatch (every `order_front_non_activating` call site is
+/// main-thread). Only the badge number is kept: card and compact presses
+/// never preserve a session.
+#[cfg(target_os = "macos")]
+fn record_window_number(label: &'static str, window: &tauri::WebviewWindow) {
+    if label != BADGE {
+        return;
+    }
+    if let Ok(ptr) = window.ns_window() {
+        // SAFETY: main thread, live window, borrowed for the call only.
+        let number: i64 = unsafe {
+            let object: &objc2::runtime::AnyObject = &*ptr.cast::<objc2::runtime::AnyObject>();
+            objc2::msg_send![object, windowNumber]
+        };
+        BADGE_WINDOW_NUMBER.store(number, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Shows a floating window (badge, card, compact panel, regular panel)
 /// without activating gloss and without taking keyboard focus.
 ///
@@ -627,14 +715,20 @@ fn make_non_activating(_window: &tauri::WebviewWindow) {}
 /// Never calls `set_focus` or any `activate` API. AppKit calls run on the
 /// main thread; off it the work is queued with `run_on_main_thread`.
 /// Other platforms keep Tauri's `show()`.
-pub fn show_floating_without_activation(app: &AppHandle, label: &str) {
+pub fn show_floating_without_activation(app: &AppHandle, label: &'static str) {
     let Some(window) = app.get_webview_window(label) else { return };
     #[cfg(target_os = "macos")]
     {
         use objc2::MainThreadMarker;
         if MainThreadMarker::new().is_some() {
-            order_front_non_activating(&window);
-        } else if app.run_on_main_thread(move || order_front_non_activating(&window)).is_err() {
+            order_front_non_activating(label, &window);
+        } else if app
+            .run_on_main_thread({
+                let window = window.clone();
+                move || order_front_non_activating(label, &window)
+            })
+            .is_err()
+        {
             return;
         }
     }
@@ -659,8 +753,10 @@ fn order_floating(configure: impl FnOnce(), order_front: impl FnOnce()) {
 
 /// Applies the non-activating configuration, then orders the native window
 /// front without making it key. Main thread only: the caller owns dispatch.
+/// The native window number is recorded for exact press identity.
 #[cfg(target_os = "macos")]
-fn order_front_non_activating(window: &tauri::WebviewWindow) {
+fn order_front_non_activating(label: &'static str, window: &tauri::WebviewWindow) {
+    record_window_number(label, window);
     order_floating(
         || make_non_activating(window),
         || order_ns_window_front(window),

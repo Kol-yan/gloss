@@ -121,7 +121,7 @@ pub fn run(dir: &Path) -> Result<Vec<PathBuf>, String> {
     for scene in &scenes {
         written.push(render(mtm, scene, dir)?);
     }
-    overlay::hide();
+    overlay::hide_with_reason("harness-done");
     Ok(written)
 }
 

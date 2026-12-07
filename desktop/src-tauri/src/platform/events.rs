@@ -17,12 +17,13 @@ use objc2_foundation::{NSNotification, NSString};
 pub const SCREEN_LOCKED_NOTIFICATION: &str = "com.apple.screenIsLocked";
 pub const SCREEN_UNLOCKED_NOTIFICATION: &str = "com.apple.screenIsUnlocked";
 
-/// Installed subscriptions; dropping them removes all five.
+/// Installed subscriptions; dropping them removes all six.
 pub struct Subscriptions {
     activation: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     scroll: Option<Retained<AnyObject>>,
     mouse: Option<Retained<AnyObject>>,
     presses: Option<(Retained<AnyObject>, Retained<AnyObject>)>,
+    local_press: Option<Retained<AnyObject>>,
     /// Distributed-notification observer tokens, owned by the center.
     security: Option<(*mut AnyObject, *mut AnyObject)>,
 }
@@ -61,7 +62,57 @@ pub fn subscribe(
     let scrolled = RcBlock::new(move |_event: NonNull<NSEvent>| on_scroll());
     let scroll = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &scrolled);
     let security = subscribe_security(on_locked, on_unlocked);
-    Subscriptions { activation, scroll, mouse: None, presses: None, security }
+    Subscriptions { activation, scroll, mouse: None, presses: None, local_press: None, security }
+}
+
+/// The last left-mousedown seen by the local monitor: capture time, AppKit
+/// screen point (origin bottom-left) and the event window's number. A
+/// global monitor never fires for gloss's own windows, so a badge press is
+/// only visible here. The monitor never intercepts: the event is returned
+/// unmodified.
+static LAST_LOCAL_PRESS: std::sync::Mutex<Option<(std::time::Instant, f64, f64, i64)>> =
+    std::sync::Mutex::new(None);
+
+/// Records one local mousedown. Pure seam for the reader and its tests.
+pub fn note_local_press(x: f64, y: f64, window_number: i64) {
+    *LAST_LOCAL_PRESS.lock().unwrap() = Some((std::time::Instant::now(), x, y, window_number));
+}
+
+/// Takes the last local mousedown, if any. The reader matches the window
+/// number against the badge native window, with the visible badge frame as
+/// a bounded fallback; anything else is dropped here.
+pub fn take_local_press() -> Option<(std::time::Instant, f64, f64, i64)> {
+    LAST_LOCAL_PRESS.lock().unwrap().take()
+}
+
+/// Local left-mousedown monitor: unlike the global press monitors it also
+/// fires for gloss's own floating windows (badge, card, compact), and it
+/// runs before the event is dispatched. It still cannot promise to run
+/// before the workspace activation notification for the same click (both
+/// ride the main thread with no documented order), so the reader also
+/// re-checks the pointer against the visible badge frame when an own
+/// activation arrives. The handler only records position, window number
+/// and time, never content.
+pub fn subscribe_local_presses(
+    on_local_down: impl Fn(f64, f64, i64) + 'static,
+) -> Option<Retained<AnyObject>> {
+    let down = RcBlock::new(move |event: NonNull<NSEvent>| {
+        let point = NSEvent::mouseLocation();
+        // SAFETY: the event is valid for the duration of the monitor
+        // callback; only its window number is read, never its content.
+        let number = unsafe { event.as_ref() }.windowNumber();
+        on_local_down(point.x, point.y, number as i64);
+        // Returning the event unmodified keeps the dispatch intact.
+        event.as_ptr() as *mut NSEvent
+    });
+    // SAFETY: the block returns the received event pointer, which is what a
+    // local monitor must hand back.
+    unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDown, &down) }
+}
+
+/// Keeps a local-press monitor alive with the other subscriptions.
+pub fn attach_local_presses(subscriptions: &mut Subscriptions, monitor: Option<Retained<AnyObject>>) {
+    subscriptions.local_press = monitor;
 }
 
 /// Subscribes to the screen lock and unlock distributed notifications the
@@ -176,6 +227,10 @@ impl Drop for Subscriptions {
             // SAFETY: the monitors are the ones AppKit returned above.
             unsafe { NSEvent::removeMonitor(&mouse) };
             unsafe { NSEvent::removeMonitor(&key) };
+        }
+        if let Some(monitor) = self.local_press.take() {
+            // SAFETY: the monitor is the one AppKit returned above.
+            unsafe { NSEvent::removeMonitor(&monitor) };
         }
         if let Some((locked, unlocked)) = self.security.take()
             && let Some(class) = AnyClass::get(c"NSDistributedNotificationCenter")

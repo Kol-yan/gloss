@@ -102,6 +102,11 @@ static SENDER: Mutex<Option<Sender<Event>>> = Mutex::new(None);
 /// while the compact is active (a stale panel session must not dismiss it).
 static COMPACT_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// How long a captured badge press stays valid: the async `badge_click`
+/// command must arrive inside this window, otherwise the press is treated
+/// as aborted (drag, click elsewhere) and the next own activation clears.
+const BADGE_PRESS_WINDOW: Duration = Duration::from_millis(1000);
+
 /// True while the compact window is open; the panel blur path returns
 /// early then and the source/activation policy owns the closure.
 pub fn compact_is_open() -> bool {
@@ -349,6 +354,7 @@ pub fn start(app: &AppHandle) {
     let moved = sender.clone();
     let locked = sender.clone();
     let unlocked = sender.clone();
+    let activation_app = app.clone();
     let press_app = app.clone();
     let pressed = sender.clone();
     let type_app = app.clone();
@@ -356,6 +362,9 @@ pub fn start(app: &AppHandle) {
     let _ = app.run_on_main_thread(move || {
         let mut subscriptions = events::subscribe(
             move || {
+                if let Some((x, y, number)) = windows::capture_badge_press_at_activation(&activation_app) {
+                    events::note_local_press(x, y, number);
+                }
                 let _ = activated.send(Event::Activated);
             },
             move || {
@@ -374,6 +383,12 @@ pub fn start(app: &AppHandle) {
             let _ = moved.send(Event::MouseMoved { x, y: height - y_bottom });
         });
         events::attach_mouse(&mut subscriptions, monitor);
+        // Global monitors miss our own badge. Capture its native event
+        // window identity before the asynchronous command reaches the reader.
+        events::attach_local_presses(
+            &mut subscriptions,
+            events::subscribe_local_presses(|x, y, number| events::note_local_press(x, y, number)),
+        );
         // The press callbacks run on the main thread at the press moment, so
         // the front pid captured here is the press origin even if the event
         // waits in the reader queue behind an app switch.
@@ -613,7 +628,7 @@ fn stop_reader(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         SUBSCRIPTIONS.with(|cell| drop(cell.borrow_mut().take()));
-        overlay::hide();
+        overlay::hide_with_reason("shutdown");
         windows::hide_card(&handle, "shutdown");
         windows::hide_panel(&handle, "shutdown");
     });
@@ -775,6 +790,18 @@ struct Reader {
     /// real windows, so tests force the key-window reading instead.
     #[cfg(test)]
     test_own_key: Option<bool>,
+    /// Headless-test override for the badge mousedown interaction seam. The
+    /// badge window is `focusable: false`, so it never holds the key: the
+    /// only synchronous signal of a real badge press is the local mousedown
+    /// itself, identified by the event window number equal to the badge
+    /// native window number (compared on the main thread; never by focus,
+    /// never by the field frame, which is not the badge). `Some(true)`
+    /// means such a press was just captured; `Some(false)`/None means none
+    /// was. Never set in production.
+    #[cfg(test)]
+    test_badge_pressed: Option<bool>,
+    #[cfg(test)]
+    test_non_suggestion_focused: bool,
     /// Headless-test record of the last compact hide reason, set by
     /// `close_compact` next to the native hide.
     #[cfg(test)]
@@ -828,6 +855,11 @@ struct Reader {
     /// and late notices from another pid never close it.
     compact_source_pid: Option<i32>,
     compact_source_token: Option<u64>,
+    /// When the last badge press was captured (local mousedown on the badge
+    /// native window, or the pointer over the visible badge at an own
+    /// activation). `None` means no pending press. Bounded by
+    /// `BADGE_PRESS_WINDOW`: an aborted press must not retain the session.
+    badge_press_at: Option<Instant>,
     /// The last Accept or Dismiss, kept so the Undo link can take it back.
     last_decision: Option<Decision>,
     /// Metadata-only recheck armed while a security surface is frontmost.
@@ -879,6 +911,10 @@ impl Reader {
             #[cfg(test)]
             test_own_key: None,
             #[cfg(test)]
+            test_badge_pressed: None,
+            #[cfg(test)]
+            test_non_suggestion_focused: false,
+            #[cfg(test)]
             last_compact_hide: None,
             #[cfg(test)]
             last_card_hide: None,
@@ -909,6 +945,7 @@ impl Reader {
             compact_open: false,
             compact_source_pid: None,
             compact_source_token: None,
+            badge_press_at: None,
             last_decision: None,
             privacy_retry: PrivacyRetry::default(),
             ownership_retry: PrivacyRetry::default(),
@@ -1111,13 +1148,19 @@ impl Reader {
                     Notice::ElementDestroyed => self.source_geometry_changed(notice),
                     Notice::WindowMoved | Notice::WindowResized => {
                         let actions = self.lines.moved(now);
-                        self.apply(actions);
+                        self.apply(actions, "source-event");
                         self.source_geometry_changed(notice);
                     }
                     Notice::AppDeactivated => {
-                        if !self.preserve_missing_focus() {
+                        // The badge press that brought gloss forward posts
+                        // this for the source app: a validated press keeps
+                        // the lines, anything else steps them down.
+                        let keep = self.validated_badge_press(now) || self.preserve_missing_focus();
+                        if !keep {
                             let fx = self.hover.app_deactivated();
                             self.apply_hover_with_reason(&fx, "app-deactivated");
+                            let actions = self.lines.left();
+                            self.apply(actions, "app-deactivated");
                         }
                         // Never closes the compact here: own badge/panel
                         // activation posts this for the source app, and a
@@ -1130,8 +1173,7 @@ impl Reader {
                             snap
                         )
                         .is_none());
-                        let actions = self.lines.left();
-                        self.apply(actions);
+
                     }
                 }
             }
@@ -1140,7 +1182,7 @@ impl Reader {
             Event::Scrolled => {
                 if self.lines.wants_scroll() {
                     let actions = self.lines.scrolled(now);
-                    self.apply(actions);
+                    self.apply(actions, "source-event");
                 }
             }
             Event::Answer { token, text, suggestions } => self.answered(token, &text, suggestions),
@@ -1236,7 +1278,7 @@ impl Reader {
             }
         }
         let actions = self.lines.tick(now);
-        self.apply(actions);
+        self.apply(actions, "timer");
         if self.second_probe.as_ref().is_some_and(|pending| now >= pending.at) {
             self.finish_second_probe();
         }
@@ -1275,16 +1317,14 @@ impl Reader {
             return;
         };
         if own {
-            // gloss's own window is in front: the underlines step back. The
-            // field, badge and card stay only while gloss's suggestion key
-            // window holds focus on the retained session. Settings and
-            // dictation windows clear them; the source is read again on return.
-            let actions = self.lines.left();
-            self.apply(actions);
-            // The key session survives only while its source window is valid
-            // (checked inside `preserve_missing_focus`, on the source's
-            // metadata, never gloss's own window).
-            if !self.preserve_missing_focus() {
+            // gloss's own window is in front: a validated badge press keeps
+            // the badge and underlines until the async command arrives (the
+            // badge never takes focus, so the key session alone cannot see
+            // it). Settings and dictation windows always clear instead.
+            // Otherwise the underlines step back, and the field, badge and
+            // card stay only while gloss's suggestion key window holds focus
+            // on the retained session; the source is read again on return.
+            if !self.validated_badge_press(Instant::now()) && !self.preserve_missing_focus() {
                 self.clear_drawn(CompactHideReason::FocusLost);
             }
             return;
@@ -1367,6 +1407,63 @@ impl Reader {
         self.app().is_some_and(|app| windows::suggestion_window_focused(&app))
     }
 
+    /// Whether a local badge press is pending right now: the badge window is
+    /// `focusable: false`, so its press is identified by the event window
+    /// number equal to the recorded badge native window number, never by
+    /// focus. The main-thread activation callback captures the same native
+    /// identity if activation precedes the local monitor. Consumes the
+    /// monitor record on a hit. Bounded by `BADGE_PRESS_WINDOW`: an aborted
+    /// press (drag, click elsewhere) expires instead of retaining the
+    /// session.
+    fn badge_press_pending(&mut self, now: Instant) -> bool {
+        #[cfg(test)]
+        if self.test_badge_pressed == Some(true) {
+            self.badge_press_at = Some(now);
+            return true;
+        }
+        if self.badge_press_at.is_some_and(|at| now.saturating_duration_since(at) <= BADGE_PRESS_WINDOW) {
+            return true;
+        }
+        self.badge_press_at = None;
+        let Some((at, _, _, number)) = events::take_local_press() else { return false };
+        if now.saturating_duration_since(at) > BADGE_PRESS_WINDOW || number == 0 {
+            return false;
+        }
+        if windows::recorded_badge_window_number() == Some(number) {
+            self.badge_press_at = Some(at);
+            return true;
+        }
+        false
+    }
+
+    /// Whether the own activation carries a validated badge press: the press
+    /// is pending, the field and its badge are drawn, the source window is
+    /// verified right now, and no own non-suggestion window (settings,
+    /// dictation) is focused. Metadata only, never field text.
+    fn validated_badge_press(&mut self, now: Instant) -> bool {
+        if !self.badge_press_pending(now) {
+            return false;
+        }
+        if self.field.is_none() || lock(&BADGE_FRAME).is_none() {
+            return false;
+        }
+        if self.source_check() != Some(true) {
+            return false;
+        }
+        if self.non_suggestion_focused() {
+            return false;
+        }
+        self.with_state(|state| state.platform.focused_app().is_some_and(|app| {
+            state.platform.is_own_app(app) || self.field_pid == Some(app.pid)
+        })).unwrap_or(false)
+    }
+
+    fn non_suggestion_focused(&self) -> bool {
+        #[cfg(test)]
+        if self.test_non_suggestion_focused { return true; }
+        self.app().is_some_and(|app| windows::own_non_suggestion_window_focused(&app))
+    }
+
     /// Native placement inputs for the compact window, kept in one seam so
     /// headless tests can run the whole open path with scripted values: the
     /// state mutation in `open_compact` stays production code, only these
@@ -1439,31 +1536,18 @@ impl Reader {
     /// source app or gloss itself. A merely open flag without the key never
     /// preserves, and an unconfirmed or third-party front never does either.
     fn preserve_missing_focus(&self) -> bool {
-        if self.field.is_none() || !self.own_key_now() {
+        if self.field.is_none() || self.source_check() != Some(true) || self.non_suggestion_focused() {
             return false;
         }
-        // A missing source window keeps nothing: the drawn state of a gone or
-        // unverified source clears on this read, not on the recheck timer.
-        if self.source_check() != Some(true) {
-            return false;
-        }
-        // A real suggestion session was retained before: the open compact,
-        // the open hover card or the card behind it. A bare field alone is
-        // not enough, and a card-only session never sets the compact pid.
-        let session = self.compact_open
-            || self.hover.open_token().is_some()
-            || self.cards.open_token().is_some();
-        if !session {
-            return false;
-        }
+        let session = self.compact_open || self.hover.open_token().is_some() || self.cards.open_token().is_some();
+        let pending = self.badge_press_at.is_some_and(|at| at.elapsed() <= BADGE_PRESS_WINDOW);
         self.with_state(|state| {
-            let Some(frontmost) = state.platform.focused_app() else {
-                return false;
-            };
-            state.platform.is_own_app(frontmost)
-                || self.field_pid == Some(frontmost.pid)
-        })
-        .unwrap_or(false)
+            let Some(frontmost) = state.platform.focused_app() else { return false };
+            let own_front = state.platform.is_own_app(frontmost);
+            let source_front = self.field_pid == Some(frontmost.pid);
+            (own_front || source_front)
+                && ((self.own_key_now() && session) || (own_front && (self.compact_open || pending)))
+        }).unwrap_or(false)
     }
 
     fn take_focus(&mut self, focus: Focus, app_name: &str) {
@@ -1537,7 +1621,14 @@ impl Reader {
             drop_on_main(&app, old);
         }
         let sender = self.sender.clone();
+        let source_app = self.app();
         match observer::observe(pid, move |notice| {
+            if matches!(notice, Notice::AppDeactivated | Notice::FocusChanged)
+                && let Some(app) = source_app.as_ref()
+                && let Some((x, y, number)) = windows::capture_badge_press_at_activation(app)
+            {
+                events::note_local_press(x, y, number);
+            }
             let _ = sender.send(Event::Notice(pid, notice));
         }) {
             Some(observation) => {
@@ -1636,7 +1727,7 @@ impl Reader {
         self.take_focus(focus, &name);
         if self.level() == Some(Level::A) && !self.marks.is_empty() && !self.lines.has_marks() {
             let actions = self.lines.counted(true);
-            self.apply(actions);
+            self.apply(actions, "probe-level");
         }
     }
 
@@ -1717,7 +1808,7 @@ impl Reader {
         } else {
             Vec::new()
         };
-        self.apply(line_actions);
+        self.apply(line_actions, if text_changed { "source-edited" } else { "source-field-changed" });
         for action in actions {
             self.run_action(action);
         }
@@ -1881,8 +1972,9 @@ impl Reader {
             self.close_compact(reason);
             self.refresh_with_probe(true);
         } else if matches!(kind, ActivationKind::OwnFront) {
-            let actions = self.lines.left();
-            self.apply(actions);
+            if !self.preserve_missing_focus() {
+                self.clear_drawn(CompactHideReason::FocusLost);
+            }
         } else {
             self.refresh_with_probe(true);
         }
@@ -2091,7 +2183,7 @@ impl Reader {
         let Some(current) = geometry::geometry(field) else { return };
         if self.frame_key.map(|key| key.visible_range) != Some(current.visible_range) {
             let actions = self.lines.scrolled(now);
-            self.apply(actions);
+            self.apply(actions, "source-scrolled");
         }
     }
 
@@ -2105,9 +2197,8 @@ impl Reader {
         if !self.compact_open {
             return;
         }
-        // The nonactivating panel keeps the key while the source stays
-        // frontmost: an own key window counts as own, like an own front.
-        let own_key = self.own_key_now();
+        // Global monitors only report foreign-window events. A stale own
+        // key flag cannot turn a captured source press into a panel press.
         let Some((current_pid, current_is_own)) = self.with_state(|state| {
             let current = state.platform.focused_app();
             (
@@ -2123,7 +2214,7 @@ impl Reader {
             observed_pid: self.observed_pid(),
             origin_pid,
             current_pid,
-            current_is_own: current_is_own || own_key,
+            current_is_own,
         };
         if compact_policy::press_closes(snap).is_some() {
             self.close_compact(CompactHideReason::SourceClickedOrTyped);
@@ -2143,9 +2234,7 @@ impl Reader {
         self.close_compact(reason);
     }
 
-    /// Closes the open compact window with a typed reason. The native
-    /// helper logs the actual hide once with the static code, so this path
-    /// logs nothing itself (no duplicate line, no field text).
+    /// Closes the retained compact session; the native hide logs its reason.
     fn close_compact(&mut self, reason: CompactHideReason) {
         if !self.compact_open {
             return;
@@ -2463,7 +2552,7 @@ impl Reader {
         }
         let underlined = self.level() == Some(Level::A) && !self.marks.is_empty();
         let actions = self.lines.counted(underlined);
-        self.apply(actions);
+        self.apply(actions, "check-result");
         self.close_card("accept-dismiss-applied");
         // The highlight moves to the next sentence left, as after Accept in
         // the Windows reference; with nothing left the plain lines stay.
@@ -2500,6 +2589,7 @@ impl Reader {
     /// The app refused the write through both routes: the compact window
     /// says so and offers Copy fix, as in the Windows reference.
     fn show_refusal(&mut self, index: usize) {
+        log::info!("[gloss] as-you-type: compact refusal shown reason=write-refused");
         if !self.compact_open {
             self.open_compact(0);
         }
@@ -2511,9 +2601,13 @@ impl Reader {
     fn open_compact(&mut self, _token: u64) {
         // A field session opens its compact window only on a verified source.
         if self.field.is_some() && self.source_check() != Some(true) {
+            log::info!("[gloss] window-open-refused surface=compact reason=unverified-source");
             return;
         }
-        let Some(field_frame) = badge_frame() else { return };
+        let Some(field_frame) = badge_frame() else {
+            log::info!("[gloss] window-open-refused surface=compact reason=no-field-frame");
+            return;
+        };
         // The compact window opens over the round badge itself, not over the
         // whole field, and keeps off the line the caret is on.
         let placed = self.compact_placement(field_frame);
@@ -2536,6 +2630,9 @@ impl Reader {
         );
         self.compact_open = true;
         COMPACT_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        // The press served its purpose: the window owns the session now.
+        self.badge_press_at = None;
+        log::info!("[gloss] as-you-type: compact opened reason=badge-open");
         self.compact_source_pid = self.observed_pid();
         self.compact_source_token = self.field.as_ref().map(|field| field.token);
         let app = self.app();
@@ -2595,13 +2692,13 @@ impl Reader {
         }
         let underlined = self.level() == Some(Level::A) && !self.marks.is_empty();
         let actions = self.lines.counted(underlined);
-        self.apply(actions);
+        self.apply(actions, "check-result");
     }
 
-    fn apply(&mut self, actions: Vec<LineAction>) {
+    fn apply(&mut self, actions: Vec<LineAction>, reason: &'static str) {
         for action in actions {
             match action {
-                LineAction::Hide => self.hide_lines(),
+                LineAction::Hide => self.hide_lines(reason),
                 LineAction::Measure => self.measure(),
                 LineAction::Check => self.check(),
             }
@@ -2621,14 +2718,16 @@ impl Reader {
         self.run_on_main(move || overlay::show_with_highlights(frame, &highlights, &lines));
     }
 
-    fn hide_lines(&mut self) {
+    /// Takes the underlines down, logging one static reason code and no
+    /// content. Every takedown path passes its own code.
+    fn hide_lines(&mut self, reason: &'static str) {
         if self.overlay_shown {
             self.overlay_shown = false;
             #[cfg(test)]
             {
                 self.overlay_log.push("hide");
             }
-            self.run_on_main(overlay::hide);
+            self.run_on_main(move || overlay::hide_with_reason(reason));
         }
     }
 
@@ -2636,23 +2735,23 @@ impl Reader {
     fn measure(&mut self) {
         let now = Instant::now();
         let Some(field) = self.field.clone() else {
-            self.hide_lines();
+            self.hide_lines("no-field");
             return;
         };
         if self.level() != Some(Level::A) || !self.lines.is_front() {
-            self.hide_lines();
+            self.hide_lines("not-level-a");
             self.lines.drawn(0, now);
             return;
         }
         // Underlines are only drawn on a source window verified right now:
         // no snapshot, a hidden or minimized window, or a moved one draws none.
         if self.source_check() != Some(true) {
-            self.hide_lines();
+            self.hide_lines("unverified-source");
             self.lines.drawn(0, now);
             return;
         }
         let Some(current) = geometry::geometry(&field) else {
-            self.hide_lines();
+            self.hide_lines("no-geometry");
             self.lines.drawn(0, now);
             return;
         };
@@ -2701,7 +2800,7 @@ impl Reader {
         });
         let count = lines.len();
         match (count, current.visible) {
-            (0, _) | (_, None) => self.hide_lines(),
+            (0, _) | (_, None) => self.hide_lines("nothing-visible"),
             (_, Some(window)) => {
                 let frame = underlines::to_appkit(window, geometry::main_screen_height());
                 self.show_overlay(frame, Vec::new(), lines);
@@ -2733,14 +2832,14 @@ impl Reader {
         let now = Instant::now();
         let Some(field) = self.field.clone() else {
             let actions = self.lines.checked(false, now);
-            self.apply(actions);
+            self.apply(actions, "geometry-changed");
             return;
         };
         let Some(current) = geometry::geometry(&field) else {
             // The field no longer answers: nothing may stay drawn over it.
-            self.hide_lines();
+            self.hide_lines("no-geometry");
             let actions = self.lines.checked(false, now);
-            self.apply(actions);
+            self.apply(actions, "geometry-changed");
             return;
         };
         // A long text read in part is read again once its slice scrolled out.
@@ -2758,20 +2857,20 @@ impl Reader {
         };
         let changed = self.frame_key != Some(key);
         let actions = self.lines.checked(changed, now);
-        self.apply(actions);
+        self.apply(actions, "geometry-changed");
     }
 
     fn run_action(&mut self, action: Action) {
         match action {
             Action::HideBadge => {
                 if self.pause_notice_badge_should_show() {
-                    self.set_badge(Some(self.sentence_groups().len()));
+                    self.set_badge(Some(self.sentence_groups().len()), "pause-notice");
                 } else {
-                    self.set_badge(None);
+                    self.set_badge(None, "no-fixes");
                 }
             }
             Action::ShowBadge { fixes, .. } => {
-                self.set_badge(Some(fixes));
+                self.set_badge(Some(fixes), "badge-refresh");
                 self.emit_badge_checking();
             }
             Action::Arm(_) => log::debug!("[gloss] as-you-type: check armed"),
@@ -2787,11 +2886,15 @@ impl Reader {
         self.field.is_some() && self.provider_pause_deadline.is_some()
     }
 
-    fn set_badge(&mut self, fixes: Option<usize>) {
+    /// Shows or hides the field badge, logging one static reason code on
+    /// every hide and no content.
+    fn set_badge(&mut self, fixes: Option<usize>, reason: &'static str) {
         // A field session shows its badge only on a verified source window;
         // without one the badge is hidden. The unavailable badge for a field
         // with no text role does not go through here.
-        let fixes = fixes.filter(|_| self.field.is_none() || self.source_check() == Some(true));
+        let verified = self.field.is_none() || self.source_check() == Some(true);
+        let reason = if fixes.is_some() && !verified { "unverified-source" } else { reason };
+        let fixes = fixes.filter(|_| verified);
         #[cfg(test)]
         {
             self.test_badge_fixes = fixes;
@@ -2808,7 +2911,7 @@ impl Reader {
                 windows::show_badge(&app, fixes);
                 let _ = app.emit_to("badge", "badge", fixes);
             }
-            None => windows::hide_badge(&app),
+            None => windows::hide_badge_with(&app, reason),
         }
     }
 
@@ -2898,7 +3001,7 @@ impl Reader {
         }
         let underlined = self.level() == Some(Level::A) && !self.marks.is_empty();
         let actions = self.lines.counted(underlined);
-        self.apply(actions);
+        self.apply(actions, "check-result");
         if let Some((start, end)) = open_sentence {
             let groups = self.sentence_groups();
             if let Some(group) = groups.iter().find(|group| group.start == start && group.end == end)
@@ -2918,9 +3021,9 @@ impl Reader {
 
     fn refresh_pause_notices(&mut self) {
         if self.pause_notice_badge_should_show() {
-            self.set_badge(Some(self.sentence_groups().len()));
+            self.set_badge(Some(self.sentence_groups().len()), "pause-notice");
         } else if self.suggestions.is_empty() {
-            self.set_badge(None);
+            self.set_badge(None, "no-suggestions");
         }
         if let Some(token) = self.cards.open_token() {
             self.open_card(token);
@@ -3027,6 +3130,7 @@ impl Reader {
     }
 
     fn clear_current_field(&mut self, reason: CompactHideReason) {
+        log::info!("[gloss] overlay-clear reason={}", reason.as_str());
         { let fx = self.hover.escaped(); self.apply_hover_with_reason(&fx, reason.as_str()); }
         self.close_card_state(reason);
         // No field, no model wait: an expired pause with no text to check
@@ -3043,9 +3147,10 @@ impl Reader {
         *lock(&BADGE_FRAME) = None;
         // Hidden explicitly, whatever the watcher reports: a grey badge
         // without a field has no watcher action that would hide it.
-        self.set_badge(None);
+        self.set_badge(None, reason.as_str());
         crate::writing::clear_observations();
         self.field = None;
+        self.badge_press_at = None;
         self.field_pid = None;
         self.source_window = None;
         self.source_watch_at = None;
@@ -3058,7 +3163,7 @@ impl Reader {
         self.cards = CardView::default();
         self.frame_key = None;
         let line_actions = self.lines.cleared();
-        self.apply(line_actions);
+        self.apply(line_actions, reason.as_str());
         let actions = with_watcher(|watcher| watcher.focus(None, Instant::now()));
         for action in actions {
             self.run_action(action);
@@ -3104,7 +3209,7 @@ impl Reader {
         let actions = with_watcher(|watcher| watcher.focused_for_test(text, &field, Instant::now()));
         if self.field.as_ref().map(|current| current.token) != Some(field.token) {
             let line_actions = self.lines.focused();
-            self.apply(line_actions);
+            self.apply(line_actions, "test-field-changed");
         }
         self.field = Some(field.clone());
         if let Some(app) = self.app() {
@@ -3117,7 +3222,7 @@ impl Reader {
     }
 
     fn shutdown(&mut self) {
-        self.hide_lines();
+        self.hide_lines("shutdown");
         self.compact_open = false;
         COMPACT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
         let app = self.app();
@@ -3196,6 +3301,9 @@ fn probe_focus(focus: &Focus, read_time: Duration) -> (Verdict, Vec<(&'static st
             }
         }
     };
+    if let Some(code) = probe::reason_for(&reading) {
+        log::info!("[gloss] probe-reading {code}");
+    }
     (probe::judge(&reading), timings)
 }
 
@@ -3318,14 +3426,18 @@ pub fn simulate_typing(_app: &AppHandle, text: &str) {
 }
 
 /// The learner clicked the badge: open the compact window with the current fixes.
+/// The badge stays visible while the reader opens and retains the window.
 pub fn badge_click(app: &AppHandle) {
-    let Some(field) = last_field() else { return };
+    let Some(field) = last_field() else {
+        log::info!("[gloss] window-open-refused surface=compact reason=no-field");
+        return;
+    };
     // Part of a long text cannot be corrected through the whole-field panel.
     if field.slice.is_some() {
         log::info!("[gloss] as-you-type: the panel does not open for part of a long text");
         return;
     }
-    windows::hide_badge(app);
+    log::info!("[gloss] as-you-type: badge click dispatched reason=badge-click");
     if !send(Event::CardIntent(CardIntent::SeeMore { token: field.token })) {
         crate::check::open_field(app, field);
     }
@@ -3445,7 +3557,7 @@ pub fn settings_changed(app: &AppHandle) {
         stop_reader(app);
         // Checking switched off: no sentence text or answer stays cached.
         lock(&MODEL).invalidate();
-        windows::hide_badge(app);
+        windows::hide_badge_with(app, "checking-disabled");
     }
 }
 
@@ -3456,7 +3568,7 @@ pub fn stop_for_permission(app: &AppHandle) {
     lock(&MODEL).invalidate();
     *lock(&app.state::<AppState>().local_field_check) = None;
     crate::writing::clear_observations();
-    windows::hide_badge(app);
+    windows::hide_badge_with(app, "permission-revoked");
 }
 
 #[cfg(test)]
@@ -4562,6 +4674,8 @@ mod reader_key_window_tests {
                 app: None,
                 test_state: Some(state.clone()),
                 test_own_key: None,
+                test_badge_pressed: None,
+                test_non_suggestion_focused: false,
                 last_compact_hide: None,
                 last_card_hide: None,
                 test_placement: None,
@@ -4597,6 +4711,7 @@ mod reader_key_window_tests {
                 compact_open: false,
                 compact_source_pid: None,
                 compact_source_token: None,
+                badge_press_at: None,
                 last_decision: None,
                 privacy_retry: PrivacyRetry::default(),
                 ownership_retry: PrivacyRetry::default(),
@@ -4980,15 +5095,11 @@ mod reader_key_window_tests {
         assert!(lock(&BADGE_FRAME).is_none());
     }
 
-    /// Clicks and typing inside the key window never close the compact; a
-    /// real source click with the key elsewhere still closes.
+    /// A captured foreign source press closes even if the key signal lags.
     #[test]
-    fn source_click_closes_only_without_key() {
+    fn source_click_closes_even_with_a_stale_own_key() {
         let mut fix = Fixture::open_compact_session();
         fix.reader.test_own_key = Some(true);
-        fix.reader.source_pressed(Some(100));
-        assert!(fix.reader.compact_open);
-        fix.reader.test_own_key = Some(false);
         fix.reader.source_pressed(Some(100));
         assert!(!fix.reader.compact_open);
         assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::SourceClickedOrTyped));
@@ -5123,18 +5234,17 @@ mod reader_key_window_tests {
         assert_eq!(fix.reader.overlay_log, ["show", "hide"]);
     }
 
-    /// Gloss in front takes the preview layer down while the key session
-    /// keeps the field, and no card is closed.
+    /// A suggestion interaction keeps its field and visible marks.
     #[test]
-    fn own_front_takes_the_preview_layer_down_and_keeps_the_key_session() {
+    fn own_front_keeps_the_preview_layer_and_the_key_session() {
         let mut fix = Fixture::session(false);
         fix.reader.test_sentence_frame = Some(sentence_frame());
         fix.reader.preview_sentence(0);
         fix.reader.test_own_key = Some(true);
         *fix.stub.front.lock().unwrap() = Some(999);
         fix.reader.refresh();
-        assert!(!fix.reader.overlay_shown);
-        assert_eq!(fix.reader.overlay_log, ["show", "hide"]);
+        assert!(fix.reader.overlay_shown);
+        assert_eq!(fix.reader.overlay_log, ["show"]);
         assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7));
         assert_eq!(fix.reader.last_card_hide, None);
         assert_eq!(lock(&MODEL).generation(), fix.generation, "no cache change on own front");
@@ -5316,9 +5426,238 @@ mod reader_key_window_tests {
     fn unverified_source_shows_no_field_badge() {
         let mut fix = Fixture::session(false);
         fix.reader.test_source_window_valid = None;
-        fix.reader.set_badge(Some(2));
+        fix.reader.set_badge(Some(2), "test");
         assert_eq!(fix.reader.test_badge_fixes, None);
         assert!(lock(&BADGE_FRAME).is_none());
+    }
+
+    /// A real badge click reaches the reader as: synchronous local mousedown
+    /// on the badge window (captured before dispatch), then the activation
+    /// from gloss coming forward, and only later the async `badge_click`
+    /// command as `SeeMore`. The badge window is `focusable: false`, so it
+    /// never holds the key: the mousedown interaction flag is the only
+    /// signal, never focus. The `Activated` must keep the verified field,
+    /// badge and underlines; the late `SeeMore` then opens the compact. Red
+    /// on the baseline: `Activated` clears the field with `focus-lost`, so
+    /// `open_compact` finds no field and stays shut.
+    #[test]
+    fn badge_click_activated_before_see_more_keeps_the_field_and_opens() {
+        // Bare badge session: no open card or hover, only the drawn badge
+        // and underlines for the verified source field.
+        let mut fix = Fixture::session(false);
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        // Gloss came forward on the badge press: the stub front reports the
+        // own app, and the own key is never set (the badge window is
+        // `focusable: false`). The synchronous press flag is the identity
+        // of the interaction: a local mousedown whose event window is the
+        // badge native window (compared by window number on the main
+        // thread, never by focus and never by the field frame, which is
+        // not the badge). Production captures it in the local monitor
+        // before dispatch; the flag below stands in for that capture.
+        *fix.stub.front.lock().unwrap() = Some(999);
+        fix.reader.test_own_key = Some(false);
+        fix.reader.test_badge_pressed = Some(true);
+        fix.reader.handle(Event::Activated);
+        assert_eq!(
+            fix.reader.field.as_ref().map(|field| field.token),
+            Some(7),
+            "the badge-press activation keeps the verified field"
+        );
+        assert!(lock(&BADGE_FRAME).is_some(), "the badge stays while the press is pending");
+        assert!(fix.reader.overlay_shown, "underlines stay while the compact will open");
+        assert!(fix.reader.overlay_log == ["show"], "no takedown on the badge-press activation");
+        // The async badge_click command arrives late and opens the compact.
+        fix.reader.test_placement = Some(CompactPlacement {
+            badge: (10.0, 10.0, 64.0, 40.0),
+            caret: (10.0, 60.0, 400.0, 15.0),
+            screen: (0.0, 0.0, 1440.0, 900.0),
+        });
+        fix.reader.card_intent(CardIntent::SeeMore { token: 7 });
+        assert!(fix.reader.compact_open, "the late SeeMore opens the compact");
+        assert!(fix.reader.overlay_shown, "underlines stay while the compact is open");
+        assert!(lock(&BADGE_FRAME).is_some(), "the badge stays while the compact is open");
+    }
+
+    /// Without the badge-press flag the same `Activated` still clears
+    /// (settings/dictation own-front, no validated interaction). Guards the
+    /// fix against a generic own-front retention.
+    #[test]
+    fn own_activation_without_badge_press_still_clears() {
+        let mut fix = Fixture::session(false);
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        fix.reader.test_badge_pressed = Some(false);
+        fix.reader.test_own_key = Some(false);
+        *fix.stub.front.lock().unwrap() = Some(999);
+        fix.reader.handle(Event::Activated);
+        assert!(fix.reader.field.is_none(), "no badge press: own front clears the field");
+    }
+
+    /// The source app's deactivation posted by gloss coming forward on the
+    /// badge press must not take the preview/underlines layer down while
+    /// the validated press owns the session.
+    #[test]
+    fn source_deactivation_keeps_lines_for_the_validated_badge_press() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_badge_pressed = Some(true);
+        fix.reader.test_own_key = Some(true);
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated));
+        assert!(fix.reader.compact_open, "deactivation from the badge press keeps the compact");
+        assert!(fix.reader.overlay_shown, "underlines stay for the validated badge press");
+        assert!(fix.reader.overlay_log == ["show"], "no lines.left on the badge-press deactivation");
+    }
+
+    /// A press older than the pending window is aborted: the next own
+    /// activation clears instead of retaining the session.
+    #[test]
+    fn expired_badge_press_clears_on_own_activation() {
+        let mut fix = Fixture::session(false);
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        *fix.stub.front.lock().unwrap() = Some(999);
+        fix.reader.test_own_key = Some(false);
+        fix.reader.test_badge_pressed = None;
+        fix.reader.badge_press_at = Some(Instant::now() - BADGE_PRESS_WINDOW - Duration::from_millis(10));
+        fix.reader.handle(Event::Activated);
+        assert!(fix.reader.field.is_none(), "an expired press retains nothing");
+        assert!(fix.reader.badge_press_at.is_none(), "the stale press is dropped");
+    }
+
+    /// A press inside the window is consumed by the compact open: later
+    /// activations see no pending press.
+    #[test]
+    fn compact_open_consumes_the_pending_press() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.badge_press_at = Some(Instant::now());
+        fix.reader.card_intent(CardIntent::SeeMore { token: 7 });
+        assert!(fix.reader.compact_open);
+        assert!(fix.reader.badge_press_at.is_none(), "the served press is consumed");
+    }
+
+    /// Another app in front clears even with a pending press: the press
+    /// only ever preserves an own activation, never a real switch.
+    #[test]
+    fn other_app_clears_despite_a_pending_press() {
+        let mut fix = Fixture::session(false);
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        fix.reader.test_badge_pressed = Some(true);
+        *fix.stub.front.lock().unwrap() = Some(300);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.handle(Event::Activated);
+        assert!(fix.reader.field.is_none());
+        assert!(lock(&BADGE_FRAME).is_none(), "a pending press never leaves a badge in another app");
+    }
+
+    /// No frontmost app fails closed even with a pending press.
+    #[test]
+    fn no_front_app_clears_despite_a_pending_press() {
+        let mut fix = Fixture::session(false);
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        fix.reader.test_badge_pressed = Some(true);
+        *fix.stub.front.lock().unwrap() = None;
+        fix.reader.handle(Event::Activated);
+        assert!(fix.reader.field.is_none());
+    }
+
+    /// Without the validated badge press the deactivation path still steps
+    /// the lines down (no blanket skip).
+    #[test]
+    fn source_deactivation_without_badge_press_still_steps_lines_down() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_badge_pressed = Some(false);
+        fix.reader.test_own_key = Some(false);
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated));
+        assert_eq!(fix.reader.overlay_log.last(), Some(&"hide"));
+    }
+
+    #[test]
+    fn non_key_compact_survives_repeated_notices_and_source_watch() {
+        let mut fix = Fixture::open_compact_session();
+        *fix.stub.front.lock().unwrap() = Some(999);
+        fix.reader.test_own_key = Some(false);
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        let generation = lock(&MODEL).generation();
+        for _ in 0..3 {
+            fix.reader.handle(Event::Activated);
+            fix.reader.handle(Event::Notice(100, Notice::AppDeactivated));
+            fix.reader.handle(Event::Notice(100, Notice::FocusChanged));
+            fix.reader.check_source_window(Instant::now());
+            fix.nothing();
+        }
+        assert!(fix.reader.compact_open && fix.reader.overlay_shown);
+        assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7));
+        assert_eq!(fix.reader.overlay_log, ["show"]);
+        assert_eq!(lock(&MODEL).generation(), generation);
+        assert!(fix.reader.test_focus_queue.is_empty());
+    }
+
+    #[test]
+    fn source_deactivation_before_the_command_keeps_a_pending_badge() {
+        let mut fix = Fixture::session(false);
+        let _ = fix.reader.cards.closed();
+        *fix.stub.front.lock().unwrap() = Some(999);
+        fix.reader.test_own_key = Some(false);
+        fix.reader.test_badge_pressed = Some(true);
+        fix.reader.overlay_shown = true;
+        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated));
+        assert!(fix.reader.overlay_shown && fix.reader.field.is_some());
+        fix.reader.test_badge_pressed = None;
+        fix.reader.check_source_window(Instant::now());
+        assert!(fix.reader.field.is_some(), "a timer cannot race the async command");
+        fix.reader.badge_press_at = Some(Instant::now() - BADGE_PRESS_WINDOW - Duration::from_millis(1));
+        fix.reader.check_source_window(Instant::now());
+        assert!(fix.reader.field.is_none(), "an aborted press is bounded");
+    }
+
+    #[test]
+    fn settings_focus_closes_a_non_key_compact_and_its_marks() {
+        let mut fix = Fixture::open_compact_session();
+        *fix.stub.front.lock().unwrap() = Some(999);
+        fix.reader.test_own_key = Some(false);
+        fix.reader.test_badge_pressed = Some(true);
+        fix.reader.test_non_suggestion_focused = true;
+        fix.reader.overlay_shown = true;
+        fix.reader.handle(Event::Activated);
+        assert!(fix.reader.field.is_none());
+        assert!(!fix.reader.compact_open && !fix.reader.overlay_shown);
+    }
+
+    #[test]
+    fn long_field_window_interactions_keep_cached_answers_and_no_request() {
+        let mut fix = Fixture::open_compact_session();
+        let text = "She goes home. ".repeat(180);
+        assert!(text.encode_utf16().count() > 2000);
+        fix.reader.field.as_mut().unwrap().value = text.clone();
+        lock(&MODEL).cache.insert(&text, ai_schedule::CachedAnswer::Ready(vec![]));
+        let generation = lock(&MODEL).generation();
+        *fix.stub.front.lock().unwrap() = Some(999);
+        fix.reader.test_own_key = Some(false);
+        for _ in 0..6 {
+            fix.reader.handle(Event::Activated);
+            fix.reader.handle(Event::Notice(100, Notice::SelectionChanged));
+            fix.reader.check_locally();
+            fix.reader.check_source_window(Instant::now());
+        }
+        assert!(fix.reader.compact_open && fix.reader.field.is_some());
+        assert!(lock(&MODEL).cache.get(&text).is_some());
+        assert_eq!(lock(&MODEL).generation(), generation);
+        assert!(fix.reader.test_focus_queue.is_empty(), "no focus text read per interaction");
     }
 
     /// With nothing drawn the recheck disarms: a hidden badge does not keep
@@ -5332,7 +5671,7 @@ mod reader_key_window_tests {
         for effect in fix.reader.cards.closed() {
             let _ = effect;
         }
-        fix.reader.set_badge(None);
+        fix.reader.set_badge(None, "test");
         fix.reader.run_due(t0 + Duration::from_millis(10));
         assert!(fix.reader.source_watch_at.is_none());
     }

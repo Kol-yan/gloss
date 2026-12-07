@@ -127,6 +127,13 @@ async function loadBadge() {
   return { badge, handlers, calls, fire };
 }
 
+it("the badge click dispatch keeps the badge until the compact opens", () => {
+  const source = readFileSync(join(TAURI_DIR, "auto_check/runtime.rs"), "utf8");
+  const body = bodyOf(source, "badge_click");
+  expect(body).toContain("reason=badge-click");
+  expect(body).not.toContain("hide_badge");
+});
+
 it("a badge click only invokes badge_click and never asks for focus", async () => {
   const { handlers, calls, fire } = await loadBadge();
   handlers.get("badge")!(2);

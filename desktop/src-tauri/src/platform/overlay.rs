@@ -79,7 +79,7 @@ pub fn show(frame: Rect, lines: &[Line]) {
 /// the overlay instead: a stale queued draw must never appear over one.
 pub fn show_with_highlights(frame: Rect, highlights: &[Highlight], lines: &[Line]) {
     if !super::macos::writing_access_allowed_now() {
-        hide();
+        hide_with_reason("privacy");
         return;
     }
     let Some(mtm) = MainThreadMarker::new() else { return };
@@ -90,10 +90,12 @@ pub fn show_with_highlights(frame: Rect, highlights: &[Highlight], lines: &[Line
     });
 }
 
-/// Takes the overlay off screen; the window is kept for the next lines.
-pub fn hide() {
+/// Takes the overlay off screen, logging one static reason code and no
+/// content. The window is kept for the next lines.
+pub fn hide_with_reason(reason: &'static str) {
     OVERLAY.with(|cell| {
         if let Some(overlay) = cell.borrow().as_ref() {
+            log::info!("[gloss] window-hide surface=overlay reason={reason}");
             overlay.window.orderOut(None);
         }
     });
@@ -139,6 +141,7 @@ impl Overlay {
 
     fn draw(&mut self, mtm: MainThreadMarker, frame: Rect, highlights: &[Highlight], lines: &[Line]) {
         if (lines.is_empty() && highlights.is_empty()) || frame.width <= 0.0 || frame.height <= 0.0 {
+            log::info!("[gloss] window-hide surface=overlay reason=empty-layout");
             self.window.orderOut(None);
             return;
         }
