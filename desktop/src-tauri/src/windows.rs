@@ -906,3 +906,52 @@ mod presence_tests {
         assert!(response.ends_with("gloss"));
     }
 }
+
+#[cfg(test)]
+mod floating_capability_tests {
+    use tauri::Manager;
+    /// The card window's event listener goes through the real Tauri IPC
+    /// dispatch with the real generated ACL (`generate_context!` embeds
+    /// `capabilities/default.json`). The card label is covered, so
+    /// `plugin:event|listen` for `card-view` succeeds; a label outside every
+    /// capability is rejected. Native mock only: no window is ever shown.
+    /// `test = true` keeps the real generated ACL and config but skips the
+    /// second `embed_info_plist!`, which would duplicate the symbol the
+    /// crate's main `generate_context!()` in `lib.rs` already emits.
+    fn listen_response(label: &str) -> Result<tauri::ipc::InvokeResponseBody, serde_json::Value> {
+        let app = tauri::test::mock_builder().build(tauri::generate_context!(test = true)).unwrap();
+        let webview = app
+            .get_webview_window(label)
+            .unwrap_or_else(|| tauri::WebviewWindowBuilder::new(&app, label, Default::default()).build().unwrap());
+        // The generated local ACL matches desktop origins: `tauri://localhost`
+        // on macOS, `http://tauri.localhost` elsewhere.
+        #[cfg(target_os = "macos")]
+        let url = "tauri://localhost";
+        #[cfg(not(target_os = "macos"))]
+        let url = "http://tauri.localhost";
+        tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "plugin:event|listen".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: url.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(
+                    serde_json::json!({ "event": "card-view", "target": { "kind": "Any" }, "handler": 0 }),
+                ),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        )
+    }
+
+    #[test]
+    fn card_window_may_listen_for_its_view_event() {
+        assert!(listen_response("card").is_ok(), "the card window lost its event-listener capability");
+    }
+
+    #[test]
+    fn uncovered_window_labels_cannot_listen() {
+        assert!(listen_response("intruder").is_err(), "an uncovered label must not pass the event ACL");
+    }
+}

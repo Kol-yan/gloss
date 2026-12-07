@@ -3698,6 +3698,81 @@ mod tests {
         assert!(view["suggestion"].get("sentenceParts").is_none(), "no sentence, no sentence layout");
     }
 
+    /// The card view models the Rust code really produces, for the desktop
+    /// card harness: `card_json_with_pause` over the real `sentence_groups`.
+    /// The schema is asserted on every run; the five JSON files are written
+    /// only when GLOSS_CARD_FIXTURE_DIR is set. No model call, no window.
+    #[test]
+    fn card_fixtures_export_the_real_card_json_when_requested() {
+        let dir = std::env::var_os("GLOSS_CARD_FIXTURE_DIR").map(std::path::PathBuf::from);
+        if let Some(dir) = &dir {
+            std::fs::create_dir_all(dir).expect("fixture directory");
+        }
+        // Far-future pause so the fixture stays valid for the harness.
+        const PAUSE_UNTIL_MS: u64 = 4_102_444_800_000;
+
+        fn assert_card_schema(view: &serde_json::Value) {
+            assert!(view["token"].is_u64(), "token is a fix index");
+            let suggestion = &view["suggestion"];
+            for key in ["id", "source", "category", "original", "replacement", "reason"] {
+                assert!(suggestion[key].is_string(), "{key} is a string");
+            }
+            for key in ["meaningChange", "checking", "includesModelRewrite"] {
+                assert!(suggestion[key].is_boolean(), "{key} is a boolean");
+            }
+            assert!(view["providerPauseUntil"].is_null() || view["providerPauseUntil"].is_u64());
+        }
+
+        let export = |name: &str, text: &str, suggestions: &[Suggestion], checking: bool, pause: Option<u64>| {
+            let text = crate::text::normalize(text);
+            let groups = sentence_groups(&text, suggestions, |_| false);
+            let group = groups.iter().find(|group| group.fixes.contains(&0));
+            let json = card_json_with_pause(suggestions, &suggestions[0], 0, group, checking, pause);
+            let view: serde_json::Value = serde_json::from_str(&json).expect("card model is JSON");
+            assert_card_schema(&view);
+            if let Some(dir) = &dir {
+                std::fs::write(dir.join(name), &json).expect("write card fixture");
+            }
+            view
+        };
+
+        let ready_text = "She go to work yesterday.";
+        let local = vec![fix_source(ready_text, "go", "went", "local")];
+        let ready = export("ready.json", ready_text, &local, false, None);
+        assert_eq!(ready["suggestion"]["checking"], false);
+        assert_eq!(ready["providerPauseUntil"], serde_json::Value::Null);
+
+        let checking = export("checking.json", ready_text, &local, true, None);
+        assert_eq!(checking["suggestion"]["checking"], true, "a local-only sentence waits for the model");
+
+        let rewrite_text = "Their is many reasons.";
+        let mut rewrite = fix_source(rewrite_text, "Their is", "There are", "ai");
+        rewrite.category = SuggestionCategory::Style;
+        let model = export("model-rewrite.json", rewrite_text, &[rewrite], false, None);
+        assert_eq!(model["suggestion"]["includesModelRewrite"], true);
+        assert_eq!(model["suggestion"]["checking"], false, "a sentence with a model fix is not checking");
+
+        let paused = export("paused.json", ready_text, &local, false, Some(PAUSE_UNTIL_MS));
+        assert_eq!(paused["providerPauseUntil"], PAUSE_UNTIL_MS);
+
+        // One sentence of about 600 characters, so the card's scroll region is
+        // really exercised by the harness.
+        let long_text = format!(
+            "I go to school yesterday and buyed a apple and we should of known that it was a problem{}.",
+            ", and the whole class kept talking about the long day at school".repeat(8)
+        );
+        assert!(long_text.chars().count() >= 500, "long fixture is long enough");
+        let long_text = long_text.as_str();
+        let long = vec![
+            fix_source(long_text, "go", "went", "local"),
+            fix_source(long_text, "buyed a", "bought an", "local"),
+            fix_source(long_text, "should of", "should have", "local"),
+        ];
+        let long_view = export("long.json", long_text, &long, false, None);
+        assert_eq!(long_view["suggestion"]["sentenceGroup"]["fixes"], serde_json::json!([0, 1, 2]));
+        assert!(long_view["suggestion"]["sentenceParts"].as_array().is_some_and(|parts| !parts.is_empty()));
+    }
+
     fn fix_at(text: &str, original: &str, replacement: &str, source: &str) -> Suggestion {
         fix_source(text, original, replacement, source)
     }
