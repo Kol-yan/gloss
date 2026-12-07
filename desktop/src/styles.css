@@ -83,7 +83,9 @@ code {
   font-size: 0.92em;
 }
 
-button {
+/* The shared suggestion controls (class names starting with gs-) bring their
+   own look; :where keeps the specificity of a plain button selector. */
+button:where(:not([class*="gs-"])) {
   font: inherit;
   border: 1px solid var(--accent);
   background: var(--accent);
@@ -94,12 +96,12 @@ button {
   white-space: nowrap;
 }
 
-button:hover:not(:disabled) {
+button:where(:not([class*="gs-"])):hover:not(:disabled) {
   background: var(--accent-strong);
   border-color: var(--accent-strong);
 }
 
-button:disabled {
+button:where(:not([class*="gs-"])):disabled {
   opacity: 0.55;
   cursor: default;
 }
@@ -196,26 +198,6 @@ label {
   font-weight: 600;
 }
 
-.mark {
-  display: inline-grid;
-  place-items: center;
-  width: 2.4rem;
-  height: 2.4rem;
-  border-radius: 0.65rem;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-weight: 700;
-  font-size: 1.35rem;
-  line-height: 1;
-}
-
-.mark.small {
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: 0.4rem;
-  font-size: 0.95rem;
-}
-
 /* Settings window: calm paper, one teal accent, the website's tokens. */
 
 .settings {
@@ -242,7 +224,7 @@ label {
 .settings .brand-tile {
   width: 2.75rem;
   height: 2.75rem;
-  border-radius: 0.7rem;
+  border-radius: 50%;
   flex: none;
 }
 
@@ -722,6 +704,8 @@ label {
   height: 100vh;
   background: var(--surface);
   border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
 }
 
 /* While measuring, the frame takes its natural height (see fitWindow). */
@@ -743,6 +727,11 @@ label {
   user-select: none;
   -webkit-user-select: none;
   cursor: grab;
+}
+
+.head .head-logo {
+  display: block;
+  flex: none;
 }
 
 .head .title {
@@ -826,147 +815,19 @@ button.icon:hover:not(:disabled) {
   }
 }
 
-/* Badge and card windows are transparent: only the round badge or the card
-   paints, and macOS draws the window shadow around the card. */
+/* Windows that paint their own rounded surface (badge, card, suggestion
+   window, result panel) are transparent: macOS draws the shadow around what
+   they paint. The shared suggestion look comes from suggestion-ui.css and
+   mac-surfaces.css. */
 html:has(body.badge),
-html:has(body.card) {
+html:has(body.card),
+html:has(body.panel) {
   background: transparent !important;
 }
 
-body.card {
-  margin: 0;
+body.card,
+body.panel {
   background: transparent;
-  overflow: hidden;
-}
-
-/* The card under the word: a gray label, the corrected sentence as the
-   accept button, then Dismiss and See more as quiet rows. */
-.card-window {
-  padding: 12px 16px 6px;
-  background: var(--card);
-  border: 1px solid var(--line-soft);
-  border-radius: 12px;
-}
-
-.card-window:empty {
-  display: none;
-}
-
-.card-window .sl {
-  gap: 6px;
-}
-
-.card-window .sl-cat {
-  font-weight: 500;
-}
-
-/* In the card and the compact window the sentence reads as text, not as a
-   filled pill; hovering it shows it can be clicked. */
-.card-window .sl-sentfix,
-.compact .sl-sentfix,
-body.compact-mode .list-host .sl-sentfix {
-  display: block;
-  width: calc(100% + 12px);
-  max-width: none;
-  margin: 0 -6px;
-  padding: 4px 6px;
-  border-radius: 6px;
-  /* Desktop buttons do not wrap by default; the sentence must. */
-  white-space: normal;
-  font-size: 16px;
-  font-weight: 400;
-  line-height: 1.45;
-  color: var(--ink);
-  background: none;
-}
-
-.card-window .sl-sentfix:hover,
-.compact .sl-sentfix:hover {
-  background: var(--accent-soft);
-}
-
-.card-window .sl-sentfix del,
-.compact .sl-sentfix del {
-  color: var(--error);
-}
-
-.card-window .sl-sentfix ins,
-.compact .sl-sentfix ins {
-  color: var(--success);
-}
-
-.card-window .sl-row {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0;
-}
-
-.card-window .sl-dismiss-text,
-.card-window .sl-seemore {
-  padding: 5px 0;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink-muted);
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.card-window .sl-dismiss-text:hover:not(:disabled),
-.card-window .sl-seemore:hover:not(:disabled) {
-  color: var(--ink);
-  background: none;
-}
-
-/* Compact window over the badge: the panel webview at the compact width,
-   one sentence at a time; Show more grows it into the full list. */
-body.compact-mode .content {
-  padding: 0;
-  gap: 0;
-}
-
-body.compact-mode .actions {
-  display: none;
-}
-
-body.compact-mode .compact {
-  width: auto;
-}
-
-body.compact-mode .list-host .tabs {
-  margin-top: 0;
-}
-
-/* The shared controls carry no desktop button look: no white text, no
-   accent fill on hover. */
-body.compact-mode .lnk:hover:not(:disabled) {
-  background: none;
-  color: var(--accent-strong);
-}
-
-body.compact-mode .cnavbtn:hover:not(:disabled) {
-  background: var(--accent-soft);
-  border-color: transparent;
-}
-
-body.compact-mode .sl-fix:hover:not(:disabled) {
-  background: var(--accent-soft);
-}
-
-body.compact-mode .tab {
-  color: var(--ink-muted);
-  border-radius: 0;
-}
-
-body.compact-mode .tab:hover:not(:disabled) {
-  background: none;
-  border-color: transparent;
-  color: var(--ink);
-}
-
-body.compact-mode .tab[aria-selected="true"],
-body.compact-mode .tab[aria-selected="true"]:hover:not(:disabled) {
-  color: var(--accent-strong);
-  border-bottom-color: var(--accent-strong);
 }
 
 /* Dictation island: a compact, non-focusing pill above the active screen's Dock. */

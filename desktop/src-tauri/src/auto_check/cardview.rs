@@ -300,6 +300,11 @@ impl CardView {
         vec![CardEffect::HideCard]
     }
 
+    /// Takes a dismissal back (the Undo link).
+    pub fn undismissed(&mut self, id: &str) {
+        self.dismissed.remove(id);
+    }
+
     /// Whether the suggestion id was dismissed.
     pub fn is_dismissed(&self, id: &str) -> bool {
         self.dismissed.contains(id)

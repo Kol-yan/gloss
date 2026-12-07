@@ -568,6 +568,7 @@ pub fn run() {
             commands::badge_click,
             commands::card_accept,
             commands::card_dismiss,
+            commands::card_undo,
             commands::card_see_more,
             commands::card_copy_fix,
             commands::compact_preview,

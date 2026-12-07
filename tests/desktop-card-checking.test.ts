@@ -227,18 +227,3 @@ describe("the compact window waits for the model before it accepts", () => {
     expect(applied).toEqual(["sentence-0"]);
   });
 });
-
-describe("the Mac-only Dismiss outline and disabled preview live in the desktop stylesheet", () => {
-  it("styles the opted-in Dismiss outline in suggestions.css", () => {
-    const css = readFileSync("desktop/src/suggestions.css", "utf8");
-    expect(css).toContain(".sl-dismiss-outline");
-    expect(css).toMatch(/\.sl-dismiss-text\.sl-dismiss-outline/);
-  });
-
-  it("keeps the checking sentence readable but clearly not clickable", () => {
-    const css = readFileSync("desktop/src/suggestions.css", "utf8");
-    expect(css).toContain(".sl-sentfix:disabled");
-    expect(css).toContain("cursor: default");
-    expect(css).toContain("opacity:");
-  });
-});

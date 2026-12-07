@@ -288,6 +288,12 @@ pub fn card_dismiss(token: u64) {
     crate::auto_check::runtime::card_dismiss(token);
 }
 
+/// The learner took back the last accept or dismiss (the Undo link).
+#[tauri::command]
+pub fn card_undo() {
+    crate::auto_check::runtime::card_undo();
+}
+
 /// The learner asked for the full suggestion list behind the card.
 #[tauri::command]
 pub fn card_see_more(token: u64) {

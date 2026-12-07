@@ -63,6 +63,38 @@ pub fn request_for(
     })
 }
 
+/// The write that takes an accepted fix back: the text between the common
+/// start and end of `after` and `before` is replaced by what `before` had
+/// there. Same verified path as the accept itself; the sentence range covers
+/// only that span, so an edit elsewhere in the field does not block it and
+/// an edit inside it refuses. None when nothing differs.
+pub fn undo_request(before: &str, after: &str) -> Option<PendingAccept> {
+    let before_n: Vec<char> = crate::text::normalize(before).chars().collect();
+    let after_n: Vec<char> = crate::text::normalize(after).chars().collect();
+    let max = before_n.len().min(after_n.len());
+    let prefix = (0..max).take_while(|&i| before_n[i] == after_n[i]).count();
+    let suffix = (0..max - prefix)
+        .take_while(|&i| before_n[before_n.len() - 1 - i] == after_n[after_n.len() - 1 - i])
+        .count();
+    if prefix == before_n.len() && prefix == after_n.len() {
+        return None;
+    }
+    let units = |chars: &[char]| chars.iter().map(|c| c.len_utf16()).sum::<usize>();
+    let start = units(&after_n[..prefix]);
+    let end = units(&after_n[..after_n.len() - suffix]);
+    let restored: String = before_n[prefix..before_n.len() - suffix].iter().collect();
+    Some(PendingAccept {
+        request: Request {
+            checked: after.to_owned(),
+            sentence: (start, end),
+            fixes: vec![Fix { start, end, replacement: restored }],
+        },
+        indices: Vec::new(),
+        corrected: before.to_owned(),
+        replacements: Vec::new(),
+    })
+}
+
 /// The live field behind a [`FieldAccess`]: every step goes to the app and
 /// is read back, so the [`write_back`] tests cover the same order.
 pub struct LiveField<'a> {
@@ -113,8 +145,22 @@ impl FieldAccess for LiveField<'_> {
 /// The applied fix: the field text now and the corrected sentence.
 #[derive(Debug)]
 pub enum Applied {
-    Written { text: String, corrected: String, replacements: Vec<String> },
+    Written { text: String, before: String, corrected: String, replacements: Vec<String> },
     Refused(Refusal),
+}
+
+/// The field text as it was just before gloss wrote `spans`, rebuilt from the
+/// text read back after the write by taking only gloss's own spans back (last
+/// write first). Anything the person changed elsewhere stays as it is, so an
+/// Undo built from this never touches it.
+pub fn preimage(text: &str, spans: &[write_back::Span]) -> String {
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    for span in spans.iter().rev() {
+        let start = span.start.min(units.len());
+        let end = (start + span.replacement.encode_utf16().count()).min(units.len());
+        units.splice(start..end, span.expected.encode_utf16());
+    }
+    String::from_utf16_lossy(&units)
 }
 
 /// Marks the program write as gloss's own (never learned as typing) and
@@ -123,8 +169,9 @@ pub fn apply(platform: &dyn Platform, field: &TextField, pending: &PendingAccept
     crate::writing::suppress_program_write(field.token);
     let mut live = LiveField::new(platform, field);
     match write_back::write(&mut live, &pending.request) {
-        Outcome::Written { text, .. } => {
-            Applied::Written { text, corrected: pending.corrected.clone(), replacements: pending.replacements.clone() }
+        Outcome::Written { text, spans, .. } => {
+            let before = preimage(&text, &spans);
+            Applied::Written { text, before, corrected: pending.corrected.clone(), replacements: pending.replacements.clone() }
         }
         Outcome::Refused(refusal) => Applied::Refused(refusal),
     }
@@ -156,6 +203,43 @@ mod tests {
 
     fn reference() -> Vec<Suggestion> {
         vec![suggestion("go", "go", "went"), suggestion("buyed a", "buyed a", "bought an")]
+    }
+
+    #[test]
+    fn undo_request_restores_only_the_changed_span() {
+        let before = "She go to work. I am here.";
+        let after = "She went to work. I am here.";
+        let pending = undo_request(before, after).expect("a difference");
+        assert_eq!(pending.request.checked, after);
+        assert_eq!(pending.request.fixes.len(), 1);
+        let fix = &pending.request.fixes[0];
+        assert_eq!((fix.start, fix.end, fix.replacement.as_str()), (4, 8, "go"));
+        assert!(undo_request(before, before).is_none());
+        // Multi-byte text keeps UTF-16 offsets.
+        let pending = undo_request("a 😀 go b", "a 😀 went b").unwrap();
+        assert_eq!(pending.request.fixes[0].start, 5);
+    }
+
+    #[test]
+    fn undo_keeps_a_neighbouring_edit_made_before_the_accept_write() {
+        // Checked "Alice", but the person already typed "Bob" in sentence two.
+        let live = "She go home. Bob is here.";
+        let span = write_back::Span {
+            start: 4,
+            end: 6,
+            expected: "go".into(),
+            replacement: "went".into(),
+        };
+        let after = "She went home. Bob is here.";
+        let before = preimage(after, &[span]);
+        assert_eq!(before, live);
+        let pending = undo_request(&before, after).unwrap();
+        let fix = &pending.request.fixes[0];
+        assert_eq!(fix.replacement, "go");
+        // Restoring touches only the accepted span, so "Bob" survives.
+        let mut restored: Vec<u16> = after.encode_utf16().collect();
+        restored.splice(fix.start..fix.end, fix.replacement.encode_utf16());
+        assert_eq!(String::from_utf16_lossy(&restored), live);
     }
 
     #[test]

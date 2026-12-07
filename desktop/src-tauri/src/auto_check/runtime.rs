@@ -102,6 +102,9 @@ enum CardIntent {
     Escape,
     Accept { token: u64, replacement: Option<String> },
     Dismiss { token: u64 },
+    /// Take back the last Accept or Dismiss made from the card or the
+    /// compact window (the quiet "Undo" link).
+    Undo,
     SeeMore { token: u64 },
     /// The learner asked for the corrected sentence on the clipboard after
     /// a refused write ("Copy fix").
@@ -109,6 +112,22 @@ enum CardIntent {
     /// The compact window shows another sentence: move the highlight there.
     Preview { token: u64 },
     BadgeDrag { dx: f64, dy: f64 },
+}
+
+/// What the Undo link takes back: the field text around an accepted fix, or
+/// the suggestions of a dismissed sentence (never re-created, restored as
+/// they were).
+#[derive(Debug, Clone)]
+enum Decision {
+    Accepted { token: u64, before: String, after: String },
+    Dismissed { token: u64, text: String, suggestions: Vec<Suggestion> },
+}
+
+/// Payload of the `card-result` event: what the decision (`accept`,
+/// `dismiss`, `undo`) really did. The windows show Fixed / Dismissed only
+/// for `ok: true`.
+fn card_result_json(kind: &str, ok: bool) -> serde_json::Value {
+    serde_json::json!({ "kind": kind, "ok": ok })
 }
 
 /// Pure decision: which suggestion fixes belong to the card for `token`
@@ -465,6 +484,8 @@ struct Reader {
     /// back for the same sentence after edits elsewhere in the field.
     dismissals: Dismissals,
     compact_open: bool,
+    /// The last Accept or Dismiss, kept so the Undo link can take it back.
+    last_decision: Option<Decision>,
     /// Metadata-only recheck armed while a security surface is frontmost.
     privacy_retry: PrivacyRetry,
     /// One privacy verdict per reader-loop turn (event guard plus timer guard).
@@ -491,6 +512,7 @@ impl Reader {
             suggestions: Vec::new(),
             dismissals: Dismissals::default(),
             compact_open: false,
+            last_decision: None,
             privacy_retry: PrivacyRetry::default(),
             verdict: EventVerdict::default(),
         }
@@ -1067,10 +1089,16 @@ impl Reader {
             }
             CardIntent::Accept { token, replacement } => {
                 let _ = replacement;
-                self.accept_card(token as usize);
+                let ok = self.accept_card(token as usize);
+                self.emit_card_result("accept", ok);
             }
             CardIntent::Dismiss { token } => {
-                self.dismiss_card(token as usize);
+                let ok = self.dismiss_card(token as usize);
+                self.emit_card_result("dismiss", ok);
+            }
+            CardIntent::Undo => {
+                let ok = self.undo_decision();
+                self.emit_card_result("undo", ok);
             }
             CardIntent::CopyFix { token } => {
                 self.copy_fix(token as usize);
@@ -1088,10 +1116,10 @@ impl Reader {
     /// The learner clicked the corrected sentence (card) or Accept
     /// (compact): writes the sentence fix back into the field (design 3.5),
     /// records it as assisted, and moves the state with the edit.
-    fn accept_card(&mut self, index: usize) {
+    fn accept_card(&mut self, index: usize) -> bool {
         let Some(field) = self.field.clone() else {
             self.close_card();
-            return;
+            return false;
         };
         // Same predicate as the card JSON: a local sentence the model has not
         // confirmed must not be written while Checking. A sentence that
@@ -1103,30 +1131,32 @@ impl Reader {
         });
         let Some(group) = groups.iter().find(|group| group.fixes.contains(&index)) else {
             self.close_card();
-            return;
+            return false;
         };
         let model_pending = lock(&MODEL).pending_for(field.token, &field.value);
         if super::cardview::sentence_checking(model_pending, group_tab(&self.suggestions, group)) {
             log::info!("[gloss] as-you-type: accept blocked while the model checks the sentence");
-            return;
+            return false;
         }
         let pending = accept::request_for(&field.value, &self.suggestions, index, |suggestion| {
             self.cards.is_dismissed(&suggestion.id)
         });
         let Some(pending) = pending else {
             self.close_card();
-            return;
+            return false;
         };
         let Some(platform) =
             self.app.try_state::<AppState>().map(|state| state.platform.clone()) else {
                 self.close_card();
-                return;
+                return false;
             };
         let program = self.front.as_ref().map(|front| front.identity.name.clone()).unwrap_or_default();
         match accept::apply(platform.as_ref(), &field, &pending) {
-            accept::Applied::Written { text, replacements, .. } => {
+            accept::Applied::Written { text, before: live_before, replacements, .. } => {
                 log::info!("[gloss] as-you-type: accepted fix written into the field");
                 crate::writing::record_assisted(&self.app, &replacements, &program);
+                self.last_decision =
+                    Some(Decision::Accepted { token: field.token, before: live_before, after: text.clone() });
                 let before = crate::text::normalize(&field.value);
                 let after = crate::text::normalize(&text);
                 self.suggestions =
@@ -1137,6 +1167,7 @@ impl Reader {
                 *lock(&LAST_FIELD) = self.field.clone();
                 self.marks = marks_for(&text, &self.suggestions);
                 self.refresh_after_edit();
+                true
             }
             accept::Applied::Refused(refusal) => {
                 log::info!("[gloss] as-you-type: accepted fix refused ({refusal:?})");
@@ -1148,6 +1179,7 @@ impl Reader {
                 } else {
                     self.close_card();
                 }
+                false
             }
         }
     }
@@ -1155,13 +1187,19 @@ impl Reader {
     /// The learner dismissed an actionable sentence: every fix in the group
     /// behind the compact row leaves the badge, the lines and the card, and
     /// never comes back for the same sentence.
-    fn dismiss_card(&mut self, index: usize) {
+    fn dismiss_card(&mut self, index: usize) -> bool {
         let dismissed: Vec<Suggestion> = group_dismissal_indices(&self.suggestions, &self.sentence_groups(), index)
             .into_iter()
             .filter_map(|fix| self.suggestions.get(fix).cloned())
             .collect();
-        if !dismissed.is_empty() {
+        let did = !dismissed.is_empty();
+        if did {
             if let Some(field) = self.field.as_ref() {
+                self.last_decision = Some(Decision::Dismissed {
+                    token: field.token,
+                    text: field.value.clone(),
+                    suggestions: dismissed.clone(),
+                });
                 let text = crate::text::normalize(&field.value);
                 let units: Vec<u16> = text.encode_utf16().collect();
                 let sentence_of = |start: usize| {
@@ -1196,6 +1234,76 @@ impl Reader {
         }
         { let fx = self.hover.escaped(); self.apply_hover(&fx); }
         self.refresh_after_edit();
+        did
+    }
+
+    /// Takes back the last Accept or Dismiss through the same verified write
+    /// (Accept) or by restoring the suggestions (Dismiss). Refuses, without
+    /// changing anything, once the text moved on.
+    fn undo_decision(&mut self) -> bool {
+        let Some(decision) = self.last_decision.take() else { return false };
+        let Some(field) = self.field.clone() else { return false };
+        match decision {
+            Decision::Accepted { token, before, after } => {
+                if token != field.token {
+                    return false;
+                }
+                let Some(pending) = accept::undo_request(&before, &after) else { return false };
+                let Some(platform) = self.app.try_state::<AppState>().map(|state| state.platform.clone()) else {
+                    return false;
+                };
+                match accept::apply(platform.as_ref(), &field, &pending) {
+                    accept::Applied::Written { text, .. } => {
+                        log::info!("[gloss] as-you-type: accepted fix taken back");
+                        if let Some(current) = self.field.as_mut() {
+                            current.value = text;
+                        }
+                        *lock(&LAST_FIELD) = self.field.clone();
+                        // The restored sentence is checked again like any edit.
+                        self.refresh();
+                        true
+                    }
+                    accept::Applied::Refused(refusal) => {
+                        log::info!("[gloss] as-you-type: undo of the accepted fix refused ({refusal:?})");
+                        false
+                    }
+                }
+            }
+            Decision::Dismissed { token, text, suggestions } => {
+                if token != field.token || text != field.value {
+                    return false;
+                }
+                let normalized = crate::text::normalize(&field.value);
+                for suggestion in &suggestions {
+                    self.cards.undismissed(&suggestion.id);
+                    self.dismissals.forget(&normalized, suggestion);
+                    if let Some(sentence) = ModelSchedule::sentence_text_at(&normalized, suggestion.start) {
+                        lock(&MODEL).undismiss_sentence(&sentence);
+                    }
+                }
+                self.suggestions.extend(suggestions);
+                self.suggestions.sort_by_key(|suggestion| (suggestion.start, suggestion.end));
+                self.marks = marks_for(&field.value, &self.suggestions);
+                self.refresh_after_edit();
+                true
+            }
+        }
+    }
+
+    /// Tells the windows what the last decision really did.
+    fn emit_card_result(&self, kind: &str, ok: bool) {
+        for label in ["panel", "card"] {
+            let _ = self.app.emit_to(label, "card-result", card_result_json(kind, ok));
+        }
+    }
+
+    /// Tells the badge whether a model check is still on its way.
+    fn emit_badge_checking(&self) {
+        let checking = self
+            .field
+            .as_ref()
+            .is_some_and(|field| lock(&MODEL).pending_for(field.token, &field.value));
+        let _ = self.app.emit_to("badge", "badge-checking", checking);
     }
 
     /// Copies the corrected sentence to the clipboard after a refused
@@ -1537,10 +1645,14 @@ impl Reader {
                 self.place_badge();
                 windows::show_badge(&self.app, fixes);
                 let _ = self.app.emit_to("badge", "badge", fixes);
+                self.emit_badge_checking();
             }
             Action::Arm(_) => log::debug!("[gloss] as-you-type: check armed"),
             Action::CheckLocally => self.check_locally(),
-            Action::CheckModel { token, sentences } => self.dispatch_model_check(token, &sentences),
+            Action::CheckModel { token, sentences } => {
+                self.dispatch_model_check(token, &sentences);
+                self.emit_badge_checking();
+            }
         }
     }
 
@@ -1677,6 +1789,7 @@ impl Reader {
         if self.compact_open {
             self.refresh_compact(None);
         }
+        self.emit_badge_checking();
     }
 
     /// The badge goes to the corner of the visible part of the field.
@@ -2030,6 +2143,11 @@ pub fn card_accept(token: u64, replacement: Option<String>) {
 /// The learner dismissed the suggestion shown for `token`.
 pub fn card_dismiss(token: u64) {
     send(Event::CardIntent(CardIntent::Dismiss { token }));
+}
+
+/// The learner took back the last Accept or Dismiss (Undo link).
+pub fn card_undo() {
+    send(Event::CardIntent(CardIntent::Undo));
 }
 
 /// The learner asked for the full list behind the card.
@@ -2501,6 +2619,12 @@ mod tests {
     /// the shared UI tests.
     const CHECK_TEXT: &str = "She go to work yesterday and buyed a apple. I want to explain you the situation. \
 Their is many reasons why we should of left earlier.";
+
+    #[test]
+    fn card_result_names_the_decision_and_whether_it_happened() {
+        assert_eq!(card_result_json("accept", true), serde_json::json!({ "kind": "accept", "ok": true }));
+        assert_eq!(card_result_json("undo", false)["ok"], false);
+    }
 
     #[test]
     fn suggestion_rows_carry_checking_and_rewrite_flags() {

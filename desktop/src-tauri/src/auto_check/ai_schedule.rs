@@ -501,6 +501,13 @@ impl ModelSchedule {
         self.retry.remove(&sentence);
     }
 
+    /// Takes a dismissal back (the Undo link): the sentence is checked and
+    /// drawn again like any other.
+    pub fn undismiss_sentence(&mut self, sentence: &str) {
+        let sentence = crate::text::normalize(sentence.trim());
+        self.dismissed.remove(&(sentence_hash(&sentence), sentence));
+    }
+
     /// A transient privacy gate, focus loss or clear: erase the pending pause
     /// and prevent it from dispatching, but keep answers and dismissals in
     /// private session memory. In-flight responses may still cache. Also
@@ -1256,6 +1263,30 @@ mod tests {
         schedule.detach(7);
         schedule.typed(8, "She go to school.", typed_at);
         assert_eq!(schedule.after_local_check(8, "She go to school.", now), None);
+    }
+
+    #[test]
+    fn a_late_answer_for_a_dismissed_sentence_stays_hidden_until_undo() {
+        let mut schedule = ModelSchedule::default();
+        let value = "She go to school.";
+        let hunk = |start, end| crate::api::Suggestion {
+            id: "late-1".into(),
+            source: "model".into(),
+            category: crate::api::SuggestionCategory::Error,
+            start,
+            end,
+            original: "go".into(),
+            replacement: "goes".into(),
+            reason: String::new(),
+            meaning_change: false,
+            meaning: None,
+            ipa: None,
+        };
+        schedule.dismiss_sentence(value);
+        let landed = schedule.filter_dismissed(value, vec![hunk(4, 6)]);
+        assert!(landed.is_empty(), "the answer that lands after Dismiss is never drawn");
+        schedule.undismiss_sentence(value);
+        assert_eq!(schedule.filter_dismissed(value, vec![hunk(4, 6)]).len(), 1, "Undo lets the sentence come back");
     }
 
     #[test]

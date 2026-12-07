@@ -1,0 +1,26 @@
+// What the Mac field badge shows: the shared round badge face (red ring with
+// the count, teal ring with the round logo when nothing is open, grey ring
+// where an app gives no text). Pure drawing, so tests can run it with a
+// small fake DOM; badge.ts owns the window events.
+import { badgeAccessibleName } from "../../src/shared/suggestions/view-model";
+import { NO_TEXT_LABEL } from "../../src/shared/suggestions/ui/badge";
+import { renderBadgeFace } from "../../src/shared/suggestions/ui/badge-face";
+
+export const OPEN_TITLE = "Open gloss writing suggestions";
+
+export type BadgeShown = { fixes: number; checking?: boolean } | { unavailable: true };
+
+/** Draws the badge face and its names. `tip` is the grey badge's own hover
+ * label, put back after the face is redrawn. */
+export function renderMacBadge(badge: HTMLElement, shown: BadgeShown, tip?: Element): void {
+  const unavailable = "unavailable" in shown;
+  const fixes = unavailable ? 0 : shown.fixes;
+  const checking = !unavailable && "checking" in shown && shown.checking === true;
+  renderBadgeFace(badge, { total: fixes, checking, unavailable });
+  const name = unavailable ? NO_TEXT_LABEL : badgeAccessibleName(fixes);
+  badge.setAttribute("aria-label", name);
+  badge.title = unavailable ? NO_TEXT_LABEL : OPEN_TITLE;
+  badge.dataset.fixes = String(fixes);
+  badge.dataset.checking = String(checking);
+  if (tip) badge.append(tip);
+}
