@@ -208,9 +208,12 @@ describe("AI tab without a key", () => {
 
   it("shows the one-line Mac setup note, a link and Open Settings", () => {
     const panel = readFileSync("extension/content/panel.js", "utf8");
-    expect(panel).toContain('model.tab === "ai" && model.setup');
+    // The setup note sits in the AI checks section of the expanded window,
+    // shown only after the learner asked for AI checks.
+    expect(panel).toMatch(/if \(model\.tab === "ai"\) \{[\s\S]*?if \(model\.setup\) \{/u);
+    expect(panel).toContain("model.setup.line");
     expect(panel).toContain('href: model.setup.url');
-    expect(panel).toContain(".setup .note { display: block;");
+    expect(panel).toContain("model.setup.action");
     const controller = readFileSync("extension/content/writing-controller.js", "utf8");
     expect(controller).toContain('line: "AI needs gloss for Mac."');
     expect(controller).toContain('link: "Get it"');

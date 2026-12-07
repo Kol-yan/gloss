@@ -78,6 +78,14 @@ impl Dismissals {
         }
     }
 
+    /// Takes a dismissal back (the Undo link).
+    pub fn forget(&mut self, text: &str, suggestion: &Suggestion) {
+        let Some(key) = Self::key(text, suggestion) else { return };
+        if self.keys.remove(&key) {
+            self.order.retain(|kept| *kept != key);
+        }
+    }
+
     /// Whether `suggestion` in `text` was dismissed before.
     pub fn is_dismissed(&self, text: &str, suggestion: &Suggestion) -> bool {
         Self::key(text, suggestion).is_some_and(|key| self.keys.contains(&key))
@@ -138,6 +146,17 @@ Their is many reasons why we should of left earlier.";
 
     fn count(text: &str, suggestions: &[Suggestion]) -> usize {
         sentence_groups(text, suggestions, |_| false).len()
+    }
+
+    #[test]
+    fn a_forgotten_dismissal_lets_the_suggestion_back() {
+        let mut dismissals = Dismissals::default();
+        let go = fix(TEXT, "go", "went");
+        dismissals.dismiss(TEXT, &go);
+        assert!(dismissals.is_dismissed(TEXT, &go));
+        dismissals.forget(TEXT, &go);
+        assert!(!dismissals.is_dismissed(TEXT, &go));
+        assert!(dismissals.is_empty());
     }
 
     #[test]

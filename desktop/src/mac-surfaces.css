@@ -1,0 +1,31 @@
+/* How the shared suggestion look (suggestion-ui.css) sits in the Mac
+ * windows: the card under a word, the field badge and the suggestion
+ * window. The windows are transparent and macOS draws their shadow, so the
+ * shared box shadow is off here. The panel window keeps the compact
+ * suggestion window without a title bar: the shared window has its own
+ * header with the round logo. */
+[hidden] { display: none !important; }
+
+body.badge, body.card { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+body.badge { display: block; height: 100vh; }
+
+/* The badge keeps a fixed inset from the window's right edge (the middle of
+ * the 64x40 window), so the window can grow left for the hover label
+ * without moving the badge (windows.rs badge_tip_frame). */
+body.badge .gs-badge { position: absolute; top: 6px; right: 18px; }
+.gs-badge .badge-tip { position: absolute; top: calc(100% + 4px); right: 0; left: auto; white-space: nowrap;
+  font: 400 12px/1.4 var(--gs-font); color: var(--gs-muted); background: var(--gs-surface);
+  border: 1px solid var(--gs-border); border-radius: 6px; padding: 2px 8px; pointer-events: none; }
+
+/* The card fills its window; the window grows to the card (card_fit). */
+/* The window is never taller than the card or panel limits in windows.rs;
+ * long content scrolls inside so the actions stay reachable. */
+body.card .gs-card { width: 100vw; max-height: 320px; overflow-y: auto; box-shadow: none; }
+body.card #card:empty { display: none; }
+
+/* Compact suggestion window: no title bar, no frame of its own. */
+body.compact-mode .head { display: none; }
+body.compact-mode .frame { background: transparent; border: 0; }
+body.compact-mode .content { padding: 0; gap: 0; overflow: visible; }
+body.compact-mode .actions { display: none; }
+body.compact-mode .gs-window { width: 100vw; max-height: 560px; overflow-y: auto; box-shadow: none; }

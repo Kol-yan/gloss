@@ -1,10 +1,8 @@
 import { byId, errorMessage, invoke, listen, payloadOf } from "./bridge";
 import { remaining, type PanelAction, type PanelView, type Suggestion } from "./types";
 import { brandFragment } from "./brand";
-import { renderCardLine, renderProviderPauseNotice, type CardSuggestion } from "../../src/shared/suggestions/ui/card";
-import { renderSentenceExcerpt } from "./suggestion-excerpt";
-import { compactIndexFor, renderCompact } from "../../src/shared/suggestions/ui/compact";
-import { listSelectedFor, renderList } from "../../src/shared/suggestions/ui/list";
+import { createCompactWindow } from "./compact-window";
+import type { CardResult, MacCompactModel } from "./window-model";
 
 const title = byId<HTMLSpanElement>("title");
 const content = byId<HTMLElement>("content");
@@ -67,7 +65,7 @@ function defaultChoice(suggestions: Suggestion[]): Set<string> {
 }
 
 function render(next: PanelView) {
-  if (compactView) leaveCompact();
+  if (compact.isOpen()) leaveCompact();
   view = next;
   if (next.phase === "ready") chosen = defaultChoice(next.suggestions);
   switch (next.phase) {
@@ -92,7 +90,7 @@ function render(next: PanelView) {
 // Sizes the window to its content, so a short message gets a small panel and
 // a long list scrolls inside the largest one.
 function fitWindow() {
-  if (compactView) {
+  if (compact.isOpen()) {
     fitCompact();
     return;
   }
@@ -269,201 +267,42 @@ void listen<PanelView>("panel", render);
 void invoke<PanelView>("panel_state").then(render);
 
 // The compact window over the badge (Rust "compact-view" event): the same
-// webview at the compact width shows one sentence at a time with Accept,
-// Dismiss and the arrows; Show more grows it into the full list with the
-// Checks, AI and Learning tabs. Both views use the shared suggestion UI.
-type CompactEntry = CardSuggestion & { id: string; token: number; tab?: string };
-
-type CompactViewModel = {
-  token: number;
-  items: CompactEntry[];
-  rows: CompactEntry[];
-  index: number;
-  total: number;
-  counts?: { checks: number; ai: number; learning: number };
-  failed?: string | null;
-  providerPauseUntil?: number | null;
-};
-
-function providerPauseNotice(until: number | null | undefined): Element | null {
-  return renderProviderPauseNotice(until, () => {
-    void invoke("open_settings_page", { page: "providers" }).catch(() => undefined);
-  });
-}
-
-let compactView: CompactViewModel | null = null;
-// The expanded full list keeps its tab and selected sentence across model
-// updates: a model answer re-renders in place instead of resetting to the
-// Checks tab and the first row.
-let compactTab = "checks";
-let compactExpanded = false;
-let compactSelectedId: string | null = null;
-let compactSelectedIndex = 0;
-
-function acceptFix(token: number) {
-  void invoke("card_accept", { token, replacement: null }).catch(() => undefined);
-}
-
-function dismissFix(token: number) {
-  void invoke("card_dismiss", { token }).catch(() => undefined);
-}
+// webview at the compact width shows the shared suggestion window, one
+// suggestion at a time with arrows and kind counters; Show more grows it into
+// the list. The full result panel above stays for the check shortcut.
+const compactHost = element("div");
+const compact = createCompactWindow({
+  host: compactHost,
+  send: (command, args) => invoke(command, args).catch(() => undefined),
+  fit: () => {
+    document.body.classList.add("compact-mode");
+    title.textContent = "gloss";
+    actions.replaceChildren();
+    if (compactHost.parentElement !== content) content.replaceChildren(compactHost);
+    fitCompact();
+  },
+  onClose: dismiss,
+  onSettings: () => void invoke("panel_action", { action: "openSettings" }).catch(() => undefined),
+});
 
 // Sizes the compact window to its content; Rust keeps the compact width and
 // places it again off the caret line.
 function fitCompact() {
-  if (!frame) return;
-  frame.classList.add("measure");
-  const height = Math.ceil(frame.getBoundingClientRect().height);
-  frame.classList.remove("measure");
+  const height = Math.ceil(compactHost.getBoundingClientRect().height);
   void invoke("compact_fit", { height }).catch(() => undefined);
 }
 
 function leaveCompact() {
-  compactView = null;
-  compactExpanded = false;
-  compactSelectedId = null;
-  compactSelectedIndex = 0;
+  compact.hide();
   document.body.classList.remove("compact-mode");
 }
 
-function renderCompactView(model: CompactViewModel, index = model.index) {
-  if (!model || !Array.isArray(model.items)) return;
-  const previousItems = compactView && Array.isArray(compactView.items) ? compactView.items : [];
-  const wasExpanded = compactExpanded && compactView !== null;
-  compactView = model;
-  document.body.classList.add("compact-mode");
-  title.textContent = "gloss";
-  actions.replaceChildren();
-  const items = Array.isArray(model.items) ? model.items : [];
-  // The same sentence stays selected at its new position; a removed one
-  // falls back to the nearest kept row.
-  const previousId =
-    compactSelectedId ?? (previousItems[index] && previousItems[index].id) ?? null;
-  const kept = compactIndexFor(items, previousId, index);
-  const find = (id: string) => items.find((item) => item.id === id);
-  const track = (id: string) => {
-    compactSelectedId = id;
-  };
-  if (wasExpanded) {
-    renderFullList(model, compactTab);
-    return;
-  }
-  const host = element("div");
-  renderCompact(
-    host,
-    { items, index: items.length ? kept : 0, emptyText: "No suggestions.", failedId: model.failed ?? undefined },
-    {
-      // The row carries no controls of its own: the sentence reads as text
-      // (the original while checking, the confirmed diff once ready) with
-      // its category and warnings intact. The single footer Accept and the
-      // outlined Dismiss below stay the only actions.
-      renderLine: (item, slot) => {
-        const found = find(item.id);
-        if (found) slot.append(renderCardLine(found, { explicitAccept: true, plainCheckingOriginal: true }));
-      },
-      onApply: (id) => {
-        const found = find(id);
-        if (found) acceptFix(found.token);
-      },
-      onDismiss: (id) => {
-        const found = find(id);
-        if (found) dismissFix(found.token);
-      },
-      onShowMore: () => {
-        compactExpanded = true;
-        renderFullList(model, compactTab);
-      },
-      onCopyFix: (id) => {
-        const found = find(id);
-        if (found) void invoke("card_copy_fix", { token: found.token }).catch(() => undefined);
-      },
-      outlinedDismiss: true,
-      // The arrows draw the next sentence in place; fit after each draw.
-      onPreview: (id) => {
-        track(id);
-        const found = find(id);
-        if (found) void invoke("compact_preview", { token: found.token }).catch(() => undefined);
-        queueMicrotask(fitCompact);
-      },
-    },
-  );
-  content.replaceChildren(host);
-  const notice = providerPauseNotice(model.providerPauseUntil);
-  if (notice) content.prepend(notice);
-  fitCompact();
-}
+void listen<MacCompactModel | string>("compact-view", (payload) => compact.show(payloadOf(payload)));
 
-function renderFullList(model: CompactViewModel, tab: string) {
-  compactTab = tab;
-  compactExpanded = true;
-  const rows = (Array.isArray(model.rows) ? model.rows : []).map((row) => ({ ...row, tab: row.tab ?? "checks" }));
-  const host = element("div", "list-host");
-  // Grammarly-style expansion: every row is selectable by click or keyboard;
-  // the selected row opens its diff with its own Accept and Dismiss while
-  // the rest stay readable excerpts. The selection survives model updates
-  // and row focus is kept where feasible.
-  const visible = rows.filter((row) => row.tab === tab);
-  const selected = listSelectedFor(visible, compactSelectedId, compactSelectedIndex);
-  compactSelectedId = selected;
-  if (selected !== null) compactSelectedIndex = visible.findIndex((row) => row.id === selected);
-  renderList(
-    host,
-    { rows, tab, counts: model.counts, emptyText: "No suggestions." },
-    {
-      onTab: (next) => {
-        if (compactView) renderFullList(compactView, next);
-        else renderFullList(model, next);
-      },
-      selectedId: selected,
-      onSelect: (id) => {
-        compactSelectedId = id;
-        const at = visible.findIndex((row) => row.id === id);
-        if (at >= 0) compactSelectedIndex = at;
-        const found = rows.find((item) => item.id === id);
-        if (found) void invoke("compact_preview", { token: found.token }).catch(() => undefined);
-        if (compactView) renderFullList(compactView, compactTab);
-        else renderFullList(model, tab);
-        content.querySelector<HTMLElement>(`[data-focus="select:${CSS.escape(id)}"]`)?.focus?.();
-      },
-      renderRow: (row, slot, selectedRow) => {
-        const found = rows.find((item) => item.id === row.id);
-        if (!found) return;
-        if (selectedRow === true) {
-          // The selected row keeps a category header as its control label;
-          // the expanded diff below is the only full body, so the source
-          // is never repeated.
-          const head = element("p", "sl-cat", "Correctness · Correct the sentence");
-          slot.append(head);
-          return;
-        }
-        slot.append(renderSentenceExcerpt(found));
-      },
-      renderExpanded: (row, slot) => {
-        const found = rows.find((item) => item.id === row.id);
-        if (found) {
-          const line = renderCardLine(found, {
-            apply: () => acceptFix(found.token),
-            dismiss: () => dismissFix(found.token),
-            explicitAccept: true,
-            plainCheckingOriginal: true,
-          });
-          // The row's selection control already names the category.
-          line.querySelector(".sl-cat")?.remove();
-          slot.append(line);
-        }
-      },
-    },
-  );
-  content.replaceChildren(host);
-  const notice = providerPauseNotice(model.providerPauseUntil);
-  if (notice) content.prepend(notice);
-  fitCompact();
-}
-
-void listen<CompactViewModel | string>("compact-view", (payload) => renderCompactView(payloadOf(payload)));
+void listen<CardResult>("card-result", (result) => compact.result(result));
 
 void listen<null>("compact-hide", () => {
-  if (!compactView) return;
+  if (!compact.isOpen()) return;
   leaveCompact();
   content.replaceChildren();
 });

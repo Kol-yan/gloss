@@ -54,11 +54,9 @@ it("renders the card page from the shared card renderer", () => {
   expect(html).toContain('id="card"');
   expect(html).toContain("/src/card.ts");
   const source = readFileSync("desktop/src/card.ts", "utf8");
-  expect(source).toContain("renderProviderPauseNotice");
-  expect(source).toContain("providerPauseUntil");
-  expect(source).toContain('page: "providers"');
-  expect(source).toContain("renderCardLine");
+  expect(source).toContain("renderMacCard");
   expect(source).toContain("card-view");
+  expect(readFileSync("desktop/src/card-view.ts", "utf8")).toContain("renderSuggestionCard");
   expect(source).toContain("Escape");
   expect(source).toContain("mouseenter");
 });
@@ -93,14 +91,15 @@ it("reads card and compact view models sent as JSON text", () => {
   }
 });
 
-it("draws the badge and card windows on a transparent page", () => {
+it("draws the badge, card and panel windows on a transparent page", () => {
   const css = readFileSync("desktop/src/styles.css", "utf8");
-  // The page root paints the paper colour everywhere else; these two
-  // windows must show nothing but the badge or the card.
-  expect(css).toMatch(/html:has\(body\.badge\),\s*html:has\(body\.card\)\s*\{\s*background: transparent !important;/);
-  expect(css).toMatch(/\.card-window \{[^}]*background: var\(--card\);/);
+  // The page root paints the paper colour everywhere else; these windows
+  // paint only their own rounded surface.
+  expect(css).toMatch(/html:has\(body\.badge\),\s*html:has\(body\.card\),\s*html:has\(body\.panel\)\s*\{\s*background: transparent !important;/);
   expect(readFileSync("desktop/card.html", "utf8")).toContain('<body class="card">');
   expect(readFileSync("desktop/badge.html", "utf8")).toContain('<body class="badge">');
+  const panel = windows().find((window) => window.label === "panel");
+  expect(panel?.transparent).toBe(true);
 });
 
 it("fits the card and compact windows to their content", () => {
@@ -111,24 +110,29 @@ it("fits the card and compact windows to their content", () => {
 });
 
 it("the compact window copies the fix and previews the sentence through Rust commands", () => {
-  const panel = readFileSync("desktop/src/panel.ts", "utf8");
-  expect(panel).toContain('invoke("card_copy_fix"');
-  expect(panel).toContain('invoke("compact_preview"');
-  expect(panel).toContain("failedId");
+  const source = readFileSync("desktop/src/compact-window.ts", "utf8");
+  expect(source).toContain('"card_copy_fix"');
+  expect(source).toContain('"compact_preview"');
+  expect(source).toContain("failedId");
 });
 
-it("renders the compact window from the compact-view event with the shared UI", () => {
+it("renders the compact window from the compact-view event with the shared window", () => {
   const panel = readFileSync("desktop/src/panel.ts", "utf8");
   expect(panel).toContain('"compact-view"');
-  expect(panel).toContain("renderCompact(");
-  expect(panel).toContain("renderList(");
-  expect(panel).toContain('invoke("card_accept"');
-  expect(panel).toContain('invoke("card_dismiss"');
+  expect(panel).toContain("createCompactWindow(");
+  const source = readFileSync("desktop/src/compact-window.ts", "utf8");
+  expect(source).toContain("renderSuggestionWindow(");
+  expect(source).toContain('"card_accept"');
+  expect(source).toContain('"card_dismiss"');
   expect(panel).not.toContain("DEBUG HOOK");
 });
 
-it("sends the compact sentence counts to the full list", () => {
-  const panel = readFileSync("desktop/src/panel.ts", "utf8");
-  expect(panel).toContain("counts?: { checks: number; ai: number; learning: number }");
-  expect(panel).toContain("{ rows, tab, counts: model.counts, emptyText: \"No suggestions.\" }");
+it("the Mac card and compact window show the provider pause notice with a Settings link", () => {
+  for (const file of ["desktop/src/card-view.ts", "desktop/src/compact-window.ts"]) {
+    const source = readFileSync(file, "utf8");
+    expect(source).toContain("renderProviderPauseNotice");
+    expect(source).toContain("providerPauseUntil");
+    expect(source).toContain('page: "providers"');
+  }
+  expect(readFileSync("desktop/src/suggestion-ui.css", "utf8")).toContain(".sl-pause-notice");
 });

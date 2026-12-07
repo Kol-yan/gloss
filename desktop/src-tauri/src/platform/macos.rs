@@ -1219,7 +1219,7 @@ unsafe fn copy_attribute(element: &AXUIElement, name: &'static str) -> Option<CF
 pub(crate) mod text_geometry {
     use std::path::Path;
 
-    use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+    use objc2_app_kit::NSRunningApplication;
     use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
     use objc2_core_foundation::{CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{CGDisplayBounds, CGGetActiveDisplayList, CGMainDisplayID};

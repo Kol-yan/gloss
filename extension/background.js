@@ -309,6 +309,7 @@ async function respond(message, sender) {
     else if (message.target === "settings") await openSettings();
     else if (message.target === "app") await openApp("/");
     else if (message.target === "sign-in") await openApp("/onboarding");
+    else if (message.target === "words") await openApp("/words");
     return { ok: true };
   }
   if (TEST_RUNTIME && message?.type === "test-add-selection") {

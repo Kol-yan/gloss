@@ -150,22 +150,6 @@ describe("explicit actions on every desktop surface", () => {
   });
 });
 
-describe("neutral disabled Accept styling lives in desktop CSS", () => {
-  it("defines a hover-invariant gray disabled Accept with opacity 1", () => {
-    const css = readFileSync("desktop/src/suggestions.css", "utf8");
-    expect(css).toMatch(/\.caccept:disabled/);
-    expect(css).toMatch(/\.caccept:disabled:hover/);
-    expect(css).toMatch(/\.sl-accept:disabled/);
-    expect(css).toContain("opacity: 1");
-  });
-
-  it("caps window height with scroll so actions stay reachable", () => {
-    const css = readFileSync("desktop/src/suggestions.css", "utf8");
-    expect(css).toMatch(/\.card-window\s*\{[^}]*max-height:\s*320px/);
-    expect(css).toMatch(/\.compact\s*\{[^}]*max-height:\s*560px/);
-  });
-});
-
 describe("collapsed excerpts and the selected row", () => {
   it("falls back to the nearest kept visible row after a dismiss", () => {
     const rows = [{ id: "a", tab: "checks" }, { id: "b", tab: "checks" }, { id: "c", tab: "checks" }];

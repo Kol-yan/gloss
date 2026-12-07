@@ -50,6 +50,7 @@
         "visible": false,
         "focus": false,
         "decorations": false,
+        "transparent": true,
         "resizable": true,
         "minWidth": 360,
         "minHeight": 150,

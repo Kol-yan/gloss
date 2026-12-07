@@ -21,6 +21,7 @@ import {
   tabCounts,
 } from "@/shared/suggestions/view-model";
 import { BADGE_CSS } from "@/shared/suggestions/ui/badge";
+import { SUGGESTION_UI_CSS } from "@/shared/suggestions/ui/styles";
 import { readFileSync } from "node:fs";
 
 // Minimal DOM shim: elements with children, text, classes and listeners.
@@ -337,28 +338,28 @@ describe("shared suggestions ui", () => {
     expect(CARD_CSS).toContain(".sl-fix");
     expect(COMPACT_CSS).toContain(".cnav");
     expect(LIST_CSS).toContain(".tabs");
-    // The extension line style and the shared card CSS describe the same classes.
-    const uiSource = readFileSync("extension/content/ui.js", "utf8");
     for (const marker of [".sl-fix", ".sl-why", ".sl-cat", ".sl-sentfix", ".sl-dismiss-text", ".sl-seemore"]) {
-      expect(uiSource).toContain(marker);
       expect(CARD_CSS).toContain(marker);
     }
+    // The extension keeps no copy of the card, window or badge styles: its
+    // shadow roots load the one shared suggestion stylesheet.
+    for (const file of ["extension/content/ui.js", "extension/content/panel.js"]) {
+      const source = readFileSync(file, "utf8");
+      expect(source).toContain("SUGGESTION_UI_CSS");
+      for (const copied of [".sl-fix", ".sl-cat", ".caccept", ".cnav", ".ccount", "#fffdf9; border: 2px solid"]) {
+        expect(source).not.toContain(copied);
+      }
+    }
     // The desktop links the same styles as a file (CSP forbids style tags).
-    const desktopCss = readFileSync("desktop/src/suggestions.css", "utf8");
-    for (const marker of [".sl-fix", ".compact .cnav", ".tabs"]) expect(desktopCss).toContain(marker);
-    const panelHtml = readFileSync("desktop/panel.html", "utf8");
-    expect(panelHtml).toContain("suggestions.css");
+    for (const page of ["panel", "card", "badge"]) {
+      expect(readFileSync(`desktop/${page}.html`, "utf8")).toContain("suggestion-ui.css");
+    }
   });
 
-  it("keeps the desktop stylesheet in step with every shared CSS rule", () => {
-    // The desktop cannot inject the shared CSS strings (CSP), so it links a
-    // copy; a rule missing there falls back to the desktop button style.
-    const desktopCss = readFileSync("desktop/src/suggestions.css", "utf8");
-    const missing = [CARD_CSS, COMPACT_CSS, LIST_CSS]
-      .join("\n")
-      .split("\n")
-      .filter((line) => line.trim() && !desktopCss.includes(line));
-    expect(missing).toEqual([]);
+  it("keeps the desktop stylesheet equal to the shared suggestion stylesheet", () => {
+    // The desktop cannot inject the shared CSS string (CSP), so it links a
+    // generated file; regenerate it with desktop/scripts/sync-suggestion-css.mjs.
+    expect(readFileSync("desktop/src/suggestion-ui.css", "utf8")).toBe(`${SUGGESTION_UI_CSS}\n`);
   });
 
   it("keeps the local sentence row with a quiet Checking state while the model answers", () => {

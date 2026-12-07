@@ -111,9 +111,16 @@ describe("extension store package", () => {
   it("embeds the approved panel mark instead of loading a page resource", () => {
     const path = brandMarkSource.match(/<path d="([^"]+)"/)?.[1];
     if (!path) throw new Error("Brand mark SVG has no path");
+    // The badge and window logo come from the shared icon set, built with DOM
+    // calls from the same path, so no page resource is ever loaded for them.
+    const badgeSource = readFileSync("src/shared/suggestions/ui/badge.ts", "utf8");
+    const joined = [...badgeSource.matchAll(/"([^"]*)"/gu)].map((match) => match[1]).join("");
+    expect(joined).toContain(path);
+    const iconSource = readFileSync("src/shared/suggestions/ui/icons.ts", "utf8");
+    expect(iconSource).toContain("BADGE_BRAND_MARK_PATH");
+    expect(iconSource).toContain('createElementNS(SVG_NS, "svg")');
     const panelSource = readFileSync("extension/content/panel.js", "utf8");
-    expect(panelSource).toContain(JSON.stringify(path));
-    expect(panelSource).toContain('document.createElementNS(SVG_NAMESPACE, "svg")');
+    expect(panelSource).toContain("renderBadgeFace");
     expect(panelSource).not.toContain('chrome.runtime.getURL("icons/brand-mark.svg")');
   });
 

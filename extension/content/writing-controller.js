@@ -33,7 +33,8 @@
   const MAX_LEARNING_SUGGESTIONS = 2;
   // How much text on each side of a finding Fix all re-checks before it applies the finding.
   const FIX_ALL_FRAGMENT_CHARS = 200;
-  // How long the panel offers one Undo for a whole "Fix all".
+  // How long the window offers one Undo after an Accept, a Dismiss or a whole
+  // "Fix all".
   const FIX_ALL_UNDO_MS = 10_000;
   const fields = new Map();
   const managedTimers = new Map();
@@ -367,6 +368,7 @@
       applying: false,
       fixingAll: false,
       fixAllUndo: null,
+      dismissUndo: null,
       marks: [],
       activeTab: "checks",
       removed: false,
@@ -410,6 +412,7 @@
     ui.setOwnUseMarks?.(state, []);
     if (applyCard?.state === state) closeCard();
     clearFixAllUndo(state);
+    clearDismissUndo(state);
     for (const timer of state.ownUseMarkTimers.values()) clearManagedTimeout(timer);
     state.ownUseMarkTimers.clear();
     state.ownUseMarks.clear();
@@ -1377,7 +1380,7 @@
       .filter((suggestion) => G.tabForSuggestion(suggestion) === tab
         && state.text.slice(suggestion.start, suggestion.end) === suggestion.original)
       .sort((left, right) => left.start - right.start || left.end - right.end);
-    if (!dismissedSuggestions.length) state.showDismissed = false;
+    if (!dismissedSuggestions.length && !state.dismissedSuggestions.size) state.showDismissed = false;
     const failedFlag = tab === "ai" ? flags.find((flag) => flag.failed) : null;
     const setup = tab === "ai" && state.personalStatus === "ready" && state.aiSetup === "needed" ? SETUP_PROMPT : null;
     let status = "";
@@ -1434,15 +1437,30 @@
         ? "AI flags appear only for sentences changed by typing in this session."
         : "Type a word or phrase in this field to find matches from My words.";
     if (state.fixAllUndo && state.fixAllUndo.texts.at(-1) !== state.text) clearFixAllUndo(state);
+    if (state.dismissUndo && state.dismissUndo.text !== state.text) clearDismissUndo(state);
     state.compactItems = buildCompactItems(state);
+    const dismissedAll = [...state.dismissedSuggestions.values()]
+      .map((entry) => entry.suggestion)
+      .filter((suggestion) => state.text.slice(suggestion.start, suggestion.end) === suggestion.original)
+      .sort((left, right) => left.start - right.start || left.end - right.end);
+    const lastAction = state.fixAllUndo ? { kind: "fixed", count: state.fixAllUndo.count }
+      : state.dismissUndo ? { kind: "dismissed", count: state.dismissUndo.count } : null;
+    const checksNotice = state.localStatus === "unavailable" ? "Device-local checks are unavailable right now." : "";
     panel.render({
       tab,
       counts,
       compactItems: state.compactItems,
       suggestions,
       dismissedSuggestions,
+      dismissedAll,
       showDismissed: state.showDismissed,
-      scanning: state.localStatus === "pending" || state.detector.getStatus() === "scanning",
+      // Local checks, the sentence detector or a sentence check still running:
+      // the badge shows its checking ring and nothing claims "All good".
+      scanning: state.localStatus === "pending" || state.detector.getStatus() === "scanning"
+        || flags.some((flag) => flag.busy),
+      flagCount: flags.length,
+      lastAction,
+      checksNotice,
       flags: tab === "ai" && !retryFlag ? flags : [],
       todayWords: todayFor(identity)?.words ?? [],
       todayStatus: todayFor(identity) ? "ready" : "unavailable",
@@ -1501,20 +1519,17 @@
       onApply: (id, replacement) => {
         if (state.fixingAll) return;
         const item = compactItemById(state, id);
-        if (item?.group) {
-          void applySentenceGroup(state, item.suggestion);
-          return;
-        }
-        void applySuggestion(state, id, replacement);
+        void acceptDecision(state, item?.group ? item.suggestion : id, replacement);
       },
       onDismiss: (id) => {
         const item = compactItemById(state, id);
-        if (item?.group) {
-          dismissSentenceGroup(state, item.suggestion);
-          return;
-        }
-        dismissSuggestion(state, id);
+        dismissDecision(state, item?.group ? item.suggestion.memberIds : [id]);
       },
+      onUndo: () => {
+        if (state.fixAllUndo) void undoFixAll(state);
+        else undoDismiss(state);
+      },
+      onOpenWords: () => void sender({ type: "open", target: "words" }),
       onCompactPreview: (id) => previewCompactItem(state, id),
       onAddToDictionary: (id) => void addToDictionary(state, id),
       onFixAll: (ids) => void fixAll(state, ids),
@@ -1529,13 +1544,28 @@
     });
   }
 
+  // Sentences whose AI check is running right now: a dashed grey underline
+  // and a card that says the sentence is being checked.
+  function checkingSentences(state) {
+    if (!identity) return [];
+    return flagsFor(state)
+      .filter((flag) => state.analysisStatus.get(analysisKey(flag)) === "pending"
+        && Number.isInteger(flag.start) && state.text.slice(flag.start, flag.end) === flag.text)
+      .map((flag) => ({ id: `checking:${flag.id}`, checking: true, start: flag.start, end: flag.end, original: flag.text }));
+  }
+
+  // Underlines by kind: corrections, AI suggestions, words to learn, and the
+  // sentences still being checked.
   function measureState(state) {
     if (!fieldStillValid(state)) return [];
     const marks = [];
     for (const suggestion of state.doc.suggestions) {
-      if (suggestion.origin === "learning") continue;
       const rects = Geometry.measure(state.field, state.snapshot, suggestion);
-      if (rects?.length) marks.push({ suggestion, rects });
+      if (rects?.length) marks.push({ suggestion, rects, kind: G.suggestionKind(suggestion) });
+    }
+    for (const sentence of checkingSentences(state)) {
+      const rects = Geometry.measure(state.field, state.snapshot, sentence);
+      if (rects?.length) marks.push({ suggestion: sentence, rects, kind: "waiting" });
     }
     return marks;
   }
@@ -1553,7 +1583,7 @@
         continue;
       }
       state.marks = enabled ? measureState(state) : [];
-      ui.setLines(state, state.marks.flatMap((mark) => mark.rects.map((rect) => ({ rect, category: mark.suggestion.category }))));
+      ui.setLines(state, state.marks.flatMap((mark) => mark.rects.map((rect) => ({ rect, kind: mark.kind }))));
       ui.setOwnUseMarks?.(state, enabled ? measureOwnUseMarks(state) : []);
     }
     if (applyCard && !applyCard.state.marks.some((mark) => applyCard.suggestion.sentenceGroup
@@ -1584,15 +1614,17 @@
 
   // One AI sentence suggestion for all error hunks in the same sentence.
   // Falls back to the word-level suggestion when the sentence holds no
-  // other AI hunks. Local and Learning findings are never grouped.
+  // other AI hunks. Local and Learning findings are never grouped, and
+  // neither are AI wording suggestions: they stay their own AI items, so the
+  // window counts them under the AI sparkle rather than as corrections.
   function sentenceGroupFor(state, suggestion) {
     if (!suggestion || suggestion.source !== "ai" || suggestion.origin === "learning"
-      || suggestion.category === "expression" || typeof G.groupSentenceHunks !== "function") return null;
+      || suggestion.category !== "error" || typeof G.groupSentenceHunks !== "function") return null;
     const sentences = typeof G.splitSentences === "function" ? G.splitSentences(state.text) : [];
     const sentence = sentences.find((item) => item.start <= suggestion.start && suggestion.end <= item.end);
     if (!sentence) return null;
     const hunks = state.doc.suggestions.filter((item) => item.source === "ai"
-      && item.origin !== "learning" && item.category !== "expression"
+      && item.origin !== "learning" && item.category === "error"
       && typeof item.replacement === "string"
       && item.start >= sentence.start && item.end <= sentence.end);
     if (hunks.length < 1) return null;
@@ -1679,8 +1711,83 @@
     return true;
   }
 
-  function dismissSentenceGroup(state, grouped) {
-    for (const id of grouped.memberIds) dismissSuggestion(state, id);
+  // Where the new words of a fix stand in the text after it, for the short
+  // green flash: the inserted parts of a sentence fix, or the changed span.
+  function fixedRanges(before, after, grouped) {
+    if (grouped?.sentenceGroup && Array.isArray(grouped.sentenceParts) && Number.isInteger(grouped.sentenceStart)) {
+      const ranges = [];
+      let at = grouped.sentenceStart;
+      for (const part of grouped.sentenceParts) {
+        if (part.kind === "removed") continue;
+        const length = String(part.text ?? "").length;
+        if (part.kind === "inserted" && part.text.trim()) ranges.push({ start: at, end: at + length });
+        at += length;
+      }
+      if (ranges.length) return ranges;
+    }
+    const change = diff(before, after);
+    return change && change.newEnd > change.start ? [{ start: change.start, end: change.newEnd }] : [];
+  }
+
+  // One Accept from the card or the window: the fix goes through the same
+  // write path as before; then the window offers one Undo for it and the new
+  // words flash once in the field.
+  async function acceptDecision(state, target, replacement) {
+    if (!fieldStillValid(state) || state.applying || state.fixingAll) return false;
+    const before = state.text;
+    const grouped = typeof target === "object" && target?.sentenceGroup ? target : null;
+    const view = grouped ?? state.doc.suggestions.find((item) => item.id === target);
+    // Fail closed: a view already marked as checking is refused, and the
+    // checking state is worked out again from the current text, so a stale
+    // card or a click that began before the check started cannot write.
+    if (view?.checking === true || aiFixChecking(state, view)) return false;
+    const ok = grouped ? await applySentenceGroup(state, grouped) : await applySuggestion(state, target, replacement);
+    if (ok !== true || !fieldStillValid(state) || state.text === before) return false;
+    clearDismissUndo(state);
+    rememberFixUndo(state, [before, state.text], 1);
+    try {
+      const rects = fixedRanges(before, state.text, grouped)
+        .flatMap((range) => Geometry.measure(state.field, state.snapshot, range) ?? []);
+      ui.flashRanges?.(rects);
+    } catch { /* The flash is decoration only. */ }
+    requestRender();
+    return true;
+  }
+
+  // One Dismiss from the card or the window (all hunks of a sentence fix at
+  // once); the window then offers one Undo that restores them.
+  function dismissDecision(state, ids) {
+    if (!fieldStillValid(state) || !Array.isArray(ids)) return;
+    const present = ids.filter((id) => state.doc.suggestions.some((item) => item.id === id));
+    if (!present.length) return;
+    for (const id of present) dismissSuggestion(state, id);
+    clearFixAllUndo(state);
+    clearDismissUndo(state);
+    const undo = { ids: present, text: state.text, count: 1, timer: 0 };
+    undo.timer = scheduleManaged(() => {
+      if (state.dismissUndo !== undo) return;
+      state.dismissUndo = null;
+      requestRender();
+    }, FIX_ALL_UNDO_MS);
+    state.dismissUndo = undo;
+    requestRender();
+  }
+
+  function clearDismissUndo(state) {
+    if (!state?.dismissUndo) return;
+    clearManagedTimeout(state.dismissUndo.timer);
+    state.dismissUndo = null;
+  }
+
+  function undoDismiss(state) {
+    const undo = state?.dismissUndo;
+    clearDismissUndo(state);
+    if (!undo || !fieldStillValid(state) || state.text !== undo.text) {
+      requestRender();
+      return;
+    }
+    for (const id of undo.ids) restoreDismissedSuggestion(state, id);
+    requestRender();
   }
 
   // One compact-window row per sentence: AI error hunks of the same sentence
@@ -1696,12 +1803,46 @@
       if (grouped) {
         if (seen.has(grouped.id)) continue;
         seen.add(grouped.id);
-        items.push({ id: grouped.id, tab: G.tabForSuggestion(suggestion), group: true, suggestion: grouped });
+        items.push({ id: grouped.id, tab: G.tabForSuggestion(suggestion), group: true, suggestion: markChecking(state, grouped) });
       } else {
-        items.push({ id: suggestion.id, tab: G.tabForSuggestion(suggestion), group: false, suggestion });
+        items.push({
+          id: suggestion.id, tab: G.tabForSuggestion(suggestion), group: false,
+          suggestion: markChecking(state, withSentenceContext(state, suggestion)),
+        });
       }
     }
     return items;
+  }
+
+  // An AI fix in a sentence whose AI check is running again (the sentence
+  // changed elsewhere) is not confirmed yet: it shows, but neither the card
+  // nor the window lets it be accepted until the answer arrives.
+  function aiFixChecking(state, view) {
+    if (!view || view.source !== "ai" || view.origin === "learning") return false;
+    const start = view.sentenceGroup ? view.sentenceStart : view.start;
+    const end = view.sentenceGroup ? view.sentenceEnd : view.end;
+    if (!Number.isInteger(start) || !Number.isInteger(end)) return false;
+    return checkingSentences(state).some((sentence) => sentence.start < end && start < sentence.end);
+  }
+
+  function markChecking(state, view) {
+    return aiFixChecking(state, view) ? { ...view, checking: true } : view;
+  }
+
+  // An AI wording suggestion is shown inside its sentence, like a sentence
+  // fix: the words around it stay plain. Only the view gets the context;
+  // Accept still writes the suggestion's own span.
+  function withSentenceContext(state, suggestion) {
+    if (!suggestion || suggestion.sentenceGroup || G.suggestionKind?.(suggestion) !== "ai"
+      || typeof G.splitSentences !== "function") return suggestion;
+    const sentence = G.splitSentences(state.text)
+      .find((item) => item.start <= suggestion.start && suggestion.end <= item.end);
+    if (!sentence || state.text.slice(suggestion.start, suggestion.end) !== suggestion.original) return suggestion;
+    return {
+      ...suggestion,
+      contextBefore: state.text.slice(sentence.start, suggestion.start),
+      contextAfter: state.text.slice(suggestion.end, sentence.end),
+    };
   }
 
   function compactItemById(state, id) {
@@ -1723,37 +1864,25 @@
     const range = item.group && target.sentenceStart !== undefined
       ? { start: target.sentenceStart, end: target.sentenceEnd }
       : { start: target.start, end: target.end };
-    ui.showSentenceHighlight?.(Geometry.measure(state.field, state.snapshot, range)?.[0] ?? null);
+    ui.showSentenceHighlight?.(Geometry.measure(state.field, state.snapshot, range) ?? null);
   }
 
   function openCard(state, suggestion, rect, { focus = false } = {}) {
-    if (!fieldStillValid(state) || suggestion.origin === "learning") return;
-    const grouped = sentenceGroupFor(state, suggestion) ?? suggestion;
+    if (!fieldStillValid(state)) return;
+    const grouped = suggestion.checking === true || suggestion.origin === "learning"
+      ? suggestion : markChecking(state, sentenceGroupFor(state, suggestion) ?? withSentenceContext(state, suggestion));
     const cardId = grouped.sentenceGroup ? grouped.id : suggestion.id;
     if (applyCard?.suggestion.id === cardId && applyCard.state === state) {
       if (focus) ui.focusCard?.();
       return;
     }
     applyCard = { state, suggestion: grouped };
-    const sentenceRect = grouped.sentenceGroup && grouped.sentenceStart !== undefined
-      ? Geometry.measure(state.field, state.snapshot, { start: grouped.sentenceStart, end: grouped.sentenceEnd })?.[0] ?? null
+    // Only a sentence with a fix is tinted; a sentence still being checked
+    // keeps its dashed line and no tint, as nothing is wrong with it yet.
+    const sentenceRects = grouped.sentenceGroup && grouped.sentenceStart !== undefined
+      ? Geometry.measure(state.field, state.snapshot, { start: grouped.sentenceStart, end: grouped.sentenceEnd }) ?? null
       : null;
-    ui.showSentenceHighlight?.(sentenceRect);
-    ui.showCard(rect, grouped, {
-      apply: (replacement) => {
-        if (state.fixingAll) return;
-        if (grouped.sentenceGroup) void applySentenceGroup(state, grouped);
-        else void applySuggestion(state, suggestion.id, replacement);
-      },
-      addToDictionary: () => void addToDictionary(state, suggestion.id),
-      dismiss: grouped.sentenceGroup ? () => dismissSentenceGroup(state, grouped) : () => dismissSuggestion(state, suggestion.id),
-      seeMore: grouped.sentenceGroup ? () => {
-        const tab = G.tabForSuggestion(suggestion);
-        state.activeTab = tab;
-        closeCard({ restoreFocus: false });
-        updatePanel(state);
-        panel.showCompact?.(grouped.id);
-      } : undefined,
+    const common = {
       hover: () => undefined,
       close: (options) => closeCard(options),
       // A card closed from the keyboard hands focus back to its field.
@@ -1761,7 +1890,41 @@
         if (!fieldStillValid(state)) return;
         try { state.element.focus({ preventScroll: true }); } catch { /* The page may refuse focus. */ }
       },
-    }, { focus, avoid: () => panel.widgetBounds?.() });
+    };
+    let handlers;
+    if (suggestion.checking === true) {
+      // The model answer for this sentence is on its way: nothing to accept.
+      handlers = common;
+    } else if (grouped.origin === "learning") {
+      // A word to learn is never written in from here.
+      const word = suggestion.replacement || suggestion.original;
+      handlers = {
+        ...common,
+        dismiss: () => dismissDecision(state, [suggestion.id]),
+        openWords: () => void sender({ type: "open", target: "words" }),
+        listen: (button) => panel.pronounce?.(word, button),
+        listenAvailable: panel.canPronounce?.(word) === true,
+      };
+    } else {
+      handlers = {
+        ...common,
+        apply: (replacement) => {
+          if (state.fixingAll) return;
+          void acceptDecision(state, grouped.sentenceGroup ? grouped : suggestion.id, replacement);
+        },
+        addToDictionary: () => void addToDictionary(state, suggestion.id),
+        dismiss: () => dismissDecision(state, grouped.sentenceGroup ? grouped.memberIds : [suggestion.id]),
+        seeMore: () => {
+          closeCard({ restoreFocus: false });
+          updatePanel(state);
+          panel.showCompact?.(cardId);
+        },
+      };
+    }
+    ui.showCard(rect, grouped, handlers, { focus, avoid: () => panel.widgetBounds?.() });
+    // After the card: opening a card first closes the previous one together
+    // with its sentence highlight.
+    ui.showSentenceHighlight?.(sentenceRects);
   }
 
   // Alt+Enter in a field opens the card for the finding at the caret and moves
@@ -1992,6 +2155,19 @@
     state.fixAllUndo = null;
   }
 
+  // One Undo for the last Accept or Fix all: `texts` are the field texts
+  // before and after each fix, oldest first.
+  function rememberFixUndo(state, texts, count) {
+    clearFixAllUndo(state);
+    const batch = { texts, count, timer: 0 };
+    batch.timer = scheduleManaged(() => {
+      if (state.fixAllUndo !== batch) return;
+      state.fixAllUndo = null;
+      requestRender();
+    }, FIX_ALL_UNDO_MS);
+    state.fixAllUndo = batch;
+  }
+
   // Applies the first suggestion of every listed device-local finding, right to
   // left so the findings still to come keep their offsets. Each fix takes the
   // same path as a single Apply, so the field's own undo takes them back one by
@@ -2080,13 +2256,8 @@
       state.fixingAll = false;
     }
     if (chained && texts.length > 1 && fieldStillValid(state) && state.text === texts.at(-1)) {
-      const batch = { texts, count: texts.length - 1, timer: 0 };
-      batch.timer = scheduleManaged(() => {
-        if (state.fixAllUndo !== batch) return;
-        state.fixAllUndo = null;
-        requestRender();
-      }, FIX_ALL_UNDO_MS);
-      state.fixAllUndo = batch;
+      clearDismissUndo(state);
+      rememberFixUndo(state, texts, texts.length - 1);
     }
     requestRender();
   }
