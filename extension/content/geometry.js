@@ -69,6 +69,21 @@
   function measureField(field, snapshot, range, area) {
     const element = field.element;
     if (element.value !== snapshot.rawText) return [];
+    if (field.kind === "input") {
+      // Clip to the true native paint viewport (content box): input glyphs
+      // disappear under the padding edge when scrolled. contentLeft/contentTop
+      // stay the mirror coordinate origin. Derive from the preserved origin
+      // and intersect with the existing clip: visibleBox may already have
+      // narrowed area to an ancestor or the viewport, which must not be
+      // inset a second time.
+      const padL = parseFloat(area.style.paddingLeft) * area.scaleX;
+      const padR = parseFloat(area.style.paddingRight) * area.scaleX;
+      area = {
+        ...area,
+        left: Math.max(area.left, area.contentLeft + padL),
+        right: Math.min(area.right, area.contentLeft + element.clientWidth * area.scaleX - padR),
+      };
+    }
     const mirror = globalThis.glossUi.mirrorElement();
     for (const name of COPIED_STYLES) mirror.style[name] = area.style[name];
     mirror.style.boxSizing = "content-box";
@@ -97,7 +112,9 @@
         height: rect.height * area.scaleY,
       }, area);
       const shown = fieldRect && clip(fieldRect, viewport);
-      if (shown) result.push(shown);
+      // A fully hidden positive range yields no line: no 6px phantom at the
+      // clip edge. Collapsed insertion markers keep their marker path.
+      if (shown && (shown.width > 0 || range.end === range.start)) result.push(shown);
     }
     mirror.replaceChildren();
     return result;

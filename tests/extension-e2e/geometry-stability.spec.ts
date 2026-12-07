@@ -240,9 +240,13 @@ async function oracleWordRects(
 
     function clip(rect: DOMRect, field: Element): Rect | null {
       const box = field.getBoundingClientRect();
-      const left = Math.max(rect.left, box.left + field.clientLeft, 0);
+      const style = getComputedStyle(field);
+      // Native input text paints inside the content box, not the padding box.
+      const padL = field instanceof HTMLInputElement ? Number.parseFloat(style.paddingLeft) : 0;
+      const padR = field instanceof HTMLInputElement ? Number.parseFloat(style.paddingRight) : 0;
+      const left = Math.max(rect.left, box.left + field.clientLeft + padL, 0);
       const top = Math.max(rect.top, box.top + field.clientTop, 0);
-      const right = Math.min(rect.right, box.left + field.clientLeft + field.clientWidth, window.innerWidth);
+      const right = Math.min(rect.right, box.left + field.clientLeft + field.clientWidth - padR, window.innerWidth);
       const bottom = Math.min(rect.bottom, box.top + field.clientTop + field.clientHeight, window.innerHeight);
       if (right <= left || bottom <= top) return null;
       return { x: left, y: top, width: right - left, height: bottom - top };
@@ -358,9 +362,13 @@ async function oracleAllWordRects(target: Page | Frame, selector: string): Promi
         }
       }
       const box = field.getBoundingClientRect();
-      left = Math.max(left, box.left + field.clientLeft);
+      const fieldStyle = getComputedStyle(field);
+      // Native input text paints inside the content box, not the padding box.
+      const padL = field instanceof HTMLInputElement ? Number.parseFloat(fieldStyle.paddingLeft) : 0;
+      const padR = field instanceof HTMLInputElement ? Number.parseFloat(fieldStyle.paddingRight) : 0;
+      left = Math.max(left, box.left + field.clientLeft + padL);
       top = Math.max(top, box.top + field.clientTop);
-      right = Math.min(right, box.left + field.clientLeft + field.clientWidth);
+      right = Math.min(right, box.left + field.clientLeft + field.clientWidth - padR);
       bottom = Math.min(bottom, box.top + field.clientTop + field.clientHeight);
       return right > left && bottom > top
         ? { x: left, y: top, width: right - left, height: bottom - top }

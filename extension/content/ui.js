@@ -515,7 +515,10 @@
           : mark.kind === "waiting" ? "gs-line is-waiting" : "gs-line";
       line.style.left = `${mark.rect.left}px`;
       line.style.top = `${mark.rect.bottom - 2}px`;
-      line.style.width = `${Math.max(6, mark.rect.width)}px`;
+      // Exact positive widths: a clipped fragment must not re-expand into
+      // blank padding. The 6px minimum is only for true collapsed (zero-width)
+      // insertion markers.
+      line.style.width = `${mark.rect.width > 0 ? mark.rect.width : 6}px`;
       if (!line.isConnected) root().append(line);
       next.push(line);
     });
