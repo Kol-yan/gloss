@@ -2163,6 +2163,12 @@ mod tests {
             "electron_group" => {
                 include_str!("../../tests/fixtures/accessibility/electron_delayed_group.json")
             }
+            "claude_b_2000" => {
+                include_str!("../../tests/fixtures/accessibility/claude_axgroup_textarea_b_2000.json")
+            }
+            "claude_b_nogeom" => {
+                include_str!("../../tests/fixtures/accessibility/claude_axgroup_textarea_b_nogeom.json")
+            }
             "unusual_unknown" => {
                 include_str!("../../tests/fixtures/accessibility/unusual_unknown_editable.json")
             }
@@ -2476,6 +2482,115 @@ mod tests {
         let no_element = focus.find("return Focus::Nothing").expect("missing element denies first");
         let first_read = focus.find("live_meta").expect("metadata comes later");
         assert!(no_element < first_read, "an empty focused element denies before any read");
+    }
+
+    #[test]
+    fn claude_wrapper_falls_back_to_textarea_and_probe_stays_badge_only() {
+        use crate::auto_check::probe::{self, Asked, Reading};
+        use crate::auto_check::underlines::Rect;
+        use text_geometry::read_focus_from_checked;
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum Verdict {
+            Nothing,
+            Field(String),
+        }
+        let is_unreadable = |verdict: &Verdict| matches!(verdict, Verdict::Nothing);
+        for (name, expect_reason) in [
+            ("claude_b_2000", "reason=word-bounds-missing attribute=AXBoundsForRange mode=badge-only"),
+            ("claude_b_nogeom", "reason=word-bounds-missing attribute=AXBoundsForRange mode=badge-only"),
+        ] {
+            let text = match name {
+                "claude_b_2000" => include_str!("../../tests/fixtures/accessibility/claude_axgroup_textarea_b_2000.json"),
+                _ => include_str!("../../tests/fixtures/accessibility/claude_axgroup_textarea_b_nogeom.json"),
+            };
+            let value: serde_json::Value = serde_json::from_str(text).expect("fixture parses");
+            let tree = fixture_node(&value);
+            assert_eq!(tree.meta.role, "AXGroup", "{name}: wrapper root");
+            assert!(!node_is_terminal(&tree.meta), "{name}: non-editable group falls back per policy");
+            let child = tree.children.iter().find(|kid| kid.meta.role == "AXTextArea").expect("textarea child");
+            assert!(child.meta.editable, "{name}: textarea child is editable");
+            let reads = std::cell::Cell::new(0usize);
+            let fallbacks = std::cell::Cell::new(0usize);
+            let verdict = read_focus_from_checked(
+                &tree.meta,
+                "wrapper",
+                Verdict::Nothing,
+                |node: &str| {
+                    reads.set(reads.get() + 1);
+                    match node {
+                        "wrapper" => Verdict::Nothing,
+                        _ => Verdict::Field(node.to_owned()),
+                    }
+                },
+                |node: &str| {
+                    fallbacks.set(fallbacks.get() + 1);
+                    match node {
+                        "wrapper" => Some("textarea"),
+                        _ => None,
+                    }
+                },
+                is_unreadable,
+            );
+            assert_eq!(verdict, Verdict::Field("textarea".to_owned()), "{name}: wrapper falls back to the textarea");
+            assert_eq!((reads.get(), fallbacks.get()), (1, 1), "{name}: wrapper unreadable, one fallback child read");
+            let reading_value = value.get("reading").expect("fixture carries probe reading");
+            let rect_of = |key: &str| {
+                let obj = reading_value.get(key)?;
+                if obj.is_null() {
+                    return None;
+                }
+                Some(Rect {
+                    x: obj.get("x").and_then(|x| x.as_f64()).unwrap_or_default(),
+                    y: obj.get("y").and_then(|y| y.as_f64()).unwrap_or_default(),
+                    width: obj.get("width").and_then(|w| w.as_f64()).unwrap_or_default(),
+                    height: obj.get("height").and_then(|h| h.as_f64()).unwrap_or_default(),
+                })
+            };
+            let visible = rect_of("visible").expect("visible rect parses");
+            let caret = match rect_of("caret") {
+                Some(rect) => Asked::Got(rect),
+                None => Asked::Missing,
+            };
+            let word = match rect_of("word") {
+                Some(rect) => Asked::Got(rect),
+                None => Asked::Missing,
+            };
+            let screens: Vec<Rect> = reading_value
+                .get("screens")
+                .and_then(|screens| screens.as_array())
+                .map(|screens| {
+                    screens
+                        .iter()
+                        .map(|screen| Rect {
+                            x: screen.get("x").and_then(|x| x.as_f64()).unwrap_or_default(),
+                            y: screen.get("y").and_then(|y| y.as_f64()).unwrap_or_default(),
+                            width: screen.get("width").and_then(|w| w.as_f64()).unwrap_or_default(),
+                            height: screen.get("height").and_then(|h| h.as_f64()).unwrap_or_default(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let units = reading_value.get("text_units").and_then(|n| n.as_u64()).unwrap_or_default() as usize;
+            let pattern = reading_value.get("text_pattern").and_then(|p| p.as_str()).unwrap_or_default();
+            let repeats = units.div_ceil(pattern.encode_utf16().count());
+            let generated: String = pattern.repeat(repeats).chars().take(units).collect();
+            assert_eq!(generated.encode_utf16().count(), units, "{name}: pattern repeats to text_units");
+            let reading = Reading {
+                text_role: reading_value.get("text_role").and_then(|flag| flag.as_bool()).unwrap_or_default(),
+                text_units: Some(units),
+                visible: Some(visible),
+                caret,
+                word,
+                screens,
+            };
+            assert!(reading.visible.is_some(), "{name}: visible parses");
+            if name == "claude_b_2000" {
+                let probe::Asked::Got(caret_rect) = reading.caret else { panic!("{name}: caret parses") };
+                assert!(probe::is_sane(caret_rect, visible, &reading.screens), "{name}: caret sane");
+            }
+            assert_eq!(probe::judge(&reading), probe::Verdict::Level(probe::Level::B), "{name}: level B");
+            assert_eq!(probe::reason_for(&reading), Some(expect_reason), "{name}: badge-only reason");
+        }
     }
 
     #[test]
