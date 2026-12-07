@@ -599,10 +599,10 @@ impl ModelSchedule {
     /// backoff, and bump the generation so responses from before the change
     /// never land.
     ///
-    /// The global provider pause deliberately survives this call because the
-    /// runtime reuses `invalidate` for focus loss and hard privacy boundaries;
-    /// dropping the pause there would re-enable provider calls that the
-    /// provider itself rate-limited. A provider or key replacement could
+    /// The global provider pause deliberately survives this call because
+    /// invalidation also runs at hard privacy/settings boundaries; dropping
+    /// the pause there would re-enable provider calls that the provider itself
+    /// rate-limited. A provider or key replacement could
     /// justify clearing the pause, but model-cache invalidation is also used
     /// for unrelated privacy/settings transitions and does not identify the
     /// paused provider. Keep the pause until expiry or a successful response.
@@ -1353,10 +1353,9 @@ mod tests {
     #[test]
     fn provider_pause_survives_suspend_detach_and_invalidate_until_explicit_clear() {
         // Focus loss, detach and privacy suspend must not re-enable calls
-        // during a remembered provider pause. The runtime also reuses
-        // `invalidate` for focus/privacy clears, so it must preserve the
-        // pause too; only an explicit clear (runtime's settings change or
-        // the pause expiry) drops it.
+        // during a remembered provider pause. Hard-boundary `invalidate`
+        // preserves it too; only an explicit clear (runtime's settings
+        // change or the pause expiry) drops it.
         let now = Instant::now();
         let until = now + Duration::from_secs(24 * 60 * 60);
         let mut schedule = ModelSchedule::default();
@@ -1367,7 +1366,7 @@ mod tests {
         schedule.suspend();
         assert_eq!(schedule.provider_pause_until(), Some(until), "privacy suspend keeps the pause");
         schedule.invalidate();
-        assert_eq!(schedule.provider_pause_until(), Some(until), "focus/privacy invalidate keeps the pause");
+        assert_eq!(schedule.provider_pause_until(), Some(until), "hard-boundary invalidate keeps the pause");
         schedule.typed(8, "She go.", now);
         assert_eq!(
             schedule.after_local_check(8, "She go.", until - Duration::from_millis(1)),

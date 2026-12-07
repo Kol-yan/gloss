@@ -156,9 +156,10 @@ function harness(options: {
       isOwnNode: () => false,
       setLines(_state: unknown, next: unknown[]) { lines.push(next); },
       setOwnUseMarks(_state: unknown, next: unknown[]) { ownUseMarks.push(next); },
-      showTodayReminder(_anchor: unknown, words: Message[]) { reminders.push(words); return words.length > 0; },
-      showTodayWords(_anchor: unknown, words: Message[]) { todayTips.push(words); },
-      hideDailyTip() {},
+      showTodayReminder(_anchor: unknown, words: Message[]) { todayTips.length = 0; reminders.push(words); return words.length > 0; },
+      showTodayWords(_anchor: unknown, words: Message[]) { reminders.length = 0; todayTips.push(words); },
+      hideDailyTip() { todayTips.length = 0; },
+      hideTodayReminder() { reminders.length = 0; },
       setNotice() {},
       showCard() {},
       hideCard() {},
@@ -219,7 +220,9 @@ function harness(options: {
     private readonly detect: (sentences: Message[]) => Promise<Message>;
     private readonly listeners = new Set<() => void>();
     private readonly handled = new Set<string>();
-    private flags: Message[] = [];
+    // Mirrors the real detector: a sentence is asked about once per session
+    // and its answer survives a pause, so hiding the page does not resend it.
+    private readonly cache = new Map<string, Message>();
     private timer = 0;
     private status = "idle";
     constructor(config: { detect: (sentences: Message[]) => Promise<Message>; pauseMs: number }) {
@@ -233,9 +236,16 @@ function harness(options: {
     getStatus() { return this.status; }
     stop() { context.clearTimeout(this.timer); this.status = "idle"; }
     markHandled(id: string) { this.handled.add(id); this.emit(); }
+    knownCount() { return this.cache.size; }
     flagsFor(text: string, holds: { start: number; end: number }[]) {
-      return this.flags.filter((flag) => !this.handled.has(flag.id) && text.slice(flag.start, flag.end) === flag.text
-        && !holds.some((range) => range.start < flag.end && flag.start < range.end));
+      return shared.splitSentences(text).flatMap((sentence: Message) => {
+        const id = `${sentence.start}:${sentence.text}`;
+        const scores = this.cache.get(id);
+        if (!scores || this.handled.has(id)) return [];
+        if (holds.some((range) => range.start < sentence.end && sentence.start < range.end)) return [];
+        const categories = Object.keys(scores).filter((category) => scores[category] >= 0.5);
+        return categories.length ? [{ id, start: sentence.start, end: sentence.end, text: sentence.text, scores, categories }] : [];
+      });
     }
     schedule(read: () => Message) {
       context.clearTimeout(this.timer);
@@ -244,7 +254,8 @@ function harness(options: {
     private async run(read: () => Message) {
       const input = read();
       const candidates = shared.detectableSentences(input.text).filter((sentence: Message) =>
-        !input.holdRanges.some((range: Message) => range.start < sentence.end && sentence.start < range.end));
+        !input.holdRanges.some((range: Message) => range.start < sentence.end && sentence.start < range.end)
+        && !this.cache.has(`${sentence.start}:${sentence.text}`));
       if (!candidates.length) return;
       this.status = "scanning";
       this.emit();
@@ -252,12 +263,10 @@ function harness(options: {
       const answer = await this.detect(items);
       if (answer.ok) {
         const resultByHash = new Map((answer.results ?? []).map((item: Message) => [item.hash, item.scores]));
-        this.flags = candidates.flatMap((sentence: Message) => {
-          const id = `${sentence.start}:${sentence.text}`;
-          const scores = resultByHash.get(id) as Message | undefined;
-          const categories = scores ? Object.keys(scores).filter((category) => scores[category] >= 0.5) : [];
-          return categories.length ? [{ id, start: sentence.start, end: sentence.end, text: sentence.text, scores, categories }] : [];
-        });
+        for (const sentence of candidates) {
+          const scores = resultByHash.get(`${sentence.start}:${sentence.text}`) as Message | undefined;
+          if (scores) this.cache.set(`${sentence.start}:${sentence.text}`, scores);
+        }
       }
       this.status = "idle";
       this.emit();
@@ -1204,6 +1213,169 @@ describe("active writing controller", () => {
     expect(h.panel.field).toBe(input);
   });
 
+  it("keeps finished detection and analysis through a focus loss and a hidden visit", async () => {
+    const h = harness();
+    const input = h.field("The first sentence stays the same.");
+    await h.flush();
+    h.change(input, "The first sentence stays the same. A second sentence arrives.");
+    await h.advance(800);
+    await h.flush();
+
+    const detects = h.messages.filter((message) => message.type === "detect");
+    const analyzes = h.messages.filter((message) => message.type === "analyze");
+    expect(detects).toHaveLength(1);
+    expect(analyzes).toHaveLength(1);
+    const detectorsBefore = h.detectors.length;
+    const detector = h.detectors.at(-1);
+    const known = detector?.knownCount() ?? 0;
+    expect(known).toBeGreaterThan(0);
+
+    // Leaving the field and hiding the tab pauses the visit, not the session.
+    h.fire("focusout", input);
+    h.document.activeElement = null;
+    await h.advance(0);
+    h.document.hidden = true;
+    h.fireDocument("visibilitychange");
+    await h.flush();
+
+    h.document.hidden = false;
+    h.fireDocument("visibilitychange");
+    h.focus(input);
+    await h.flush();
+    await h.advance(800);
+    await h.flush();
+
+    expect(h.messages.filter((message) => message.type === "detect")).toHaveLength(detects.length);
+    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(analyzes.length);
+    expect(h.detectors).toHaveLength(detectorsBefore);
+    expect(detector?.knownCount()).toBe(known);
+
+    h.panel.openRail();
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.counts?.ai).toBe(1);
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.suggestions?.some((item: Message) => item.source === "ai")).toBe(true);
+    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(analyzes.length);
+  });
+
+  it("lets a pending analysis ask again after a hidden visit instead of staying busy", async () => {
+    const reply = new Deferred<Message>();
+    const h = harness({ handler: (message) => message.type === "analyze" ? reply.promise : undefined });
+    const input = h.field("A sentence.");
+    await h.flush();
+    h.change(input, "A sentence before hiding.");
+    await h.advance(800);
+    await h.flush();
+    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(1);
+
+    h.document.hidden = true;
+    h.fireDocument("visibilitychange");
+    await h.flush();
+    h.document.hidden = false;
+    h.fireDocument("visibilitychange");
+    h.focus(input);
+    await h.flush();
+    h.panel.openRail();
+    await h.flush();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    // The paused request was forgotten, so the same flag may be asked again;
+    // the router still holds its in-flight answer, so no provider call repeats.
+    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(2);
+    expect(h.panel.model?.flags?.some((flag: Message) => flag.busy)).toBe(true);
+
+    reply.resolve({
+      ok: true,
+      identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "text-hash",
+      contextToken: "context-after-resume",
+      suggestions: [{ id: "ai-after-resume", category: "error", start: 0, end: 1, original: "A", replacement: "W", meaningChange: false }],
+    });
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.flags?.some((flag: Message) => flag.busy)).toBe(false);
+    expect(h.panel.model?.counts?.ai).toBe(1);
+  });
+
+  it("hides learner A's saved AI suggestions and My words meaning after a hidden-tab resume until identity is confirmed", async () => {
+    const privateMeaning = "A private meaning for learner A";
+    const h = harness({
+      expressions: [{ id: "saved-private", text: "alpha", meaning: privateMeaning, ipa: null }],
+      geometryRects: true,
+    });
+    const statusReply = new Deferred<Message>();
+    let deferStatus = false;
+    let returnLearnerB = false;
+    let deferredStatusRequests = 0;
+    h.setHandler((message) => {
+      if (message.type === "status" && deferStatus) {
+        deferredStatusRequests += 1;
+        return statusReply.promise;
+      }
+      if (message.type === "words" && returnLearnerB) {
+        return { ok: true, identity: { learnerId: "learner-b", origin: "https://gloss.test" }, expressions: [] };
+      }
+      return undefined;
+    });
+
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "I typed alpha. A second sentence changed.");
+    await h.advance(800);
+    await h.flush();
+
+    // Learner A's saved AI suggestion and My words meaning are visible before hiding.
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.suggestions?.some((item: Message) => item.source === "ai")).toBe(true);
+    h.panel.tab("learning");
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.suggestions?.some((item: Message) => item.meaning === privateMeaning)).toBe(true);
+
+    h.document.hidden = true;
+    h.fireDocument("visibilitychange");
+    await h.flush();
+    // Someone else may have signed in while the tab was away.
+    h.setIdentity({ learnerId: "learner-b", origin: "https://gloss.test" });
+    deferStatus = true;
+    h.document.hidden = false;
+    h.fireDocument("visibilitychange");
+    await h.flush();
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+
+    // The status identity check is still pending, so no learner A data may show.
+    expect(deferredStatusRequests).toBeGreaterThan(0);
+    const aiSuggestionVisible = Boolean(h.panel.model?.suggestions?.some((item: Message) => item.source === "ai"));
+    h.panel.tab("learning");
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.status).toBe("Checking your account…");
+    const privateMeaningVisible = Boolean(h.panel.model?.suggestions?.some((item: Message) => item.meaning === privateMeaning));
+    expect({ aiSuggestionVisible, privateMeaningVisible }).toEqual({ aiSuggestionVisible: false, privateMeaningVisible: false });
+    const cards: Message[] = [];
+    h.context.glossUi.showCard = (_rect: unknown, suggestion: Message) => { cards.push(suggestion); };
+    h.fire("pointermove", input, { clientX: 4, clientY: 50 });
+    await h.advance(16);
+    expect((h.lines.at(-1) as Message[]).some((line) => line.kind === "ai" || line.kind === "learning")).toBe(false);
+    expect(cards.some((suggestion) => suggestion.source === "ai" || suggestion.origin === "learning")).toBe(false);
+
+    returnLearnerB = true;
+    statusReply.resolve({ ok: true, identity: { learnerId: "learner-b", origin: "https://gloss.test" } });
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.suggestions?.some((item: Message) => item.source === "ai" || item.meaning === privateMeaning)).toBe(false);
+  });
+
   it("applies the complete verb pair in Fix all without leaving a new finding", async () => {
     const text = "I typed somthing. He don't likes pizza.";
     const h = harness({
@@ -1957,5 +2129,115 @@ describe("window decisions and Undo", () => {
     (card?.handlers.openWords as () => void)();
     await h.flush();
     expect(h.messages.some((message) => message.type === "open" && message.target === "words")).toBe(true);
+  });
+});
+
+describe("daily words identity privacy", () => {
+  it("withholds the previous learner's daily words on badge hover while resume status is pending", async () => {
+    const h = harness({ todayWords: [{ id: "private-a", text: "privateword", reason: "Learner A saved this word", usedToday: false }] });
+    h.field("");
+    await h.flush();
+    h.panel.handlers.onWidgetHover(h.panel.widgetElement());
+    expect(h.todayTips).toHaveLength(1);
+    h.panel.handlers.onWidgetLeave();
+    h.document.hidden = true;
+    h.fireDocument("visibilitychange");
+    h.setIdentity({ learnerId: "learner-b", origin: "https://gloss.test" });
+    const status = new Deferred<Message>();
+    h.setHandler((message) => message.type === "status" ? status.promise : undefined);
+    h.document.hidden = false;
+    h.fireDocument("visibilitychange");
+    await h.flush();
+
+    h.panel.handlers.onWidgetHover(h.panel.widgetElement());
+    expect(h.todayTips).toEqual([]);
+  });
+
+  it("withholds the previous learner's daily reminder on typing while resume status is pending", async () => {
+    const h = harness({ fieldKind: "textarea", todayWords: [{ id: "private-a", text: "privateword", reason: "Learner A saved this word", usedToday: false }] });
+    const input = h.field("");
+    await h.flush();
+    expect(h.reminders).toEqual([]);
+    h.document.hidden = true;
+    h.fireDocument("visibilitychange");
+    h.setIdentity({ learnerId: "learner-b", origin: "https://gloss.test" });
+    const status = new Deferred<Message>();
+    h.setHandler((message) => message.type === "status" ? status.promise : undefined);
+    h.document.hidden = false;
+    h.fireDocument("visibilitychange");
+    await h.flush();
+    h.change(input, "A new paragraph starts here.");
+    await h.flush();
+
+    expect(h.reminders).toEqual([]);
+  });
+
+  it("hides an open daily words tooltip when the page is suspended", async () => {
+    const h = harness({ todayWords: [{ id: "private-a", text: "privateword", reason: "Learner A saved this word", usedToday: false }] });
+    h.field("");
+    await h.flush();
+    h.panel.handlers.onWidgetHover(h.panel.widgetElement());
+    expect(h.todayTips).toHaveLength(1);
+
+    h.document.hidden = true;
+    h.fireDocument("visibilitychange");
+    expect(h.todayTips).toEqual([]);
+  });
+
+  it("hides an open daily reminder when the page is suspended", async () => {
+    const h = harness({ fieldKind: "textarea", todayWords: [{ id: "private-a", text: "privateword", reason: "Learner A saved this word", usedToday: false }] });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "A new paragraph starts here.");
+    await h.flush();
+    expect(h.reminders).toHaveLength(1);
+
+    h.document.hidden = true;
+    h.fireDocument("visibilitychange");
+    expect(h.reminders).toEqual([]);
+  });
+
+  it("hides an open daily reminder when extension checks are disabled", async () => {
+    const h = harness({ fieldKind: "textarea", todayWords: [{ id: "private-a", text: "privateword", reason: "Learner A saved this word", usedToday: false }] });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "A new paragraph starts here.");
+    await h.flush();
+    expect(h.reminders).toHaveLength(1);
+
+    h.controller.setEnabled(false, h.send);
+    expect(h.reminders).toEqual([]);
+  });
+
+  it("drops a delayed reminder on suspension and retries after the same identity is confirmed", async () => {
+    const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+    const h = harness({
+      fieldKind: "textarea",
+      todayWords: [{ id: "private-a", text: "privateword", reason: "Learner A saved this word", usedToday: false }],
+    });
+    const input = h.field("");
+    await h.flush();
+    const storageRead = new Deferred<Message>();
+    h.context.GlossExtensionApi = {
+      api: { storage: { local: { get: () => storageRead.promise, set: async () => undefined } } },
+    };
+    h.change(input, "A new paragraph starts here.");
+    await h.flush();
+    expect(h.reminders).toEqual([]);
+
+    h.document.hidden = true;
+    h.fireDocument("visibilitychange");
+    const status = new Deferred<Message>();
+    h.setHandler((message) => message.type === "status" ? status.promise : undefined);
+    h.document.hidden = false;
+    h.fireDocument("visibilitychange");
+    await h.flush();
+    storageRead.resolve({});
+    await h.flush();
+    expect(h.reminders).toEqual([]);
+
+    status.resolve({ ok: true, identity });
+    await h.flush();
+    expect(h.reminders).toHaveLength(1);
   });
 });

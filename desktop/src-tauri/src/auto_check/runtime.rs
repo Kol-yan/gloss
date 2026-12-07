@@ -1480,8 +1480,8 @@ impl Reader {
     /// browser (or nowhere at all). The fresh metadata gate runs first: a
     /// denied surface is a hard privacy boundary and clears everything
     /// through the security path (no badge may survive on it). An allowed
-    /// plain loss hides with `focus-lost` and erases the session cache; an
-    /// allowed loss while gloss's own window holds the key keeps the saved
+    /// plain loss hides with `focus-lost` but keeps session sentence memory;
+    /// an allowed loss while gloss's own window holds the key keeps the saved
     /// field, panel and card untouched.
     fn take_missing_focus(&mut self, app_name: &str, unreadable: Option<(Option<Rect>, bool)>) {
         if !self.fresh_writing_allowed(app_name) {
@@ -1497,12 +1497,10 @@ impl Reader {
         if self.preserve_missing_focus() {
             return;
         }
-        // An ordinary loss keeps the previous erasure: the session cache and
-        // dismissals go exactly as before, only the hide reason changes to
-        // `focus-lost`. Only the confirmed own-key retention above preserves
-        // the generation.
-        lock(&MODEL).invalidate();
-        self.dismissals = Dismissals::default();
+        // The fresh metadata gate allowed this ordinary focus loss. Detach
+        // the field below, but retain text-keyed session answers and
+        // dismissals so returning to unchanged text needs no model request.
+        // Denied and secure surfaces take the hard `security_clear` path.
         let (frame, text_role) = unreadable.unwrap_or((None, false));
         self.clear_current_field(CompactHideReason::FocusLost);
         if text_role && self.level() == Some(Level::C) {
@@ -3052,9 +3050,9 @@ impl Reader {
         self.source_window = None;
         self.source_watch_at = None;
         self.marks.clear();
-        // Textual state goes with the field: stale suggestions, layout and
-        // card dismissals must not outlive a focus loss, even though the
-        // session cache decision (detach vs invalidate) is made by callers.
+        // Textual state and open-card layout go with the field. Sentence
+        // answers and dismissals live at session scope; callers choose
+        // whether to retain or invalidate that memory.
         self.suggestions.clear();
         self.layout = Layout::default();
         self.cards = CardView::default();
@@ -4686,6 +4684,107 @@ mod reader_key_window_tests {
     }
 
     #[test]
+    fn ordinary_app_focus_loss_reuses_recorded_sentence_answer() {
+        const SENTENCE_FIXTURE: &str =
+            include_str!("../../../../tests/fixtures/sentence-proofread-response.json");
+        let fixture: serde_json::Value = serde_json::from_str(SENTENCE_FIXTURE)
+            .expect("recorded sentence fixture parses");
+        let entry = fixture["sentences"].as_array().expect("recorded sentences")[0].clone();
+        let text = entry["sentence"].as_str().expect("recorded sentence").to_owned();
+        let hunks: Vec<ai_schedule::CachedHunk> = entry["model"]
+            .as_array()
+            .expect("recorded model hunks")
+            .iter()
+            .map(|hunk| ai_schedule::CachedHunk {
+                start: hunk["start"].as_u64().expect("hunk start") as usize,
+                end: hunk["end"].as_u64().expect("hunk end") as usize,
+                original: hunk["original"].as_str().expect("original").to_owned(),
+                replacement: hunk["replacement"].as_str().expect("replacement").to_owned(),
+                reason: hunk["reason"].as_str().unwrap_or("").to_owned(),
+                category: hunk["category"].as_str().unwrap_or("").to_owned(),
+                meaning_change: hunk["meaningChange"].as_bool().unwrap_or(false),
+            })
+            .collect();
+        assert!(!hunks.is_empty(), "fixture contains a recorded model answer");
+
+        let mut fix = Fixture::session(false);
+        let mut field = fix.reader.field.clone().expect("session field");
+        field.value = text.clone();
+        fix.reader.field = Some(field.clone());
+        keep_field(&field);
+        *lock(&LAST_FIELD) = Some(field);
+        let dismissible = Suggestion {
+            id: "recorded-dismissal".into(),
+            source: "ai".into(),
+            category: SuggestionCategory::Error,
+            start: hunks[0].start,
+            end: hunks[0].end,
+            original: hunks[0].original.clone(),
+            replacement: hunks[0].replacement.clone(),
+            reason: hunks[0].reason.clone(),
+            meaning_change: hunks[0].meaning_change,
+            meaning: None,
+            ipa: None,
+        };
+        fix.reader.dismissals.dismiss(&text, &dismissible);
+
+        let typed_at = Instant::now();
+        let (generation, queued) = {
+            let mut schedule = lock(&MODEL);
+            schedule.cache.clear();
+            schedule.typed(7, &text, typed_at - ai_schedule::MODEL_PAUSE - Duration::from_millis(10));
+            let queued = schedule.after_local_check(7, &text, typed_at)
+                .expect("the first focus sends the changed sentence");
+            (schedule.generation(), queued)
+        };
+        let mut calls = 0;
+        let (_, _, request_sentences) = request_model_batch(&queued, |_, sentences| {
+            calls += sentences.len();
+        });
+        assert_eq!(calls, 1, "the recorded provider request contains one changed sentence");
+        {
+            let mut schedule = lock(&MODEL);
+            for sentence in &request_sentences {
+                assert!(schedule.finish(
+                    generation,
+                    sentence,
+                    ai_schedule::CachedAnswer::Ready(hunks.clone()),
+                ));
+            }
+            schedule.dismiss_sentence("Dogs are friendly.");
+        }
+
+        // Focus leaves for another allowed app, then returns under a new field
+        // token with the same sentence text.
+        fix.nothing();
+        assert!(fix.reader.dismissals.is_dismissed(&text, &dismissible), "ordinary app focus loss keeps UI dismissals");
+        {
+            let mut schedule = lock(&MODEL);
+            assert!(schedule.cache.get(&text).is_some(), "ordinary app focus loss keeps the answer");
+            assert!(schedule.is_dismissed("Dogs are friendly."), "ordinary app focus loss keeps dismissals");
+            let returned_at = Instant::now();
+            apply_focus_pause(&mut schedule, Some(7), false, false, 8, &text, returned_at);
+            if let Some(queued) = schedule.after_local_check(
+                8,
+                &text,
+                returned_at + ai_schedule::MODEL_PAUSE + Duration::from_millis(10),
+            ) {
+                let (_, _, requested) = request_model_batch(&queued, |_, sentences| {
+                    calls += sentences.len();
+                });
+                for sentence in requested {
+                    assert!(schedule.finish(
+                        generation,
+                        &sentence,
+                        ai_schedule::CachedAnswer::Ready(hunks.clone()),
+                    ));
+                }
+            }
+        }
+        assert_eq!(calls, 1, "returning to unchanged text makes no second model call");
+    }
+
+    #[test]
     fn zero_suggestion_pause_keeps_the_badge_openable_and_clears_after_resume() {
         let mut fix = Fixture::session(false);
         fix.reader.suggestions.clear();
@@ -4775,19 +4874,19 @@ mod reader_key_window_tests {
         ));
     }
 
-    /// A plain loss with the key elsewhere hides with `focus-lost` and keeps
-    /// the previous erasure: the session cache and dismissals go exactly as
-    /// before, only the reason changes. Only the confirmed own-key retention
-    /// preserves the generation.
+    /// A plain loss with the key elsewhere hides with `focus-lost` while
+    /// preserving session memory, even though the field itself is detached.
     #[test]
-    fn plain_loss_without_key_hides_with_focus_lost_and_erases_as_before() {
+    fn plain_loss_without_key_hides_with_focus_lost_and_keeps_session_memory() {
         let mut fix = Fixture::open_compact_session();
         fix.reader.test_own_key = Some(false);
         fix.nothing();
         assert!(!fix.reader.compact_open);
         assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::FocusLost));
         assert!(fix.reader.field.is_none());
-        assert_ne!(lock(&MODEL).generation(), fix.generation);
+        let schedule = lock(&MODEL);
+        assert_eq!(schedule.generation(), fix.generation);
+        assert!(schedule.cache.get("She go to school.").is_some());
     }
 
     /// An open flag alone never preserves: no key window, no session kept.

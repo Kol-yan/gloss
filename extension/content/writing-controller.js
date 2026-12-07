@@ -63,6 +63,7 @@
   let reminderClaim = Promise.resolve();
   let statusRequest = 0;
   let identity = null;
+  let identityFresh = false;
   let pointer = null;
   let pointerFrame = 0;
   let renderFrame = 0;
@@ -105,6 +106,10 @@
 
   function sameIdentity(a, b) {
     return identityKey(a) !== null && identityKey(a) === identityKey(b);
+  }
+
+  function visibleWithoutIdentity(suggestion) {
+    return suggestion?.source === "local" && suggestion?.origin !== "learning";
   }
 
   function uniqueId(prefix, serial) {
@@ -585,10 +590,12 @@
   }
 
   function maybeShowDailyReminder(state) {
+    if (!identityFresh || !identity) return;
     const current = todayFor(identity);
-    const expected = identity ? { learnerId: identity.learnerId, origin: identity.origin } : null;
+    const expected = { learnerId: identity.learnerId, origin: identity.origin };
+    const expectedIdentityGeneration = identityGeneration;
     const largeWritingField = state.field?.kind === "textarea" || state.field?.kind === "editable";
-    if (!largeWritingField || !state.dailyReminderPending || !current?.words.length || !expected
+    if (!largeWritingField || !state.dailyReminderPending || !current?.words.length
       || !fieldStillValid(state) || active !== state || panel.isOpen()) return;
     const anchor = panel.widgetElement?.();
     if (!anchor?.isConnected || anchor.hidden) return;
@@ -597,23 +604,30 @@
     state.dailyReminderPending = false;
     reminderPending.add(marker);
     reminderClaim = reminderClaim.then(async () => {
+      let seen = false;
+      let shown = false;
       try {
         const storage = storageLocal();
         const key = `wordsOfDayReminder:${expected.learnerId}`;
-        let seen = false;
         try {
           const saved = await storage?.get?.(key);
           seen = saved?.[key] === current.day;
         } catch {
           seen = false;
         }
-        if (!seen && identityKey(identity) === identityKey(expected) && fieldStillValid(state)
+        // Storage can resolve after a tab pause or account change; check freshness again before rendering personal words.
+        if (!seen && identityFresh && identityGeneration === expectedIdentityGeneration
+          && identityKey(identity) === identityKey(expected) && fieldStillValid(state)
           && active === state && todayFor(expected)?.day === current.day
           && ui.showTodayReminder?.(anchor, current.words)) {
+          shown = true;
           try { await storage?.set?.({ [key]: current.day }); } catch { /* In-page suppression still prevents another reminder this visit. */ }
         }
       } finally {
         reminderPending.delete(marker);
+        // Preserve the reminder for this learner when freshness or field checks cancel this attempt.
+        if (!seen && !shown && identityGeneration === expectedIdentityGeneration
+          && identityKey(identity) === identityKey(expected)) state.dailyReminderPending = true;
       }
     });
   }
@@ -644,6 +658,7 @@
   }
 
   function measureOwnUseMarks(state) {
+    if (!identityFresh) return [];
     const current = todayFor(identity);
     if (!current) return [];
     const matches = ownUseMatches(state);
@@ -865,7 +880,7 @@
   }
 
   function scheduleDetect(state) {
-    if (!identity || state.personalKey !== identityKey(identity) || !eligibleSentences(state).length) return;
+    if (!identityFresh || !identity || state.personalKey !== identityKey(identity) || !eligibleSentences(state).length) return;
     const read = () => {
       if (!fieldStillValid(state)) return { text: "", localRanges: [], holdRanges: [] };
       const current = readCurrent(state);
@@ -882,6 +897,7 @@
   }
 
   function flagsFor(state) {
+    if (!identityFresh) return [];
     try { return state.detector.flagsFor(state.text, heldSentences(state)); } catch { return []; }
   }
 
@@ -942,12 +958,17 @@
   function clearPersonalState(nextIdentity) {
     identityGeneration += 1;
     identity = nextIdentity;
+    identityFresh = false;
     todayWords = null;
     todayWordsKey = null;
     ui.hideDailyTip?.();
     ui.hideTodayReminder?.();
+    closeCard();
     const key = identityKey(nextIdentity);
     for (const state of fields.values()) {
+      state.marks = [];
+      ui.setLines(state, []);
+      ui.setOwnUseMarks?.(state, []);
       const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
       replaceDetector(state);
       state.cloudRanges = [];
@@ -996,12 +1017,14 @@
     const observed = identityFrom(answer);
     if (observed) {
       if (!sameIdentity(identity, observed)) clearPersonalState(observed);
+      identityFresh = true;
       state.personalStatus = "ready";
       state.personalKey = identityKey(observed);
     } else {
       // Without a fresh identity, private caches are hidden until they can be
       // confirmed again. Device-local checks do not depend on this request.
       if (identity || fields.size) clearPersonalState(null);
+      identityFresh = answer?.error === "signed_out";
       state.personalStatus = answer?.error === "signed_out" ? "signed_out" : "unavailable";
       requestRender();
       return null;
@@ -1044,7 +1067,7 @@
   }
 
   function queueAnalyze(state) {
-    if (!isAIViewActive(state) || state.analysisQueueRunning || !identity) return;
+    if (!identityFresh || !isAIViewActive(state) || state.analysisQueueRunning || !identity) return;
     const queueGeneration = ++state.analysisQueueGeneration;
     state.analysisQueueRunning = true;
     void (async () => {
@@ -1078,7 +1101,7 @@
   // correction that no analysis has looked at yet. Runs with the panel
   // closed, so typing alone reaches the sentence check and the badge.
   function prefetchCandidate(state) {
-    if (!identity || !fieldStillValid(state)) return null;
+    if (!identityFresh || !identity || !fieldStillValid(state)) return null;
     try {
       return flagsFor(state).find((flag) => flag.scores.correction >= PREFETCH_MIN_CORRECTION
         && !["pending", "ready", "failed"].includes(state.analysisStatus.get(analysisKey(flag)))) ?? null;
@@ -1088,7 +1111,7 @@
   }
 
   function maybePrefetch(state) {
-    if (state.prefetchRunning || !identity || !fieldStillValid(state)) return;
+    if (!identityFresh || state.prefetchRunning || !identity || !fieldStillValid(state)) return;
     const next = prefetchCandidate(state);
     if (!next) return;
     state.prefetchRunning = true;
@@ -1100,11 +1123,14 @@
 
   async function analyze(state, flag, options = {}) {
     const prefetch = options.prefetch === true;
-    if ((!prefetch && !isAIViewActive(state)) || !identity || !flag
+    if (!identityFresh || (!prefetch && !isAIViewActive(state)) || !identity || !flag
       || !eligibleSentences(state).some((sentence) => sentence.text === flag.text)) return;
     const expected = { learnerId: identity.learnerId, origin: identity.origin };
     const expectedKey = identityKey(expected);
     const expectedGeneration = identityGeneration;
+    // A reply that arrives after the page was hidden or disabled belongs to the
+    // paused visit and must not re-enter the resumed state.
+    const pageGeneration = generation;
     const snapshot = readCurrent(state);
     if (!snapshot || state.text.slice(flag.start, flag.end) !== flag.text) return;
     const key = analysisKey(flag);
@@ -1121,7 +1147,8 @@
     } catch {
       answer = EMPTY();
     }
-    if (!fieldStillValid(state) || !sameIdentity(identity, expected) || expectedGeneration !== identityGeneration) return;
+    if (!fieldStillValid(state) || !sameIdentity(identity, expected) || expectedGeneration !== identityGeneration
+      || pageGeneration !== generation) return;
     const current = readCurrent(state);
     if (!current || current.text.slice(flag.start, flag.end) !== flag.text || !answer?.ok
       || !responseIdentityMatches(answer, expected) || typeof answer.contextToken !== "string"
@@ -1334,12 +1361,12 @@
   }
 
   function isAIViewActive(state) {
-    return Boolean(enabled && state && active === state && state.activeTab === "ai"
+    return Boolean(identityFresh && enabled && state && active === state && state.activeTab === "ai"
       && panel.isOpen() && fieldStillValid(state));
   }
 
   function isLearningViewActive(state) {
-    return Boolean(enabled && state && active === state && state.activeTab === "learning"
+    return Boolean(identityFresh && enabled && state && active === state && state.activeTab === "learning"
       && panel.isOpen() && fieldStillValid(state));
   }
 
@@ -1371,24 +1398,30 @@
       const status = state.analysisStatus.get(analysisKey(flag));
       return { ...flag, busy: status === "pending", failed: status === "failed" };
     });
-    const all = state.doc.suggestions;
+    const all = identityFresh ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
     const counts = G.railIndicators(all, flags.length, 0);
     const tab = state.activeTab;
     const suggestions = all.filter((suggestion) => G.tabForSuggestion(suggestion) === tab);
     const dismissedSuggestions = [...state.dismissedSuggestions.values()]
       .map((entry) => entry.suggestion)
-      .filter((suggestion) => G.tabForSuggestion(suggestion) === tab
+      .filter((suggestion) => (identityFresh || visibleWithoutIdentity(suggestion))
+        && G.tabForSuggestion(suggestion) === tab
         && state.text.slice(suggestion.start, suggestion.end) === suggestion.original)
       .sort((left, right) => left.start - right.start || left.end - right.end);
     if (!dismissedSuggestions.length && !state.dismissedSuggestions.size) state.showDismissed = false;
     const failedFlag = tab === "ai" ? flags.find((flag) => flag.failed) : null;
-    const setup = tab === "ai" && state.personalStatus === "ready" && state.aiSetup === "needed" ? SETUP_PROMPT : null;
+    const setup = identityFresh && tab === "ai" && state.personalStatus === "ready" && state.aiSetup === "needed" ? SETUP_PROMPT : null;
     let status = "";
     let statusAction = "";
     let statusActionTarget = "";
     let retryFlag = null;
     if (tab === "checks" && state.localStatus === "pending") status = "Checking this field on your device…";
     else if (tab === "checks" && state.localStatus === "unavailable") status = "Device-local checks are unavailable right now.";
+    else if (!identityFresh && state.personalStatus === "unavailable") {
+      status = "Check the gloss server address and connection in extension settings.";
+      statusAction = "Open extension settings";
+      statusActionTarget = "options";
+    } else if (!identityFresh) status = "Checking your account…";
     else if (tab !== "checks" && state.personalStatus === "signed_out") {
       status = "Open gloss in this browser to sign in and use AI checks.";
       statusAction = "Open gloss";
@@ -1438,12 +1471,13 @@
         : "Type a word or phrase in this field to find matches from My words.";
     if (state.fixAllUndo && state.fixAllUndo.texts.at(-1) !== state.text) clearFixAllUndo(state);
     if (state.dismissUndo && state.dismissUndo.text !== state.text) clearDismissUndo(state);
-    state.compactItems = buildCompactItems(state);
+    state.compactItems = buildCompactItems(state, all);
     const dismissedAll = [...state.dismissedSuggestions.values()]
       .map((entry) => entry.suggestion)
-      .filter((suggestion) => state.text.slice(suggestion.start, suggestion.end) === suggestion.original)
+      .filter((suggestion) => (identityFresh || visibleWithoutIdentity(suggestion))
+        && state.text.slice(suggestion.start, suggestion.end) === suggestion.original)
       .sort((left, right) => left.start - right.start || left.end - right.end);
-    const lastAction = state.fixAllUndo ? { kind: "fixed", count: state.fixAllUndo.count }
+    const lastAction = !identityFresh ? null : state.fixAllUndo ? { kind: "fixed", count: state.fixAllUndo.count }
       : state.dismissUndo ? { kind: "dismissed", count: state.dismissUndo.count } : null;
     const checksNotice = state.localStatus === "unavailable" ? "Device-local checks are unavailable right now." : "";
     panel.render({
@@ -1453,7 +1487,7 @@
       suggestions,
       dismissedSuggestions,
       dismissedAll,
-      showDismissed: state.showDismissed,
+      showDismissed: identityFresh && state.showDismissed,
       // Local checks, the sentence detector or a sentence check still running:
       // the badge shows its checking ring and nothing claims "All good".
       scanning: state.localStatus === "pending" || state.detector.getStatus() === "scanning"
@@ -1462,14 +1496,14 @@
       lastAction,
       checksNotice,
       flags: tab === "ai" && !retryFlag ? flags : [],
-      todayWords: todayFor(identity)?.words ?? [],
-      todayStatus: todayFor(identity) ? "ready" : "unavailable",
+      todayWords: identityFresh ? todayFor(identity)?.words ?? [] : [],
+      todayStatus: identityFresh && todayFor(identity) ? "ready" : "unavailable",
       status,
       statusAction,
       setup,
-      empty: statusAction || suggestions.length || dismissedSuggestions.length || (tab === "ai" && flags.length) ? "" : empty,
-      canUndo: G.canUndo?.(state.doc) === true,
-      undoFixAll: state.fixAllUndo ? { count: state.fixAllUndo.count } : null,
+      empty: !identityFresh || statusAction || suggestions.length || dismissedSuggestions.length || (tab === "ai" && flags.length) ? "" : empty,
+      canUndo: identityFresh && G.canUndo?.(state.doc) === true,
+      undoFixAll: identityFresh && state.fixAllUndo ? { count: state.fixAllUndo.count } : null,
       applying: Boolean(state.applying || state.fixingAll),
     }, {
       onStatusAction: () => {
@@ -1486,8 +1520,13 @@
         });
       },
       onWidgetHover: (anchor) => {
+        if (!identityFresh || !identity) {
+          ui.hideDailyTip?.();
+          return;
+        }
         const current = todayFor(identity);
         if (current) ui.showTodayWords?.(anchor, current.words);
+        else ui.hideDailyTip?.();
       },
       onWidgetLeave: () => ui.hideDailyTip?.(),
       onClose: () => {
@@ -1547,7 +1586,7 @@
   // Sentences whose AI check is running right now: a dashed grey underline
   // and a card that says the sentence is being checked.
   function checkingSentences(state) {
-    if (!identity) return [];
+    if (!identityFresh || !identity) return [];
     return flagsFor(state)
       .filter((flag) => state.analysisStatus.get(analysisKey(flag)) === "pending"
         && Number.isInteger(flag.start) && state.text.slice(flag.start, flag.end) === flag.text)
@@ -1559,7 +1598,8 @@
   function measureState(state) {
     if (!fieldStillValid(state)) return [];
     const marks = [];
-    for (const suggestion of state.doc.suggestions) {
+    const suggestions = identityFresh ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
+    for (const suggestion of suggestions) {
       const rects = Geometry.measure(state.field, state.snapshot, suggestion);
       if (rects?.length) marks.push({ suggestion, rects, kind: G.suggestionKind(suggestion) });
     }
@@ -1793,10 +1833,10 @@
   // One compact-window row per sentence: AI error hunks of the same sentence
   // collapse into their sentence group, everything else (local findings, AI
   // style/expression, learning) stays a single row. Sorted by position.
-  function buildCompactItems(state) {
+  function buildCompactItems(state, suggestions = state.doc.suggestions) {
     const seen = new Set();
     const items = [];
-    const ordered = [...state.doc.suggestions]
+    const ordered = [...suggestions]
       .sort((left, right) => left.start - right.start || left.end - right.end);
     for (const suggestion of ordered) {
       const grouped = sentenceGroupFor(state, suggestion);
@@ -1868,7 +1908,7 @@
   }
 
   function openCard(state, suggestion, rect, { focus = false } = {}) {
-    if (!fieldStillValid(state)) return;
+    if (!fieldStillValid(state) || (!identityFresh && !visibleWithoutIdentity(suggestion))) return;
     const grouped = suggestion.checking === true || suggestion.origin === "learning"
       ? suggestion : markChecking(state, sentenceGroupFor(state, suggestion) ?? withSentenceContext(state, suggestion));
     const cardId = grouped.sentenceGroup ? grouped.id : suggestion.id;
@@ -2564,11 +2604,14 @@
     resizeObserver = null;
   }
 
-  function suspendPage() {
+  // Hard reset: the extension was disabled or a privacy boundary was crossed.
+  // The learner identity and everything checked for it must be forgotten.
+  function resetPage() {
     generation += 1;
     statusRequest += 1;
     identityGeneration += 1;
     identity = null;
+    identityFresh = false;
     stopListeners();
     for (const state of [...fields.values()]) untrack(state);
     fields.clear();
@@ -2585,18 +2628,69 @@
     panel.suspend?.();
     ui.hideToast?.();
     ui.hideTip?.();
+    ui.hideDailyTip?.();
+    ui.hideTodayReminder?.();
+    ui.setNotice(null);
+    ui.hideCard();
+  }
+
+  // Hiding the window or switching tabs pauses the page without forgetting the
+  // session: the detector cache, finished analysis results and the learner
+  // identity survive, so returning to the same text costs no model call.
+  // Only in-flight work is cancelled, and only its pending status is dropped;
+  // a later request reaches the router's cache or its in-flight promise.
+  function suspendPage() {
+    generation += 1;
+    statusRequest += 1;
+    identityFresh = false;
+    stopListeners();
+    for (const state of [...fields.values()]) {
+      invalidatePanelWork(state);
+      stopDetector(state);
+      state.marks = [];
+      ui.setLines(state, []);
+      ui.setOwnUseMarks?.(state, []);
+      for (const [key, status] of state.analysisStatus) {
+        if (status === "pending") state.analysisStatus.delete(key);
+      }
+    }
+    pointer = null;
+    clearManagedTimers();
+    for (const state of fields.values()) state.localTimer = 0;
+    if (renderFrame) cancelAnimationFrame(renderFrame);
+    if (pointerFrame) cancelAnimationFrame(pointerFrame);
+    renderFrame = 0;
+    pointerFrame = 0;
+    closeCard();
+    panel.setField(null);
+    panel.setEnabled(false);
+    panel.suspend?.();
+    ui.hideToast?.();
+    ui.hideTip?.();
+    ui.hideDailyTip?.();
+    ui.hideTodayReminder?.();
     ui.setNotice(null);
     ui.hideCard();
   }
 
   function resumePage() {
     if (!enabled || document.hidden || listening) return;
+    // A field may have become private, removed or opted out while away.
+    for (const state of [...fields.values()]) {
+      if (!fieldStillValid(state)) untrack(state);
+    }
     panel.resume?.();
     panel.setEnabled(true);
     startListeners();
+    for (const state of fields.values()) resizeObserver?.observe(state.element);
     const state = stateFor(document.activeElement);
-    if (state) activate(state);
-    else {
+    if (state) {
+      // Keep the saved state, including its detector cache and ready results.
+      active = null;
+      activate(state);
+    } else {
+      active = null;
+      panel.setField(null);
       const unsupported = F.unsupportedEditorIn(document.activeElement);
       ui.setNotice(unsupported ? "writing" : null);
     }
@@ -2619,7 +2713,7 @@
     if (!enabled) {
       if (visibilityListening) document.removeEventListener("visibilitychange", onVisibilityChange);
       visibilityListening = false;
-      suspendPage();
+      resetPage();
       return;
     }
     if (!visibilityListening) document.addEventListener("visibilitychange", onVisibilityChange);

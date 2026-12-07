@@ -44,13 +44,12 @@ describe("hard privacy boundaries erase the shared model memory", () => {
     expect(missing.indexOf("self.security_clear()")).toBeLessThan(missing.indexOf("preserve_missing_focus"));
   });
 
-  it("ordinary focus loss still invalidates outside the confirmed own-key exception", () => {
+  it("ordinary focus loss detaches without invalidating session memory", () => {
     const missing = fnBody(runtime, "take_missing_focus");
-    expect(missing).toContain("invalidate()");
-    expect(missing).toContain("Dismissals::default()");
+    expect(missing).not.toContain("invalidate()");
+    expect(missing).not.toContain("Dismissals::default()");
     expect(missing.indexOf("preserve_missing_focus")).toBeGreaterThanOrEqual(0);
-    expect(missing.indexOf("preserve_missing_focus")).toBeLessThan(missing.indexOf("invalidate()"));
-    expect(missing.indexOf("invalidate()")).toBeLessThan(missing.indexOf("clear_current_field(CompactHideReason::FocusLost)"));
+    expect(missing.indexOf("preserve_missing_focus")).toBeLessThan(missing.indexOf("clear_current_field(CompactHideReason::FocusLost)"));
   });
 
   it("switched-off app (forget_app) invalidates and resets dismissals", () => {

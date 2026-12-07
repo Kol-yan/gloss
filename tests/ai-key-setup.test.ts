@@ -143,8 +143,8 @@ describe("AI tab without a key", () => {
     expect(paths).toEqual(["/api/me", "/api/ai-settings"]);
     const controller = readFileSync("extension/content/writing-controller.js", "utf8");
     // Only the AI tab reads the setup state; Checks and Learning never do.
-    expect(controller).toMatch(/const setup = tab === "ai" && state\.personalStatus === "ready" && state\.aiSetup === "needed"/);
-    expect(controller.match(/const setup = tab === "ai"/g)).toHaveLength(1);
+    expect(controller).toMatch(/const setup = identityFresh && tab === "ai" && state\.personalStatus === "ready" && state\.aiSetup === "needed"/);
+    expect(controller.match(/const setup = identityFresh && tab === "ai"/g)).toHaveLength(1);
     expect(controller).toMatch(/if \(state\.aiSetup !== "needed"\) requestAnalysisQueue\(state\)/);
   });
 
