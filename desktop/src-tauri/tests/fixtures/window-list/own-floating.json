@@ -1,0 +1,5 @@
+{
+  "windows": [
+    { "owner_pid": 100, "level": 3, "bounds": { "x": 290, "y": 190, "width": 80, "height": 80 } }
+  ]
+}

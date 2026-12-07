@@ -11,8 +11,8 @@ use std::cell::RefCell;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSFloatingWindowLevel, NSTitlePosition, NSWindow,
-    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask,
+    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSTitlePosition, NSWindow, NSWindowAnimationBehavior,
+    NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
@@ -128,7 +128,7 @@ impl Overlay {
         window.setHasShadow(false);
         // Clicks, scrolling and the pointer go to the app underneath.
         window.setIgnoresMouseEvents(true);
-        window.setLevel(NSFloatingWindowLevel);
+        window.setLevel(crate::platform::window_list::FIELD_SURFACE_LEVEL);
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::Transient

@@ -720,12 +720,16 @@ pub fn show_floating_without_activation(app: &AppHandle, label: &'static str) {
     #[cfg(target_os = "macos")]
     {
         use objc2::MainThreadMarker;
-        if MainThreadMarker::new().is_some() {
-            order_front_non_activating(label, &window);
+        if let Some(mtm) = MainThreadMarker::new() {
+            order_front_non_activating(label, &window, mtm);
         } else if app
             .run_on_main_thread({
                 let window = window.clone();
-                move || order_front_non_activating(label, &window)
+                move || {
+                    if let Some(mtm) = MainThreadMarker::new() {
+                        order_front_non_activating(label, &window, mtm);
+                    }
+                }
             })
             .is_err()
         {
@@ -751,16 +755,36 @@ fn order_floating(configure: impl FnOnce(), order_front: impl FnOnce()) {
     order_front();
 }
 
+/// Applies a badge's AppKit level in the same main-thread show turn before
+/// ordering the window front. The setter must not run from the field reader.
+fn order_badge_floating(set_level: impl FnOnce(), configure: impl FnOnce(), order_front: impl FnOnce()) {
+    set_level();
+    order_floating(configure, order_front);
+}
+
 /// Applies the non-activating configuration, then orders the native window
 /// front without making it key. Main thread only: the caller owns dispatch.
 /// The native window number is recorded for exact press identity.
 #[cfg(target_os = "macos")]
-fn order_front_non_activating(label: &'static str, window: &tauri::WebviewWindow) {
+fn order_front_non_activating(
+    label: &'static str,
+    window: &tauri::WebviewWindow,
+    mtm: objc2::MainThreadMarker,
+) {
     record_window_number(label, window);
-    order_floating(
-        || make_non_activating(window),
-        || order_ns_window_front(window),
-    );
+    if label == BADGE {
+        order_badge_floating(
+            move || {
+                if let Ok(ptr) = window.ns_window() {
+                    crate::platform::window_list::set_field_surface_level(ptr, mtm);
+                }
+            },
+            || make_non_activating(window),
+            || order_ns_window_front(window),
+        );
+    } else {
+        order_floating(|| make_non_activating(window), || order_ns_window_front(window));
+    }
 }
 
 /// Orders one Tauri window's native window front without making it key.
@@ -842,7 +866,10 @@ pub fn show_badge(app: &AppHandle, fixes: usize) {
     }
     let Some(window) = app.get_webview_window(BADGE) else { return };
     let _ = fixes;
-    place_badge(app, &window);
+    if !place_badge(app, &window) {
+        hide_badge_with(app, "placement-unavailable");
+        return;
+    }
     show_floating_without_activation(app, BADGE);
 }
 
@@ -855,41 +882,48 @@ pub fn show_unavailable_badge(app: &AppHandle) {
     }
     use tauri::Emitter;
     let Some(window) = app.get_webview_window(BADGE) else { return };
-    place_badge(app, &window);
+    if !place_badge(app, &window) {
+        hide_badge_with(app, "placement-unavailable");
+        return;
+    }
     let _ = app.emit_to(BADGE, "badge-unavailable", ());
     show_floating_without_activation(app, BADGE);
 }
 
-fn place_badge(app: &AppHandle, window: &tauri::WebviewWindow) {
+fn place_badge(app: &AppHandle, window: &tauri::WebviewWindow) -> bool {
     #[cfg(target_os = "macos")]
     let frame = crate::auto_check::runtime::badge_frame();
     #[cfg(not(target_os = "macos"))]
     let frame: Option<(f64, f64, f64, f64)> = None;
-    if let Some((x, y, width, height)) = frame
-        && let Some(monitor) = app.monitor_from_point(x, y).ok().flatten()
-    {
-        let scale = monitor.scale_factor();
-        let (badge_w, badge_h) = BADGE_SIZE;
-        // A re-placed badge starts without the hover label.
-        if BADGE_TIP_OPEN.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            let _ = window.set_size(LogicalSize::new(badge_w, badge_h));
-        }
-        let area = monitor.work_area();
-        let (ax, ay) = (area.position.x as f64 / scale, area.position.y as f64 / scale);
-        let (aw, ah) = (area.size.width as f64 / scale, area.size.height as f64 / scale);
-        let left = (x + width - badge_w).clamp(ax, (ax + aw - badge_w).max(ax));
-        let top = (y + height - badge_h - BADGE_GAP).clamp(ay, (ay + ah - badge_h).max(ay));
-        // A dragged badge keeps its per-app place around the field.
-        let (left, top) = match app.try_state::<crate::state::AppState>() {
-            Some(state) => {
-                let name = crate::state::lock(&state.current_program).clone().unwrap_or_default();
-                apply_badge_offset(left, top, badge_offset_for(&state.settings(), &name))
-            }
-            None => (left, top),
-        };
-        let _ = window.set_position(Position::Logical(LogicalPosition::new(left, top)));
-        make_non_activating(window);
+    let Some((x, y, width, height)) = frame else { return false };
+    let Some(monitor) = app.monitor_from_point(x, y).ok().flatten() else { return false };
+    let scale = monitor.scale_factor();
+    let (badge_w, badge_h) = BADGE_SIZE;
+    let area = monitor.work_area();
+    let (ax, ay) = (area.position.x as f64 / scale, area.position.y as f64 / scale);
+    let (aw, ah) = (area.size.width as f64 / scale, area.size.height as f64 / scale);
+    let Some(base) = crate::auto_check::place::badge_window_frame(
+        crate::auto_check::underlines::Rect { x, y, width, height },
+        BADGE_SIZE,
+        (BADGE_DOT, BADGE_DOT),
+        crate::auto_check::underlines::Rect { x: ax, y: ay, width: aw, height: ah },
+        BADGE_GAP,
+    ) else { return false };
+    // A re-placed badge starts without the hover label.
+    if BADGE_TIP_OPEN.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let _ = window.set_size(LogicalSize::new(badge_w, badge_h));
     }
+    // A dragged badge keeps its per-app place around the field.
+    let (left, top) = match app.try_state::<crate::state::AppState>() {
+        Some(state) => {
+            let name = crate::state::lock(&state.current_program).clone().unwrap_or_default();
+            apply_badge_offset(base.x, base.y, badge_offset_for(&state.settings(), &name))
+        }
+        None => (base.x, base.y),
+    };
+    let _ = window.set_position(Position::Logical(LogicalPosition::new(left, top)));
+    make_non_activating(window);
+    true
 }
 
 fn position_near_pointer(app: &AppHandle) -> Option<PhysicalPosition<i32>> {
@@ -1168,7 +1202,7 @@ mod floating_capability_tests {
 
 #[cfg(test)]
 mod floating_sequence_tests {
-    use super::order_floating;
+    use super::{order_badge_floating, order_floating};
     use std::cell::{Cell, RefCell};
 
     /// Records the seam's steps the way production wires them: configure
@@ -1200,5 +1234,18 @@ mod floating_sequence_tests {
             order_floating(|| configures.set(configures.get() + 1), || orders.set(orders.get() + 1));
         }
         assert_eq!((configures.get(), orders.get()), (3, 3));
+    }
+
+    #[test]
+    fn badge_level_is_applied_before_each_order_front() {
+        let effects: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
+        for _ in 0..2 {
+            order_badge_floating(
+                || effects.borrow_mut().push("level"),
+                || effects.borrow_mut().push("configure"),
+                || effects.borrow_mut().push("order"),
+            );
+        }
+        assert_eq!(effects.into_inner(), ["level", "configure", "order", "level", "configure", "order"]);
     }
 }
