@@ -109,7 +109,14 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             return;
         }
         let Some(current) = state.platform.read_text_field(&field) else {
-            notice(&app, generation, "Couldn't read this field", "Return to the field and try again.", None);
+            notice_with_focus(
+                &app,
+                generation,
+                "Couldn't read this field",
+                "Return to the field and try again.",
+                None,
+                windows::PanelFocus::Keep,
+            );
             return;
         };
         let normalized = text::normalize(&current.value);
@@ -140,7 +147,7 @@ pub fn open_field(app: &AppHandle, field: TextField) {
         ) {
             return;
         }
-        windows::show_panel(&app);
+        windows::show_panel(&app, windows::PanelFocus::Keep);
 
         let caret = normalized_caret(&current.value, current.selection);
         let (paragraph, range) = paragraph_at_caret(&normalized, Some((caret, 0)));
@@ -161,7 +168,14 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             .read_text_field(&current)
             .is_some_and(|now| now.token == current.token && text::normalize(&now.value) == normalized);
         if !unchanged {
-            notice(&app, generation, "The text changed", "Pause typing and open suggestions again.", None);
+            notice_with_focus(
+                &app,
+                generation,
+                "The text changed",
+                "Pause typing and open suggestions again.",
+                None,
+                windows::PanelFocus::Keep,
+            );
             return;
         }
         let recordable_ids = response.suggestions.iter().map(|suggestion| suggestion.id.clone()).collect();
@@ -440,7 +454,7 @@ fn run(app: AppHandle, generation: u64) {
     if !set_view(&app, generation, PanelView::Checking { preview: text::preview(&text, 140) }) {
         return;
     }
-    windows::show_panel(&app);
+    windows::show_panel(&app, windows::PanelFocus::Take);
 
     log::info!("[gloss] check: sending {} characters to POST /api/proofread", text.chars().count());
     let result = tauri::async_runtime::block_on(proofread_with_recovery(&state, &text));
@@ -490,9 +504,20 @@ fn run(app: AppHandle, generation: u64) {
 
 /// Shows a message in the panel. Messages always need the panel in front.
 pub fn notice(app: &AppHandle, generation: u64, title: &str, detail: &str, action: Option<PanelAction>) {
+    notice_with_focus(app, generation, title, detail, action, windows::PanelFocus::Take);
+}
+
+fn notice_with_focus(
+    app: &AppHandle,
+    generation: u64,
+    title: &str,
+    detail: &str,
+    action: Option<PanelAction>,
+    focus: windows::PanelFocus,
+) {
     let view = PanelView::Notice { title: title.into(), detail: detail.into(), action };
     if set_view(app, generation, view) {
-        windows::show_panel(app);
+        windows::show_panel(app, focus);
     }
 }
 

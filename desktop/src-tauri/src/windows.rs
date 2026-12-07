@@ -250,18 +250,65 @@ pub fn panel_visible(app: &AppHandle) -> bool {
     app.get_webview_window(PANEL).and_then(|window| window.is_visible().ok()).unwrap_or(false)
 }
 
+/// Whether a panel show takes keyboard focus or leaves it where it is.
+///
+/// `Take` is the explicit-check path (hotkey, menu): the panel becomes the
+/// key window like before, so shortcuts and Escape work inside it. `Keep`
+/// is the badge-click fallback path: the panel appears without activation,
+/// like the badge, the card and the compact window.
+pub enum PanelFocus {
+    Take,
+    Keep,
+}
+
 /// Shows the panel next to the pointer, kept inside the screen's usable area.
 /// An already visible panel stays where it is.
-pub fn show_panel(app: &AppHandle) {
+///
+/// `Keep` never takes keyboard focus and never activates the app: the
+/// non-activating configuration goes on before ordering front (see
+/// `show_floating_without_activation`). `Take` restores the previous
+/// explicit-check behaviour: show, then the non-activating configuration,
+/// then focus; no activation policy or settings change rides along.
+pub fn show_panel(app: &AppHandle, focus: PanelFocus) {
     let Some(window) = app.get_webview_window(PANEL) else { return };
     if !window.is_visible().unwrap_or(false)
         && let Some(position) = position_near_pointer(app)
     {
         let _ = window.set_position(position);
     }
-    let _ = window.show();
-    make_non_activating(&window);
-    let _ = window.set_focus();
+    match focus {
+        PanelFocus::Keep => show_floating_without_activation(app, PANEL),
+        PanelFocus::Take => show_panel_with_focus(app),
+    }
+}
+
+/// Shows the panel and gives it keyboard focus, without touching the app
+/// activation policy. The AppKit hook runs on the main thread.
+fn show_panel_with_focus(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(PANEL) else { return };
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::MainThreadMarker;
+        if MainThreadMarker::new().is_some() {
+            let _ = window.show();
+            make_non_activating(&window);
+            let _ = window.set_focus();
+        } else if app
+            .run_on_main_thread(move || {
+                let _ = window.show();
+                make_non_activating(&window);
+                let _ = window.set_focus();
+            })
+            .is_err()
+        {
+            return;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 /// Resizes the panel to the height its content needs (in logical pixels) and
@@ -417,7 +464,7 @@ pub fn show_card(app: &AppHandle, view_json: &str, word: (f64, f64, f64, f64), s
     let _ = window.set_size(LogicalSize::new(CARD_WIDTH, CARD_MIN_HEIGHT));
     place_window_at_logical(&window, frame.x, frame.y);
     let _ = app.emit_to(CARD, "card-view", view_json.to_owned());
-    let _ = window.show();
+    show_floating_without_activation(app, CARD);
 }
 
 /// Where the round badge is on screen (Accessibility points, top-left
@@ -504,7 +551,7 @@ pub fn show_compact(
     let _ = window.set_size(LogicalSize::new(COMPACT_WIDTH, PANEL_MIN_HEIGHT));
     place_window_at_logical(&window, frame.x, frame.y);
     let _ = app.emit_to(PANEL, "compact-view", view_json.to_owned());
-    let _ = window.show();
+    show_floating_without_activation(app, PANEL);
 }
 
 pub fn hide_card(app: &AppHandle, reason: &'static str) {
@@ -569,6 +616,69 @@ fn make_non_activating(window: &tauri::WebviewWindow) {
 
 #[cfg(not(target_os = "macos"))]
 fn make_non_activating(_window: &tauri::WebviewWindow) {}
+
+/// Shows a floating window (badge, card, compact panel, regular panel)
+/// without activating gloss and without taking keyboard focus.
+///
+/// On macOS the non-activating configuration goes on first, then the native
+/// window is ordered front with `orderFrontRegardless` instead of Tauri's
+/// `window.show()`: Tao's show always calls `makeKeyAndOrderFront:`, which
+/// makes the window key even for a window configured as non-activating.
+/// Never calls `set_focus` or any `activate` API. AppKit calls run on the
+/// main thread; off it the work is queued with `run_on_main_thread`.
+/// Other platforms keep Tauri's `show()`.
+pub fn show_floating_without_activation(app: &AppHandle, label: &str) {
+    let Some(window) = app.get_webview_window(label) else { return };
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::MainThreadMarker;
+        if MainThreadMarker::new().is_some() {
+            order_front_non_activating(&window);
+        } else if app.run_on_main_thread(move || order_front_non_activating(&window)).is_err() {
+            return;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    order_floating(
+        || {},
+        || {
+            let _ = window.show();
+        },
+    );
+}
+
+/// The floating-show sequence: configure the window as non-activating
+/// first, then order it front. Production wires the real steps at each
+/// call site; tests record the call order, including repeated shows. The
+/// seam takes exactly these two steps, so no focus, activation or
+/// main-window step can ride along.
+fn order_floating(configure: impl FnOnce(), order_front: impl FnOnce()) {
+    configure();
+    order_front();
+}
+
+/// Applies the non-activating configuration, then orders the native window
+/// front without making it key. Main thread only: the caller owns dispatch.
+#[cfg(target_os = "macos")]
+fn order_front_non_activating(window: &tauri::WebviewWindow) {
+    order_floating(
+        || make_non_activating(window),
+        || order_ns_window_front(window),
+    );
+}
+
+/// Orders one Tauri window's native window front without making it key.
+/// Main thread only.
+#[cfg(target_os = "macos")]
+fn order_ns_window_front(window: &tauri::WebviewWindow) {
+    if let Ok(ptr) = window.ns_window() {
+        // SAFETY: the pointer comes from Tauri's `ns_window()` for a live
+        // window on the main thread; it is only borrowed for the duration of
+        // this call and never retained or released.
+        let ns_window: &objc2_app_kit::NSWindow = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
+        ns_window.orderFrontRegardless();
+    }
+}
 
 /// Storage key for the badge drag offset of one app: the badge can be
 /// dragged around the field and the offset is remembered per app.
@@ -637,7 +747,7 @@ pub fn show_badge(app: &AppHandle, fixes: usize) {
     let Some(window) = app.get_webview_window(BADGE) else { return };
     let _ = fixes;
     place_badge(app, &window);
-    let _ = window.show();
+    show_floating_without_activation(app, BADGE);
 }
 
 /// Shows the gray badge of a field whose text gloss cannot read; it says
@@ -651,7 +761,7 @@ pub fn show_unavailable_badge(app: &AppHandle) {
     let Some(window) = app.get_webview_window(BADGE) else { return };
     place_badge(app, &window);
     let _ = app.emit_to(BADGE, "badge-unavailable", ());
-    let _ = window.show();
+    show_floating_without_activation(app, BADGE);
 }
 
 fn place_badge(app: &AppHandle, window: &tauri::WebviewWindow) {
@@ -957,5 +1067,42 @@ mod floating_capability_tests {
     #[test]
     fn uncovered_window_labels_cannot_listen() {
         assert!(listen_response("intruder").is_err(), "an uncovered label must not pass the event ACL");
+    }
+}
+
+#[cfg(test)]
+mod floating_sequence_tests {
+    use super::order_floating;
+    use std::cell::{Cell, RefCell};
+
+    /// Records the seam's steps the way production wires them: configure
+    /// first, then order front. `RefCell` because both step closures share
+    /// the log within one show.
+    fn record_twice() -> Vec<&'static str> {
+        let effects: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
+        // First badge click and the repeat: every show configures before it
+        // orders, so the non-activating state never lags one show behind.
+        for _ in 0..2 {
+            order_floating(|| effects.borrow_mut().push("configure"), || effects.borrow_mut().push("order"));
+        }
+        effects.into_inner()
+    }
+
+    #[test]
+    fn first_and_repeated_shows_configure_before_ordering() {
+        assert_eq!(record_twice(), ["configure", "order", "configure", "order"]);
+    }
+
+    #[test]
+    fn repeated_shows_reapply_configuration_instead_of_skipping_it() {
+        // The old wiring configured the window after (or independently of)
+        // the show, so the first show went out activating. Every show must
+        // carry its own configure step, not just the first one.
+        let configures = Cell::new(0);
+        let orders = Cell::new(0);
+        for _ in 0..3 {
+            order_floating(|| configures.set(configures.get() + 1), || orders.set(orders.get() + 1));
+        }
+        assert_eq!((configures.get(), orders.get()), (3, 3));
     }
 }
