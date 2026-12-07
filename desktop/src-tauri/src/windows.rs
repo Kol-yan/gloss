@@ -3,6 +3,10 @@
 
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Position, Runtime};
 
+#[cfg(target_os = "macos")]
+#[path = "windows_source.rs"]
+pub(crate) mod windows_source;
+
 const SETTINGS: &str = "settings";
 const PANEL: &str = "panel";
 const BADGE: &str = "badge";

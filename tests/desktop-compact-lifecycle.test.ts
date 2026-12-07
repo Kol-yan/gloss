@@ -37,9 +37,13 @@ describe("compact lifecycle runs the production policy", () => {
     expect(runtime).toContain("ActivationKind::OwnFront");
   });
 
-  it("focus/value/selection notices go through notice_closes on a snapshot", () => {
+  it("source geometry notices ask geometry_closes; selection asks notice_closes on a snapshot", () => {
     expect(runtime).toContain("fn compact_snapshot");
-    expect(runtime).toContain("compact_policy::notice_closes(kind, snap)");
+    // Destroyed and moved geometry is routed before notice_field, so the own
+    // key gate of value and focus notices never keeps a drawn position.
+    expect(runtime).toContain("Notice::ElementDestroyed => self.source_geometry_changed(notice)");
+    expect(runtime).toContain("compact_policy::geometry_closes(kind)");
+    expect(runtime).toContain("compact_policy::notice_closes(NoticeKind::SelectionChanged, snap)");
     expect(runtime).toContain("NoticeKind::SelectionChanged");
   });
 

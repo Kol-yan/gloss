@@ -18,6 +18,13 @@ pub enum CompactHideReason {
     Escape,
     AcceptDismiss,
     PanelDismiss,
+    /// The observed source field was destroyed or the source window moved or
+    /// resized: the drawn geometry no longer matches the screen.
+    SourceMoved,
+    SourceClosed,
+    /// The source window is hidden, minimized, moved or gone, found by the
+    /// recheck timer (hiding has no observer notification).
+    SourceChanged,
 }
 
 impl CompactHideReason {
@@ -32,6 +39,9 @@ impl CompactHideReason {
             CompactHideReason::Escape => "escape",
             CompactHideReason::AcceptDismiss => "accept-dismiss",
             CompactHideReason::PanelDismiss => "panel-dismiss",
+            CompactHideReason::SourceMoved => "source-moved",
+            CompactHideReason::SourceClosed => "source-closed",
+            CompactHideReason::SourceChanged => "source-changed",
         }
     }
 }
@@ -66,7 +76,7 @@ pub fn notice_closes(notice: NoticeKind, snap: CompactSnapshot) -> Option<Compac
     }
     match notice {
         NoticeKind::ValueChanged => Some(CompactHideReason::SourceEdited),
-        NoticeKind::FocusChanged | NoticeKind::ElementDestroyed => {
+        NoticeKind::FocusChanged => {
             let same = match (snap.source_token, snap.event_token) {
                 (Some(a), Some(b)) => a == b,
                 _ => false,
@@ -86,7 +96,28 @@ pub fn notice_closes(notice: NoticeKind, snap: CompactSnapshot) -> Option<Compac
                 None
             }
         }
-        NoticeKind::AppDeactivated | NoticeKind::WindowMoved | NoticeKind::WindowResized => None,
+        // Destroyed and moved geometry is decided by `geometry_closes`, which
+        // also holds under gloss's own key window.
+        NoticeKind::ElementDestroyed
+        | NoticeKind::AppDeactivated
+        | NoticeKind::WindowMoved
+        | NoticeKind::WindowResized => None,
+    }
+}
+
+/// Source geometry notices that invalidate what is drawn for the field: the
+/// underlines, the hover card, the badge and the field itself. They apply
+/// even while gloss's own key window holds focus, because the geometry they
+/// describe is gone or has moved. Delayed value and selection notices keep
+/// their own rules above.
+pub fn geometry_closes(notice: NoticeKind) -> Option<CompactHideReason> {
+    match notice {
+        NoticeKind::ElementDestroyed => Some(CompactHideReason::SourceClosed),
+        NoticeKind::WindowMoved | NoticeKind::WindowResized => Some(CompactHideReason::SourceMoved),
+        NoticeKind::FocusChanged
+        | NoticeKind::ValueChanged
+        | NoticeKind::SelectionChanged
+        | NoticeKind::AppDeactivated => None,
     }
 }
 
@@ -275,9 +306,28 @@ mod tests {
             (CompactHideReason::Escape, "escape"),
             (CompactHideReason::AcceptDismiss, "accept-dismiss"),
             (CompactHideReason::PanelDismiss, "panel-dismiss"),
+            (CompactHideReason::SourceMoved, "source-moved"),
+            (CompactHideReason::SourceClosed, "source-closed"),
+            (CompactHideReason::SourceChanged, "source-changed"),
         ];
         for (reason, code) in reasons {
             assert_eq!(reason.as_str(), code);
         }
+    }
+
+    #[test]
+    fn destroyed_and_moved_geometry_closes_even_under_the_own_key() {
+        // The geometry notices are not part of `notice_closes`: they hold
+        // without the front or key gates, because the drawn position is gone.
+        assert_eq!(geometry_closes(NoticeKind::ElementDestroyed), Some(CompactHideReason::SourceClosed));
+        assert_eq!(geometry_closes(NoticeKind::WindowMoved), Some(CompactHideReason::SourceMoved));
+        assert_eq!(geometry_closes(NoticeKind::WindowResized), Some(CompactHideReason::SourceMoved));
+        assert_eq!(notice_closes(NoticeKind::ElementDestroyed, open()), None);
+        assert_eq!(notice_closes(NoticeKind::WindowMoved, open()), None);
+        // Delayed value and selection notices keep their rules: no geometry close.
+        assert_eq!(geometry_closes(NoticeKind::ValueChanged), None);
+        assert_eq!(geometry_closes(NoticeKind::SelectionChanged), None);
+        assert_eq!(geometry_closes(NoticeKind::FocusChanged), None);
+        assert_eq!(geometry_closes(NoticeKind::AppDeactivated), None);
     }
 }

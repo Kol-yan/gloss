@@ -648,6 +648,11 @@ const PRIVACY_RETRY: Duration = Duration::from_millis(400);
 /// accessibility notification. Metadata only; never runs for native fields.
 const OWNERSHIP_RECHECK: Duration = Duration::from_millis(400);
 
+/// While something is drawn for a field, its source window is rechecked this
+/// often. Hiding a window has no observer notification, so the timer is what
+/// finds it; the check reads the source window's metadata only.
+const SOURCE_RECHECK: Duration = Duration::from_millis(250);
+
 /// Pure recheck policy for a denied surface: armed on every security clear,
 /// fired once, disarmed by any refresh that runs on an allowed surface.
 #[derive(Debug, Default)]
@@ -800,7 +805,17 @@ struct Reader {
     marks: Vec<Fix>,
     lines: Lines,
     frame_key: Option<FrameKey>,
+    /// The layer on screen: the underlines or a sentence highlight. Every
+    /// draw sets it through `show_overlay`, so `hide_lines` always takes it down.
     overlay_shown: bool,
+    /// Pid of the app that owns the retained field. Only that app's front
+    /// keeps the field; another app or no app clears what is drawn.
+    field_pid: Option<i32>,
+    /// The source window of the retained field, captured when the field was
+    /// taken, before anything is drawn for it.
+    source_window: Option<windows::windows_source::SourceWindow>,
+    /// Next recheck of the source window while something is drawn for it.
+    source_watch_at: Option<Instant>,
     hover: Hover,
     cards: CardView,
     layout: Layout,
@@ -832,6 +847,16 @@ struct Reader {
     /// window reachable without inventing a correction.
     #[cfg(test)]
     test_badge_fixes: Option<usize>,
+    /// Headless record of overlay draws and takedowns, in call order.
+    #[cfg(test)]
+    overlay_log: Vec<&'static str>,
+    /// Headless sentence highlight frame for `sentence_overlay`.
+    #[cfg(test)]
+    test_sentence_frame: Option<Rect>,
+    /// Headless source-window verdict: Some(true) unchanged and visible,
+    /// Some(false) hidden, minimized, moved or gone, None without a snapshot.
+    #[cfg(test)]
+    test_source_window_valid: Option<bool>,
 }
 
 /// Native placement inputs for the compact window: the badge anchor, the
@@ -873,6 +898,9 @@ impl Reader {
             lines: Lines::default(),
             frame_key: None,
             overlay_shown: false,
+            field_pid: None,
+            source_window: None,
+            source_watch_at: None,
             hover: Hover::default(),
             cards: CardView::default(),
             layout: Layout::default(),
@@ -889,6 +917,12 @@ impl Reader {
             provider_pause_deadline,
             #[cfg(test)]
             test_badge_fixes: None,
+            #[cfg(test)]
+            overlay_log: Vec::new(),
+            #[cfg(test)]
+            test_sentence_frame: None,
+            #[cfg(test)]
+            test_source_window_valid: None,
         }
     }
 
@@ -938,7 +972,7 @@ impl Reader {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at(), self.privacy_retry.due_at(), self.ownership_retry.due_at(), self.provider_pause_deadline, lock(&MODEL).due_at()]
+        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at(), self.privacy_retry.due_at(), self.ownership_retry.due_at(), self.provider_pause_deadline, lock(&MODEL).due_at(), self.source_watch_at]
             .into_iter()
             .flatten()
             .min()
@@ -1068,17 +1102,17 @@ impl Reader {
             Event::Stop => {}
             Event::Activated => self.activated(),
             Event::Notice(pid, notice) => {
-                if self.observed.as_ref().map(|(observed, _)| *observed) != Some(pid) {
+                if self.observed_pid() != Some(pid) {
                     return;
                 }
                 match notice {
-                    Notice::FocusChanged | Notice::ValueChanged | Notice::ElementDestroyed => {
-                        self.notice_field(pid, notice)
-                    }
+                    Notice::FocusChanged | Notice::ValueChanged => self.notice_field(pid, notice),
                     Notice::SelectionChanged => self.notice_selection(pid, now),
+                    Notice::ElementDestroyed => self.source_geometry_changed(notice),
                     Notice::WindowMoved | Notice::WindowResized => {
                         let actions = self.lines.moved(now);
                         self.apply(actions);
+                        self.source_geometry_changed(notice);
                     }
                     Notice::AppDeactivated => {
                         if !self.preserve_missing_focus() {
@@ -1122,6 +1156,9 @@ impl Reader {
     }
 
     fn run_due(&mut self, now: Instant) {
+        // The source recheck follows what is drawn; it is armed or disarmed
+        // before the due check below, so a drawn field always has its deadline.
+        self.sync_source_watch(now);
         // Expire the service-only pause before the privacy gate. It carries no
         // learner text, so clearing it is safe on a denied surface and keeps
         // a past pause deadline from becoming a zero-timeout loop.
@@ -1152,6 +1189,9 @@ impl Reader {
         // re-arms and reads nothing.
         if self.ownership_retry.take_due(now) && self.field.as_ref().is_some_and(|field| field.dom_backed) {
             self.ownership_retry.after(now, OWNERSHIP_RECHECK);
+        }
+        if self.source_watch_at.is_some_and(|at| now >= at) {
+            self.check_source_window(now);
         }
         if self.hover.due(now)
             && let Some(effect) = self.hover.poll(now)
@@ -1208,9 +1248,12 @@ impl Reader {
     }
 
     fn refresh_with_probe(&mut self, activated: bool) {
-        let Some(app) = self.app() else { return };
-        let Some(state) = app.try_state::<AppState>() else { return };
-        if state.platform.accessibility() != platform::Permission::Granted {
+        // The metadata gates run through `with_state`, so headless tests take
+        // the same branches as the app. Only the tray refresh needs the app.
+        let Some(granted) = self.with_state(|state| state.platform.accessibility() == platform::Permission::Granted) else {
+            return;
+        };
+        if !granted {
             self.forget_app(CompactHideReason::Privacy);
             return;
         }
@@ -1221,35 +1264,64 @@ impl Reader {
             return;
         }
         self.privacy_retry.refreshed();
-        let Some(frontmost) = state.platform.focused_app() else { return };
-        if state.platform.is_own_app(frontmost) {
-            // gloss's own badge or settings are in front: the lines step
-            // back, the field stays for the badge click.
+        // No front app: nothing stays drawn, whatever the own key says.
+        let Some(frontmost) = self.with_state(|state| state.platform.focused_app()).flatten() else {
+            self.clear_drawn(CompactHideReason::FocusLost);
+            return;
+        };
+        let Some((own, app_name)) = self.with_state(|state| {
+            (state.platform.is_own_app(frontmost), state.platform.app_name(frontmost).unwrap_or_default())
+        }) else {
+            return;
+        };
+        if own {
+            // gloss's own window is in front: the underlines step back. The
+            // field, badge and card stay only while gloss's suggestion key
+            // window holds focus on the retained session. Settings and
+            // dictation windows clear them; the source is read again on return.
             let actions = self.lines.left();
             self.apply(actions);
+            // The key session survives only while its source window is valid
+            // (checked inside `preserve_missing_focus`, on the source's
+            // metadata, never gloss's own window).
+            if !self.preserve_missing_focus() {
+                self.clear_drawn(CompactHideReason::FocusLost);
+            }
             return;
         }
-        let app_name = state.platform.app_name(frontmost).unwrap_or_default();
+        // Another app in front: what is drawn belongs to the field's app only,
+        // so a stale own key never keeps another app's field.
+        if self.field_pid != Some(frontmost.pid) {
+            self.clear_drawn(CompactHideReason::OtherApp);
+        }
         // The menu bar menu and the settings Block list show this app.
         if !app_name.trim().is_empty() {
-            let changed = lock(&state.current_program).clone() != Some(app_name.clone());
-            *lock(&state.current_program) = Some(app_name.clone());
-            if changed {
+            let changed = self
+                .with_state(|state| {
+                    let changed = lock(&state.current_program).clone() != Some(app_name.clone());
+                    *lock(&state.current_program) = Some(app_name.clone());
+                    changed
+                })
+                .unwrap_or(false);
+            if changed && let Some(app) = self.app() {
                 crate::tray::refresh(&app);
             }
         }
-        if super::read_if_enabled(&app_name, &state.settings(), || ()).is_none() {
+        let enabled = self
+            .with_state(|state| super::read_if_enabled(&app_name, &state.settings(), || ()).is_some())
+            .unwrap_or(false);
+        if !enabled {
             if self.observed.is_some() || self.field.is_some() {
                 log::info!("[gloss] as-you-type: skipped switched-off program {app_name:?}");
             }
             self.forget_app(CompactHideReason::Privacy);
             return;
         }
-        if self.observed.as_ref().map(|(pid, _)| *pid) != Some(frontmost.pid) {
+        if self.observed_pid() != Some(frontmost.pid) {
             self.watch_app(frontmost.pid);
         }
         let started = Instant::now();
-        let focus = geometry::read_focus();
+        let focus = self.read_focus();
         let read_time = started.elapsed();
         self.maybe_probe(&focus, read_time, activated);
         self.take_focus(focus, &app_name);
@@ -1370,6 +1442,11 @@ impl Reader {
         if self.field.is_none() || !self.own_key_now() {
             return false;
         }
+        // A missing source window keeps nothing: the drawn state of a gone or
+        // unverified source clears on this read, not on the recheck timer.
+        if self.source_check() != Some(true) {
+            return false;
+        }
         // A real suggestion session was retained before: the open compact,
         // the open hover card or the card behind it. A bare field alone is
         // not enough, and a card-only session never sets the compact pid.
@@ -1384,7 +1461,7 @@ impl Reader {
                 return false;
             };
             state.platform.is_own_app(frontmost)
-                || self.front.as_ref().is_some_and(|front| front.pid == frontmost.pid)
+                || self.field_pid == Some(frontmost.pid)
         })
         .unwrap_or(false)
     }
@@ -1434,6 +1511,24 @@ impl Reader {
     }
 
     fn watch_app(&mut self, pid: i32) {
+        // Headless: no observer subscription and no native identity read; the
+        // name comes from the stub platform.
+        #[cfg(test)]
+        if self.app.is_none() {
+            let name = self
+                .with_state(|state| state.platform.app_name(crate::platform::FocusedApp { pid }))
+                .flatten()
+                .unwrap_or_default();
+            let key = AppKey { bundle: format!("test.{pid}"), version: "1".into() };
+            self.test_observed_pid = Some(pid);
+            self.second_probe = None;
+            self.front = Some(FrontApp {
+                pid,
+                identity: AppIdentity { name, bundle: key.bundle.clone(), version: key.version.clone(), electron: false },
+                key,
+            });
+            return;
+        }
         // Security surfaces are never observed, even when asked directly.
         if self.reading_is_blocked() {
             self.security_clear();
@@ -1595,6 +1690,11 @@ impl Reader {
         }
         keep_field(&field);
         self.field = Some(field);
+        self.field_pid = self.front.as_ref().map(|front| front.pid);
+        // A new field captures its source window before anything is drawn.
+        if !same_field {
+            self.source_window = self.front.as_ref().and_then(|front| self.capture_source(front.pid));
+        }
         if self.field.as_ref().is_some_and(|field| field.dom_backed) {
             self.ownership_retry.after(now, OWNERSHIP_RECHECK);
         } else {
@@ -1653,6 +1753,10 @@ impl Reader {
     }
 
     fn open_card(&mut self, token: u64) {
+        // The card points at a word of a window that is not verified: no card.
+        if self.source_check() != Some(true) {
+            return;
+        }
         let Some((index, word)) = card_target(&self.layout, &self.suggestions, token) else { return };
         let suggestion = self.suggestions[index].clone();
         for effect in self.cards.opened(token) {
@@ -1672,16 +1776,18 @@ impl Reader {
             self.provider_pause_until_ms,
         );
         let highlight = group.and_then(|group| self.sentence_overlay(group));
-        let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
-        let Some(app) = self.app() else { return };
-        self.run_on_main(move || {
-            windows::show_card(&app, &view, (word.x, word.y, word.width, word.height), (screen.x, screen.y, screen.width, screen.height));
-            // The hovered sentence gets the soft pink background; the
-            // underlines stay drawn on top of it.
-            if let Some((frame, highlights, lines)) = highlight {
-                overlay::show_with_highlights(frame, &highlights, &lines);
-            }
-        });
+        if let Some(app) = self.app() {
+            let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
+            self.run_on_main(move || {
+                windows::show_card(&app, &view, (word.x, word.y, word.width, word.height), (screen.x, screen.y, screen.width, screen.height));
+            });
+        }
+        // The hovered sentence gets the soft pink background; the underlines
+        // stay drawn on top of it. Drawn through the shared seam so a later
+        // takedown always reaches it.
+        if let Some((frame, highlights, lines)) = highlight {
+            self.show_overlay(frame, highlights, lines);
+        }
     }
 
     /// The current suggestions grouped by sentence over the checked
@@ -1696,6 +1802,10 @@ impl Reader {
     /// visual line, asked the same way as the underlines) and the current
     /// underlines, all in the overlay window's own coordinates.
     fn sentence_overlay(&self, group: &SentenceGroup) -> Option<(Rect, Vec<overlay::Highlight>, Vec<overlay::Line>)> {
+        #[cfg(test)]
+        if let Some(frame) = self.test_sentence_frame {
+            return Some((frame, vec![overlay::Highlight { rect: frame }], Vec::new()));
+        }
         let field = self.field.as_ref()?;
         let window = geometry::geometry(field)?.visible?;
         let (start, end) = PositionMap::new(&field.value).raw_range(group.start, group.end)?;
@@ -1816,13 +1926,10 @@ impl Reader {
     /// stale delayed notices never close; a real source edit closes and
     /// refreshes.
     fn notice_field(&mut self, pid: i32, notice: Notice) {
-        let kind = match notice {
-            Notice::FocusChanged => NoticeKind::FocusChanged,
-            Notice::ValueChanged => NoticeKind::ValueChanged,
-            Notice::ElementDestroyed => NoticeKind::ElementDestroyed,
-            _ => return,
-        };
-        let mut snap = self.compact_snapshot(pid);
+        if !matches!(notice, Notice::FocusChanged | Notice::ValueChanged) {
+            return;
+        }
+        let snap = self.compact_snapshot(pid);
         if self.compact_open && snap.front_pid != snap.observed_pid {
             return;
         }
@@ -1833,16 +1940,128 @@ impl Reader {
         }
         // Focus/value notifications can repeat without an edit. The read in
         // refresh compares the actual token/value before closing the window.
-        // Destruction is the one notice that proves the retained target gone.
-        if matches!(notice, Notice::ElementDestroyed) {
-            snap.event_token = None;
-        }
-        if matches!(notice, Notice::ElementDestroyed)
-            && let Some(reason) = compact_policy::notice_closes(kind, snap)
-        {
-            self.close_card_state(reason);
-        }
         self.refresh();
+    }
+
+    /// Destroyed, moved or resized source geometry: the drawn underlines,
+    /// hover card, badge, compact window and field describe a position that
+    /// is gone, so they are cleared even while gloss's own key window holds
+    /// focus. Delayed value and selection notices keep their own rules.
+    fn source_geometry_changed(&mut self, notice: Notice) {
+        let kind = match notice {
+            Notice::ElementDestroyed => NoticeKind::ElementDestroyed,
+            Notice::WindowMoved => NoticeKind::WindowMoved,
+            Notice::WindowResized => NoticeKind::WindowResized,
+            _ => return,
+        };
+        let Some(reason) = compact_policy::geometry_closes(kind) else { return };
+        if !self.has_drawn_state() {
+            return;
+        }
+        self.clear_current_field(reason);
+        // Without the key window the source is read again at its new place;
+        // with the key held, the next focus or activation picks it up.
+        if !self.own_key_now() {
+            self.refresh();
+        }
+    }
+
+    /// Something is drawn or retained for the current field: the field, the
+    /// compact window, the underlines or the hover card.
+    fn has_drawn_state(&self) -> bool {
+        self.field.is_some()
+            || self.compact_open
+            || self.overlay_shown
+            || self.hover.open_token().is_some()
+            || self.cards.open_token().is_some()
+            || lock(&BADGE_FRAME).is_some()
+    }
+
+    /// The source window for `pid`: the native capture in production. Headless
+    /// tests have no window to capture; their verdict seam stands in for it.
+    fn capture_source(&self, pid: i32) -> Option<windows::windows_source::SourceWindow> {
+        #[cfg(test)]
+        if self.app.is_none() {
+            return None;
+        }
+        windows::windows_source::SourceWindow::capture(pid)
+    }
+
+    /// Clears what is drawn when the field is no longer the one in front.
+    /// Cache-neutral: the session memory is only detached, never invalidated.
+    fn clear_drawn(&mut self, reason: CompactHideReason) {
+        if self.has_drawn_state() {
+            self.clear_current_field(reason);
+        }
+    }
+
+    /// The retained source window now: Some(true) unchanged and visible,
+    /// Some(false) hidden, minimized, moved or gone, None when no window was
+    /// captured for the field (not verified). Reads the source's metadata only.
+    fn source_check(&self) -> Option<bool> {
+        #[cfg(test)]
+        if let Some(valid) = self.test_source_window_valid {
+            return Some(valid);
+        }
+        self.source_window.as_ref().map(|window| window.unchanged_and_visible())
+    }
+
+    /// Whether a source snapshot exists for the field (or a headless verdict).
+    fn has_source_snapshot(&self) -> bool {
+        #[cfg(test)]
+        if self.test_source_window_valid.is_some() {
+            return true;
+        }
+        self.source_window.is_some()
+    }
+
+    /// Arms the source recheck while something is drawn for the field: the
+    /// badge, the card, the compact window or the underlines. Disarms it at
+    /// once when nothing is drawn or no snapshot exists.
+    fn sync_source_watch(&mut self, now: Instant) {
+        let drawn = self.overlay_shown
+            || self.compact_open
+            || self.hover.open_token().is_some()
+            || self.cards.open_token().is_some()
+            || lock(&BADGE_FRAME).is_some();
+        if !drawn || !self.has_source_snapshot() {
+            self.source_watch_at = None;
+        } else if self.source_watch_at.is_none() {
+            self.source_watch_at = Some(now + SOURCE_RECHECK);
+        }
+    }
+
+    /// The timer's source check. A hidden, minimized, moved or gone source
+    /// clears everything drawn for the field; a valid one re-arms the check.
+    /// Without a snapshot there is nothing to recheck.
+    fn check_source_window(&mut self, now: Instant) {
+        self.source_watch_at = None;
+        // The drawn field must still belong to the front: a missed activation
+        // must not leave a badge or underlines over another app. Only the
+        // front's metadata is read, never gloss's own accessibility tree.
+        let front = self
+            .with_state(|state| {
+                state
+                    .platform
+                    .focused_app()
+                    .map(|app| (app.pid, state.platform.is_own_app(app)))
+            })
+            .flatten();
+        let left_behind = match front {
+            Some((pid, false)) if self.field_pid != Some(pid) => Some(CompactHideReason::OtherApp),
+            Some((_, true)) if !self.preserve_missing_focus() => Some(CompactHideReason::FocusLost),
+            None => Some(CompactHideReason::FocusLost),
+            _ => None,
+        };
+        if let Some(reason) = left_behind {
+            self.clear_drawn(reason);
+            return;
+        }
+        match self.source_check() {
+            Some(true) => self.source_watch_at = Some(now + SOURCE_RECHECK),
+            Some(false) => self.clear_drawn(CompactHideReason::SourceChanged),
+            None => {}
+        }
     }
 
     /// Selection notice: same-field refresh with no new text never closes
@@ -2213,14 +2432,14 @@ impl Reader {
     /// The compact window shows another sentence: the pink highlight follows
     /// it in the field, as in the Windows reference.
     fn preview_sentence(&mut self, index: usize) {
+        if self.source_check() != Some(true) {
+            return;
+        }
         let groups = self.sentence_groups();
         let Some(group) = groups.iter().find(|group| group.fixes.contains(&index)) else { return };
-        let highlight = self.sentence_overlay(group);
-        self.run_on_main(move || {
-            if let Some((frame, highlights, lines)) = highlight {
-                overlay::show_with_highlights(frame, &highlights, &lines);
-            }
-        });
+        if let Some((frame, highlights, lines)) = self.sentence_overlay(group) {
+            self.show_overlay(frame, highlights, lines);
+        }
     }
 
     /// After an accept or a dismiss: the line is gone, the badge count
@@ -2292,6 +2511,10 @@ impl Reader {
     }
 
     fn open_compact(&mut self, _token: u64) {
+        // A field session opens its compact window only on a verified source.
+        if self.field.is_some() && self.source_check() != Some(true) {
+            return;
+        }
         let Some(field_frame) = badge_frame() else { return };
         // The compact window opens over the round badge itself, not over the
         // whole field, and keeps off the line the caret is on.
@@ -2387,9 +2610,26 @@ impl Reader {
         }
     }
 
+    /// The single way the underlines and sentence highlights reach the
+    /// screen. The shown flag is set here, before the main-thread draw, so
+    /// every later takedown (own front, lock, focus loss, field change)
+    /// removes the layer whichever path drew it.
+    fn show_overlay(&mut self, frame: Rect, highlights: Vec<overlay::Highlight>, lines: Vec<overlay::Line>) {
+        self.overlay_shown = true;
+        #[cfg(test)]
+        {
+            self.overlay_log.push("show");
+        }
+        self.run_on_main(move || overlay::show_with_highlights(frame, &highlights, &lines));
+    }
+
     fn hide_lines(&mut self) {
         if self.overlay_shown {
             self.overlay_shown = false;
+            #[cfg(test)]
+            {
+                self.overlay_log.push("hide");
+            }
             self.run_on_main(overlay::hide);
         }
     }
@@ -2402,6 +2642,13 @@ impl Reader {
             return;
         };
         if self.level() != Some(Level::A) || !self.lines.is_front() {
+            self.hide_lines();
+            self.lines.drawn(0, now);
+            return;
+        }
+        // Underlines are only drawn on a source window verified right now:
+        // no snapshot, a hidden or minimized window, or a moved one draws none.
+        if self.source_check() != Some(true) {
             self.hide_lines();
             self.lines.drawn(0, now);
             return;
@@ -2459,8 +2706,7 @@ impl Reader {
             (0, _) | (_, None) => self.hide_lines(),
             (_, Some(window)) => {
                 let frame = underlines::to_appkit(window, geometry::main_screen_height());
-                self.overlay_shown = true;
-                self.run_on_main(move || overlay::show(frame, &lines));
+                self.show_overlay(frame, Vec::new(), lines);
             }
         }
         log::debug!("[gloss] lines: {count} drawn after {requests} requests");
@@ -2544,9 +2790,18 @@ impl Reader {
     }
 
     fn set_badge(&mut self, fixes: Option<usize>) {
+        // A field session shows its badge only on a verified source window;
+        // without one the badge is hidden. The unavailable badge for a field
+        // with no text role does not go through here.
+        let fixes = fixes.filter(|_| self.field.is_none() || self.source_check() == Some(true));
         #[cfg(test)]
         {
             self.test_badge_fixes = fixes;
+        }
+        // A hidden badge is no longer drawn: its frame goes with it, so the
+        // source recheck disarms instead of polling for a badge nobody sees.
+        if fixes.is_none() {
+            *lock(&BADGE_FRAME) = None;
         }
         let Some(app) = self.app() else { return };
         match fixes {
@@ -2710,8 +2965,16 @@ impl Reader {
         *lock(&BADGE_FRAME) = frame;
     }
 
-    fn show_unavailable(&self, frame: Option<Rect>) {
+    /// The grey badge for a text role without a readable field. It keeps the
+    /// front app as its field owner and its source window, and it is shown
+    /// only while that source window is verified; otherwise it stays hidden.
+    fn show_unavailable(&mut self, frame: Option<Rect>) {
         let Some(frame) = frame else { return };
+        self.field_pid = self.front.as_ref().map(|front| front.pid);
+        self.source_window = self.field_pid.and_then(|pid| self.capture_source(pid));
+        if self.source_check() != Some(true) {
+            return;
+        }
         *lock(&BADGE_FRAME) = Some((frame.x, frame.y, frame.width, frame.height));
         if let Some(app) = self.app() {
             windows::show_unavailable_badge(&app);
@@ -2780,8 +3043,14 @@ impl Reader {
         });
         *lock(&LAST_FIELD) = None;
         *lock(&BADGE_FRAME) = None;
+        // Hidden explicitly, whatever the watcher reports: a grey badge
+        // without a field has no watcher action that would hide it.
+        self.set_badge(None);
         crate::writing::clear_observations();
         self.field = None;
+        self.field_pid = None;
+        self.source_window = None;
+        self.source_watch_at = None;
         self.marks.clear();
         // Textual state goes with the field: stale suggestions, layout and
         // card dismissals must not outlive a focus loss, even though the
@@ -4319,6 +4588,9 @@ mod reader_key_window_tests {
                 lines: Lines::default(),
                 frame_key: None,
                 overlay_shown: false,
+                field_pid: Some(100),
+                source_window: None,
+                source_watch_at: None,
                 hover: Hover::default(),
                 cards: CardView::default(),
                 layout: Layout::default(),
@@ -4334,6 +4606,9 @@ mod reader_key_window_tests {
                 provider_pause_until_ms: None,
                 provider_pause_deadline: None,
                 test_badge_fixes: None,
+                overlay_log: Vec::new(),
+                test_sentence_frame: None,
+                test_source_window_valid: Some(true),
             };
             let field = TextField {
                 value: "She go to school.".into(),
@@ -4642,6 +4917,7 @@ mod reader_key_window_tests {
         fix.reader.notice_selection(100, Instant::now());
         assert!(fix.reader.compact_open);
         fix.reader.test_own_key = Some(false);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
         fix.reader.activated();
         assert!(!fix.reader.compact_open);
         assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::SourceClickedOrTyped));
@@ -4654,6 +4930,7 @@ mod reader_key_window_tests {
         let mut fix = Fixture::open_compact_session();
         fix.reader.test_own_key = Some(true);
         *fix.stub.front.lock().unwrap() = Some(300);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
         fix.reader.activated();
         assert!(!fix.reader.compact_open);
         assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::OtherApp));
@@ -4728,5 +5005,236 @@ mod reader_key_window_tests {
         assert_eq!(lock(&LEVELS).get(&fix.key), Some(Level::A));
         // The compact opened from the badge survived the whole series.
         assert!(fix.reader.compact_open);
+    }
+
+    fn sentence_frame() -> Rect {
+        Rect { x: 10.0, y: 10.0, width: 400.0, height: 40.0 }
+    }
+
+    /// A sentence highlight drawn by the preview path is the same layer as
+    /// the underlines: a lock takes it down, the flag is set on the way up.
+    #[test]
+    fn preview_highlight_is_taken_down_by_a_lock() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_sentence_frame = Some(sentence_frame());
+        fix.reader.preview_sentence(0);
+        assert!(fix.reader.overlay_shown);
+        fix.reader.security_transition(true);
+        assert!(!fix.reader.overlay_shown);
+        assert_eq!(fix.reader.overlay_log, ["show", "hide"]);
+    }
+
+    /// Gloss in front takes the preview layer down while the key session
+    /// keeps the field, and no card is closed.
+    #[test]
+    fn own_front_takes_the_preview_layer_down_and_keeps_the_key_session() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_sentence_frame = Some(sentence_frame());
+        fix.reader.preview_sentence(0);
+        fix.reader.test_own_key = Some(true);
+        *fix.stub.front.lock().unwrap() = Some(999);
+        fix.reader.refresh();
+        assert!(!fix.reader.overlay_shown);
+        assert_eq!(fix.reader.overlay_log, ["show", "hide"]);
+        assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7));
+        assert_eq!(fix.reader.last_card_hide, None);
+        assert_eq!(lock(&MODEL).generation(), fix.generation, "no cache change on own front");
+    }
+
+    /// Gloss in front without the key window does not keep the field or card.
+    #[test]
+    fn own_front_without_the_key_clears_the_field_and_its_card() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_own_key = Some(false);
+        *fix.stub.front.lock().unwrap() = Some(999);
+        fix.reader.refresh();
+        assert!(fix.reader.field.is_none());
+        assert_eq!(fix.reader.last_card_hide, Some("focus-lost"));
+    }
+
+    /// A stale own key never keeps another app's field: the other app's
+    /// front clears the drawn state before its own focus is read.
+    #[test]
+    fn other_app_in_front_never_keeps_the_field_on_a_stale_key() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_own_key = Some(true);
+        *fix.stub.front.lock().unwrap() = Some(300);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.refresh();
+        assert!(fix.reader.field.is_none());
+        assert_eq!(fix.reader.last_card_hide, Some("other-app"));
+        assert!(fix.reader.test_focus_queue.is_empty(), "the other app's focus was read once");
+    }
+
+    /// No frontmost app fails closed through the writing gate, whatever the
+    /// own key says: the field and card go with the privacy reason.
+    #[test]
+    fn no_front_app_clears_the_drawn_state_whatever_the_key() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_own_key = Some(true);
+        *fix.stub.front.lock().unwrap() = None;
+        fix.reader.refresh();
+        assert!(fix.reader.field.is_none());
+        assert_eq!(fix.reader.last_card_hide, Some("privacy"));
+    }
+
+    /// Under gloss's own key window a destroyed source clears the geometry,
+    /// card and compact window, while delayed value notices keep the session.
+    #[test]
+    fn destroyed_source_under_the_own_key_clears_geometry_and_keeps_delayed_values() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        fix.reader.test_sentence_frame = Some(sentence_frame());
+        fix.reader.preview_sentence(0);
+        fix.reader.handle(Event::Notice(100, Notice::ValueChanged));
+        assert!(fix.reader.compact_open && fix.reader.field.is_some(), "a delayed value notice keeps the key session");
+        assert!(fix.reader.overlay_shown);
+        fix.reader.handle(Event::Notice(100, Notice::ElementDestroyed));
+        assert!(!fix.reader.compact_open);
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::SourceClosed));
+        assert!(fix.reader.field.is_none() && !fix.reader.overlay_shown);
+        assert_eq!(fix.reader.overlay_log.last(), Some(&"hide"));
+        assert!(lock(&BADGE_FRAME).is_none());
+    }
+
+    /// A moved source clears the drawn state even without the key, then the
+    /// source is read once at its new place.
+    #[test]
+    fn moved_source_clears_the_drawn_state_and_reads_the_field_again() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(false);
+        fix.reader.test_sentence_frame = Some(sentence_frame());
+        fix.reader.preview_sentence(0);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.handle(Event::Notice(100, Notice::WindowMoved));
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::SourceMoved));
+        assert!(fix.reader.field.is_none() && !fix.reader.overlay_shown);
+        assert!(fix.reader.test_focus_queue.is_empty(), "one read of the source after the move");
+    }
+
+    /// Hiding has no observer notification: the recheck timer finds a hidden
+    /// source and clears everything drawn for the field, under the own key too.
+    #[test]
+    fn hidden_source_is_found_by_the_timer_and_clears_the_drawn_state() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        let t0 = Instant::now();
+        fix.reader.run_due(t0);
+        assert_eq!(fix.reader.source_watch_at, Some(t0 + SOURCE_RECHECK), "armed while the card is drawn");
+        fix.reader.test_source_window_valid = Some(false);
+        fix.reader.run_due(t0 + SOURCE_RECHECK);
+        assert!(fix.reader.field.is_none());
+        assert!(!fix.reader.compact_open);
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::SourceChanged));
+        assert!(fix.reader.source_watch_at.is_none());
+    }
+
+    /// A valid source keeps the drawn state and re-arms the recheck.
+    #[test]
+    fn valid_source_keeps_the_drawn_state_and_rearms_the_recheck() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        let t0 = Instant::now();
+        fix.reader.run_due(t0);
+        fix.reader.run_due(t0 + SOURCE_RECHECK);
+        assert!(fix.reader.compact_open && fix.reader.field.is_some());
+        assert_eq!(fix.reader.source_watch_at, Some(t0 + SOURCE_RECHECK * 2));
+    }
+
+    /// Without a captured source window nothing is verified: the measurement
+    /// draws no underlines and asks no geometry.
+    #[test]
+    fn unverified_source_draws_no_underlines() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_source_window_valid = None;
+        let _ = fix.reader.lines.focused();
+        fix.reader.measure();
+        assert!(!fix.reader.overlay_shown);
+        assert!(fix.reader.overlay_log.is_empty(), "no draw without a verified source");
+    }
+
+    /// Gloss in front keeps the key session only while the source window is
+    /// valid; a gone source clears the card with the plain focus-loss reason.
+    #[test]
+    fn own_front_drops_the_key_session_when_the_source_is_gone() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_own_key = Some(true);
+        fix.reader.test_source_window_valid = Some(false);
+        *fix.stub.front.lock().unwrap() = Some(999);
+        fix.reader.refresh();
+        assert!(fix.reader.field.is_none());
+        assert_eq!(fix.reader.last_card_hide, Some("focus-lost"));
+    }
+
+    /// A grey badge without a field keeps the front app as its owner and
+    /// clears with the drawn state when another app comes to the front.
+    #[test]
+    fn grey_badge_without_a_field_clears_when_the_app_changes() {
+        let mut fix = Fixture::session(false);
+        fix.reader.clear_current_field(CompactHideReason::FocusLost);
+        fix.reader.show_unavailable(Some(sentence_frame()));
+        assert!(lock(&BADGE_FRAME).is_some(), "the grey badge is drawn");
+        assert_eq!(fix.reader.field_pid, Some(100));
+        fix.reader.test_own_key = Some(false);
+        *fix.stub.front.lock().unwrap() = Some(300);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.refresh();
+        assert!(lock(&BADGE_FRAME).is_none());
+        assert_eq!(fix.reader.test_badge_fixes, None, "the badge is hidden explicitly");
+    }
+
+    /// A missed activation leaves the drawn field behind a foreign front; the
+    /// recheck finds the other app and clears it, though the source is valid.
+    #[test]
+    fn timer_clears_a_field_left_behind_by_a_missed_activation() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(false);
+        let t0 = Instant::now();
+        fix.reader.run_due(t0);
+        *fix.stub.front.lock().unwrap() = Some(300);
+        fix.reader.run_due(t0 + SOURCE_RECHECK);
+        assert!(fix.reader.field.is_none());
+        assert!(!fix.reader.compact_open);
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::OtherApp));
+        assert!(fix.reader.source_watch_at.is_none());
+    }
+
+    /// A gone source clears on the very next missing-focus read; the recheck
+    /// timer is not needed for it.
+    #[test]
+    fn gone_source_clears_on_the_missing_focus_read_at_once() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_own_key = Some(true);
+        fix.reader.test_source_window_valid = Some(false);
+        fix.nothing();
+        assert!(fix.reader.field.is_none());
+        assert_eq!(fix.reader.last_card_hide, Some("focus-lost"));
+        assert!(fix.reader.source_watch_at.is_none());
+    }
+
+    /// A field whose source window cannot be verified shows no badge.
+    #[test]
+    fn unverified_source_shows_no_field_badge() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_source_window_valid = None;
+        fix.reader.set_badge(Some(2));
+        assert_eq!(fix.reader.test_badge_fixes, None);
+        assert!(lock(&BADGE_FRAME).is_none());
+    }
+
+    /// With nothing drawn the recheck disarms: a hidden badge does not keep
+    /// the source window polled.
+    #[test]
+    fn the_recheck_disarms_once_the_badge_is_hidden() {
+        let mut fix = Fixture::session(false);
+        let t0 = Instant::now();
+        fix.reader.run_due(t0);
+        assert_eq!(fix.reader.source_watch_at, Some(t0 + SOURCE_RECHECK), "armed while the badge is drawn");
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        fix.reader.set_badge(None);
+        fix.reader.run_due(t0 + Duration::from_millis(10));
+        assert!(fix.reader.source_watch_at.is_none());
     }
 }
