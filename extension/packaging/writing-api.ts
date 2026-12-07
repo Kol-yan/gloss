@@ -10,6 +10,12 @@ import * as suggestionBadge from "@/shared/suggestions/ui/badge";
 import * as suggestionCard from "@/shared/suggestions/ui/card";
 import * as suggestionCompact from "@/shared/suggestions/ui/compact";
 import * as suggestionList from "@/shared/suggestions/ui/list";
+import * as suggestionKinds from "@/shared/suggestions/kinds";
+import * as suggestionStyles from "@/shared/suggestions/ui/styles";
+import * as suggestionIcons from "@/shared/suggestions/ui/icons";
+import * as suggestionCardView from "@/shared/suggestions/ui/suggestion-card";
+import * as suggestionWindow from "@/shared/suggestions/ui/suggestion-window";
+import * as suggestionBadgeFace from "@/shared/suggestions/ui/badge-face";
 import * as expressions from "@/shared/suggestions/expression-matches";
 import * as voices from "@/shared/writing/voice-selection";
 
@@ -25,6 +31,12 @@ const api = Object.freeze({
   ...suggestionCard,
   ...suggestionCompact,
   ...suggestionList,
+  ...suggestionKinds,
+  ...suggestionStyles,
+  ...suggestionIcons,
+  ...suggestionCardView,
+  ...suggestionWindow,
+  ...suggestionBadgeFace,
   ...expressions,
   ...voices,
 });

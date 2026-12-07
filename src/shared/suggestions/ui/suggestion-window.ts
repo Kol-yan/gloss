@@ -1,0 +1,334 @@
+// The suggestion window opened from the field badge, the same in the browser
+// extension and the Mac app. No title bar and no tabs: one suggestion at a
+// time in text order with arrows, and under it a row of kind counters with
+// numbers only (corrections, AI, words to learn). Show more expands the same
+// window into the list with the selected suggestion open. After Accept or
+// Dismiss one quiet line offers Undo. Hosts only place the window and keep
+// the selected index; every rule of what is drawn lives here.
+
+import {
+  firstIndexOfKind,
+  itemKind,
+  kindCounterLabel,
+  kindCounters,
+  showKindCounters,
+  type SuggestionKind,
+} from "../kinds";
+import { brandLogo, uiIcon, type IconName } from "./icons";
+import {
+  actionButton,
+  el,
+  renderSuggestionBody,
+  suggestionActionLabel,
+  suggestionSubject,
+  viewKind,
+  type SuggestionView,
+} from "./suggestion-card";
+import { shorten } from "./card";
+
+export type WindowItem = SuggestionView & { id: string };
+
+export type WindowStatus = {
+  kind: "fixed" | "dismissed";
+  count?: number;
+  /** Quiet text after the line, for hosts without an Undo button of their own. */
+  note?: string;
+};
+
+export type WindowModel = {
+  items: WindowItem[];
+  index: number;
+  /** "one": one suggestion with arrows; "list": the expanded list. */
+  view?: "one" | "list";
+  /** The line after the last Accept or Dismiss, with Undo. */
+  status?: WindowStatus | null;
+  /** Something is still being checked: the empty window says so instead of
+   * claiming all is good. */
+  checking?: boolean;
+  /** Replaces the all-good note, for example when checks are unavailable. */
+  emptyText?: string;
+  /** The host has list-only sections (statuses, sentences to check, words,
+   * dismissed suggestions): Show more stays reachable for them. */
+  hasExtras?: boolean;
+  /** The selected suggestion could not be written into the field. */
+  failedId?: string;
+};
+
+export type WindowHandlers = {
+  onAccept?: (id: string, replacement?: string) => void;
+  onDismiss?: (id: string) => void;
+  onUndo?: () => void;
+  /** The selected index changed (arrows, counters, list rows). Without this
+   * handler the window re-renders itself. */
+  onIndex?: (index: number) => void;
+  /** Show more / Show less. Without it the window toggles itself. */
+  onToggleView?: (view: "one" | "list") => void;
+  onClose?: () => void;
+  onSettings?: () => void;
+  settingsLabel?: string;
+  closeLabel?: string;
+  onAddToDictionary?: (id: string) => void;
+  onOpenWords?: (id: string) => void;
+  onListen?: (id: string, button: Element) => void;
+  listenAvailable?: (item: WindowItem) => boolean;
+  /** The host draws the current item's preview (e.g. the sentence highlight). */
+  onPreview?: (id: string | null) => void;
+  /** List view only: the host appends its own sections under the list. */
+  renderExtras?: (host: Element) => void;
+  onCopyFix?: (id: string) => void;
+};
+
+export const COULD_NOT_CHANGE_TEXT = "Couldn't change the text here";
+
+const KIND_ICONS: Record<SuggestionKind, IconName> = { correction: "shield", ai: "sparkle", learning: "book" };
+
+function setClass(root: Element, view: "one" | "list"): void {
+  const kept = (root.getAttribute("class") ?? "").split(/\s+/u)
+    .filter((name) => name && name !== "gs-window" && name !== "is-list" && name !== "is-one");
+  root.setAttribute("class", [...kept, "gs-window", view === "list" ? "is-list" : "is-one"].join(" "));
+}
+
+function iconButton(className: string, icon: IconName, label: string, onClick: () => void, focus: string): Element {
+  const button = actionButton(className, "", onClick, { "aria-label": label, title: label, "data-focus": focus });
+  button.append(uiIcon(icon, "gs-ic"));
+  return button;
+}
+
+function header(handlers: WindowHandlers): Element {
+  const head = el("div", "gs-head");
+  head.append(brandLogo("gs-logo"));
+  const buttons = el("div", "gs-headbtns");
+  if (typeof handlers.onSettings === "function") {
+    buttons.append(iconButton("gs-iconbtn", "gear", handlers.settingsLabel ?? "Open settings", () => handlers.onSettings?.(), "settings"));
+  }
+  if (typeof handlers.onClose === "function") {
+    buttons.append(iconButton("gs-iconbtn", "close", handlers.closeLabel ?? "Close suggestions", () => handlers.onClose?.(), "close"));
+  }
+  head.append(buttons);
+  return head;
+}
+
+/** "Fixed · Undo" or "Dismissed · Undo" after the last decision. */
+export function renderStatusLine(status: WindowStatus, onUndo?: () => void): Element {
+  const line = el("p", "gs-status");
+  line.setAttribute("role", "status");
+  const fixed = status.kind === "fixed";
+  line.append(uiIcon(fixed ? "check" : "eyeOff", fixed ? "gs-ic gs-done" : "gs-ic"));
+  const count = Number(status.count ?? 1);
+  line.append(el("span", "", fixed ? (count > 1 ? `Fixed ${count}` : "Fixed") : (count > 1 ? `Dismissed ${count}` : "Dismissed")));
+  if (status.note) line.append(el("span", "gs-status-note", `\u00b7 ${status.note}`));
+  if (typeof onUndo === "function") {
+    line.append(actionButton("gs-link", "Undo", () => onUndo(), {
+      "data-focus": "undo", "aria-label": fixed ? "Undo the fix" : "Undo dismiss",
+    }));
+  }
+  return line;
+}
+
+function itemActions(item: WindowItem, handlers: WindowHandlers) {
+  return {
+    accept: (replacement?: string) => handlers.onAccept?.(item.id, replacement),
+    ...(typeof handlers.onAddToDictionary === "function" ? { addToDictionary: () => handlers.onAddToDictionary?.(item.id) } : {}),
+    ...(typeof handlers.onListen === "function" ? {
+      listen: (button: Element) => handlers.onListen?.(item.id, button),
+      listenAvailable: handlers.listenAvailable?.(item) ?? true,
+    } : {}),
+  };
+}
+
+/** Accept and Dismiss for one item; a word to learn offers Open in My words
+ * and Not now instead, because a saved word is never written in from here.
+ * While the model answer is on its way Accept is natively disabled. */
+function decisionButtons(item: WindowItem, handlers: WindowHandlers, position: string): Element[] {
+  const learning = viewKind(item) === "learning";
+  const buttons: Element[] = [];
+  if (learning) {
+    if (typeof handlers.onOpenWords === "function") {
+      // The short label keeps the pill on one line; the full name is announced.
+      buttons.push(actionButton("gs-accept", "My words", () => handlers.onOpenWords?.(item.id), {
+        "data-focus": "words", "aria-label": "Open in My words",
+      }));
+    }
+    buttons.push(actionButton("gs-dismiss", "Not now", () => handlers.onDismiss?.(item.id), {
+      "data-focus": "dismiss", "aria-label": `Not now, suggestion ${position}`,
+    }));
+    return buttons;
+  }
+  const checking = item.checking === true;
+  const accept = el("button", "gs-accept", "Accept");
+  accept.setAttribute("type", "button");
+  accept.setAttribute("data-focus", "accept");
+  accept.setAttribute("aria-label", checking ? `Accept suggestion ${position}, checking` : `Accept suggestion ${position}`);
+  (accept as HTMLButtonElement).disabled = checking;
+  if (checking) accept.setAttribute("aria-disabled", "true");
+  else {
+    accept.addEventListener("mousedown", (event: Event) => event.preventDefault());
+    accept.addEventListener("click", () => handlers.onAccept?.(item.id));
+  }
+  buttons.push(accept);
+  buttons.push(actionButton("gs-dismiss", "Dismiss", () => handlers.onDismiss?.(item.id), {
+    "data-focus": "dismiss", "aria-label": `Dismiss suggestion ${position}`,
+  }));
+  return buttons;
+}
+
+function failedNotice(item: WindowItem, model: WindowModel, handlers: WindowHandlers): Element[] {
+  if (model.failedId === undefined || item.id !== model.failedId) return [];
+  const notice = el("p", "gs-notice", COULD_NOT_CHANGE_TEXT);
+  notice.setAttribute("role", "status");
+  const nodes = [notice];
+  if (typeof handlers.onCopyFix === "function") {
+    const copy = actionButton("gs-pill", "Copy fix", () => {
+      handlers.onCopyFix?.(item.id);
+      copy.textContent = "Copied";
+      (copy as HTMLButtonElement).disabled = true;
+    }, { "aria-label": "Copy the corrected sentence", "data-focus": "copy" });
+    nodes.push(copy);
+  }
+  return nodes;
+}
+
+/** The counter row: one button per present kind, the current kind marked,
+ * a click jumps to the first suggestion of that kind. */
+export function renderKindCounters(items: readonly WindowItem[], index: number, onJump: (index: number) => void): Element | null {
+  const counters = kindCounters(items);
+  if (!showKindCounters(counters)) return null;
+  const current = itemKind(items[index]);
+  const row = el("div", "gs-kinds");
+  row.setAttribute("role", "group");
+  row.setAttribute("aria-label", "Suggestion kinds");
+  for (const { kind, count } of counters) {
+    const label = kindCounterLabel(kind, count);
+    const on = kind === current;
+    const button = actionButton(on ? "gs-kind is-current" : "gs-kind", "", () => onJump(firstIndexOfKind(items, kind)), {
+      title: label, "aria-label": label, "data-focus": `kind:${kind}`, "data-kind": kind,
+    });
+    if (on) button.setAttribute("aria-current", "true");
+    button.append(uiIcon(KIND_ICONS[kind], `gs-ic gs-kind-${kind}`), el("span", "", String(count)));
+    row.append(button);
+  }
+  return row;
+}
+
+function emptyState(model: WindowModel, toggle: () => void): Element {
+  const box = el("div", "gs-empty");
+  box.setAttribute("role", "status");
+  if (model.checking) {
+    box.append(uiIcon("ring", "gs-ic gs-spin"), el("p", "gs-empty-note", "Checking your text…"));
+  } else {
+    box.append(uiIcon("checkCircle", "gs-ic gs-allgood-ic"), el("p", "gs-allgood", "All good"));
+    box.append(el("p", "gs-empty-note", model.emptyText || "No suggestions in this text."));
+  }
+  if (model.hasExtras) box.append(actionButton("gs-link", "Show more", toggle, { "data-focus": "more" }));
+  return box;
+}
+
+function listRow(item: WindowItem, position: string, onSelect: () => void): Element {
+  const kind = viewKind(item);
+  const row = actionButton("gs-row", "", onSelect, {
+    "data-focus": `row:${item.id}`, "data-id": item.id, "aria-expanded": "false",
+    "aria-label": `Review suggestion ${position}: ${suggestionActionLabel(item)}`,
+  });
+  const body = el("span", "gs-row-body");
+  body.append(el("span", "gs-row-label", suggestionActionLabel(item)));
+  const subject = suggestionSubject(item);
+  const line = el("span", "gs-row-text", shorten(subject, 120));
+  if (subject) line.setAttribute("title", subject);
+  body.append(line);
+  row.append(uiIcon(KIND_ICONS[kind], `gs-ic gs-kind-${kind}`), body);
+  return row;
+}
+
+/** Renders the window into `root`. */
+export function renderSuggestionWindow(root: Element, model: WindowModel, handlers: WindowHandlers = {}): void {
+  const items = Array.isArray(model.items) ? model.items : [];
+  const view = model.view === "list" && (items.length > 0 || model.hasExtras) ? "list" : "one";
+  const index = items.length ? Math.max(0, Math.min(Number(model.index) || 0, items.length - 1)) : 0;
+  const rerender = (next: Partial<WindowModel>) => renderSuggestionWindow(root, { ...model, ...next }, handlers);
+  const select = (next: number) => {
+    if (typeof handlers.onIndex === "function") handlers.onIndex(next);
+    else rerender({ index: next });
+  };
+  const toggle = () => {
+    const next = view === "list" ? "one" : "list";
+    if (typeof handlers.onToggleView === "function") handlers.onToggleView(next);
+    else rerender({ view: next });
+  };
+  root.replaceChildren();
+  setClass(root, view);
+  root.append(header(handlers));
+  if (!items.length && view === "one") {
+    if (model.status) root.append(renderStatusLine(model.status, handlers.onUndo));
+    root.append(emptyState(model, toggle));
+    handlers.onPreview?.(null);
+    return;
+  }
+  const title = el("div", "gs-titlerow");
+  title.append(el("span", "gs-title", "Review suggestions"));
+  if (items.length) {
+    const count = el("span", "gs-count", String(items.length));
+    count.setAttribute("aria-label", `${items.length} ${items.length === 1 ? "suggestion" : "suggestions"}`);
+    title.append(count);
+  }
+  if (view === "list" || items.length > 1 || model.hasExtras) {
+    const more = actionButton("gs-more", view === "list" ? "Show less" : "Show more", toggle, {
+      "data-focus": "more", "aria-expanded": String(view === "list"),
+    });
+    more.append(uiIcon("chevronUpDown", "gs-ic"));
+    title.append(more);
+  }
+  root.append(title);
+  if (model.status) root.append(renderStatusLine(model.status, handlers.onUndo));
+  if (view === "list") {
+    const list = el("div", "gs-list");
+    list.setAttribute("role", "list");
+    list.setAttribute("aria-label", "Suggestions");
+    items.forEach((item, at) => {
+      const position = `${at + 1} of ${items.length}`;
+      if (at === index) {
+        const open = el("div", "gs-item");
+        open.setAttribute("role", "listitem");
+        open.setAttribute("data-id", item.id);
+        open.append(...renderSuggestionBody(item, itemActions(item, handlers)));
+        open.append(...failedNotice(item, model, handlers));
+        const actions = el("div", "gs-actions");
+        actions.append(...decisionButtons(item, handlers, position));
+        open.append(actions);
+        list.append(open);
+      } else {
+        const holder = el("div", "gs-rowholder");
+        holder.setAttribute("role", "listitem");
+        holder.append(listRow(item, position, () => select(at)));
+        list.append(holder);
+      }
+    });
+    if (items.length) root.append(list);
+    if (typeof handlers.renderExtras === "function") handlers.renderExtras(root);
+    handlers.onPreview?.(items[index]?.id ?? null);
+    return;
+  }
+  const item = items[index];
+  const position = `${index + 1} of ${items.length}`;
+  const slot = el("div", "gs-item");
+  slot.setAttribute("data-id", item.id);
+  slot.setAttribute("aria-label", `Suggestion ${position}`);
+  slot.append(...renderSuggestionBody(item, itemActions(item, handlers)));
+  root.append(slot);
+  root.append(...failedNotice(item, model, handlers));
+  const actions = el("div", "gs-actions");
+  const many = items.length > 1;
+  if (many) {
+    actions.append(iconButton("gs-arrow", "chevronLeft", "Previous suggestion",
+      () => select((index + items.length - 1) % items.length), "prev"));
+  }
+  actions.append(...decisionButtons(item, handlers, position));
+  if (many) {
+    actions.append(iconButton("gs-arrow", "chevronRight", "Next suggestion",
+      () => select((index + 1) % items.length), "next"));
+  }
+  root.append(actions);
+  const counters = renderKindCounters(items, index, select);
+  if (counters) root.append(counters);
+  handlers.onPreview?.(item.id);
+}
+

@@ -1434,6 +1434,98 @@ describe("active writing controller", () => {
     expect(input.value).toBe(corrected);
   });
 
+  it("keeps an AI wording suggestion as its own AI item inside its sentence next to a sentence fix", async () => {
+    const S1 = "She go to work yesterday and buyed a apple.";
+    const S2 = "The meeting was moved to a later time because of the fact that the manager was not able to come.";
+    const text = `${S1} ${S2}`;
+    const span = "moved to a later time because of the fact that the manager was not able to come";
+    // Each sentence is analysed on its own; offsets are within the sentence.
+    const finding = (sentence: string, original: string, replacement: string, category: string) => {
+      const start = sentence.indexOf(original);
+      return {
+        id: `ai-${category}-${start}`, category, start, end: start + original.length,
+        original, replacement, reason: "Reason.", meaningChange: false,
+      };
+    };
+    const h = harness({
+      geometryRects: true,
+      handler: (message) => message.type === "analyze"
+        ? {
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "hash", contextToken: "token",
+          suggestions: message.text === S1
+            ? [finding(S1, "go", "went", "error"), finding(S1, "buyed a", "bought an", "error")]
+            : [finding(S2, span, "postponed because the manager couldn't come", "style")],
+        }
+        : undefined,
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, text);
+    await h.advance(800);
+    h.panel.openRail();
+    await h.flush();
+    await h.advance(16);
+    const items = h.panel.model?.compactItems as Message[];
+    expect(items).toHaveLength(2);
+    // The two error hunks of the first sentence are one correction...
+    expect(items[0].group).toBe(true);
+    expect(h.context.GlossWriting.itemKind(items[0])).toBe("correction");
+    // ...and the wording suggestion stays an AI item with its sentence around it.
+    expect(items[1].group).toBe(false);
+    expect(h.context.GlossWriting.itemKind(items[1])).toBe("ai");
+    expect(items[1].suggestion.contextBefore).toBe("The meeting was ");
+    expect(items[1].suggestion.contextAfter).toBe(".");
+    expect(h.context.GlossWriting.kindCounters(items)).toEqual([
+      { kind: "correction", count: 1 }, { kind: "ai", count: 1 },
+    ]);
+  });
+
+  it("tints the sentence after its card opens, so opening the card does not clear the tint", async () => {
+    const S1 = "She go to work yesterday and buyed a apple.";
+    const hunk = (original: string, replacement: string) => {
+      const start = S1.indexOf(original);
+      return {
+        id: `ai-${start}`, category: "error", start, end: start + original.length,
+        original, replacement, reason: "Grammar.", meaningChange: false,
+      };
+    };
+    const h = harness({
+      geometryRects: true,
+      handler: (message) => message.type === "analyze"
+        ? {
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "hash", contextToken: "token",
+          suggestions: [hunk("go", "went"), hunk("buyed", "bought")],
+        }
+        : undefined,
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, S1);
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    h.panel.close();
+    const calls: string[] = [];
+    let tint: unknown = null;
+    // Like the real card, opening one first clears the previous card's tint.
+    h.context.glossUi.showCard = () => {
+      calls.push("card");
+      tint = null;
+    };
+    h.context.glossUi.showSentenceHighlight = (rects: unknown) => {
+      calls.push("tint");
+      tint = rects;
+    };
+    h.fire("pointermove", input, { clientX: 34, clientY: 50 });
+    await h.advance(16);
+    expect(calls).toEqual(["card", "tint"]);
+    expect(Array.isArray(tint) && tint.length > 0).toBe(true);
+  });
+
   it("withdraws overlapped local guesses on AI sentence hunks; compact accept-all reproduces the corrected text", async () => {
     const S1 = "She go to work yesterday and buyed a apple.";
     const S2 = "I want to explain you the situation.";
@@ -1572,7 +1664,7 @@ describe("active writing controller", () => {
     expect(item).toBeDefined();
     h.panel.handlers.onCompactPreview(item.id);
     expect(highlights).toHaveLength(1);
-    expect(highlights[0]).toMatchObject({ top: 42, bottom: 58 });
+    expect(highlights[0]).toMatchObject([{ top: 42, bottom: 58 }]);
     h.panel.handlers.onCompactPreview(null);
     expect(cleared).toBe(1);
     h.panel.handlers.onCompactPreview(item.id);
@@ -1580,5 +1672,290 @@ describe("active writing controller", () => {
     // Closing clears the highlight without recording any learner decision.
     expect(cleared).toBe(2);
     expect(h.messages.some((message) => message.type === "decide")).toBe(false);
+  });
+});
+
+describe("window decisions and Undo", () => {
+  const text = "I typed somthing here.";
+  const start = text.indexOf("somthing");
+  const fixed = "I typed something here.";
+  function withFinding() {
+    return harness({
+      geometryRects: true,
+      localSuggestions: (checked) => [
+        { id: "fix-somthing", category: "error", start, end: start + 8, original: "somthing", replacement: "something", reason: "Test correction.", meaningChange: false },
+      ].filter((item) => checked.slice(item.start, item.end) === item.original),
+    });
+  }
+  const ids = (h: ReturnType<typeof harness>) => (h.panel.model?.compactItems ?? []).map((item: Message) => item.id);
+
+  it("offers one Undo after an Accept and writes the original words back", async () => {
+    const h = withFinding();
+    const input = h.field(text);
+    await h.advance(280);
+    h.panel.openRail();
+    await h.advance(16);
+    expect(h.panel.model?.lastAction).toBeNull();
+
+    h.panel.handlers.onApply("fix-somthing");
+    await h.flush();
+    expect(input.value).toBe(fixed);
+    await h.advance(16);
+    expect(h.panel.model?.lastAction).toEqual({ kind: "fixed", count: 1 });
+
+    h.panel.handlers.onUndo();
+    await h.advance(400);
+    expect(input.value).toBe(text);
+    expect(h.panel.model?.lastAction).toBeNull();
+  });
+
+  it("offers one Undo after a Dismiss and brings the suggestion back", async () => {
+    const h = withFinding();
+    h.field(text);
+    await h.advance(280);
+    h.panel.openRail();
+    await h.advance(16);
+    expect(ids(h)).toContain("fix-somthing");
+
+    h.panel.handlers.onDismiss("fix-somthing");
+    await h.advance(16);
+    expect(ids(h)).not.toContain("fix-somthing");
+    expect(h.panel.model?.lastAction).toEqual({ kind: "dismissed", count: 1 });
+    expect(h.panel.model?.dismissedAll.map((item: Message) => item.id)).toEqual(["fix-somthing"]);
+
+    h.panel.handlers.onUndo();
+    await h.advance(16);
+    expect(ids(h)).toContain("fix-somthing");
+    expect(h.panel.model?.lastAction).toBeNull();
+  });
+
+  it("drops the Undo line once the learner types or after a while", async () => {
+    const h = withFinding();
+    const input = h.field(text);
+    await h.advance(280);
+    h.panel.openRail();
+    await h.advance(16);
+    h.panel.handlers.onDismiss("fix-somthing");
+    await h.advance(16);
+    expect(h.panel.model?.lastAction?.kind).toBe("dismissed");
+    h.change(input, `${text} More`);
+    await h.advance(16);
+    expect(h.panel.model?.lastAction).toBeNull();
+
+    const later = withFinding();
+    later.field(text);
+    await later.advance(280);
+    later.panel.openRail();
+    await later.advance(16);
+    later.panel.handlers.onApply("fix-somthing");
+    await later.flush();
+    await later.advance(16);
+    expect(later.panel.model?.lastAction?.kind).toBe("fixed");
+    await later.advance(10_100);
+    expect(later.panel.model?.lastAction).toBeNull();
+  });
+
+  it("shows a sentence still being checked as a dashed line and a card with nothing to accept", async () => {
+    const pending = new Deferred<Message>();
+    const sentence = "Their is many reasons.";
+    const h = harness({
+      geometryRects: true,
+      handler: (message) => (message.type === "analyze" ? pending.promise : undefined),
+    });
+    const cards: Array<{ suggestion: Message; handlers: Record<string, unknown> }> = [];
+    h.context.glossUi.showCard = (_rect: unknown, suggestion: Message, handlers: Record<string, unknown>) => {
+      cards.push({ suggestion, handlers });
+    };
+    const input = h.field("");
+    await h.flush();
+    h.change(input, sentence);
+    await h.advance(3000);
+    await h.advance(16);
+    expect(h.messages.some((message) => message.type === "analyze")).toBe(true);
+    const lines = h.lines.at(-1) as Message[];
+    expect(lines.some((line) => line.kind === "waiting")).toBe(true);
+    expect(h.panel.model?.scanning).toBe(true);
+
+    h.fire("pointermove", input, { clientX: 40, clientY: 50 });
+    await h.advance(16);
+    const card = cards.at(-1);
+    expect(card?.suggestion.checking).toBe(true);
+    expect(card?.handlers.apply).toBeUndefined();
+    expect(card?.handlers.dismiss).toBeUndefined();
+  });
+
+  it("keeps an AI fix from being accepted while its sentence is checked again", async () => {
+    const pending = new Deferred<Message>();
+    let analyses = 0;
+    const h = harness({
+      geometryRects: true,
+      handler: (message) => {
+        if (message.type !== "analyze") return undefined;
+        analyses += 1;
+        if (analyses > 1) return pending.promise;
+        const text = String(message.text);
+        const start = text.indexOf("go");
+        return {
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "hash", contextToken: "token",
+          suggestions: [{
+            id: "ai-go", category: "error", start, end: start + 2,
+            original: "go", replacement: "went", reason: "Grammar.", meaningChange: false,
+          }],
+        };
+      },
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "She go to work.");
+    await h.advance(3000);
+    await h.advance(16);
+    const first = h.panel.model?.compactItems as Message[];
+    expect(first).toHaveLength(1);
+    expect(first[0].suggestion.checking).not.toBe(true);
+
+    // The sentence changes elsewhere: its AI check runs again.
+    h.change(input, "She go to work today.");
+    await h.advance(3000);
+    await h.advance(16);
+    expect(analyses).toBe(2);
+    const items = h.panel.model?.compactItems as Message[];
+    const fix = items.find((item) => item.suggestion.replacement === "went");
+    // While it is checked again the old fix shows but cannot be accepted.
+    expect(fix?.suggestion.checking).toBe(true);
+    (h.panel.handlers?.onApply as (id: string) => void)(String(fix?.id));
+    await h.flush();
+    await h.advance(16);
+    expect(input.value).toBe("She go to work today.");
+  });
+
+  // Two AI hunks of one sentence: the second check of that sentence is held
+  // open, so the grouped fix shows as checking until its answer arrives.
+  function groupedRecheck() {
+    const pending = new Deferred<Message>();
+    const analyzed: string[] = [];
+    const hunks = (text: string) => [["go", "went"], ["buy", "bought"]].map(([original, replacement]) => {
+      const start = text.indexOf(original);
+      return {
+        id: `ai-${original}`, category: "error", start, end: start + original.length,
+        original, replacement, reason: "Grammar.", meaningChange: false,
+      };
+    });
+    const answer = (text: string) => ({
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "hash", contextToken: "token", suggestions: hunks(text),
+    });
+    const h = harness({
+      geometryRects: true,
+      handler: (message) => {
+        if (message.type !== "analyze") return undefined;
+        analyzed.push(String(message.text));
+        return analyzed.length > 1 ? pending.promise : answer(String(message.text));
+      },
+    });
+    return { h, pending, analyzed, answer };
+  }
+
+  it("keeps a grouped AI sentence fix from being accepted while its sentence is checked again", async () => {
+    const { h, pending, analyzed, answer } = groupedRecheck();
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "She go to work and buy an apple.");
+    await h.advance(3000);
+    await h.advance(16);
+    const before = (h.panel.model?.compactItems as Message[]).find((item) => item.group === true);
+    expect(before?.suggestion.memberIds).toHaveLength(2);
+    expect(before?.suggestion.checking).not.toBe(true);
+
+    // The sentence changes elsewhere: its AI check runs again.
+    h.change(input, "She go to work and buy an apple today.");
+    await h.advance(3000);
+    await h.advance(16);
+    expect(analyzed).toHaveLength(2);
+    const fix = (h.panel.model?.compactItems as Message[]).find((item) => item.group === true);
+    expect(fix?.suggestion.checking).toBe(true);
+
+    // An Accept from the window, and a click that began before the window
+    // redrew (it still carries the id captured before the check started).
+    h.panel.handlers.onApply(String(fix?.id));
+    await h.flush();
+    await h.advance(16);
+    h.panel.handlers.onApply(String(before?.id));
+    await h.flush();
+    await h.advance(16);
+    expect(input.value).toBe("She go to work and buy an apple today.");
+    expect(h.panel.model?.lastAction).toBeNull();
+
+    // Once the answer arrives the same fix can be accepted.
+    pending.resolve(answer(analyzed[1]) as Message);
+    await h.flush();
+    await h.advance(16);
+    const confirmed = (h.panel.model?.compactItems as Message[]).find((item) => item.group === true);
+    expect(confirmed?.suggestion.checking).not.toBe(true);
+    h.panel.handlers.onApply(String(confirmed?.id));
+    await h.flush();
+    await h.advance(16);
+    expect(input.value).toBe("She went to work and bought an apple today.");
+  });
+
+  it("keeps a card opened during the new check from writing a grouped AI fix", async () => {
+    const { h, analyzed } = groupedRecheck();
+    const cards: Array<{ suggestion: Message; handlers: Record<string, unknown> }> = [];
+    h.context.glossUi.showCard = (_rect: unknown, suggestion: Message, handlers: Record<string, unknown>) => {
+      cards.push({ suggestion, handlers });
+    };
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "She go to work and buy an apple.");
+    await h.advance(3000);
+    await h.advance(16);
+    h.change(input, "She go to work and buy an apple today.");
+    await h.advance(3000);
+    await h.advance(16);
+    expect(analyzed).toHaveLength(2);
+
+    // Hover over "go" (offset 4, rect left 32 with geometryRects).
+    h.fire("pointermove", input, { clientX: 34, clientY: 50 });
+    await h.advance(16);
+    const card = cards.at(-1);
+    expect(card?.suggestion.sentenceGroup).toBe(true);
+    expect(card?.suggestion.checking).toBe(true);
+    // The card shows the fix greyed out; even a saved handler (keyboard or a
+    // held pointer) must not write it.
+    if (typeof card?.handlers.apply === "function") {
+      await (card.handlers.apply as () => Promise<unknown>)();
+      await h.flush();
+      await h.advance(16);
+    }
+    expect(input.value).toBe("She go to work and buy an apple today.");
+  });
+
+  it("underlines a word from My words dotted and opens its card without any apply", async () => {
+    const h = harness({
+      geometryRects: true,
+      expressions: [{ id: "saved-bottleneck", text: "bottleneck", meaning: "A narrow point", ipa: null }],
+    });
+    const cards: Array<{ suggestion: Message; handlers: Record<string, unknown> }> = [];
+    h.context.glossUi.showCard = (_rect: unknown, suggestion: Message, handlers: Record<string, unknown>) => {
+      cards.push({ suggestion, handlers });
+    };
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "The bottleneck is here.");
+    await h.advance(300);
+    await h.advance(16);
+    const lines = h.lines.at(-1) as Message[];
+    expect(lines.some((line) => line.kind === "learning")).toBe(true);
+
+    h.fire("pointermove", input, { clientX: 4 * 8 + 4, clientY: 50 });
+    await h.advance(16);
+    const card = cards.at(-1);
+    expect(card?.suggestion.origin).toBe("learning");
+    expect(card?.handlers.apply).toBeUndefined();
+    expect(typeof card?.handlers.dismiss).toBe("function");
+    expect(typeof card?.handlers.openWords).toBe("function");
+    (card?.handlers.openWords as () => void)();
+    await h.flush();
+    expect(h.messages.some((message) => message.type === "open" && message.target === "words")).toBe(true);
   });
 });
