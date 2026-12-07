@@ -67,6 +67,20 @@ fn session_state() -> Option<privacy_gate::SessionState> {
     Some(privacy_gate::SessionState { locked, on_console, login_done })
 }
 
+/// The frontmost app when it is another process. gloss never reads its own
+/// windows through Accessibility: AppKit answers a query about this process
+/// on the calling thread, and WebKit stops the whole app when its web view is
+/// asked from the field reader's background thread.
+pub(super) fn foreign_frontmost_application() -> Option<Retained<NSRunningApplication>> {
+    let running = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    is_foreign_pid(running.processIdentifier()).then_some(running)
+}
+
+/// True for any process other than gloss itself.
+pub(super) fn is_foreign_pid(pid: i32) -> bool {
+    pid != std::process::id() as i32
+}
+
 /// The frontmost process as AppKit sees it, without Accessibility. `None`
 /// when no app can be confirmed, which also fails closed.
 fn frontmost_process_identity() -> Option<ProcessIdentity> {
@@ -332,7 +346,7 @@ unsafe fn secure_focus_metadata_after_precheck() -> bool {
     // checks its status; only role, subrole, editability, the settable probe
     // and children are requested, never a value.
     unsafe {
-        let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else { return false };
+        let Some(frontmost) = foreign_frontmost_application() else { return false };
         let application = AXUIElement::new_application(frontmost.processIdentifier());
         let _ = application.set_messaging_timeout(0.4);
         let Some(focused) = ax_focus_root(&application) else { return false };
@@ -439,7 +453,7 @@ unsafe fn extension_owns_focus() -> bool {
     // SAFETY: the caller runs after the privacy precheck; every AX call below
     // reads metadata only and checks its status.
     unsafe {
-        let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else { return false };
+        let Some(frontmost) = foreign_frontmost_application() else { return false };
         let application = AXUIElement::new_application(frontmost.processIdentifier());
         let _ = application.set_messaging_timeout(0.4);
         // The same root selection as `read_focus` and the classifier.
@@ -654,7 +668,7 @@ impl Platform for MacPlatform {
             let system = AXUIElement::new_system_wide();
             // An app that hangs must not hang the shortcut.
             let _ = system.set_messaging_timeout(0.4);
-            let frontmost = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+            let frontmost = foreign_frontmost_application()?;
             let application = AXUIElement::new_application(frontmost.processIdentifier());
             let focused = ["AXFocusedUIElement", "AXFocusedWindow"]
                 .iter()
@@ -990,7 +1004,7 @@ unsafe fn read_focused_field() -> Option<TextField> {
     // SAFETY: every AX call below uses valid elements and attribute names and
     // checks its status; the frontmost app answers for its own focus.
     unsafe {
-        let frontmost = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        let frontmost = foreign_frontmost_application()?;
         let application = AXUIElement::new_application(frontmost.processIdentifier());
         let _ = application.set_messaging_timeout(0.4);
         let focused =
@@ -1215,7 +1229,8 @@ pub(crate) mod text_geometry {
     use super::{
         NodeMeta, ax_focus_root, ax_range, ax_range_value, classify_element, copy_attribute, dom_class_list,
         element_for, extension_owns_focus_element, is_control_role, is_plain_text_role, is_true, live_meta,
-        node_is_secure, node_is_terminal, privacy_denial, read_if_text, register, root_is_self,
+        foreign_frontmost_application, is_foreign_pid, node_is_secure, node_is_terminal, privacy_denial,
+        read_if_text, register, root_is_self,
         text_access_allowed_now, writing_fallback, writing_target_allowed_now,
     };
     use crate::auto_check::underlines::{Rect, intersect};
@@ -1349,7 +1364,7 @@ pub(crate) mod text_geometry {
         }
         // SAFETY: every AX call uses retained elements and checks its status.
         unsafe {
-            let Some(frontmost) = NSWorkspace::sharedWorkspace().frontmostApplication() else {
+            let Some(frontmost) = foreign_frontmost_application() else {
                 return Focus::Nothing;
             };
             let application = AXUIElement::new_application(frontmost.processIdentifier());
@@ -1611,7 +1626,7 @@ pub(crate) mod text_geometry {
     /// documentation tells assistive apps to. True when the app accepted.
     /// Never asked of a security surface.
     pub fn enable_manual_accessibility(pid: i32) -> bool {
-        if !text_access_allowed_now() {
+        if !is_foreign_pid(pid) || !text_access_allowed_now() {
             return false;
         }
         // SAFETY: a boolean attribute on the application element.
@@ -1742,6 +1757,38 @@ impl Clipboard for MacClipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gloss_itself_is_never_a_foreign_process() {
+        assert!(!is_foreign_pid(std::process::id() as i32));
+        assert!(is_foreign_pid(1));
+    }
+
+    /// AppKit answers an Accessibility query about gloss's own process on
+    /// the calling thread, and WebKit stops the app when its web view is asked
+    /// from the field reader's thread. Every read of the frontmost app goes
+    /// through the guard that leaves gloss itself out.
+    #[test]
+    fn every_frontmost_accessibility_read_leaves_gloss_itself_out() {
+        let source = include_str!("macos.rs");
+        let production = &source[..source.find("#[cfg(test)]\nmod tests {").unwrap()];
+        let lines: Vec<&str> = production.lines().collect();
+        let mut reads = 0;
+        for (index, line) in lines.iter().enumerate() {
+            if line.contains("AXUIElement::new_application(frontmost.processIdentifier())") {
+                reads += 1;
+                let before = lines[index.saturating_sub(3)..index].join("\n");
+                assert!(before.contains("foreign_frontmost_application()"), "unguarded read at line {}", index + 1);
+            }
+        }
+        assert!(reads >= 5);
+        let raw_frontmost = production.matches("NSWorkspace::sharedWorkspace().frontmostApplication()").count();
+        // Only the guard itself, the AppKit-only identity and `focused_app`
+        // may ask AppKit for the frontmost app directly.
+        assert_eq!(raw_frontmost, 3);
+        let manual = fn_source(source, "pub fn enable_manual_accessibility");
+        assert!(manual.contains("is_foreign_pid(pid)"));
+    }
 
     #[test]
     fn long_text_is_read_around_its_visible_part() {
