@@ -12,8 +12,15 @@
 //! only the event being handled.
 
 use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Mutex, Once};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Once};
+use std::thread::{self, JoinHandle};
+use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use tauri_plugin_log::RotationStrategy;
 
@@ -29,6 +36,9 @@ pub const LOG_LINE_BYTES: u128 = 160;
 /// when the person switches app or field (about every twenty seconds in the
 /// busiest case); typing writes none.
 pub const LOG_LINES_PER_HOUR: u128 = 600;
+const ENGINE_LOG_NAME: &str = "engine.log";
+const ENGINE_LOG_MAX_INPUT_LINE_BYTES: usize = 4_096;
+const ENGINE_LOG_REDACTED_LINE: &str = "[gloss] engine output omitted";
 
 /// The log plugin with gloss's size and rotation: old files are archived with
 /// a date, and only the oldest is dropped once [`LOG_FILES_KEPT`] is reached.
@@ -37,6 +47,267 @@ pub fn plugin_builder() -> tauri_plugin_log::Builder {
         .level(log::LevelFilter::Info)
         .max_file_size(LOG_FILE_BYTES)
         .rotation_strategy(RotationStrategy::KeepSome(LOG_FILES_KEPT))
+}
+
+/// Captures only approved diagnostic fields from the embedded server. The
+/// actual process output can contain request bodies, learner text or keys, so
+/// unknown lines are represented by one fixed marker instead of being copied.
+#[derive(Clone)]
+pub(crate) struct EngineOutputLog {
+    state: Arc<Mutex<EngineLogState>>,
+}
+
+struct EngineLogState {
+    path: PathBuf,
+    size: u64,
+    max_bytes: u64,
+    files_kept: usize,
+}
+
+impl EngineOutputLog {
+    pub(crate) fn for_app_data(app_data_dir: &Path) -> io::Result<Self> {
+        Self::new_at(engine_log_directory(app_data_dir), LOG_FILE_BYTES as u64, LOG_FILES_KEPT)
+    }
+
+    fn new_at(directory: PathBuf, max_bytes: u64, files_kept: usize) -> io::Result<Self> {
+        if max_bytes == 0 || files_kept == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid engine log limits"));
+        }
+        fs::create_dir_all(&directory)?;
+        #[cfg(unix)]
+        fs::set_permissions(&directory, Permissions::from_mode(0o700))?;
+
+        let path = directory.join(ENGINE_LOG_NAME);
+        let existing_size = match fs::metadata(&path) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error),
+        };
+        if existing_size >= max_bytes {
+            rotate_engine_files(&path, files_kept)?;
+        }
+        let file = open_private_append(&path)?;
+        let size = file.metadata()?.len();
+        drop(file);
+        Ok(Self {
+            state: Arc::new(Mutex::new(EngineLogState {
+                path,
+                size,
+                max_bytes,
+                files_kept,
+            })),
+        })
+    }
+
+    fn write_output(&self, stream: &str, raw: &[u8], truncated: bool) -> io::Result<()> {
+        let message = if truncated {
+            ENGINE_LOG_REDACTED_LINE.to_owned()
+        } else {
+            let line = String::from_utf8_lossy(raw);
+            safe_engine_line(line.trim()).unwrap_or_else(|| ENGINE_LOG_REDACTED_LINE.to_owned())
+        };
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let mut record = format!("{timestamp} {stream}: {message}\n").into_bytes();
+        if record.len() > LOG_LINE_BYTES as usize {
+            record.truncate(LOG_LINE_BYTES as usize - 1);
+            record.push(b'\n');
+        }
+
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if record.len() as u64 > state.max_bytes {
+            record.truncate(state.max_bytes as usize);
+            if let Some(last) = record.last_mut() {
+                *last = b'\n';
+            }
+        }
+        if state.size + record.len() as u64 > state.max_bytes {
+            rotate_engine_files(&state.path, state.files_kept)?;
+            state.size = 0;
+        }
+        let mut file = open_private_append(&state.path)?;
+        file.write_all(&record)?;
+        file.flush()?;
+        state.size += record.len() as u64;
+        Ok(())
+    }
+}
+
+/// Reads a child stream in bounded chunks; a long unbroken line is discarded
+/// as a whole so its tail cannot smuggle sensitive content past the filter.
+pub(crate) fn capture_engine_output<R: Read + Send + 'static>(
+    mut reader: R,
+    output: EngineOutputLog,
+    stream: &'static str,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buffer = [0u8; 2_048];
+        let mut line = Vec::with_capacity(512);
+        let mut truncated = false;
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => {
+                    if !line.is_empty() || truncated {
+                        let _ = output.write_output(stream, &line, truncated);
+                    }
+                    return;
+                }
+                Ok(count) => {
+                    for byte in &buffer[..count] {
+                        if *byte == b'\n' {
+                            let _ = output.write_output(stream, &line, truncated);
+                            line.clear();
+                            truncated = false;
+                        } else if line.len() < ENGINE_LOG_MAX_INPUT_LINE_BYTES {
+                            line.push(*byte);
+                        } else {
+                            truncated = true;
+                        }
+                    }
+                }
+                Err(_) => {
+                    let _ = output.write_output(stream, b"engine output read failed", false);
+                    return;
+                }
+            }
+        }
+    })
+}
+
+fn engine_log_directory(app_data_dir: &Path) -> PathBuf {
+    #[cfg(test)]
+    {
+        return app_data_dir.join("logs");
+    }
+
+    #[cfg(all(not(test), target_os = "macos"))]
+    {
+        return macos_engine_log_directory(app_data_dir);
+    }
+
+    #[cfg(all(not(test), target_os = "windows"))]
+    {
+        let app_id = app_data_dir.file_name().unwrap_or_else(|| std::ffi::OsStr::new("gloss.desktop"));
+        return std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(|base| base.join(app_id).join("logs"))
+            .unwrap_or_else(|| app_data_dir.join("logs"));
+    }
+
+    #[cfg(all(not(test), not(any(target_os = "macos", target_os = "windows"))))]
+    {
+        app_data_dir.join("logs")
+    }
+}
+
+fn macos_engine_log_directory(app_data_dir: &Path) -> PathBuf {
+    let app_id = app_data_dir.file_name().unwrap_or_else(|| std::ffi::OsStr::new("gloss.desktop"));
+    let library_dir = app_data_dir.parent().and_then(Path::parent)
+        .filter(|path| path.file_name().and_then(|name| name.to_str()) == Some("Library"));
+    library_dir.map(|library| library.join("Logs").join(app_id))
+        .unwrap_or_else(|| app_data_dir.join("logs"))
+}
+
+fn safe_engine_line(line: &str) -> Option<String> {
+    if line == "[gloss] unexpected server error" {
+        return Some(line.to_owned());
+    }
+    if let Some(raw) = line.strip_prefix("[gloss] model provider status: ") {
+        if raw.bytes().all(|byte| byte.is_ascii_digit()) {
+            if let Ok(status) = raw.parse::<u16>() {
+                if (100..=599).contains(&status) {
+                    return Some(format!("[gloss] model provider status: {status}"));
+                }
+            }
+        }
+        return None;
+    }
+    if let Some(raw) = line.strip_prefix("[gloss] model fallback ") {
+        let fields: Vec<&str> = raw.split_whitespace().collect();
+        if fields.len() == 3 {
+            let task = fields[0].strip_prefix("task=")?;
+            let provider = fields[1].strip_prefix("provider=")?;
+            let reason = fields[2].strip_prefix("reason=")?;
+            if ["writing", "practice", "dictation"].contains(&task) && safe_component(provider, 32) &&
+                safe_component(reason, 32)
+            {
+                return Some(format!("[gloss] model fallback task={task} provider={provider} reason={reason}"));
+            }
+        }
+        return None;
+    }
+    if let Some(raw) = line.strip_prefix("[gloss] model request incomplete: ") {
+        let fields: Vec<&str> = raw.split_whitespace().collect();
+        if fields.len() == 2 && safe_component(fields[0], 32) && fields[1].bytes().all(|byte| byte.is_ascii_digit()) {
+            return Some(format!("[gloss] model request incomplete: {} {}", fields[0], fields[1]));
+        }
+        return None;
+    }
+    if let Some(reason) = line.strip_prefix("[gloss] model output rejected: ") {
+        if ["truncated", "empty_content", "envelope_not_json", "invalid_output"].contains(&reason) {
+            return Some(line.to_owned());
+        }
+        return None;
+    }
+    if let Some(kind) = line.strip_prefix("[gloss] unexpected non-error thrown: ") {
+        if ["object", "string", "number", "boolean", "undefined", "symbol", "function", "bigint"].contains(&kind) {
+            return Some(line.to_owned());
+        }
+        return None;
+    }
+    if let Some(name) = line.strip_prefix("[gloss] health check failed: ") {
+        if safe_component(name, 32) {
+            return Some(line.to_owned());
+        }
+    }
+    None
+}
+
+fn safe_component(value: &str, max_len: usize) -> bool {
+    !value.is_empty() && value.len() <= max_len &&
+        value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn rotate_engine_files(path: &Path, files_kept: usize) -> io::Result<()> {
+    if files_kept <= 1 {
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        return Ok(());
+    }
+    let oldest = rotated_path(path, files_kept - 1);
+    if oldest.exists() {
+        fs::remove_file(oldest)?;
+    }
+    for index in (1..files_kept - 1).rev() {
+        let source = rotated_path(path, index);
+        if source.exists() {
+            fs::rename(source, rotated_path(path, index + 1))?;
+        }
+    }
+    if path.exists() {
+        fs::rename(path, rotated_path(path, 1))?;
+    }
+    Ok(())
+}
+
+fn rotated_path(path: &Path, index: usize) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{index}"));
+    path.with_file_name(name)
+}
+
+fn open_private_append(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    Ok(file)
 }
 
 /// How many panics at one source place are written in full before the log
@@ -137,6 +408,8 @@ pub fn guarded_step<S>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::io::Cursor;
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -220,6 +493,75 @@ mod tests {
         assert!(kept_bytes >= day_bytes, "{kept_bytes} bytes kept, {day_bytes} needed for a busy day");
         assert!(kept_bytes <= 8_000_000, "the log stays within a few megabytes: {kept_bytes}");
         assert!(LOG_FILES_KEPT >= 3, "old files are rotated, not dropped at the first limit");
+    }
+
+    #[test]
+    fn mac_engine_log_sits_beside_the_gloss_log_directory() {
+        let app_data = Path::new("test-home/Library/Application Support/gloss.desktop");
+        assert_eq!(
+            macos_engine_log_directory(app_data),
+            PathBuf::from("test-home/Library/Logs/gloss.desktop"),
+        );
+    }
+
+    #[test]
+    fn engine_output_keeps_safe_provider_errors_and_redacts_keys_and_text() {
+        let directory = test_log_directory("redaction");
+        let output = EngineOutputLog::new_at(directory.clone(), 4_096, 3).expect("open private engine log");
+        let key = ["sk", "or", "v1", "fixture", "private", "0123456789"].join("-");
+        let unsafe_line = format!(
+            "[gloss] model provider status: 401 authorization=Bearer {key} request_body=private text=written words"
+        );
+        let input = format!(
+            "[gloss] model provider status: 401\n{unsafe_line}\n[gloss] model fallback task=writing provider=openrouter reason=http_503\n"
+        );
+        capture_engine_output(Cursor::new(input.into_bytes()), output.clone(), "stderr")
+            .join()
+            .expect("finish reading the child output");
+        drop(output);
+
+        let contents = fs::read_to_string(directory.join(ENGINE_LOG_NAME)).expect("read engine log");
+        assert!(contents.contains("[gloss] model provider status: 401"), "{contents}");
+        assert!(contents.contains("[gloss] engine output omitted"), "{contents}");
+        assert!(contents.contains("[gloss] model fallback task=writing provider=openrouter reason=http_503"), "{contents}");
+        assert!(!contents.contains(&key), "provider key reached the log: {contents}");
+        assert!(!contents.contains("request_body"), "request body reached the log: {contents}");
+        assert!(!contents.contains("written words"), "written text reached the log: {contents}");
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn engine_log_rotates_at_its_size_limit_and_keeps_only_the_configured_files() {
+        let directory = test_log_directory("rotation");
+        let output = EngineOutputLog::new_at(directory.clone(), 128, 3).expect("open private engine log");
+        for status in 500..520 {
+            output.write_output("stderr", format!("[gloss] model provider status: {status}").as_bytes(), false)
+                .expect("append safe provider status");
+        }
+        drop(output);
+
+        let files: Vec<_> = fs::read_dir(&directory)
+            .expect("read engine log directory")
+            .map(|entry| entry.expect("read log entry").path())
+            .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(ENGINE_LOG_NAME)))
+            .collect();
+        assert_eq!(files.len(), 3, "the active log and two archives are kept");
+        for path in files {
+            assert!(fs::metadata(path).expect("read log size").len() <= 128);
+        }
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn engine_log_uses_one_megabyte_files_and_keeps_five_total() {
+        assert_eq!(ENGINE_LOG_NAME, "engine.log");
+        assert_eq!(LOG_FILE_BYTES, 1_000_000);
+        assert_eq!(LOG_FILES_KEPT, 5);
+    }
+
+    fn test_log_directory(label: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock after epoch").as_nanos();
+        std::env::temp_dir().join(format!("gloss-engine-log-{label}-{}-{nanos}", std::process::id()))
     }
 
     #[test]
