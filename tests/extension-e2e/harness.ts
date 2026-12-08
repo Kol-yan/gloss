@@ -28,6 +28,7 @@ export type HarnessOptions = {
   fixtureHtml?: string;
   fixturePages?: Record<string, string>;
   viewport?: { width: number; height: number };
+  deviceScaleFactor?: number;
   hasTouch?: boolean;
   clockTime?: string;
   onApiRequest?: (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
@@ -219,7 +220,8 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       return;
     }
     if (options.fixturePages && Object.hasOwn(options.fixturePages, pathname)) {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      const contentType = pathname.endsWith(".css") ? "text/css; charset=utf-8" : "text/html; charset=utf-8";
+      res.writeHead(200, { "Content-Type": contentType });
       res.end(options.fixturePages[pathname]);
       return;
     }
@@ -267,6 +269,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       channel: "chromium",
       headless: true,
       ...(options.viewport ? { viewport: options.viewport } : {}),
+      ...(options.deviceScaleFactor ? { deviceScaleFactor: options.deviceScaleFactor } : {}),
       ...(options.hasTouch ? { hasTouch: true } : {}),
       args: [
         `--disable-extensions-except=${packagePath}`,
