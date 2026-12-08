@@ -1,6 +1,5 @@
 import type { AiKeyResult, AiSettingsView, AiTask, AiTestKeyRequest, AiUsageView } from "../../src/shared/ai-settings";
 import { invoke } from "./bridge";
-
 // The page has no network access of its own; the app forwards these calls to
 // the settings routes of the server and hands back the JSON text.
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -23,6 +22,10 @@ export const aiApi = {
     const body: AiTestKeyRequest | undefined = model ? { model } : undefined;
     return call<AiKeyResult>("POST", `/api/ai-settings/keys/${provider}/test`, body);
   },
+  // One compatibility probe for a model gloss has not checked. The choice is
+  // saved separately either way; the probe only reports Works or the reason.
+  checkModel: (task: AiTask, provider: string, model: string) =>
+    call<AiKeyResult>("POST", "/api/ai-settings/check", { task, provider, model }),
   removeKey: (provider: string) => call<AiSettingsView>("DELETE", `/api/ai-settings/keys/${provider}`),
   openKeyPage: (page: string) => invoke<boolean>("open_key_page", { page }),
 };

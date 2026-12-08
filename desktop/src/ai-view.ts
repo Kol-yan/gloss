@@ -5,6 +5,7 @@ import {
   sameModelId, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
 } from "../../src/shared/ai-settings";
 import { providerIcon } from "./ai-icons";
+import { renderModelPicker, type PickerModel, type PresetField } from "./model-picker";
 
 export const TASKS: ReadonlyArray<{ id: AiTask; label: string; sub: string }> = [
   { id: "dictation", label: "Dictation", sub: "Turns your voice into text." },
@@ -40,10 +41,18 @@ const recommended = (phrase: string) =>
 
 // ---------------------------------------------------------------- Models
 
+function statusBadge(model: AiModelView & Partial<Pick<PickerModel, "checked" | "checkResult">>): string {
+  // A probe result never erases the unchecked identity: both stay visible.
+  const proof = model.checkResult;
+  const unchecked = model.checked === false ? `<span class="tag">Not checked</span>` : "";
+  if (!proof) return unchecked;
+  return `${unchecked}<span class="rec">${esc(proof.ok ? "Works" : proof.message)}</span>`;
+}
+
 function modelRow(task: AiTask, model: AiModelView, selected: boolean): string {
   const dictation = task === "dictation";
   const key = `${model.provider}|${model.model}`;
-  const test = dictation && selected
+  const test = dictation && selected && model.checked !== false
     ? `<button type="button" class="test" data-action="test-model" data-provider="${esc(model.provider)}" data-model="${esc(model.model)}">` +
       `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Test it</button>`
     : "";
@@ -53,10 +62,34 @@ function modelRow(task: AiTask, model: AiModelView, selected: boolean): string {
   return `<div class="row mrow${dictation ? " with-mode" : ""}${selected ? " sel" : ""}" role="radio" aria-checked="${selected}" tabindex="0" data-action="choose" data-choice="${esc(key)}">
     <div class="radio"></div>
     <div class="mi">${logo(model.provider)}<div>
-      <div class="mname">${esc(model.name)}${model.recommended ? recommended(model.phrase) : ""}${model.preview ? `<span class="chip">Preview</span>` : ""}</div>
+      <div class="mname"><span class="mname-text">${esc(model.name)}</span>${model.recommended ? recommended(model.phrase) : ""}${model.preview ? `<span class="chip">Preview</span>` : ""}${statusBadge(model)}</div>
       <div class="mid">${esc(model.providerName)} · <span class="mono">${esc(model.model)}</span></div>
       ${test}
     </div></div>${mode}</div>`;
+}
+
+// The full eligible list the server sends; older views carry only the short
+// catalog list, which then doubles as the whole list.
+function fullList(data: AiTaskViewOf): PickerModel[] {
+  const full = (data as { allModels?: PickerModel[] }).allModels;
+  if (full && full.length) return full;
+  return (data.models as PickerModel[]).map((model) => ({ ...model }));
+}
+
+type AiTaskViewOf = AiSettingsView["tasks"][AiTask];
+
+function selectedBeyondList(data: AiTaskViewOf): PickerModel | null {
+  const selected = data.selected;
+  if (!selected) return null;
+  const key = `${selected.provider}|${selected.model}`;
+  if (data.models.some((model) => `${model.provider}|${model.model}` === key)) return null;
+  const known = fullList(data).find((model) => `${model.provider}|${model.model}` === key);
+  if (known) return known;
+  return {
+    provider: selected.provider, providerName: selected.provider, model: selected.model,
+    name: selected.model, recommended: false, phrase: "", tooltip: "", preview: false,
+    mode: null, checked: false,
+  };
 }
 
 export function renderModels(
@@ -64,11 +97,14 @@ export function renderModels(
   task: AiTask,
   testNote: string | null = null,
   fallbackOpen = false,
+  modelsOpen = false,
+  query = "",
+  preset: PresetField | null = null,
 ): string {
   const current = TASKS.find((item) => item.id === task)!;
   const data = view.tasks[task];
   const dictation = task === "dictation";
-  if (data.models.length === 0) {
+  if (data.models.length === 0 && fullList(data).length === 0) {
     const hasProviderKey = view.providers.some((provider) => provider.keyAdded);
     const emptyMessage = hasProviderKey
       ? "No models are available for this task with your current keys."
@@ -79,54 +115,66 @@ export function renderModels(
       <div class="card"><p class="sub">${emptyMessage}</p></div>`;
   }
   const selectedKey = data.selected ? `${data.selected.provider}|${data.selected.model}` : "";
-  const rows = data.models.map((model) =>
+  const rows = data.models.filter((model) => model.checked !== false ||
+    `${model.provider}|${model.model}` === selectedKey).map((model) =>
     modelRow(task, model, `${model.provider}|${model.model}` === selectedKey)).join("");
-  const fallbackModels = data.fallbackModels ?? data.models
-    .filter((model) => model.provider !== data.selected?.provider)
-    .map((model) => ({ ...model, sameModel: data.selected ? sameModelId(model, data.selected) : false }))
-    .sort((left, right) => Number(right.sameModel) - Number(left.sameModel));
+  const extra = selectedBeyondList(data);
+  const extraRow = extra ? modelRow(task, extra, true) : "";
+  const chooseRow = `<button type="button" class="row mrow choose-row${dictation ? " with-mode" : ""}" data-action="toggle-models" aria-haspopup="listbox" aria-expanded="${modelsOpen}">` +
+    `<span class="radio" aria-hidden="true"></span><span class="choose-label">Choose another model…</span></button>`;
+  const mainPicker = modelsOpen
+    ? `<div class="model-picker-wrap">${renderModelPicker(fullList(data), selectedKey, query, "pick-model", "ai-model-picker", false,
+      task === "dictation" ? null : (preset && fullList(data).some((model) => model.provider === "openrouter") ? preset : null))}</div>`
+    : "";
+  // The fallback may be any model except the main one itself; the same model
+  // through another provider sorts first in both branches.
+  const fallbackBase = (data.fallbackModels && data.fallbackModels.length
+    ? (data.fallbackModels as PickerModel[])
+    : fullList(data)
+      .filter((model) => data.selected
+        ? `${model.provider}|${model.model}` !== `${data.selected.provider}|${data.selected.model}`
+        : true)
+      .map((model) => ({ ...model, sameModel: data.selected ? sameModelId(model, data.selected) : false }))
+  ).slice().sort((left, right) => Number(right.sameModel ?? false) - Number(left.sameModel ?? false));
   const backupKey = data.backup ? `${data.backup.provider}|${data.backup.model}` : "";
-  const selectedFallback = fallbackModels.find((model) =>
+  const selectedFallback = fallbackBase.find((model) =>
     `${model.provider}|${model.model}` === backupKey);
   const fallbackLabel = selectedFallback
     ? `${selectedFallback.providerName} · ${selectedFallback.name}`
     : "None";
-  const sameModelBadge = `<span class="rec">Same model</span>`;
-  const fallbackField = !data.selected
-    ? `<div class="backup" id="ai-fallback-field"><label class="muted" for="ai-fallback">Fallback</label>
-        <button type="button" id="ai-fallback" class="select fallback-trigger" disabled><span>None</span><span class="chev" aria-hidden="true">⌄</span></button>
-        ${tip("Used when the main model hits a limit or is unavailable.")}</div>`
-    : fallbackModels.length === 0
-    ? `<div class="backup-empty" id="ai-fallback-field" tabindex="-1"><span class="muted">Fallback</span><span>Connect another provider to add a fallback</span>
-        <button type="button" class="link" data-action="go" data-page="providers">Providers <span class="chev">›</span></button>
-        ${tip("Used when the main model hits a limit or is unavailable.")}</div>`
-    : `<div class="backup" id="ai-fallback-field"><label class="muted" for="ai-fallback">Fallback</label>
-        <div class="fallback-picker">
-          <button type="button" id="ai-fallback" class="select fallback-trigger" data-action="toggle-fallback"
-            aria-haspopup="listbox" aria-expanded="${fallbackOpen}"${data.selected ? "" : " disabled"}>
-            <span>${esc(fallbackLabel)}</span>
-            <span class="chev" aria-hidden="true">⌄</span>
-          </button>
-          ${fallbackOpen ? `<div class="fallback-options" role="listbox" aria-label="Fallback model">
-            <button type="button" role="option" aria-selected="${!selectedFallback}" class="fallback-option" data-action="set-fallback" data-choice="">None</button>
-            ${fallbackModels.map((model) => {
-              const value = `${model.provider}|${model.model}`;
-              const selected = value === backupKey;
-              return `<button type="button" role="option" aria-selected="${selected}" class="fallback-option" data-action="set-fallback" data-choice="${esc(value)}">
-                <span class="fallback-option-label">${esc(model.providerName)} · ${esc(model.name)}</span>${model.sameModel ? sameModelBadge : ""}
-              </button>`;
-            }).join("")}
-          </div>` : ""}
-        </div>${tip("Used when the main model hits a limit or is unavailable.")}</div>`;
+  const resultNote = testNote ?? (selectedFallback?.checked === false
+    ? `Not checked${selectedFallback.checkResult ? `. ${selectedFallback.checkResult.message}` : ""}` : null);
+  const fallbackCount = data.selected ? fullList(data).length : 0;
+  const fallbackReady = fallbackCount > 1;
+  const fallbackSection = !data.selected
+    ? `<section class="fallback-section" aria-label="Fallback"><h3 class="fallback-title">Fallback</h3>` +
+      `<p class="sub">If the main model hits a limit or stops answering, gloss sends that request to this model.</p>` +
+      `<button type="button" id="ai-fallback" class="select fallback-trigger" disabled><span>None</span><span class="chev" aria-hidden="true">⌄</span></button></section>`
+    : !fallbackReady
+    ? `<section class="fallback-section is-disabled" aria-label="Fallback"><h3 class="fallback-title">Fallback</h3>` +
+      `<p class="sub">Add another model or provider to use a fallback</p>` +
+      `<button type="button" class="link" data-action="go" data-page="providers">Providers <span class="chev">›</span></button></section>`
+    : `<section class="fallback-section" aria-label="Fallback"><h3 class="fallback-title">Fallback</h3>` +
+      `<p class="sub">If the main model hits a limit or stops answering, gloss sends that request to this model.</p>` +
+      `<div class="fallback-picker" id="ai-fallback-field">` +
+        `<button type="button" id="ai-fallback" class="select fallback-trigger" data-action="toggle-fallback"` +
+          ` aria-haspopup="listbox" aria-expanded="${fallbackOpen}">` +
+          `<span>${esc(fallbackLabel)}</span><span class="chev" aria-hidden="true">⌄</span></button>` +
+        (fallbackOpen
+          ? `<div class="model-picker-wrap">${renderModelPicker(
+              fallbackBase, backupKey, query, "set-fallback", "ai-fallback-picker", true,
+              task === "dictation" ? null : (preset && fullList(data).some((model) => model.provider === "openrouter") ? preset : null))}</div>`
+          : "") +
+      `</div></section>`;
   return `<div class="head"><div class="htabs" role="tablist">${TASKS.map((item) =>
     `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}</button>`).join("")}</div>
     <div class="seg"><span class="on">API keys</span><span class="off" title="Later" aria-disabled="true">Local models</span></div></div>
     <p class="sub">${current.sub}</p>
     <div class="card" role="radiogroup" aria-label="${current.label} model">
-      <div class="thead mrow${dictation ? " with-mode" : ""}"><span></span><span>Model</span>${dictation ? "<span>Mode</span>" : ""}</div>${rows}
-      <div class="foot"><button type="button" class="link" data-action="go" data-page="providers">+ Add provider</button>
-        ${fallbackField}</div></div>
-    <p class="ai-note" role="status">${testNote ? esc(testNote) : ""}</p>`;
+      <div class="thead mrow${dictation ? " with-mode" : ""}"><span></span><span>Model</span>${dictation ? "<span>Mode</span>" : ""}</div>${rows}${extraRow}${chooseRow}${mainPicker}
+      <div class="foot"><button type="button" class="link" data-action="go" data-page="providers">+ Add provider</button></div></div>
+    ${fallbackSection}
+    <p class="ai-note" role="status">${resultNote ? esc(resultNote) : ""}</p>`;
 }
 
 // ------------------------------------------------------------- Providers

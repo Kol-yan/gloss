@@ -155,20 +155,19 @@ describe("AI pages of the settings window", () => {
     expect(dictation).toContain("Meta · <span class=\"mono\">muse-voice-transcribe-1.0</span>");
     expect(dictation).toContain("+ Add provider");
     expect(dictation).toContain("Fallback");
-    expect(dictation).toContain("Connect another provider to add a fallback");
-    expect(dictation).toContain('data-page="providers"');
-    expect(dictation).toContain("Used when the main model hits a limit or is unavailable.");
+    expect(dictation).toContain("Add another model or provider to use a fallback");
     const writing = renderModels(view, "writing");
     expect(writing).not.toContain(">Mode<");
     expect(writing).not.toContain("Test it");
     expect(writing).toContain("Recommended");
+    expect(writing).toContain("Choose another model");
+    expect(writing).toContain("If the main model hits a limit or stops answering, gloss sends that request to this model.");
     expect(writing.match(/role="radio"/g)).toHaveLength(2);
     expect(writing.match(/aria-checked="true"/g)).toHaveLength(1);
     expect(writing).toContain(">None<");
     const fallbackList = renderModels(view, "writing", null, true);
     expect(fallbackList).toContain("Same model");
     expect(fallbackList.indexOf("OpenRouter · GPT-OSS 120B")).toBeLessThan(fallbackList.indexOf("OpenRouter · GPT-OSS 20B"));
-    expect(fallbackList).not.toContain("Groq · GPT-OSS 120B");
     const selected = structuredClone(view);
     selected.tasks.writing.backup = { provider: "openrouter", model: "openai/gpt-oss-120b" };
     expect(renderModels(selected, "writing")).toContain("OpenRouter · GPT-OSS 120B");
@@ -209,16 +208,16 @@ describe("AI pages of the settings window", () => {
     expect(fallbackTaskFromSettingsPage(page)).toBe(task);
   });
 
-  it("keeps fallback option labels ellipsized before a fixed Same model badge", () => {
+  it("keeps picker option labels ellipsized before a fixed Same model badge", () => {
     const long = structuredClone(view);
     long.tasks.writing.fallbackModels = [{ provider: "openrouter", providerName: "Long connected provider name",
       model: "openai/gpt-oss-120b", name: "A long model display name for this writing task", recommended: false,
       phrase: "", tooltip: "", preview: false, mode: null, sameModel: true }];
     const html = renderModels(long, "writing", null, true);
-    expect(html).toContain('<span class="fallback-option-label">Long connected provider name · A long model display name for this writing task</span><span class="rec">Same model</span>');
+    expect(html).toContain('<span class="model-option-label">Long connected provider name · A long model display name for this writing task</span><span class="rec">Same model</span>');
     const css = readFileSync("desktop/src/styles.css", "utf8");
-    expect(css).toMatch(/\.fallback-option-label[\s\S]*?text-overflow:\s*ellipsis/);
-    expect(css).toMatch(/\.fallback-option\s*>\s*\.rec[\s\S]*?flex:\s*none/);
+    expect(css).toMatch(/\.model-option-label[\s\S]*?text-overflow:\s*ellipsis/);
+    expect(css).toMatch(/\.model-option\s*>\s*\.rec[\s\S]*?flex:\s*none/);
   });
 
   it("builds Providers with groups, badges, key states, a key menu and the More link", () => {

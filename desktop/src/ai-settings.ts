@@ -8,6 +8,7 @@ import {
 } from "./ai-view";
 import { errorMessage, invoke, listen } from "./bridge";
 import { focusFallbackField } from "./fallback-field";
+import { handlePickerKey, isPresetValue, nextBackupForPrimary, orderedChoiceKeys, planProbe, positionPicker } from "./model-picker";
 import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
 import type { AiSettingsView, AiTask, AiUsageView } from "../../src/shared/ai-settings";
 
@@ -27,6 +28,23 @@ let menu: string | null = null;
 const notes: Record<string, string> = {};
 let modelNote: string | null = null;
 let fallbackOpen = false;
+let modelsOpen = false;
+let pickerQuery = "";
+let pickerActive = 0;
+let focusSearch: "main" | "fallback" | null = null;
+let searchCaret = 0;
+// The preset paste field inside the OpenRouter group. The value stays while
+// the picker is open; an invalid value stays with its reason.
+let presetOpen = false;
+let presetValue = "";
+let presetError: string | null = null;
+let presetCaret = 0;
+let focusPreset: "main" | "fallback" | null = null;
+// After a choice is saved the focus returns to the button that opened the picker.
+let focusTrigger: string | null = null;
+// Guards late saves and probes: only the latest choice for the current task
+// may render or probe.
+let chooseGeneration = 0;
 let focusFallback = false;
 let settingsLoadRevision = 0;
 let dialog: { kind: "add"; state: AddKeyState } | { kind: "more"; group: "Dictation" | "Text" } | { kind: "more-all" } | null = null;
@@ -85,6 +103,7 @@ function show(next: Page) {
   if (onboarding) return;
   page = next;
   menu = null;
+  closePickers();
   for (const button of navButtons) {
     const on = button.dataset.nav === next;
     button.classList.toggle("on", on);
@@ -95,6 +114,27 @@ function show(next: Page) {
   if (next === "usage") void refreshUsage();
   if (next === "models" || next === "providers") void refresh();
   render();
+}
+
+function closePickers() {
+  fallbackOpen = false;
+  modelsOpen = false;
+  pickerQuery = "";
+  pickerActive = 0;
+  focusSearch = null;
+  presetOpen = false;
+  presetValue = "";
+  presetError = null;
+  focusPreset = null;
+}
+
+// The visible picker choices in actual rendered DOM order, so keyboard
+// navigation always matches what the person sees (Same model first). The
+// preset row carries no data-choice and stays out of the arrow-key list.
+function domPickerChoices(kind: "main" | "fallback"): string[] {
+  if (!root) return [];
+  const scope = kind === "main" ? "ai-model-picker" : "ai-fallback-picker";
+  return orderedChoiceKeys(Array.from(root.querySelectorAll<HTMLElement>(`#${scope} .model-option[data-choice]`)));
 }
 
 async function refresh() {
@@ -125,6 +165,28 @@ async function refreshUsage() {
   render();
 }
 
+// Pins the open picker to the viewport: fixed geometry, clamped, opening
+// upward when there is no room below the trigger.
+function placePicker() {
+  if (!root || (!modelsOpen && !fallbackOpen)) return;
+  const id = modelsOpen ? "ai-model-picker" : "ai-fallback-picker";
+  const popover = root.querySelector<HTMLElement>(`#${id}`);
+  const trigger = (modelsOpen
+    ? root.querySelector<HTMLElement>('[data-action="toggle-models"]')
+    : root.querySelector<HTMLElement>('#ai-fallback')) as HTMLElement | null;
+  if (!popover || !trigger) return;
+  const box = trigger.getBoundingClientRect();
+  const geometry = positionPicker(
+    { top: box.top, bottom: box.bottom, left: box.left, width: box.width },
+    { width: window.innerWidth, height: window.innerHeight },
+    popover.offsetHeight || 320);
+  popover.style.top = `${geometry.top}px`;
+  popover.style.left = `${geometry.left}px`;
+  popover.style.width = `${geometry.width}px`;
+  popover.style.maxHeight = `${geometry.maxHeight}px`;
+  popover.dataset.up = String(geometry.up);
+}
+
 function render() {
   if (!root) return;
   if (onboarding) root.hidden = false;
@@ -134,7 +196,10 @@ function render() {
   else if (loadError) html = `<p class="error" role="alert">${loadError}</p>`;
   else if (page === "usage") html = usage ? renderUsage(usage) : "";
   else if (!view) html = "";
-  else if (page === "models") html = renderModels(view, task, modelNote, fallbackOpen);
+  else if (page === "models") {
+    html = renderModels(view, task, modelNote, fallbackOpen, modelsOpen, pickerQuery,
+      presetOpen || presetValue || presetError ? { open: presetOpen, value: presetValue, error: presetError } : { open: false, value: "", error: null });
+  }
   else html = renderProviders(view, { menu, notes });
   if (dialog && view) {
     const current = dialog;
@@ -147,6 +212,29 @@ function render() {
   }
   root.innerHTML = html;
   if (focusFallback) focusFallbackField(root);
+  placePicker();
+  if (focusPreset) {
+    const scope = focusPreset === "main" ? "ai-model-picker" : "ai-fallback-picker";
+    const box = root.querySelector<HTMLInputElement>(`#${scope} .preset-input`);
+    if (box) {
+      box.focus();
+      try { box.setSelectionRange(presetCaret, presetCaret); } catch { /* keep focus without a caret */ }
+    }
+    focusPreset = null;
+  }
+  if (focusSearch) {
+    const scope = focusSearch === "main" ? "ai-model-picker" : "ai-fallback-picker";
+    const box = root.querySelector<HTMLInputElement>(`#${scope} .model-search`);
+    if (box) {
+      box.focus();
+      try { box.setSelectionRange(searchCaret, searchCaret); } catch { /* keep focus without a caret */ }
+    }
+    focusSearch = null;
+  }
+  if (focusTrigger) {
+    root.querySelector<HTMLElement>(focusTrigger)?.focus();
+    focusTrigger = null;
+  }
   const first = root.querySelector<HTMLElement>(dialog?.kind === "add" ? "#ai-name, #ai-key" : ".scrim button");
   if (dialog) first?.focus();
 }
@@ -157,16 +245,78 @@ function choiceFrom(value: string | undefined): { provider: string; model: strin
   return provider && model ? { provider, model } : null;
 }
 
-async function choose(primary: { provider: string; model: string }, backup: { provider: string; model: string } | null) {
+function submitPreset(kind: "main" | "fallback") {
+  const value = presetValue.trim();
+  if (!isPresetValue(value)) {
+    presetError = "Use the @preset/slug format, for example @preset/my-preset.";
+    presetOpen = true;
+    focusPreset = kind;
+    presetCaret = presetValue.length;
+    render();
+    return;
+  }
+  presetError = null;
+  const choice = { provider: "openrouter", model: value };
+  if (kind === "main") {
+    const backup = nextBackupForPrimary(view?.tasks[task].backup ?? null, choice);
+    void choose(choice, backup, '[data-action="toggle-models"]');
+  } else {
+    const primary = view?.tasks[task].selected;
+    if (primary) void choose(primary, choice, "#ai-fallback");
+  }
+}
+
+async function choose(primary: { provider: string; model: string },
+  backup: { provider: string; model: string } | null, focusSelector: string | null = null) {
   if (!view) return;
-  fallbackOpen = false;
+  const generation = ++chooseGeneration;
+  ++settingsLoadRevision;
+  const taskId = task;
+  const data = view.tasks[taskId];
+  const before = { primary: data.selected, backup: data.backup };
+  const full = [...data.models, ...((data as { allModels?: typeof data.models }).allModels ?? [])];
+  const isUnchecked = (choice: { provider: string; model: string } | null) => {
+    if (!choice) return false;
+    const key = `${choice.provider}|${choice.model}`;
+    const known = full.find((model) => `${model.provider}|${model.model}` === key);
+    // A choice the lists do not know, like a pasted preset, is unchecked.
+    if (!known) return true;
+    return (known as { checked?: boolean }).checked === false;
+  };
+  closePickers();
   modelNote = null;
+  if (focusSelector) focusTrigger = focusSelector;
+  let saved = false;
   try {
-    view = await aiApi.choose(task, primary, backup);
+    const next = await aiApi.choose(taskId, primary, backup);
+    saved = true;
+    if (generation !== chooseGeneration) return;
+    view = next;
   } catch (failure) {
+    if (generation !== chooseGeneration) return;
     modelNote = errorMessage(failure);
   }
   render();
+  if (!saved) return;
+  // One probe for the actually changed unchecked choice only: the new primary,
+  // or the new fallback when the primary stayed. The choice is saved either
+  // way; the arrived result attaches on the next load.
+  const probe = planProbe(before, { primary, backup }, isUnchecked);
+  if (!probe) return;
+  try {
+    await aiApi.checkModel(taskId, probe.provider, probe.model);
+  } catch {
+    return;
+  }
+  if (generation !== chooseGeneration || task !== taskId) return;
+  const current = view?.tasks[taskId];
+  const key = (choice: { provider: string; model: string } | null) =>
+    choice ? `${choice.provider}|${choice.model}` : "";
+  if (current && key(current.selected) === key(primary) && key(current.backup) === key(backup)) {
+    // The probe refresh replaces the DOM again, so focus returns once more.
+    if (focusSelector) focusTrigger = focusSelector;
+    await refresh();
+  }
 }
 
 async function submitKey(form: HTMLFormElement) {
@@ -224,25 +374,63 @@ const handled = new WeakSet<Event>();
 
 function onClick(event: Event) {
   handled.add(event);
-  const target = (event.target as HTMLElement).closest<HTMLElement>("[data-action]");
+  const source = event.target as HTMLElement;
+  const target = source.closest<HTMLElement>("[data-action]");
   if (!target) {
-    if (menu || fallbackOpen) { menu = null; fallbackOpen = false; render(); }
+    // Clicks on the search field, group titles or empty picker space keep the
+    // picker open with its focus untouched.
+    if (source.closest?.(".model-picker")) return;
+    if (menu || fallbackOpen || modelsOpen) { menu = null; closePickers(); render(); }
     return;
   }
   const { action, provider, page: pageAttr } = target.dataset;
   switch (action) {
-    case "task": task = target.dataset.task as AiTask; modelNote = null; fallbackOpen = false; render(); break;
-    case "toggle-fallback": fallbackOpen = !fallbackOpen; render(); break;
-    case "set-fallback": {
-      const primary = view?.tasks[task].selected;
-      if (primary) void choose(primary, choiceFrom(target.dataset.choice));
+    case "task": task = target.dataset.task as AiTask; modelNote = null; closePickers(); render(); break;
+    case "toggle-fallback":
+      modelsOpen = false;
+      fallbackOpen = !fallbackOpen;
+      pickerQuery = "";
+      pickerActive = 0;
+      if (fallbackOpen) { focusSearch = "fallback"; searchCaret = 0; }
+      render();
+      break;
+    case "toggle-models":
+      fallbackOpen = false;
+      modelsOpen = !modelsOpen;
+      pickerQuery = "";
+      pickerActive = 0;
+      if (modelsOpen) { focusSearch = "main"; searchCaret = 0; }
+      render();
+      break;
+    case "pick-model": {
+      const primary = choiceFrom(target.dataset.choice);
+      const backup = nextBackupForPrimary(view?.tasks[task].backup ?? null, primary ?? { provider: "", model: "" });
+      if (primary) void choose(primary, backup, '[data-action="toggle-models"]');
       break;
     }
+    case "set-fallback": {
+      const primary = view?.tasks[task].selected;
+      if (primary) void choose(primary, choiceFrom(target.dataset.choice), "#ai-fallback");
+      break;
+    }
+    case "toggle-preset": {
+      presetOpen = !presetOpen;
+      presetError = null;
+      if (presetOpen) {
+        focusPreset = target.closest("#ai-fallback-picker") ? "fallback" : "main";
+        presetCaret = presetValue.length;
+      }
+      render();
+      break;
+    }
+    case "apply-preset":
+      submitPreset(target.closest("#ai-fallback-picker") ? "fallback" : "main");
+      break;
     case "go": show(pageAttr as Page); break;
     case "choose": {
       const primary = choiceFrom(target.dataset.choice);
-      const backup = view?.tasks[task].backup ?? null;
-      if (primary) void choose(primary, backup && backup.provider === primary.provider ? null : backup);
+      const backup = nextBackupForPrimary(view?.tasks[task].backup ?? null, primary ?? { provider: "", model: "" });
+      if (primary) void choose(primary, backup, `[data-choice="${target.dataset.choice}"]`);
       break;
     }
     case "menu": menu = menu === provider ? null : provider ?? null; render(); break;
@@ -297,20 +485,111 @@ if (root) {
     event.preventDefault();
     void submitKey(event.target as HTMLFormElement);
   });
-  root.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && dialog) { closeDialog(); render(); return; }
-    if (event.key === "Escape" && fallbackOpen) {
-      fallbackOpen = false;
+  root.addEventListener("input", (event) => {
+    const presetBox = (event.target as HTMLElement).closest<HTMLInputElement>(".preset-input");
+    if (presetBox) {
+      presetValue = presetBox.value;
+      presetCaret = presetBox.selectionStart ?? presetBox.value.length;
+      if (presetError && isPresetValue(presetBox.value)) presetError = null;
+      focusPreset = presetBox.closest("#ai-fallback-picker") ? "fallback" : "main";
       render();
-      root.querySelector<HTMLElement>("#ai-fallback")?.focus();
       return;
     }
-    const option = (event.target as HTMLElement).closest<HTMLElement>("[data-action=set-fallback]");
-    if (option && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    const box = (event.target as HTMLElement).closest<HTMLInputElement>(".model-search");
+    if (!box) return;
+    pickerQuery = box.value;
+    pickerActive = 0;
+    searchCaret = box.selectionStart ?? box.value.length;
+    focusSearch = box.closest("#ai-fallback-picker") ? "fallback" : "main";
+    render();
+  });
+  root.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && dialog) { closeDialog(); render(); return; }
+    // The pasted preset saves on Enter and closes on Escape; an invalid
+    // value stays in the field with its reason.
+    const presetBox = (event.target as HTMLElement).closest<HTMLInputElement>(".preset-input");
+    if (presetBox) {
+      const kind = presetBox.closest("#ai-fallback-picker") ? "fallback" : "main";
+      if (event.key === "Escape") {
+        event.preventDefault();
+        presetOpen = false;
+        presetError = null;
+        render();
+        root.querySelector<HTMLElement>('[data-action="toggle-preset"]')?.focus();
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submitPreset(kind);
+      }
+      return;
+    }
+    // Picker keys are handled first so Enter never bubbles into a radio row.
+    const search = (event.target as HTMLElement).closest<HTMLInputElement>(".model-search");
+    if (search) {
+      const kind = search.closest("#ai-fallback-picker") ? "fallback" : "main";
+      // Keyboard order is the rendered DOM order, including the None row.
+      const options = domPickerChoices(kind);
+      const action = handlePickerKey({ query: pickerQuery, active: pickerActive }, event.key, options.length);
+      if (action.kind === "move") {
+        event.preventDefault();
+        pickerActive = action.active;
+        highlightPickerOption(kind, pickerActive);
+        return;
+      }
+      if (action.kind === "select") {
+        event.preventDefault();
+        const picked = choiceFrom(options[action.active]);
+        if (kind === "main") {
+          const backup = nextBackupForPrimary(view?.tasks[task].backup ?? null, picked ?? { provider: "", model: "" });
+          if (picked) void choose(picked, backup, '[data-action="toggle-models"]');
+        } else {
+          const primary = view?.tasks[task].selected;
+          if (primary) void choose(primary, picked, "#ai-fallback");
+        }
+        return;
+      }
+      if (action.kind === "close") {
+        event.preventDefault();
+        const wasMain = modelsOpen;
+        closePickers();
+        render();
+        root.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
+        return;
+      }
+      if (event.key === "Enter") event.preventDefault();
+      return;
+    }
+    const pickerOption = (event.target as HTMLElement)
+      .closest<HTMLElement>('[data-action="pick-model"], [data-action="set-fallback"]');
+    if (pickerOption && event.key === "Escape") {
       event.preventDefault();
-      const choices = Array.from(root.querySelectorAll<HTMLElement>("[data-action=set-fallback]"));
-      const index = choices.indexOf(option);
+      const wasMain = pickerOption.dataset.action === "pick-model";
+      closePickers();
+      render();
+      root.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
+      return;
+    }
+    if (pickerOption && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      const choices = Array.from(root.querySelectorAll<HTMLElement>('[data-action="pick-model"], [data-action="set-fallback"]'));
+      const index = choices.indexOf(pickerOption);
       choices[(index + (event.key === "ArrowDown" ? 1 : choices.length - 1)) % choices.length]?.focus();
+      return;
+    }
+    if (event.key === "Escape" && (fallbackOpen || modelsOpen)) {
+      const wasMain = modelsOpen;
+      closePickers();
+      render();
+      root.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
+      return;
+    }
+    if (event.key === "Escape" && (event.target as HTMLElement).closest(".model-picker")) {
+      event.preventDefault();
+      const wasMain = modelsOpen;
+      closePickers();
+      render();
+      root.querySelector<HTMLElement>(wasMain ? '[data-action="toggle-models"]' : "#ai-fallback")?.focus();
       return;
     }
     const row = (event.target as HTMLElement).closest<HTMLElement>("[data-action=choose]");
@@ -318,9 +597,24 @@ if (root) {
   });
 }
 
-// A click anywhere outside the page closes an open key menu.
+function highlightPickerOption(kind: "main" | "fallback", active: number) {
+  if (!root) return;
+  const scope = kind === "main" ? "ai-model-picker" : "ai-fallback-picker";
+  const options = Array.from(root.querySelectorAll<HTMLElement>(`#${scope} .model-option[data-choice]`));
+  options.forEach((option, index) => {
+    option.classList.toggle("is-active", index === active);
+    if (index === active) option.scrollIntoView?.({ block: "nearest" });
+  });
+}
+
+window.addEventListener("resize", placePicker);
+document.addEventListener("scroll", placePicker, true);
+
+// A click anywhere outside the page closes an open key menu or picker.
 document.addEventListener("click", (event) => {
-  if ((menu || fallbackOpen) && !handled.has(event)) { menu = null; fallbackOpen = false; render(); }
+  if ((menu || fallbackOpen || modelsOpen) && !handled.has(event)) {
+    menu = null; closePickers(); render();
+  }
 });
 
 for (const button of navButtons) {
@@ -339,8 +633,6 @@ function openLinkedPage(name: string | null) {
   const fallbackTask = fallbackTaskFromSettingsPage(name);
   if (fallbackTask) {
     task = fallbackTask;
-    fallbackOpen = true;
-    focusFallback = true;
     name = "models";
   }
   if (!name || !PAGES.includes(name as Page)) return;
@@ -348,6 +640,12 @@ function openLinkedPage(name: string | null) {
   markStepSeen();
   if (onboarding) leaveStep();
   show(name as Page);
+  // show() closes pickers; the linked Fallback stays open on purpose.
+  if (fallbackTask) {
+    fallbackOpen = true;
+    focusFallback = true;
+    render();
+  }
 }
 void invoke<string | null>("take_pending_settings_page").then(openLinkedPage).catch(() => {});
 void listen<string>("settings-page", (name) => {
