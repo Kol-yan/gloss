@@ -117,7 +117,10 @@ function selectTaskRoute(route: TextRoute, budget: ModelCallReservationContext):
   const primary = routeForChoice(primaryChoice, route, task, defaultTask, false, budget.db);
   if (!primary) throw new ModelNotConfiguredError("model_not_selected");
   const fallbackChoice = preferences.tasks[task].fallback;
-  const fallback = fallbackChoice && fallbackChoice.provider !== primaryChoice.provider
+  // The fallback may live on the same provider (per-model limits make that a
+  // real fallback); only the exact same model is excluded.
+  const fallback = fallbackChoice &&
+    !(fallbackChoice.provider === primaryChoice.provider && fallbackChoice.model === primaryChoice.model)
     ? routeForChoice(fallbackChoice, route, task, defaultTask, true, budget.db) : undefined;
   return { task, primary, ...(fallback ? { fallback } : {}) };
 }
@@ -126,7 +129,7 @@ function routeForChoice(
   choice: { provider: string; model: string },
   current: TextRoute,
   task: ModelTask,
-  defaultTask: ModelTask,
+  _defaultTask: ModelTask,
   optional: boolean,
   db: DatabaseSync,
 ): TextRoute | undefined {
@@ -138,8 +141,10 @@ function routeForChoice(
     const custom = currentByok.custom ?? storedCustomRoute(current.learnerId, db);
     const key = currentByok.connections?.custom ??
       (currentByok.provider === "custom" ? currentByok.apiKey : undefined);
+    // Any safe name on the saved address routes: the address binding is
+    // re-checked, and the key check that stored the models is untouched.
     if ((task !== "writing" && task !== "practice") || !custom?.baseUrl ||
-      !custom.models.includes(choice.model)) {
+      !/^[A-Za-z0-9@._:/-]{1,160}$/.test(choice.model)) {
       if (optional) return undefined;
       throw new ModelNotConfiguredError("model_not_selected");
     }
@@ -152,10 +157,13 @@ function routeForChoice(
   }
   const descriptor = getProviderDescriptor(provider);
   const model = getModelDescriptor(provider, choice.model);
-  const catalogTask = catalogTaskFor(task);
-  const defaultCatalogTask = catalogTaskFor(defaultTask);
-  if (!descriptor?.enabled || !descriptor.verified || !descriptor.baseUrl || !model?.verified ||
-    !model.tasks.includes(catalogTask) || (defaultTask === "writing" && !model.tasks.includes(defaultCatalogTask))) {
+  // BYOK text choices are not a quality allowlist: the person may use a
+  // model catalogued for either text task. Speech-only entries stay speech.
+  const textTask = task === "writing" || task === "practice";
+  const cataloguedWrongTask = model && (!model.verified || (textTask
+    ? !model.tasks.some((entry) => entry === "Writing" || entry === "Practice")
+    : !model.tasks.includes(catalogTaskFor(task))));
+  if (!descriptor?.enabled || !descriptor.verified || !descriptor.baseUrl || cataloguedWrongTask) {
     if (optional) return undefined;
     throw new ModelNotConfiguredError("model_not_selected");
   }
@@ -278,6 +286,15 @@ export function transcribeWithRoute(
           baseUrl: getProviderDescriptor("groq")!.baseUrl!,
           config,
         })
+        // Mistral uses its native STT address and the documented two-field form.
+        : route.provider === "mistral"
+          ? openAiCompatibleTranscribe({ ...input, model: route.model }, {
+            apiKey: route.apiKey,
+            baseUrl: "https://api.mistral.ai/v1",
+            config,
+            provider: "mistral",
+            responseFormat: null,
+          })
         : route.provider === "soniox"
           ? sonioxTranscribe({ ...input, model: route.model }, { apiKey: route.apiKey, config })
           : route.provider === "elevenlabs"
@@ -322,8 +339,10 @@ function selectSpeechChoice(
   const apiKey = access.apiKey && access.provider === provider
     ? access.apiKey
     : access.connections?.[provider];
-  if (!descriptor?.enabled || !descriptor.verified || !descriptor.baseUrl || !model?.verified ||
-    !model.tasks.includes("Dictation")) {
+  // Non-catalog speech models of a connected provider route the same way;
+  // the provider adapter reports when it cannot serve the name.
+  if (!descriptor?.enabled || !descriptor.verified || !descriptor.baseUrl ||
+    (model && (!model.verified || !model.tasks.includes("Dictation")))) {
     if (optional) return undefined;
     throw new ModelNotConfiguredError("model_not_selected");
   }

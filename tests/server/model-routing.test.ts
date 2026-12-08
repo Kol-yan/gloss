@@ -457,9 +457,7 @@ describe("BYOK task routes and documented quota fallback", () => {
       expect(body).toMatchObject({
         reasoning: { enabled: true },
         provider: {
-          sort: "throughput",
-          max_price: { prompt: 0.16, completion: 0.66 },
-          data_collection: "deny",
+          require_parameters: true,
         },
       });
       expect(body.reasoning_effort).toBeUndefined();
@@ -613,8 +611,11 @@ describe("BYOK task routes and documented quota fallback", () => {
         message: "Add the provider key in gloss Settings, Providers.",
       },
       {
-        provider: "openrouter",
-        model: "unlisted-selected-model",
+        // A saved model gloss has no catalog entry for still routes while its
+        // provider is connected; the unselected error is for choices with no
+        // connected provider route at all.
+        provider: "custom",
+        model: "custom-model",
         status: 503,
         code: "model_not_selected",
         message: "Choose a model in gloss Settings, Models.",

@@ -6,7 +6,7 @@ import type { AppConfig } from "../config";
 import { getDb } from "../db";
 import { AiDisabledError, UnauthorizedError } from "../errors";
 import { ModelNotConfiguredError, UnknownModelError } from "./errors";
-import { listStoredKeys, readProviderKey, type KeyStoreOptions, type StoredKeyInfo } from "./key-store";
+import { listStoredKeys, readProviderKey, type KeyStoreOptions } from "./key-store";
 import { validateCustomAddress } from "./key-test";
 import { FAST_MODEL_DEFAULT, FAST_PRICE_DEFAULT, MODEL_PRICES, textPrice, type TextPrice } from "./prices";
 import { hasSavedModelPreferences, readModelPreferences } from "./settings";
@@ -163,16 +163,74 @@ export type ModelTier = "fast" | "smart";
 export type TextRoute =
   | { tier: ModelTier; provider: "meta"; model: string; price: TextPrice; priceKnown?: boolean;
       apiKey?: string; connections?: Partial<Record<ByokProvider, string>>; learnerId?: string;
-      custom?: CustomProviderRoute; baseUrl?: string }
+      custom?: CustomProviderRoute; baseUrl?: string; singleUpstream?: boolean }
   | { tier: ModelTier; provider: ByokProvider; model: string; price: TextPrice; priceKnown?: boolean;
       apiKey: string; connections?: Partial<Record<ByokProvider, string>>; learnerId?: string;
-      custom?: CustomProviderRoute; baseUrl?: string };
+      custom?: CustomProviderRoute; baseUrl?: string; singleUpstream?: boolean };
+
+function savedPrimaryRoute(
+  access: ProviderAccess,
+  tier: ModelTier,
+  db?: DatabaseSync,
+): TextRoute | undefined {
+  const learnerId = access.learnerId;
+  if (!learnerId || !access.apiKey) return undefined;
+  try {
+    const store = db ?? getDb();
+    if (!hasSavedModelPreferences(learnerId, store)) return undefined;
+    const task = tier === "fast" ? "writing" : "practice";
+    const choice = readModelPreferences(learnerId, store).tasks[task]?.primary;
+    if (!choice) return undefined;
+    if (choice.provider === "custom") {
+      const custom = access.custom;
+      const apiKey = access.connections?.custom ?? (access.provider === "custom" ? access.apiKey : undefined);
+      if (!apiKey || !custom?.baseUrl) return undefined;
+      return {
+        tier,
+        provider: "custom",
+        model: choice.model,
+        ...byokPrice(choice.model),
+        apiKey,
+        connections: access.connections,
+        learnerId,
+        custom,
+        baseUrl: custom.baseUrl,
+      };
+    }
+    const descriptor = getProviderDescriptor(choice.provider);
+    if (!descriptor?.enabled || !descriptor.verified || !descriptor.baseUrl) return undefined;
+    const apiKey = access.connections?.[choice.provider as ByokProvider] ??
+      (access.provider === choice.provider ? access.apiKey : undefined);
+    if (!apiKey) return undefined;
+    return {
+      tier,
+      provider: choice.provider as ByokProvider,
+      model: choice.model,
+      ...byokPrice(choice.model),
+      apiKey,
+      connections: access.connections,
+      learnerId,
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 // Funding decides who pays; hosted tiers retain their configured routes while
 // BYOK task preferences choose a model from the learner's own connections.
-export function resolveTextRoute(access: ProviderAccess, config: AppConfig, tier: ModelTier): TextRoute {
+// The optional db keeps fixture tests off the default database: production
+// callers omit it and read the learner's own row.
+export function resolveTextRoute(
+  access: ProviderAccess, config: AppConfig, tier: ModelTier, db?: DatabaseSync,
+): TextRoute {
   if (access.apiKey) {
     const task = tier === "fast" ? "Writing" : "Practice";
+    // The learner's saved primary wins over the catalog default: with only a
+    // Vercel key and a saved Vercel text model, this is the only route that
+    // reaches chatWithRoute's saved-choice dispatch. Only the learner's own
+    // connected key is ever used.
+    const saved = savedPrimaryRoute(access, tier, db);
+    if (saved) return saved;
     const providers = [...new Set([
       access.provider,
       ...Object.keys(access.connections ?? {}),
@@ -286,10 +344,10 @@ export function speechModel(access: ProviderAccess, config: AppConfig, db: Datab
     const choice = readModelPreferences(access.learnerId, db).tasks.dictation.primary;
     const provider = choice.provider;
     const descriptor = getProviderDescriptor(provider);
-    const model = getModelDescriptor(provider, choice.model);
     const apiKey = access.connections?.[provider] ?? (access.provider === provider ? access.apiKey : undefined);
-    if (!descriptor?.enabled || !descriptor.verified || !descriptor.baseUrl || !model?.verified ||
-      !model.tasks.includes("Dictation")) {
+    // A non-catalog speech model of a connected provider is kept: its adapter
+    // call will surface a plain error if the provider cannot serve it.
+    if (!descriptor?.enabled || !descriptor.verified || !descriptor.baseUrl) {
       throw new ModelNotConfiguredError("model_not_selected");
     }
     if (!apiKey) throw new ModelNotConfiguredError("missing_key");

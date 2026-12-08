@@ -1,19 +1,29 @@
-// The settings view combines catalog choices with this learner's saved keys.
-// No call to a provider happens here.
+// The synchronous view uses the catalog and saved choices; its async loader
+// adds models from the connected providers without exposing credentials.
 import type { DatabaseSync } from "node:sqlite";
 import {
   sameModelId,
-  type AiChoice, type AiGroup, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
+  type AiChoice, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
 } from "@/shared/ai-settings";
 import { getDb } from "../db";
 import { readDailyModelUsage } from "../usage/counter";
 import { getModelScreenInfo, MODEL_CATALOG, PROVIDER_CATALOG } from "./catalog";
-import { listStoredKeys, type KeyStoreOptions, type StoredKeyInfo } from "./key-store";
+import { listStoredKeys, readProviderKey, type KeyStoreOptions, type StoredKeyInfo } from "./key-store";
 import { SCREEN_PROVIDERS } from "./screen-providers";
 import {
   defaultModelPreferences, hasSavedModelPreferences, MODEL_TASKS, readModelPreferences, saveModelPreferences,
   type LearnerModelPreferences,
 } from "./settings";
+import {
+  discoverProviderModels, discoverProviderModelsWithStatus, filterDiscoveredForTask,
+  hasCachedProviderModelForTask, hasCachedProviderModelList, keyFingerprint, MODEL_ID_PATTERN, type ProviderModelFetcher,
+} from "./provider-model-list";
+import { validateCustomAddress } from "./key-test";
+
+function hasStoredCustom(stored: readonly StoredKeyInfo[]): boolean {
+  const custom = stored.find((key) => key.provider === CUSTOM_PROVIDER);
+  return !!custom?.address && validateCustomAddress(custom.address) === custom.address;
+}
 
 export const CUSTOM_PROVIDER = "custom";
 const CATALOG_TASK = {
@@ -23,6 +33,18 @@ const CATALOG_TASK = {
 export function providerName(provider: string): string {
   return PROVIDER_CATALOG.find((item) => item.id === provider)?.name ??
     (provider === CUSTOM_PROVIDER ? "OpenAI-compatible" : provider);
+}
+
+export interface ProviderSettingsModels {
+  status: "loaded" | "failed";
+  models: AiModelView[];
+  nextOffset: number | null;
+}
+
+const SETTINGS_MODELS_PAGE_SIZE = 100;
+
+function catalogTaskFor(task: AiTask): (typeof MODEL_CATALOG)[number]["tasks"][number] {
+  return CATALOG_TASK[task];
 }
 
 // What the person can choose for a task: verified catalog models whose
@@ -49,6 +71,7 @@ function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[]): AiModelView[
         tooltip: item.tooltip,
         mode: task === "dictation" ? (item.features.includes("live") ? "Live" : "After you stop") : null,
         preview: info.preview ?? false,
+        checked: true,
       };
     });
   const customModels = task === "dictation" ? [] : stored
@@ -63,6 +86,7 @@ function modelsFor(task: AiTask, stored: readonly StoredKeyInfo[]): AiModelView[
       tooltip: "",
       mode: null,
       preview: false,
+      checked: false,
     })));
   const rows = cataloguedOrder([...catalogModels, ...customModels]);
   const rank = (row: AiModelView) => row.recommended ? 0 : 1;
@@ -105,7 +129,7 @@ function providerViews(added: ReadonlySet<string>, custom: StoredKeyInfo | undef
     group: "Text",
     recommended: false,
     phrase: "Your own address",
-    tooltip: "Your own address. Model selection is not available yet.",
+    tooltip: "Your own address and its models.",
     keyAdded: Boolean(custom),
     more: true,
     keyPage: "",
@@ -121,16 +145,28 @@ export function buildSettingsView(learnerId: string, options: KeyStoreOptions = 
   const tasks = {} as AiSettingsView["tasks"];
   for (const task of MODEL_TASKS) {
     const models = modelsFor(task, stored);
+    // A saved choice stays offered while its provider key is connected, even
+    // when gloss has no catalog entry for that model: bring-your-own-key
+    // means the person may use any model of their own provider. A custom
+    // choice needs the saved address: any safe name on that address is
+    // offered, and the adapter pins the request to the stored address.
+    const customStored = hasStoredCustom(stored);
     const offers = (choice: AiChoice | undefined) => choice !== undefined &&
-      models.some((model) => model.provider === choice.provider && model.model === choice.model);
+      (models.some((model) => model.provider === choice.provider && model.model === choice.model) ||
+        (choice.provider === CUSTOM_PROVIDER ? customStored : added.has(choice.provider)));
     const choice = prefs.tasks[task];
     tasks[task] = {
       models,
       selected: offers(choice.primary) ? choice.primary : null,
-      backup: offers(choice.primary) && offers(choice.fallback) && choice.fallback!.provider !== choice.primary.provider
+      // A fallback may come from the same provider (limits are per model on
+      // some providers), just never the same model twice.
+      backup: offers(choice.primary) && offers(choice.fallback) &&
+        !(choice.fallback!.provider === choice.primary.provider &&
+          sameModelId(choice.fallback!, choice.primary))
         ? choice.fallback! : null,
       fallbackModels: offers(choice.primary)
-        ? models.filter((model) => model.provider !== choice.primary.provider)
+        ? models.filter((model) => !(model.provider === choice.primary.provider &&
+          sameModelId(model, choice.primary)))
           .map((model) => ({ ...model, sameModel: sameModelId(model, choice.primary) }))
           .sort((left, right) => Number(right.sameModel) - Number(left.sameModel))
         : [],
@@ -141,7 +177,10 @@ export function buildSettingsView(learnerId: string, options: KeyStoreOptions = 
 
 export class InvalidChoiceError extends Error {}
 
-// Saves the main model and the backup of one task in a single write.
+// Saves the main model and the backup of one task in a single write. A safe
+// non-catalog model remains eligible when its provider can serve the task;
+// once a provider list is cached, the model must match that task's capabilities.
+// OpenRouter presets are text-only and custom models stay pinned to their address.
 export function saveTaskChoice(
   learnerId: string,
   task: AiTask,
@@ -150,14 +189,42 @@ export function saveTaskChoice(
   options: KeyStoreOptions = {},
 ): void {
   const db = options.db ?? getDb();
-  const models = modelsFor(task, listStoredKeys(learnerId, { db }));
-  const offered = (choice: AiChoice) => models.some((model) => model.provider === choice.provider &&
-    model.model === choice.model);
+  const stored = listStoredKeys(learnerId, { db });
+  const models = modelsFor(task, stored);
+  const connected = new Set(stored.map((key) => key.provider));
+  const prefs = readModelPreferences(learnerId, db);
+  const previous = prefs.tasks[task];
+  const retained = (choice: AiChoice) => [previous.primary, previous.fallback].some((saved) =>
+    saved?.provider === choice.provider && saved.model === choice.model && connected.has(choice.provider));
+  const offered = (choice: AiChoice) => {
+    if (!MODEL_ID_PATTERN.test(choice.model)) return false;
+    const knownModel = MODEL_CATALOG.find((model) =>
+      model.provider === choice.provider && model.model === choice.model);
+    if (knownModel && !knownModel.tasks.includes(CATALOG_TASK[task])) return false;
+    if (models.some((model) => model.provider === choice.provider && model.model === choice.model)) return true;
+    if (retained(choice)) return true;
+    const key = stored.find((item) => item.provider === choice.provider);
+    const apiKey = key && readProviderKey(learnerId, choice.provider, { ...options, db });
+    if (choice.provider === "openrouter" && choice.model.startsWith("@preset/")) {
+      return Boolean(apiKey && task !== "dictation");
+    }
+    const cacheOptions = { customBaseUrl: key?.provider === CUSTOM_PROVIDER ? key.address ?? undefined : undefined };
+    if (apiKey && hasCachedProviderModelForTask(
+      choice.provider, apiKey, learnerId, choice.model, catalogTaskFor(task),
+      cacheOptions,
+    )) return true;
+    if (apiKey && hasCachedProviderModelList(choice.provider, apiKey, learnerId, cacheOptions)) return false;
+    const providerSupportsTask = choice.provider === CUSTOM_PROVIDER
+      ? task !== "dictation" && hasStoredCustom(stored)
+      : choice.provider === "openrouter"
+        ? task !== "dictation" && connected.has(choice.provider)
+        : MODEL_CATALOG.some((model) => model.provider === choice.provider && model.tasks.includes(CATALOG_TASK[task]));
+    return Boolean(apiKey && providerSupportsTask);
+  };
   if (!offered(primary)) throw new InvalidChoiceError();
-  if (backup && (!offered(backup) || backup.provider === primary.provider)) {
+  if (backup && (!offered(backup) || (backup.provider === primary.provider && sameModelId(backup, primary)))) {
     throw new InvalidChoiceError();
   }
-  const prefs = readModelPreferences(learnerId, db);
   prefs.tasks[task] = { primary: { ...primary }, ...(backup ? { fallback: { ...backup } } : {}) };
   saveModelPreferences(learnerId, prefs, { db, now: options.now });
 }
@@ -172,18 +239,203 @@ export function settleChoices(learnerId: string, options: KeyStoreOptions = {}):
   let changed = false;
   for (const task of MODEL_TASKS) {
     const models = modelsFor(task, stored);
+    const connected = new Set(stored.map((key) => key.provider));
+    const customStored = hasStoredCustom(stored);
     const offers = (choice: AiChoice | undefined) => choice !== undefined &&
-      models.some((model) => model.provider === choice.provider && model.model === choice.model);
+      (models.some((model) => model.provider === choice.provider && model.model === choice.model) ||
+        (choice.provider === CUSTOM_PROVIDER ? customStored : connected.has(choice.provider)));
     const current = prefs.tasks[task];
     if (!offers(current.primary) && models[0]) {
       prefs.tasks[task] = { primary: { provider: models[0].provider, model: models[0].model } };
       changed = true;
-    } else if (current.fallback && !offers(current.fallback)) {
+    } else if (current.fallback && (!offers(current.fallback) ||
+      (current.fallback.provider === current.primary.provider && sameModelId(current.fallback, current.primary)))) {
       delete current.fallback;
       changed = true;
     }
   }
   if (changed) saveModelPreferences(learnerId, prefs, { db, now: options.now });
+}
+
+export interface DiscoveryOptions extends KeyStoreOptions {
+  fetcher?: ProviderModelFetcher;
+  learnerId?: string;
+}
+
+// Probe verdicts live only in memory, keyed by learner, key fingerprint,
+// provider and model, bounded to the most recent entries. A verdict answers
+// "this key reaches this model", so it dies with either side: rotating a key
+// clears its verdicts. Nothing is persisted and no key is stored.
+const MAX_CHECK_RESULTS = 128;
+const checkResults = new Map<string, { ok: boolean; message: string }>();
+
+function checkKey(learnerId: string, fingerprint: string, provider: string, model: string): string {
+  return `${learnerId}\u0000${fingerprint}\u0000${provider}\u0000${model}`;
+}
+
+export function rememberCheckResult(
+  learnerId: string, fingerprint: string, provider: string, model: string, result: { ok: boolean; message: string },
+): void {
+  if (checkResults.size >= MAX_CHECK_RESULTS) {
+    const oldest = checkResults.keys().next().value;
+    if (oldest !== undefined) checkResults.delete(oldest);
+  }
+  checkResults.set(checkKey(learnerId, fingerprint, provider, model), result);
+}
+
+export function readCheckResult(
+  learnerId: string, fingerprint: string, provider: string, model: string,
+): { ok: boolean; message: string } | undefined {
+  return checkResults.get(checkKey(learnerId, fingerprint, provider, model));
+}
+
+export function clearCheckResults(learnerId: string, provider?: string): void {
+  for (const key of [...checkResults.keys()]) {
+    if (key.startsWith(`${learnerId}\u0000`) && (provider === undefined || key.split("\u0000")[2] === provider)) {
+      checkResults.delete(key);
+    }
+  }
+}
+
+// The async full list for the picker. The sync buildSettingsView stays usable
+// on its own; HTTP GET and the choice save refresh through this loader.
+export async function buildSettingsViewWithDiscovery(
+  learnerId: string, options: DiscoveryOptions = {},
+): Promise<AiSettingsView> {
+  const view = buildSettingsView(learnerId, options);
+  const db = options.db ?? getDb();
+  const stored = listStoredKeys(learnerId, { db });
+  const connections = await Promise.all(stored.map(async (key) => {
+    const apiKey = readProviderKey(learnerId, key.provider, { ...options, db });
+    if (!apiKey) return { key, fingerprint: "", models: [] };
+    const models = await discoverProviderModels(key.provider, apiKey, {
+      ...options, learnerId, customBaseUrl: key.provider === CUSTOM_PROVIDER ? key.address ?? undefined : undefined,
+    });
+    return { key, fingerprint: keyFingerprint(apiKey), models };
+  }));
+  for (const task of MODEL_TASKS) {
+    const known = new Set(view.tasks[task].models.map((row) => `${row.provider}\n${row.model}`));
+    const extra: AiModelView[] = [];
+    // Discovery speaks the catalog's task names; settings tasks are lowercase.
+    const catalogTask = catalogTaskFor(task);
+    const fingerprints = new Map(connections.map(({ key, fingerprint }) => [key.provider, fingerprint]));
+    for (const row of view.tasks[task].models) {
+      const fingerprint = fingerprints.get(row.provider);
+      const verdict = fingerprint && row.checked === false
+        ? readCheckResult(learnerId, fingerprint, row.provider, row.model) : undefined;
+      if (verdict) row.checkResult = verdict;
+    }
+    for (const { key, models: providerModels, fingerprint } of connections) {
+      const discovered = filterDiscoveredForTask(providerModels, catalogTask);
+      for (const item of discovered) {
+        if (known.has(`${key.provider}\n${item.id}`)) continue;
+        known.add(`${key.provider}\n${item.id}`);
+        extra.push({
+          provider: key.provider,
+          providerName: key.provider === CUSTOM_PROVIDER && key.label
+            ? key.label : providerName(key.provider),
+          model: item.id,
+          name: item.name,
+          recommended: false,
+          phrase: "",
+          tooltip: "",
+          mode: null,
+          preview: false,
+          checked: false,
+          ...(readCheckResult(learnerId, fingerprint, key.provider, item.id)
+            ? { checkResult: readCheckResult(learnerId, fingerprint, key.provider, item.id)! } : {}),
+        });
+      }
+    }
+    // A saved choice whose discovery disappeared (offline list, restart before
+    // reload) is synthesized as its own row while its provider stays
+    // connected, custom included: the person's saved selection never vanishes.
+    // A persisted probe verdict rides along when its key still matches.
+    const connected = new Set(stored.map((key) => key.provider));
+    const ensureRow = (choice: AiChoice | null | undefined): AiModelView | null => {
+      if (!choice || known.has(`${choice.provider}\n${choice.model}`) || !connected.has(choice.provider)) return null;
+      known.add(`${choice.provider}\n${choice.model}`);
+      const key = stored.find((item) => item.provider === choice.provider);
+      const fingerprint = key?.provider ? fingerprints.get(choice.provider) : undefined;
+      const verdict = fingerprint ? readCheckResult(learnerId, fingerprint, choice.provider, choice.model) : undefined;
+      return {
+        provider: choice.provider,
+        providerName: choice.provider === CUSTOM_PROVIDER && key?.label ? key.label : providerName(choice.provider),
+        model: choice.model,
+        name: choice.model,
+        recommended: false,
+        phrase: "",
+        tooltip: "",
+        mode: null,
+        preview: false,
+        checked: false,
+        ...(verdict ? { checkResult: verdict } : {}),
+      };
+    };
+    for (const choice of [view.tasks[task].selected, view.tasks[task].backup]) {
+      const row = ensureRow(choice);
+      // The short list carries the row; the full list derives from it below.
+      if (row) {
+        if (choice === view.tasks[task].selected) view.tasks[task].models.push(row);
+        else extra.push(row);
+      }
+    }
+    view.tasks[task] = { ...view.tasks[task], allModels: [...view.tasks[task].models, ...extra] };
+    // The fallback picker offers the same full list minus the selected
+    // primary itself, so unchecked and same-provider models are pickable.
+    const selected = view.tasks[task].selected;
+    if (selected) {
+      view.tasks[task] = {
+        ...view.tasks[task],
+        fallbackModels: view.tasks[task].allModels!
+          .filter((row) => !(row.provider === selected.provider && sameModelId(row, selected)))
+          .map((row) => ({ ...row, sameModel: sameModelId(row, selected) }))
+          .sort((left, right) => Number(right.sameModel) - Number(left.sameModel)),
+      };
+    }
+  }
+  return view;
+}
+
+// Loads one connected provider so Settings can show its catalog while the
+// remaining provider lists are still in flight.
+export async function buildProviderSettingsModels(
+  learnerId: string,
+  provider: string,
+  task: AiTask,
+  options: DiscoveryOptions = {},
+  offset = 0,
+): Promise<ProviderSettingsModels | null> {
+  const db = options.db ?? getDb();
+  const key = listStoredKeys(learnerId, { db }).find((item) => item.provider === provider);
+  if (!key) return null;
+  const apiKey = readProviderKey(learnerId, provider, { ...options, db });
+  if (!apiKey) {
+    return { status: "failed", models: [], nextOffset: null };
+  }
+  const discovery = await discoverProviderModelsWithStatus(provider, apiKey, {
+    ...options,
+    learnerId,
+    customBaseUrl: provider === CUSTOM_PROVIDER ? key.address ?? undefined : undefined,
+  });
+  const fingerprint = keyFingerprint(apiKey);
+  const eligible = filterDiscoveredForTask(discovery.models, catalogTaskFor(task));
+  const models = eligible.slice(offset, offset + SETTINGS_MODELS_PAGE_SIZE).map((item) => ({
+      provider,
+      providerName: provider === CUSTOM_PROVIDER && key.label ? key.label : providerName(provider),
+      model: item.id,
+      name: item.name,
+      recommended: false,
+      phrase: "",
+      tooltip: "",
+      mode: null,
+      preview: false,
+      checked: false,
+      ...(readCheckResult(learnerId, fingerprint, provider, item.id)
+        ? { checkResult: readCheckResult(learnerId, fingerprint, provider, item.id)! } : {}),
+    }));
+  const nextOffset = offset + models.length < eligible.length ? offset + models.length : null;
+  return { status: discovery.status, models, nextOffset };
 }
 
 export function buildUsageView(learnerId: string, now: Date = new Date(), db: DatabaseSync = getDb()): AiUsageView {

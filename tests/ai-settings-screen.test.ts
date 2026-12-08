@@ -130,20 +130,24 @@ describe("the real settings screen", () => {
     expect(full.tasks.writing.models.find((m) => m.name === "Qwen 3.8 27B")).toMatchObject({ preview: true });
   });
 
-  it("offers only other connected providers and puts an identical model first", async () => {
+  it("offers every connected provider including the primary's own, and puts an identical model first", async () => {
     const { full } = await realViews();
     const writing = full.tasks.writing;
     expect(writing.selected).toEqual({ provider: "groq", model: "openai/gpt-oss-120b" });
     expect(writing.fallbackModels[0]).toMatchObject({
       provider: "openrouter", model: "openai/gpt-oss-120b", sameModel: true,
     });
-    expect(writing.fallbackModels.every((model) => model.provider !== writing.selected?.provider)).toBe(true);
+    // The same provider stays pickable (limits are per model); only the exact
+    // same model is excluded from its own fallback list.
+    expect(writing.fallbackModels.some((model) => model.provider === writing.selected?.provider)).toBe(true);
     expect(writing.fallbackModels.every((model) => model.sameModel || model.model !== writing.selected?.model)).toBe(true);
 
     const singleProvider = structuredClone(full);
+    singleProvider.tasks.writing.models = singleProvider.tasks.writing.models.slice(0, 1);
     singleProvider.tasks.writing.fallbackModels = [];
+    singleProvider.tasks.writing.allModels = singleProvider.tasks.writing.models;
     const html = renderModels(singleProvider, "writing");
-    expect(html).toContain("Connect another provider to add a fallback");
+    expect(html).toContain("Add another model or provider to use a fallback");
     expect(html).toContain('data-page="providers"');
   });
 });
@@ -229,10 +233,10 @@ describe("custom address", () => {
       expect(view.tasks.dictation.models).toEqual([]);
       expect(view.providers.filter((provider) => provider.id === "custom")).toHaveLength(1);
       expect(renderModels(view, "writing")).toContain("Mine · <span class=\"mono\">alpha-1</span>");
-      const refused = await handleSaveChoice(put({
+      const extra = await handleSaveChoice(put({
         task: "writing", primary: { provider: "custom", model: "not-listed" }, backup: null,
       }), learner, options);
-      expect(refused.status).toBe(400);
+      expect(extra.status).toBe(200);
       const saved = await handleSaveChoice(put({
         task: "practice", primary: { provider: "custom", model: "beta-2" }, backup: null,
       }), learner, options);
@@ -319,7 +323,7 @@ describe("provider catalog and custom transport", () => {
     } finally { temp.cleanup(); }
   });
 
-  it("rejects a fallback from the same provider and accepts the same model through another provider", async () => {
+  it("accepts a fallback from the same provider but not the same model, and the same model through another provider", async () => {
     const temp = createTempDb();
     try {
       const learner = createByokSession({ db: temp.db }).learner;
@@ -334,11 +338,16 @@ describe("provider catalog and custom transport", () => {
       expect(primary).toBeDefined();
       expect(sameModelOnOtherProvider).toBeDefined();
 
-      const refused = await handleSaveChoice(put({
+      const accepted = await handleSaveChoice(put({
         task: "writing", primary: { provider: "groq", model: "openai/gpt-oss-120b" },
         backup: { provider: "groq", model: "openai/gpt-oss-20b" },
       }), learner, options);
-      expect(refused.status).toBe(400);
+      expect(accepted.status).toBe(200);
+      const sameModel = await handleSaveChoice(put({
+        task: "writing", primary: { provider: "groq", model: "openai/gpt-oss-120b" },
+        backup: { provider: "groq", model: "openai/gpt-oss-120b" },
+      }), learner, options);
+      expect(sameModel.status).toBe(400);
 
       const saved = await handleSaveChoice(put({
         task: "writing", primary: { provider: "groq", model: primary!.model },
@@ -367,10 +376,10 @@ describe("provider catalog and custom transport", () => {
       expect(counterpart).toBeDefined();
       const entry = writing.fallbackModels.find((m) => m.provider === "cerebras" && m.model === "gpt-oss-120b");
       expect(entry).toMatchObject({ sameModel: true });
-      // The identical model on another provider sorts first, and the
-      // connected/other-provider filter still holds: no same-provider rows.
+      // The identical model on another provider sorts first; the primary's
+      // own provider stays listed with its other models.
       expect(writing.fallbackModels[0]?.sameModel).toBe(true);
-      expect(writing.fallbackModels.every((m) => m.provider !== "groq")).toBe(true);
+      expect(writing.fallbackModels.some((m) => m.provider === "groq" && m.model !== "openai/gpt-oss-120b")).toBe(true);
       const saved = await handleSaveChoice(put({
         task: "writing",
         primary: { provider: "groq", model: "openai/gpt-oss-120b" },

@@ -54,10 +54,6 @@ describe("OpenRouter budget transport", () => {
         max_tokens: 2048,
         provider: {
           require_parameters: true,
-          allow_fallbacks: true,
-          sort: "throughput",
-          data_collection: "deny",
-          max_price: { prompt: 0.16, completion: 0.66 },
         },
         reasoning: { enabled: true },
       });

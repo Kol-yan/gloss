@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createByokSession } from "@/server/auth/byok";
 import { exportLearningJournal } from "@/server/learning/events";
 import {
-  handleAddKey, handleGetSettings, handleGetUsage, handleRemoveKey, handleSaveChoice, handleTestKey,
+  handleAddKey, handleGetProviderSettingsModels, handleGetSettings, handleGetUsage, handleRemoveKey,
+  handleSaveChoice, handleTestKey,
   type HandlerOptions,
 } from "@/server/models/screen-handlers";
 import { buildSettingsView } from "@/server/models/screen";
@@ -59,6 +60,104 @@ async function addKey(ctx: ReturnType<typeof setup>, provider: string, key = FAK
 }
 
 describe("models offered by the settings screen", () => {
+  it("returns the settings catalog synchronously and loads one connected provider separately", async () => {
+    const ctx = setup();
+    try {
+      saveProviderKey(ctx.learner.id, "groq", FAKE_KEY, {}, ctx.options);
+      const base = await json<AiSettingsView>(handleGetSettings(ctx.learner, ctx.options));
+      expect(base.tasks.writing.models).toHaveLength(3);
+      expect(base.tasks.writing.allModels).toBeUndefined();
+      expect(ctx.calls).toEqual([]);
+
+      const response = await handleGetProviderSettingsModels(ctx.learner, "groq", "writing", ctx.options);
+      expect(response.status).toBe(200);
+      const providerView = await json<{
+        status: string;
+        models: Array<{ model: string; checked?: boolean }>;
+      }>(response);
+      expect(providerView.status).toBe("loaded");
+      expect(providerView.models).toEqual(expect.arrayContaining([
+        expect.objectContaining({ model: "custom/check-model", checked: false }),
+      ]));
+      expect(ctx.calls).toHaveLength(1);
+      expect(ctx.calls[0]?.url).toBe("https://api.groq.com/openai/v1/models");
+
+      const saved = await handleSaveChoice(put({
+        task: "writing",
+        primary: { provider: "groq", model: "custom/check-model" },
+        backup: null,
+      }), ctx.learner, ctx.options);
+      expect(saved.status).toBe(200);
+
+      saveProviderKey(ctx.learner.id, "openrouter", OTHER_OPENROUTER_KEY, {}, ctx.options);
+      const wrongTask = await handleSaveChoice(put({
+        task: "dictation",
+        primary: { provider: "groq", model: "custom/check-model" },
+        backup: null,
+      }), ctx.learner, ctx.options);
+      expect(wrongTask.status).toBe(400);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("pages complete provider catalogs within the desktop bridge limit", async () => {
+    const ctx = setup();
+    try {
+      await addKey(ctx, "groq");
+      let catalogCalls = 0;
+      ctx.options.fetcher = async () => {
+        catalogCalls += 1;
+        return new Response(JSON.stringify({ data: Array.from({ length: 350 }, (_, index) => ({
+        id: `custom/model-${index}`,
+        })) }), { status: 200 });
+      };
+      const models: string[] = [];
+      let offset = 0;
+      for (;;) {
+        const response = await handleGetProviderSettingsModels(ctx.learner, "groq", "writing", ctx.options, offset);
+        const text = await response.text();
+        expect(Buffer.byteLength(text)).toBeLessThan(256 * 1024);
+        const page = JSON.parse(text) as { status: string; models: Array<{ model: string }>; nextOffset: number | null };
+        expect(page.status).toBe("loaded");
+        models.push(...page.models.map((model) => model.model));
+        if (page.nextOffset === null) break;
+        expect(page.nextOffset).toBe(offset + page.models.length);
+        offset = page.nextOffset;
+      }
+      expect(models).toHaveLength(350);
+      expect(models).toContain("custom/model-349");
+
+      expect((await handleGetProviderSettingsModels(ctx.learner, "groq", "not-a-task", ctx.options)).status).toBe(400);
+      expect((await handleGetProviderSettingsModels(ctx.learner, "groq", "writing", ctx.options, -1)).status).toBe(400);
+
+      saveProviderKey(ctx.learner.id, "openrouter", OTHER_OPENROUTER_KEY, {}, ctx.options);
+      const saved = await handleSaveChoice(put({ task: "writing",
+        primary: { provider: "groq", model: "openai/gpt-oss-120b" }, backup: null }), ctx.learner, ctx.options);
+      const savedText = await saved.text();
+      expect(Buffer.byteLength(savedText)).toBeLessThan(256 * 1024);
+      expect(JSON.parse(savedText).tasks.writing.allModels).toBeUndefined();
+      expect(catalogCalls).toBe(1);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("rejects model ids outside the list pattern and tasks outside the task enum", async () => {
+    const ctx = setup();
+    try {
+      await addKey(ctx, "groq");
+      const badId = await handleSaveChoice(put({
+        task: "writing",
+        primary: { provider: "groq", model: "bad model" },
+        backup: null,
+      }), ctx.learner, ctx.options);
+      expect(badId.status).toBe(400);
+      const badTask = await handleSaveChoice(put({
+        task: "transcription",
+        primary: { provider: "groq", model: "openai/gpt-oss-120b" },
+        backup: null,
+      }), ctx.learner, ctx.options);
+      expect(badTask.status).toBe(400);
+    } finally { ctx.temp.cleanup(); }
+  });
+
   it("checks a format-only OpenRouter key without making a model request", async () => {
     const ctx = setup();
     const key = ["sk", "or", "v1", "mock-placeholder-key-00000000"].join("-");

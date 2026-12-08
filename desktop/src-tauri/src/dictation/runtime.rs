@@ -12,6 +12,8 @@ use crate::api::{
 use crate::audio::{AudioError, Pcm16Frame, StreamRead, StreamingRecorder};
 use crate::selection::DeliveryOutcome;
 
+use super::trace::{DictationTrace, api_error_class, audio_error_class, cleanup_answer_line, sanitize_class};
+
 const AUDIO_FRAMES_PER_POST: usize = 4;
 const MAX_AUDIO_POST_BYTES: usize = 16 * 1024;
 const STREAM_SAMPLE_RATE: u64 = 16_000;
@@ -36,7 +38,10 @@ impl AudioInput for StreamingRecorder {
 pub(crate) trait StreamTransport: Send + Sync + 'static {
     fn send_audio(&self, sequence: u64, bytes: &[u8]) -> Result<u64, ApiError>;
     fn poll_events(&self, after: u64) -> Result<SpeechStreamEventsResponse, ApiError>;
-    fn stop(&self, last_audio_sequence: i64) -> Result<SpeechStreamControlStatus, ApiError>;
+    /// The stop request also asks the server for the final, cleaned transcript.
+    /// Returns the HTTP status of the answer (`None` without an HTTP answer)
+    /// beside the result, for the dictation log.
+    fn stop(&self, last_audio_sequence: i64) -> (Option<u16>, Result<SpeechStreamControlStatus, ApiError>);
     /// Must return immediately; the HTTP implementation dispatches cancellation
     /// on a separate worker so it can interrupt an in-flight send or poll.
     fn request_cancel(&self);
@@ -68,11 +73,13 @@ pub(crate) fn run_stream_session(
     max_duration_seconds: u32,
     origin: &str,
     recording_started: Instant,
+    trace: &DictationTrace,
 ) -> RuntimeOutcome {
     let sample_limit = u64::from(max_duration_seconds) * STREAM_SAMPLE_RATE;
     if sample_limit == 0 {
         audio.request_stop();
         transport.request_cancel();
+        trace.failed("time_limit");
         sink.error("This dictation time limit is not supported.");
         return RuntimeOutcome::Failed;
     }
@@ -92,6 +99,7 @@ pub(crate) fn run_stream_session(
         if cancelled.load(Ordering::Acquire) {
             audio.request_stop();
             transport.request_cancel();
+            trace.cancelled();
             sink.cancelled();
             return RuntimeOutcome::Cancelled;
         }
@@ -100,29 +108,33 @@ pub(crate) fn run_stream_session(
             match event_rx.try_recv() {
                 Ok(Ok(events)) => {
                     if let Some(outcome) =
-                        handle_events(&events, stop_sent, cap_reached, sink, &cancelled, &mut audio, &transport)
+                        handle_events(&events, stop_sent, cap_reached, sink, &cancelled, &mut audio, &transport, trace)
                     {
                         return outcome;
                     }
                 }
                 Ok(Err(error)) => {
                     if cancelled.load(Ordering::Acquire) {
+                        trace.cancelled();
                         sink.cancelled();
                         return RuntimeOutcome::Cancelled;
                     }
                     audio.request_stop();
                     transport.request_cancel();
+                    trace.failed(&api_error_class(&error));
                     sink.error(&error.learner_message(origin));
                     return RuntimeOutcome::Failed;
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if cancelled.load(Ordering::Acquire) {
+                        trace.cancelled();
                         sink.cancelled();
                         return RuntimeOutcome::Cancelled;
                     }
                     audio.request_stop();
                     transport.request_cancel();
+                    trace.failed("events_disconnected");
                     sink.error("Live dictation stopped unexpectedly. Please try again.");
                     return RuntimeOutcome::Failed;
                 }
@@ -137,27 +149,31 @@ pub(crate) fn run_stream_session(
             match event_rx.recv_timeout(EVENT_POLL) {
                 Ok(Ok(events)) => {
                     if let Some(outcome) =
-                        handle_events(&events, true, cap_reached, sink, &cancelled, &mut audio, &transport)
+                        handle_events(&events, true, cap_reached, sink, &cancelled, &mut audio, &transport, trace)
                     {
                         return outcome;
                     }
                 }
                 Ok(Err(error)) => {
                     if cancelled.load(Ordering::Acquire) {
+                        trace.cancelled();
                         sink.cancelled();
                         return RuntimeOutcome::Cancelled;
                     }
                     transport.request_cancel();
+                    trace.failed(&api_error_class(&error));
                     sink.error(&error.learner_message(origin));
                     return RuntimeOutcome::Failed;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     if cancelled.load(Ordering::Acquire) {
+                        trace.cancelled();
                         sink.cancelled();
                         return RuntimeOutcome::Cancelled;
                     }
                     transport.request_cancel();
+                    trace.failed("events_disconnected");
                     sink.error("Live dictation stopped unexpectedly. Please try again.");
                     return RuntimeOutcome::Failed;
                 }
@@ -167,6 +183,7 @@ pub(crate) fn run_stream_session(
 
         match audio.recv_timeout(CAPTURE_POLL) {
             Ok(StreamRead::Frame(mut frame)) => {
+                trace.first_audio_frame();
                 let remaining = sample_limit.saturating_sub(captured_samples);
                 if remaining == 0 {
                     cap_reached = true;
@@ -176,14 +193,17 @@ pub(crate) fn run_stream_session(
                     {
                         if cancelled.load(Ordering::Acquire) {
                             transport.request_cancel();
+                            trace.cancelled();
                             sink.cancelled();
                             return RuntimeOutcome::Cancelled;
                         }
                         transport.request_cancel();
+                        trace.failed(&api_error_class(&error));
                         sink.error(&error.learner_message(origin));
                         return RuntimeOutcome::Failed;
                     }
-                    if let Err(outcome) = stop_after_audio(&transport, sink, &cancelled, audio_sequence, origin) {
+                    if let Err(outcome) = stop_after_audio(&transport, sink, &cancelled, audio_sequence, origin, trace)
+                    {
                         return outcome;
                     }
                     stop_sent = true;
@@ -205,16 +225,20 @@ pub(crate) fn run_stream_session(
                         if cancelled.load(Ordering::Acquire) {
                             audio.request_stop();
                             transport.request_cancel();
+                            trace.cancelled();
                             sink.cancelled();
                             return RuntimeOutcome::Cancelled;
                         }
                         audio.request_stop();
                         transport.request_cancel();
+                        trace.failed(&api_error_class(&error));
                         sink.error(&error.learner_message(origin));
                         return RuntimeOutcome::Failed;
                     }
                     if cap_reached {
-                        if let Err(outcome) = stop_after_audio(&transport, sink, &cancelled, audio_sequence, origin) {
+                        if let Err(outcome) =
+                            stop_after_audio(&transport, sink, &cancelled, audio_sequence, origin, trace)
+                        {
                             return outcome;
                         }
                         stop_sent = true;
@@ -226,6 +250,7 @@ pub(crate) fn run_stream_session(
                 if cancelled.load(Ordering::Acquire) {
                     audio.request_stop();
                     transport.request_cancel();
+                    trace.cancelled();
                     sink.cancelled();
                     return RuntimeOutcome::Cancelled;
                 }
@@ -233,15 +258,17 @@ pub(crate) fn run_stream_session(
                     && let Err(error) = send_audio_batch(&transport, &mut audio_batch, &mut audio_sequence)
                 {
                     if cancelled.load(Ordering::Acquire) {
+                        trace.cancelled();
                         sink.cancelled();
                         transport.request_cancel();
                         return RuntimeOutcome::Cancelled;
                     }
                     transport.request_cancel();
+                    trace.failed(&api_error_class(&error));
                     sink.error(&error.learner_message(origin));
                     return RuntimeOutcome::Failed;
                 }
-                if let Err(outcome) = stop_after_audio(&transport, sink, &cancelled, audio_sequence, origin) {
+                if let Err(outcome) = stop_after_audio(&transport, sink, &cancelled, audio_sequence, origin, trace) {
                     return outcome;
                 }
                 stop_sent = true;
@@ -250,11 +277,13 @@ pub(crate) fn run_stream_session(
                 if cancelled.load(Ordering::Acquire) || error == AudioError::Cancelled {
                     audio.request_stop();
                     transport.request_cancel();
+                    trace.cancelled();
                     sink.cancelled();
                     return RuntimeOutcome::Cancelled;
                 }
                 audio.request_stop();
                 transport.request_cancel();
+                trace.failed(audio_error_class(&error));
                 sink.error(&audio_error_message(&error));
                 return RuntimeOutcome::Failed;
             }
@@ -290,27 +319,40 @@ fn stop_after_audio(
     cancelled: &AtomicBool,
     audio_sequence: u64,
     origin: &str,
+    trace: &DictationTrace,
 ) -> Result<(), RuntimeOutcome> {
     if cancelled.load(Ordering::Acquire) {
         transport.request_cancel();
+        trace.cancelled();
         sink.cancelled();
         return Err(RuntimeOutcome::Cancelled);
     }
     sink.processing();
     let last_sequence = audio_sequence.checked_sub(1).map_or(-1, |sequence| sequence as i64);
-    match transport.stop(last_sequence) {
-        Ok(SpeechStreamControlStatus::Stopping) => Ok(()),
+    trace.step(&format!("cleanup requested: stop after {audio_sequence} audio posts"));
+    let (http_status, result) = transport.stop(last_sequence);
+    match result {
+        Ok(SpeechStreamControlStatus::Stopping) => {
+            trace.step(&cleanup_answer_line(http_status, "accepted"));
+            Ok(())
+        }
         Ok(SpeechStreamControlStatus::Cancelled) => {
+            trace.step(&cleanup_answer_line(http_status, "stream already cancelled"));
+            trace.cancelled();
             sink.cancelled();
             Err(RuntimeOutcome::Cancelled)
         }
         Err(error) => {
+            let class = api_error_class(&error);
+            trace.step(&cleanup_answer_line(http_status, &format!("failed ({class})")));
             if cancelled.load(Ordering::Acquire) {
                 transport.request_cancel();
+                trace.cancelled();
                 sink.cancelled();
                 return Err(RuntimeOutcome::Cancelled);
             }
             transport.request_cancel();
+            trace.failed(&class);
             sink.error(&error.learner_message(origin));
             Err(RuntimeOutcome::Failed)
         }
@@ -370,26 +412,35 @@ fn handle_events(
     cancelled: &AtomicBool,
     audio: &mut impl AudioInput,
     transport: &Arc<dyn StreamTransport>,
+    trace: &DictationTrace,
 ) -> Option<RuntimeOutcome> {
     for event in &response.events {
         if cancelled.load(Ordering::Acquire) {
             audio.request_stop();
             transport.request_cancel();
+            trace.cancelled();
             sink.cancelled();
             return Some(RuntimeOutcome::Cancelled);
         }
         match event {
             SpeechStreamEvent::Ready { .. } => {}
-            SpeechStreamEvent::Partial { text, .. } => sink.partial(text),
-            SpeechStreamEvent::Final { text, counted_words, .. } if stopped || cap_reached => {
+            SpeechStreamEvent::Partial { text, .. } => {
+                trace.first_partial(text.chars().count());
+                sink.partial(text);
+            }
+            SpeechStreamEvent::Final { text, counted_words, cleaned, .. } if stopped || cap_reached => {
                 if cancelled.load(Ordering::Acquire) {
+                    trace.cancelled();
                     sink.cancelled();
                     return Some(RuntimeOutcome::Cancelled);
                 }
                 if text.trim().is_empty() {
+                    trace.failed("empty_final");
                     sink.error("Nothing was recognized. Try again.");
                     return Some(RuntimeOutcome::Failed);
                 }
+                let cleanup = if *cleaned { "applied" } else { "not applied" };
+                trace.result(&format!("final transcript, {} chars, cleanup {cleanup}", text.chars().count()));
                 return Some(match sink.deliver_final(text, counted_words) {
                     DeliveryOutcome::Inserted => RuntimeOutcome::Inserted,
                     DeliveryOutcome::Copied { .. } => RuntimeOutcome::Copied,
@@ -400,12 +451,15 @@ fn handle_events(
             SpeechStreamEvent::Final { .. } => {
                 audio.request_stop();
                 transport.request_cancel();
+                trace.failed("final_before_stop");
                 sink.error("Live dictation finished before the recording stopped. Please try again.");
                 return Some(RuntimeOutcome::Failed);
             }
-            SpeechStreamEvent::Error { message, .. } => {
+            SpeechStreamEvent::Error { message, code, .. } => {
                 audio.request_stop();
                 transport.request_cancel();
+                // Same shape as "server:<code>": a fixed prefix and a sanitized code.
+                trace.failed(&format!("stream_error:{}", sanitize_class(&format!("{code:?}"))));
                 sink.error(message);
                 return Some(RuntimeOutcome::Failed);
             }
@@ -487,6 +541,8 @@ mod tests {
         send_started: AtomicBool,
         final_after_posts: Option<usize>,
         final_sent: AtomicBool,
+        hold_events_until_posts: usize,
+        stop_answer: (Option<u16>, Result<SpeechStreamControlStatus, ApiError>),
     }
 
     impl FakeTransport {
@@ -502,6 +558,8 @@ mod tests {
                 send_started: AtomicBool::new(false),
                 final_after_posts: None,
                 final_sent: AtomicBool::new(false),
+                hold_events_until_posts: 0,
+                stop_answer: (Some(202), Ok(SpeechStreamControlStatus::Stopping)),
             }
         }
 
@@ -532,7 +590,9 @@ mod tests {
         }
 
         fn poll_events(&self, after: u64) -> Result<SpeechStreamEventsResponse, ApiError> {
-            if let Some(events) = self.before_stop.lock().unwrap().pop_front() {
+            if self.sends.lock().unwrap().len() >= self.hold_events_until_posts
+                && let Some(events) = self.before_stop.lock().unwrap().pop_front()
+            {
                 return Ok(events);
             }
             if self.final_after_posts.is_some_and(|count| self.sends.lock().unwrap().len() >= count)
@@ -558,10 +618,10 @@ mod tests {
             Ok(SpeechStreamEventsResponse { events: Vec::new(), next_event_id: after })
         }
 
-        fn stop(&self, last_audio_sequence: i64) -> Result<SpeechStreamControlStatus, ApiError> {
+        fn stop(&self, last_audio_sequence: i64) -> (Option<u16>, Result<SpeechStreamControlStatus, ApiError>) {
             self.order.lock().unwrap().push(format!("stop:{last_audio_sequence}"));
             self.stopped.store(true, Ordering::Release);
-            Ok(SpeechStreamControlStatus::Stopping)
+            self.stop_answer.clone()
         }
 
         fn request_cancel(&self) {
@@ -681,6 +741,7 @@ mod tests {
             300,
             "https://gloss.li",
             Instant::now(),
+            &DictationTrace::new(1, Instant::now()),
         );
         assert_eq!(outcome, RuntimeOutcome::Copied);
         assert_eq!(sink.delivery_count, 1);
@@ -722,6 +783,7 @@ mod tests {
             1,
             "https://gloss.li",
             Instant::now(),
+            &DictationTrace::new(1, Instant::now()),
         );
 
         assert_eq!(outcome, RuntimeOutcome::Inserted);
@@ -763,6 +825,7 @@ mod tests {
             300,
             "https://gloss.li",
             Instant::now(),
+            &DictationTrace::new(1, Instant::now()),
         );
 
         assert_eq!(outcome, RuntimeOutcome::Failed);
@@ -791,6 +854,7 @@ mod tests {
                 300,
                 "https://gloss.li",
                 Instant::now(),
+                &DictationTrace::new(1, Instant::now()),
             )
         });
         for _ in 0..500 {
@@ -822,5 +886,187 @@ mod tests {
         assert_ne!(old_generation, next_generation);
         assert!(generation_is_current(&machine, next_generation));
         assert!(!generation_is_current(&machine, old_generation));
+    }
+
+    fn spoken_final() -> SpeechStreamEventsResponse {
+        events(
+            vec![SpeechStreamEvent::Final {
+                id: 2,
+                text: "secret spoken words".into(),
+                raw_text: "secret spoken words".into(),
+                cleaned: true,
+                duration_seconds: 1.0,
+                counted_words: Vec::new(),
+            }],
+            2,
+        )
+    }
+
+    #[test]
+    fn a_full_stream_run_logs_every_step_in_order_and_never_the_spoken_text() {
+        let partial = events(vec![SpeechStreamEvent::Partial { id: 1, text: "secret spoken".into() }], 1);
+        let mut fake = FakeTransport::new(vec![partial], vec![spoken_final()]);
+        // The partial is released only after the first audio post, so the log
+        // order does not depend on thread timing.
+        fake.hold_events_until_posts = 1;
+        let transport = Arc::new(fake);
+        let steps = (0..4)
+            .map(|value| Ok(StreamRead::Frame(frame(&[value + 1]))))
+            .chain((0..5).map(|_| Ok(StreamRead::Timeout)))
+            .chain([Ok(StreamRead::End(crate::audio::StreamEndReason::Stopped))])
+            .collect();
+        let audio = FakeAudio { steps, stop_flag: Arc::new(AtomicBool::new(false)) };
+        let mut sink = FakeSink::default();
+        let (trace, captured) = DictationTrace::capturing(4, Instant::now());
+
+        let outcome = run_stream_session(
+            audio,
+            transport,
+            &mut sink,
+            Arc::new(AtomicBool::new(false)),
+            300,
+            "https://gloss.li",
+            Instant::now(),
+            &trace,
+        );
+
+        assert_eq!(outcome, RuntimeOutcome::Inserted);
+        let lines = captured.lock().unwrap().clone();
+        let expected = [
+            "first audio frame",
+            "first partial, 13 chars",
+            "cleanup requested: stop after 1 audio posts",
+            "cleanup request: HTTP status=202, accepted",
+            "final transcript, 19 chars, cleanup applied",
+        ];
+        assert_eq!(lines.len(), expected.len(), "{lines:?}");
+        for (line, step) in lines.iter().zip(expected) {
+            assert!(line.starts_with(&format!("[gloss] dictation 4: {step} at ")), "{line}");
+            assert!(line.len() < 120);
+        }
+        for line in &lines {
+            for word in ["secret", "spoken", "words"] {
+                assert!(!line.contains(word), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_error_event_and_a_poll_failure_log_their_class() {
+        let transport = Arc::new(FakeTransport::new(
+            vec![events(
+                vec![SpeechStreamEvent::Error {
+                    id: 1,
+                    code: crate::api::SpeechStreamErrorCode::RateLimited,
+                    message: "secret spoken words".into(),
+                }],
+                1,
+            )],
+            Vec::new(),
+        ));
+        let audio = FakeAudio { steps: VecDeque::new(), stop_flag: Arc::new(AtomicBool::new(false)) };
+        let mut sink = FakeSink::default();
+        let (trace, captured) = DictationTrace::capturing(5, Instant::now());
+        let outcome = run_stream_session(
+            audio,
+            transport,
+            &mut sink,
+            Arc::new(AtomicBool::new(false)),
+            300,
+            "https://gloss.li",
+            Instant::now(),
+            &trace,
+        );
+        assert_eq!(outcome, RuntimeOutcome::Failed);
+        let lines = captured.lock().unwrap().clone();
+        assert!(lines.iter().any(|line| line.contains("failed: stream_error:ratelimited at ")), "{lines:?}");
+        assert!(lines.iter().all(|line| !line.contains("secret")));
+
+        struct FailingPoll;
+        impl StreamTransport for FailingPoll {
+            fn send_audio(&self, sequence: u64, _bytes: &[u8]) -> Result<u64, ApiError> {
+                Ok(sequence)
+            }
+            fn poll_events(&self, _after: u64) -> Result<SpeechStreamEventsResponse, ApiError> {
+                Err(ApiError::Network)
+            }
+            fn stop(&self, _last: i64) -> (Option<u16>, Result<SpeechStreamControlStatus, ApiError>) {
+                (Some(202), Ok(SpeechStreamControlStatus::Stopping))
+            }
+            fn request_cancel(&self) {}
+        }
+        let audio = FakeAudio { steps: VecDeque::new(), stop_flag: Arc::new(AtomicBool::new(false)) };
+        let mut sink = FakeSink::default();
+        let (trace, captured) = DictationTrace::capturing(6, Instant::now());
+        let outcome = run_stream_session(
+            audio,
+            Arc::new(FailingPoll),
+            &mut sink,
+            Arc::new(AtomicBool::new(false)),
+            300,
+            "https://gloss.li",
+            Instant::now(),
+            &trace,
+        );
+        assert_eq!(outcome, RuntimeOutcome::Failed);
+        let lines = captured.lock().unwrap().clone();
+        assert!(lines.iter().any(|line| line.contains("failed: network at ")), "{lines:?}");
+    }
+
+    #[test]
+    fn the_cleanup_request_logs_its_attempt_then_the_http_status_or_unavailable() {
+        type StopAnswer = (Option<u16>, Result<SpeechStreamControlStatus, ApiError>);
+        let refusal = ApiError::Server { code: "unauthorized".into(), message: "secret server words".into() };
+        let cases: [(StopAnswer, Result<(), RuntimeOutcome>, &[&str]); 3] = [
+            (
+                (Some(202), Ok(SpeechStreamControlStatus::Stopping)),
+                Ok(()),
+                &["cleanup requested: stop after 3 audio posts", "cleanup request: HTTP status=202, accepted"],
+            ),
+            (
+                (Some(401), Err(refusal)),
+                Err(RuntimeOutcome::Failed),
+                &[
+                    "cleanup requested: stop after 3 audio posts",
+                    "cleanup request: HTTP status=401, failed (server:unauthorized)",
+                    "failed: server:unauthorized",
+                ],
+            ),
+            (
+                (None, Err(ApiError::Network)),
+                Err(RuntimeOutcome::Failed),
+                &[
+                    "cleanup requested: stop after 3 audio posts",
+                    "cleanup request: HTTP status=unavailable, failed (network)",
+                    "failed: network",
+                ],
+            ),
+        ];
+        for (stop_answer, expected_outcome, expected_lines) in cases {
+            let mut fake = FakeTransport::new(Vec::new(), Vec::new());
+            fake.stop_answer = stop_answer;
+            let fake = Arc::new(fake);
+            let transport: Arc<dyn StreamTransport> = fake.clone();
+            let mut sink = FakeSink::default();
+            let (trace, captured) = DictationTrace::capturing(7, Instant::now());
+
+            let outcome =
+                stop_after_audio(&transport, &mut sink, &AtomicBool::new(false), 3, "https://gloss.li", &trace);
+
+            assert_eq!(outcome, expected_outcome);
+            assert_eq!(&fake.order.lock().unwrap()[..], &["stop:2"]);
+            let lines = captured.lock().unwrap().clone();
+            assert_eq!(lines.len(), expected_lines.len(), "{lines:?}");
+            for (line, step) in lines.iter().zip(expected_lines) {
+                let timed =
+                    line.strip_prefix(&format!("[gloss] dictation 7: {step} at ")).unwrap_or_else(|| panic!("{line}"));
+                assert!(timed.strip_suffix(" ms").is_some_and(|ms| ms.parse::<u128>().is_ok()), "{line}");
+                assert!(!line.contains("secret"), "{line}");
+            }
+            if expected_outcome.is_err() {
+                assert_eq!(sink.phase, "error");
+                assert!(fake.cancelled.load(Ordering::Acquire), "a failed stop cancels the stream");
+            }
+        }
     }
 }
