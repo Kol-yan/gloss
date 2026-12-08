@@ -1008,27 +1008,46 @@ impl Client {
 
     /// Seals audio delivery after all acknowledged frames. `-1` means there
     /// were no audio frames. Poll for Final/Error after this returns.
+    #[cfg(test)]
     pub async fn stop_speech_stream(
         &self,
         session: &Session,
         stream: &SpeechStreamSession,
         last_audio_sequence: i64,
     ) -> ApiResult<SpeechStreamControlStatus> {
+        self.stop_speech_stream_with_status(session, stream, last_audio_sequence).await.1
+    }
+
+    /// The same stop request, also returning the HTTP status of the answer
+    /// for the dictation log; `None` when no HTTP answer arrived (the request
+    /// was refused before sending or the connection failed).
+    pub async fn stop_speech_stream_with_status(
+        &self,
+        session: &Session,
+        stream: &SpeechStreamSession,
+        last_audio_sequence: i64,
+    ) -> (Option<u16>, ApiResult<SpeechStreamControlStatus>) {
         if !(-1..=STREAM_SEQUENCE_LIMIT as i64).contains(&last_audio_sequence) {
-            return Err(ApiError::BadResponse);
+            return (None, Err(ApiError::BadResponse));
         }
-        let url = speech_stream_url(session, Some(stream), Some("stop"))?;
-        let response = with_stream_headers(self.http.post(url), session)?
-            .json(&SpeechStreamStopRequest { last_audio_sequence })
-            .timeout(QUICK_TIMEOUT)
-            .send()
-            .await
-            .map_err(|_| ApiError::Network)?;
-        let response: SpeechStreamControlResponse = parse_speech_response(response, StatusCode::ACCEPTED).await?;
-        if response.status != SpeechStreamControlStatus::Stopping {
-            return Err(ApiError::BadResponse);
-        }
-        Ok(response.status)
+        let request = match speech_stream_url(session, Some(stream), Some("stop"))
+            .and_then(|url| with_stream_headers(self.http.post(url), session))
+        {
+            Ok(request) => request,
+            Err(error) => return (None, Err(error)),
+        };
+        let response =
+            match request.json(&SpeechStreamStopRequest { last_audio_sequence }).timeout(QUICK_TIMEOUT).send().await {
+                Ok(response) => response,
+                Err(_) => return (None, Err(ApiError::Network)),
+            };
+        let status = response.status().as_u16();
+        let result = match parse_speech_response::<SpeechStreamControlResponse>(response, StatusCode::ACCEPTED).await {
+            Ok(response) if response.status == SpeechStreamControlStatus::Stopping => Ok(response.status),
+            Ok(_) => Err(ApiError::BadResponse),
+            Err(error) => Err(error),
+        };
+        (Some(status), result)
     }
 
     /// Cancels a stream in a separate request; callers can dispatch this while
@@ -2103,6 +2122,58 @@ mod tests {
         ));
         worker.join().unwrap();
     }
+
+    #[test]
+    fn speech_stream_stop_returns_the_http_status_or_none_without_an_answer() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            for answer in ["202 Accepted", "401 Unauthorized", "disconnect"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = read_stub_request(&mut socket);
+                assert!(request.line.starts_with("POST /api/speech/stream/e1c3df74-c8af-4ea4-9358-a3ab417729c0/stop "));
+                match answer {
+                    "202 Accepted" => write_stub_response(&mut socket, answer, r#"{"status":"stopping"}"#),
+                    "401 Unauthorized" => write_stub_response(
+                        &mut socket,
+                        answer,
+                        r#"{"error":{"code":"unauthorized","message":"Sign in again."}}"#,
+                    ),
+                    _ => drop(socket),
+                }
+            }
+        });
+        let session = test_session(server);
+        let stream = SpeechStreamSession {
+            generation: 9,
+            session_id: Uuid::parse_str("e1c3df74-c8af-4ea4-9358-a3ab417729c0").unwrap(),
+            recording_id: Uuid::parse_str("4b0aa3bf-7b78-43f4-b555-33e5b3de1d2c").unwrap(),
+            max_duration_seconds: 300,
+        };
+        let client = Client::new();
+        tauri::async_runtime::block_on(async {
+            let (status, result) = client.stop_speech_stream_with_status(&session, &stream, 3).await;
+            assert_eq!(status, Some(202));
+            assert_eq!(result.unwrap(), SpeechStreamControlStatus::Stopping);
+
+            let (status, result) = client.stop_speech_stream_with_status(&session, &stream, 3).await;
+            assert_eq!(status, Some(401));
+            assert!(matches!(result, Err(ApiError::Server { ref code, .. }) if code == "unauthorized"));
+
+            let (status, result) = client.stop_speech_stream_with_status(&session, &stream, 3).await;
+            assert_eq!(status, None);
+            assert!(matches!(result, Err(ApiError::Network)));
+
+            // Refused before sending: no HTTP answer either.
+            let (status, result) = client.stop_speech_stream_with_status(&session, &stream, -2).await;
+            assert_eq!(status, None);
+            assert!(matches!(result, Err(ApiError::BadResponse)));
+        });
+        worker.join().unwrap();
+    }
+
     #[test]
     fn the_settings_page_reaches_only_settings_routes() {
         assert!(ai_settings_path_allowed("/api/ai-settings"));

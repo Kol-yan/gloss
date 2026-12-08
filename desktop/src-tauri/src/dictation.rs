@@ -2,7 +2,10 @@
 
 #[path = "dictation/runtime.rs"]
 mod runtime;
+#[path = "dictation/trace.rs"]
+mod trace;
 use runtime::StreamSink;
+use trace::{DictationTrace, api_error_class, audio_error_class, delivery_line, key_line};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -33,6 +36,7 @@ pub struct DictationSession {
     transport: Option<(u64, Arc<HttpStreamTransport>)>,
     delivery_target: Option<(u64, Option<DeliveryTarget>)>,
     early_audio: Option<EarlyAudio>,
+    trace: Option<(u64, Arc<DictationTrace>)>,
 }
 
 /// The microphone opened at key down, before the hold threshold and before
@@ -135,8 +139,12 @@ impl HttpStreamTransport {
         tauri::async_runtime::block_on(self.client.poll_speech_events(&self.session, &self.stream, after))
     }
 
-    fn stop(&self, last_audio_sequence: i64) -> Result<api::SpeechStreamControlStatus, ApiError> {
-        tauri::async_runtime::block_on(self.client.stop_speech_stream(&self.session, &self.stream, last_audio_sequence))
+    fn stop(&self, last_audio_sequence: i64) -> (Option<u16>, Result<api::SpeechStreamControlStatus, ApiError>) {
+        tauri::async_runtime::block_on(self.client.stop_speech_stream_with_status(
+            &self.session,
+            &self.stream,
+            last_audio_sequence,
+        ))
     }
 
     fn request_cancel(&self) {
@@ -161,7 +169,7 @@ impl runtime::StreamTransport for HttpStreamTransport {
         HttpStreamTransport::poll_events(self, after)
     }
 
-    fn stop(&self, last_audio_sequence: i64) -> Result<api::SpeechStreamControlStatus, ApiError> {
+    fn stop(&self, last_audio_sequence: i64) -> (Option<u16>, Result<api::SpeechStreamControlStatus, ApiError>) {
         HttpStreamTransport::stop(self, last_audio_sequence)
     }
 
@@ -178,6 +186,29 @@ pub fn is_recording(state: &AppState) -> bool {
     matches!(lock(&state.dictation).machine.phase(), Phase::Recording { .. })
 }
 
+/// Runs one key or menu event through the machine and logs what it did, so a
+/// press that did nothing says why (for example the previous take is still
+/// sending).
+fn apply_to_machine(state: &AppState, event: &str, apply: impl FnOnce(&mut DictationMachine) -> Effect) -> Effect {
+    let (effect, phase) = {
+        let mut session = lock(&state.dictation);
+        let effect = apply(&mut session.machine);
+        (effect, session.machine.phase())
+    };
+    log::info!("{}", key_line(event, phase, effect));
+    effect
+}
+
+/// The trace of a take; a detached one when the take already ended.
+fn trace_for(state: &AppState, generation: u64) -> Arc<DictationTrace> {
+    lock(&state.dictation)
+        .trace
+        .as_ref()
+        .filter(|(current, _)| *current == generation)
+        .map(|(_, trace)| trace.clone())
+        .unwrap_or_else(|| Arc::new(DictationTrace::new(generation, Instant::now())))
+}
+
 pub fn on_press(app: &AppHandle) {
     on_press_with_chord(app, false);
 }
@@ -190,6 +221,8 @@ pub fn on_press_with_chord(app: &AppHandle, modifier_chord: bool) {
         let mut session = lock(&state.dictation);
         let pressed = Instant::now();
         let effect = session.machine.key_down(pressed, modifier_chord);
+        let event = if modifier_chord { "down (chord, a gloss window has focus)" } else { "down" };
+        log::info!("{}", key_line(event, session.machine.phase(), effect));
         let generation = match session.machine.phase() {
             Phase::Pending { generation, suppressed: false, .. } => Some(generation),
             _ => None,
@@ -216,32 +249,32 @@ pub fn on_press_with_chord(app: &AppHandle, modifier_chord: bool) {
 
 pub fn on_release(app: &AppHandle) {
     set_shortcut_pressed(app, false);
-    let effect = lock(&app.state::<AppState>().dictation).machine.key_up(Instant::now());
+    let effect = apply_to_machine(&app.state::<AppState>(), "up", |machine| machine.key_up(Instant::now()));
     perform(app, effect);
     drop_stale_early_audio(&app.state::<AppState>());
 }
 
 pub fn on_chord(app: &AppHandle) {
-    let effect = lock(&app.state::<AppState>().dictation).machine.chord();
+    let effect = apply_to_machine(&app.state::<AppState>(), "chord", |machine| machine.chord());
     perform(app, effect);
     drop_stale_early_audio(&app.state::<AppState>());
 }
 
 /// The tray menu item: starts hands-free recording, or ends it.
 pub fn toggle(app: &AppHandle) {
-    let effect = lock(&app.state::<AppState>().dictation).machine.toggle(Instant::now());
+    let effect = apply_to_machine(&app.state::<AppState>(), "toggle", |machine| machine.toggle(Instant::now()));
     perform(app, effect);
     drop_stale_early_audio(&app.state::<AppState>());
 }
 
 pub fn stop(app: &AppHandle) -> DictationStatus {
-    let effect = lock(&app.state::<AppState>().dictation).machine.stop();
+    let effect = apply_to_machine(&app.state::<AppState>(), "stop", |machine| machine.stop());
     perform(app, effect);
     status(&app.state::<AppState>())
 }
 
 pub fn cancel(app: &AppHandle) -> DictationStatus {
-    let effect = lock(&app.state::<AppState>().dictation).machine.cancel();
+    let effect = apply_to_machine(&app.state::<AppState>(), "cancel", |machine| machine.cancel());
     perform(app, effect);
     set_shortcut_pressed(app, false);
     status(&app.state::<AppState>())
@@ -332,11 +365,16 @@ fn start(app: &AppHandle, generation: u64) {
     };
     let cancellation = Arc::new(AtomicBool::new(false));
     let limit = early_audio_limit(&state);
-    let stale = {
+    let (stale, trace) = {
         let mut session = lock(&state.dictation);
         if !session.machine.is_starting(generation) {
             return;
         }
+        // Times in the log count from the key press when the early
+        // microphone knows it.
+        let pressed = session.early_audio.as_ref().filter(|early| early.generation == generation).map(|early| early.pressed);
+        let trace = Arc::new(DictationTrace::new(generation, pressed.unwrap_or_else(Instant::now)));
+        session.trace = Some((generation, trace.clone()));
         let stale = if session.early_audio.as_ref().is_some_and(|early| early.generation == generation) {
             None
         } else {
@@ -346,11 +384,12 @@ fn start(app: &AppHandle, generation: u64) {
         session.delivery_target = None;
         session.audio_stop = None;
         session.transport = None;
-        stale
+        (stale, trace)
     };
     if let Some(stale) = stale {
         stale.discard();
     }
+    trace.step("recording starts");
     // Island presentation may hop to the main thread; never hold AppState's
     // dictation mutex across that UI call.
     let published = crate::island::publish(app, &initial);
@@ -403,10 +442,24 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
             ui.app_icon = presentation.icon_png_data_url;
         }
     }
-    let mut sink = AppStreamSink { app: app.clone(), generation, cancellation: cancellation.clone(), target, ui };
+    let trace = trace_for(&state, generation);
+    trace.step(match target.as_ref() {
+        Some(target) if target.presentation_anchor().is_some() => "target: field with frame",
+        Some(_) => "target: app without a readable field",
+        None => "target: none, copy only",
+    });
+    let mut sink = AppStreamSink {
+        app: app.clone(),
+        generation,
+        cancellation: cancellation.clone(),
+        target,
+        ui,
+        trace: trace.clone(),
+    };
     sink.publish_current();
 
     let Some(session) = tauri::async_runtime::block_on(state::working_session(&state)) else {
+        trace.failed("no_session");
         sink.error("Can't reach the gloss server. Check your connection and try again.");
         finish_generation(app, generation, &cancellation);
         return;
@@ -427,6 +480,7 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
                 finish_generation(app, generation, &cancellation);
                 return;
             }
+            trace.step(&format!("stream open, limit {} s", stream.max_duration_seconds()));
             sink.ui.max_duration_seconds = u64::from(stream.max_duration_seconds());
             sink.ui.mode = IslandMode::Stream;
             sink.publish_current();
@@ -435,6 +489,7 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
         Err(ApiError::Server { ref code, .. }) if code == "batch_transcription_required" => {
             // This explicit server response selects the legacy after-stop path.
             // It carries no BYOK credential and never falls back to an operator key.
+            trace.step("after-stop mode");
             sink.ui.mode = IslandMode::AfterStop;
             sink.ui.max_duration_seconds = BATCH_DICTATION_LIMIT.as_secs();
             sink.publish_current();
@@ -445,6 +500,7 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
                 finish_generation(app, generation, &cancellation);
                 return;
             }
+            trace.failed(&api_error_class(&error));
             state::forget_session_if_unauthorized(app, &error);
             sink.error(&error.learner_message(&state.origin()));
             finish_generation(app, generation, &cancellation);
@@ -466,6 +522,7 @@ fn run_stream_recording(
         finish_generation(app, generation, &cancellation);
         return;
     }
+    let trace = sink.trace.clone();
     match start_capture(
         app,
         state,
@@ -483,6 +540,7 @@ fn run_stream_recording(
                 stream.max_duration_seconds(),
                 &state.origin(),
                 started,
+                &trace,
             );
         }
         Err(AudioError::Cancelled) => {
@@ -491,6 +549,7 @@ fn run_stream_recording(
         Err(error) => {
             transport.request_cancel();
             if !cancellation.load(Ordering::Acquire) {
+                sink.trace.failed(audio_error_class(&error));
                 sink.error(&runtime::audio_error_message(&error));
             }
         }
@@ -522,6 +581,7 @@ fn run_batch_recording(
                 }
                 match recorder.recv_timeout(Duration::from_millis(20)) {
                     Ok(crate::audio::StreamRead::Frame(mut frame)) => {
+                        sink.trace.first_audio_frame();
                         let remaining = sample_limit.saturating_sub(samples.len());
                         if remaining == 0 {
                             recorder.stop();
@@ -543,6 +603,7 @@ fn run_batch_recording(
                         return;
                     }
                     Err(error) => {
+                        sink.trace.failed(audio_error_class(&error));
                         sink.error(&runtime::audio_error_message(&error));
                         finish_generation(app, generation, &cancellation);
                         return;
@@ -555,11 +616,13 @@ fn run_batch_recording(
             }
             sink.processing();
             if wav::seconds(samples.len(), wav::TARGET_RATE) < wav::MIN_SECONDS {
+                sink.trace.failed("too_short");
                 sink.error("Hold the key while you speak, then try again.");
                 finish_generation(app, generation, &cancellation);
                 return;
             }
             if wav::peak(&samples) < SILENCE {
+                sink.trace.failed("silence");
                 sink.error("gloss heard only silence. Check the microphone and try again.");
                 finish_generation(app, generation, &cancellation);
                 return;
@@ -571,18 +634,26 @@ fn run_batch_recording(
                 return;
             }
             match response {
-                Ok(result) if result.text.trim().is_empty() => sink.error("Nothing was recognized. Try again."),
+                Ok(result) if result.text.trim().is_empty() => {
+                    sink.trace.failed("empty_final");
+                    sink.error("Nothing was recognized. Try again.");
+                }
                 Ok(result) => {
+                    sink.trace.result(&format!("after-stop transcript, {} chars", result.text.chars().count()));
                     sink.deliver_final(&result.text, &result.counted_words);
                 }
                 Err(error) => {
+                    sink.trace.failed(&api_error_class(&error));
                     state::forget_session_if_unauthorized(app, &error);
                     sink.error(&error.learner_message(&state.origin()));
                 }
             }
         }
         Err(AudioError::Cancelled) => {}
-        Err(error) => sink.error(&runtime::audio_error_message(&error)),
+        Err(error) => {
+            sink.trace.failed(audio_error_class(&error));
+            sink.error(&runtime::audio_error_message(&error));
+        }
     }
     finish_generation(app, generation, &cancellation);
 }
@@ -611,6 +682,7 @@ fn start_capture(
             (StreamingRecorder::start_cancellable(limit, cancellation)?, Instant::now())
         }
     };
+    trace_for(state, generation).step("microphone open");
     let stop = recorder.stop_handle();
     let stop_after_start = {
         let mut session = lock(&state.dictation);
@@ -674,6 +746,10 @@ fn stop_generation(app: &AppHandle, generation: u64) {
 fn cancel_generation(app: &AppHandle, generation: u64) {
     crate::island::invalidate(app, generation);
     let state = app.state::<AppState>();
+    let trace = lock(&state.dictation).trace.as_ref().filter(|(current, _)| *current == generation).map(|(_, t)| t.clone());
+    if let Some(trace) = trace {
+        trace.cancelled();
+    }
     let (stop, transport) = {
         let mut session = lock(&state.dictation);
         if let Some((current, cancellation)) = session.cancellation.as_ref()
@@ -751,7 +827,7 @@ fn is_start_cancelled(state: &AppState, generation: u64, cancellation: &AtomicBo
 
 fn finish_generation(app: &AppHandle, generation: u64, cancellation: &AtomicBool) {
     let state = app.state::<AppState>();
-    {
+    let trace = {
         let mut session = lock(&state.dictation);
         session.machine.finish(generation);
         if session.cancellation.as_ref().is_some_and(|(current, _)| *current == generation) {
@@ -766,6 +842,16 @@ fn finish_generation(app: &AppHandle, generation: u64, cancellation: &AtomicBool
         if session.delivery_target.as_ref().is_some_and(|(current, _)| *current == generation) {
             session.delivery_target = None;
         }
+        match session.trace.take() {
+            Some((current, trace)) if current == generation => Some(trace),
+            other => {
+                session.trace = other;
+                None
+            }
+        }
+    };
+    if let Some(trace) = trace {
+        trace.finished();
     }
     drop_stale_early_audio(&state);
     if cancellation.load(Ordering::Acquire) {
@@ -780,6 +866,7 @@ struct AppStreamSink {
     cancellation: Arc<AtomicBool>,
     target: Option<DeliveryTarget>,
     ui: IslandState,
+    trace: Arc<DictationTrace>,
 }
 
 impl AppStreamSink {
@@ -853,6 +940,12 @@ impl runtime::StreamSink for AppStreamSink {
             text,
             Some(&self.cancellation),
         );
+        let route = match self.target.as_ref() {
+            Some(target) if target.presentation_anchor().is_some() => "paste into the focused field",
+            Some(_) => "paste into the app",
+            None => "copy only",
+        };
+        self.trace.step(&delivery_line(route, &outcome));
         match &outcome {
             DeliveryOutcome::Inserted => {
                 self.ui.phase = IslandPhase::Inserted;
@@ -891,6 +984,9 @@ impl runtime::StreamSink for AppStreamSink {
     }
 
     fn error(&mut self, message: &str) {
+        // Callers log the classified failure first; this only covers a path
+        // that reported an error to the learner without one.
+        self.trace.failed_unclassified();
         if self.cancellation.load(Ordering::Acquire) {
             crate::island::dismiss(&self.app, self.generation);
             return;

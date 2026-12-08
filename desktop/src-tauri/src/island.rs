@@ -346,12 +346,17 @@ fn schedule_flush(app: &AppHandle) {
             if let Some(snapshot) =
                 store.current.clone().filter(|state| state.recording_id == store.highest_recording_id)
             {
-                if store.window_position_pending {
-                    crate::windows::show_dictation_island(&ui_app, snapshot.anchor.as_ref());
-                    store.window_position_pending = false;
-                }
+                // The window is placed at most at the start of a take (and once
+                // more if the target's display is learned late); the pill grows
+                // inside it. The state goes out first so the page can size the
+                // pill before the window appears.
+                let place = std::mem::take(&mut store.window_position_pending);
+                let anchor = snapshot.anchor;
                 store.window_hide_pending = false;
                 let _ = ui_app.emit_to("dictation", EVENT_NAME, snapshot);
+                if place {
+                    crate::windows::show_dictation_island(&ui_app, anchor.as_ref());
+                }
             } else if store.window_hide_pending && store.terminal {
                 crate::windows::hide_dictation_island(&ui_app);
                 store.window_hide_pending = false;
@@ -496,6 +501,49 @@ mod tests {
         anchored.level = 0.7;
         assert!(store.publish(anchored).accepted);
         assert!(!store.window_position_pending);
+    }
+
+    /// Models the main-thread flush: true when this publish placed the window.
+    fn placed(store: &mut IslandStore) -> bool {
+        std::mem::take(&mut store.window_position_pending)
+    }
+
+    #[test]
+    fn the_window_is_placed_before_the_first_word_and_never_while_the_pill_grows() {
+        let mut store = IslandStore::default();
+        let anchor = Some(IslandAnchor { app_pid: 75, x: 80.0, y: 120.0, width: 240.0, height: 28.0 });
+        let mut placements = 0;
+
+        assert!(store.publish(state(40, IslandPhase::Starting, "")).accepted);
+        placements += usize::from(placed(&mut store));
+        let mut blank = state(40, IslandPhase::Recording, "");
+        blank.anchor = anchor;
+        assert!(store.publish(blank).accepted);
+        placements += usize::from(placed(&mut store));
+        // The first show, then the move to the target field's display.
+        assert_eq!(placements, 2);
+
+        // Words arrive for a long take (one to well past four lines) with
+        // the level meter updating between them: no placement at all.
+        let mut text = String::new();
+        for word in 0..160 {
+            text.push_str("growing ");
+            if word % 25 == 24 {
+                text.push('\n');
+            }
+            let mut next = state(40, IslandPhase::Recording, &text);
+            next.anchor = anchor;
+            next.level = (word % 10) as f32 / 10.0;
+            next.elapsed_ms = word * 250;
+            assert!(store.publish(next).accepted);
+            assert!(!placed(&mut store), "the window moved at word {word}");
+        }
+        let mut processing = state(40, IslandPhase::Processing, &text);
+        processing.anchor = anchor;
+        assert!(store.publish(processing).accepted);
+        assert!(!placed(&mut store));
+        assert!(store.publish(state(40, IslandPhase::Inserted, &text)).accepted);
+        assert!(!placed(&mut store));
     }
 
     #[test]

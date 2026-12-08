@@ -31,12 +31,19 @@ const POINTER_GAP: f64 = 14.0;
 const PANEL_WIDTH: f64 = 440.0;
 const PANEL_MIN_HEIGHT: f64 = 150.0;
 const PANEL_MAX_HEIGHT: f64 = 560.0;
-/// The dictation pill has one fixed size, like the TypeWhisper and Spokenly
-/// pills: four lines of words above one bottom row. It never resizes while
-/// the person speaks; older lines scroll away at the top. The window is a
-/// little larger than the pill so its soft shadow is not cut off.
-pub const ISLAND_WINDOW_WIDTH: f64 = 420.0;
-pub const ISLAND_WINDOW_HEIGHT: f64 = 156.0;
+/// The dictation window keeps one frame for a whole take: room for the
+/// largest pill (420 x 133 points, four lines of words over one row) plus a
+/// clear margin for its soft shadow. The visible pill starts as one small
+/// row and grows inside this frame from a fixed bottom-centre anchor
+/// (island.ts, PILL in island-state.ts); the native window never moves or
+/// resizes while the person speaks, and lets clicks through outside the pill.
+pub const ISLAND_WINDOW_WIDTH: f64 = 440.0;
+pub const ISLAND_WINDOW_HEIGHT: f64 = 152.0;
+/// How often the pointer is checked against the visible pill while the
+/// dictation window is on screen.
+const ISLAND_POINTER_POLL: std::time::Duration = std::time::Duration::from_millis(33);
+/// Points of tolerance around the pill's edge for the pointer check.
+const ISLAND_POINTER_SLACK: f64 = 1.0;
 
 /// The settings page a `gloss://settings/<page>` link names. Only the AI
 /// pages can be linked to; anything else opens the window where it was.
@@ -294,12 +301,12 @@ fn show_panel_with_focus(app: &AppHandle) {
         use objc2::MainThreadMarker;
         if MainThreadMarker::new().is_some() {
             let _ = window.show();
-            make_non_activating(&window);
+            make_non_activating_for_focused_panel(&window);
             let _ = window.set_focus();
         } else if app
             .run_on_main_thread(move || {
                 let _ = window.show();
-                make_non_activating(&window);
+                make_non_activating_for_focused_panel(&window);
                 let _ = window.set_focus();
             })
             .is_err()
@@ -356,24 +363,42 @@ pub fn show_dictation_island(app: &AppHandle, anchor: Option<&crate::island::Isl
     };
     if let Some(monitor) = monitor {
         let area = monitor.work_area();
-        let scale = monitor.scale_factor();
-        let (logical_width, logical_height) = island_logical_size((area.size.width, area.size.height), scale);
-        let _ = window.set_size(LogicalSize::new(logical_width, logical_height));
-        // Center from the size just set, not from `outer_size`, which can
-        // still report the previous size right after `set_size`.
-        let physical = ((logical_width * scale).round() as u32, (logical_height * scale).round() as u32);
-        let (x, y) = island_position(
+        let frame = island_frame(
             (area.position.x, area.position.y),
             (area.size.width, area.size.height),
-            physical,
-            scale,
-            4.0,
+            monitor.scale_factor(),
         );
-        let _ = window.set_position(PhysicalPosition::new(x, y));
+        let _ = window.set_size(LogicalSize::new(frame.logical_size.0, frame.logical_size.1));
+        let _ = window.set_position(PhysicalPosition::new(frame.position.0, frame.position.1));
+    }
+    if begin_island_pointer_watch() {
+        // A fresh take: clicks pass through until the pointer is on the pill.
+        listen_for_pill_bounds(app);
+        let _ = window.set_ignore_cursor_events(true);
+        spawn_island_pointer_watch(app);
     }
     // `focus: false` and `focusable: false` in tauri.conf keep this show from
     // activating gloss or moving focus away from the source application.
     let _ = window.show();
+}
+
+/// The dictation window's place on a monitor's work area: centred above the
+/// Dock in one fixed size. It depends only on the monitor, never on the
+/// words, so the window stays put while the pill inside it grows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct IslandFrame {
+    logical_size: (f64, f64),
+    position: (i32, i32),
+}
+
+fn island_frame(origin: (i32, i32), work_size: (u32, u32), scale: f64) -> IslandFrame {
+    let scale = scale.max(0.1);
+    let (logical_width, logical_height) = island_logical_size(work_size, scale);
+    // Center from the size being set, not from `outer_size`, which can still
+    // report the previous size right after `set_size`.
+    let physical = ((logical_width * scale).round() as u32, (logical_height * scale).round() as u32);
+    let position = island_position(origin, work_size, physical, scale, 4.0);
+    IslandFrame { logical_size: (logical_width, logical_height), position }
 }
 
 fn island_logical_size(work_size: (u32, u32), scale: f64) -> (f64, f64) {
@@ -382,9 +407,164 @@ fn island_logical_size(work_size: (u32, u32), scale: f64) -> (f64, f64) {
 }
 
 pub fn hide_dictation_island(app: &AppHandle) {
+    end_island_pointer_watch();
     if let Some(window) = app.get_webview_window("dictation") {
+        let _ = window.set_ignore_cursor_events(true);
         let _ = window.hide();
     }
+}
+
+/// Where the visible pill is inside the dictation window, in points from the
+/// window's top-left corner, as the page last reported it.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+struct PillRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl PillRect {
+    /// Only a rectangle inside the dictation window counts; anything else
+    /// leaves the whole window click-through.
+    fn checked(self) -> Option<Self> {
+        let finite = [self.x, self.y, self.width, self.height].iter().all(|value| value.is_finite());
+        let inside = self.x >= 0.0
+            && self.y >= 0.0
+            && self.width > 0.0
+            && self.height > 0.0
+            && self.x + self.width <= ISLAND_WINDOW_WIDTH + 1.0
+            && self.y + self.height <= ISLAND_WINDOW_HEIGHT + 1.0;
+        (finite && inside).then_some(self)
+    }
+}
+
+#[derive(Default)]
+struct IslandPointer {
+    visible: bool,
+    watching: bool,
+    inside: bool,
+    pill: Option<PillRect>,
+}
+
+fn island_pointer() -> &'static std::sync::Mutex<IslandPointer> {
+    static POINTER: std::sync::OnceLock<std::sync::Mutex<IslandPointer>> = std::sync::OnceLock::new();
+    POINTER.get_or_init(|| std::sync::Mutex::new(IslandPointer::default()))
+}
+
+/// Marks the window as shown. True for a fresh show (the window was hidden):
+/// the pointer starts outside and the page reports its pill again.
+fn begin_island_pointer_watch() -> bool {
+    let mut pointer = crate::state::lock(island_pointer());
+    let fresh = !pointer.visible;
+    if fresh {
+        pointer.visible = true;
+        pointer.inside = false;
+        pointer.pill = None;
+    }
+    fresh
+}
+
+fn end_island_pointer_watch() {
+    let mut pointer = crate::state::lock(island_pointer());
+    pointer.visible = false;
+    pointer.inside = false;
+    pointer.pill = None;
+}
+
+/// The page sends its pill's rectangle whenever the pill's target size
+/// changes. Registered once, the first time the dictation window is shown.
+fn listen_for_pill_bounds(app: &AppHandle) {
+    use tauri::Listener;
+    static LISTENING: std::sync::Once = std::sync::Once::new();
+    LISTENING.call_once(|| {
+        app.listen_any("dictation-pill-bounds", |event| {
+            let pill = serde_json::from_str::<PillRect>(event.payload()).ok().and_then(PillRect::checked);
+            let mut pointer = crate::state::lock(island_pointer());
+            if pointer.visible {
+                pointer.pill = pill;
+            }
+        });
+    });
+}
+
+/// While the dictation window is on screen, the window ignores the mouse
+/// except over the visible pill, so the app underneath stays clickable. The
+/// pointer is checked a few dozen times a second and the page is told when
+/// it enters or leaves the pill, which shows or hides the hover buttons.
+fn spawn_island_pointer_watch(app: &AppHandle) {
+    use tauri::Emitter;
+    {
+        let mut pointer = crate::state::lock(island_pointer());
+        if pointer.watching {
+            return;
+        }
+        pointer.watching = true;
+    }
+    let app = app.clone();
+    let spawned = std::thread::Builder::new().name("gloss-island-pointer".into()).spawn(move || {
+        loop {
+            std::thread::sleep(ISLAND_POINTER_POLL);
+            let pill = {
+                let mut pointer = crate::state::lock(island_pointer());
+                if !pointer.visible {
+                    pointer.watching = false;
+                    return;
+                }
+                pointer.pill
+            };
+            let inside = pill.is_some_and(|pill| pointer_now_on_pill(&app, pill));
+            let changed = {
+                let mut pointer = crate::state::lock(island_pointer());
+                let changed = pointer.visible && pointer.inside != inside;
+                if changed {
+                    pointer.inside = inside;
+                }
+                changed
+            };
+            if changed && let Some(window) = app.get_webview_window("dictation") {
+                let _ = window.set_ignore_cursor_events(!inside);
+                let _ = window.emit_to("dictation", "dictation-island-pointer", inside);
+            }
+        }
+    });
+    if spawned.is_err() {
+        crate::state::lock(island_pointer()).watching = false;
+    }
+}
+
+fn pointer_now_on_pill(app: &AppHandle, pill: PillRect) -> bool {
+    let Some(window) = app.get_webview_window("dictation") else { return false };
+    let (Ok(cursor), Ok(origin), Ok(window_scale)) = (app.cursor_position(), window.outer_position(), window.scale_factor())
+    else {
+        return false;
+    };
+    // On macOS the cursor position is scaled by the main display's factor
+    // and the window position by the window's own display.
+    #[cfg(target_os = "macos")]
+    let cursor_scale =
+        app.primary_monitor().ok().flatten().map_or(window_scale, |monitor| monitor.scale_factor());
+    #[cfg(not(target_os = "macos"))]
+    let cursor_scale = window_scale;
+    pointer_on_pill((cursor.x, cursor.y), cursor_scale, (origin.x, origin.y), window_scale, pill)
+}
+
+/// True when the pointer, in global physical coordinates, is on the pill.
+fn pointer_on_pill(
+    cursor: (f64, f64),
+    cursor_scale: f64,
+    window_origin: (i32, i32),
+    window_scale: f64,
+    pill: PillRect,
+) -> bool {
+    let cursor_scale = cursor_scale.max(0.1);
+    let window_scale = window_scale.max(0.1);
+    let x = cursor.0 / cursor_scale - f64::from(window_origin.0) / window_scale;
+    let y = cursor.1 / cursor_scale - f64::from(window_origin.1) / window_scale;
+    x >= pill.x - ISLAND_POINTER_SLACK
+        && x <= pill.x + pill.width + ISLAND_POINTER_SLACK
+        && y >= pill.y - ISLAND_POINTER_SLACK
+        && y <= pill.y + pill.height + ISLAND_POINTER_SLACK
 }
 
 fn island_position(
@@ -666,50 +846,104 @@ fn place_window_at_logical(window: &tauri::WebviewWindow, x: f64, y: f64) {
 /// A full NSPanel swap of a Tauri-created window is unsafe (Tauri owns the
 /// NSWindow and its delegate chain), so the hook applies the panel-equivalent
 /// subset from `platform::panel` on every show: the `NonactivatingPanel`
-/// style-mask bit (what keeps the click from activating Gloss) plus
-/// `hidesOnDeactivate = false`. It is idempotent, so calling it lazily on
-/// each show also covers windows created hidden at start-up.
+/// style-mask bit plus `hidesOnDeactivate = false`. The mask alone does not
+/// synchronize activation prevention on an existing NSWindow. The floating
+/// surfaces (badge, card, compact
+/// panel) synchronize the prevention flag as true after the mask change; the
+/// explicit hotkey/menu panel path actively synchronizes it as false (the
+/// panel window is reused after compact) and then takes focus. It is
+/// idempotent, so calling it lazily on each show also
+/// covers windows created hidden at start-up.
 #[cfg(target_os = "macos")]
 fn make_non_activating(window: &tauri::WebviewWindow) {
+    make_non_activating_with_prevention(window, true);
+}
+
+/// Focused variant for the explicit hotkey/menu panel path: applies the same
+/// mask subset, then actively synchronizes the prevention flag as false so a
+/// window reused after compact can become key, then the caller takes focus.
+#[cfg(target_os = "macos")]
+fn make_non_activating_for_focused_panel(window: &tauri::WebviewWindow) {
+    make_non_activating_with_prevention(window, false);
+}
+
+#[cfg(target_os = "macos")]
+fn make_non_activating_with_prevention(window: &tauri::WebviewWindow, sync_prevents: bool) {
     if let Ok(ptr) = window.ns_window() {
-        crate::platform::panel::apply_to_ns_window(ptr);
+        if sync_prevents {
+            crate::platform::panel::apply_to_ns_window(ptr);
+        } else {
+            crate::platform::panel::apply_for_focused_window(ptr);
+        }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 fn make_non_activating(_window: &tauri::WebviewWindow) {}
 
-/// The badge native window number, recorded on the main thread whenever the
-/// badge is ordered front (the badge window is created once, so the number
-/// is stable). The badge never takes focus, so its number is the exact
-/// identity of a badge press (matched against the local mousedown's event
-/// window), never coordinates alone. Zero means none recorded yet.
-#[cfg(target_os = "macos")]
+/// The suggestion-surface native window numbers, recorded on the main thread
+/// whenever a suggestion surface is ordered front (each window is created
+/// once, so its number is stable). The badge and card need not take focus,
+/// so the number is the exact identity of a surface press (matched against
+/// the local mousedown's event window), never coordinates alone. Zero means
+/// none recorded yet. Settings and dictation windows are never recorded.
 static BADGE_WINDOW_NUMBER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static CARD_WINDOW_NUMBER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static PANEL_WINDOW_NUMBER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// The badge native window number, when one was recorded. Metadata only.
-#[cfg(target_os = "macos")]
+/// Kept for the existing badge-press reader; new code should prefer
+/// `is_suggestion_window_number`.
 pub fn recorded_badge_window_number() -> Option<i64> {
     let number = BADGE_WINDOW_NUMBER.load(std::sync::atomic::Ordering::SeqCst);
     (number != 0).then_some(number)
 }
 
-/// Records the badge native window number. Main thread only: the caller
-/// owns dispatch (every `order_front_non_activating` call site is
-/// main-thread). Only the badge number is kept: card and compact presses
-/// never preserve a session.
+/// Whether a native window number is exactly one of the recorded
+/// suggestion-surface numbers (badge, card, compact panel). Zero never
+/// matches. Settings and dictation are excluded. The explicit-check panel
+/// shares the compact's native identity; its keyboard-focus policy remains
+/// separate. No coordinates or focus state stand in for window identity.
+pub fn is_suggestion_window_number(number: i64) -> bool {
+    use std::sync::atomic::Ordering;
+    matches_recorded_suggestion_number(
+        number,
+        &[
+            BADGE_WINDOW_NUMBER.load(Ordering::SeqCst),
+            CARD_WINDOW_NUMBER.load(Ordering::SeqCst),
+            PANEL_WINDOW_NUMBER.load(Ordering::SeqCst),
+        ],
+    )
+}
+
+/// Pure matcher behind `is_suggestion_window_number`, unit-testable without
+/// AppKit: matches only exact nonzero recorded numbers.
+pub fn matches_recorded_suggestion_number(number: i64, recorded: &[i64]) -> bool {
+    number != 0 && recorded.iter().any(|known| *known != 0 && *known == number)
+}
+
+/// Records a suggestion-surface native window number. Main thread only: the
+/// caller owns dispatch (every `order_front_non_activating` call site is
+/// main-thread). Only the exact known suggestion labels (badge, card, panel)
+/// are recorded; settings, dictation and any unknown label are ignored.
 #[cfg(target_os = "macos")]
 fn record_window_number(label: &'static str, window: &tauri::WebviewWindow) {
-    if label != BADGE {
+    let slot = if label == BADGE {
+        &BADGE_WINDOW_NUMBER
+    } else if label == CARD {
+        &CARD_WINDOW_NUMBER
+    } else if label == PANEL {
+        &PANEL_WINDOW_NUMBER
+    } else {
         return;
-    }
+    };
     if let Ok(ptr) = window.ns_window() {
         // SAFETY: main thread, live window, borrowed for the call only.
         let number: i64 = unsafe {
             let object: &objc2::runtime::AnyObject = &*ptr.cast::<objc2::runtime::AnyObject>();
             objc2::msg_send![object, windowNumber]
         };
-        BADGE_WINDOW_NUMBER.store(number, std::sync::atomic::Ordering::SeqCst);
+        slot.store(number, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -961,7 +1195,10 @@ fn position_near_pointer(app: &AppHandle) -> Option<PhysicalPosition<i32>> {
 
 #[cfg(test)]
 mod dictation_island_tests {
-    use super::{island_logical_size, island_position};
+    use super::{
+        ISLAND_WINDOW_HEIGHT, ISLAND_WINDOW_WIDTH, PillRect, island_frame, island_logical_size, island_position,
+        pointer_on_pill,
+    };
 
     #[test]
     fn island_is_centered_above_the_dock_and_clamped_on_small_work_areas() {
@@ -972,7 +1209,74 @@ mod dictation_island_tests {
     #[test]
     fn island_window_resizes_to_the_available_work_area_then_restores_its_normal_size() {
         assert_eq!(island_logical_size((160, 100), 1.0), (160.0, 100.0));
-        assert_eq!(island_logical_size((1600, 1000), 2.0), (420.0, 156.0));
+        assert_eq!(island_logical_size((1600, 1000), 2.0), (440.0, 152.0));
+    }
+
+    #[test]
+    fn island_window_holds_the_largest_pill_with_a_clear_shadow_margin() {
+        // The largest pill is 420 x 133 points (PILL in island-state.ts),
+        // drawn 8 points above the window's bottom edge.
+        let (largest_width, largest_height, bottom_gap) = (420.0, 133.0, 8.0);
+        let side_margin = (ISLAND_WINDOW_WIDTH - largest_width) / 2.0;
+        let top_margin = ISLAND_WINDOW_HEIGHT - largest_height - bottom_gap;
+        assert!(side_margin >= 8.0, "side margin {side_margin}");
+        assert!(top_margin >= 8.0, "top margin {top_margin}");
+        assert!(bottom_gap >= 8.0);
+    }
+
+    #[test]
+    fn island_frame_depends_only_on_the_monitor_never_on_the_words() {
+        // A Retina work area of 1512 x 944 points below a 38-point menu bar.
+        let work = ((0, 76), (3024, 1888));
+        let first = island_frame(work.0, work.1, 2.0);
+        assert_eq!(first.logical_size, (440.0, 152.0));
+        // Bottom-centre: centred horizontally, 4 points above the work area's bottom.
+        assert_eq!(first.position, ((3024 - 880) / 2, 76 + 1888 - 304 - 8));
+        // Every later placement of the same take lands on the same frame.
+        for _ in 0..40 {
+            assert_eq!(island_frame(work.0, work.1, 2.0), first);
+        }
+    }
+
+    fn pill(width: f64, height: f64) -> PillRect {
+        PillRect { x: (440.0 - width) / 2.0, y: 152.0 - 8.0 - height, width, height }
+    }
+
+    #[test]
+    fn pointer_hits_only_the_visible_pill_on_a_retina_display() {
+        // Window at (1072, 1612) physical pixels on a 2x display: 536 x 806 points.
+        let origin = (1072, 1612);
+        let rest = pill(180.0, 40.0);
+        // The pill spans x 130..310 and y 104..144 in window points.
+        let at = |x: f64, y: f64| ((536.0 + x) * 2.0, (806.0 + y) * 2.0);
+        assert!(pointer_on_pill(at(220.0, 124.0), 2.0, origin, 2.0, rest));
+        assert!(pointer_on_pill(at(131.0, 105.0), 2.0, origin, 2.0, rest));
+        // Inside the window but outside the small pill: clicks pass through.
+        assert!(!pointer_on_pill(at(20.0, 20.0), 2.0, origin, 2.0, rest));
+        assert!(!pointer_on_pill(at(100.0, 124.0), 2.0, origin, 2.0, rest));
+        assert!(!pointer_on_pill(at(220.0, 60.0), 2.0, origin, 2.0, rest));
+        // The grown pill covers more of the same window.
+        assert!(pointer_on_pill(at(220.0, 60.0), 2.0, origin, 2.0, pill(420.0, 134.0)));
+    }
+
+    #[test]
+    fn pointer_check_converts_each_display_scale_on_its_own() {
+        // A 1x window while the main display is 2x (macOS scales the cursor
+        // by the main display): the same point in both spaces.
+        let origin = (2000, 300);
+        let point = ((2000.0 + 220.0) * 2.0, (300.0 + 124.0) * 2.0);
+        assert!(pointer_on_pill(point, 2.0, origin, 1.0, pill(180.0, 40.0)));
+        assert!(!pointer_on_pill(point, 1.0, origin, 1.0, pill(180.0, 40.0)));
+    }
+
+    #[test]
+    fn only_a_pill_inside_the_window_is_accepted() {
+        assert!(pill(180.0, 40.0).checked().is_some());
+        assert!(pill(420.0, 134.0).checked().is_some());
+        assert!(PillRect { x: -1.0, y: 0.0, width: 10.0, height: 10.0 }.checked().is_none());
+        assert!(PillRect { x: 0.0, y: 0.0, width: 900.0, height: 10.0 }.checked().is_none());
+        assert!(PillRect { x: 0.0, y: 0.0, width: f64::NAN, height: 10.0 }.checked().is_none());
+        assert!(PillRect { x: 0.0, y: 0.0, width: 0.0, height: 10.0 }.checked().is_none());
     }
 }
 
@@ -1042,6 +1346,24 @@ mod card_tests {
         assert_eq!(badge_offset_for(&settings, "TextEdit"), (12.0, -4.0));
         assert_eq!(badge_offset_for(&settings, "Notes"), (0.0, 0.0));
     }
+}
+
+#[cfg(test)]
+mod suggestion_identity_tests {
+    use super::matches_recorded_suggestion_number;
+
+    #[test]
+    fn matcher_accepts_only_exact_nonzero_recorded_numbers() {
+        assert!(matches_recorded_suggestion_number(42, &[42, 7, 9]));
+        assert!(matches_recorded_suggestion_number(7, &[42, 7, 9]));
+        assert!(matches_recorded_suggestion_number(9, &[42, 7, 9]));
+        assert!(!matches_recorded_suggestion_number(0, &[42, 7, 9]));
+        assert!(!matches_recorded_suggestion_number(42, &[0, 7, 9]));
+        assert!(!matches_recorded_suggestion_number(43, &[42, 7, 9]));
+        assert!(!matches_recorded_suggestion_number(42, &[]));
+        assert!(!matches_recorded_suggestion_number(0, &[0, 0, 0]));
+    }
+
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 import { byId } from "./bridge";
-import { formatDuration, reduceIslandState, todayWordsLine, type IslandState } from "./island-state";
+import { PILL, formatDuration, pillRect, pillSize, reduceIslandState, todayWordsLine, withHoverRoom, type IslandState, type PillSize } from "./island-state";
 
 interface TauriWindowEvent<T> {
   payload: T;
@@ -12,6 +12,9 @@ interface TauriWebviewWindow {
 interface TauriIslandApi {
   core: {
     invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+  };
+  event?: {
+    emit(event: string, payload?: unknown): Promise<void>;
   };
   webviewWindow: {
     getCurrentWebviewWindow(): TauriWebviewWindow;
@@ -31,6 +34,8 @@ const status = byId<HTMLParagraphElement>("island-status");
 const ownUses = byId<HTMLDivElement>("island-own-uses");
 const recordingMeta = byId<HTMLDivElement>("island-recording-meta");
 const transcript = byId<HTMLParagraphElement>("island-transcript");
+const today = byId<HTMLSpanElement>("island-today");
+const measure = byId<HTMLParagraphElement>("island-measure");
 const elapsed = byId<HTMLSpanElement>("island-elapsed");
 const limit = byId<HTMLSpanElement>("island-limit");
 const wave = byId<HTMLDivElement>("island-wave");
@@ -46,6 +51,13 @@ let dismissTimer: ReturnType<typeof setTimeout> | undefined;
 let settingsPage: "providers" | "models" | null = null;
 let pointerInsideIsland = false;
 let liveTextRecordingId = -1;
+// The size already shown in this take; the pill never shrinks while the
+// person speaks. Reset with every new recording.
+let sizeRecordingId = -1;
+let sizeFloor: PillSize | null = null;
+let reportedBounds = "";
+let measuredText = "";
+let measured = { width: 0, lines: 0 };
 
 function tauri(): TauriIslandApi {
   const api = window.__TAURI__;
@@ -85,12 +97,105 @@ function errorPresentation(text: string): { message: string; page: "providers" |
   return { message: "Dictation couldn't finish. Try again.", page: null, microphone: false };
 }
 
-function updateActions() {
+function actionsShown(): boolean {
   const hasAction = !stop.hidden || !cancel.hidden || !settings.hidden;
-  const visible = pointerInsideIsland && hasAction;
+  return pointerInsideIsland && hasAction;
+}
+
+function updateActions() {
+  const visible = actionsShown();
   actions.setAttribute("aria-hidden", String(!visible));
   if (visible) actions.removeAttribute("inert");
   else actions.setAttribute("inert", "");
+}
+
+/**
+ * One-line width (capped at the text column) and line count of the words.
+ * The level meter re-renders about fifty times a second, so the last
+ * measurement is kept until the words change.
+ */
+function measureWords(text: string): { width: number; lines: number } {
+  if (text.trim().length === 0) return { width: 0, lines: 0 };
+  if (text === measuredText) return measured;
+  measure.textContent = text;
+  const box = measure.getBoundingClientRect();
+  measuredText = text;
+  measured = { width: box.width, lines: Math.max(1, Math.round(box.height / PILL.lineHeight)) };
+  return measured;
+}
+
+function timerWidth(): number {
+  return Math.max(PILL.timer, elapsed.scrollWidth);
+}
+
+/** Natural width of the bottom row: icon, then a note or the recording meta. */
+function rowWidth(): number {
+  if (!ownUses.hidden) return PILL.rowLead + ownUses.scrollWidth + PILL.noteSlack + PILL.rowTrail;
+  if (!status.hidden) return PILL.rowLead + status.scrollWidth + PILL.noteSlack + PILL.rowTrail;
+  if (recordingMeta.hidden) return PILL.minWidth;
+  let width = PILL.rowLead + timerWidth() + PILL.rowGap + PILL.meter + PILL.rowTrail;
+  if (!limit.hidden) width += limit.scrollWidth + PILL.rowGap;
+  if (!today.hidden) width += today.scrollWidth + PILL.noteSlack + PILL.rowGap;
+  return width;
+}
+
+/** Row width with the hover buttons over its right end, or 0 without them. */
+function hoverWidth(): number {
+  if (!actionsShown()) return 0;
+  // The timer, or the start of a note, stays readable left of the buttons;
+  // the buttons' own left padding is the gap.
+  const kept = recordingMeta.hidden ? 60 : timerWidth();
+  return PILL.rowLead + kept + actions.scrollWidth + PILL.rowTrail;
+}
+
+/** Tells the app where the visible pill is, so clicks elsewhere pass through. */
+function reportBounds(size: PillSize) {
+  const rect = pillRect(size, window.innerWidth || PILL.windowWidth, window.innerHeight || PILL.windowHeight);
+  const key = `${rect.x},${rect.y},${rect.width},${rect.height}`;
+  if (key === reportedBounds) return;
+  reportedBounds = key;
+  void tauri().event?.emit("dictation-pill-bounds", rect).catch(() => undefined);
+}
+
+/**
+ * Sizes the pill for what it shows now. The native window never moves or
+ * resizes during a take: the pill grows inside it from the bottom centre
+ * with a short CSS transition, and snaps without one when a new take starts.
+ */
+function layout(state: IslandState) {
+  const fresh = state.recordingId !== sizeRecordingId;
+  if (fresh) {
+    sizeRecordingId = state.recordingId;
+    sizeFloor = null;
+    // The app forgets the pill when its window hides; report it again.
+    reportedBounds = "";
+  }
+  const growing = state.phase === "starting" || state.phase === "recording" || state.phase === "processing";
+  const words = transcript.hidden ? { width: 0, lines: 0 } : measureWords(transcript.textContent ?? "");
+  const base = pillSize({ textWidth: words.width, textLines: words.lines, rowWidth: rowWidth() }, growing ? sizeFloor : null);
+  if (growing) sizeFloor = base;
+  const size = withHoverRoom(base, hoverWidth());
+  if (fresh) island.classList.add("no-motion");
+  island.style.width = `${size.width}px`;
+  island.style.height = `${size.height}px`;
+  transcript.style.width = `${Math.max(0, size.width - PILL.frame)}px`;
+  island.dataset.lines = String(size.lines);
+  island.dataset.scrolled = String(size.scrolled);
+  if (fresh) {
+    void island.offsetWidth;
+    island.classList.remove("no-motion");
+    transcript.scrollTop = 0;
+  }
+  // Past four lines the oldest scroll out at the top; the newest stay in view.
+  if (!transcript.hidden && size.scrolled) transcript.scrollTop = transcript.scrollHeight;
+  reportBounds(size);
+}
+
+function setPointerInside(inside: boolean) {
+  if (pointerInsideIsland === inside) return;
+  pointerInsideIsland = inside;
+  updateActions();
+  if (current) layout(current);
 }
 
 function dismissNow(state: IslandState) {
@@ -133,10 +238,11 @@ function render(state: IslandState) {
   wave.hidden = !quiet;
   status.hidden = quiet;
   ownUses.hidden = true;
+  today.hidden = true;
+  today.textContent = "";
   transcript.hidden = true;
   transcript.textContent = "";
   transcript.classList.remove("interim");
-  transcript.classList.remove("today-words");
 
   switch (state.phase) {
     case "starting":
@@ -151,13 +257,13 @@ function render(state: IslandState) {
         transcript.hidden = false;
         if (state.mode === "stream") transcript.classList.add("interim");
       } else {
-        // Blank so far: one muted line with the words of the day not used
-        // yet. It disappears with the first live text and never returns.
+        // Blank so far: the words of the day not used yet, as one muted
+        // note inside the row, so the pill stays one row high. It goes away
+        // with the first live text and never returns in this take.
         const hint = state.recordingId === liveTextRecordingId ? null : todayWordsLine(state.todayWords);
         if (hint !== null) {
-          transcript.textContent = hint;
-          transcript.hidden = false;
-          transcript.classList.add("today-words");
+          today.textContent = hint;
+          today.hidden = false;
         }
       }
       elapsed.textContent = formatDuration(state.elapsedMs);
@@ -191,7 +297,7 @@ function render(state: IslandState) {
       break;
     case "error": {
       // Nothing dictated is ever lost: the words stay visible, the plain
-      // reason goes underneath on its own line.
+      // reason goes underneath, in the row next to the app icon.
       const detail = (state.errorDetail ?? "").trim();
       const reason = detail.length > 0 ? detail : state.text;
       const presentation = errorPresentation(reason);
@@ -229,8 +335,7 @@ function render(state: IslandState) {
   updateActions();
   if (delay === undefined) clearTimeout(dismissTimer);
   else scheduleDismiss(state, delay);
-  // The pill keeps one size; the newest words stay in view at the bottom.
-  if (!transcript.hidden) transcript.scrollTop = transcript.scrollHeight;
+  layout(state);
 }
 
 function receive(next: IslandState) {
@@ -241,13 +346,18 @@ function receive(next: IslandState) {
   render(reduced);
 }
 
-island.addEventListener("pointerenter", () => {
-  pointerInsideIsland = true;
-  updateActions();
-});
-island.addEventListener("pointerleave", () => {
-  pointerInsideIsland = false;
-  updateActions();
+// Outside the pill the window lets clicks through, so the app reports the
+// pointer itself (windows.rs); the page's own events still count when they
+// arrive first.
+island.addEventListener("pointerenter", () => setPointerInside(true));
+island.addEventListener("pointerleave", () => setPointerInside(false));
+
+// The app hides the window after a take; the next take must not show the
+// old pill for a frame before its first state arrives.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "hidden") return;
+  island.style.visibility = "hidden";
+  setPointerInside(false);
 });
 
 stop.addEventListener("click", () => {
@@ -270,6 +380,7 @@ settings.addEventListener("click", () => {
 const activeWindow = tauri().webviewWindow.getCurrentWebviewWindow();
 void (async () => {
   await activeWindow.listen<IslandState>("dictation-island-state", (event) => receive(event.payload));
+  await activeWindow.listen<boolean>("dictation-island-pointer", (event) => setPointerInside(event.payload === true));
   const snapshot = await tauri().core.invoke<IslandState | null>("dictation_island_state");
   if (!receivedEvent && snapshot) receive(snapshot);
 })().catch(() => undefined);

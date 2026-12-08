@@ -68,6 +68,109 @@ export function lastTranscriptLines(text: string): string {
   return text.split(/\r?\n/).slice(-3).join("\n");
 }
 
+/**
+ * Geometry of the dictation pill, in CSS pixels (macOS points). The native
+ * window keeps one frame for a whole dictation (windows.rs ISLAND_WINDOW_*);
+ * only the visible pill inside it grows, from a fixed bottom-centre anchor.
+ * The same numbers drive styles.css (.dictation-island) and the tests.
+ */
+export const PILL = {
+  windowWidth: 440,
+  windowHeight: 152,
+  /** Clear space under the pill, so its soft shadow ends inside the window. */
+  bottomGap: 8,
+  minWidth: 180,
+  maxWidth: 420,
+  /** One row: app icon, timer and level meter (or a short note). */
+  rowHeight: 40,
+  /** Side padding and border of the pill around the words. */
+  frame: 30,
+  /** Space above the first line of words. */
+  textTop: 9,
+  lineHeight: 21,
+  maxLines: 4,
+  /** Border, left padding, app icon and its gap: where a row note starts. */
+  rowLead: 45,
+  /** Right padding and border after the last item of the row. */
+  rowTrail: 15,
+  /** Least width of the timer, and the level meter's width. */
+  timer: 38,
+  meter: 26,
+  /** Gap between items of the bottom row. */
+  rowGap: 10,
+  /** Room for a note's measured width, which the page rounds to whole pixels. */
+  noteSlack: 2,
+} as const;
+
+/** What the page measured for the current content. */
+export interface PillMeasure {
+  /** One-line width of the words, capped at the text column; 0 without words. */
+  textWidth: number;
+  /** Lines the words take in the widest text column; 0 without words. */
+  textLines: number;
+  /** Natural width of the bottom row's content. */
+  rowWidth: number;
+}
+
+export interface PillSize {
+  width: number;
+  height: number;
+  /** Visible lines of words above the row (0 to PILL.maxLines). */
+  lines: number;
+  /** True when older lines have scrolled out at the top. */
+  scrolled: boolean;
+}
+
+export interface PillRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function evenCeil(value: number): number {
+  const rounded = Math.ceil(Number.isFinite(value) ? Math.max(0, value) : 0);
+  return rounded % 2 === 0 ? rounded : rounded + 1;
+}
+
+/**
+ * The pill size for the measured content. With no words it is one small row;
+ * words widen it up to `maxWidth`, then add lines up to `maxLines`, after
+ * which the text scrolls. `floor` is the size already shown in this take: the
+ * pill never shrinks while the person speaks, so a revised partial cannot
+ * make it jump back and forth.
+ */
+export function pillSize(measure: PillMeasure, floor: PillSize | null = null): PillSize {
+  const textLines = Number.isFinite(measure.textLines) ? Math.max(0, Math.floor(measure.textLines)) : 0;
+  const textBox = textLines > 1 ? PILL.maxWidth : textLines === 1 ? measure.textWidth + PILL.frame : 0;
+  let width = Math.min(PILL.maxWidth, evenCeil(Math.max(PILL.minWidth, textBox, measure.rowWidth)));
+  let lines = Math.min(textLines, PILL.maxLines);
+  if (floor) {
+    width = Math.max(width, floor.width);
+    lines = Math.max(lines, floor.lines);
+  }
+  const height = PILL.rowHeight + (lines > 0 ? PILL.textTop + lines * PILL.lineHeight : 0);
+  return { width, height, lines, scrolled: textLines > PILL.maxLines };
+}
+
+/** The size while the pointer is on the pill: wide enough for its buttons. */
+export function withHoverRoom(size: PillSize, hoverWidth: number): PillSize {
+  if (!(hoverWidth > 0)) return size;
+  return { ...size, width: Math.min(PILL.maxWidth, Math.max(size.width, evenCeil(hoverWidth))) };
+}
+
+/** Where the pill sits in a window of the given size: bottom-centre. */
+export function pillRect(size: PillSize, windowWidth: number, windowHeight: number): PillRect {
+  const width = Math.min(size.width, Math.max(0, windowWidth));
+  const height = Math.min(size.height, Math.max(0, windowHeight));
+  return {
+    x: Math.round((windowWidth - width) / 2),
+    y: Math.max(0, windowHeight - PILL.bottomGap - height),
+    width,
+    height,
+  };
+}
+
 /** One muted line with the words of the day not used yet, or null when blank. */
 export function todayWordsLine(todayWords: TodayWord[] | undefined): string | null {
   if (!todayWords) return null;

@@ -63,10 +63,11 @@ enum Event {
     /// The pointer moved (AppKit screen points, origin bottom-left).
     MouseMoved { x: f64, y: f64 },
     /// Position-only press signals (no key text): a mouse down or a key
-    /// down while the compact is open. The front pid is captured at the
-    /// callback moment: a queued event must not be re-gated against a
-    /// front that moved on meanwhile.
-    SourcePressed { pid: Option<i32> },
+    /// down while a field is retained. The front pid and the capture moment
+    /// are taken at the callback moment: a queued event must not be
+    /// re-gated against a front that moved on meanwhile, and a queued older
+    /// event must never erase a newer press.
+    SourcePressed { pid: Option<i32>, at: Instant },
     /// The panel asked to dismiss (parent wires the native hide).
     PanelDismiss,
     /// The login screen locked or unlocked, or a system security prompt
@@ -472,26 +473,29 @@ pub fn start(app: &AppHandle) {
             events::subscribe_local_presses(|x, y, number| events::note_local_press(x, y, number)),
         );
         // The press callbacks run on the main thread at the press moment, so
-        // the front pid captured here is the press origin even if the event
-        // waits in the reader queue behind an app switch.
+        // the front pid and the capture timestamp taken here are the press
+        // origin even if the event waits in the reader queue behind an app
+        // switch or behind a newer own press.
         events::attach_presses(
             &mut subscriptions,
             events::subscribe_presses(
                 move |_, _| {
-                    if !compact_is_open() { return; }
+                    if lock(&LAST_FIELD).is_none() { return; }
+                    let at = Instant::now();
                     let pid = press_app
                         .try_state::<AppState>()
                         .and_then(|state| state.platform.focused_app())
                         .map(|frontmost| frontmost.pid);
-                    let _ = pressed.send(Event::SourcePressed { pid });
+                    let _ = pressed.send(Event::SourcePressed { pid, at });
                 },
                 move || {
-                    if !compact_is_open() { return; }
+                    if lock(&LAST_FIELD).is_none() { return; }
+                    let at = Instant::now();
                     let pid = type_app
                         .try_state::<AppState>()
                         .and_then(|state| state.platform.focused_app())
                         .map(|frontmost| frontmost.pid);
-                    let _ = typed.send(Event::SourcePressed { pid });
+                    let _ = typed.send(Event::SourcePressed { pid, at });
                 },
             ),
         );
@@ -872,14 +876,16 @@ struct Reader {
     /// real windows, so tests force the key-window reading instead.
     #[cfg(test)]
     test_own_key: Option<bool>,
-    /// Headless-test override for the badge mousedown interaction seam. The
-    /// badge window is `focusable: false`, so it never holds the key: the
-    /// only synchronous signal of a real badge press is the local mousedown
-    /// itself, identified by the event window number equal to the badge
-    /// native window number (compared on the main thread; never by focus,
-    /// never by the field frame, which is not the badge). `Some(true)`
-    /// means such a press was just captured; `Some(false)`/None means none
-    /// was. Never set in production.
+    /// Headless-test override for the suggestion-surface mousedown
+    /// interaction seam. The badge and card windows are `focusable: false`,
+    /// so neither ever holds the key (the panel does take focus, hence the
+    /// own-key signal): the only synchronous signal of a real press on a
+    /// suggestion surface is the local mousedown itself,
+    /// identified by the event window number matching one of the recorded
+    /// suggestion-surface native numbers (compared on the main thread; never
+    /// by focus, never by the field frame, which is not the surface).
+    /// `Some(true)` means such a press was just captured;
+    /// `Some(false)`/None means none was. Never set in production.
     #[cfg(test)]
     test_badge_pressed: Option<bool>,
     #[cfg(test)]
@@ -937,10 +943,11 @@ struct Reader {
     /// and late notices from another pid never close it.
     compact_source_pid: Option<i32>,
     compact_source_token: Option<u64>,
-    /// When the last badge press was captured (local mousedown on the badge
-    /// native window, or the pointer over the visible badge at an own
-    /// activation). `None` means no pending press. Bounded by
-    /// `BADGE_PRESS_WINDOW`: an aborted press must not retain the session.
+    /// When the last suggestion-surface press was captured (local mousedown
+    /// on a recorded badge, card or panel native window, or the pointer over
+    /// the visible badge at an own activation). `None` means no pending
+    /// press. Bounded by `BADGE_PRESS_WINDOW`: an aborted press must not
+    /// retain the session.
     badge_press_at: Option<Instant>,
     /// The last Accept or Dismiss, kept so the Undo link can take it back.
     last_decision: Option<Decision>,
@@ -1259,7 +1266,7 @@ impl Reader {
                     }
                 }
             }
-            Event::SourcePressed { pid } => self.source_pressed(pid),
+            Event::SourcePressed { pid, at } => self.source_pressed(pid, at),
             Event::PanelDismiss => self.close_compact(CompactHideReason::PanelDismiss),
             Event::Scrolled => {
                 if self.lines.wants_scroll() {
@@ -1489,14 +1496,16 @@ impl Reader {
         self.app().is_some_and(|app| windows::suggestion_window_focused(&app))
     }
 
-    /// Whether a local badge press is pending right now: the badge window is
-    /// `focusable: false`, so its press is identified by the event window
-    /// number equal to the recorded badge native window number, never by
-    /// focus. The main-thread activation callback captures the same native
-    /// identity if activation precedes the local monitor. Consumes the
-    /// monitor record on a hit. Bounded by `BADGE_PRESS_WINDOW`: an aborted
-    /// press (drag, click elsewhere) expires instead of retaining the
-    /// session.
+    /// Whether a local suggestion-surface press is pending right now: the
+    /// badge and card windows are `focusable: false` (the panel takes focus,
+    /// hence the own-key signal), so a press on a suggestion surface is
+    /// identified by the event window number matching one of the recorded
+    /// suggestion-surface native numbers (never by focus,
+    /// never by the field frame, which is not the surface). The main-thread
+    /// activation callback captures the same native identity if activation
+    /// precedes the local monitor. Consumes the monitor record on a hit.
+    /// Bounded by `BADGE_PRESS_WINDOW`: an aborted press (drag, click
+    /// elsewhere) expires instead of retaining the session.
     fn badge_press_pending(&mut self, now: Instant) -> bool {
         #[cfg(test)]
         if self.test_badge_pressed == Some(true) {
@@ -1511,7 +1520,7 @@ impl Reader {
         if now.saturating_duration_since(at) > BADGE_PRESS_WINDOW || number == 0 {
             return false;
         }
-        if windows::recorded_badge_window_number() == Some(number) {
+        if windows::is_suggestion_window_number(number) {
             self.badge_press_at = Some(at);
             return true;
         }
@@ -1615,8 +1624,11 @@ impl Reader {
     /// Whether an empty, unreadable or nil focus must keep the saved field,
     /// panel and card: gloss's own window holds the key, a real suggestion
     /// session was retained before, and the front is still the confirmed
-    /// source app or gloss itself. A merely open flag without the key never
-    /// preserves, and an unconfirmed or third-party front never does either.
+    /// source app or gloss itself. A bounded pending suggestion-surface press
+    /// also keeps a source front (our own click reads back as an empty source
+    /// focus before the async command arrives). A merely open flag without
+    /// the key never preserves, and an unconfirmed or third-party front never
+    /// does either.
     fn preserve_missing_focus(&self) -> bool {
         if self.field.is_none() || self.source_check() != Some(true) || self.non_suggestion_focused() {
             return false;
@@ -1628,7 +1640,9 @@ impl Reader {
             let own_front = state.platform.is_own_app(frontmost);
             let source_front = self.field_pid == Some(frontmost.pid);
             (own_front || source_front)
-                && ((self.own_key_now() && session) || (own_front && (self.compact_open || pending)))
+                && ((self.own_key_now() && session)
+                    || (own_front && (self.compact_open || pending))
+                    || (source_front && pending))
         }).unwrap_or(false)
     }
 
@@ -1658,6 +1672,14 @@ impl Reader {
             // security clear also drops the observed app, the front record
             // and every pending check.
             self.security_clear();
+            return;
+        }
+        // Our own press on a suggestion surface (badge, card, panel) reads
+        // back as an empty source focus before the async command arrives: a
+        // validated press keeps the field, frame and compact, and the native
+        // identity check (never focus, never coordinates) tells it apart
+        // from a real focus loss.
+        if self.validated_badge_press(Instant::now()) {
             return;
         }
         if self.preserve_missing_focus() {
@@ -2221,7 +2243,16 @@ impl Reader {
             .flatten();
         let left_behind = match front {
             Some((pid, false)) if self.field_pid != Some(pid) => Some(CompactHideReason::OtherApp),
-            Some((_, true)) if !self.preserve_missing_focus() => Some(CompactHideReason::FocusLost),
+            Some((_, true)) => {
+                // Discover a fresh native local press before deciding: the
+                // timer must not race the local monitor event behind it.
+                self.badge_press_pending(now);
+                if !self.preserve_missing_focus() {
+                    Some(CompactHideReason::FocusLost)
+                } else {
+                    None
+                }
+            }
             None => Some(CompactHideReason::FocusLost),
             _ => None,
         };
@@ -2272,13 +2303,12 @@ impl Reader {
     /// Position-only click/typing signal through the production policy
     /// helper (`press_closes`, same as the tests): the origin pid captured
     /// at the callback moment AND the still-current front pid must both be
-    /// the source. A queued source press arriving after own activation (or
-    /// any switch) never closes the wrong surface. Own-window presses never
-    /// close; no field or key content is read.
-    fn source_pressed(&mut self, origin_pid: Option<i32>) {
-        if !self.compact_open {
-            return;
-        }
+    /// the source, and the capture timestamp orders the event against the
+    /// pending press and the raw local record. A queued source press
+    /// arriving after own activation (or any switch) never closes the wrong
+    /// surface. Own-window presses never close; no field or key content is
+    /// read.
+    fn source_pressed(&mut self, origin_pid: Option<i32>, at: Instant) {
         // Global monitors only report foreign-window events. A stale own
         // key flag cannot turn a captured source press into a panel press.
         let Some((current_pid, current_is_own)) = self.with_state(|state| {
@@ -2290,6 +2320,26 @@ impl Reader {
         }) else {
             return;
         };
+        // A confirmed real input on the field's app ends the bounded press
+        // protection even with no compact open: the origin captured at the
+        // callback moment and the still-current front agree on the field's
+        // pid. Only protection not newer than the input itself is ended,
+        // and only the raw record not newer than the input is discarded:
+        // a real click can never revive an older own press, and a queued
+        // older source event can never erase a newer own interaction.
+        let confirmed_source_input = !current_is_own
+            && self.field_pid.is_some()
+            && origin_pid == self.field_pid
+            && self.field_pid == current_pid;
+        if confirmed_source_input {
+            if self.badge_press_at.is_some_and(|pending_at| pending_at <= at) {
+                self.badge_press_at = None;
+            }
+            events::discard_local_press_through(at);
+        }
+        if !self.compact_open {
+            return;
+        }
         let snap = compact_policy::PressSnapshot {
             compact_open: true,
             source_pid: self.compact_source_pid,
@@ -2712,8 +2762,10 @@ impl Reader {
         );
         self.compact_open = true;
         COMPACT_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
-        // The press served its purpose: the window owns the session now.
-        self.badge_press_at = None;
+        // The press stays pending through the post-open focus reads: the
+        // source posts FocusChanged with an empty focus after our own click,
+        // and that late notice must still recognise the click provenance.
+        // The bounded window still expires an aborted press on its own.
         log::info!("[gloss] as-you-type: compact opened reason=badge-open");
         self.compact_source_pid = self.observed_pid();
         self.compact_source_token = self.field.as_ref().map(|field| field.token);
@@ -5189,7 +5241,7 @@ mod reader_key_window_tests {
     fn source_click_closes_even_with_a_stale_own_key() {
         let mut fix = Fixture::open_compact_session();
         fix.reader.test_own_key = Some(true);
-        fix.reader.source_pressed(Some(100));
+        fix.reader.source_pressed(Some(100), Instant::now());
         assert!(!fix.reader.compact_open);
         assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::SourceClickedOrTyped));
     }
@@ -5523,9 +5575,9 @@ mod reader_key_window_tests {
     /// A real badge click reaches the reader as: synchronous local mousedown
     /// on the badge window (captured before dispatch), then the activation
     /// from gloss coming forward, and only later the async `badge_click`
-    /// command as `SeeMore`. The badge window is `focusable: false`, so it
-    /// never holds the key: the mousedown interaction flag is the only
-    /// signal, never focus. The `Activated` must keep the verified field,
+    /// command as `SeeMore`. The badge window is `focusable: false` (the
+    /// panel takes focus instead), so it never holds the key: the mousedown
+    /// interaction flag is the only signal, never focus. The `Activated` must keep the verified field,
     /// badge and underlines; the late `SeeMore` then opens the compact. Red
     /// on the baseline: `Activated` clears the field with `focus-lost`, so
     /// `open_compact` finds no field and stays shut.
@@ -5540,8 +5592,8 @@ mod reader_key_window_tests {
         fix.reader.overlay_shown = true;
         fix.reader.overlay_log.push("show");
         // Gloss came forward on the badge press: the stub front reports the
-        // own app, and the own key is never set (the badge window is
-        // `focusable: false`). The synchronous press flag is the identity
+        // own app, and the own key is never set for the badge press (the
+        // badge window is `focusable: false`). The synchronous press flag is the identity
         // of the interaction: a local mousedown whose event window is the
         // badge native window (compared by window number on the main
         // thread, never by focus and never by the field frame, which is
@@ -5569,6 +5621,189 @@ mod reader_key_window_tests {
         assert!(fix.reader.compact_open, "the late SeeMore opens the compact");
         assert!(fix.reader.overlay_shown, "underlines stay while the compact is open");
         assert!(lock(&BADGE_FRAME).is_some(), "the badge stays while the compact is open");
+    }
+
+    /// The logged failure order: the native badge press is still pending, the
+    /// front is still the source app with no key window (the badge never
+    /// takes focus), and the source posts FocusChanged which reads back an
+    /// empty focus (our own click on the badge). The frame, field and
+    /// underlines must survive so the late SeeMore opens the compact over
+    /// the badge. The native notice was already queued when the async
+    /// `badge_click` dispatch logged, so the test queues notice-before-command
+    /// on a local channel and drives both through the real event loop
+    /// `handle`. Red on the baseline: the Nothing read clears the frame and
+    /// `open_compact` refuses with `no-field-frame`.
+    #[test]
+    fn badge_press_source_focus_nothing_keeps_frame_and_opens_compact() {
+        let mut fix = Fixture::session(false);
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        // The front never left the source: the badge and underlines belong
+        // to it, and no gloss window holds the key.
+        *fix.stub.front.lock().unwrap() = Some(100);
+        fix.reader.test_own_key = Some(false);
+        // The synchronous native press is still pending; the async command
+        // (the SeeMore below) has not arrived yet.
+        fix.reader.badge_press_at = Some(Instant::now());
+        // Our own click on the badge reads back as an empty source focus.
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(Event::Notice(100, Notice::FocusChanged)).expect("queue the native notice");
+        sender.send(Event::CardIntent(CardIntent::SeeMore { token: 7 })).expect("queue the late command");
+        fix.reader.handle(receiver.recv().expect("first queued event"));
+        assert_eq!(
+            fix.reader.field.as_ref().map(|field| field.token),
+            Some(7),
+            "the pending badge press keeps the source field on its own click"
+        );
+        assert!(lock(&BADGE_FRAME).is_some(), "the badge frame survives the badge-press focus loss");
+        assert!(fix.reader.overlay_shown, "underlines stay while the compact will open");
+        assert!(fix.reader.overlay_log == ["show"], "no takedown on the badge-press focus loss");
+        // The async command arrives late and opens the compact over the badge.
+        fix.reader.test_placement = Some(CompactPlacement {
+            badge: (10.0, 10.0, 64.0, 40.0),
+            caret: (10.0, 60.0, 400.0, 15.0),
+            screen: (0.0, 0.0, 1440.0, 900.0),
+        });
+        fix.reader.handle(receiver.recv().expect("late queued command"));
+        assert!(fix.reader.compact_open, "the late SeeMore opens the compact");
+        assert_eq!(fix.reader.compact_source_token, Some(7));
+        assert!(lock(&BADGE_FRAME).is_some(), "the badge stays while the compact is open");
+    }
+
+    /// A real move to another app clears even with a pending badge press:
+    /// the press only ever preserves the source session, never a switch.
+    #[test]
+    fn other_app_refresh_clears_despite_a_pending_badge_press() {
+        let mut fix = Fixture::session(false);
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        fix.reader.badge_press_at = Some(Instant::now());
+        *fix.stub.front.lock().unwrap() = Some(300);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.refresh();
+        assert!(fix.reader.field.is_none(), "a real app switch drops the field");
+        assert!(lock(&BADGE_FRAME).is_none(), "a pending press never leaves a badge in another app");
+        assert!(!fix.reader.overlay_shown, "a real app switch takes the underlines down");
+        assert!(fix.reader.badge_press_at.is_none(), "the switch consumes the pending press");
+    }
+
+    /// Compact already open, source still front, no key window: a captured
+    /// badge press (or a new local card/panel press, same seam) preceding
+    /// the source FocusChanged keeps the field, the badge frame and the
+    /// compact on the Nothing read. Red on the baseline, which only keeps
+    /// an own front.
+    #[test]
+    fn open_compact_keeps_session_on_badge_press_focus_nothing() {
+        let mut fix = Fixture::open_compact_session();
+        // The source never lost the front; no gloss window holds the key.
+        *fix.stub.front.lock().unwrap() = Some(100);
+        fix.reader.test_own_key = Some(false);
+        // The synchronous native press (badge, card or panel window identity
+        // captured on the main thread) is still pending; the async command
+        // has not arrived yet.
+        fix.reader.badge_press_at = Some(Instant::now());
+        // Our own click reads back as an empty source focus.
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged));
+        assert_eq!(
+            fix.reader.field.as_ref().map(|field| field.token),
+            Some(7),
+            "the pending press keeps the source field on its own click"
+        );
+        assert!(lock(&BADGE_FRAME).is_some(), "the badge frame survives the press focus loss");
+        assert!(fix.reader.compact_open && compact_is_open(), "the open compact survives the press focus loss");
+        assert_eq!(fix.reader.compact_source_token, Some(7));
+        assert_eq!(fix.reader.last_compact_hide, None, "no hide is recorded for the kept session");
+    }
+
+    /// A real click in the field clears a pending badge press even with no
+    /// compact open, so the following focus loss clears the badge instead
+    /// of hiding behind our earlier click.
+    #[test]
+    fn real_source_press_clears_pending_then_missing_focus_clears() {
+        let mut fix = Fixture::session(false);
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        fix.reader.badge_press_at = Some(Instant::now());
+        // Origin and current front agree on the field's pid: a real click,
+        // timestamped after the pending press.
+        fix.reader.source_pressed(Some(100), Instant::now());
+        assert!(fix.reader.badge_press_at.is_none(), "a real source input ends the press protection");
+        fix.reader.test_own_key = Some(false);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged));
+        assert!(fix.reader.field.is_none(), "the unprotected loss clears the field");
+        assert!(lock(&BADGE_FRAME).is_none(), "the unprotected loss clears the badge");
+        assert!(!fix.reader.overlay_shown, "the unprotected loss takes the underlines down");
+    }
+
+    /// A stale event from another pid never clears the pending press of a
+    /// newer own interaction.
+    #[test]
+    fn stale_origin_event_keeps_the_pending_press() {
+        let mut fix = Fixture::session(false);
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        let press_at = Instant::now();
+        fix.reader.badge_press_at = Some(press_at);
+        fix.reader.source_pressed(Some(300), Instant::now());
+        assert_eq!(
+            fix.reader.badge_press_at,
+            Some(press_at),
+            "a stale origin never clears a newer interaction"
+        );
+    }
+
+    /// A queued older source event from the same pid never erases a newer
+    /// own press: only protection not newer than the event itself is ended.
+    #[test]
+    fn older_same_pid_event_keeps_a_newer_pending_press() {
+        let mut fix = Fixture::session(false);
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        let press_at = Instant::now();
+        fix.reader.badge_press_at = Some(press_at);
+        // Same pid on both ends, but the event predates the press.
+        fix.reader.source_pressed(Some(100), press_at - Duration::from_millis(10));
+        assert_eq!(
+            fix.reader.badge_press_at,
+            Some(press_at),
+            "an older same-pid event never erases a newer press"
+        );
+    }
+
+    /// A confirmed real input discards the raw local record, so an
+    /// unconsumed older own click cannot repopulate the pending press on
+    /// the next missing-focus read; a raw record newer than the input
+    /// survives. Uses the real static, drained before and after.
+    #[test]
+    fn confirmed_input_discards_only_stale_raw_local_press() {
+        let mut fix = Fixture::session(false);
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        let _ = events::take_local_press();
+        events::note_local_press(1.0, 2.0, 7);
+        fix.reader.source_pressed(Some(100), Instant::now());
+        assert!(events::take_local_press().is_none(), "the stale raw record is discarded");
+        // A raw record newer than the confirmed input is never erased.
+        let at = Instant::now();
+        events::note_local_press(1.0, 2.0, 7);
+        fix.reader.source_pressed(Some(100), at - Duration::from_millis(10));
+        assert!(events::take_local_press().is_some(), "a newer raw record survives");
+        let _ = events::take_local_press();
     }
 
     /// Without the badge-press flag the same `Activated` still clears
@@ -5621,15 +5856,27 @@ mod reader_key_window_tests {
         assert!(fix.reader.badge_press_at.is_none(), "the stale press is dropped");
     }
 
-    /// A press inside the window is consumed by the compact open: later
-    /// activations see no pending press.
+    /// The open keeps the click provenance for the bounded window: post-open
+    /// focus reads still recognise the press. Once it expires, a source
+    /// no-focus read clears instead of retaining the session.
     #[test]
-    fn compact_open_consumes_the_pending_press() {
+    fn compact_open_keeps_a_bounded_press_then_an_expired_one_clears() {
         let mut fix = Fixture::open_compact_session();
         fix.reader.badge_press_at = Some(Instant::now());
         fix.reader.card_intent(CardIntent::SeeMore { token: 7 });
         assert!(fix.reader.compact_open);
-        assert!(fix.reader.badge_press_at.is_none(), "the served press is consumed");
+        assert!(
+            fix.reader.badge_press_at.is_some(),
+            "the open keeps the click provenance for post-open focus reads"
+        );
+        fix.reader.badge_press_at = Some(Instant::now() - BADGE_PRESS_WINDOW - Duration::from_millis(1));
+        fix.reader.test_own_key = Some(false);
+        *fix.stub.front.lock().unwrap() = Some(100);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged));
+        assert!(!fix.reader.compact_open, "an expired press retains nothing after the open");
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::FocusLost));
+        assert!(fix.reader.field.is_none());
     }
 
     /// Another app in front clears even with a pending press: the press

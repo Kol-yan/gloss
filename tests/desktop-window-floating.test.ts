@@ -49,9 +49,9 @@ it("shows the explicit-check panel with focus, the badge-path panel without", ()
   const take = bodyOf(source, "show_panel_with_focus");
   expect(take).toContain("window.show()");
   expect(take).toContain("set_focus");
-  expect(take).toContain("make_non_activating");
+  expect(take).toContain("make_non_activating_for_focused_panel");
   expect(take).toContain("run_on_main_thread");
-  expect(take.match(/window\.show\(\);\s*make_non_activating\(&window\);\s*let _ = window\.set_focus\(\)/gu)).toHaveLength(2);
+  expect(take.match(/window\.show\(\);\s*make_non_activating_for_focused_panel\(&window\);\s*let _ = window\.set_focus\(\)/gu)).toHaveLength(2);
   expect(take).not.toContain("ActivationPolicy");
   expect(take).not.toContain("activate");
 });
