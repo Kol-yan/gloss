@@ -1,0 +1,25 @@
+{
+  "description": "A chat message field with five lines of text in a desktop chat app; the text fills the field, so the badge must not sit inside its bottom-right corner.",
+  "screen": { "x": 0, "y": 37, "width": 1512, "height": 945 },
+  "window": { "x": 156, "y": 60, "width": 1200, "height": 860 },
+  "field": { "x": 406, "y": 708, "width": 700, "height": 128 },
+  "text": { "x": 414, "y": 712, "width": 684, "height": 120 },
+  "expected": {
+    "default_dot": { "x": 1110, "y": 808, "width": 28, "height": 28 },
+    "drag_area": { "x": 156, "y": 60, "width": 1200, "height": 860 },
+    "anchors": [
+      { "spot": "field-right", "dot": { "x": 1110, "y": 758, "width": 28, "height": 28 } },
+      { "spot": "field-left", "dot": { "x": 374, "y": 758, "width": 28, "height": 28 } },
+      { "spot": "field-top", "dot": { "x": 742, "y": 676, "width": 28, "height": 28 } },
+      { "spot": "field-bottom", "dot": { "x": 742, "y": 840, "width": 28, "height": 28 } },
+      { "spot": "field-bottom-right", "dot": { "x": 1110, "y": 808, "width": 28, "height": 28 } },
+      { "spot": "field-top-right", "dot": { "x": 1110, "y": 708, "width": 28, "height": 28 } },
+      { "spot": "field-bottom-left", "dot": { "x": 374, "y": 808, "width": 28, "height": 28 } },
+      { "spot": "field-top-left", "dot": { "x": 374, "y": 708, "width": 28, "height": 28 } },
+      { "spot": "window-bottom-right", "dot": { "x": 1316, "y": 880, "width": 28, "height": 28 } },
+      { "spot": "window-top-right", "dot": { "x": 1316, "y": 72, "width": 28, "height": 28 } },
+      { "spot": "window-bottom-left", "dot": { "x": 168, "y": 880, "width": 28, "height": 28 } },
+      { "spot": "window-top-left", "dot": { "x": 168, "y": 72, "width": 28, "height": 28 } }
+    ]
+  }
+}

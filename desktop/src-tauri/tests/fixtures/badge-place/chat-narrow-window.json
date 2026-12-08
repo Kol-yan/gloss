@@ -1,0 +1,25 @@
+{
+  "description": "The same chat field in a window only 390 points wide: there is no room beside the field inside the window, so the badge goes just below the field at its right end.",
+  "screen": { "x": 0, "y": 37, "width": 1512, "height": 945 },
+  "window": { "x": 300, "y": 60, "width": 390, "height": 860 },
+  "field": { "x": 316, "y": 708, "width": 358, "height": 128 },
+  "text": { "x": 324, "y": 712, "width": 342, "height": 120 },
+  "expected": {
+    "default_dot": { "x": 646, "y": 840, "width": 28, "height": 28 },
+    "drag_area": { "x": 300, "y": 60, "width": 390, "height": 860 },
+    "anchors": [
+      { "spot": "field-right", "dot": { "x": 662, "y": 758, "width": 28, "height": 28 } },
+      { "spot": "field-left", "dot": { "x": 300, "y": 758, "width": 28, "height": 28 } },
+      { "spot": "field-top", "dot": { "x": 481, "y": 676, "width": 28, "height": 28 } },
+      { "spot": "field-bottom", "dot": { "x": 481, "y": 840, "width": 28, "height": 28 } },
+      { "spot": "field-bottom-right", "dot": { "x": 662, "y": 808, "width": 28, "height": 28 } },
+      { "spot": "field-top-right", "dot": { "x": 662, "y": 708, "width": 28, "height": 28 } },
+      { "spot": "field-bottom-left", "dot": { "x": 300, "y": 808, "width": 28, "height": 28 } },
+      { "spot": "field-top-left", "dot": { "x": 300, "y": 708, "width": 28, "height": 28 } },
+      { "spot": "window-bottom-right", "dot": { "x": 650, "y": 880, "width": 28, "height": 28 } },
+      { "spot": "window-top-right", "dot": { "x": 650, "y": 72, "width": 28, "height": 28 } },
+      { "spot": "window-bottom-left", "dot": { "x": 312, "y": 880, "width": 28, "height": 28 } },
+      { "spot": "window-top-left", "dot": { "x": 312, "y": 72, "width": 28, "height": 28 } }
+    ]
+  }
+}
