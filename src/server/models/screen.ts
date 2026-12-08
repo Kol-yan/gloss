@@ -15,7 +15,8 @@ import {
   type LearnerModelPreferences,
 } from "./settings";
 import {
-  discoverProviderModels, filterDiscoveredForTask, keyFingerprint, type ProviderModelFetcher,
+  discoverProviderModels, discoverProviderModelsWithStatus, filterDiscoveredForTask,
+  hasCachedProviderModelForTask, hasCachedProviderModelList, keyFingerprint, MODEL_ID_PATTERN, type ProviderModelFetcher,
 } from "./provider-model-list";
 import { validateCustomAddress } from "./key-test";
 
@@ -32,6 +33,18 @@ const CATALOG_TASK = {
 export function providerName(provider: string): string {
   return PROVIDER_CATALOG.find((item) => item.id === provider)?.name ??
     (provider === CUSTOM_PROVIDER ? "OpenAI-compatible" : provider);
+}
+
+export interface ProviderSettingsModels {
+  status: "loaded" | "failed";
+  models: AiModelView[];
+  nextOffset: number | null;
+}
+
+const SETTINGS_MODELS_PAGE_SIZE = 100;
+
+function catalogTaskFor(task: AiTask): (typeof MODEL_CATALOG)[number]["tasks"][number] {
+  return CATALOG_TASK[task];
 }
 
 // What the person can choose for a task: verified catalog models whose
@@ -164,10 +177,10 @@ export function buildSettingsView(learnerId: string, options: KeyStoreOptions = 
 
 export class InvalidChoiceError extends Error {}
 
-// Saves the main model and the backup of one task in a single write. A model
-// gloss has no catalog entry for is still accepted while its provider key is
-// connected; the person checked it themselves. A custom model needs only the
-// saved address; the adapter still pins the request to that stored address.
+// Saves the main model and the backup of one task in a single write. A safe
+// non-catalog model remains eligible when its provider can serve the task;
+// once a provider list is cached, the model must match that task's capabilities.
+// OpenRouter presets are text-only and custom models stay pinned to their address.
 export function saveTaskChoice(
   learnerId: string,
   task: AiTask,
@@ -179,14 +192,39 @@ export function saveTaskChoice(
   const stored = listStoredKeys(learnerId, { db });
   const models = modelsFor(task, stored);
   const connected = new Set(stored.map((key) => key.provider));
-  const offered = (choice: AiChoice) => models.some((model) => model.provider === choice.provider &&
-    model.model === choice.model) ||
-    (choice.provider === CUSTOM_PROVIDER ? hasStoredCustom(stored) : connected.has(choice.provider));
+  const prefs = readModelPreferences(learnerId, db);
+  const previous = prefs.tasks[task];
+  const retained = (choice: AiChoice) => [previous.primary, previous.fallback].some((saved) =>
+    saved?.provider === choice.provider && saved.model === choice.model && connected.has(choice.provider));
+  const offered = (choice: AiChoice) => {
+    if (!MODEL_ID_PATTERN.test(choice.model)) return false;
+    const knownModel = MODEL_CATALOG.find((model) =>
+      model.provider === choice.provider && model.model === choice.model);
+    if (knownModel && !knownModel.tasks.includes(CATALOG_TASK[task])) return false;
+    if (models.some((model) => model.provider === choice.provider && model.model === choice.model)) return true;
+    if (retained(choice)) return true;
+    const key = stored.find((item) => item.provider === choice.provider);
+    const apiKey = key && readProviderKey(learnerId, choice.provider, { ...options, db });
+    if (choice.provider === "openrouter" && choice.model.startsWith("@preset/")) {
+      return Boolean(apiKey && task !== "dictation");
+    }
+    const cacheOptions = { customBaseUrl: key?.provider === CUSTOM_PROVIDER ? key.address ?? undefined : undefined };
+    if (apiKey && hasCachedProviderModelForTask(
+      choice.provider, apiKey, learnerId, choice.model, catalogTaskFor(task),
+      cacheOptions,
+    )) return true;
+    if (apiKey && hasCachedProviderModelList(choice.provider, apiKey, learnerId, cacheOptions)) return false;
+    const providerSupportsTask = choice.provider === CUSTOM_PROVIDER
+      ? task !== "dictation" && hasStoredCustom(stored)
+      : choice.provider === "openrouter"
+        ? task !== "dictation" && connected.has(choice.provider)
+        : MODEL_CATALOG.some((model) => model.provider === choice.provider && model.tasks.includes(CATALOG_TASK[task]));
+    return Boolean(apiKey && providerSupportsTask);
+  };
   if (!offered(primary)) throw new InvalidChoiceError();
   if (backup && (!offered(backup) || (backup.provider === primary.provider && sameModelId(backup, primary)))) {
     throw new InvalidChoiceError();
   }
-  const prefs = readModelPreferences(learnerId, db);
   prefs.tasks[task] = { primary: { ...primary }, ...(backup ? { fallback: { ...backup } } : {}) };
   saveModelPreferences(learnerId, prefs, { db, now: options.now });
 }
@@ -279,7 +317,7 @@ export async function buildSettingsViewWithDiscovery(
     const known = new Set(view.tasks[task].models.map((row) => `${row.provider}\n${row.model}`));
     const extra: AiModelView[] = [];
     // Discovery speaks the catalog's task names; settings tasks are lowercase.
-    const catalogTask = task === "dictation" ? "Dictation" : task === "writing" ? "Writing" : "Practice";
+    const catalogTask = catalogTaskFor(task);
     const fingerprints = new Map(connections.map(({ key, fingerprint }) => [key.provider, fingerprint]));
     for (const row of view.tasks[task].models) {
       const fingerprint = fingerprints.get(row.provider);
@@ -357,6 +395,47 @@ export async function buildSettingsViewWithDiscovery(
     }
   }
   return view;
+}
+
+// Loads one connected provider so Settings can show its catalog while the
+// remaining provider lists are still in flight.
+export async function buildProviderSettingsModels(
+  learnerId: string,
+  provider: string,
+  task: AiTask,
+  options: DiscoveryOptions = {},
+  offset = 0,
+): Promise<ProviderSettingsModels | null> {
+  const db = options.db ?? getDb();
+  const key = listStoredKeys(learnerId, { db }).find((item) => item.provider === provider);
+  if (!key) return null;
+  const apiKey = readProviderKey(learnerId, provider, { ...options, db });
+  if (!apiKey) {
+    return { status: "failed", models: [], nextOffset: null };
+  }
+  const discovery = await discoverProviderModelsWithStatus(provider, apiKey, {
+    ...options,
+    learnerId,
+    customBaseUrl: provider === CUSTOM_PROVIDER ? key.address ?? undefined : undefined,
+  });
+  const fingerprint = keyFingerprint(apiKey);
+  const eligible = filterDiscoveredForTask(discovery.models, catalogTaskFor(task));
+  const models = eligible.slice(offset, offset + SETTINGS_MODELS_PAGE_SIZE).map((item) => ({
+      provider,
+      providerName: provider === CUSTOM_PROVIDER && key.label ? key.label : providerName(provider),
+      model: item.id,
+      name: item.name,
+      recommended: false,
+      phrase: "",
+      tooltip: "",
+      mode: null,
+      preview: false,
+      checked: false,
+      ...(readCheckResult(learnerId, fingerprint, provider, item.id)
+        ? { checkResult: readCheckResult(learnerId, fingerprint, provider, item.id)! } : {}),
+    }));
+  const nextOffset = offset + models.length < eligible.length ? offset + models.length : null;
+  return { status: discovery.status, models, nextOffset };
 }
 
 export function buildUsageView(learnerId: string, now: Date = new Date(), db: DatabaseSync = getDb()): AiUsageView {

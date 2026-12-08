@@ -54,6 +54,11 @@ export interface DiscoveredModel {
   textExplicit: boolean;
 }
 
+export interface ProviderModelDiscovery {
+  models: DiscoveredModel[];
+  status: "loaded" | "failed";
+}
+
 export interface DiscoveryOptions {
   fetcher?: ProviderModelFetcher;
   learnerId?: string;
@@ -73,7 +78,7 @@ const MAX_PAGES = 3;
 const MAX_NAME_CHARS = 120;
 
 // Ids travel through the same save contract as typed choices.
-const MODEL_ID_PATTERN = /^[A-Za-z0-9@._:/-]{1,160}$/;
+export const MODEL_ID_PATTERN = /^[A-Za-z0-9@._:/-]{1,160}$/;
 
 // Non-chat families in providers' OpenAI-style lists without capabilities:
 // excluded by id, never offered as text.
@@ -84,11 +89,12 @@ const KNOWN_LIVE_IDS = new Set(["microsoft/mai-transcribe-2-streaming"]);
 interface CacheEntry {
   at: number;
   models: DiscoveredModel[];
+  status: ProviderModelDiscovery["status"];
   ttlMs?: number;
 }
 
 const cache = new Map<string, CacheEntry>();
-const inFlight = new Map<string, Promise<DiscoveredModel[]>>();
+const inFlight = new Map<string, Promise<ProviderModelDiscovery>>();
 const FAILURE_CACHE_MS = 30_000;
 
 export function clearProviderModelCache(): void {
@@ -376,36 +382,40 @@ async function loadProviderModels(
   provider: string,
   apiKey: string,
   options: DiscoveryOptions = {},
-): Promise<DiscoveredModel[]> {
+): Promise<ProviderModelDiscovery> {
   const dbBase = provider === "custom"
     ? options.customBaseUrl
     : getProviderDescriptor(provider)?.baseUrl;
   const descriptor = provider === "custom" ? undefined : getProviderDescriptor(provider);
-  if (provider !== "custom" && (!descriptor?.enabled || !descriptor.verified)) return [];
-  if (!dbBase || !apiKey) return [];
+  if (provider !== "custom" && (!descriptor?.enabled || !descriptor.verified)) {
+    return { models: [], status: "failed" };
+  }
+  if (!dbBase || !apiKey) return { models: [], status: "failed" };
   const learnerId = options.learnerId ?? "";
   const key = cacheKey(learnerId, provider, apiKey, provider === "custom" ? dbBase : "");
   const now = options.nowMs ?? Date.now();
   const hit = cache.get(key);
-  if (hit && now - hit.at < (hit.ttlMs ?? CACHE_TTL_MS)) return hit.models;
+  if (hit && now - hit.at < (hit.ttlMs ?? CACHE_TTL_MS)) {
+    return { models: hit.models, status: hit.status };
+  }
   const fetcher = options.fetcher;
   // In mock mode without an injected fixture fetcher there is no network:
   // discovery answers empty instead of touching the real provider.
-  if (!fetcher && getConfig().modelMock) return hit?.models ?? [];
+  if (!fetcher && getConfig().modelMock) return { models: hit?.models ?? [], status: "loaded" };
   const send = fetcher ?? (provider === "custom"
     ? createPinnedCustomFetcher(options.resolver)
     : fetch);
   const seen = new Set<string>();
   const models: DiscoveredModel[] = [];
   const deadline = AbortSignal.timeout(FETCH_TIMEOUT_MS);
-  const failed = () => {
+  const failed = (): ProviderModelDiscovery => {
     if (cache.size >= MAX_ENTRIES && !cache.has(key)) {
       const oldest = cache.keys().next().value;
       if (oldest !== undefined) cache.delete(oldest);
     }
     const stale = hit?.models ?? [];
-    cache.set(key, { at: now, models: stale, ttlMs: FAILURE_CACHE_MS });
-    return stale;
+    cache.set(key, { at: now, models: stale, status: "failed", ttlMs: FAILURE_CACHE_MS });
+    return { models: stale, status: "failed" };
   };
   try {
     let pageToken: string | undefined;
@@ -442,23 +452,32 @@ async function loadProviderModels(
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
-  cache.set(key, { at: now, models });
-  return models;
+  cache.set(key, { at: now, models, status: "loaded" });
+  return { models, status: "loaded" };
 }
 
 // Overlapping settings loads share a bounded request per connection.
-export async function discoverProviderModels(
+export async function discoverProviderModelsWithStatus(
   provider: string, apiKey: string, options: DiscoveryOptions = {},
-): Promise<DiscoveredModel[]> {
+): Promise<ProviderModelDiscovery> {
   const key = cacheKey(options.learnerId ?? "", provider, apiKey,
     provider === "custom" ? options.customBaseUrl ?? "" : "");
   const pending = inFlight.get(key);
   if (pending) return pending;
-  if (inFlight.size >= MAX_ENTRIES) return cache.get(key)?.models ?? [];
+  if (inFlight.size >= MAX_ENTRIES) {
+    const hit = cache.get(key);
+    return { models: hit?.models ?? [], status: hit?.status ?? "failed" };
+  }
   const request = loadProviderModels(provider, apiKey, options);
   inFlight.set(key, request);
   try { return await request; }
   finally { if (inFlight.get(key) === request) inFlight.delete(key); }
+}
+
+export async function discoverProviderModels(
+  provider: string, apiKey: string, options: DiscoveryOptions = {},
+): Promise<DiscoveredModel[]> {
+  return (await discoverProviderModelsWithStatus(provider, apiKey, options)).models;
 }
 
 // Keeps the discovered models that can do the task. Dictation stays on the
@@ -468,4 +487,34 @@ export function filterDiscoveredForTask(models: readonly DiscoveredModel[], task
   if (task === "Dictation") return models.filter((model) => model.speechExplicit);
   if (task === "Writing" || task === "Practice") return models.filter((model) => model.textExplicit);
   return [];
+}
+
+export function hasCachedProviderModelForTask(
+  provider: string,
+  apiKey: string,
+  learnerId: string,
+  model: string,
+  task: ModelTask,
+  options: Pick<DiscoveryOptions, "customBaseUrl" | "nowMs"> = {},
+): boolean {
+  const key = cacheKey(learnerId, provider, apiKey,
+    provider === "custom" ? options.customBaseUrl ?? "" : "");
+  const entry = cache.get(key);
+  const now = options.nowMs ?? Date.now();
+  if (!entry || now - entry.at >= (entry.ttlMs ?? CACHE_TTL_MS)) return false;
+  return filterDiscoveredForTask(entry.models, task).some((item) => item.id === model);
+}
+
+export function hasCachedProviderModelList(
+  provider: string,
+  apiKey: string,
+  learnerId: string,
+  options: Pick<DiscoveryOptions, "customBaseUrl" | "nowMs"> = {},
+): boolean {
+  const key = cacheKey(learnerId, provider, apiKey,
+    provider === "custom" ? options.customBaseUrl ?? "" : "");
+  const entry = cache.get(key);
+  const now = options.nowMs ?? Date.now();
+  return Boolean(entry && now - entry.at < (entry.ttlMs ?? CACHE_TTL_MS) &&
+    (entry.status === "loaded" || entry.models.length > 0));
 }

@@ -244,9 +244,12 @@ export async function sendProviderRequest(
 }
 
 function providerPauseIdentity(policy: ProviderCallPolicy): string {
-  // Groq rate limits are per model; another model on the same key can
-  // serve the saved fallback while this model waits.
-  const modelScope = policy.provider === "groq" ? policy.model : "";
+  // Groq rate limits are per model, and OpenRouter documents a Retry-After on
+  // HTTP 429 only when every upstream it tried for that model returned a retry
+  // hint (https://openrouter.ai/docs/api_reference/limits). Another model on
+  // the same key can serve the saved fallback while this model waits.
+  const perModel = policy.provider === "groq" || policy.provider === "openrouter";
+  const modelScope = perModel ? policy.model : "";
   return createHash("sha256").update(`${policy.provider}\u0000${policy.apiKey}\u0000${modelScope}`).digest("hex");
 }
 

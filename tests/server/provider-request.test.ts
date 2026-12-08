@@ -411,3 +411,157 @@ describe("mandatory provider budget transport", () => {
     }
   });
 });
+
+describe("provider pause scope", () => {
+  const openRouterUrl = "https://openrouter.ai/api/v1/chat/completions";
+  const groqUrl = "https://api.groq.com/openai/v1/chat/completions";
+
+  function openRouterBody(model: string) {
+    return {
+      model,
+      messages: input.messages,
+      max_tokens: 2048,
+      reasoning: { enabled: true },
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: "reply", strict: true, schema: input.jsonSchema.schema },
+      },
+      provider: { require_parameters: true },
+    };
+  }
+
+  function groqBody(model: string) {
+    return {
+      model,
+      messages: input.messages,
+      max_tokens: 2048,
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: "reply", strict: true, schema: input.jsonSchema.schema },
+      },
+    };
+  }
+
+  function jsonHeaders(key: string) {
+    return { authorization: `Bearer ${key}`, "content-type": "application/json" };
+  }
+
+  it("pauses only the rate-limited OpenRouter model, so the same-provider fallback runs", async () => {
+    const pauseKey = ["sk", "or", "v1", "openrouter-model-scope-abcdef123456"].join("-");
+    const byokConfig = loadConfig({ META_API_KEY: "meta-test-key" });
+    const primaryModel = "openai/gpt-oss-120b";
+    const fallbackModel = "openai/gpt-oss-20b";
+    fetchMock
+      .mockResolvedValueOnce(Response.json(
+        { error: { code: 429, message: "retry later" } },
+        { status: 429, headers: { "Retry-After": "60" } },
+      ))
+      .mockResolvedValueOnce(chatResponse());
+    const fixture = createBudgetedModelFixture({ ...input, model: primaryModel }, byokConfig, {
+      provider: "openrouter",
+      apiKey: pauseKey,
+      fundingSource: "byok",
+    });
+    try {
+      await expect(fixture.run(() => sendProviderRequest(openRouterUrl, {
+        method: "POST",
+        headers: jsonHeaders(pauseKey),
+        body: JSON.stringify(openRouterBody(primaryModel)),
+      }, { timeoutMs: 1000, config: byokConfig })))
+        .rejects.toMatchObject({ name: "ModelProviderPausedError" });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // The saved fallback is another OpenRouter model on the same key: the
+      // pause belongs to the rate-limited model, not to the provider.
+      await expect(withBudgetedCall(fixture.reservation.id, {
+        db: fixture.db,
+        now: fixture.now,
+        config: byokConfig,
+        reservation: fixture.reservation,
+        providerCall: { ...fixture.providerCall, model: fallbackModel },
+        dispatchKind: "fallback",
+      }, () => sendProviderRequest(openRouterUrl, {
+        method: "POST",
+        headers: jsonHeaders(pauseKey),
+        body: JSON.stringify(openRouterBody(fallbackModel)),
+      }, { timeoutMs: 1000, config: byokConfig })))
+        .resolves.toMatchObject({ bodyText: expect.stringContaining('"choices"') });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(fetchMock.mock.calls[1][1].body))).toMatchObject({ model: fallbackModel });
+
+      // A repeat aimed at the rate-limited model stays paused and never
+      // reaches the provider.
+      const repeat = createBudgetedModelFixture({ ...input, model: primaryModel }, byokConfig, {
+        provider: "openrouter",
+        apiKey: pauseKey,
+        fundingSource: "byok",
+        db: fixture.db,
+      });
+      try {
+        await expect(repeat.run(() => sendProviderRequest(openRouterUrl, {
+          method: "POST",
+          headers: jsonHeaders(pauseKey),
+          body: JSON.stringify(openRouterBody(primaryModel)),
+        }, { timeoutMs: 1000, config: byokConfig })))
+          .rejects.toMatchObject({ name: "ModelProviderPausedError" });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      } finally {
+        repeat.cleanup();
+      }
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("keeps Groq pauses per model, so its same-provider fallback still runs", async () => {
+    const pauseKey = ["groq", "model-scope-credential", "abcdef1234567890"].join("-");
+    const byokConfig = loadConfig({ META_API_KEY: "meta-test-key" });
+    const primaryModel = "openai/gpt-oss-120b";
+    const fallbackModel = "openai/gpt-oss-20b";
+    fetchMock
+      .mockResolvedValueOnce(Response.json(
+        { error: { code: "rate_limit_exceeded", message: "retry later" } },
+        { status: 429, headers: { "Retry-After": "60" } },
+      ))
+      .mockResolvedValueOnce(chatResponse());
+    const fixture = createBudgetedModelFixture({ ...input, model: primaryModel }, byokConfig, {
+      provider: "openrouter",
+      fundingSource: "byok",
+    });
+    const groqPrimary = { ...fixture.providerCall, provider: "groq" as const, model: primaryModel, apiKey: pauseKey };
+    try {
+      await expect(withBudgetedCall(fixture.reservation.id, {
+        db: fixture.db,
+        now: fixture.now,
+        config: byokConfig,
+        reservation: fixture.reservation,
+        providerCall: groqPrimary,
+        dispatchKind: "primary",
+      }, () => sendProviderRequest(groqUrl, {
+        method: "POST",
+        headers: jsonHeaders(pauseKey),
+        body: JSON.stringify(groqBody(primaryModel)),
+      }, { timeoutMs: 1000, config: byokConfig })))
+        .rejects.toMatchObject({ name: "ModelProviderPausedError" });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await expect(withBudgetedCall(fixture.reservation.id, {
+        db: fixture.db,
+        now: fixture.now,
+        config: byokConfig,
+        reservation: fixture.reservation,
+        providerCall: { ...fixture.providerCall, provider: "groq" as const, model: fallbackModel, apiKey: pauseKey },
+        dispatchKind: "fallback",
+      }, () => sendProviderRequest(groqUrl, {
+        method: "POST",
+        headers: jsonHeaders(pauseKey),
+        body: JSON.stringify(groqBody(fallbackModel)),
+      }, { timeoutMs: 1000, config: byokConfig })))
+        .resolves.toMatchObject({ bodyText: expect.stringContaining('"choices"') });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(fetchMock.mock.calls[1][1].body))).toMatchObject({ model: fallbackModel });
+    } finally {
+      fixture.cleanup();
+    }
+  });
+});

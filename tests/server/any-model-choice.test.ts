@@ -4,9 +4,13 @@ import { chatWithRoute, transcribeWithRoute } from "@/server/budget/model-call";
 import { loadConfig } from "@/server/config";
 import { saveProviderKey } from "@/server/models/key-store";
 import {
-  clearProviderModelCache, discoverProviderModels, filterDiscoveredForTask, keyFingerprint,
+  clearProviderModelCache, discoverProviderModels, discoverProviderModelsWithStatus, filterDiscoveredForTask,
+  hasCachedProviderModelForTask, keyFingerprint, hasCachedProviderModelList,
 } from "@/server/models/provider-model-list";
-import { buildSettingsView, buildSettingsViewWithDiscovery, clearCheckResults, readCheckResult, rememberCheckResult, saveTaskChoice } from "@/server/models/screen";
+import {
+  buildSettingsView, buildSettingsViewWithDiscovery, clearCheckResults, InvalidChoiceError, readCheckResult,
+  rememberCheckResult, saveTaskChoice,
+} from "@/server/models/screen";
 import { handleCheckModel, handleSaveChoice } from "@/server/models/screen-handlers";
 import { defaultModelPreferences, saveModelPreferences } from "@/server/models/settings";
 import { providerAccessForLearner, resolveTextRoute } from "@/server/models/access";
@@ -65,6 +69,37 @@ const openRouterList = () => Response.json({ data: [
 ] });
 
 describe("provider list shapes", () => {
+  it("returns a per-provider failure state without exposing stale provider details", async () => {
+    const provider = "openrouter";
+    const apiKey = "fixture-status-key";
+    const learnerId = "provider-status-learner";
+    const loaded = await discoverProviderModelsWithStatus(provider, apiKey, {
+      learnerId,
+      nowMs: 1,
+      fetcher: async () => Response.json({ data: [{
+        id: "openai/gpt-oss-20b",
+        architecture: { modality: "text->text", input_modalities: ["text"], output_modalities: ["text"] },
+      }] }),
+    });
+    expect(loaded.status).toBe("loaded");
+    expect(loaded.models.map((model) => model.id)).toEqual(["openai/gpt-oss-20b"]);
+    expect(hasCachedProviderModelForTask(provider, apiKey, learnerId, "openai/gpt-oss-20b", "Writing", {
+      nowMs: 1,
+    })).toBe(true);
+
+    const failed = await discoverProviderModelsWithStatus(provider, apiKey, {
+      learnerId,
+      nowMs: 86_400_002,
+      fetcher: async () => { throw new Error("private provider detail"); },
+    });
+    expect(failed).toMatchObject({ status: "failed", models: loaded.models });
+    expect(JSON.stringify(failed)).not.toContain("private provider detail");
+    expect(hasCachedProviderModelList(provider, apiKey, learnerId, { nowMs: 86_400_002 })).toBe(true);
+    expect(hasCachedProviderModelForTask(provider, apiKey, learnerId, "openai/gpt-oss-20b", "Writing", {
+      nowMs: 86_400_002,
+    })).toBe(true);
+  });
+
   it("openrouter: chat in, image/embeddings out, transcription-only speech", async () => {
     const models = await discoverProviderModels("openrouter", "k", { fetcher: async () => openRouterList() });
     const byId = new Map(models.map((m) => [m.id, m]));
@@ -270,6 +305,19 @@ describe("any model of a connected provider", () => {
         { provider: "groq", model: "llama-4-maverick" }, null, ctx.options);
       expect(buildSettingsView(ctx.learner.id, ctx.options).tasks.writing.selected)
         .toEqual({ provider: "groq", model: "llama-4-maverick" });
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("rejects locally known models that cannot serve the task before discovery", () => {
+    const ctx = setup();
+    try {
+      const invalidPrimary = () => saveTaskChoice(ctx.learner.id, "writing",
+        { provider: "groq", model: "whisper-large-v3" }, null, ctx.options);
+      const invalidBackup = () => saveTaskChoice(ctx.learner.id, "writing",
+        { provider: "groq", model: "openai/gpt-oss-120b" },
+        { provider: "groq", model: "whisper-large-v3" }, ctx.options);
+      expect(invalidPrimary).toThrow(InvalidChoiceError);
+      expect(invalidBackup).toThrow(InvalidChoiceError);
     } finally { ctx.temp.cleanup(); }
   });
 

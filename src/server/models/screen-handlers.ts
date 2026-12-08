@@ -2,7 +2,7 @@
 // that tests can call it with a learner and a temporary database.
 import { z } from "zod";
 import { isScreenProvider } from "./screen-providers";
-import type { AiKeyResult } from "@/shared/ai-settings";
+import type { AiKeyResult, AiTask } from "@/shared/ai-settings";
 import { isConnectionKey } from "@/shared/provider-key";
 import type { Learner } from "../auth/sessions";
 import { markUnknown, reserve, settle } from "../budget";
@@ -19,7 +19,7 @@ import { getDb } from "../db";
 import { transcribeWithRoute } from "./dispatch";
 import { fundingSource, resolveByokTextRoute, type ByokProvider, type CustomProviderRoute } from "./access";
 import { getModelDescriptor, getProviderDescriptor, MODEL_CATALOG, type ProviderId } from "./catalog";
-import { keyFingerprint } from "./provider-model-list";
+import { keyFingerprint, MODEL_ID_PATTERN } from "./provider-model-list";
 import { readModelPreferences } from "./settings";
 import { openSonioxRealtimeSession, SONIOX_REALTIME_MODEL } from "./soniox-realtime-asr";
 import { openVercelRealtimeSession, VERCEL_REALTIME_MODEL } from "./vercel-realtime-asr";
@@ -36,7 +36,7 @@ import { listStoredKeys, readProviderKey, removeProviderKey, saveProviderKey, ty
 import { openAiCompatibleChat } from "./openai-compatible";
 import { KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE, KEY_CHECK_TEXT_ROLE_NAME, MODEL_CHECK_ROLE_NAME, MODEL_CHECK_SPEECH_ROLE_NAME } from "./roles";
 import {
-  buildSettingsView, buildSettingsViewWithDiscovery, buildUsageView, clearCheckResults, CUSTOM_PROVIDER,
+  buildProviderSettingsModels, buildSettingsView, buildSettingsViewWithDiscovery, buildUsageView, clearCheckResults, CUSTOM_PROVIDER,
   InvalidChoiceError, rememberCheckResult, saveTaskChoice, settleChoices,
 } from "./screen";
 import { SCREEN_MODELS } from "./screen-providers";
@@ -55,7 +55,7 @@ export interface HandlerOptions extends KeyStoreOptions {
   realtimeSocketFactory?: SpeechStreamProviderSocketFactory;
 }
 
-const Choice = z.object({ provider: z.string().max(32), model: z.string().max(160) }).strict();
+const Choice = z.object({ provider: z.string().max(32), model: z.string().regex(MODEL_ID_PATTERN) }).strict();
 const ChoiceRequest = z.object({
   task: z.enum(["dictation", "writing", "practice"]),
   primary: Choice,
@@ -80,12 +80,24 @@ export function handleGetSettings(learner: Learner, options: HandlerOptions = {}
   return jsonOk(buildSettingsView(learner.id, options));
 }
 
+const SETTINGS_TASKS = new Set<AiTask>(["dictation", "writing", "practice"]);
+
 // The settings page load: the same sync view plus the async full model list
 // per task, refreshed from each connected provider's own list.
 export async function handleGetSettingsWithDiscovery(
   learner: Learner, options: HandlerOptions = {},
 ): Promise<Response> {
   return jsonOk(await buildSettingsViewWithDiscovery(learner.id, options));
+}
+
+export async function handleGetProviderSettingsModels(
+  learner: Learner, provider: string, task: string, options: HandlerOptions = {}, offset = 0,
+): Promise<Response> {
+  if (!isKnownProvider(provider) || !SETTINGS_TASKS.has(task as AiTask) ||
+    !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) return jsonError("invalid_request", 400);
+  const result = await buildProviderSettingsModels(learner.id, provider, task as AiTask, options, offset);
+  if (!result) return jsonError("not_found", 404);
+  return jsonOk(result);
 }
 
 export function handleGetUsage(learner: Learner, options: HandlerOptions = {}): Response {
@@ -101,9 +113,8 @@ export async function handleSaveChoice(request: Request, learner: Learner, optio
     if (error instanceof InvalidChoiceError) return jsonError("invalid_request", 400, "Pick a model from a provider whose key is added.");
     throw error;
   }
-  // The saved choice stands as-is; the returned view refreshes the full
-  // lists so the picker shows the choice immediately.
-  return jsonOk(await buildSettingsViewWithDiscovery(learner.id, options));
+  // Keep the save response small; provider catalogs continue loading separately.
+  return jsonOk(buildSettingsView(learner.id, options));
 }
 
 // One compatibility probe for the request's model, which must be the task's
