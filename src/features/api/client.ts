@@ -33,7 +33,14 @@ import {
 // not match the contract. Everything else is the server's own code.
 export type FailureCode = ApiErrorCode | "network" | "bad_response";
 
-export type ApiFailure = { ok: false; code: FailureCode; message: string };
+export type ApiFailure = {
+  ok: false;
+  code: FailureCode;
+  message: string;
+  retryAt?: number;
+  task?: "dictation" | "writing" | "practice";
+  fallbackConfigured?: boolean;
+};
 export type ApiResult<T> = { ok: true; data: T } | ApiFailure;
 
 const GENERIC_MESSAGE = "Something went wrong. Please try again.";
@@ -94,8 +101,15 @@ async function call<S extends z.ZodType>(path: string, init: RequestInit, schema
   if (!response.ok) {
     const parsed = ApiError.safeParse(body);
     if (parsed.success) {
-      const { code, message } = parsed.data.error;
-      return { ok: false, code, message: modelSetupErrorMessage(code) ?? message };
+      const { code, message, retryAt, task, fallbackConfigured } = parsed.data.error;
+      return {
+        ok: false,
+        code,
+        message: modelSetupErrorMessage(code) ?? message,
+        ...(retryAt === undefined ? {} : { retryAt }),
+        ...(task === undefined ? {} : { task }),
+        ...(fallbackConfigured === undefined ? {} : { fallbackConfigured }),
+      };
     }
     return { ok: false, code: "internal", message: GENERIC_MESSAGE };
   }

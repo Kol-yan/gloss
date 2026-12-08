@@ -6,7 +6,9 @@ import {
   AiDisabledError,
   RateLimitedError,
 } from "../errors";
-import { ModelHttpError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError } from "../models/errors";
+import {
+  ModelHttpError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
+} from "../models/errors";
 import { getModelDescriptor, getProviderDescriptor } from "../models/catalog";
 import type { BudgetDeps, Reservation } from "./index";
 import { getBudgetStatus, readFundedUntilMs, recordProviderReportedCost } from "./index";
@@ -146,10 +148,16 @@ export async function sendProviderRequest(
 
   const request = snapshotRequest(init);
   const outbound = await inspectRequest(url, request, context);
-  if (context.deps.reservation.fundingSource === "byok" && !context.deps.config.modelMock) {
-    enforceProviderPause(context.deps.providerCall);
+  const pausedUntil = context.deps.reservation.fundingSource === "byok" && !context.deps.config.modelMock
+    ? providerPauseDeadline(context.deps.providerCall) : undefined;
+  if (pausedUntil !== undefined && context.dispatchKind === "fallback") {
+    throw new ModelProviderPausedError(context.deps.providerCall.provider, pausedUntil);
   }
   claimReservation(context, outbound);
+  if (pausedUntil !== undefined) {
+    markFallbackEligible(context, context.deps.providerCall.provider, new Date().toISOString());
+    throw new ModelProviderPausedError(context.deps.providerCall.provider, pausedUntil);
+  }
 
   const timeout = AbortSignal.timeout(options.timeoutMs);
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
@@ -162,6 +170,7 @@ export async function sendProviderRequest(
   try {
     response = await send(url, { ...request, redirect: "error", signal });
   } catch {
+    markFallbackEligibleForRetry(context);
     const reason = timeout.aborted ? "timeout" : options.signal?.aborted ? "aborted" : "network";
     throw new ModelTimeoutError(reason, elapsed());
   }
@@ -177,6 +186,7 @@ export async function sendProviderRequest(
       bodyText = await response.text();
     }
     catch {
+      markFallbackEligibleForRetry(context);
       const reason = timeout.aborted ? "timeout" : options.signal?.aborted ? "aborted" : "network";
       throw new ModelTimeoutError(reason, elapsed());
     }
@@ -198,6 +208,7 @@ export async function sendProviderRequest(
       !context.deps.config.modelMock) {
       retryAtMs = rememberProviderPause(context.deps.providerCall, retryAfter);
     }
+    if (status === 429 || status >= 500 && status < 600) markFallbackEligibleForRetry(context);
     const quota = documentedQuotaAnswer(
       context.deps.providerCall.provider, status, errorText, errorHeaders, context.deps.providerCall.operation,
     );
@@ -208,7 +219,7 @@ export async function sendProviderRequest(
       throw new ModelQuotaError(context.deps.providerCall.provider, quota, status, latencyMs, retryAtMs);
     }
     if (retryAtMs !== undefined) {
-      throw new RateLimitedError(0, retryAtMs);
+      throw new ModelProviderPausedError(context.deps.providerCall.provider, retryAtMs);
     }
     const unavailable = documentedAvailabilityAnswer(context.deps.providerCall.provider, status, errorText);
     if (unavailable) {
@@ -232,15 +243,21 @@ function providerConnectionIdentity(learnerId: string, policy: ProviderCallPolic
     .digest("hex");
 }
 
-function enforceProviderPause(policy: ProviderCallPolicy): void {
+function providerPauseDeadline(policy: ProviderCallPolicy): number | undefined {
   const identity = providerPauseIdentity(policy);
   const until = providerPauses.get(identity);
-  if (until === undefined) return;
+  if (until === undefined) return undefined;
   if (until <= Date.now()) {
     providerPauses.delete(identity);
-    return;
+    return undefined;
   }
-  throw new RateLimitedError(0, until);
+  return until;
+}
+
+function markFallbackEligibleForRetry(context: BudgetedCallContext): void {
+  if (context.dispatchKind === "primary" && context.deps.reservation.fundingSource === "byok") {
+    markFallbackEligible(context, context.deps.providerCall.provider, new Date().toISOString());
+  }
 }
 
 function rememberProviderPause(policy: ProviderCallPolicy, retryAfter: string): number | undefined {

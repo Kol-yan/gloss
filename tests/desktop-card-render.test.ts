@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderMacCard, type CardViewModel } from "../desktop/src/card-view";
+import { renderProviderPauseNotice } from "../src/shared/suggestions/ui/card";
 import { El, installCardDom, toHtml } from "./desktop-card-dom-shim";
 
 // The `card-view` payloads must be Rust-generated: the runtime helper writes
@@ -37,6 +38,16 @@ if (!hasFixtures) {
 }
 
 describe("the Mac card renders the exact Rust card-view JSON", () => {
+  it("shows a Set a fallback link on the provider pause notice", () => {
+    let opened = false;
+    const notice = renderProviderPauseNotice(Date.now() + 60_000, () => { opened = true; });
+    expect(notice).not.toBeNull();
+    const link = (notice as unknown as El).queryAll(".sl-pause-link")[0];
+    expect(link?.textContent).toBe("Set a fallback");
+    link?.listeners.get("click")?.();
+    expect(opened).toBe(true);
+  });
+
   it.skipIf(!hasFixtures)("lists the fixture files the runtime export provides", () => {
     const files = readdirSync(fixtureDir() as string).filter((file) => file.endsWith(".json")).sort();
     expect(files.length).toBeGreaterThan(0);

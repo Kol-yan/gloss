@@ -35,6 +35,7 @@ const DECISIONS = new Set(["accepted", "rejected"]);
 const HASH = /^[a-f0-9]{64}$/;
 
 const isText = (value, max) => typeof value === "string" && value.length > 0 && value.length <= max;
+const TASKS = new Set(["dictation", "writing", "practice"]);
 const normalizeMeaning = (value) => typeof value === "string"
   ? value.normalize("NFC").replace(/\s+/gu, " ").trim()
   : "";
@@ -342,11 +343,19 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     return text;
   }
 
-  function fail(error, scopedIdentity = null) {
+  function pauseDetails(result) {
+    if (!Number.isSafeInteger(result?.retryAt) || result.retryAt <= now()
+      || !TASKS.has(result?.task) || typeof result?.fallbackConfigured !== "boolean") return null;
+    return { retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured };
+  }
+
+  function fail(error, scopedIdentity = null, result = null) {
     const pauseIdentity = scopedIdentity ? identityKey(scopedIdentity) : activeIdentityKey;
+    const providerPause = error === "rate_limited" ? pauseDetails(result) : null;
     if (error === "quota") pause = { error, until: nextUtcMidnight(now()), identityKey: pauseIdentity };
+    else if (providerPause) pause = { error, until: providerPause.retryAt, identityKey: pauseIdentity, providerPause };
     else if (PAUSE_MS[error]) pause = { error, until: now() + PAUSE_MS[error], identityKey: pauseIdentity };
-    return { ok: false, error, notice: notice(error) };
+    return { ok: false, error, notice: notice(error), ...(providerPause ?? {}) };
   }
 
   function takeCloudSlot() {
@@ -572,7 +581,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       const answer = await inflight.get(key);
       return isCurrent(identity) && answer?.contextToken && contexts.has(answer.contextToken) ? answer : answer?.ok ? stale() : answer;
     }
-    if (pause && now() < pause.until) return { ok: false, error: pause.error, notice: null };
+    if (pause && now() < pause.until) return { ok: false, error: pause.error, notice: null, ...(pause.providerPause ?? {}) };
     pause = null;
     if (!takeCloudSlot()) return { ok: false, error: "busy", notice: null };
 
@@ -590,7 +599,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       if (!isCurrent(identity)) return stale();
       if (!result?.ok) {
         if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
-        return fail(result?.error ?? "unavailable");
+        return fail(result?.error ?? "unavailable", identity, result);
       }
 
       const confirmation = await currentIdentity(identity, sender, true);
@@ -636,7 +645,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       const pending = await auxiliaryPending.get(key);
       return isCurrent(identity) ? pending : stale();
     }
-    if (pause && now() < pause.until) return { ok: false, error: pause.error, notice: null };
+    if (pause && now() < pause.until) return { ok: false, error: pause.error, notice: null, ...(pause.providerPause ?? {}) };
     pause = null;
     if (!takeCloudSlot()) return { ok: false, error: "busy", notice: null };
 
@@ -652,7 +661,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       if (!isCurrent(identity)) return stale();
       if (!result?.ok) {
         if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
-        return fail(result?.error ?? "unavailable", identity);
+        return fail(result?.error ?? "unavailable", identity, result);
       }
       const confirmed = await confirmPageIdentity(identity, sender);
       if (!confirmed.ok) return confirmed;

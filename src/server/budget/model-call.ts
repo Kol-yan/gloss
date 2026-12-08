@@ -12,7 +12,10 @@ import { sonioxTranscribe } from "../models/soniox-asr";
 import { elevenLabsTranscribe } from "../models/elevenlabs-asr";
 import { vercelTranscribe } from "../models/vercel-asr";
 import { asrPrice } from "../models/prices";
-import { ModelNotConfiguredError, ModelQuotaError, ModelUnavailableError } from "../models/errors";
+import {
+  ModelHttpError, ModelNotConfiguredError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
+  TaskModelUnavailableError,
+} from "../models/errors";
 import { getModelDescriptor, getProviderDescriptor, type ProviderId } from "../models/catalog";
 import { listStoredKeys } from "../models/key-store";
 import { validateCustomAddress } from "../models/key-test";
@@ -70,10 +73,18 @@ export async function chatWithRoute(
   try {
     return await invoke(selection.primary, "primary");
   } catch (error) {
-    if (!(error instanceof ModelQuotaError) || !selection.fallback || budget.reservation.fundingSource !== "byok") {
-      throw error;
+    if (!isFallbackFailure(error)) throw error;
+    if (budget.reservation.fundingSource !== "byok") throw error;
+    if (!selection.fallback) {
+      throw pausedTaskError(selection.task, false, error);
     }
-    return invoke(selection.fallback, "fallback");
+    try {
+      const result = await invoke(selection.fallback, "fallback");
+      logFallback(selection.task, selection.fallback.provider, fallbackReason(error));
+      return result;
+    } catch (fallbackError) {
+      throw pausedTaskError(selection.task, true, fallbackError);
+    }
   }
 }
 
@@ -106,7 +117,8 @@ function selectTaskRoute(route: TextRoute, budget: ModelCallReservationContext):
   const primary = routeForChoice(primaryChoice, route, task, defaultTask, false, budget.db);
   if (!primary) throw new ModelNotConfiguredError("model_not_selected");
   const fallbackChoice = preferences.tasks[task].fallback;
-  const fallback = fallbackChoice ? routeForChoice(fallbackChoice, route, task, defaultTask, true, budget.db) : undefined;
+  const fallback = fallbackChoice && fallbackChoice.provider !== primaryChoice.provider
+    ? routeForChoice(fallbackChoice, route, task, defaultTask, true, budget.db) : undefined;
   return { task, primary, ...(fallback ? { fallback } : {}) };
 }
 
@@ -189,11 +201,45 @@ export function transcribeWithAccess(
       ...(candidate.provider === "meta" && access.apiKey ? { baseUrl: getProviderDescriptor("meta")?.baseUrl } : {}),
     });
   };
-  return invoke(primary, "primary").catch((error: unknown) => {
-    if (!(error instanceof ModelQuotaError || error instanceof ModelUnavailableError) ||
-      !fallback || budget.reservation.fundingSource !== "byok") throw error;
-    return invoke(fallback, "fallback");
+  return invoke(primary, "primary").catch(async (error: unknown) => {
+    if (!isFallbackFailure(error)) throw error;
+    if (budget.reservation.fundingSource !== "byok") throw error;
+    if (!fallback) {
+      throw pausedTaskError(task, false, error);
+    }
+    try {
+      const result = await invoke(fallback, "fallback");
+      logFallback(task, fallback.provider, fallbackReason(error));
+      return result;
+    } catch (fallbackError) {
+      throw pausedTaskError(task, true, fallbackError);
+    }
   });
+}
+
+function isFallbackFailure(error: unknown): boolean {
+  if (error instanceof ModelQuotaError || error instanceof ModelUnavailableError ||
+    error instanceof ModelTimeoutError || error instanceof ModelProviderPausedError) return true;
+  return error instanceof ModelHttpError && (error.status === 429 || error.status >= 500 && error.status < 600);
+}
+
+function pausedTaskError(task: ModelTask, fallbackConfigured: boolean, error: unknown): TaskModelUnavailableError {
+  const retryAtMs = error instanceof ModelProviderPausedError ? error.retryAtMs
+    : error instanceof ModelQuotaError ? error.retryAtMs : undefined;
+  return new TaskModelUnavailableError(task, fallbackConfigured, retryAtMs ?? Date.now() + 60_000);
+}
+
+function fallbackReason(error: unknown): string {
+  if (error instanceof ModelProviderPausedError) return "rate_limited";
+  if (error instanceof ModelQuotaError) return error.answerCode;
+  if (error instanceof ModelUnavailableError) return error.answerCode;
+  if (error instanceof ModelTimeoutError) return "timeout";
+  if (error instanceof ModelHttpError) return `http_${error.status}`;
+  return "unavailable";
+}
+
+function logFallback(task: ModelTask, provider: string, reason: string): void {
+  console.info(`[gloss] model fallback task=${task} provider=${provider} reason=${reason}`);
 }
 
 export function transcribeWithRoute(

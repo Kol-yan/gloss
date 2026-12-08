@@ -56,6 +56,17 @@ describe("extension API client", () => {
     }
   });
 
+  it("keeps validated pause details from a task rate limit", async () => {
+    const retryAt = Date.UTC(2026, 10, 4, 12, 1);
+    const { api } = setup(json({ error: {
+      code: "rate_limited", message: "Please wait.", retryAt, task: "writing", fallbackConfigured: false,
+    } }, 429));
+    expect(await api.check("A sentence to check.")).toEqual({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    });
+    expect(errorFromResponse(429, { error: { code: "rate_limited", task: "bogus", retryAt: "soon" } })).toBe("rate_limited");
+  });
+
   it("checks text with a fresh request id and keeps only suggestions that fit the text", async () => {
     const text = "Thsi is fine.";
     const { api, fetch } = setup(json({
@@ -629,6 +640,41 @@ describe("extension message router", () => {
     // Once the pause is over the check is tried again, but the same problem is not announced twice.
     expect((await router.handle({ type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "Third text here." }, me)).notice).toBeNull();
     expect(api.check).toHaveBeenCalledTimes(4);
+  });
+
+  it("retains the provider deadline and fallback state while the extension pause is active", async () => {
+    const { router, api } = setup();
+    const retryAt = Date.UTC(2026, 10, 4, 12, 2);
+    api.check.mockResolvedValueOnce({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    } as never);
+    const request = { type: "analyze", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "A sentence." };
+    expect(await router.handle(request, me)).toMatchObject({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    });
+    expect(await router.handle({ ...request, text: "Another sentence." }, me)).toMatchObject({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    });
+    expect(api.check).toHaveBeenCalledOnce();
+  });
+
+  it("retains task pause details from automatic sentence detection", async () => {
+    const { router, api } = setup();
+    const retryAt = Date.UTC(2026, 10, 4, 12, 2);
+    api.detect.mockResolvedValueOnce({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    } as never);
+    const request = {
+      type: "detect", expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1",
+      sentences: [{ hash: HASH, text: "A sentence.", localRanges: [] }],
+    };
+    expect(await router.handle(request, me)).toMatchObject({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    });
+    expect(await router.handle({ ...request, fieldId: "field-2" }, me)).toMatchObject({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    });
+    expect(api.detect).toHaveBeenCalledOnce();
   });
 
   it("starts over when settings change", async () => {

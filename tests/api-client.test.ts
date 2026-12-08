@@ -48,6 +48,16 @@ describe("api client", () => {
     expect(result).toEqual({ ok: false, code: "unauthorized", message: "Open Settings to set up AI and keep going." });
   });
 
+  it("preserves the safe task pause details for the settings notice", async () => {
+    const retryAt = Date.UTC(2026, 11, 7, 20, 0);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(429, {
+      error: { code: "rate_limited", message: "Please wait.", retryAt, task: "writing", fallbackConfigured: false },
+    })));
+    await expect(proofread("Some text.")).resolves.toEqual({
+      ok: false, code: "rate_limited", message: "Please wait.", retryAt, task: "writing", fallbackConfigured: false,
+    });
+  });
+
   it("creates only one guest when concurrent page bootstraps run", async () => {
     setCurrentSession(null);
     const fetchMock = vi.fn().mockImplementation(async (path: string, init?: RequestInit) => {

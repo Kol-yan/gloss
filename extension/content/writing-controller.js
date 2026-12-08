@@ -345,6 +345,7 @@
       showDismissed: false,
       analysisStatus: new Map(),
       analysisErrors: new Map(),
+      providerPause: null,
       aiSetupFailure: null,
       analysisQueueGeneration: 0,
       analysisQueueRunning: false,
@@ -435,6 +436,7 @@
     state.showDismissed = false;
     state.analysisStatus.clear();
     state.analysisErrors.clear();
+    state.providerPause = null;
     state.aiSetupFailure = null;
     state.learningTried.clear();
     state.remoteLearningCount = 0;
@@ -483,9 +485,11 @@
         }
         if (!answer?.ok) {
           state.aiSetupFailure = setupFailureMessage(answer?.error) ? answer.error : null;
+          state.providerPause = providerPauseFromAnswer(answer);
           return { ok: false, reason: reasonOf(answer?.error) };
         }
         state.aiSetupFailure = null;
+        state.providerPause = null;
         if (!responseIdentityMatches(answer, expected)) return { ok: false, reason: "cancelled" };
         const results = Array.isArray(answer.sentences) ? answer.sentences : answer.results;
         return {
@@ -511,6 +515,14 @@
 
   function setupFailureMessage(error) {
     return SETUP_ERROR_MESSAGES[error] ?? null;
+  }
+
+  function providerPauseFromAnswer(answer) {
+    return answer?.error === "rate_limited" && answer.task === "writing"
+      && Number.isSafeInteger(answer.retryAt) && answer.retryAt > Date.now()
+      && typeof answer.fallbackConfigured === "boolean"
+      ? { retryAt: answer.retryAt, task: answer.task, fallbackConfigured: answer.fallbackConfigured }
+      : null;
   }
 
   function responseIdentityMatches(answer, expected) {
@@ -714,6 +726,7 @@
       state.showDismissed = false;
       state.analysisStatus.clear();
       state.analysisErrors.clear();
+      state.providerPause = null;
       state.aiSetupFailure = null;
       state.analysisQueueGeneration += 1;
       state.learningTried.clear();
@@ -978,6 +991,7 @@
       state.showDismissed = false;
       state.analysisStatus.clear();
       state.analysisErrors.clear();
+      state.providerPause = null;
       state.aiSetupFailure = null;
       state.analysisQueueGeneration += 1;
       state.learningTried.clear();
@@ -1170,6 +1184,7 @@
       || !answer.contextToken || typeof answer.textHash !== "string" || !Array.isArray(answer.suggestions)) {
       state.analysisStatus.set(key, "failed");
       state.analysisErrors.set(key, setupFailureMessage(answer?.error) ? answer.error : null);
+      state.providerPause = providerPauseFromAnswer(answer);
       requestRender();
       return false;
     }
@@ -1204,6 +1219,7 @@
     }
     state.analysisStatus.set(key, "ready");
     state.analysisErrors.delete(key);
+    state.providerPause = null;
     try { state.detector.markHandled(flag.id); } catch { /* The suggestion still appears in the AI tab. */ }
     requestRender();
     return true;
@@ -1456,6 +1472,12 @@
       status = "Your gloss server could not run AI checks; check its address in extension settings.";
       statusAction = "Open extension settings";
       statusActionTarget = "options";
+    } else if (tab === "ai" && state.providerPause && state.providerPause.retryAt > Date.now()) {
+      status = G.providerPauseNoticeMessage?.(state.providerPause.retryAt) ?? "";
+      if (!state.providerPause.fallbackConfigured) {
+        statusAction = "Set a fallback";
+        statusActionTarget = "settings";
+      }
     } else if (tab === "ai" && failedFlag) {
       const setupFailure = setupFailureMessage(state.analysisErrors.get(analysisKey(failedFlag)));
       if (setupFailure) status = setupFailure;

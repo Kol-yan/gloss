@@ -1,0 +1,36 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { providerPauseNoticeMessage } from "@/shared/suggestions/ui/card";
+import type { ProviderPause } from "./types";
+
+export function ProviderPauseNotice({ pause }: { pause: ProviderPause | null }) {
+  const [now, setNow] = useState<number | null>(null);
+  const retryAt = pause?.retryAt;
+
+  useEffect(() => {
+    if (retryAt === undefined) return;
+    const refresh = setTimeout(() => setNow(Date.now()), 0);
+    const delay = retryAt - Date.now();
+    const expiry = delay > 0 ? setTimeout(() => setNow(Date.now()), delay) : null;
+    return () => {
+      clearTimeout(refresh);
+      if (expiry) clearTimeout(expiry);
+    };
+  }, [retryAt]);
+
+  if (!pause) return null;
+  const message = providerPauseNoticeMessage(pause.retryAt, now);
+  if (!message) return null;
+
+  return (
+    <div role="status" className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-field border border-caution/30 bg-caution/10 px-2.5 py-2 text-xs leading-snug text-caution">
+      <span>{message}</span>
+      {!pause.fallbackConfigured ? (
+        <a href="gloss://settings/providers" aria-label="Set a fallback in Settings, Providers" className="shrink-0 font-semibold text-accent underline underline-offset-2">
+          Set a fallback
+        </a>
+      ) : null}
+    </div>
+  );
+}

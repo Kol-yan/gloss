@@ -30,7 +30,7 @@ import {
   subscribePersonalDictionary,
 } from "@/shared/writing/personal-dictionary";
 import { SamplePicker } from "./sample-picker";
-import type { CheckLocal, CheckStatus, CheckWithAi, Dictate, ProofreadOutcome, RecheckSentences } from "./types";
+import type { CheckLocal, CheckStatus, CheckWithAi, Dictate, ProofreadOutcome, ProviderPause, RecheckSentences } from "./types";
 import { WritingSurface, type WritingSurfaceHandle } from "./writing-surface";
 import type { LocalCheckStatus } from "./local-checker";
 
@@ -48,6 +48,7 @@ export type EditorScreenProps = {
   // Checks left today; null when unknown. A number reported by a check wins over this.
   checksLeft?: number | null;
   unlimitedChecks?: boolean;
+  providerPause?: ProviderPause | null;
   // False when the server says cloud checking is off today. Local checks still work.
   aiAvailable?: boolean;
   initialCheckStatus?: CheckStatus;
@@ -79,6 +80,7 @@ export function EditorScreen({
   initialSuggestions = [],
   checksLeft: checksLeftProp = null,
   unlimitedChecks = false,
+  providerPause = null,
   aiAvailable = true,
   initialCheckStatus = "idle",
   checkWithAi,
@@ -741,6 +743,7 @@ export function EditorScreen({
             onCheck={runCheck}
             onOpenSheet={openSheet}
             localCheckStatus={localCheckStatus}
+            providerPause={providerPause}
           />
         </div>
 

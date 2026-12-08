@@ -1,4 +1,7 @@
 import type { Suggestion } from "@/shared/contracts";
+import type { AiTask } from "@/shared/ai-settings";
+
+export type ProviderPause = { retryAt: number; task: AiTask; fallbackConfigured: boolean };
 
 // What the check button and its status line show.
 //   idle         ready to check
@@ -14,7 +17,7 @@ export type CheckStatus = "idle" | "pending" | "failed" | "quota" | "unavailable
 //   model_unavailable, network, parse -> "failed"
 export type ProofreadOutcome =
   | { ok: true; suggestions: Suggestion[]; checksLeft?: number }
-  | { ok: false; reason: "quota" | "unavailable" | "failed" };
+  | { ok: false; reason: "quota" | "unavailable" | "failed"; providerPause?: ProviderPause };
 
 // Receives text already normalized with normalizeText. Suggestions in the
 // outcome must be ranges into that same text.

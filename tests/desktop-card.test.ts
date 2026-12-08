@@ -127,12 +127,13 @@ it("renders the compact window from the compact-view event with the shared windo
   expect(panel).not.toContain("DEBUG HOOK");
 });
 
-it("the Mac card and compact window show the provider pause notice with a Settings link", () => {
+it("the Mac card and compact window link the provider pause notice to Providers", () => {
   for (const file of ["desktop/src/card-view.ts", "desktop/src/compact-window.ts"]) {
     const source = readFileSync(file, "utf8");
     expect(source).toContain("renderProviderPauseNotice");
     expect(source).toContain("providerPauseUntil");
     expect(source).toContain('page: "providers"');
   }
+  expect(readFileSync("src/shared/suggestions/ui/card.ts", "utf8")).toContain('text: "Set a fallback"');
   expect(readFileSync("desktop/src/suggestion-ui.css", "utf8")).toContain(".sl-pause-notice");
 });
