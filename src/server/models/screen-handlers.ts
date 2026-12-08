@@ -469,6 +469,8 @@ async function checkProviderWithGloss(
     return { ok: false, message: KEY_BYOK_REQUIRED_MESSAGE };
   }
   if (provider === "openrouter") {
+    // Mock mode never reaches the network; an injected fetcher still runs the real check.
+    if (getConfig().modelMock && !options.fetcher) return { ok: true };
     const result = await testProviderKeyDetailed(provider, key, { fetcher: options.fetcher });
     return result.ok ? { ok: true } : { ok: false, message: result.message ?? KEY_FAILED_MESSAGE };
   }

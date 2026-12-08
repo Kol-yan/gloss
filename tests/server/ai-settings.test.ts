@@ -176,6 +176,23 @@ describe("models offered by the settings screen", () => {
     }
   });
 
+  it("accepts an OpenRouter key in mock mode without any network request", async () => {
+    const ctx = setup();
+    const key = ["sk", "or", "v1", "mock-placeholder-key-00000000"].join("-");
+    const networkCall = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    try {
+      const { fetcher: _unused, ...offline } = ctx.options;
+      void _unused;
+      const result = await json<{ ok: boolean }>(await handleAddKey(put({ key }), ctx.learner, "openrouter", offline));
+      expect(result).toEqual({ ok: true });
+      expect(networkCall).not.toHaveBeenCalled();
+      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(key);
+    } finally {
+      networkCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
   it("lists models only for providers whose keys are added and refuses other choices", async () => {
     const ctx = setup();
     try {
