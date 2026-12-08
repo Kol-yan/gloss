@@ -2,13 +2,13 @@
 // that tests can call it with a learner and a temporary database.
 import { z } from "zod";
 import { isScreenProvider } from "./screen-providers";
-import type { AiKeyResult } from "@/shared/ai-settings";
+import type { AiKeyResult, AiTask } from "@/shared/ai-settings";
 import { isConnectionKey } from "@/shared/provider-key";
 import type { Learner } from "../auth/sessions";
 import { markUnknown, reserve, settle } from "../budget";
 import { claimSpeechStreamDispatch, SPEECH_STREAM_ROLE } from "../budget/speech-stream";
 import {
-  KEY_CHECK_SPEECH_MAX_COST_MICROS, KEY_CHECK_TEXT_MAX_COST_MICROS, withBudgetedCall,
+  KEY_CHECK_SPEECH_MAX_COST_MICROS, KEY_CHECK_TEXT_MAX_COST_MICROS, MODEL_CHECK_MAX_COST_MICROS, withBudgetedCall,
   type ProviderCallPolicy,
 } from "../budget/provider-request";
 import { readBoundedJson } from "../bounded-body";
@@ -18,7 +18,9 @@ import { jsonError, jsonOk, requestBodyErrorResponse } from "../http";
 import { getDb } from "../db";
 import { transcribeWithRoute } from "./dispatch";
 import { fundingSource, resolveByokTextRoute, type ByokProvider, type CustomProviderRoute } from "./access";
-import { getProviderDescriptor, MODEL_CATALOG, type ProviderId } from "./catalog";
+import { getModelDescriptor, getProviderDescriptor, MODEL_CATALOG, type ProviderId } from "./catalog";
+import { keyFingerprint, MODEL_ID_PATTERN } from "./provider-model-list";
+import { readModelPreferences } from "./settings";
 import { openSonioxRealtimeSession, SONIOX_REALTIME_MODEL } from "./soniox-realtime-asr";
 import { openVercelRealtimeSession, VERCEL_REALTIME_MODEL } from "./vercel-realtime-asr";
 import type {
@@ -32,16 +34,17 @@ import {
 } from "./key-test";
 import { listStoredKeys, readProviderKey, removeProviderKey, saveProviderKey, type KeyStoreOptions } from "./key-store";
 import { openAiCompatibleChat } from "./openai-compatible";
-import { KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE, KEY_CHECK_TEXT_ROLE_NAME } from "./roles";
+import { KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE, KEY_CHECK_TEXT_ROLE_NAME, MODEL_CHECK_ROLE_NAME, MODEL_CHECK_SPEECH_ROLE_NAME } from "./roles";
 import {
-  buildSettingsView, buildUsageView, CUSTOM_PROVIDER, InvalidChoiceError, saveTaskChoice, settleChoices,
+  buildProviderSettingsModels, buildSettingsView, buildSettingsViewWithDiscovery, buildUsageView, clearCheckResults, CUSTOM_PROVIDER,
+  InvalidChoiceError, rememberCheckResult, saveTaskChoice, settleChoices,
 } from "./screen";
 import { SCREEN_MODELS } from "./screen-providers";
 import { sonioxTranscribe } from "./soniox-asr";
 import { elevenLabsTranscribe } from "./elevenlabs-asr";
 import { openElevenLabsRealtimeSession } from "./elevenlabs-realtime-asr";
 import { vercelTranscribe } from "./vercel-asr";
-import { ModelHttpError, ModelTimeoutError } from "./errors";
+import { ModelHttpError, ModelOutputError, ModelTimeoutError } from "./errors";
 import type { MetaTranscribeInput } from "./meta-asr";
 
 export interface HandlerOptions extends KeyStoreOptions {
@@ -52,11 +55,16 @@ export interface HandlerOptions extends KeyStoreOptions {
   realtimeSocketFactory?: SpeechStreamProviderSocketFactory;
 }
 
-const Choice = z.object({ provider: z.string().max(32), model: z.string().max(160) }).strict();
+const Choice = z.object({ provider: z.string().max(32), model: z.string().regex(MODEL_ID_PATTERN) }).strict();
 const ChoiceRequest = z.object({
   task: z.enum(["dictation", "writing", "practice"]),
   primary: Choice,
   backup: Choice.nullable(),
+}).strict();
+const CheckRequest = z.object({
+  task: z.enum(["writing", "practice", "dictation"]),
+  provider: z.string().max(32),
+  model: z.string().max(160),
 }).strict();
 const KeyRequest = z.object({
   key: z.string().max(600),
@@ -72,6 +80,26 @@ export function handleGetSettings(learner: Learner, options: HandlerOptions = {}
   return jsonOk(buildSettingsView(learner.id, options));
 }
 
+const SETTINGS_TASKS = new Set<AiTask>(["dictation", "writing", "practice"]);
+
+// The settings page load: the same sync view plus the async full model list
+// per task, refreshed from each connected provider's own list.
+export async function handleGetSettingsWithDiscovery(
+  learner: Learner, options: HandlerOptions = {},
+): Promise<Response> {
+  return jsonOk(await buildSettingsViewWithDiscovery(learner.id, options));
+}
+
+export async function handleGetProviderSettingsModels(
+  learner: Learner, provider: string, task: string, options: HandlerOptions = {}, offset = 0,
+): Promise<Response> {
+  if (!isKnownProvider(provider) || !SETTINGS_TASKS.has(task as AiTask) ||
+    !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) return jsonError("invalid_request", 400);
+  const result = await buildProviderSettingsModels(learner.id, provider, task as AiTask, options, offset);
+  if (!result) return jsonError("not_found", 404);
+  return jsonOk(result);
+}
+
 export function handleGetUsage(learner: Learner, options: HandlerOptions = {}): Response {
   return jsonOk(buildUsageView(learner.id, options.now ?? new Date(), options.db));
 }
@@ -85,7 +113,183 @@ export async function handleSaveChoice(request: Request, learner: Learner, optio
     if (error instanceof InvalidChoiceError) return jsonError("invalid_request", 400, "Pick a model from a provider whose key is added.");
     throw error;
   }
+  // Keep the save response small; provider catalogs continue loading separately.
   return jsonOk(buildSettingsView(learner.id, options));
+}
+
+// One compatibility probe for the request's model, which must be the task's
+// saved primary or fallback: arbitrary provider/model pairs are refused, and
+// the new fallback gets checked the same way as the primary. It sends a
+// single short structured-output request with the person's own key through
+// the existing budgeted adapter — full 2048-token output budget so reasoning
+// models can answer, no retry and no fallback. The choice is saved either
+// way by the choice handler; the probe only reports.
+export async function handleCheckModel(
+  request: Request, learner: Learner, options: HandlerOptions = {},
+): Promise<Response> {
+  let body: z.infer<typeof CheckRequest>;
+  try { body = CheckRequest.parse(await readBoundedJson(request)); } catch (error) { return requestBodyErrorResponse(error); }
+  const db = options.db ?? getDb();
+  if (fundingSource(learner.id, db) !== "byok") {
+    return jsonOk<AiKeyResult>({ ok: false, message: KEY_BYOK_REQUIRED_MESSAGE });
+  }
+  const saved = readModelPreferences(learner.id, db).tasks[body.task];
+  const matches = [saved?.primary, saved?.fallback].some((choice) =>
+    choice?.provider === body.provider && choice.model === body.model);
+  if (!matches || !isKnownProvider(body.provider)) {
+    return jsonError("invalid_request", 400, "Probe the task's saved model.");
+  }
+  const entry = getModelDescriptor(body.provider, body.model);
+  const catalogued = entry?.verified === true && entry.tasks.includes(body.task === "writing" ? "Writing" : body.task === "practice" ? "Practice" : "Dictation");
+  const key = readProviderKey(learner.id, body.provider, options);
+  if (!key) return jsonError("not_found");
+  // Checked models of a connected provider are never probed again: no
+  // request leaves the server.
+  if (catalogued) return jsonOk({ ok: true, message: "Checked by gloss" });
+  const result = body.task === "dictation"
+    ? await probeUncheckedSpeech(learner.id, body.provider, body.model, key, { ...options, db })
+    : await probeUncheckedModel(learner.id, body.provider, body.model, key, { ...options, db });
+  rememberCheckResult(learner.id, keyFingerprint(key), body.provider, body.model, result);
+  return jsonOk(result);
+}
+
+async function probeUncheckedSpeech(
+  learnerId: string, provider: string, model: string, key: string,
+  options: HandlerOptions & { db: NonNullable<HandlerOptions["db"]> },
+): Promise<{ ok: boolean; message: string }> {
+  const config = getConfig();
+  const now = options.now ?? new Date();
+  const deps = { db: options.db, now, config };
+  let reservation: ReturnType<typeof reserve>;
+  try {
+    reservation = reserve({ learnerId, kind: "asrSeconds", requestId: `model-check:${newId()}`,
+      units: 1, maxCostMicros: MODEL_CHECK_MAX_COST_MICROS, role: MODEL_CHECK_SPEECH_ROLE_NAME }, deps);
+  } catch (error) { return { ok: false, message: keyCheckFailureMessage(error) }; }
+  try {
+    await transcribeWithRoute({ model, audio: silentWav() }, { provider, model, apiKey: key }, config,
+      { ...deps, reservation });
+    settle(reservation.id, 0, deps);
+    return { ok: true, message: "Works" };
+  } catch (error) {
+    if (error instanceof ModelTimeoutError) markUnknown(reservation.id, deps);
+    else settle(reservation.id, 0, deps);
+    return { ok: false, message: error instanceof ModelOutputError
+      ? "Did not answer in the format gloss needs"
+      : error instanceof ModelHttpError && [401, 403].includes(error.status)
+        ? "This key cannot access the model" : "The provider did not answer the check right now" };
+  }
+}
+
+async function probeUncheckedModel(
+  learnerId: string,
+  provider: string,
+  model: string,
+  key: string,
+  options: HandlerOptions & { db: NonNullable<HandlerOptions["db"]> },
+): Promise<{ ok: boolean; message: string }> {
+  const { db } = options;
+  const now = options.now ?? new Date();
+  const config = getConfig();
+  let reservation: ReturnType<typeof reserve>;
+  try {
+    reservation = reserve({
+      learnerId,
+      kind: "detect",
+      requestId: `model-check:${newId()}`,
+      units: 1,
+      maxCostMicros: MODEL_CHECK_MAX_COST_MICROS,
+      role: MODEL_CHECK_ROLE_NAME,
+    }, { db, now, config });
+  } catch (error) {
+    return { ok: false, message: keyCheckFailureMessage(error) };
+  }
+  const reservationDeps = { db, now, config, reservation };
+  try {
+    const route = {
+      ...resolveByokTextRoute(provider as ByokProvider, model, "fast", key, undefined, learnerId,
+        customRouteForProbe(learnerId, provider, model, options)),
+      // The probe pins a single upstream so one answer proves the model;
+      // normal requests never override the person's presets.
+      ...(provider === "openrouter" ? { singleUpstream: true } : {}),
+    };
+    const input = {
+      model,
+      messages: [
+        { role: "system" as const, content: "Reply with a JSON object with a single string field \"answer\"." },
+        { role: "user" as const, content: "Reply with {\"answer\": \"yes\"}." },
+      ],
+      jsonSchema: {
+        name: "model_check",
+        schema: {
+          type: "object",
+          properties: { answer: { type: "string" } },
+          required: ["answer"],
+          additionalProperties: false,
+        },
+      },
+      maxTokens: 2048,
+      temperature: 0,
+    };
+    const providerCall: ProviderCallPolicy = {
+      provider: route.provider,
+      operation: "chat",
+      model: route.model,
+      apiKey: key,
+      price: route.price,
+      priceKnown: route.priceKnown,
+      task: "writing",
+      jsonSchema: input.jsonSchema,
+      // Custom pins to the stored address: the transport checks it.
+      ...(route.baseUrl ? { baseUrl: route.baseUrl } : {}),
+    };
+    const result = await withBudgetedCall(reservation.id, { ...reservationDeps, providerCall },
+      () => openAiCompatibleChat(input, route, config));
+    settle(reservation.id, 0, reservationDeps);
+    // The answer must match the requested schema exactly: a single non-empty
+    // string field. Anything else is a format mismatch, never an access
+    // verdict, so adapter bugs cannot masquerade as key failures.
+    try {
+      const parsed: unknown = JSON.parse(result.content);
+      if (isProbeAnswer(parsed)) return { ok: true, message: "Works" };
+    } catch { /* Falls through to the format verdict below. */ }
+    return { ok: false, message: "Did not answer in the format gloss needs" };
+  } catch (error) {
+    if (error instanceof ModelTimeoutError) markUnknown(reservation.id, reservationDeps);
+    else settle(reservation.id, 0, reservationDeps);
+    // 400 from the provider means the shape was refused: a format mismatch,
+    // not an access verdict. Only explicit 401/403 blame the key.
+    if (error instanceof ModelOutputError ||
+      (error instanceof ModelHttpError && error.status === 400)) {
+      return { ok: false, message: "Did not answer in the format gloss needs" };
+    }
+    if (error instanceof ModelHttpError && (error.status === 401 || error.status === 403)) {
+      return { ok: false, message: "This key cannot access the model" };
+    }
+    return { ok: false, message: "The provider did not answer the check right now" };
+  }
+}
+
+function isProbeAnswer(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === 1 && keys[0] === "answer" &&
+    typeof (value as Record<string, unknown>).answer === "string" &&
+    ((value as Record<string, unknown>).answer as string).length > 0;
+}
+
+// A custom probe pins to the saved address exactly like the choice save:
+// the stored address is re-validated and travels as the route's base URL.
+function customRouteForProbe(
+  learnerId: string,
+  provider: string,
+  model: string,
+  options: HandlerOptions & { db: NonNullable<HandlerOptions["db"]> },
+): CustomProviderRoute | undefined {
+  if (provider !== CUSTOM_PROVIDER) return undefined;
+  const address = listStoredKeys(learnerId, { db: options.db }).find((item) => item.provider === CUSTOM_PROVIDER)?.address;
+  const baseUrl = address ? validateCustomAddress(address) : null;
+  if (!baseUrl || baseUrl !== address) return undefined;
+  return { baseUrl, models: [model] };
 }
 
 type KeyCheckTarget =
@@ -264,6 +468,12 @@ async function checkProviderWithGloss(
   if (fundingSource(learner.id, db) !== "byok") {
     return { ok: false, message: KEY_BYOK_REQUIRED_MESSAGE };
   }
+  if (provider === "openrouter") {
+    // Mock mode never reaches the network; an injected fetcher still runs the real check.
+    if (getConfig().modelMock && !options.fetcher) return { ok: true };
+    const result = await testProviderKeyDetailed(provider, key, { fetcher: options.fetcher });
+    return result.ok ? { ok: true } : { ok: false, message: result.message ?? KEY_FAILED_MESSAGE };
+  }
   const target = keyCheckTarget(provider, custom?.models, selectedModel);
   if (!target) return { ok: false, message: KEY_NO_MODEL_MESSAGE };
 
@@ -400,6 +610,10 @@ export async function handleAddKey(
   const result = await checkProviderWithGloss(learner, provider, key, options,
     address && models ? { address, models } : undefined);
   if (!result.ok) return jsonOk<AiKeyResult>({ ok: false, message: result.message ?? KEY_FAILED_MESSAGE });
+  // A new key may reach different models: drop stale probe verdicts. This
+  // runs before the embedded return on purpose: embedded rotation drops them
+  // too even though nothing is persisted.
+  clearCheckResults(learner.id, provider);
   if (options.embeddedLocalMode ?? isEmbeddedLocalModeActive(getConfig())) {
     return jsonOk<AiKeyResult>({
       ok: true,
@@ -436,6 +650,7 @@ export async function handleTestKey(
 export function handleRemoveKey(learner: Learner, provider: string, options: HandlerOptions = {}): Response {
   if (!isKnownProvider(provider)) return jsonError("not_found");
   removeProviderKey(learner.id, provider, options);
+  clearCheckResults(learner.id, provider);
   settleChoices(learner.id, options);
   return jsonOk(buildSettingsView(learner.id, options));
 }

@@ -74,6 +74,13 @@ describe("provider descriptors", () => {
     });
   });
 
+  it("uses OpenRouter's free current-key endpoint for key checks", () => {
+    expect(providerById("openrouter")).toMatchObject({
+      baseUrl: "https://openrouter.ai/api/v1",
+      keyTestUrl: "https://openrouter.ai/api/v1/key",
+    });
+  });
+
   it("groups providers that serve speech and text once under Text", () => {
     expect(providerById("meta").group).toBe("Text");
     expect(providerById("groq").group).toBe("Text");

@@ -45,6 +45,7 @@ export async function openAiCompatibleChat(
     type: "json_schema",
     json_schema: { name: input.jsonSchema.name, strict: true, schema: input.jsonSchema.schema },
   };
+  const isPreset = input.model.startsWith("@preset/");
   const body = {
     model: input.model,
     messages,
@@ -55,13 +56,19 @@ export async function openAiCompatibleChat(
         ? {} : { reasoning_effort: input.reasoningEffort }),
     ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
     ...(responseFormat ? { response_format: responseFormat } : {}),
-    ...(isOpenRouter ? {
+    // OpenRouter routing is the person's own presets, never gloss's choice:
+    // the request carries only require_parameters so providers honour the
+    // structured output the app contract needs. Only the unchecked-model
+    // compatibility probe pins a single upstream (allow_fallbacks false) so
+    // one answer proves the chosen model. A preset model gets NO provider
+    // block at all: OpenRouter shallow-merges request fields over the
+    // preset, so even require_parameters would wipe its routing
+    // (https://openrouter.ai/docs/guides/features/presets#other-notes).
+    // Whoever needs require_parameters sets it inside their own preset.
+    ...(isOpenRouter && !isPreset ? {
       provider: {
         require_parameters: true,
-        allow_fallbacks: true,
-        sort: "throughput",
-        data_collection: "deny",
-        max_price: { prompt: 0.16, completion: 0.66 },
+        ...(route.singleUpstream ? { allow_fallbacks: false } : {}),
       },
     } : {}),
   };

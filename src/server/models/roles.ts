@@ -68,6 +68,21 @@ export const KEY_CHECK_TEXT_ROLE = {
 
 export const KEY_CHECK_TEXT_ROLE_NAME = "key_check_text";
 export const KEY_CHECK_SPEECH_ROLE_NAME = "key_check_speech";
+// A one-shot compatibility probe for a model gloss has not checked: one
+// short structured answer through the normal budgeted adapter, with the full
+// minimum output budget so reasoning models can answer. Never the key-check
+// role, which enforces a one-token sentinel the probe does not use.
+export const MODEL_CHECK_ROLE_NAME = "model_check";
+export const MODEL_CHECK_SPEECH_ROLE_NAME = "model_check_speech";
+export const MODEL_CHECK_ROLE = {
+  tier: "fast",
+  maxTokens: 2048,
+  temperature: 0,
+} as const satisfies {
+  tier: ModelTier;
+  maxTokens: number;
+  temperature: number;
+};
 
 export const EVALUATE_ATTEMPT_ROLE = {
   tier: "smart",
@@ -99,6 +114,7 @@ export const ROLE_DEFAULT_TASK: Readonly<Record<string, ModelTask>> = Object.fre
   dictation_cleanup: "writing",
   [KEY_CHECK_TEXT_ROLE_NAME]: "writing",
   [KEY_CHECK_SPEECH_ROLE_NAME]: "dictation",
+  [MODEL_CHECK_ROLE_NAME]: "writing",
   dictation_asr: "dictation",
   dictation_stream_asr: "dictation",
   practice_speech: "dictation",

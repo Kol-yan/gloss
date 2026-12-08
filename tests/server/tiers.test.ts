@@ -130,10 +130,6 @@ describe("routing of operator-funded jobs", () => {
       reasoning: { enabled: true },
       provider: {
         require_parameters: true,
-        allow_fallbacks: true,
-        data_collection: "deny",
-        sort: "throughput",
-        max_price: { prompt: 0.16, completion: 0.66 },
       },
       response_format: { type: "json_schema", json_schema: { name: "proofread_sentences", strict: true } },
     });
@@ -427,9 +423,9 @@ describe("routing of visitor-funded (BYOK) jobs", () => {
     expect(sentBody(0)).not.toHaveProperty("usage");
     expect(sentBody(1)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { enabled: true } });
     expect(sentBody(2)).toMatchObject({ model: "meta/muse-spark-1.3", reasoning: { enabled: true },
-      provider: { sort: "throughput", max_price: { prompt: 0.16, completion: 0.66 } } });
-    expect(sentBody(0).provider).toMatchObject({ sort: "throughput", max_price: { prompt: 0.16, completion: 0.66 } });
-    expect(sentBody(2).provider).toHaveProperty("sort", "throughput");
+      provider: { require_parameters: true } });
+    expect(sentBody(0).provider).toEqual({ require_parameters: true });
+    expect(sentBody(2).provider).toEqual({ require_parameters: true });
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain(OWNER_OPENROUTER_KEY);
   });
 

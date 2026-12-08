@@ -9,6 +9,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ring::hmac;
+use crate::logging::{self, EngineOutputLog};
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -78,6 +79,7 @@ impl Default for EngineOptions {
 #[derive(Debug)]
 pub enum EngineError {
     AppData(io::Error),
+    Log(io::Error),
     Spawn(io::Error),
     Exited(ExitStatus),
     Timeout(Duration),
@@ -89,6 +91,7 @@ impl fmt::Display for EngineError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AppData(error) => write!(formatter, "could not prepare the app data folder: {error}"),
+            Self::Log(_) => formatter.write_str("could not prepare the embedded server log"),
             Self::Spawn(error) => write!(formatter, "could not start the embedded server: {error}"),
             Self::Exited(status) => write!(formatter, "the embedded server exited before it was ready ({status})"),
             Self::Timeout(timeout) => {
@@ -103,7 +106,7 @@ impl fmt::Display for EngineError {
 impl std::error::Error for EngineError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::AppData(error) | Self::Spawn(error) | Self::Port(error) => Some(error),
+            Self::AppData(error) | Self::Log(error) | Self::Spawn(error) | Self::Port(error) => Some(error),
             Self::Exited(_) | Self::Timeout(_) | Self::RestartLimit => None,
         }
     }
@@ -120,6 +123,7 @@ pub struct EmbeddedEngine {
     restarts_used: u32,
     launch_attempts: u32,
     local_secret: String,
+    output_log: Option<EngineOutputLog>,
 }
 
 impl EmbeddedEngine {
@@ -132,6 +136,7 @@ impl EmbeddedEngine {
             restarts_used: 0,
             launch_attempts: 0,
             local_secret: new_local_secret(),
+            output_log: None,
         }
     }
 
@@ -243,7 +248,7 @@ impl EmbeddedEngine {
         Ok(data_dir.join(DATABASE_FILE))
     }
 
-    fn spawn(&self, port: u16, database: &Path) -> Result<Child, EngineError> {
+    fn spawn(&mut self, port: u16, database: &Path) -> Result<Child, EngineError> {
         let origin = loopback_origin(port);
         let mut command = Command::new(&self.paths.runtime);
         command.env_clear();
@@ -263,15 +268,28 @@ impl EmbeddedEngine {
             .env(EMBEDDED_LOCAL_MODE_ENV, "true")
             .env(EMBEDDED_LOCAL_SECRET_ENV, &self.local_secret)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        command.spawn().map_err(EngineError::Spawn)
+        if self.output_log.is_none() {
+            self.output_log = Some(EngineOutputLog::for_app_data(&self.paths.app_data_dir).map_err(EngineError::Log)?);
+        }
+        let output_log = self.output_log.as_ref().cloned().ok_or_else(|| {
+            EngineError::Log(io::Error::other("engine output log was not initialized"))
+        })?;
+        let mut child = command.spawn().map_err(EngineError::Spawn)?;
+        if let Some(stdout) = child.stdout.take() {
+            let _ = logging::capture_engine_output(stdout, output_log.clone(), "stdout");
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let _ = logging::capture_engine_output(stderr, output_log, "stderr");
+        }
+        Ok(child)
     }
 }
 

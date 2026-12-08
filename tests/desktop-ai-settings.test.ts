@@ -6,6 +6,7 @@ import { PROVIDER_ICONS } from "../desktop/src/ai-icons";
 import {
   failedAddKeyState, formatSpent, logo, renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS,
 } from "../desktop/src/ai-view";
+import { dedupeModels, handlePickerKey, isPresetValue, planProbe, renderModelPicker } from "../desktop/src/model-picker";
 import { SCREEN_PROVIDERS } from "../src/server/models/screen-providers";
 import { focusFallbackField } from "../desktop/src/fallback-field";
 import { fallbackTaskFromSettingsPage } from "../src/shared/suggestions/ui/fallback-link";
@@ -143,6 +144,15 @@ describe("AI pages of the settings window", () => {
     expect(rendered).not.toContain("price unknown");
   });
 
+  it("keeps a saved fallback visible before its provider catalog loads", () => {
+    const saved = structuredClone(view);
+    saved.tasks.writing.backup = { provider: "openrouter", model: "vendor/model-7" };
+    saved.tasks.writing.fallbackModels = [];
+    const html = renderModels(saved, "writing");
+    expect(html).toContain("OpenRouter · vendor/model-7");
+    expect(html).not.toMatch(/id="ai-fallback"[^>]*>[\s\S]*?<span>None<\/span>/);
+  });
+
   it("builds Models like the picture: tabs, a disabled local switch, radio rows, mode, footer", () => {
     const dictation = renderModels(view, "dictation");
     expect(TASKS.map((task) => task.label)).toEqual(["Dictation", "Writing", "Practice"]);
@@ -155,20 +165,19 @@ describe("AI pages of the settings window", () => {
     expect(dictation).toContain("Meta · <span class=\"mono\">muse-voice-transcribe-1.0</span>");
     expect(dictation).toContain("+ Add provider");
     expect(dictation).toContain("Fallback");
-    expect(dictation).toContain("Connect another provider to add a fallback");
-    expect(dictation).toContain('data-page="providers"');
-    expect(dictation).toContain("Used when the main model hits a limit or is unavailable.");
+    expect(dictation).toContain("Add another model or provider to use a fallback");
     const writing = renderModels(view, "writing");
     expect(writing).not.toContain(">Mode<");
     expect(writing).not.toContain("Test it");
     expect(writing).toContain("Recommended");
+    expect(writing).toContain("Choose another model");
+    expect(writing).toContain("If the main model hits a limit or stops answering, gloss sends that request to this model.");
     expect(writing.match(/role="radio"/g)).toHaveLength(2);
     expect(writing.match(/aria-checked="true"/g)).toHaveLength(1);
     expect(writing).toContain(">None<");
     const fallbackList = renderModels(view, "writing", null, true);
     expect(fallbackList).toContain("Same model");
     expect(fallbackList.indexOf("OpenRouter · GPT-OSS 120B")).toBeLessThan(fallbackList.indexOf("OpenRouter · GPT-OSS 20B"));
-    expect(fallbackList).not.toContain("Groq · GPT-OSS 120B");
     const selected = structuredClone(view);
     selected.tasks.writing.backup = { provider: "openrouter", model: "openai/gpt-oss-120b" };
     expect(renderModels(selected, "writing")).toContain("OpenRouter · GPT-OSS 120B");
@@ -181,6 +190,91 @@ describe("AI pages of the settings window", () => {
     expect(dictation).toMatch(/data-action="test-model" data-provider="meta" data-model="[^"]+"/);
     const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
     expect(settings).toMatch(/case "test-model"[\s\S]*?const model = target\.dataset\.model \?\? ""[\s\S]*?aiApi\.testKey\(owner, model\)/);
+  });
+
+  it("opens preset help through the system browser and Escape returns to the list", () => {
+    const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
+    // The help link is a data-action, never an <a href> inside Settings.
+    expect(settings).toMatch(/case "open-preset-page"[\s\S]*?aiApi\.openKeyPage\(page\)/);
+    expect(settings).toMatch(/event\.key === "Escape" && presetOpen &&[\s\S]*?\.model-picker[\s\S]*?presetOpen = false;[\s\S]*?\[data-action="toggle-preset"\]/);
+  });
+
+  it("keeps catalog models across a checked choice saved while list GETs are pending", () => {
+    // A checked entry (explicit flag missing counts as checked) needs no probe,
+    // so the save response must not drop the pending providers' catalogs.
+    const catalog = [
+      { provider: "groq", providerName: "Groq", model: "openai/gpt-oss-120b", name: "GPT-OSS 120B",
+        recommended: false, phrase: "", tooltip: "", preview: false, mode: null },
+      { provider: "openrouter", providerName: "OpenRouter", model: "openai/gpt-oss-20b", name: "GPT-OSS 20B",
+        recommended: false, phrase: "", tooltip: "", preview: false, mode: null, checked: false },
+    ];
+    const isUnchecked = (choice: { provider: string; model: string } | null) => {
+      if (!choice) return false;
+      const known = catalog.find((model) => `${model.provider}|${model.model}` === `${choice.provider}|${choice.model}`);
+      if (!known) return true;
+      return (known as { checked?: boolean }).checked === false;
+    };
+    expect(isUnchecked({ provider: "groq", model: "openai/gpt-oss-120b" })).toBe(false);
+    expect(planProbe(
+      { primary: { provider: "groq", model: "openai/gpt-oss-120b" }, backup: null },
+      { primary: { provider: "groq", model: "openai/gpt-oss-120b" }, backup: null },
+      isUnchecked,
+    )).toBeNull();
+    // The merge the controller applies after the save reuses the same catalog:
+    // saved models plus the already-arrived provider lists stay visible.
+    const saved = [{ provider: "groq", providerName: "Groq", model: "openai/gpt-oss-120b",
+      name: "GPT-OSS 120B", recommended: false, phrase: "", tooltip: "", preview: false, mode: null }];
+    const merged = dedupeModels([...saved, ...catalog]);
+    expect(merged.map((model) => `${model.provider}|${model.model}`)).toEqual(
+      expect.arrayContaining(["groq|openai/gpt-oss-120b", "openrouter|openai/gpt-oss-20b"]));
+    // Wiring: only the latest save may render, and it drops just the loading
+    // badges while failed ones stay.
+    const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
+    expect(settings).toMatch(/const generation = \+\+chooseGeneration;[\s\S]*?if \(generation !== chooseGeneration\) return;/);
+    const choose = settings.slice(settings.indexOf("async function choose"), settings.indexOf("async function submitKey"));
+    expect(choose).not.toContain("++settingsLoadRevision");
+    expect(settings).toContain("view = withProviderModels(next)");
+  });
+
+  it("returns from the preset subview to the picker list on Escape from any child control", () => {
+    // The open subview replaces the list inside the same popover: input, help
+    // line with the system-browser button, and a Back row — never an <a href>.
+    const open = renderModelPicker([], "", "", "pick-model", "ai-model-picker",
+      false, { open: true, value: "", error: null }, []);
+    expect(open).toContain('class="preset-input"');
+    expect(open).toContain('data-action="open-preset-page"');
+    expect(open).toContain('data-action="toggle-preset"');
+    expect(open).not.toContain("<a href");
+    expect(isPresetValue("@preset/my-preset")).toBe(true);
+    expect(isPresetValue("not a preset")).toBe(false);
+    // With the field closed but a value kept, the list still offers the row
+    // that reopens it, so focus has somewhere to land after Escape.
+    const list = renderModelPicker(
+      [{ provider: "openrouter", providerName: "OpenRouter", model: "m", name: "M",
+        recommended: false, phrase: "", tooltip: "", preview: false, mode: null }],
+      "openrouter|m", "", "pick-model", "ai-model-picker",
+      false, { open: false, value: "@preset/my-preset", error: null },
+      [{ provider: "openrouter", providerName: "OpenRouter", state: "loading" }]);
+    expect(list).toContain("Use a preset…");
+    expect(list).not.toContain('class="preset-input"');
+    const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
+    expect(settings).toContain('event.key === "Escape" && presetOpen && (event.target as HTMLElement).closest(".model-picker")');
+    expect(handlePickerKey({ query: "", active: 0 }, "Escape", 3)).toEqual({ kind: "close", refocus: true });
+  });
+
+  it("keeps the picker screenshot harness under a stable filename", () => {
+    expect(existsSync("tests/desktop-model-picker-harness.ts")).toBe(true);
+  });
+
+  it("renders saved settings before loading provider lists and rejects stale list responses", () => {
+    const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
+    expect(settings).toMatch(/view = withProviderModels\(nextView\);[\s\S]*?render\(\);[\s\S]*?void loadProviderModelsForTask\(nextView, task, revision\)/);
+    expect(settings).toContain('result = await aiApi.loadProviderModels(provider.id, taskId)');
+    expect(settings).toContain('revision !== settingsLoadRevision || page !== "models" || task !== taskId');
+    expect(settings).toContain('state: "loading"');
+    expect(settings).toContain('state: "failed"');
+    expect(readFileSync("desktop/src/ai-api.ts", "utf8"))
+      .toContain('/api/ai-settings/models/${encodeURIComponent(provider)}/${task}');
   });
 
   it("opens a task Fallback field, focuses it and scrolls it into view", () => {
@@ -198,6 +292,14 @@ describe("AI pages of the settings window", () => {
     expect(focusFallbackField(root as unknown as ParentNode)).toBe(true);
     expect(focus).toHaveBeenCalledOnce();
     expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+
+    const disabledFocus = vi.fn();
+    const disabledScroll = vi.fn();
+    const disabledField = { querySelector: vi.fn(() => null), focus: disabledFocus, scrollIntoView: disabledScroll };
+    const disabledRoot = { querySelector: vi.fn(() => disabledField) };
+    expect(focusFallbackField(disabledRoot as unknown as ParentNode)).toBe(true);
+    expect(disabledFocus).toHaveBeenCalledOnce();
+    expect(disabledScroll).toHaveBeenCalledWith({ block: "center" });
   });
 
   it.each([
@@ -209,16 +311,16 @@ describe("AI pages of the settings window", () => {
     expect(fallbackTaskFromSettingsPage(page)).toBe(task);
   });
 
-  it("keeps fallback option labels ellipsized before a fixed Same model badge", () => {
+  it("keeps picker option labels ellipsized before a fixed Same model badge", () => {
     const long = structuredClone(view);
     long.tasks.writing.fallbackModels = [{ provider: "openrouter", providerName: "Long connected provider name",
       model: "openai/gpt-oss-120b", name: "A long model display name for this writing task", recommended: false,
       phrase: "", tooltip: "", preview: false, mode: null, sameModel: true }];
     const html = renderModels(long, "writing", null, true);
-    expect(html).toContain('<span class="fallback-option-label">Long connected provider name · A long model display name for this writing task</span><span class="rec">Same model</span>');
+    expect(html).toContain('<span class="model-option-line"><span class="model-option-label">Long connected provider name · A long model display name for this writing task</span><span class="rec">Same model</span></span>');
     const css = readFileSync("desktop/src/styles.css", "utf8");
-    expect(css).toMatch(/\.fallback-option-label[\s\S]*?text-overflow:\s*ellipsis/);
-    expect(css).toMatch(/\.fallback-option\s*>\s*\.rec[\s\S]*?flex:\s*none/);
+    expect(css).toMatch(/\.model-option-label[\s\S]*?text-overflow:\s*ellipsis/);
+    expect(css).toMatch(/\.model-option-line\s*>\s*\.rec[\s\S]*?flex:\s*none/);
   });
 
   it("builds Providers with groups, badges, key states, a key menu and the More link", () => {
