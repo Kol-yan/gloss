@@ -15,6 +15,8 @@ pub mod overlay;
 #[cfg(target_os = "macos")]
 pub mod panel;
 #[cfg(target_os = "macos")]
+pub(crate) mod window_list;
+#[cfg(target_os = "macos")]
 pub(crate) use macos::text_geometry;
 #[cfg(not(target_os = "macos"))]
 mod portable;

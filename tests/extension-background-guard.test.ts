@@ -98,6 +98,13 @@ describe("extension background guarded operations", () => {
     expect(mocks.openOptions).toHaveBeenCalledTimes(1);
   });
 
+  it("Set a fallback opens the Writing Fallback field while generic Settings keeps Providers", async () => {
+    mocks.fetch.mockResolvedValue({ ok: true, text: async () => "gloss" } as Response);
+    mocks.create.mockResolvedValue({ id: 21 });
+    expect(await send({ type: "open", target: "fallback" }, own)).toEqual({ ok: true });
+    expect(mocks.create).toHaveBeenCalledWith({ url: "gloss://settings/models-writing-fallback" });
+  });
+
   it("routes a permitted local check to the packaged checker without network access", async () => {
     // No engine answers the Mac app bridge: the only fetch the background
     // may make is the loopback bridge probe, which carries no page text.

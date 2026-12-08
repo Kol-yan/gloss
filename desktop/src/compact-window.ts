@@ -147,9 +147,9 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       checking: items.some((item) => item.checking === true),
       failedId: model.failed ?? undefined,
     }, undoable ? handlers : { ...handlers, onUndo: undefined });
-    const notice = renderProviderPauseNotice(model.providerPauseUntil, () => {
-      void env.send("open_settings_page", { page: "providers" });
-    });
+    const notice = renderProviderPauseNotice(model.providerPauseUntil, (page) => {
+      void env.send("open_settings_page", { page });
+    }, model.providerPauseTask);
     if (notice) env.host.prepend(notice);
     env.fit();
   }

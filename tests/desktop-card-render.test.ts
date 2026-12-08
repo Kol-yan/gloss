@@ -39,13 +39,13 @@ if (!hasFixtures) {
 
 describe("the Mac card renders the exact Rust card-view JSON", () => {
   it("shows a Set a fallback link on the provider pause notice", () => {
-    let opened = false;
-    const notice = renderProviderPauseNotice(Date.now() + 60_000, () => { opened = true; });
+    let opened = "";
+    const notice = renderProviderPauseNotice(Date.now() + 60_000, (page) => { opened = page; });
     expect(notice).not.toBeNull();
     const link = (notice as unknown as El).queryAll(".sl-pause-link")[0];
     expect(link?.textContent).toBe("Set a fallback");
     link?.listeners.get("click")?.();
-    expect(opened).toBe(true);
+    expect(opened).toBe("models-writing-fallback");
   });
 
   it.skipIf(!hasFixtures)("lists the fixture files the runtime export provides", () => {

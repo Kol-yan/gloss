@@ -164,6 +164,29 @@ pub fn judge(reading: &Reading) -> Verdict {
     if any_got { Verdict::Level(Level::A) } else { Verdict::Level(Level::B) }
 }
 
+/// Static diagnostic for a level-B reading that must stay badge-only.
+///
+/// Derived from [`judge`] plus which geometry answer is missing or unusable;
+/// carries attribute names only, never text. `None` means no badge-only
+/// reason applies (the reading is not level B). Production log call-sites
+/// append the returned code next to `log_line`, e.g.
+/// `reason=word-bounds-missing attribute=AXBoundsForRange mode=badge-only`.
+pub fn reason_for(reading: &Reading) -> Option<&'static str> {
+    if judge(reading) != Verdict::Level(Level::B) {
+        return None;
+    }
+    if reading.word == Asked::Missing {
+        return Some("reason=word-bounds-missing attribute=AXBoundsForRange mode=badge-only");
+    }
+    if reading.caret == Asked::Missing {
+        return Some("reason=caret-bounds-missing attribute=AXBoundsForRange mode=badge-only");
+    }
+    if reading.visible.is_none() {
+        return Some("reason=visible-frame-missing attribute=AXPosition,AXSize mode=badge-only");
+    }
+    Some("reason=geometry-unusable attribute=AXBoundsForRange mode=badge-only")
+}
+
 /// Whether a rectangle returned for a text range can be trusted on screen.
 pub fn is_sane(rect: Rect, visible: Rect, screens: &[Rect]) -> bool {
     let values = [rect.x, rect.y, rect.width, rect.height];
@@ -621,6 +644,37 @@ mod tests {
         ] {
             assert_eq!(warmup_verdict(None, current), current);
         }
+    }
+
+    #[test]
+    fn reason_names_word_bounds_when_word_missing_but_caret_present() {
+        let mut b = reading();
+        b.word = Asked::Missing;
+        assert_eq!(judge(&b), Verdict::Level(Level::B));
+        assert_eq!(
+            reason_for(&b),
+            Some("reason=word-bounds-missing attribute=AXBoundsForRange mode=badge-only")
+        );
+    }
+
+    #[test]
+    fn reason_is_none_when_not_level_b() {
+        assert_eq!(reason_for(&reading()), None, "level A needs no badge-only reason");
+        let mut empty = reading();
+        empty.text_units = Some(0);
+        assert_eq!(judge(&empty), Verdict::Retry);
+        assert_eq!(reason_for(&empty), None);
+    }
+
+    #[test]
+    fn reason_covers_long_text_word_missing() {
+        let mut b = reading();
+        b.text_units = Some(2_500);
+        b.word = Asked::Missing;
+        assert_eq!(judge(&b), Verdict::Level(Level::B));
+        let reason = reason_for(&b).expect("long-text B has a reason");
+        assert!(reason.contains("AXBoundsForRange"), "attribute name, never text");
+        assert!(reason.contains("badge-only"), "honest fallback is badge-only");
     }
 
     #[test]

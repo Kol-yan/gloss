@@ -5,6 +5,10 @@ import { isLoopbackOrigin } from "./api.mjs";
 import { parseAppOrigin } from "../capture.mjs";
 
 export const MAC_APP_PROVIDERS_URL = "gloss://settings/providers";
+// The "Set a fallback" pause action lands on the task's Fallback field, not on
+// Providers. The extension only pauses writing checks, so it always targets
+// the Writing tab; other tasks keep their own surfaces.
+export const MAC_APP_WRITING_FALLBACK_URL = "gloss://settings/models-writing-fallback";
 export const MAC_APP_PRESENCE_URL = "http://127.0.0.1:47931/";
 // The app's engine bridge. It answers only this extension with the address of
 // the engine it started and a short-lived session token. The token is kept in

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { providerPauseNoticeMessage } from "@/shared/suggestions/ui/card";
+import { fallbackSettingsTarget } from "@/shared/suggestions/ui/fallback-link";
 import type { ProviderPause } from "./types";
 
 export function ProviderPauseNotice({ pause }: { pause: ProviderPause | null }) {
@@ -22,12 +23,13 @@ export function ProviderPauseNotice({ pause }: { pause: ProviderPause | null }) 
   if (!pause) return null;
   const message = providerPauseNoticeMessage(pause.retryAt, now);
   if (!message) return null;
+  const target = fallbackSettingsTarget(pause.task);
 
   return (
     <div role="status" className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-field border border-caution/30 bg-caution/10 px-2.5 py-2 text-xs leading-snug text-caution">
       <span>{message}</span>
       {!pause.fallbackConfigured ? (
-        <a href="gloss://settings/providers" aria-label="Set a fallback in Settings, Providers" className="shrink-0 font-semibold text-accent underline underline-offset-2">
+        <a href={target.href} aria-label={target.ariaLabel} className="shrink-0 font-semibold text-accent underline underline-offset-2">
           Set a fallback
         </a>
       ) : null}

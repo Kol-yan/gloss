@@ -1476,7 +1476,7 @@
       status = G.providerPauseNoticeMessage?.(state.providerPause.retryAt) ?? "";
       if (!state.providerPause.fallbackConfigured) {
         statusAction = "Set a fallback";
-        statusActionTarget = "settings";
+        statusActionTarget = "fallback";
       }
     } else if (tab === "ai" && failedFlag) {
       const setupFailure = setupFailureMessage(state.analysisErrors.get(analysisKey(failedFlag)));

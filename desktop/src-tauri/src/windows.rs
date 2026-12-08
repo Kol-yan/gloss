@@ -48,7 +48,9 @@ pub fn settings_page_from_url(link: &str) -> Option<&'static str> {
     match url.path().trim_matches('/') {
         "providers" => Some("providers"),
         "models" => Some("models"),
+        "models-dictation-fallback" => Some("models-dictation-fallback"),
         "models-writing-fallback" => Some("models-writing-fallback"),
+        "models-practice-fallback" => Some("models-practice-fallback"),
         "usage" => Some("usage"),
         _ => None,
     }
@@ -425,19 +427,80 @@ pub fn suggestion_window_focused(app: &AppHandle) -> bool {
     })
 }
 
+/// Emits the one `window-hide` line for a hide that actually had a visible
+/// window: a hide of an already hidden window writes nothing. Extracted so
+/// a headless test can drive the same production emitter all three hide
+/// callers use and read the real records from its logger.
+pub(crate) fn log_window_hide(visible: bool, surface: &str, reason: &str) {
+    if !visible {
+        return;
+    }
+    log::info!("[gloss] window-hide surface={surface} reason={reason}");
+}
+
 pub fn hide_panel<R: Runtime>(app: &AppHandle<R>, reason: &'static str) {
     if let Some(window) = app.get_webview_window(PANEL) {
-        if window.is_visible().unwrap_or(false) {
-            log::info!("[gloss] window-hide surface=panel reason={reason}");
-        }
+        log_window_hide(window.is_visible().unwrap_or(false), "panel", reason);
         let _ = window.hide();
     }
 }
 
+/// The explicit-check path (`check.rs` panel apply after an automatic
+/// write): both remaining callers hide the badge exactly there.
 pub fn hide_badge(app: &AppHandle) {
+    hide_badge_with(app, "apply-accepted");
+}
+
+/// Hides the badge window, logging one static reason code and no content.
+/// Automatic-check paths name their boundary; explicit Apply uses the
+/// `hide_badge` wrapper above.
+pub fn hide_badge_with(app: &AppHandle, reason: &'static str) {
     if let Some(window) = app.get_webview_window(BADGE) {
+        log_window_hide(window.is_visible().unwrap_or(false), "badge", reason);
         let _ = window.hide();
     }
+}
+
+/// True while an own window that is not a suggestion surface (settings,
+/// dictation) holds the focus: a badge-press preservation never covers
+/// those. Focus, not visibility: a background settings window must not
+/// block the badge press.
+pub fn own_non_suggestion_window_focused(app: &AppHandle) -> bool {
+    ["settings", "dictation", "dictation-island"].iter().any(|label| {
+        app.get_webview_window(*label).is_some_and(|window| window.is_focused().unwrap_or(false))
+    })
+}
+
+/// Snapshot of a badge press taken at an own activation, before any async
+/// command and before the local monitor record may arrive (the platform
+/// promises no order between the two). Main thread only: returns `None`
+/// anywhere else. `Some((x, y, number))` carries the AppKit screen point
+/// (origin bottom-left) and the top native window number under it, which
+/// must equal the recorded badge number. A press whose top window is an
+/// own non-suggestion surface is never accepted. Metadata only, no content.
+#[cfg(target_os = "macos")]
+pub fn capture_badge_press_at_activation(app: &AppHandle) -> Option<(f64, f64, i64)> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSEvent, NSWindow};
+    let mtm = MainThreadMarker::new()?;
+    // An own non-suggestion surface owns the interaction instead.
+    if own_non_suggestion_window_focused(app) {
+        return None;
+    }
+    // The left button must be down right now: the click that brought gloss
+    // forward is still held (or was just released into this activation).
+    if (NSEvent::pressedMouseButtons() & 1) == 0 {
+        return None;
+    }
+    let badge_window = app.get_webview_window(BADGE)?;
+    if !badge_window.is_visible().unwrap_or(false) { return None; }
+    let badge = recorded_badge_window_number()?;
+    let point = NSEvent::mouseLocation();
+    // SAFETY: class method, main-thread marker held, metadata only. Zero
+    // excludes nothing: the top window under the point is wanted.
+    let top: i64 =
+        NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, 0, mtm) as i64;
+    (top == badge).then_some((point.x, point.y, badge))
 }
 
 /// False while a lock screen or a system password prompt is frontmost, the
@@ -557,9 +620,7 @@ pub fn show_compact(
 
 pub fn hide_card(app: &AppHandle, reason: &'static str) {
     if let Some(window) = app.get_webview_window(CARD) {
-        if window.is_visible().unwrap_or(false) {
-            log::info!("[gloss] window-hide surface=card reason={reason}");
-        }
+        log_window_hide(window.is_visible().unwrap_or(false), "card", reason);
         let _ = window.hide();
     }
 }
@@ -618,6 +679,40 @@ fn make_non_activating(window: &tauri::WebviewWindow) {
 #[cfg(not(target_os = "macos"))]
 fn make_non_activating(_window: &tauri::WebviewWindow) {}
 
+/// The badge native window number, recorded on the main thread whenever the
+/// badge is ordered front (the badge window is created once, so the number
+/// is stable). The badge never takes focus, so its number is the exact
+/// identity of a badge press (matched against the local mousedown's event
+/// window), never coordinates alone. Zero means none recorded yet.
+#[cfg(target_os = "macos")]
+static BADGE_WINDOW_NUMBER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// The badge native window number, when one was recorded. Metadata only.
+#[cfg(target_os = "macos")]
+pub fn recorded_badge_window_number() -> Option<i64> {
+    let number = BADGE_WINDOW_NUMBER.load(std::sync::atomic::Ordering::SeqCst);
+    (number != 0).then_some(number)
+}
+
+/// Records the badge native window number. Main thread only: the caller
+/// owns dispatch (every `order_front_non_activating` call site is
+/// main-thread). Only the badge number is kept: card and compact presses
+/// never preserve a session.
+#[cfg(target_os = "macos")]
+fn record_window_number(label: &'static str, window: &tauri::WebviewWindow) {
+    if label != BADGE {
+        return;
+    }
+    if let Ok(ptr) = window.ns_window() {
+        // SAFETY: main thread, live window, borrowed for the call only.
+        let number: i64 = unsafe {
+            let object: &objc2::runtime::AnyObject = &*ptr.cast::<objc2::runtime::AnyObject>();
+            objc2::msg_send![object, windowNumber]
+        };
+        BADGE_WINDOW_NUMBER.store(number, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Shows a floating window (badge, card, compact panel, regular panel)
 /// without activating gloss and without taking keyboard focus.
 ///
@@ -628,14 +723,24 @@ fn make_non_activating(_window: &tauri::WebviewWindow) {}
 /// Never calls `set_focus` or any `activate` API. AppKit calls run on the
 /// main thread; off it the work is queued with `run_on_main_thread`.
 /// Other platforms keep Tauri's `show()`.
-pub fn show_floating_without_activation(app: &AppHandle, label: &str) {
+pub fn show_floating_without_activation(app: &AppHandle, label: &'static str) {
     let Some(window) = app.get_webview_window(label) else { return };
     #[cfg(target_os = "macos")]
     {
         use objc2::MainThreadMarker;
-        if MainThreadMarker::new().is_some() {
-            order_front_non_activating(&window);
-        } else if app.run_on_main_thread(move || order_front_non_activating(&window)).is_err() {
+        if let Some(mtm) = MainThreadMarker::new() {
+            order_front_non_activating(label, &window, mtm);
+        } else if app
+            .run_on_main_thread({
+                let window = window.clone();
+                move || {
+                    if let Some(mtm) = MainThreadMarker::new() {
+                        order_front_non_activating(label, &window, mtm);
+                    }
+                }
+            })
+            .is_err()
+        {
             return;
         }
     }
@@ -658,14 +763,36 @@ fn order_floating(configure: impl FnOnce(), order_front: impl FnOnce()) {
     order_front();
 }
 
+/// Applies a badge's AppKit level in the same main-thread show turn before
+/// ordering the window front. The setter must not run from the field reader.
+fn order_badge_floating(set_level: impl FnOnce(), configure: impl FnOnce(), order_front: impl FnOnce()) {
+    set_level();
+    order_floating(configure, order_front);
+}
+
 /// Applies the non-activating configuration, then orders the native window
 /// front without making it key. Main thread only: the caller owns dispatch.
+/// The native window number is recorded for exact press identity.
 #[cfg(target_os = "macos")]
-fn order_front_non_activating(window: &tauri::WebviewWindow) {
-    order_floating(
-        || make_non_activating(window),
-        || order_ns_window_front(window),
-    );
+fn order_front_non_activating(
+    label: &'static str,
+    window: &tauri::WebviewWindow,
+    mtm: objc2::MainThreadMarker,
+) {
+    record_window_number(label, window);
+    if label == BADGE {
+        order_badge_floating(
+            move || {
+                if let Ok(ptr) = window.ns_window() {
+                    crate::platform::window_list::set_field_surface_level(ptr, mtm);
+                }
+            },
+            || make_non_activating(window),
+            || order_ns_window_front(window),
+        );
+    } else {
+        order_floating(|| make_non_activating(window), || order_ns_window_front(window));
+    }
 }
 
 /// Orders one Tauri window's native window front without making it key.
@@ -747,7 +874,10 @@ pub fn show_badge(app: &AppHandle, fixes: usize) {
     }
     let Some(window) = app.get_webview_window(BADGE) else { return };
     let _ = fixes;
-    place_badge(app, &window);
+    if !place_badge(app, &window) {
+        hide_badge_with(app, "placement-unavailable");
+        return;
+    }
     show_floating_without_activation(app, BADGE);
 }
 
@@ -760,41 +890,48 @@ pub fn show_unavailable_badge(app: &AppHandle) {
     }
     use tauri::Emitter;
     let Some(window) = app.get_webview_window(BADGE) else { return };
-    place_badge(app, &window);
+    if !place_badge(app, &window) {
+        hide_badge_with(app, "placement-unavailable");
+        return;
+    }
     let _ = app.emit_to(BADGE, "badge-unavailable", ());
     show_floating_without_activation(app, BADGE);
 }
 
-fn place_badge(app: &AppHandle, window: &tauri::WebviewWindow) {
+fn place_badge(app: &AppHandle, window: &tauri::WebviewWindow) -> bool {
     #[cfg(target_os = "macos")]
     let frame = crate::auto_check::runtime::badge_frame();
     #[cfg(not(target_os = "macos"))]
     let frame: Option<(f64, f64, f64, f64)> = None;
-    if let Some((x, y, width, height)) = frame
-        && let Some(monitor) = app.monitor_from_point(x, y).ok().flatten()
-    {
-        let scale = monitor.scale_factor();
-        let (badge_w, badge_h) = BADGE_SIZE;
-        // A re-placed badge starts without the hover label.
-        if BADGE_TIP_OPEN.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            let _ = window.set_size(LogicalSize::new(badge_w, badge_h));
-        }
-        let area = monitor.work_area();
-        let (ax, ay) = (area.position.x as f64 / scale, area.position.y as f64 / scale);
-        let (aw, ah) = (area.size.width as f64 / scale, area.size.height as f64 / scale);
-        let left = (x + width - badge_w).clamp(ax, (ax + aw - badge_w).max(ax));
-        let top = (y + height - badge_h - BADGE_GAP).clamp(ay, (ay + ah - badge_h).max(ay));
-        // A dragged badge keeps its per-app place around the field.
-        let (left, top) = match app.try_state::<crate::state::AppState>() {
-            Some(state) => {
-                let name = crate::state::lock(&state.current_program).clone().unwrap_or_default();
-                apply_badge_offset(left, top, badge_offset_for(&state.settings(), &name))
-            }
-            None => (left, top),
-        };
-        let _ = window.set_position(Position::Logical(LogicalPosition::new(left, top)));
-        make_non_activating(window);
+    let Some((x, y, width, height)) = frame else { return false };
+    let Some(monitor) = app.monitor_from_point(x, y).ok().flatten() else { return false };
+    let scale = monitor.scale_factor();
+    let (badge_w, badge_h) = BADGE_SIZE;
+    let area = monitor.work_area();
+    let (ax, ay) = (area.position.x as f64 / scale, area.position.y as f64 / scale);
+    let (aw, ah) = (area.size.width as f64 / scale, area.size.height as f64 / scale);
+    let Some(base) = crate::auto_check::place::badge_window_frame(
+        crate::auto_check::underlines::Rect { x, y, width, height },
+        BADGE_SIZE,
+        (BADGE_DOT, BADGE_DOT),
+        crate::auto_check::underlines::Rect { x: ax, y: ay, width: aw, height: ah },
+        BADGE_GAP,
+    ) else { return false };
+    // A re-placed badge starts without the hover label.
+    if BADGE_TIP_OPEN.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let _ = window.set_size(LogicalSize::new(badge_w, badge_h));
     }
+    // A dragged badge keeps its per-app place around the field.
+    let (left, top) = match app.try_state::<crate::state::AppState>() {
+        Some(state) => {
+            let name = crate::state::lock(&state.current_program).clone().unwrap_or_default();
+            apply_badge_offset(base.x, base.y, badge_offset_for(&state.settings(), &name))
+        }
+        None => (base.x, base.y),
+    };
+    let _ = window.set_position(Position::Logical(LogicalPosition::new(left, top)));
+    make_non_activating(window);
+    true
 }
 
 fn position_near_pointer(app: &AppHandle) -> Option<PhysicalPosition<i32>> {
@@ -915,7 +1052,15 @@ mod link_tests {
     fn links_name_the_ai_pages_only() {
         assert_eq!(settings_page_from_url("gloss://settings/providers"), Some("providers"));
         assert_eq!(settings_page_from_url("gloss://settings/providers/"), Some("providers"));
+        assert_eq!(
+            settings_page_from_url("gloss://settings/models-dictation-fallback"),
+            Some("models-dictation-fallback")
+        );
         assert_eq!(settings_page_from_url("gloss://settings/models-writing-fallback"), Some("models-writing-fallback"));
+        assert_eq!(
+            settings_page_from_url("gloss://settings/models-practice-fallback"),
+            Some("models-practice-fallback")
+        );
         assert_eq!(settings_page_from_url("gloss://settings/usage"), Some("usage"));
         assert_eq!(settings_page_from_url("gloss://settings/general"), None);
         assert_eq!(settings_page_from_url("gloss://other/providers"), None);
@@ -1074,7 +1219,7 @@ mod floating_capability_tests {
 
 #[cfg(test)]
 mod floating_sequence_tests {
-    use super::order_floating;
+    use super::{order_badge_floating, order_floating};
     use std::cell::{Cell, RefCell};
 
     /// Records the seam's steps the way production wires them: configure
@@ -1106,5 +1251,18 @@ mod floating_sequence_tests {
             order_floating(|| configures.set(configures.get() + 1), || orders.set(orders.get() + 1));
         }
         assert_eq!((configures.get(), orders.get()), (3, 3));
+    }
+
+    #[test]
+    fn badge_level_is_applied_before_each_order_front() {
+        let effects: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
+        for _ in 0..2 {
+            order_badge_floating(
+                || effects.borrow_mut().push("level"),
+                || effects.borrow_mut().push("configure"),
+                || effects.borrow_mut().push("order"),
+            );
+        }
+        assert_eq!(effects.into_inner(), ["level", "configure", "order", "level", "configure", "order"]);
     }
 }

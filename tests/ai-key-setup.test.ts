@@ -152,6 +152,12 @@ describe("AI tab without a key", () => {
     expect(MAC_APP_PROVIDERS_URL).toBe("gloss://settings/providers");
   });
 
+  it("uses a separate Mac Fallback URL for the pause action", async () => {
+    const settings = await import("../extension/lib/open-settings.mjs");
+    expect(settings.MAC_APP_WRITING_FALLBACK_URL).toBe("gloss://settings/models-writing-fallback");
+    expect(settings.MAC_APP_WRITING_FALLBACK_URL).not.toBe(MAC_APP_PROVIDERS_URL);
+  });
+
   it("detects a running Mac app only when its local listener answers gloss", async () => {
     expect(MAC_APP_PRESENCE_URL).toBe("http://127.0.0.1:47931/");
     expect(await macAppResponding(async () => ({ ok: true, text: async () => "gloss" }) as Response)).toBe(true);

@@ -53,6 +53,25 @@ describe("delayed Electron tree wiring (structural)", () => {
     expect(denial).toBeLessThan(firstRead);
   });
 
+  it("ships synthetic Electron editor fixtures with an explicit assumed-shape basis", () => {
+    for (const name of ["claude_axgroup_textarea_b_2000.json", "claude_axgroup_textarea_b_nogeom.json"]) {
+      const tree = fixture(name);
+      expect(tree.synthetic).toBe(true);
+      expect(String(tree.synthetic_basis)).toContain("accessibility.md");
+      expect(String(tree.synthetic_basis)).toContain("boundsForRange");
+      expect(tree.role).toBe("AXGroup");
+      const kids = tree.children as Array<{ role: string; editable: boolean }>;
+      expect(kids.some((kid) => kid.role === "AXTextArea" && kid.editable)).toBe(true);
+      expect(tree.reading.text_units).toBe(2500);
+    }
+  });
+
+  it("declares the badge-only reason helper in probe.rs", () => {
+    expect(probe).toContain("fn reason_for");
+    expect(probe).toContain("reason=word-bounds-missing");
+    expect(probe).toContain("attribute=AXBoundsForRange");
+    expect(probe).toContain("mode=badge-only");
+  });
   it("ships synthetic Electron fixtures with an explicit assumed-shape basis", () => {
     for (const name of ["electron_delayed_textarea.json", "electron_delayed_group.json"]) {
       const tree = fixture(name);

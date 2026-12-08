@@ -1676,6 +1676,8 @@ html:has(body.dictation-island) {
   top: calc(100% + 4px);
   left: 0;
   width: max(100%, 280px);
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
   max-height: 240px;
   overflow-y: auto;
   padding: 4px;
@@ -1687,6 +1689,7 @@ html:has(body.dictation-island) {
 
 .settings .ai-page button.fallback-option {
   width: 100%;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1701,6 +1704,18 @@ html:has(body.dictation-island) {
   text-align: left;
 }
 
+.settings .fallback-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings .fallback-option > .rec {
+  flex: none;
+}
+
 .settings .ai-page button.fallback-option:hover,
 .settings .ai-page button.fallback-option[aria-selected="true"] {
   background: color-mix(in srgb, var(--accent-soft) 55%, var(--card));
@@ -1713,6 +1728,12 @@ html:has(body.dictation-island) {
   gap: 8px;
   color: var(--ink-muted);
   font-size: 13px;
+}
+
+.settings .backup-empty:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 6px;
 }
 
 .settings .backup label {

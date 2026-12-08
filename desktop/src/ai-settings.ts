@@ -7,6 +7,8 @@ import {
   type AddKeyState,
 } from "./ai-view";
 import { errorMessage, invoke, listen } from "./bridge";
+import { focusFallbackField } from "./fallback-field";
+import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
 import type { AiSettingsView, AiTask, AiUsageView } from "../../src/shared/ai-settings";
 
 type Page = "general" | "shortcuts" | "blocklist" | "models" | "providers" | "usage";
@@ -26,6 +28,7 @@ const notes: Record<string, string> = {};
 let modelNote: string | null = null;
 let fallbackOpen = false;
 let focusFallback = false;
+let settingsLoadRevision = 0;
 let dialog: { kind: "add"; state: AddKeyState } | { kind: "more"; group: "Dictation" | "Text" } | { kind: "more-all" } | null = null;
 let loadError: string | null = null;
 
@@ -95,13 +98,21 @@ function show(next: Page) {
 }
 
 async function refresh() {
+  const revision = ++settingsLoadRevision;
+  let nextView: AiSettingsView | null = null;
   try {
-    view = await aiApi.load();
-    loadError = null;
+    nextView = await aiApi.load();
   } catch {
+    if (revision !== settingsLoadRevision) return;
     loadError = LOAD_FAILED;
   }
+  if (revision !== settingsLoadRevision) return;
+  if (nextView) {
+    view = nextView;
+    loadError = null;
+  }
   render();
+  if (focusFallback) focusFallback = false;
 }
 
 async function refreshUsage() {
@@ -135,13 +146,7 @@ function render() {
     }
   }
   root.innerHTML = html;
-  if (focusFallback) {
-    const field = root.querySelector<HTMLElement>("#ai-fallback-field");
-    if (field) {
-      (field.querySelector<HTMLElement>("#ai-fallback") ?? field).focus();
-      focusFallback = false;
-    }
-  }
+  if (focusFallback) focusFallbackField(root);
   const first = root.querySelector<HTMLElement>(dialog?.kind === "add" ? "#ai-name, #ai-key" : ".scrim button");
   if (dialog) first?.focus();
 }
@@ -331,8 +336,9 @@ void startStep();
 // opens this window on that page. Asked once at start for a link that came
 // before the window had loaded, and heard for the ones that come later.
 function openLinkedPage(name: string | null) {
-  if (name === "models-writing-fallback") {
-    task = "writing";
+  const fallbackTask = fallbackTaskFromSettingsPage(name);
+  if (fallbackTask) {
+    task = fallbackTask;
     fallbackOpen = true;
     focusFallback = true;
     name = "models";

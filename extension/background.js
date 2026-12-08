@@ -13,6 +13,7 @@ import { createApi, isLoopbackOrigin } from "./lib/api.mjs";
 import {
   discoverLocalEngine,
   MAC_APP_PROVIDERS_URL,
+  MAC_APP_WRITING_FALLBACK_URL,
   macAppResponding,
   resolveSettingsTarget,
   waitForMacApp,
@@ -173,11 +174,12 @@ async function closeLaunchTab(tab) {
   }
 }
 
-async function openSettings() {
+async function openSettings(target = "settings") {
+  const appUrl = target === "fallback" ? MAC_APP_WRITING_FALLBACK_URL : MAC_APP_PROVIDERS_URL;
   const appWasRunning = await macAppResponding();
   let handoffTab;
   try {
-    handoffTab = await ext.tabs.create({ url: MAC_APP_PROVIDERS_URL });
+    handoffTab = await ext.tabs.create({ url: appUrl });
   } catch {
     // The browser could not open the app link; the extension page still works.
     await showOptions();
@@ -307,6 +309,7 @@ async function respond(message, sender) {
   if (message?.type === "open" && sender?.id === ext.runtime.id) {
     if (message.target === "options") await showOptions();
     else if (message.target === "settings") await openSettings();
+    else if (message.target === "fallback") await openSettings("fallback");
     else if (message.target === "app") await openApp("/");
     else if (message.target === "sign-in") await openApp("/onboarding");
     else if (message.target === "words") await openApp("/words");

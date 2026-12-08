@@ -11,6 +11,7 @@ export type CardViewModel = {
   token: number;
   /** While the AI provider pauses checks: when they resume (ms since epoch). */
   providerPauseUntil?: number | null;
+  providerPauseTask?: unknown;
 };
 
 export type Send = (command: string, args?: Record<string, unknown>) => unknown;
@@ -31,8 +32,8 @@ export function renderMacCard(host: Element, view: CardViewModel, send: Send): v
       void send("card_see_more", { token: view.token });
     },
   });
-  const notice = renderProviderPauseNotice(view.providerPauseUntil, () => {
-    void send("open_settings_page", { page: "providers" });
-  });
+  const notice = renderProviderPauseNotice(view.providerPauseUntil, (page) => {
+    void send("open_settings_page", { page });
+  }, view.providerPauseTask);
   if (notice) host.prepend(notice);
 }
