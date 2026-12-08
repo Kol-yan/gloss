@@ -75,7 +75,14 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
 
   const dictateSpeech: Dictate = useCallback(async (audio, signal): Promise<DictationOutcome> => {
     const result = await dictate(audio, signal);
-    if (result.ok) return { ok: true, text: result.data.text };
+    if (result.ok) {
+      setProviderPause(null);
+      return { ok: true, text: result.data.text };
+    }
+    if (result.code === "rate_limited" && result.retryAt !== undefined
+      && result.task !== undefined && result.fallbackConfigured !== undefined) {
+      setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
+    }
     if (isUnauthorized(result)) void getMe();
     if (isQuota(result)) return { ok: false, reason: "quota" };
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
