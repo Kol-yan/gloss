@@ -424,11 +424,20 @@ pub fn suggestion_window_focused(app: &AppHandle) -> bool {
     })
 }
 
+/// Emits the one `window-hide` line for a hide that actually had a visible
+/// window: a hide of an already hidden window writes nothing. Extracted so
+/// a headless test can drive the same production emitter all three hide
+/// callers use and read the real records from its logger.
+pub(crate) fn log_window_hide(visible: bool, surface: &str, reason: &str) {
+    if !visible {
+        return;
+    }
+    log::info!("[gloss] window-hide surface={surface} reason={reason}");
+}
+
 pub fn hide_panel<R: Runtime>(app: &AppHandle<R>, reason: &'static str) {
     if let Some(window) = app.get_webview_window(PANEL) {
-        if window.is_visible().unwrap_or(false) {
-            log::info!("[gloss] window-hide surface=panel reason={reason}");
-        }
+        log_window_hide(window.is_visible().unwrap_or(false), "panel", reason);
         let _ = window.hide();
     }
 }
@@ -444,9 +453,7 @@ pub fn hide_badge(app: &AppHandle) {
 /// `hide_badge` wrapper above.
 pub fn hide_badge_with(app: &AppHandle, reason: &'static str) {
     if let Some(window) = app.get_webview_window(BADGE) {
-        if window.is_visible().unwrap_or(false) {
-            log::info!("[gloss] window-hide surface=badge reason={reason}");
-        }
+        log_window_hide(window.is_visible().unwrap_or(false), "badge", reason);
         let _ = window.hide();
     }
 }
@@ -610,9 +617,7 @@ pub fn show_compact(
 
 pub fn hide_card(app: &AppHandle, reason: &'static str) {
     if let Some(window) = app.get_webview_window(CARD) {
-        if window.is_visible().unwrap_or(false) {
-            log::info!("[gloss] window-hide surface=card reason={reason}");
-        }
+        log_window_hide(window.is_visible().unwrap_or(false), "card", reason);
         let _ = window.hide();
     }
 }

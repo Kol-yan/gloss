@@ -97,6 +97,88 @@ impl Event {
 }
 
 static SENDER: Mutex<Option<Sender<Event>>> = Mutex::new(None);
+
+/// A real `log::Log` sink for the four log assertions. The lib tests already
+/// install one process-global logger (`api.rs`), so these tests run their
+/// body in a child invocation of the same test binary that selects only the
+/// one test: the child can install this sink safely, and parallel tests in
+/// the parent process never see it.
+#[cfg(test)]
+mod log_capture {
+    use std::sync::{Mutex, Once};
+
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static INSTALL: Once = Once::new();
+
+    struct Capture;
+
+    impl log::Log for Capture {
+        fn enabled(&self, _metadata: &log::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            LINES.lock().unwrap().push(record.args().to_string());
+        }
+
+        fn flush(&self) {}
+    }
+
+    static CAPTURE: Capture = Capture;
+
+    /// Installs the sink in the isolated child process.
+    pub(super) fn install() {
+        INSTALL.call_once(|| {
+            log::set_logger(&CAPTURE).expect("isolated test logger");
+            log::set_max_level(log::LevelFilter::Info);
+        });
+    }
+
+    pub(super) fn clear() {
+        LINES.lock().unwrap().clear();
+    }
+
+    /// Records delivered to this sink whose text starts with `prefix`.
+    pub(super) fn matching(prefix: &str) -> Vec<String> {
+        LINES
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.starts_with(prefix))
+            .cloned()
+            .collect()
+    }
+}
+
+/// Set in the child invocation so the same test name runs the body there.
+#[cfg(test)]
+const LOG_CAPTURE_CHILD: &str = "GLOSS_LOG_CAPTURE_CHILD";
+
+/// Runs `test` in a fresh invocation of this test binary and returns `false`
+/// in the parent. In the child it installs the capture sink and returns
+/// `true`. The isolation gives each test its own process-global logger
+/// without racing the logger another test owns.
+#[cfg(test)]
+fn enter_log_capture(test: &str) -> bool {
+    if std::env::var_os(LOG_CAPTURE_CHILD).is_some() {
+        log_capture::install();
+        return true;
+    }
+    let exe = std::env::current_exe().expect("test executable path");
+    let output = std::process::Command::new(exe)
+        .args(["--exact", "--nocapture", "--test-threads=1", test])
+        .env(LOG_CAPTURE_CHILD, "1")
+        .output()
+        .expect("start isolated log-capture test");
+    assert!(
+        output.status.success(),
+        "isolated log-capture run of {test} failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 /// Whether the compact window is currently open. The reader mirror lives in
 /// `Reader::compact_open`; this atomic lets `check::on_blur` return early
 /// while the compact is active (a stale panel session must not dismiss it).
@@ -3130,7 +3212,14 @@ impl Reader {
     }
 
     fn clear_current_field(&mut self, reason: CompactHideReason) {
-        log::info!("[gloss] overlay-clear reason={}", reason.as_str());
+        // The clearing below is unconditional: a lock screen, a secure
+        // prompt or a switched-off app always drops text, answers and
+        // in-flight requests. Only the log line is gated: with nothing
+        // drawn or open there is nothing to report, so a locked screen
+        // ticking every few hundred milliseconds stays silent.
+        if self.has_drawn_state() {
+            log::info!("[gloss] overlay-clear reason={}", reason.as_str());
+        }
         { let fx = self.hover.escaped(); self.apply_hover_with_reason(&fx, reason.as_str()); }
         self.close_card_state(reason);
         // No field, no model wait: an expired pause with no text to check
@@ -5658,6 +5747,110 @@ mod reader_key_window_tests {
         assert!(lock(&MODEL).cache.get(&text).is_some());
         assert_eq!(lock(&MODEL).generation(), generation);
         assert!(fix.reader.test_focus_queue.is_empty(), "no focus text read per interaction");
+    }
+
+    /// A locked screen ticking over many timer turns writes at most one
+    /// clear line: the first privacy clear drops everything drawn, and every
+    /// later clear with nothing on screen stays silent while still clearing.
+    #[test]
+    fn locked_screen_ticks_log_at_most_one_clear_line() {
+        const NAME: &str = "auto_check::runtime::reader_key_window_tests::locked_screen_ticks_log_at_most_one_clear_line";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        let mut fix = Fixture::open_compact_session();
+        log_capture::clear();
+        for _ in 0..10 {
+            fix.reader.security_clear();
+        }
+        let lines = log_capture::matching("[gloss] overlay-clear");
+        assert_eq!(
+            lines,
+            vec!["[gloss] overlay-clear reason=privacy".to_owned()],
+            "ten lock-screen ticks write one exact privacy line: {lines:?}"
+        );
+        assert!(fix.reader.field.is_none(), "the clearing still drops the field");
+        assert!(!fix.reader.compact_open, "the clearing still drops the compact");
+    }
+
+    /// With nothing drawn at all a privacy clear writes no line, but still
+    /// runs the clearing: a late answer after it finds no session to land in.
+    #[test]
+    fn privacy_clear_with_nothing_drawn_writes_no_line() {
+        const NAME: &str = "auto_check::runtime::reader_key_window_tests::privacy_clear_with_nothing_drawn_writes_no_line";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        let mut fix = Fixture::session(false);
+        fix.reader.clear_current_field(CompactHideReason::Privacy);
+        log_capture::clear();
+        let generation = lock(&MODEL).generation();
+        fix.reader.security_clear();
+        let lines = log_capture::matching("[gloss] overlay-clear");
+        assert!(lines.is_empty(), "no line when nothing was drawn: {lines:?}");
+        assert_ne!(lock(&MODEL).generation(), generation, "in-flight requests are still fenced");
+        assert!(fix.reader.field.is_none());
+    }
+
+    /// A real clear of a drawn badge still writes its one line with the
+    /// reason code, as wave 67 requires.
+    #[test]
+    fn real_clear_of_a_drawn_badge_logs_one_line_with_its_reason() {
+        const NAME: &str = "auto_check::runtime::reader_key_window_tests::real_clear_of_a_drawn_badge_logs_one_line_with_its_reason";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        let mut fix = Fixture::session(false);
+        fix.reader.field = None;
+        fix.reader.compact_open = false;
+        fix.reader.overlay_shown = false;
+        fix.reader.hover = Hover::default();
+        fix.reader.cards = CardView::default();
+        *lock(&BADGE_FRAME) = None;
+        log_capture::clear();
+        fix.reader.clear_current_field(CompactHideReason::Privacy);
+        fix.reader.show_unavailable(Some(sentence_frame()));
+        assert!(lock(&BADGE_FRAME).is_some(), "the fixture draws a badge");
+        fix.reader.clear_current_field(CompactHideReason::FocusLost);
+        let lines = log_capture::matching("[gloss] overlay-clear");
+        assert_eq!(
+            lines,
+            vec!["[gloss] overlay-clear reason=focus-lost".to_owned()],
+            "one line with the reason code: {lines:?}"
+        );
+        assert!(fix.reader.field.is_none(), "the field is still dropped");
+        assert!(lock(&BADGE_FRAME).is_none(), "the badge is still dropped");
+    }
+
+    /// A hide of an already hidden window writes nothing, while a visible
+    /// hide writes exactly one line with its surface and reason. The test
+    /// drives `log_window_hide`, the production emitter all three hide
+    /// callers use, and reads the real records the logger receives.
+    #[test]
+    fn hidden_window_hide_writes_no_line() {
+        const NAME: &str = "auto_check::runtime::reader_key_window_tests::hidden_window_hide_writes_no_line";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        log_capture::clear();
+        for surface in ["panel", "badge", "card"] {
+            crate::windows::log_window_hide(false, surface, "privacy");
+        }
+        let hidden = log_capture::matching("[gloss] window-hide");
+        assert!(hidden.is_empty(), "an already hidden window writes nothing: {hidden:?}");
+        for surface in ["panel", "badge", "card"] {
+            crate::windows::log_window_hide(true, surface, "privacy");
+        }
+        let visible = log_capture::matching("[gloss] window-hide");
+        assert_eq!(
+            visible,
+            vec![
+                "[gloss] window-hide surface=panel reason=privacy".to_owned(),
+                "[gloss] window-hide surface=badge reason=privacy".to_owned(),
+                "[gloss] window-hide surface=card reason=privacy".to_owned(),
+            ],
+            "each visible hide writes one exact line: {visible:?}"
+        );
     }
 
     /// With nothing drawn the recheck disarms: a hidden badge does not keep
