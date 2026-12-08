@@ -209,8 +209,21 @@ static FRONT_PLACE: Mutex<Option<(String, String)>> = Mutex::new(None);
 /// True while the learner drags the badge: the press protection holds for
 /// the whole drag and the hover card stays closed.
 static BADGE_DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A completed drag or open suggestions session is waiting for a confirmed
+/// click back into its source app.
+static BADGE_RETURN_ARMED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// A confirmed source click after a badge interaction can produce one or
+/// more transient empty focus reads while the caret returns.
+static BADGE_FOCUS_RETURN_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// Probe results, per app and version, for this run of gloss.
 static LEVELS: LazyLock<Mutex<LevelStore>> = LazyLock::new(|| Mutex::new(LevelStore::default()));
+/// Field tokens whose parameterized attribute names have been logged after a
+/// level-B probe. The names-only diagnostic is useful once per field, not on
+/// every subsequent reader wake.
+static PARAMETERIZED_ATTRIBUTE_FIELDS: LazyLock<Mutex<HashSet<u64>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 /// When changed sentences last went to the model, per field; fed on every
 /// keystroke, read after each local check answered.
 static MODEL: LazyLock<Mutex<ModelSchedule>> = LazyLock::new(|| Mutex::new(ModelSchedule::default()));
@@ -1661,6 +1674,24 @@ impl Reader {
         }).unwrap_or(false)
     }
 
+    /// Whether a source-side empty focus is the transient read after a badge
+    /// interaction. This is deliberately narrower than the general session
+    /// preservation path: it never keeps a known unreadable target, an
+    /// unverified source, or a different frontmost app.
+    fn preserve_badge_return_focus(&self) -> bool {
+        if !BADGE_FOCUS_RETURN_PENDING.load(std::sync::atomic::Ordering::SeqCst)
+            || self.field.is_none()
+            || self.source_check() != Some(true)
+            || self.non_suggestion_focused()
+        {
+            return false;
+        }
+        self.with_state(|state| {
+            let Some(frontmost) = state.platform.focused_app() else { return false };
+            state.platform.is_own_app(frontmost) || self.field_pid == Some(frontmost.pid)
+        }).unwrap_or(false)
+    }
+
     fn take_focus(&mut self, focus: Focus, app_name: &str) {
         match focus {
             Focus::Field(field) => self.take_field(field, app_name),
@@ -1680,10 +1711,9 @@ impl Reader {
     /// field, panel and card untouched.
     fn take_missing_focus(&mut self, app_name: &str, unreadable: Option<(Option<Rect>, bool)>) {
         if !self.fresh_writing_allowed(app_name) {
-            // Unreadable covers secure prompt surfaces as well as non-text
-            // controls; `read_focus` also returns Nothing for a password
-            // field (`platform/macos.rs`: secure fields are never read).
-            // Either is a hard boundary while the gate denies it: the
+            // Unreadable covers a known non-text target or a refused field
+            // fallback; secure fields still return Nothing and are never
+            // read. A denied surface is a hard boundary: the
             // security clear also drops the observed app, the front record
             // and every pending check.
             self.security_clear();
@@ -1697,7 +1727,9 @@ impl Reader {
         if self.validated_badge_press(Instant::now()) {
             return;
         }
-        if self.preserve_missing_focus() {
+        if self.preserve_missing_focus()
+            || (unreadable.is_none() && self.preserve_badge_return_focus())
+        {
             return;
         }
         // The fresh metadata gate allowed this ordinary focus loss. Detach
@@ -1887,6 +1919,8 @@ impl Reader {
         let Some(app) = self.app() else { return };
         let Some(state) = app.try_state::<AppState>() else { return };
         let now = Instant::now();
+        BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+        BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
         let same_field = self.field.as_ref().is_some_and(|current| current.token == field.token);
         let previous = with_watcher(|watcher| {
             watcher.field.as_ref().filter(|current| current.token == field.token).map(|current| current.value.clone())
@@ -2366,6 +2400,11 @@ impl Reader {
             && origin_pid == self.field_pid
             && self.field_pid == current_pid;
         if confirmed_source_input {
+            let drag_return_armed = BADGE_RETURN_ARMED.swap(false, std::sync::atomic::Ordering::SeqCst);
+            let returning_after_badge = self.compact_open || drag_return_armed;
+            if returning_after_badge {
+                BADGE_FOCUS_RETURN_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             if self.badge_press_at.is_some_and(|pending_at| pending_at <= at) {
                 self.badge_press_at = None;
             }
@@ -2791,6 +2830,8 @@ impl Reader {
         );
         self.compact_open = true;
         COMPACT_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        BADGE_RETURN_ARMED.store(true, std::sync::atomic::Ordering::SeqCst);
+        BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
         // The press stays pending through the post-open focus reads: the
         // source posts FocusChanged with an empty focus after our own click,
         // and that late notice must still recognise the click provenance.
@@ -3066,6 +3107,8 @@ impl Reader {
         // source recheck disarms instead of polling for a badge nobody sees.
         if fixes.is_none() {
             *lock(&BADGE_FRAME) = None;
+            BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+            BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
         }
         let Some(app) = self.app() else { return };
         match fixes {
@@ -3346,6 +3389,8 @@ impl Reader {
         crate::writing::clear_observations();
         self.field = None;
         self.badge_press_at = None;
+        BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+        BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
         self.field_pid = None;
         self.source_window = None;
         self.source_watch_at = None;
@@ -3498,8 +3543,25 @@ fn probe_focus(focus: &Focus, read_time: Duration) -> (Verdict, Vec<(&'static st
     };
     if let Some(code) = probe::reason_for(&reading) {
         log::info!("[gloss] probe-reading {code}");
+        if let Focus::Field(field) = focus {
+            let already_reported = lock(&PARAMETERIZED_ATTRIBUTE_FIELDS).contains(&field.token);
+            if !already_reported
+                && let Some(names) = geometry::parameterized_attribute_names(field)
+            {
+                log_parameterized_attribute_names_once(field.token, &names);
+            }
+        }
     }
     (probe::judge(&reading), timings)
+}
+
+/// Emits the diagnostic once per retained field token. `names` is the only
+/// content this log path accepts; the formatter applies the AX-name allowlist.
+fn log_parameterized_attribute_names_once(token: u64, names: &[String]) {
+    let claimed = probe::should_log_parameterized_names_once(&mut lock(&PARAMETERIZED_ATTRIBUTE_FIELDS), token);
+    if claimed {
+        log::info!("{}", probe::parameterized_attribute_names_line(names));
+    }
 }
 
 /// The marks of a local check, moved from the normalized text the checker
@@ -3727,7 +3789,13 @@ pub fn front_place_key() -> Option<(String, String)> {
 
 /// The badge drag started or ended (see `windows::begin_badge_drag`).
 pub fn badge_drag_changed(running: bool) {
-    BADGE_DRAGGING.store(running, std::sync::atomic::Ordering::SeqCst);
+    let was_running = BADGE_DRAGGING.swap(running, std::sync::atomic::Ordering::SeqCst);
+    if running {
+        BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+        BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+    } else if was_running {
+        BADGE_RETURN_ARMED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 fn badge_dragging() -> bool {
@@ -4889,6 +4957,9 @@ mod reader_key_window_tests {
             *lock(&WATCHER) = None;
             *lock(&MODEL) = ModelSchedule::default();
             COMPACT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+            BADGE_DRAGGING.store(false, std::sync::atomic::Ordering::SeqCst);
+            BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+            BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
             *lock(&LAST_FIELD) = None;
             *lock(&BADGE_FRAME) = None;
             *lock(&LEVELS) = LevelStore::default();
@@ -5020,6 +5091,9 @@ mod reader_key_window_tests {
             *lock(&WATCHER) = None;
             *lock(&MODEL) = ModelSchedule::default();
             COMPACT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+            BADGE_DRAGGING.store(false, std::sync::atomic::Ordering::SeqCst);
+            BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+            BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
             *lock(&LAST_FIELD) = None;
             *lock(&BADGE_FRAME) = None;
             *lock(&LEVELS) = LevelStore::default();
@@ -5782,6 +5856,104 @@ mod reader_key_window_tests {
         assert!(fix.reader.badge_press_at.is_none(), "the switch consumes the pending press");
     }
 
+    /// Replays the recorded long drag, confirmed source click and transient
+    /// empty focus. The saved field, count and underlines survive that return
+    /// without a text edit, while a known unreadable focus and another app
+    /// remain clearing boundaries.
+    #[test]
+    fn completed_drag_return_keeps_badge_count_and_underlines() {
+        const FIXTURE: &str = include_str!("../../../../tests/fixtures/desktop-badge-focus/replay-events.json");
+        let replay: serde_json::Value = serde_json::from_str(FIXTURE).expect("focus replay fixture parses");
+        let drag = &replay["dragReturn"];
+        let source_pid = drag["sourcePid"].as_i64().expect("source pid") as i32;
+        let field_token = drag["fieldToken"].as_u64().expect("field token");
+        let badge_count = drag["badgeCount"].as_u64().expect("badge count") as usize;
+        let start = Instant::now();
+        let mut fix = Fixture::session(false);
+        for effect in fix.reader.cards.closed() {
+            let _ = effect;
+        }
+        fix.reader.test_own_key = Some(false);
+        fix.reader.test_badge_fixes = Some(badge_count);
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.lines.drawn(3, start);
+        fix.reader.badge_press_at = Some(start);
+
+        for event in drag["events"].as_array().expect("drag events") {
+            let event_at = start + Duration::from_millis(event["atMs"].as_u64().expect("event time"));
+            match event["type"].as_str().expect("event type") {
+                "badgeDragStarted" => badge_drag_changed(true),
+                "badgeDragEnded" => badge_drag_changed(false),
+                "sourcePressed" => {
+                    let origin = event["originPid"].as_i64().expect("press origin") as i32;
+                    fix.reader.source_pressed(Some(origin), event_at);
+                }
+                "focusNothing" => fix.reader.take_missing_focus("Dia", None),
+                other => panic!("unknown drag replay event: {other}"),
+            }
+        }
+
+        assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(field_token));
+        assert_eq!(fix.reader.test_badge_fixes, Some(badge_count));
+        assert!(lock(&BADGE_FRAME).is_some(), "the badge stays on the same field");
+        assert!(fix.reader.lines.has_marks() && fix.reader.lines.shown(), "the underlines remain visible");
+        assert!(fix.reader.overlay_shown, "the overlay is not taken down during return");
+        assert_eq!(fix.reader.overlay_log, ["show"], "the return does not blink the overlay");
+
+        // A known unreadable target is not the transient Nothing read.
+        fix.reader.take_missing_focus("Dia", Some((None, true)));
+        assert!(fix.reader.field.is_none(), "a known unreadable target clears the field");
+        assert!(lock(&BADGE_FRAME).is_none(), "a known unreadable target clears the badge");
+        assert!(!fix.reader.lines.has_marks() && !fix.reader.lines.shown());
+    }
+
+    /// A click return after the compact has opened closes the suggestions but
+    /// keeps same-field underlines until a real app switch clears the session.
+    #[test]
+    fn badge_click_return_keeps_underlines_until_a_real_switch() {
+        const FIXTURE: &str = include_str!("../../../../tests/fixtures/desktop-badge-focus/replay-events.json");
+        let replay: serde_json::Value = serde_json::from_str(FIXTURE).expect("focus replay fixture parses");
+        let click = &replay["badgeClickReturn"];
+        let source_pid = click["sourcePid"].as_i64().expect("source pid") as i32;
+        let other_pid = click["otherPid"].as_i64().expect("other pid") as i32;
+        let badge_count = click["badgeCount"].as_u64().expect("badge count") as usize;
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(false);
+        fix.reader.test_badge_fixes = Some(badge_count);
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.lines.drawn(click["linesDrawn"].as_u64().expect("line count") as usize, Instant::now());
+
+        // The caret click is confirmed in the same source app. It closes the
+        // compact; its following empty focus is the transient return read.
+        fix.reader.source_pressed(Some(source_pid), Instant::now());
+        assert!(!fix.reader.compact_open, "returning to the text closes suggestions");
+        fix.reader.take_missing_focus("Dia", None);
+        assert!(fix.reader.lines.has_marks() && fix.reader.lines.shown(), "closing suggestions keeps underlines");
+        assert!(fix.reader.overlay_shown, "the visible overlay survives the return");
+        assert_eq!(fix.reader.overlay_log, ["show"], "no overlay hide was logged");
+        assert_eq!(fix.reader.test_badge_fixes, Some(badge_count));
+        assert!(lock(&BADGE_FRAME).is_some());
+
+        // Returning to a readable caret can remeasure immediately, while a
+        // real field change still hides the old marks.
+        assert_eq!(fix.reader.lines.back(), vec![LineAction::Measure]);
+        assert_eq!(fix.reader.lines.focused(), vec![LineAction::Hide]);
+        assert!(!fix.reader.lines.has_marks() && !fix.reader.lines.shown());
+
+        *fix.stub.front.lock().unwrap() = Some(other_pid);
+        fix.reader.take_missing_focus("Other", None);
+        assert!(fix.reader.field.is_none(), "another app clears the retained field");
+        assert!(lock(&BADGE_FRAME).is_none(), "another app clears the badge");
+        assert!(fix.reader.test_badge_fixes.is_none(), "another app clears the badge count");
+        assert!(!fix.reader.overlay_shown, "another app hides the overlay");
+    }
+
     /// Compact already open, source still front, no key window: a captured
     /// badge press (or a new local card/panel press, same seam) preceding
     /// the source FocusChanged keeps the field, the badge frame and the
@@ -6155,6 +6327,32 @@ mod reader_key_window_tests {
         );
         assert!(fix.reader.field.is_none(), "the field is still dropped");
         assert!(lock(&BADGE_FRAME).is_none(), "the badge is still dropped");
+    }
+
+    /// The level-B diagnostic is a real logger record, contains only sorted
+    /// AX names, and is emitted once for the same field token.
+    #[test]
+    fn parameterized_attribute_diagnostic_logs_names_only_once() {
+        const NAME: &str = "auto_check::runtime::reader_key_window_tests::parameterized_attribute_diagnostic_logs_names_only_once";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        let token = u64::MAX;
+        lock(&PARAMETERIZED_ATTRIBUTE_FIELDS).remove(&token);
+        log_capture::clear();
+        let names = vec![
+            "AXTextMarkerForIndex".to_owned(),
+            "AXBoundsForTextMarkerRange".to_owned(),
+            "field text must not be logged".to_owned(),
+        ];
+        log_parameterized_attribute_names_once(token, &names);
+        log_parameterized_attribute_names_once(token, &names);
+        let lines = log_capture::matching("[gloss] probe-parameterized-attributes");
+        assert_eq!(
+            lines,
+            vec!["[gloss] probe-parameterized-attributes names=AXBoundsForTextMarkerRange,AXTextMarkerForIndex".to_owned()],
+            "one names-only record for the field: {lines:?}"
+        );
     }
 
     /// A hide of an already hidden window writes nothing, while a visible

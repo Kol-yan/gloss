@@ -1,0 +1,44 @@
+{
+  "contenteditable": {
+    "role": "AXGroup",
+    "editable": true,
+    "fieldStartDocumentIndex": 37,
+    "hasAXBoundsForRange": false,
+    "parameterizedAttributes": [
+      "AXTextMarkerForIndex",
+      "AXIndexForTextMarker",
+      "AXTextMarkerRangeForUnorderedTextMarkers",
+      "AXBoundsForTextMarkerRange"
+    ]
+  },
+  "withoutMarkers": {
+    "role": "AXGroup",
+    "editable": true,
+    "hasAXBoundsForRange": false,
+    "parameterizedAttributes": []
+  },
+  "cases": [
+    {
+      "name": "short_ascii",
+      "text": "correct this sentence",
+      "start": 0,
+      "length": 7,
+      "rect": { "x": 110.0, "y": 220.0, "width": 52.0, "height": 18.0 }
+    },
+    {
+      "name": "long_2500",
+      "pattern": "word text ",
+      "repeat": 250,
+      "start": 2490,
+      "length": 4,
+      "rect": { "x": 245.0, "y": 240.0, "width": 34.0, "height": 18.0 }
+    },
+    {
+      "name": "cyrillic_with_surrogate_pair",
+      "text": "\u041f\u0440\u0438\u0432\u0435\u0442 \ud83c\udf0d \u043c\u0438\u0440",
+      "start": 10,
+      "length": 3,
+      "rect": { "x": 160.0, "y": 260.0, "width": 26.0, "height": 18.0 }
+    }
+  ]
+}

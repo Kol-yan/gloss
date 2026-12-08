@@ -26,11 +26,20 @@ const RUNTIME_RS = join(
   "../desktop/src-tauri/src/auto_check/runtime.rs",
 );
 
+const LINES_RS = join(
+  __dirname,
+  "../desktop/src-tauri/src/auto_check/lines.rs",
+);
+
+const MACOS_RS = join(__dirname, "../desktop/src-tauri/src/platform/macos.rs");
+
 const EXTRACTED_METHODS = [
   "badge_press_pending",
   "validated_badge_press",
   "preserve_missing_focus",
+  "preserve_badge_return_focus",
   "take_missing_focus",
+  "source_pressed",
 ] as const;
 
 it("captures real source input before the compact has opened", () => {
@@ -61,6 +70,67 @@ function extractMethod(source: string, name: string): string {
   return source.slice(start, close + "\n    }".length);
 }
 
+function extractPublicMethod(source: string, name: string): string {
+  const start = source.indexOf(`    pub fn ${name}<`);
+  if (start < 0) {
+    throw new Error(`production focus method not found: ${name}`);
+  }
+  const open = source.indexOf("{", start);
+  const close = source.indexOf("\n    }", open);
+  if (open < 0 || close < 0) {
+    throw new Error(`production focus method has no conventional body: ${name}`);
+  }
+  return source.slice(start, close + "\n    }".length);
+}
+
+/// Extracts the production AX target decision and its saved-selection gate.
+/// Before target classification existed, the legacy bodies below returned
+/// `Focus::Nothing` for both an absent element and a refused target.
+function extractTargetReader(): string {
+  const source = readFileSync(MACOS_RS, "utf8");
+  const targetMarker = "    pub fn read_focus_from_checked_with_target<";
+  if (source.indexOf(targetMarker) < 0) {
+    return `fn read_focus_from_checked_with_target<T: Clone, R>(
+    meta: &NodeMeta,
+    root: T,
+    nothing: R,
+    _focused_without_field: impl FnOnce() -> R,
+    mut read: impl FnMut(T) -> R,
+    mut fallback: impl FnMut(T) -> Option<T>,
+    is_unreadable: impl Fn(&R) -> bool,
+) -> R {
+    if node_is_secure(meta) || is_control_role(&meta.role) { return nothing; }
+    if !root_is_self(meta) { return match fallback(root) { Some(target) => read(target), None => nothing }; }
+    if is_plain_text_role(&meta.role) {
+        let verdict = read(root.clone());
+        if is_unreadable(&verdict) { return match fallback(root) { Some(target) => read(target), None => nothing }; }
+        return verdict;
+    }
+    read(root)
+}
+
+fn read_selected_focus<T: Clone, R>(
+    selected: Option<T>,
+    secure: impl FnOnce(&T) -> bool,
+    owned: impl FnOnce(&T) -> bool,
+    nothing: R,
+    focused_without_field: impl FnOnce() -> R,
+    meta: impl FnOnce(&T) -> NodeMeta,
+    read: impl FnMut(T) -> R,
+    fallback: impl FnMut(T) -> Option<T>,
+    is_unreadable: impl Fn(&R) -> bool,
+) -> R {
+    let Some(selected) = selected else { return nothing };
+    if secure(&selected) || owned(&selected) { return nothing; }
+    read_focus_from_checked_with_target(&meta(&selected), selected, nothing, focused_without_field, read, fallback, is_unreadable)
+}`;
+  }
+  return [
+    extractPublicMethod(source, "read_focus_from_checked_with_target"),
+    extractPublicMethod(source, "read_selected_focus"),
+  ].join("\n\n");
+}
+
 function extractConst(source: string): string {
   const match = source.match(/const BADGE_PRESS_WINDOW: Duration = ([^;]+);/);
   if (!match) {
@@ -69,44 +139,64 @@ function extractConst(source: string): string {
   return `const BADGE_PRESS_WINDOW: Duration = ${match[1]};`;
 }
 
-/// Extracts the badge drag flag verbatim: its static and the two free
-/// functions that set and read it.
+/// Extracts the badge drag decisions verbatim: the flag static and every free
+/// function that sets or reads it near `badge_dragging`. Helpers added for a
+/// completed drag belong in that block.
 function extractDragFlag(source: string): string {
   const flag = source.match(/static BADGE_DRAGGING: [^\n]+;/);
-  if (!flag) {
-    throw new Error("BADGE_DRAGGING static not found");
+  const returnFlags = ["BADGE_RETURN_ARMED", "BADGE_FOCUS_RETURN_PENDING"].map((name) => {
+    const found = source.match(new RegExp(`static ${name}:[\\s\\S]*?;`));
+    return found?.[0] ?? `static ${name}: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);`;
+  });
+  const start = source.indexOf("/// The badge drag started");
+  const dragging = source.indexOf("fn badge_dragging(", start);
+  const end = source.indexOf("\n}", dragging);
+  if (!flag || start < 0 || dragging < 0 || end < 0) {
+    throw new Error("BADGE_DRAGGING block not found");
   }
-  const free = (marker: string) => {
-    const start = source.indexOf(marker);
-    const close = source.indexOf("\n}", start);
-    if (start < 0 || close < 0) {
-      throw new Error(`production function not found: ${marker}`);
-    }
-    return source.slice(start, close + "\n}".length);
-  };
-  return [flag[0], free("pub fn badge_drag_changed("), free("fn badge_dragging(")].join("\n\n");
+  return [flag[0], ...returnFlags, source.slice(start, end + 2)].join("\n\n");
 }
 
-function shellRuntime(): string {
+/// Extracts the whole `lines.rs` state machine verbatim (constants, the
+/// `LineAction` enum and the `Lines` impl). It has no platform dependencies,
+/// so the replay can drive underlines visibility without a stub copy.
+function extractLines(): string {
+  const source = readFileSync(LINES_RS, "utf8");
+  const start = source.indexOf("pub const MOVE_SETTLE");
+  const end = source.indexOf("#[cfg(test)]", start);
+  if (start < 0 || end < 0) {
+    throw new Error("lines.rs state machine not found");
+  }
+  return source.slice(start, end).trimEnd();
+}
+
+function shellRuntime(extraScenarios = ""): string {
   const source = readFileSync(RUNTIME_RS, "utf8");
-  const methods = EXTRACTED_METHODS.map((name) =>
-    extractMethod(source, name),
-  ).join("\n\n");
+  const methods = EXTRACTED_METHODS.map((name) => {
+    if (name === "preserve_badge_return_focus" && !source.includes("fn preserve_badge_return_focus(")) {
+      return "fn preserve_badge_return_focus(&self) -> bool { false }";
+    }
+    return extractMethod(source, name);
+  }).join("\n\n");
   const window = extractConst(source);
   const dragFlag = extractDragFlag(source);
-  return `// Generated replay shell: the four production decision methods below
-// are extracted verbatim from auto_check/runtime.rs at test time. Every
-// other item in this file is a stub (simplified fields, dummy lock,
-// scripted platform and scripted native press/window records); no policy
-// is reimplemented here. The badge and card windows are focusable:false
-// (the panel takes focus instead), so a suggestion-surface press is only
-// ever identified by its recorded native window number.
+  const targetReader = extractTargetReader();
+  return `// Generated replay shell: the production decision methods below are
+// extracted verbatim from auto_check/runtime.rs, and the underlines state
+// machine from auto_check/lines.rs, at test time. The focus target reader is
+// also extracted from platform/macos.rs. Every other item in this file is a
+// stub (simplified fields, dummy lock, scripted platform and native events).
+// The badge and card windows are focusable:false (the panel takes focus
+// instead), so a suggestion-surface press is only ever identified by its
+// recorded native window number.
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 ${window}
 
 ${dragFlag}
+
+${extractLines()}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Rect {
@@ -115,6 +205,30 @@ struct Rect {
     width: f64,
     height: f64,
 }
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Focus {
+    Nothing,
+    Unreadable { frame: Option<Rect>, text_role: bool },
+}
+
+pub struct NodeMeta {
+    role: String,
+    secure: bool,
+    root_self: bool,
+}
+
+#[allow(dead_code)]
+fn node_is_secure(meta: &NodeMeta) -> bool { meta.secure }
+#[allow(dead_code)]
+fn is_control_role(role: &str) -> bool { role == "AXButton" }
+#[allow(dead_code)]
+fn root_is_self(meta: &NodeMeta) -> bool { meta.root_self }
+#[allow(dead_code)]
+fn is_plain_text_role(role: &str) -> bool { role == "AXTextField" || role == "AXTextArea" }
+
+${targetReader}
 
 #[derive(Clone, Debug)]
 struct TextField {
@@ -130,6 +244,7 @@ enum Level {
 enum CompactHideReason {
     FocusLost,
     Privacy,
+    SourceClickedOrTyped,
 }
 
 impl CompactHideReason {
@@ -137,11 +252,15 @@ impl CompactHideReason {
         match self {
             CompactHideReason::FocusLost => "focus-lost",
             CompactHideReason::Privacy => "privacy",
+            CompactHideReason::SourceClickedOrTyped => "source-click-or-type",
         }
     }
 }
 
 static BADGE_FRAME: Mutex<Option<(f64, f64, f64, f64)>> = Mutex::new(None);
+// The visible fix count, cleared with the frame by the production
+// clear_current_field path (that path calls set_badge(None)).
+static BADGE_COUNT: Mutex<Option<usize>> = Mutex::new(None);
 
 fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     slot.lock().unwrap()
@@ -159,6 +278,41 @@ mod events {
 
     pub fn take_local_press() -> Option<(Instant, f64, f64, i64)> {
         SCRIPTED.lock().unwrap().take()
+    }
+
+    /// Stub for the native raw-record discard; the scripted record is not
+    /// used by the drag-return scenarios.
+    pub fn discard_local_press_through(_at: Instant) {
+        *SCRIPTED.lock().unwrap() = None;
+    }
+}
+
+/// Minimal compact policy surface for the extracted source_pressed method.
+/// The drag-return scenario keeps the compact closed, so the press policy is
+/// not reached; the real policy lives in auto_check/compact_policy.rs.
+mod compact_policy {
+    use super::CompactHideReason;
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub struct PressSnapshot {
+        pub compact_open: bool,
+        pub source_pid: Option<i32>,
+        pub observed_pid: Option<i32>,
+        pub origin_pid: Option<i32>,
+        pub current_pid: Option<i32>,
+        pub current_is_own: bool,
+    }
+
+    pub fn press_closes(snap: PressSnapshot) -> Option<CompactHideReason> {
+        if !snap.compact_open || snap.current_is_own {
+            return None;
+        }
+        let (Some(origin), Some(current)) = (snap.origin_pid, snap.current_pid) else { return None };
+        if origin == current && (snap.source_pid == Some(origin) || snap.observed_pid == Some(origin)) {
+            Some(CompactHideReason::SourceClickedOrTyped)
+        } else {
+            None
+        }
     }
 }
 
@@ -234,7 +388,9 @@ struct Reader {
     hover: HoverShell,
     cards: CardShell,
     badge_press_at: Option<Instant>,
+    compact_source_pid: Option<i32>,
     field_pid: Option<i32>,
+    observed: Option<i32>,
     own_key: bool,
     source_ok: Option<bool>,
     non_sugg: bool,
@@ -247,13 +403,16 @@ struct Reader {
 impl Reader {
     fn session(compact_open: bool) -> Self {
         *lock(&BADGE_FRAME) = Some((10.0, 10.0, 400.0, 40.0));
+        *lock(&BADGE_COUNT) = Some(3);
         Self {
             field: Some(TextField { token: 7 }),
             compact_open,
             hover: HoverShell { token: None },
             cards: CardShell { token: Some(3) },
             badge_press_at: None,
+            compact_source_pid: compact_open.then_some(100),
             field_pid: Some(100),
+            observed: Some(100),
             own_key: false,
             source_ok: Some(true),
             non_sugg: false,
@@ -283,8 +442,17 @@ impl Reader {
         self.non_sugg
     }
 
+    fn observed_pid(&self) -> Option<i32> {
+        self.observed
+    }
+
     fn fresh_writing_allowed(&self, _app_name: &str) -> bool {
         self.state.allowed
+    }
+
+    fn close_compact(&mut self, _reason: CompactHideReason) {
+        self.compact_open = false;
+        self.compact_source_pid = None;
     }
 
     fn security_clear(&mut self) {
@@ -292,7 +460,10 @@ impl Reader {
         self.field = None;
         self.compact_open = false;
         lock(&BADGE_FRAME).take();
+        lock(&BADGE_COUNT).take();
         self.badge_press_at = None;
+        BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+        BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn clear_current_field(&mut self, reason: CompactHideReason) {
@@ -300,7 +471,10 @@ impl Reader {
         self.field = None;
         self.compact_open = false;
         lock(&BADGE_FRAME).take();
+        lock(&BADGE_COUNT).take();
         self.badge_press_at = None;
+        BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+        BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn level(&self) -> Option<Level> {
@@ -320,6 +494,9 @@ fn check(label: &str, held: bool) {
 }
 
 fn main() {
+    BADGE_DRAGGING.store(false, std::sync::atomic::Ordering::SeqCst);
+    BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+    BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
     // 1. The logged order: native badge press pending, source still front,
     // no key window, then FocusChanged reading Nothing (our own click).
     // The frame must survive so the late command can open over the badge.
@@ -422,10 +599,314 @@ fn main() {
     after.take_missing_focus("Src", None);
     check("after the drag a real missing focus clears", after.field.is_none());
 
+${extraScenarios}
     println!("replay: all scenarios behaved as expected");
 }
 `;
 }
+
+function runReplay(extraScenarios: string, timeout = 180_000): void {
+  const dir = mkdtempSync(join(tmpdir(), "gloss-badge-replay-"));
+  try {
+    const rs = join(dir, "replay.rs");
+    const bin = join(dir, "replay");
+    writeFileSync(rs, shellRuntime(extraScenarios));
+    execFileSync("rustc", ["--edition", "2021", "-o", bin, rs], {
+      encoding: "utf8",
+      timeout: 120_000,
+    });
+    const output = execFileSync(bin, { encoding: "utf8", timeout: 30_000 });
+    expect(output).toContain("replay: all scenarios behaved as expected");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+type ReplayEvent = {
+  type: string;
+  atMs: number;
+  originPid?: number;
+  frontPid?: number;
+};
+
+type DragReturnFixture = {
+  sourcePid: number;
+  fieldToken: number;
+  badgeCount: number;
+  pressWindowMs: number;
+  events: ReplayEvent[];
+};
+
+type BadgeClickReturnFixture = {
+  sourcePid: number;
+  otherPid: number;
+  fieldToken: number;
+  badgeCount: number;
+  linesDrawn: number;
+  events: ReplayEvent[];
+};
+
+type SameWindowTargetChangeFixture = {
+  sourcePid: number;
+  fieldToken: number;
+  badgeCount: number;
+  events: ReplayEvent[];
+};
+
+type ReplayFixture = {
+  dragReturn: DragReturnFixture;
+  badgeClickReturn: BadgeClickReturnFixture;
+  sameWindowTargetChange: SameWindowTargetChangeFixture;
+};
+
+const REPLAY_FIXTURE = JSON.parse(
+  readFileSync(
+    join(__dirname, "fixtures/desktop-badge-focus/replay-events.json"),
+    "utf8",
+  ),
+) as ReplayFixture;
+
+/// Renders the recorded drag-return order from the fixture. Values and order
+/// come from the JSON; every statement calls a production method extracted
+/// verbatim into the replay shell.
+function dragReturnScenario(fixture: DragReturnFixture): string {
+  const steps = fixture.events.map((event) => {
+    switch (event.type) {
+      case "badgeDragStarted":
+        return `badge_drag_changed(true);
+    let drag_started = Instant::now();
+    let mut returned = Reader::session(false);
+    returned.cards.token = None;
+    returned.field = Some(TextField { token: ${fixture.fieldToken} });
+    returned.field_pid = Some(${fixture.sourcePid});
+    returned.observed = Some(${fixture.sourcePid});
+    *lock(&BADGE_COUNT) = Some(${fixture.badgeCount});
+    returned.badge_press_at = Some(drag_started);`;
+      case "badgeDragEnded":
+        return `badge_drag_changed(false);`;
+      case "sourcePressed":
+        return `returned.source_pressed(Some(${event.originPid}), drag_started + Duration::from_millis(${event.atMs}));`;
+      case "focusNothing":
+        return `returned.take_missing_focus("Src", None);`;
+      default:
+        throw new Error(`unknown drag event: ${event.type}`);
+    }
+  });
+  return `
+    ${steps.join("\n    ")}
+    check(
+        "the fixture press window matches production",
+        BADGE_PRESS_WINDOW == Duration::from_millis(${fixture.pressWindowMs}),
+    );
+    check(
+        "a completed drag keeps the same field",
+        returned.field.as_ref().is_some_and(|field| field.token == ${fixture.fieldToken}),
+    );
+    check("a completed drag keeps the badge frame", lock(&BADGE_FRAME).is_some());
+    check(
+        "a completed drag keeps the badge count",
+        *lock(&BADGE_COUNT) == Some(${fixture.badgeCount}),
+    );
+    check("a completed drag records no clear", returned.cleared.is_none());
+`;
+}
+
+/// Renders the recorded badge-click return order from the fixture. The
+/// production Lines state machine is driven only through fixture events.
+function badgeClickReturnScenario(
+  fixture: BadgeClickReturnFixture,
+): string {
+  const steps: string[] = [];
+  for (const event of fixture.events) {
+    switch (event.type) {
+      case "badgePressPending":
+        steps.push(`let click_started = Instant::now();
+    let mut lines = Lines::default();
+    lines.focused();
+    lines.counted(true);
+    lines.drawn(${fixture.linesDrawn}, click_started);
+    let drawn_lines = lines.shown();
+    let mut clicked = Reader::session(false);
+    clicked.cards.token = Some(3);
+    clicked.field = Some(TextField { token: ${fixture.fieldToken} });
+    clicked.field_pid = Some(${fixture.sourcePid});
+    clicked.observed = Some(${fixture.sourcePid});
+    *lock(&BADGE_COUNT) = Some(${fixture.badgeCount});
+    clicked.badge_press_at = Some(click_started);
+    let pressed = clicked.validated_badge_press(click_started);`);
+        break;
+      case "badgeFocusNothing":
+        steps.push(`clicked.take_missing_focus("Src", None);
+    let badge_focus_kept = clicked.field.is_some();`);
+        break;
+      case "suggestionsOpened":
+        steps.push(`clicked.compact_open = true;
+    clicked.compact_source_pid = Some(${fixture.sourcePid});
+    BADGE_RETURN_ARMED.store(true, std::sync::atomic::Ordering::SeqCst);`);
+        break;
+      case "sourcePressed":
+        steps.push(`clicked.source_pressed(Some(${event.originPid}), click_started + Duration::from_millis(${event.atMs}));`);
+        break;
+      case "caretFocusNothing":
+        steps.push(`clicked.take_missing_focus("Src", None);
+    if clicked.cleared.is_some() { lines.cleared(); }
+    let kept_frame = lock(&BADGE_FRAME).is_some();
+    let kept_count = *lock(&BADGE_COUNT);
+    let kept_lines = lines.shown() && lines.has_marks();`);
+        break;
+      case "suggestionsClosed":
+        steps.push(`let closed = !clicked.compact_open;
+    let closed_lines = lines.has_marks() && lines.shown();`);
+        break;
+      case "caretReturned":
+        steps.push(`let caret_actions = lines.back();
+    let caret_marks = lines.has_marks();`);
+        break;
+      case "fieldChanged":
+        steps.push(`let field_actions = lines.focused();`);
+        break;
+      case "appSwitched":
+        steps.push(`let mut away = Reader::session(false);
+    away.state.platform.front = Some(${event.frontPid ?? fixture.otherPid});
+    away.take_missing_focus("Other", None);`);
+        steps.push(`if away.cleared.is_some() { lines.cleared(); }`);
+        break;
+      default:
+        throw new Error(`unknown badge-click event: ${event.type}`);
+    }
+  }
+  return `
+    ${steps.join("\n    ")}
+    check("underlines are drawn before the badge click", drawn_lines);
+    check("the badge press preserves the suggestion session", pressed);
+    check("the first badge focus read keeps the field", badge_focus_kept);
+    check("the caret return keeps the same field", clicked.field.as_ref().is_some_and(|field| field.token == ${fixture.fieldToken}));
+    check("the badge press keeps the badge frame", kept_frame);
+    check(
+        "the badge press keeps the badge count",
+        kept_count == Some(${fixture.badgeCount}),
+    );
+    check("the badge press keeps the underlines", kept_lines);
+    check("closing the suggestions closes the compact", closed);
+    check("closing the suggestions keeps the underlines", closed_lines);
+    check(
+        "returning to the same field remeasures the underlines",
+        caret_actions == vec![LineAction::Measure],
+    );
+    check("returning to the same field keeps the marks", caret_marks);
+    check(
+        "a real field change hides the underlines",
+        field_actions == vec![LineAction::Hide] && !lines.has_marks(),
+    );
+    check("another app clears the field", away.field.is_none());
+    check("another app clears the badge frame", lock(&BADGE_FRAME).is_none());
+    check("another app clears the badge count", lock(&BADGE_COUNT).is_none());
+`;
+}
+
+/// The same source window remains frontmost after a drag, but AX reports a
+/// different text field whose bounded fallback is refused. The production
+/// reader must classify that as an unreadable target so the saved Reader
+/// clears the old badge and count; the legacy reader maps it to Nothing and
+/// wrongly preserves them.
+function sameWindowTargetChangeScenario(
+  fixture: SameWindowTargetChangeFixture,
+): string {
+  const steps = fixture.events.map((event) => {
+    switch (event.type) {
+      case "badgeDragStarted":
+        return `badge_drag_changed(true);`;
+      case "badgeDragEnded":
+        return `badge_drag_changed(false);`;
+      case "sourcePressed":
+        return `changed.source_pressed(Some(${event.originPid}), target_started + Duration::from_millis(${event.atMs}));`;
+      case "textFieldFallbackRefused":
+        return `let focus = read_selected_focus(
+        Some("different-field"),
+        |_: &&str| false,
+        |_: &&str| false,
+        Focus::Nothing,
+        || Focus::Unreadable { frame: None, text_role: false },
+        |_: &&str| NodeMeta { role: "AXTextField".to_owned(), secure: false, root_self: true },
+        |_: &str| Focus::Unreadable { frame: None, text_role: true },
+        |_: &str| None::<&str>,
+        |focus| matches!(focus, Focus::Unreadable { .. }),
+    );
+    let unreadable = match focus {
+        Focus::Nothing => None,
+        Focus::Unreadable { frame, text_role } => Some((frame, text_role)),
+    };
+    check(&format!("the AX reader identifies a focused unreadable target: {focus:?}"), unreadable.is_some());
+    check(
+        "the confirmed source click arms only the transient return window",
+        BADGE_FOCUS_RETURN_PENDING.load(std::sync::atomic::Ordering::SeqCst),
+    );
+    changed.take_missing_focus("Src", unreadable);`;
+      default:
+        throw new Error(`unknown same-window target event: ${event.type}`);
+    }
+  });
+  return `
+    let target_started = Instant::now();
+    let absent = read_selected_focus(
+        None::<&str>,
+        |_: &&str| false,
+        |_: &&str| false,
+        Focus::Nothing,
+        || Focus::Unreadable { frame: None, text_role: false },
+        |_: &&str| NodeMeta { role: "AXButton".to_owned(), secure: false, root_self: false },
+        |_: &str| Focus::Nothing,
+        |_: &str| None::<&str>,
+        |focus| matches!(focus, Focus::Unreadable { .. }),
+    );
+    check("an absent AX target stays distinct from a known target", matches!(absent, Focus::Nothing));
+    let mut changed = Reader::session(false);
+    changed.cards.token = None;
+    changed.field = Some(TextField { token: ${fixture.fieldToken} });
+    changed.field_pid = Some(${fixture.sourcePid});
+    changed.observed = Some(${fixture.sourcePid});
+    *lock(&BADGE_COUNT) = Some(${fixture.badgeCount});
+    ${steps.join("\n    ")}
+    check("the source app remains frontmost during the field switch", changed.state.platform.front == Some(${fixture.sourcePid}));
+    check("a refused same-window field target clears the saved field", changed.field.is_none());
+    check("a refused same-window field target clears the badge frame", lock(&BADGE_FRAME).is_none());
+    check("a refused same-window field target clears the old badge count", lock(&BADGE_COUNT).is_none());
+    check("a refused same-window field target records focus loss", changed.cleared == Some("focus-lost"));
+`;
+}
+
+/// Recorded sequence: a badge drag lasts 2-3 s, longer than the production
+/// press window. The drag ends, then a click back into the same text posts a
+/// confirmed source press (which ends the press protection) and a transient
+/// empty focus read while the caret returns. No text changed, so the visible
+/// badge and its count must survive. Red on the current HEAD: the missing
+/// focus read clears the field, frame and count.
+it.skipIf(!HAS_RUSTC)(
+  "keeps the badge and count when a completed drag returns the caret to the same field",
+  () => {
+    runReplay(dragReturnScenario(REPLAY_FIXTURE.dragReturn));
+  },
+  180_000,
+);
+
+/// Recorded sequence: badge click opens the suggestions, a source click closes
+/// them, then a transient empty focus arrives as the caret returns. Underlines
+/// survive that read, while a real field or app change still hides them.
+it.skipIf(!HAS_RUSTC)(
+  "keeps underlines through badge-click suggestions and clears on a real switch",
+  () => {
+    runReplay(badgeClickReturnScenario(REPLAY_FIXTURE.badgeClickReturn));
+  },
+  180_000,
+);
+
+it.skipIf(!HAS_RUSTC)(
+  "clears the old badge when a same-window text-field fallback is refused",
+  () => {
+    runReplay(sameWindowTargetChangeScenario(REPLAY_FIXTURE.sameWindowTargetChange));
+  },
+  180_000,
+);
 
 it.skipIf(!HAS_RUSTC)("replays the badge-click focus order against verbatim production methods", () => {
   const dir = mkdtempSync(join(tmpdir(), "gloss-badge-replay-"));
