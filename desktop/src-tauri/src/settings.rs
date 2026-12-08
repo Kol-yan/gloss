@@ -1,7 +1,7 @@
 //! Settings the learner can change, stored as JSON in the app's config folder.
 //! Credentials never go here; see `credentials.rs`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -68,10 +68,11 @@ pub struct Settings {
     /// dropped when settings load or save.
     #[serde(default)]
     pub disabled_until: HashMap<String, u64>,
-    /// Display name to badge drag offset in points: the badge can be dragged
-    /// to points around the field and the place is remembered per app.
+    /// Where the learner dragged the field badge: a place key (the app's
+    /// bundle id, and the website where gloss knows it) to the name of the
+    /// anchor point chosen there (`auto_check::badge_anchor::Spot`).
     #[serde(default)]
-    pub badge_offsets: HashMap<String, [f64; 2]>,
+    pub badge_places: BTreeMap<String, String>,
 }
 
 fn default_true() -> bool {
@@ -108,8 +109,58 @@ impl Default for Settings {
             check_as_you_type: true,
             disabled_programs: default_disabled_programs(),
             disabled_until: Default::default(),
-            badge_offsets: Default::default(),
+            badge_places: Default::default(),
         }
+    }
+}
+
+impl Settings {
+    /// The badge place the learner chose for one place key, if any.
+    pub fn badge_place(&self, key: &str) -> Option<crate::auto_check::badge_anchor::Spot> {
+        self.badge_places.get(key).and_then(|name| crate::auto_check::badge_anchor::Spot::from_name(name))
+    }
+
+    /// Saves the chosen badge place for one place key, or forgets it with
+    /// `None`. True when the saved places changed. When the list is full a
+    /// new key makes room by dropping the first key in sorted order.
+    pub fn set_badge_place(&mut self, key: &str, spot: Option<crate::auto_check::badge_anchor::Spot>) -> bool {
+        let key = key.trim();
+        if key.is_empty() || key.len() > MAX_BADGE_PLACE_KEY {
+            return false;
+        }
+        match spot {
+            Some(spot) => {
+                if self.badge_places.get(key).map(String::as_str) == Some(spot.name()) {
+                    return false;
+                }
+                if !self.badge_places.contains_key(key)
+                    && self.badge_places.len() >= crate::auto_check::badge_anchor::MAX_SAVED_PLACES
+                    && let Some(first) = self.badge_places.keys().next().cloned()
+                {
+                    self.badge_places.remove(&first);
+                }
+                self.badge_places.insert(key.to_owned(), spot.name().to_owned());
+                true
+            }
+            None => self.badge_places.remove(key).is_some(),
+        }
+    }
+}
+
+/// Longest place key kept: a bundle id plus a website host.
+const MAX_BADGE_PLACE_KEY: usize = 512;
+
+/// Drops saved badge places a newer or damaged file left behind: unknown
+/// anchor names, empty or oversized keys, and anything past the limit.
+fn normalize_badge_places(places: &mut BTreeMap<String, String>) {
+    places.retain(|key, name| {
+        !key.trim().is_empty()
+            && key.len() <= MAX_BADGE_PLACE_KEY
+            && crate::auto_check::badge_anchor::Spot::from_name(name).is_some()
+    });
+    while places.len() > crate::auto_check::badge_anchor::MAX_SAVED_PLACES {
+        let Some(first) = places.keys().next().cloned() else { break };
+        places.remove(&first);
     }
 }
 
@@ -196,6 +247,7 @@ impl SettingsStore {
         }
         settings.disabled_programs = normalize_program_names(settings.disabled_programs);
         prune_disabled_until(&mut settings.disabled_until);
+        normalize_badge_places(&mut settings.badge_places);
         // The old cross-platform default was only a fallback on macOS; the
         // current native default is Right Command. Preserve other custom keys.
         if cfg!(target_os = "macos") && settings.dictation_shortcut == "Control+Alt+D" {
@@ -433,7 +485,7 @@ mod tests {
             check_as_you_type: true,
             disabled_programs: vec!["Notes".into()],
             disabled_until: Default::default(),
-            badge_offsets: Default::default(),
+            badge_places: Default::default(),
         };
         store.save(&custom).unwrap();
         let persisted = store.load();
@@ -610,5 +662,61 @@ mod tests {
         SettingsStore::new(dir.path()).save(&loaded).unwrap();
         let reloaded = SettingsStore::new(dir.path()).load();
         assert_eq!(reloaded.disabled_programs, expected);
+    }
+
+    #[test]
+    fn badge_places_survive_a_restart_and_reset_per_app() {
+        use crate::auto_check::badge_anchor::Spot;
+        let dir = TempStoreDir::new("badge-places");
+        let mut saved = Settings::default();
+        assert!(saved.set_badge_place("com.apple.TextEdit", Some(Spot::WindowBottomRight)));
+        assert!(saved.set_badge_place("com.example.chat", Some(Spot::FieldRight)));
+        assert!(!saved.set_badge_place("com.example.chat", Some(Spot::FieldRight)), "the same choice changes nothing");
+        SettingsStore::new(dir.path()).save(&saved).unwrap();
+
+        // A fresh load (a restart) keeps each app's place.
+        let mut loaded = SettingsStore::new(dir.path()).load();
+        assert_eq!(loaded.badge_place("com.apple.TextEdit"), Some(Spot::WindowBottomRight));
+        assert_eq!(loaded.badge_place("com.example.chat"), Some(Spot::FieldRight));
+        assert_eq!(loaded.badge_place("com.apple.Notes"), None);
+
+        // Reset forgets only the app in front.
+        assert!(loaded.set_badge_place("com.example.chat", None));
+        assert!(!loaded.set_badge_place("com.example.chat", None));
+        SettingsStore::new(dir.path()).save(&loaded).unwrap();
+        let reloaded = SettingsStore::new(dir.path()).load();
+        assert_eq!(reloaded.badge_place("com.example.chat"), None);
+        assert_eq!(reloaded.badge_place("com.apple.TextEdit"), Some(Spot::WindowBottomRight));
+    }
+
+    #[test]
+    fn older_and_damaged_badge_places_load_without_harm() {
+        let dir = TempStoreDir::new("badge-places-old");
+        fs::create_dir_all(dir.path()).unwrap();
+        // An older file kept drag offsets by app name; they are dropped, and
+        // unknown anchor names or empty keys never reach the badge.
+        fs::write(
+            dir.path().join("settings.json"),
+            br#"{"badgeOffsets":{"TextEdit":[12,-4]},"badgePlaces":{"com.apple.TextEdit":"window-top-left","com.example.app":"middle-of-nowhere"," ":"field-right"}}"#,
+        )
+        .unwrap();
+        let loaded = SettingsStore::new(dir.path()).load();
+        assert_eq!(loaded.badge_places.len(), 1);
+        assert_eq!(
+            loaded.badge_place("com.apple.TextEdit"),
+            Some(crate::auto_check::badge_anchor::Spot::WindowTopLeft)
+        );
+    }
+
+    #[test]
+    fn badge_places_stay_bounded() {
+        use crate::auto_check::badge_anchor::{MAX_SAVED_PLACES, Spot};
+        let mut settings = Settings::default();
+        for index in 0..MAX_SAVED_PLACES + 5 {
+            settings.set_badge_place(&format!("com.example.app{index:04}"), Some(Spot::FieldLeft));
+        }
+        assert_eq!(settings.badge_places.len(), MAX_SAVED_PLACES);
+        assert_eq!(settings.badge_place(&format!("com.example.app{:04}", MAX_SAVED_PLACES + 4)), Some(Spot::FieldLeft));
+        assert!(!settings.set_badge_place(&"x".repeat(600), Some(Spot::FieldLeft)));
     }
 }

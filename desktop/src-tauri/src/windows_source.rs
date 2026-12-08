@@ -90,6 +90,12 @@ fn same_ax_element(a: &AXUIElement, b: &AXUIElement) -> bool {
 }
 
 impl SourceWindow {
+    /// The window's frame at capture time (points, top-left origin): the
+    /// field badge's window anchors sit inside it.
+    pub fn frame(&self) -> (f64, f64, f64, f64) {
+        self.frame
+    }
+
     /// Snapshots the focused window of `pid`, retaining its exact
     /// Accessibility handle. Returns `None` for gloss itself (rejected
     /// before ANY Accessibility call), for hidden or terminated apps, and

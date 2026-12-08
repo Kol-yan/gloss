@@ -69,12 +69,31 @@ function extractConst(source: string): string {
   return `const BADGE_PRESS_WINDOW: Duration = ${match[1]};`;
 }
 
+/// Extracts the badge drag flag verbatim: its static and the two free
+/// functions that set and read it.
+function extractDragFlag(source: string): string {
+  const flag = source.match(/static BADGE_DRAGGING: [^\n]+;/);
+  if (!flag) {
+    throw new Error("BADGE_DRAGGING static not found");
+  }
+  const free = (marker: string) => {
+    const start = source.indexOf(marker);
+    const close = source.indexOf("\n}", start);
+    if (start < 0 || close < 0) {
+      throw new Error(`production function not found: ${marker}`);
+    }
+    return source.slice(start, close + "\n}".length);
+  };
+  return [flag[0], free("pub fn badge_drag_changed("), free("fn badge_dragging(")].join("\n\n");
+}
+
 function shellRuntime(): string {
   const source = readFileSync(RUNTIME_RS, "utf8");
   const methods = EXTRACTED_METHODS.map((name) =>
     extractMethod(source, name),
   ).join("\n\n");
   const window = extractConst(source);
+  const dragFlag = extractDragFlag(source);
   return `// Generated replay shell: the four production decision methods below
 // are extracted verbatim from auto_check/runtime.rs at test time. Every
 // other item in this file is a stub (simplified fields, dummy lock,
@@ -86,6 +105,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 ${window}
+
+${dragFlag}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Rect {
@@ -374,6 +395,32 @@ fn main() {
     denied.take_missing_focus("Src", None);
     check("denied surface clears through the privacy path", denied.privacy_cleared);
     check("denied surface clears the frame", lock(&BADGE_FRAME).is_none());
+
+    // 6. A badge drag lasts longer than the press window: while it runs,
+    // our own window under the pointer reads back as a missing source
+    // focus, and the field, its badge and the drag must survive.
+    badge_drag_changed(true);
+    let mut dragged = Reader::session(false);
+    dragged.cards.token = None;
+    dragged.badge_press_at = Some(Instant::now() - BADGE_PRESS_WINDOW - Duration::from_secs(3));
+    dragged.take_missing_focus("Src", None);
+    check(
+        "a running drag keeps the field",
+        dragged.field.as_ref().is_some_and(|field| field.token == 7),
+    );
+    check("a running drag keeps the badge frame", lock(&BADGE_FRAME).is_some());
+    // 6b. Even a drag never keeps a field once another app is in front.
+    let mut switched = Reader::session(false);
+    switched.state.platform.front = Some(300);
+    switched.take_missing_focus("Other", None);
+    check("a running drag does not keep another app's field", switched.field.is_none());
+    badge_drag_changed(false);
+    // 6c. After the drag the usual press window applies: a later real loss clears.
+    let mut after = Reader::session(false);
+    after.cards.token = None;
+    after.badge_press_at = Some(Instant::now() - BADGE_PRESS_WINDOW - Duration::from_millis(10));
+    after.take_missing_focus("Src", None);
+    check("after the drag a real missing focus clears", after.field.is_none());
 
     println!("replay: all scenarios behaved as expected");
 }
