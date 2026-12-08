@@ -219,6 +219,11 @@ static BADGE_FOCUS_RETURN_PENDING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 /// Probe results, per app and version, for this run of gloss.
 static LEVELS: LazyLock<Mutex<LevelStore>> = LazyLock::new(|| Mutex::new(LevelStore::default()));
+/// Field tokens whose parameterized attribute names have been logged after a
+/// level-B probe. The names-only diagnostic is useful once per field, not on
+/// every subsequent reader wake.
+static PARAMETERIZED_ATTRIBUTE_FIELDS: LazyLock<Mutex<HashSet<u64>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 /// When changed sentences last went to the model, per field; fed on every
 /// keystroke, read after each local check answered.
 static MODEL: LazyLock<Mutex<ModelSchedule>> = LazyLock::new(|| Mutex::new(ModelSchedule::default()));
@@ -3538,8 +3543,25 @@ fn probe_focus(focus: &Focus, read_time: Duration) -> (Verdict, Vec<(&'static st
     };
     if let Some(code) = probe::reason_for(&reading) {
         log::info!("[gloss] probe-reading {code}");
+        if let Focus::Field(field) = focus {
+            let already_reported = lock(&PARAMETERIZED_ATTRIBUTE_FIELDS).contains(&field.token);
+            if !already_reported
+                && let Some(names) = geometry::parameterized_attribute_names(field)
+            {
+                log_parameterized_attribute_names_once(field.token, &names);
+            }
+        }
     }
     (probe::judge(&reading), timings)
+}
+
+/// Emits the diagnostic once per retained field token. `names` is the only
+/// content this log path accepts; the formatter applies the AX-name allowlist.
+fn log_parameterized_attribute_names_once(token: u64, names: &[String]) {
+    let claimed = probe::should_log_parameterized_names_once(&mut lock(&PARAMETERIZED_ATTRIBUTE_FIELDS), token);
+    if claimed {
+        log::info!("{}", probe::parameterized_attribute_names_line(names));
+    }
 }
 
 /// The marks of a local check, moved from the normalized text the checker
@@ -6305,6 +6327,32 @@ mod reader_key_window_tests {
         );
         assert!(fix.reader.field.is_none(), "the field is still dropped");
         assert!(lock(&BADGE_FRAME).is_none(), "the badge is still dropped");
+    }
+
+    /// The level-B diagnostic is a real logger record, contains only sorted
+    /// AX names, and is emitted once for the same field token.
+    #[test]
+    fn parameterized_attribute_diagnostic_logs_names_only_once() {
+        const NAME: &str = "auto_check::runtime::reader_key_window_tests::parameterized_attribute_diagnostic_logs_names_only_once";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        let token = u64::MAX;
+        lock(&PARAMETERIZED_ATTRIBUTE_FIELDS).remove(&token);
+        log_capture::clear();
+        let names = vec![
+            "AXTextMarkerForIndex".to_owned(),
+            "AXBoundsForTextMarkerRange".to_owned(),
+            "field text must not be logged".to_owned(),
+        ];
+        log_parameterized_attribute_names_once(token, &names);
+        log_parameterized_attribute_names_once(token, &names);
+        let lines = log_capture::matching("[gloss] probe-parameterized-attributes");
+        assert_eq!(
+            lines,
+            vec!["[gloss] probe-parameterized-attributes names=AXBoundsForTextMarkerRange,AXTextMarkerForIndex".to_owned()],
+            "one names-only record for the field: {lines:?}"
+        );
     }
 
     /// A hide of an already hidden window writes nothing, while a visible

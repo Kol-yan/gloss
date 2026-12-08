@@ -9,7 +9,7 @@
 //! unsupported. Rectangles are in Accessibility screen coordinates: points,
 //! origin at the top left of the main screen, y grows down.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use super::underlines::Rect;
@@ -185,6 +185,32 @@ pub fn reason_for(reading: &Reading) -> Option<&'static str> {
         return Some("reason=visible-frame-missing attribute=AXPosition,AXSize mode=badge-only");
     }
     Some("reason=geometry-unusable attribute=AXBoundsForRange mode=badge-only")
+}
+
+/// Formats one diagnostics line from parameterized attribute names only.
+/// Names are restricted to the public AX identifier alphabet so an
+/// unexpected provider response cannot add field content or log control text.
+pub fn parameterized_attribute_names_line(names: &[String]) -> String {
+    let names = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            name.starts_with("AX")
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+        .collect::<BTreeSet<_>>();
+    format!(
+        "[gloss] probe-parameterized-attributes names={}",
+        names.into_iter().collect::<Vec<_>>().join(",")
+    )
+}
+
+/// Claims the one parameterized-attribute diagnostic for this field token.
+/// The caller invokes it only after `reason_for` confirms a level-B reading.
+pub fn should_log_parameterized_names_once(reported: &mut HashSet<u64>, token: u64) -> bool {
+    reported.insert(token)
 }
 
 /// Whether a rectangle returned for a text range can be trusted on screen.
@@ -664,6 +690,28 @@ mod tests {
         empty.text_units = Some(0);
         assert_eq!(judge(&empty), Verdict::Retry);
         assert_eq!(reason_for(&empty), None);
+    }
+
+    #[test]
+    fn parameterized_attribute_diagnostic_is_names_only_and_sorted() {
+        let names = vec![
+            "AXTextMarkerForIndex".to_owned(),
+            "AXBoundsForTextMarkerRange".to_owned(),
+            "arbitrary text".to_owned(),
+            "AXInvalid\nvalue".to_owned(),
+        ];
+        assert_eq!(
+            parameterized_attribute_names_line(&names),
+            "[gloss] probe-parameterized-attributes names=AXBoundsForTextMarkerRange,AXTextMarkerForIndex"
+        );
+    }
+
+    #[test]
+    fn parameterized_attribute_diagnostic_is_claimed_once_per_field() {
+        let mut reported = HashSet::new();
+        assert!(should_log_parameterized_names_once(&mut reported, 17));
+        assert!(!should_log_parameterized_names_once(&mut reported, 17));
+        assert!(should_log_parameterized_names_once(&mut reported, 18));
     }
 
     #[test]
