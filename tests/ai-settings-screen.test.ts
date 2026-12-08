@@ -39,7 +39,7 @@ function visibleText(html: string): string {
     .replace(/<[^>]+>/g, " ");
 }
 
-export const FORBIDDEN_WORDS = /\b(free|paid|card|connect|disconnect)\b/i;
+export const FORBIDDEN_WORDS = /\b(free|paid|card|disconnect)\b/i;
 
 function screens(view: AiSettingsView): string[] {
   const all: string[] = [
@@ -72,7 +72,7 @@ async function realViews() {
 }
 
 describe("the real settings screen", () => {
-  it("never shows free, paid, card, Connect or Disconnect outside a tooltip, with no key and with every key", async () => {
+  it("never shows free, paid, card or Disconnect outside a tooltip, with no key and with every key", async () => {
     const { empty, full } = await realViews();
     for (const view of [empty, full]) {
       for (const html of screens(view)) expect(visibleText(html)).not.toMatch(FORBIDDEN_WORDS);
@@ -98,7 +98,7 @@ describe("the real settings screen", () => {
     mutated.providers[0]!.phrase = "free";
     expect(screens(mutated).some((html) => FORBIDDEN_WORDS.test(visibleText(html)))).toBe(true);
     const model = structuredClone(full);
-    model.tasks.writing.models[0]!.name = "Connect";
+    model.tasks.writing.models[0]!.name = "Disconnect";
     expect(screens(model).some((html) => FORBIDDEN_WORDS.test(visibleText(html)))).toBe(true);
   });
 
@@ -128,6 +128,23 @@ describe("the real settings screen", () => {
     expect(full.tasks.dictation.models[0]).toMatchObject({ recommended: false, mode: "After you stop" });
     expect(full.tasks.writing.models.map((m) => m.name).slice(0, 3)).toEqual(["GPT-OSS 120B", "GPT-OSS 20B", "Qwen 3.8 27B"]);
     expect(full.tasks.writing.models.find((m) => m.name === "Qwen 3.8 27B")).toMatchObject({ preview: true });
+  });
+
+  it("offers only other connected providers and puts an identical model first", async () => {
+    const { full } = await realViews();
+    const writing = full.tasks.writing;
+    expect(writing.selected).toEqual({ provider: "groq", model: "openai/gpt-oss-120b" });
+    expect(writing.fallbackModels[0]).toMatchObject({
+      provider: "openrouter", model: "openai/gpt-oss-120b", sameModel: true,
+    });
+    expect(writing.fallbackModels.every((model) => model.provider !== writing.selected?.provider)).toBe(true);
+    expect(writing.fallbackModels.every((model) => model.sameModel || model.model !== writing.selected?.model)).toBe(true);
+
+    const singleProvider = structuredClone(full);
+    singleProvider.tasks.writing.fallbackModels = [];
+    const html = renderModels(singleProvider, "writing");
+    expect(html).toContain("Connect another provider to add a fallback");
+    expect(html).toContain('data-page="providers"');
   });
 });
 
@@ -250,7 +267,7 @@ describe("custom address", () => {
   });
 });
 
-describe("wave 24 rework: new providers and custom transport", () => {
+describe("provider catalog and custom transport", () => {
   it("lets every listed provider be chosen with a backup in each task of its group, then removed", async () => {
     const temp = createTempDb();
     try {
@@ -286,6 +303,103 @@ describe("wave 24 rework: new providers and custom transport", () => {
         const after = await handleGetSettings(learner, options).json() as AiSettingsView;
         expect(Object.values(after.tasks).flatMap((t) => t.models).some((m) => m.provider === id), id).toBe(false);
       }
+    } finally { temp.cleanup(); }
+  });
+
+  it("rejects a fallback from the same provider and accepts the same model through another provider", async () => {
+    const temp = createTempDb();
+    try {
+      const learner = createByokSession({ db: temp.db }).learner;
+      const options: HandlerOptions = { db: temp.db, secret, fetcher: async () => new Response(MODELS_BODY) };
+      await handleAddKey(put({ key: KEY }), learner, "groq", options);
+      await handleAddKey(put({ key: keyForProvider("openrouter") }), learner, "openrouter", options);
+      const view = await handleGetSettings(learner, options).json() as AiSettingsView;
+      const primary = view.tasks.writing.models.find((model) =>
+        model.provider === "groq" && model.model === "openai/gpt-oss-120b");
+      const sameModelOnOtherProvider = view.tasks.writing.models.find((model) =>
+        model.provider === "openrouter" && model.model === primary?.model);
+      expect(primary).toBeDefined();
+      expect(sameModelOnOtherProvider).toBeDefined();
+
+      const refused = await handleSaveChoice(put({
+        task: "writing", primary: { provider: "groq", model: "openai/gpt-oss-120b" },
+        backup: { provider: "groq", model: "openai/gpt-oss-20b" },
+      }), learner, options);
+      expect(refused.status).toBe(400);
+
+      const saved = await handleSaveChoice(put({
+        task: "writing", primary: { provider: "groq", model: primary!.model },
+        backup: { provider: "openrouter", model: sameModelOnOtherProvider!.model },
+      }), learner, options);
+      expect(saved.status).toBe(200);
+      const after = await handleGetSettings(learner, options).json() as AiSettingsView;
+      expect(after.tasks.writing.backup).toEqual({ provider: "openrouter", model: primary!.model });
+      expect(after.tasks.writing.fallbackModels[0]).toMatchObject({ sameModel: true, provider: "openrouter" });
+    } finally { temp.cleanup(); }
+  });
+
+  it("treats Groq openai/gpt-oss-120b and Cerebras gpt-oss-120b as the same model", async () => {
+    const temp = createTempDb();
+    try {
+      const learner = createByokSession({ db: temp.db }).learner;
+      const options: HandlerOptions = { db: temp.db, secret, fetcher: async () => new Response(MODELS_BODY) };
+      await handleAddKey(put({ key: KEY }), learner, "groq", options);
+      await handleAddKey(put({ key: KEY }), learner, "cerebras", options);
+      await handleAddKey(put({ key: keyForProvider("openrouter") }), learner, "openrouter", options);
+      const view = await handleGetSettings(learner, options).json() as AiSettingsView;
+      const writing = view.tasks.writing;
+      const primary = writing.models.find((m) => m.provider === "groq" && m.model === "openai/gpt-oss-120b");
+      const counterpart = writing.models.find((m) => m.provider === "cerebras" && m.model === "gpt-oss-120b");
+      expect(primary).toBeDefined();
+      expect(counterpart).toBeDefined();
+      const entry = writing.fallbackModels.find((m) => m.provider === "cerebras" && m.model === "gpt-oss-120b");
+      expect(entry).toMatchObject({ sameModel: true });
+      // The identical model on another provider sorts first, and the
+      // connected/other-provider filter still holds: no same-provider rows.
+      expect(writing.fallbackModels[0]?.sameModel).toBe(true);
+      expect(writing.fallbackModels.every((m) => m.provider !== "groq")).toBe(true);
+      const saved = await handleSaveChoice(put({
+        task: "writing",
+        primary: { provider: "groq", model: "openai/gpt-oss-120b" },
+        backup: { provider: "cerebras", model: "gpt-oss-120b" },
+      }), learner, options);
+      expect(saved.status).toBe(200);
+      const after = await handleGetSettings(learner, options).json() as AiSettingsView;
+      expect(after.tasks.writing.backup).toEqual({ provider: "cerebras", model: "gpt-oss-120b" });
+    } finally { temp.cleanup(); }
+  });
+
+  it("treats Meta muse-voice-transcribe-1.0 and OpenRouter meta/muse-voice-transcribe-1.0 as the same model", async () => {
+    const temp = createTempDb();
+    try {
+      const learner = createByokSession({ db: temp.db }).learner;
+      const options: HandlerOptions = { db: temp.db, secret, fetcher: async () => new Response(MODELS_BODY) };
+      await handleAddKey(put({ key: KEY }), learner, "meta", options);
+      await handleAddKey(put({ key: keyForProvider("openrouter") }), learner, "openrouter", options);
+      await handleAddKey(put({ key: KEY }), learner, "groq", options);
+      const view = await handleGetSettings(learner, options).json() as AiSettingsView;
+      const dictation = view.tasks.dictation;
+      const primary = dictation.models.find((m) => m.provider === "meta" && m.model === "muse-voice-transcribe-1.0");
+      const counterpart = dictation.models.find((m) => m.provider === "openrouter" && m.model === "meta/muse-voice-transcribe-1.0");
+      expect(primary).toBeDefined();
+      expect(counterpart).toBeDefined();
+      const entry = dictation.fallbackModels.find((m) => m.provider === "openrouter" && m.model === "meta/muse-voice-transcribe-1.0");
+      expect(entry).toMatchObject({ sameModel: true });
+      // Task-capable filter still holds: every fallback row is offered for
+      // dictation, and the identical model sorts first.
+      expect(dictation.fallbackModels[0]).toMatchObject({
+        provider: "openrouter", model: "meta/muse-voice-transcribe-1.0", sameModel: true,
+      });
+      const offered = new Set(dictation.models.map((m) => `${m.provider}:${m.model}`));
+      expect(dictation.fallbackModels.every((m) => offered.has(`${m.provider}:${m.model}`))).toBe(true);
+      const saved = await handleSaveChoice(put({
+        task: "dictation",
+        primary: { provider: "meta", model: "muse-voice-transcribe-1.0" },
+        backup: { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" },
+      }), learner, options);
+      expect(saved.status).toBe(200);
+      const after = await handleGetSettings(learner, options).json() as AiSettingsView;
+      expect(after.tasks.dictation.backup).toEqual({ provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" });
     } finally { temp.cleanup(); }
   });
 

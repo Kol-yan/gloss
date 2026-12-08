@@ -8,6 +8,21 @@ export interface AiChoice {
   model: string;
 }
 
+// A few verified catalog entries use a provider-specific alias for the same
+// upstream model. Keep this list explicit so similar names never imply identity.
+const MODEL_ID_ALIASES: Readonly<Record<string, string>> = {
+  "cerebras:gpt-oss-120b": "openai/gpt-oss-120b",
+  "meta:muse-voice-transcribe-1.0": "meta/muse-voice-transcribe-1.0",
+};
+
+export function normalizedModelId(provider: string, model: string): string {
+  return MODEL_ID_ALIASES[`${provider}:${model}`] ?? model;
+}
+
+export function sameModelId(left: AiChoice, right: AiChoice): boolean {
+  return normalizedModelId(left.provider, left.model) === normalizedModelId(right.provider, right.model);
+}
+
 export interface AiProviderView {
   id: string;
   name: string;
@@ -39,6 +54,9 @@ export interface AiModelView {
 
 export interface AiTaskView {
   models: AiModelView[];
+  // Connected models from other providers that can serve this task. An exact
+  // model match on another provider is listed first and marked for the UI.
+  fallbackModels: Array<AiModelView & { sameModel: boolean }>;
   selected: AiChoice | null;
   backup: AiChoice | null;
 }

@@ -30,9 +30,9 @@ const view = (keyAdded = false): AiSettingsView => ({
     provider({ id: "custom", name: "OpenAI-compatible", more: true, phrase: "Your own address" }),
   ],
   tasks: {
-    dictation: { models: [], selected: null, backup: null },
-    writing: { models: [], selected: null, backup: null },
-    practice: { models: [], selected: null, backup: null },
+    dictation: { models: [], fallbackModels: [], selected: null, backup: null },
+    writing: { models: [], fallbackModels: [], selected: null, backup: null },
+    practice: { models: [], fallbackModels: [], selected: null, backup: null },
   },
 });
 

@@ -410,6 +410,7 @@ pub fn open_microphone_settings(state: State<'_, AppState>) {
 pub fn open_settings_page(app: AppHandle, page: String) {
     let page = match page.as_str() {
         "models" => "models",
+        "models-writing-fallback" => "models-writing-fallback",
         _ => "providers",
     };
     crate::windows::open_settings_link(&app, &format!("gloss://settings/{page}"));

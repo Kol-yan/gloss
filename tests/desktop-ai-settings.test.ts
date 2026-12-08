@@ -25,6 +25,7 @@ const view: AiSettingsView = {
     dictation: {
       models: [{ provider: "meta", providerName: "Meta", model: "muse-voice-transcribe-1.0", name: "Muse Voice Transcribe",
         recommended: false, phrase: "", tooltip: "", preview: false, mode: "Live" }],
+      fallbackModels: [],
       selected: { provider: "meta", model: "muse-voice-transcribe-1.0" }, backup: null,
     },
     writing: {
@@ -34,9 +35,15 @@ const view: AiSettingsView = {
         { provider: "groq", providerName: "Groq", model: "openai/gpt-oss-20b", name: "GPT-OSS 20B", recommended: false,
           phrase: "", tooltip: "", preview: false, mode: null },
       ],
+      fallbackModels: [
+        { provider: "openrouter", providerName: "OpenRouter", model: "openai/gpt-oss-120b", name: "GPT-OSS 120B",
+          recommended: false, phrase: "", tooltip: "", preview: false, mode: null, sameModel: true },
+        { provider: "openrouter", providerName: "OpenRouter", model: "openai/gpt-oss-20b", name: "GPT-OSS 20B",
+          recommended: false, phrase: "", tooltip: "", preview: false, mode: null, sameModel: false },
+      ],
       selected: { provider: "groq", model: "openai/gpt-oss-120b" }, backup: null,
     },
-    practice: { models: [], selected: null, backup: null },
+    practice: { models: [], fallbackModels: [], selected: null, backup: null },
   },
 };
 const usage: AiUsageView = {
@@ -67,18 +74,18 @@ function visibleText(html: string): string {
 }
 
 describe("AI pages of the settings window", () => {
-  it("never show free, paid or card outside a tooltip, nor Connect or Disconnect", () => {
+  it("never show free, paid, card or Disconnect outside a tooltip", () => {
     for (const html of everyScreen()) {
       const text = visibleText(html);
       expect(text).not.toMatch(/\b(free|paid|card)\b/i);
-      expect(text).not.toMatch(/\b(connect|disconnect)\b/i);
+      expect(text).not.toMatch(/\bdisconnect\b/i);
     }
     // The same words stay available in a tooltip.
     expect(renderProviders(view, { menu: null, notes: {} })).toContain("Free plan without a card");
     for (const file of ["ai-view.ts", "ai-settings.ts", "ai-api.ts", "ai-icons.ts"]) {
       // The stylesheet class "card" is not a word on the screen.
       const source = readFileSync(`desktop/src/${file}`, "utf8").replace(/class="card"/g, "");
-      expect(source).not.toMatch(/\b(free|paid|card|connect|disconnect)\b/i);
+      expect(source).not.toMatch(/\b(free|paid|card|disconnect)\b/i);
     }
   });
 
@@ -145,17 +152,25 @@ describe("AI pages of the settings window", () => {
     expect(dictation).toContain("Test it");
     expect(dictation).toContain("Meta · <span class=\"mono\">muse-voice-transcribe-1.0</span>");
     expect(dictation).toContain("+ Add provider");
-    expect(dictation).toContain("Backup");
-    expect(dictation).toContain("Used only when the main model’s quota or credits run out.");
+    expect(dictation).toContain("Fallback");
+    expect(dictation).toContain("Connect another provider to add a fallback");
+    expect(dictation).toContain('data-page="providers"');
+    expect(dictation).toContain("Used when the main model hits a limit or is unavailable.");
     const writing = renderModels(view, "writing");
     expect(writing).not.toContain(">Mode<");
     expect(writing).not.toContain("Test it");
     expect(writing).toContain("Recommended");
     expect(writing.match(/role="radio"/g)).toHaveLength(2);
     expect(writing.match(/aria-checked="true"/g)).toHaveLength(1);
-    // The backup list leaves out the main model.
-    expect(writing).toContain("Groq · GPT-OSS 20B</option>");
-    expect(writing).not.toContain("Groq · GPT-OSS 120B</option>");
+    expect(writing).toContain(">None<");
+    const fallbackList = renderModels(view, "writing", null, true);
+    expect(fallbackList).toContain("Same model");
+    expect(fallbackList.indexOf("OpenRouter · GPT-OSS 120B")).toBeLessThan(fallbackList.indexOf("OpenRouter · GPT-OSS 20B"));
+    expect(fallbackList).not.toContain("Groq · GPT-OSS 120B");
+    const selected = structuredClone(view);
+    selected.tasks.writing.backup = { provider: "openrouter", model: "openai/gpt-oss-120b" };
+    expect(renderModels(selected, "writing")).toContain("OpenRouter · GPT-OSS 120B");
+    expect(renderModels(selected, "writing", null, true)).toContain("Same model");
     expect(renderModels(view, "practice")).toContain("No models are available for this task with your current keys.");
   });
 
@@ -164,6 +179,12 @@ describe("AI pages of the settings window", () => {
     expect(dictation).toMatch(/data-action="test-model" data-provider="meta" data-model="[^"]+"/);
     const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
     expect(settings).toMatch(/case "test-model"[\s\S]*?const model = target\.dataset\.model \?\? ""[\s\S]*?aiApi\.testKey\(owner, model\)/);
+  });
+
+  it("opens a provider pause link on the Writing Fallback field", () => {
+    const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
+    expect(settings).toMatch(/name === "models-writing-fallback"[\s\S]*?task = "writing"[\s\S]*?fallbackOpen = true[\s\S]*?name = "models"/);
+    expect(settings).toContain('root.querySelector<HTMLElement>("#ai-fallback-field")');
   });
 
   it("builds Providers with groups, badges, key states, a key menu and the More link", () => {

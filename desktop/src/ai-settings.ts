@@ -24,6 +24,8 @@ let usage: AiUsageView | null = null;
 let menu: string | null = null;
 const notes: Record<string, string> = {};
 let modelNote: string | null = null;
+let fallbackOpen = false;
+let focusFallback = false;
 let dialog: { kind: "add"; state: AddKeyState } | { kind: "more"; group: "Dictation" | "Text" } | { kind: "more-all" } | null = null;
 let loadError: string | null = null;
 
@@ -121,7 +123,7 @@ function render() {
   else if (loadError) html = `<p class="error" role="alert">${loadError}</p>`;
   else if (page === "usage") html = usage ? renderUsage(usage) : "";
   else if (!view) html = "";
-  else if (page === "models") html = renderModels(view, task, modelNote);
+  else if (page === "models") html = renderModels(view, task, modelNote, fallbackOpen);
   else html = renderProviders(view, { menu, notes });
   if (dialog && view) {
     const current = dialog;
@@ -133,6 +135,13 @@ function render() {
     }
   }
   root.innerHTML = html;
+  if (focusFallback) {
+    const field = root.querySelector<HTMLElement>("#ai-fallback-field");
+    if (field) {
+      (field.querySelector<HTMLElement>("#ai-fallback") ?? field).focus();
+      focusFallback = false;
+    }
+  }
   const first = root.querySelector<HTMLElement>(dialog?.kind === "add" ? "#ai-name, #ai-key" : ".scrim button");
   if (dialog) first?.focus();
 }
@@ -145,6 +154,7 @@ function choiceFrom(value: string | undefined): { provider: string; model: strin
 
 async function choose(primary: { provider: string; model: string }, backup: { provider: string; model: string } | null) {
   if (!view) return;
+  fallbackOpen = false;
   modelNote = null;
   try {
     view = await aiApi.choose(task, primary, backup);
@@ -211,17 +221,23 @@ function onClick(event: Event) {
   handled.add(event);
   const target = (event.target as HTMLElement).closest<HTMLElement>("[data-action]");
   if (!target) {
-    if (menu) { menu = null; render(); }
+    if (menu || fallbackOpen) { menu = null; fallbackOpen = false; render(); }
     return;
   }
   const { action, provider, page: pageAttr } = target.dataset;
   switch (action) {
-    case "task": task = target.dataset.task as AiTask; modelNote = null; render(); break;
+    case "task": task = target.dataset.task as AiTask; modelNote = null; fallbackOpen = false; render(); break;
+    case "toggle-fallback": fallbackOpen = !fallbackOpen; render(); break;
+    case "set-fallback": {
+      const primary = view?.tasks[task].selected;
+      if (primary) void choose(primary, choiceFrom(target.dataset.choice));
+      break;
+    }
     case "go": show(pageAttr as Page); break;
     case "choose": {
       const primary = choiceFrom(target.dataset.choice);
       const backup = view?.tasks[task].backup ?? null;
-      if (primary) void choose(primary, backup && backup.provider === primary.provider && backup.model === primary.model ? null : backup);
+      if (primary) void choose(primary, backup && backup.provider === primary.provider ? null : backup);
       break;
     }
     case "menu": menu = menu === provider ? null : provider ?? null; render(); break;
@@ -276,14 +292,22 @@ if (root) {
     event.preventDefault();
     void submitKey(event.target as HTMLFormElement);
   });
-  root.addEventListener("change", (event) => {
-    const select = event.target as HTMLSelectElement;
-    if (select.dataset.action !== "backup" || !view) return;
-    const primary = view.tasks[task].selected;
-    if (primary) void choose(primary, choiceFrom(select.value));
-  });
   root.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && dialog) { closeDialog(); render(); return; }
+    if (event.key === "Escape" && fallbackOpen) {
+      fallbackOpen = false;
+      render();
+      root.querySelector<HTMLElement>("#ai-fallback")?.focus();
+      return;
+    }
+    const option = (event.target as HTMLElement).closest<HTMLElement>("[data-action=set-fallback]");
+    if (option && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      const choices = Array.from(root.querySelectorAll<HTMLElement>("[data-action=set-fallback]"));
+      const index = choices.indexOf(option);
+      choices[(index + (event.key === "ArrowDown" ? 1 : choices.length - 1)) % choices.length]?.focus();
+      return;
+    }
     const row = (event.target as HTMLElement).closest<HTMLElement>("[data-action=choose]");
     if (row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); row.click(); }
   });
@@ -291,7 +315,7 @@ if (root) {
 
 // A click anywhere outside the page closes an open key menu.
 document.addEventListener("click", (event) => {
-  if (menu && !handled.has(event)) { menu = null; render(); }
+  if ((menu || fallbackOpen) && !handled.has(event)) { menu = null; fallbackOpen = false; render(); }
 });
 
 for (const button of navButtons) {
@@ -307,6 +331,12 @@ void startStep();
 // opens this window on that page. Asked once at start for a link that came
 // before the window had loaded, and heard for the ones that come later.
 function openLinkedPage(name: string | null) {
+  if (name === "models-writing-fallback") {
+    task = "writing";
+    fallbackOpen = true;
+    focusFallback = true;
+    name = "models";
+  }
   if (!name || !PAGES.includes(name as Page)) return;
   linked = true;
   markStepSeen();
