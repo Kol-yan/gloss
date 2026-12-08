@@ -1,0 +1,45 @@
+{
+  "schema": "gloss.desktop.badge-focus-replay.v1",
+  "note": "Anonymized recorded event order for the badge drag/click focus replay. Types, pids, tokens, counts and millisecond offsets only; no field text, app names, window numbers or local paths.",
+  "dragReturn": {
+    "sourcePid": 100,
+    "fieldToken": 7,
+    "badgeCount": 3,
+    "pressWindowMs": 1000,
+    "events": [
+      { "type": "badgeDragStarted", "atMs": 0 },
+      { "type": "badgeDragEnded", "atMs": 3000 },
+      { "type": "sourcePressed", "originPid": 100, "atMs": 4000 },
+      { "type": "focusNothing", "atMs": 4000 }
+    ]
+  },
+  "badgeClickReturn": {
+    "sourcePid": 100,
+    "otherPid": 300,
+    "fieldToken": 7,
+    "badgeCount": 3,
+    "linesDrawn": 3,
+    "events": [
+      { "type": "badgePressPending", "atMs": 0 },
+      { "type": "badgeFocusNothing", "atMs": 0 },
+      { "type": "suggestionsOpened", "atMs": 100 },
+      { "type": "sourcePressed", "originPid": 100, "atMs": 200 },
+      { "type": "caretFocusNothing", "atMs": 200 },
+      { "type": "suggestionsClosed", "atMs": 210 },
+      { "type": "caretReturned", "atMs": 220 },
+      { "type": "fieldChanged", "atMs": 0 },
+      { "type": "appSwitched", "frontPid": 300, "atMs": 0 }
+    ]
+  },
+  "sameWindowTargetChange": {
+    "sourcePid": 100,
+    "fieldToken": 7,
+    "badgeCount": 3,
+    "events": [
+      { "type": "badgeDragStarted", "atMs": 0 },
+      { "type": "badgeDragEnded", "atMs": 3000 },
+      { "type": "sourcePressed", "originPid": 100, "atMs": 4000 },
+      { "type": "textFieldFallbackRefused", "atMs": 4001 }
+    ]
+  }
+}

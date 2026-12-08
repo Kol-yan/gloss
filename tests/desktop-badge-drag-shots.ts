@@ -120,7 +120,7 @@ const SPECS: Spec[] = [
     caption: (fx) => dragCaption(fx, "Badge dragged to 20 pt from the bottom-right window dot, which is highlighted."),
   },
   {
-    file: "M-drag-landed-chat", fixture: "chat-multiline", mode: "landed", toward: "window-bottom-right", crop: "scene", views: ["desktop"],
+    file: "M-drag-landed-chat", fixture: "chat-multiline", mode: "landed", toward: "window-bottom-right", crop: "scene", views: ["desktop", "phone"],
     caption: (fx) => dragCaption(fx, "Released: the badge landed on the bottom-right window dot and the window shrank back to 64 x 40 pt."),
   },
   {
