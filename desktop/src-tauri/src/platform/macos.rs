@@ -1247,7 +1247,7 @@ pub(crate) mod text_geometry {
     /// What has keyboard focus in the frontmost app.
     pub enum Focus {
         Field(TextField),
-        /// A typing place whose text cannot be read.
+        /// A focused target that cannot be used as a readable text field.
         Unreadable { frame: Option<Rect>, text_role: bool },
         /// No element, a password field, or the app does not answer.
         Nothing,
@@ -1331,18 +1331,57 @@ pub(crate) mod text_geometry {
         read(root)
     }
 
+    /// The writing reader needs to distinguish an absent AX focus from a
+    /// known focused control or a wrapper whose bounded field fallback was
+    /// refused. Those targets are not read for text; they are reported as an
+    /// unreadable focus so the caller can clear the previous field session.
+    pub fn read_focus_from_checked_with_target<T: Clone, R>(
+        meta: &NodeMeta,
+        root: T,
+        nothing: R,
+        focused_without_field: impl FnOnce() -> R,
+        mut read: impl FnMut(T) -> R,
+        mut fallback: impl FnMut(T) -> Option<T>,
+        is_unreadable: impl Fn(&R) -> bool,
+    ) -> R {
+        if node_is_secure(meta) {
+            return nothing;
+        }
+        if is_control_role(&meta.role) {
+            return focused_without_field();
+        }
+        if !root_is_self(meta) {
+            return match fallback(root) {
+                Some(target) => read(target),
+                None => focused_without_field(),
+            };
+        }
+        if is_plain_text_role(&meta.role) {
+            let verdict = read(root.clone());
+            if is_unreadable(&verdict) {
+                return match fallback(root) {
+                    Some(target) => read(target),
+                    None => verdict,
+                };
+            }
+            return verdict;
+        }
+        read(root)
+    }
+
     /// The whole `read_focus` decision before any value probe, over
     /// closures: the saved selected element is classified once, the
     /// ownership guard then decides whether it may be read, and only then
     /// the shared root-vs-fallback reader runs. A missing element, a secure
-    /// verdict or an ownership marker answers `nothing` without calling
-    /// `read`. Tests drive this with synthetic trees and count value
-    /// callbacks.
+    /// verdict or an ownership marker answers `nothing`; a known non-field
+    /// target uses `focused_without_field`. Tests drive this with synthetic
+    /// trees and count value callbacks.
     pub fn read_selected_focus<T: Clone, R>(
         selected: Option<T>,
         secure: impl FnOnce(&T) -> bool,
         owned: impl FnOnce(&T) -> bool,
         nothing: R,
+        focused_without_field: impl FnOnce() -> R,
         meta: impl FnOnce(&T) -> NodeMeta,
         read: impl FnMut(T) -> R,
         fallback: impl FnMut(T) -> Option<T>,
@@ -1353,7 +1392,15 @@ pub(crate) mod text_geometry {
             return nothing;
         }
         let meta = meta(&selected);
-        read_focus_from_checked(&meta, selected, nothing, read, fallback, is_unreadable)
+        read_focus_from_checked_with_target(
+            &meta,
+            selected,
+            nothing,
+            focused_without_field,
+            read,
+            fallback,
+            is_unreadable,
+        )
     }
 
     /// Reads the focused element of the frontmost app. The lock screen and
@@ -1379,6 +1426,7 @@ pub(crate) mod text_geometry {
                 |element| classify_element(element.clone()),
                 |element| extension_owns_focus_element(element),
                 Focus::Nothing,
+                || Focus::Unreadable { frame: None, text_role: false },
                 |element| live_meta(element),
                 |element| read_element(element),
                 |element| writing_fallback(element),
@@ -1950,6 +1998,7 @@ mod tests {
             |node: &&FixtureNode| classify_fixture(*node).0,
             |_: &&FixtureNode| false,
             "nothing",
+            || "focused-without-field",
             |node: &&FixtureNode| node.meta.clone(),
             |_: &FixtureNode| {
                 reads.set(reads.get() + 1);
