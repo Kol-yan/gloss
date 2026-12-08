@@ -134,6 +134,7 @@ const body=a&&a.body?JSON.parse(a.body):null;
 if(a&&a.method==="PUT"&&a.path==="/api/ai-settings/choice"){view.tasks[body.task].selected=body.primary;view.tasks[body.task].backup=body.backup;return Promise.resolve(JSON.stringify(view));}
 if(a&&a.method==="POST"&&a.path==="/api/ai-settings/check"){const result=location.hash.includes("fallback-format")?{ok:false,message:"Did not answer in the format gloss needs"}:{ok:true,message:"Works"};glossAttachCheck(body.task,body.provider,body.model,result);return Promise.resolve(JSON.stringify(result));}
 if(a&&a.method==="POST"&&String(a.path||"").endsWith("/test")){return Promise.resolve(JSON.stringify({ok:true,message:"Key works"}));}
+if(a&&a.method==="GET"&&String(a.path||"").startsWith("/api/ai-settings/models/")){const parts=a.path.split("/");const provider=decodeURIComponent(parts[4]||"");const task=parts[5]||"writing";const models=(view.tasks[task]?.allModels||view.tasks[task]?.models||[]).filter(m=>m.provider===provider);return Promise.resolve(JSON.stringify({status:"loaded",models}));}
 return Promise.resolve(JSON.stringify(view));}
 if(c==="get_overview"||c==="refresh_account")return Promise.resolve(${JSON.stringify(OVERVIEW)});
 if(c==="take_pending_settings_page")return Promise.resolve(null);
@@ -284,9 +285,12 @@ async function main(): Promise<void> {
             const presetRow = page.locator('#ai-model-picker .preset-row');
             await presetRow.waitFor();
             if (!(await presetRow.isVisible())) throw new Error("Use a preset is not visible in the 300-list shot");
-            const presetTitle = page.locator('#ai-model-picker .model-foot');
-            if (!((await presetTitle.textContent()) || "").includes("Your presets")) {
-              throw new Error("Your presets header is missing from the 300-list shot");
+            const presetGroup = page.locator('#ai-model-picker [role="group"][aria-label="OpenRouter"]');
+            if (!((await presetGroup.textContent()) || "").includes("Use a preset")) {
+              throw new Error("Use a preset is missing from the OpenRouter group");
+            }
+            if (await page.locator('#ai-model-picker .model-foot, #ai-model-picker a[href]').count()) {
+              throw new Error("preset help must be a button in the picker, not a separate footer or link");
             }
             await assertGeometry(page, viewport);
             await capture(page, { path: join(OUT, `A-model-picker-${state}-${viewport.width}x${viewport.height}.png`), fullPage: false });

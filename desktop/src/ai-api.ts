@@ -1,4 +1,4 @@
-import type { AiKeyResult, AiSettingsView, AiTask, AiTestKeyRequest, AiUsageView } from "../../src/shared/ai-settings";
+import type { AiKeyResult, AiModelView, AiSettingsView, AiTask, AiTestKeyRequest, AiUsageView } from "../../src/shared/ai-settings";
 import { invoke } from "./bridge";
 // The page has no network access of its own; the app forwards these calls to
 // the settings routes of the server and hands back the JSON text.
@@ -11,8 +11,31 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return JSON.parse(text) as T;
 }
 
+export interface AiProviderModelsView {
+  status: "loaded" | "failed";
+  models: AiModelView[];
+  nextOffset?: number | null;
+}
+
 export const aiApi = {
   load: () => call<AiSettingsView>("GET", "/api/ai-settings"),
+  loadProviderModels: async (provider: string, task: AiTask): Promise<AiProviderModelsView> => {
+    const models: AiModelView[] = [];
+    let offset = 0;
+    let failed = false;
+    for (let pageCount = 0; pageCount < 10_000; pageCount += 1) {
+      const page = await call<AiProviderModelsView>("GET",
+        `/api/ai-settings/models/${encodeURIComponent(provider)}/${task}/${offset}`);
+      models.push(...page.models);
+      failed ||= page.status === "failed";
+      if (page.nextOffset == null) return { status: failed ? "failed" : "loaded", models };
+      if (page.nextOffset !== offset + page.models.length || page.nextOffset <= offset) {
+        return { status: "failed", models };
+      }
+      offset = page.nextOffset;
+    }
+    return { status: "failed", models };
+  },
   usage: () => call<AiUsageView>("GET", "/api/ai-settings/usage"),
   choose: (task: AiTask, primary: { provider: string; model: string }, backup: { provider: string; model: string } | null) =>
     call<AiSettingsView>("PUT", "/api/ai-settings/choice", { task, primary, backup }),

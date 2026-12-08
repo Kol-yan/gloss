@@ -1,16 +1,17 @@
 // The sidebar and the AI pages (Models, Providers, Usage) of the settings
 // window. General, Shortcuts and Block list are plain sections handled by
 // settings.ts.
-import { aiApi } from "./ai-api";
+import { aiApi, type AiProviderModelsView } from "./ai-api";
 import {
   failedAddKeyState, moreProviders, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
   type AddKeyState,
 } from "./ai-view";
 import { errorMessage, invoke, listen } from "./bridge";
 import { focusFallbackField } from "./fallback-field";
-import { handlePickerKey, isPresetValue, nextBackupForPrimary, orderedChoiceKeys, planProbe, positionPicker } from "./model-picker";
+import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, orderedChoiceKeys, planProbe, positionPicker,
+  type PickerModel, type PickerProviderState } from "./model-picker";
 import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
-import type { AiSettingsView, AiTask, AiUsageView } from "../../src/shared/ai-settings";
+import { sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
 
 type Page = "general" | "shortcuts" | "blocklist" | "models" | "providers" | "usage";
 const PAGES: readonly Page[] = ["general", "shortcuts", "blocklist", "models", "providers", "usage"];
@@ -23,6 +24,9 @@ const plainPages = Array.from(document.querySelectorAll<HTMLElement>("[data-page
 let page: Page = "general";
 let task: AiTask = "dictation";
 let view: AiSettingsView | null = null;
+let modelBaseView: AiSettingsView | null = null;
+const providerModelsByTask = new Map<AiTask, Map<string, AiProviderModelsView>>();
+const providerStatesByTask = new Map<AiTask, PickerProviderState[]>();
 let usage: AiUsageView | null = null;
 let menu: string | null = null;
 const notes: Record<string, string> = {};
@@ -101,6 +105,7 @@ async function startStep() {
 
 function show(next: Page) {
   if (onboarding) return;
+  if (next !== "models") ++settingsLoadRevision;
   page = next;
   menu = null;
   closePickers();
@@ -139,20 +144,84 @@ function domPickerChoices(kind: "main" | "fallback"): string[] {
 
 async function refresh() {
   const revision = ++settingsLoadRevision;
+  const choiceRevision = chooseGeneration;
   let nextView: AiSettingsView | null = null;
   try {
     nextView = await aiApi.load();
   } catch {
-    if (revision !== settingsLoadRevision) return;
+    if (revision !== settingsLoadRevision || choiceRevision !== chooseGeneration) return;
     loadError = LOAD_FAILED;
   }
-  if (revision !== settingsLoadRevision) return;
+  if (revision !== settingsLoadRevision || choiceRevision !== chooseGeneration) return;
   if (nextView) {
-    view = nextView;
+    modelBaseView = nextView;
+    providerModelsByTask.clear();
+    providerStatesByTask.clear();
+    view = withProviderModels(nextView);
     loadError = null;
   }
   render();
   if (focusFallback) focusFallback = false;
+  if (nextView && page === "models") void loadProviderModelsForTask(nextView, task, revision);
+}
+
+function withProviderModels(base: AiSettingsView): AiSettingsView {
+  const tasks = { ...base.tasks };
+  for (const taskId of ["dictation", "writing", "practice"] as const) {
+    const data = base.tasks[taskId];
+    const providerResults = providerModelsByTask.get(taskId);
+    const models = dedupeModels([
+      ...data.models as PickerModel[],
+      ...((data as { allModels?: PickerModel[] }).allModels ?? []),
+      ...Array.from(providerResults?.values() ?? []).flatMap((result) => result.models as PickerModel[]),
+    ]);
+    const primary = data.selected;
+    const fallbackModels = primary
+      ? models.filter((model) => model.provider !== primary.provider || !sameModelId(model, primary))
+        .map((model) => ({ ...model, sameModel: sameModelId(model, primary) }))
+        .sort((left, right) => Number(right.sameModel) - Number(left.sameModel))
+      : [];
+    tasks[taskId] = { ...data, allModels: models, fallbackModels };
+  }
+  return { ...base, tasks };
+}
+
+function providerGroupForTask(taskId: AiTask): "Dictation" | "Text" {
+  return taskId === "dictation" ? "Dictation" : "Text";
+}
+
+async function loadProviderModelsForTask(base: AiSettingsView, taskId: AiTask, revision: number) {
+  const group = providerGroupForTask(taskId);
+  const connected = base.providers.filter((provider) => provider.keyAdded && provider.group === group);
+  const results = providerModelsByTask.get(taskId) ?? new Map<string, AiProviderModelsView>();
+  providerModelsByTask.set(taskId, results);
+  const states = connected.flatMap<PickerProviderState>((provider) => {
+    const result = results.get(provider.id);
+    return result?.status === "failed"
+      ? [{ provider: provider.id, providerName: provider.name, state: "failed" as const }]
+      : result ? [] : [{ provider: provider.id, providerName: provider.name, state: "loading" as const }];
+  });
+  providerStatesByTask.set(taskId, states);
+  if (taskId === task) render();
+  await Promise.all(connected.filter((provider) => !results.has(provider.id)).map(async (provider) => {
+    let result: AiProviderModelsView;
+    try {
+      result = await aiApi.loadProviderModels(provider.id, taskId);
+    } catch {
+      result = { status: "failed", models: [] };
+    }
+    if (revision !== settingsLoadRevision || page !== "models" || task !== taskId) return;
+    results.set(provider.id, result);
+    const remaining = connected.flatMap<PickerProviderState>((item) => {
+      const current = results.get(item.id);
+      return current?.status === "failed"
+        ? [{ provider: item.id, providerName: item.name, state: "failed" as const }]
+        : current ? [] : [{ provider: item.id, providerName: item.name, state: "loading" as const }];
+    });
+    providerStatesByTask.set(taskId, remaining);
+    if (modelBaseView) view = withProviderModels(modelBaseView);
+    render();
+  }));
 }
 
 async function refreshUsage() {
@@ -198,7 +267,8 @@ function render() {
   else if (!view) html = "";
   else if (page === "models") {
     html = renderModels(view, task, modelNote, fallbackOpen, modelsOpen, pickerQuery,
-      presetOpen || presetValue || presetError ? { open: presetOpen, value: presetValue, error: presetError } : { open: false, value: "", error: null });
+      presetOpen || presetValue || presetError ? { open: presetOpen, value: presetValue, error: presetError } : { open: false, value: "", error: null },
+      providerStatesByTask.get(task) ?? []);
   }
   else html = renderProviders(view, { menu, notes });
   if (dialog && view) {
@@ -270,7 +340,6 @@ async function choose(primary: { provider: string; model: string },
   backup: { provider: string; model: string } | null, focusSelector: string | null = null) {
   if (!view) return;
   const generation = ++chooseGeneration;
-  ++settingsLoadRevision;
   const taskId = task;
   const data = view.tasks[taskId];
   const before = { primary: data.selected, backup: data.backup };
@@ -291,7 +360,8 @@ async function choose(primary: { provider: string; model: string },
     const next = await aiApi.choose(taskId, primary, backup);
     saved = true;
     if (generation !== chooseGeneration) return;
-    view = next;
+    modelBaseView = next;
+    view = withProviderModels(next);
   } catch (failure) {
     if (generation !== chooseGeneration) return;
     modelNote = errorMessage(failure);
@@ -385,7 +455,18 @@ function onClick(event: Event) {
   }
   const { action, provider, page: pageAttr } = target.dataset;
   switch (action) {
-    case "task": task = target.dataset.task as AiTask; modelNote = null; closePickers(); render(); break;
+    case "task": {
+      task = target.dataset.task as AiTask;
+      modelNote = null;
+      closePickers();
+      const revision = ++settingsLoadRevision;
+      if (modelBaseView) {
+        view = withProviderModels(modelBaseView);
+        void loadProviderModelsForTask(modelBaseView, task, revision);
+      }
+      render();
+      break;
+    }
     case "toggle-fallback":
       modelsOpen = false;
       fallbackOpen = !fallbackOpen;
@@ -419,8 +500,24 @@ function onClick(event: Event) {
       if (presetOpen) {
         focusPreset = target.closest("#ai-fallback-picker") ? "fallback" : "main";
         presetCaret = presetValue.length;
+      } else {
+        // Back closes the field and returns focus to the row that opened it.
+        focusTrigger = '[data-action="toggle-preset"]';
       }
       render();
+      break;
+    }
+    case "open-preset-page": {
+      const page = pageAttr ?? "";
+      void aiApi.openKeyPage(page).then((opened) => {
+        if (!opened) {
+          presetError = `Could not open this page. Copy https://${page} into your browser.`;
+          render();
+        }
+      }, () => {
+        presetError = `Could not open this page. Copy https://${page} into your browser.`;
+        render();
+      });
       break;
     }
     case "apply-preset":
@@ -505,19 +602,19 @@ if (root) {
   });
   root.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && dialog) { closeDialog(); render(); return; }
+    if (event.key === "Escape" && presetOpen && (event.target as HTMLElement).closest(".model-picker")) {
+      event.preventDefault();
+      presetOpen = false;
+      presetError = null;
+      render();
+      root.querySelector<HTMLElement>('[data-action="toggle-preset"]')?.focus();
+      return;
+    }
     // The pasted preset saves on Enter and closes on Escape; an invalid
     // value stays in the field with its reason.
     const presetBox = (event.target as HTMLElement).closest<HTMLInputElement>(".preset-input");
     if (presetBox) {
       const kind = presetBox.closest("#ai-fallback-picker") ? "fallback" : "main";
-      if (event.key === "Escape") {
-        event.preventDefault();
-        presetOpen = false;
-        presetError = null;
-        render();
-        root.querySelector<HTMLElement>('[data-action="toggle-preset"]')?.focus();
-        return;
-      }
       if (event.key === "Enter") {
         event.preventDefault();
         submitPreset(kind);

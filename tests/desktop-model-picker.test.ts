@@ -6,7 +6,7 @@ import type { AiSettingsView } from "@/shared/ai-settings";
 import { renderModels } from "../desktop/src/ai-view";
 import {
   changedChoice, dedupeModels, filterModels, groupModels, handlePickerKey, isPresetValue,
-  nextBackupForPrimary, orderedChoiceKeys, planProbe, positionPicker, PRESET_HELP_LINK, renderModelPicker,
+  nextBackupForPrimary, orderedChoiceKeys, planProbe, positionPicker, PRESET_HELP_LINK, PRESET_HELP_PAGE, renderModelPicker,
   type PickerModel, type PresetField,
 } from "../desktop/src/model-picker";
 
@@ -208,15 +208,24 @@ describe("preset paste field", () => {
     expect(isPresetValue(`@preset/${"x".repeat(152)}`)).toBe(true);
   });
 
-  it("shows Use a preset in the OpenRouter group for Writing and Practice, both pickers", () => {
+  it("shows Use a preset inside the OpenRouter group for Writing and Practice, both pickers", () => {
     const main = renderModels(writingView(), "writing", null, false, true, "", field);
     expect(main).toContain("Use a preset…");
-    expect(main).toContain("Your presets");
+    expect(main).not.toContain("Your presets");
     const fallback = renderModels(writingView(), "writing", null, true, false, "", field);
     const picker = fallback.slice(fallback.indexOf('id="ai-fallback-picker"'));
     expect(picker).toContain("Use a preset…");
+    expect(picker).not.toContain("Your presets");
     const practice = renderModels(writingView(), "practice", null, false, true, "", field);
-    expect(practice).toContain("No models are available");
+    expect(practice).toContain("Choose another model");
+    expect(practice).toContain("Use a preset…");
+  });
+
+  it("hides Use a preset until OpenRouter is connected", () => {
+    const disconnected = writingView();
+    disconnected.providers.find((provider) => provider.id === "openrouter")!.keyAdded = false;
+    expect(renderModels(disconnected, "writing", null, false, true, "", field)).not.toContain("Use a preset…");
+    expect(renderModels(disconnected, "writing", null, true, false, "", field)).not.toContain("Use a preset…");
   });
 
   it("never shows the paste field for Dictation", () => {
@@ -230,26 +239,65 @@ describe("preset paste field", () => {
     expect(renderModels(view, "dictation", null, true, false, "", field)).not.toContain("Use a preset");
   });
 
-  it("pins the preset section outside the scrolling list", () => {
+  it("puts Use a preset at the end of the OpenRouter group, not in a separate section", () => {
     const html = renderModels(writingView(), "writing", null, false, true, "", field);
     const picker = html.slice(html.indexOf('id="ai-model-picker"'));
-    const foot = picker.indexOf("model-foot");
-    expect(foot).toBeGreaterThan(-1);
-    expect(picker.indexOf("model-list") < foot).toBe(true);
-    expect(picker.slice(foot)).toContain("Your presets");
-    expect(picker.slice(foot)).toContain("Use a preset…");
-    expect(picker.slice(0, foot)).not.toContain("Use a preset…");
+    expect(picker).not.toContain("Your presets");
+    expect(picker).not.toContain("model-foot");
+    const group = picker.slice(picker.indexOf('aria-label="OpenRouter"'));
+    expect(group).toContain("OpenRouter · GPT-OSS 120B");
+    expect(group.indexOf("Use a preset…")).toBeGreaterThan(group.indexOf("OpenRouter · GPT-OSS 120B"));
   });
 
-  it("opens the field with help and the real presets link", () => {
+  it("keeps the OpenRouter preset row visible when its models are all checked or filtered out", () => {
+    const checked = writingView();
+    const all = (checked.tasks.writing as unknown as { allModels: PickerModel[] }).allModels;
+    for (const model of all.filter((item) => item.provider === "openrouter")) model.checked = true;
+    const html = renderModels(checked, "writing", null, false, true, "", field);
+    const picker = html.slice(html.indexOf('id="ai-model-picker"'));
+    const group = picker.slice(picker.indexOf('aria-label="OpenRouter"'));
+    expect(group).toContain("Use a preset…");
+    expect(group).not.toContain("OpenRouter ·");
+
+    const filtered = renderModels(writingView(), "writing", null, false, true, "no-match", field);
+    expect(filtered.slice(filtered.indexOf('id="ai-model-picker"'))).toContain("Use a preset…");
+
+    const empty = writingView();
+    empty.tasks.writing.models = [];
+    (empty.tasks.writing as unknown as { allModels: PickerModel[] }).allModels = [];
+    empty.tasks.writing.fallbackModels = [];
+    const available = renderModels(empty, "writing", null, false, true, "", field);
+    expect(available).toContain("Choose another model");
+    expect(available.slice(available.indexOf('id="ai-model-picker"'))).toContain("Use a preset…");
+  });
+
+  it("replaces the whole list with the field, its help and a back control", () => {
+    const html = renderModelPicker(sampleModels(), "", "", "pick-model", "probe", false,
+      { open: true, value: "", error: null });
+    expect(html).toContain('id="preset-input"');
+    expect(html).toContain("Paste a preset from OpenRouter.");
+    expect(html).toContain("Back");
+    expect(html).toContain("Use preset");
+    expect(html).not.toContain("model-list");
+    expect(html).not.toContain("model-search");
+    expect(html).not.toContain("model-group-title");
+  });
+
+  it("opens the field with help and a system-browser link, never a bare href", () => {
     const html = renderModelPicker([], "", "", "pick-model", "probe", false,
       { open: true, value: "@preset/demo", error: null });
     expect(html).toContain('id="preset-input"');
     expect(html).toContain('value="@preset/demo"');
     expect(html).toContain("Paste a preset from OpenRouter.");
-    expect(html).toContain(`href="${PRESET_HELP_LINK}"`);
+    expect(html).toContain('data-action="open-preset-page"');
+    expect(html).toContain(`data-page="${PRESET_HELP_PAGE}"`);
     expect(PRESET_HELP_LINK).toBe("https://openrouter.ai/settings/presets");
-    expect(html).not.toContain("preset-error");
+    // Any href in the picker would navigate inside the Settings window.
+    expect(html).not.toMatch(/href=/);
+    const closed = renderModelPicker(sampleModels(), "", "", "pick-model", "probe", false,
+      { open: false, value: "", error: null });
+    expect(closed).toContain("Use a preset…");
+    expect(closed).not.toMatch(/href=/);
   });
 
   it("keeps an invalid value with a plain reason and probes a valid pasted preset", () => {
@@ -280,12 +328,41 @@ describe("model picker rendering", () => {
     expect(html.match(/aria-checked="true"/g)).toHaveLength(1);
   });
 
+  it("keeps Not checked as a quiet caption and puts the check result on its own line", () => {
+    const picked = writingView();
+    picked.tasks.writing.selected = { provider: "groq", model: "llama-3.3-70b" };
+    const all = (picked.tasks.writing as unknown as { allModels: PickerModel[] }).allModels;
+    all[2]!.checkResult = { ok: true, message: "Works" };
+    const html = renderModels(picked, "writing");
+    expect(html).toMatch(/<span class="tag">Not checked<\/span><\/div>\s*<div class="check-result"><span class="rec">Works<\/span><\/div>/);
+    expect(html).not.toContain("Not checked. Works");
+    const failed = writingView();
+    failed.tasks.writing.selected = { provider: "groq", model: "llama-3.3-70b" };
+    const failedAll = (failed.tasks.writing as unknown as { allModels: PickerModel[] }).allModels;
+    failedAll[2]!.checkResult = { ok: false, message: "Did not answer in the format gloss needs" };
+    const failedHtml = renderModels(failed, "writing");
+    expect(failedHtml).toContain('<div class="check-result">Did not answer in the format gloss needs</div>');
+    expect(failedHtml).not.toContain("Not checked. Did not answer");
+  });
+
   it("shows Fallback as its own section with the owner line and None by default", () => {
     const html = renderModels(writingView(), "writing");
     expect(html).toContain('<section class="fallback-section"');
     expect(html).toContain("If the main model hits a limit or stops answering, gloss sends that request to this model.");
     expect(html).not.toContain("Connect another provider to add a fallback");
     expect(html).toContain(">None<");
+  });
+
+  it("keeps the focus target on a disabled Fallback section", () => {
+    const single = writingView();
+    const all = (single.tasks.writing as unknown as { allModels: PickerModel[] }).allModels;
+    (single.tasks.writing as unknown as { allModels: PickerModel[] }).allModels = [all[0]!];
+    single.tasks.writing.models = [all[0]!];
+    single.tasks.writing.fallbackModels = [];
+    const html = renderModels(single, "writing");
+    const section = html.slice(html.indexOf('id="ai-fallback-field"'));
+    expect(section).toMatch(/^id="ai-fallback-field" tabindex="-1"/);
+    expect(readFileSync("desktop/src/fallback-field.ts", "utf8")).toContain('querySelector<HTMLElement>("#ai-fallback-field")');
   });
 
   it("disables the Fallback section while one model is available", () => {
@@ -314,6 +391,23 @@ describe("model picker rendering", () => {
     expect(empty).toContain("No models match this search.");
   });
 
+  it("keeps the checked settings rows visible while provider catalogs load or fail", () => {
+    const loading = renderModels(writingView(), "writing", null, false, true, "", null, [
+      { provider: "openrouter", providerName: "OpenRouter", state: "loading" },
+      { provider: "groq", providerName: "Groq", state: "loading" },
+    ]);
+    expect(loading).toContain("GPT-OSS 120B");
+    expect(loading).toContain("Recommended");
+    expect(loading).toContain('role="status" data-provider="openrouter">Loading OpenRouter models…');
+    expect(loading).toContain('role="status" data-provider="groq">Loading Groq models…');
+    expect(loading).not.toContain("Could not load more models");
+
+    const failed = renderModels(writingView(), "writing", null, false, true, "", null, [
+      { provider: "openrouter", providerName: "OpenRouter", state: "failed" },
+    ]);
+    expect(failed).toContain("Could not load more models from OpenRouter.");
+  });
+
   it("ticks the selected option like the reference picker", () => {
     const html = renderModels(writingView(), "writing", null, false, true, "");
     const picker = html.slice(html.indexOf('id="ai-model-picker"'));
@@ -322,7 +416,7 @@ describe("model picker rendering", () => {
     expect(fallback.slice(fallback.indexOf('id="ai-fallback-picker"')))
       .toContain('<span class="tick" aria-hidden="true">✓</span><span class="model-option-label">None</span>');
   });
-  it("marks the same model on another provider and keeps Works beside Not checked", () => {
+  it("marks the same model on another provider and puts Works on its own line under Not checked", () => {
     const html = renderModels(writingView(), "writing", null, true, false, "");
     expect(html).toContain("Same model");
     const view = writingView();
@@ -330,8 +424,11 @@ describe("model picker rendering", () => {
     all[2]!.checkResult = { ok: true, message: "Works" };
     all[3]!.checkResult = { ok: false, message: "Did not answer in the format gloss needs" };
     const probed = renderModels(view, "writing", null, true, false, "");
-    expect(probed).toContain("Works");
-    expect(probed).toContain("Did not answer in the format gloss needs");
+    // The quiet caption ends the name line; the result starts its own line.
+    expect(probed).toContain('<span class="tag">Not checked</span></span><span class="model-option-result ok">Works</span>');
+    expect(probed).toContain('<span class="model-option-result">Did not answer in the format gloss needs</span>');
+    expect(probed).not.toContain("Not checked. Works");
+    expect(probed).not.toContain("Not checked Works");
     // The probe result never erases the unchecked identity.
     expect(probed.match(/Not checked/g)!.length).toBeGreaterThanOrEqual(2);
   });
@@ -347,7 +444,10 @@ describe("model picker styles", () => {
     expect(css).toMatch(/\.model-option\s+\.tick/);
     expect(css).toMatch(/\.model-search[^\{]*\{[^}]*border:\s*1\.5px solid/);
     expect(css).toMatch(/\.model-search:focus[^\{]*\{[^}]*border-color:\s*var\(--accent\)/);
-    expect(css).toMatch(/\.model-foot[^\{]*\{[^}]*border-top/);
+    // Group headers stay visible while a long group scrolls.
+    expect(css).toMatch(/\.model-group-title[^\{]*\{[^}]*position:\s*sticky/);
+    expect(css).toMatch(/\.model-group-title[^\{]*\{[^}]*background:\s*var\(--card\)/);
+    expect(css).toMatch(/\.model-option-result[^\{]*\{/);
     expect(css).toMatch(/\.mname-text[^\{]*\{[^}]*text-overflow:\s*ellipsis/);
     expect(css).toMatch(/\.fallback-section\.is-disabled/);
     expect(css).not.toMatch(/\.is-disabled[^\{]*\.link[^\{]*\{[^}]*pointer-events/);

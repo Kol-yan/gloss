@@ -5,7 +5,7 @@ import {
   sameModelId, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
 } from "../../src/shared/ai-settings";
 import { providerIcon } from "./ai-icons";
-import { renderModelPicker, type PickerModel, type PresetField } from "./model-picker";
+import { renderModelPicker, type PickerModel, type PickerProviderState, type PresetField } from "./model-picker";
 
 export const TASKS: ReadonlyArray<{ id: AiTask; label: string; sub: string }> = [
   { id: "dictation", label: "Dictation", sub: "Turns your voice into text." },
@@ -42,11 +42,16 @@ const recommended = (phrase: string) =>
 // ---------------------------------------------------------------- Models
 
 function statusBadge(model: AiModelView & Partial<Pick<PickerModel, "checked" | "checkResult">>): string {
-  // A probe result never erases the unchecked identity: both stay visible.
+  // Not checked stays a quiet caption on its own; the short-test result is a
+  // separate line under the model name (see checkResultLine).
+  return model.checked === false ? `<span class="tag">Not checked</span>` : "";
+}
+
+function checkResultLine(model: AiModelView & Partial<Pick<PickerModel, "checkResult">>): string {
   const proof = model.checkResult;
-  const unchecked = model.checked === false ? `<span class="tag">Not checked</span>` : "";
-  if (!proof) return unchecked;
-  return `${unchecked}<span class="rec">${esc(proof.ok ? "Works" : proof.message)}</span>`;
+  if (!proof) return "";
+  const text = proof.ok ? `<span class="rec">Works</span>` : esc(proof.message);
+  return `<div class="check-result">${text}</div>`;
 }
 
 function modelRow(task: AiTask, model: AiModelView, selected: boolean): string {
@@ -61,8 +66,9 @@ function modelRow(task: AiTask, model: AiModelView, selected: boolean): string {
     : "";
   return `<div class="row mrow${dictation ? " with-mode" : ""}${selected ? " sel" : ""}" role="radio" aria-checked="${selected}" tabindex="0" data-action="choose" data-choice="${esc(key)}">
     <div class="radio"></div>
-    <div class="mi">${logo(model.provider)}<div>
+    <div class="mi">${logo(model.provider)}<div class="model-text">
       <div class="mname"><span class="mname-text">${esc(model.name)}</span>${model.recommended ? recommended(model.phrase) : ""}${model.preview ? `<span class="chip">Preview</span>` : ""}${statusBadge(model)}</div>
+      ${checkResultLine(model)}
       <div class="mid">${esc(model.providerName)} · <span class="mono">${esc(model.model)}</span></div>
       ${test}
     </div></div>${mode}</div>`;
@@ -100,11 +106,14 @@ export function renderModels(
   modelsOpen = false,
   query = "",
   preset: PresetField | null = null,
+  providerStates: PickerProviderState[] = [],
 ): string {
   const current = TASKS.find((item) => item.id === task)!;
   const data = view.tasks[task];
   const dictation = task === "dictation";
-  if (data.models.length === 0 && fullList(data).length === 0) {
+  const openRouterConnected = view.providers.some((provider) => provider.id === "openrouter" && provider.keyAdded);
+  if (data.models.length === 0 && fullList(data).length === 0 && !modelsOpen &&
+    !(task !== "dictation" && openRouterConnected)) {
     const hasProviderKey = view.providers.some((provider) => provider.keyAdded);
     const emptyMessage = hasProviderKey
       ? "No models are available for this task with your current keys."
@@ -115,6 +124,8 @@ export function renderModels(
       <div class="card"><p class="sub">${emptyMessage}</p></div>`;
   }
   const selectedKey = data.selected ? `${data.selected.provider}|${data.selected.model}` : "";
+  // Presets belong to OpenRouter: the row only exists while that key is added.
+  const presetField = task !== "dictation" && openRouterConnected ? preset : null;
   const rows = data.models.filter((model) => model.checked !== false ||
     `${model.provider}|${model.model}` === selectedKey).map((model) =>
     modelRow(task, model, `${model.provider}|${model.model}` === selectedKey)).join("");
@@ -124,7 +135,7 @@ export function renderModels(
     `<span class="radio" aria-hidden="true"></span><span class="choose-label">Choose another model…</span></button>`;
   const mainPicker = modelsOpen
     ? `<div class="model-picker-wrap">${renderModelPicker(fullList(data), selectedKey, query, "pick-model", "ai-model-picker", false,
-      task === "dictation" ? null : (preset && fullList(data).some((model) => model.provider === "openrouter") ? preset : null))}</div>`
+      presetField, providerStates)}</div>`
     : "";
   // The fallback may be any model except the main one itself; the same model
   // through another provider sorts first in both branches.
@@ -137,21 +148,33 @@ export function renderModels(
       .map((model) => ({ ...model, sameModel: data.selected ? sameModelId(model, data.selected) : false }))
   ).slice().sort((left, right) => Number(right.sameModel ?? false) - Number(left.sameModel ?? false));
   const backupKey = data.backup ? `${data.backup.provider}|${data.backup.model}` : "";
-  const selectedFallback = fallbackBase.find((model) =>
-    `${model.provider}|${model.model}` === backupKey);
+  const selectedFallback: PickerModel | undefined = fallbackBase.find((model) =>
+    `${model.provider}|${model.model}` === backupKey) ?? (data.backup ? {
+      provider: data.backup.provider,
+      providerName: view.providers.find((provider) => provider.id === data.backup!.provider)?.name ?? data.backup.provider,
+      model: data.backup.model,
+      name: data.backup.model,
+      recommended: false,
+      phrase: "",
+      tooltip: "",
+      preview: false,
+      mode: null,
+      checked: false,
+    } : undefined);
   const fallbackLabel = selectedFallback
     ? `${selectedFallback.providerName} · ${selectedFallback.name}`
     : "None";
-  const resultNote = testNote ?? (selectedFallback?.checked === false
-    ? `Not checked${selectedFallback.checkResult ? `. ${selectedFallback.checkResult.message}` : ""}` : null);
+  const resultNote = testNote ?? (selectedFallback?.checkResult
+    ? selectedFallback.checkResult.ok ? "Works" : selectedFallback.checkResult.message
+    : null);
   const fallbackCount = data.selected ? fullList(data).length : 0;
-  const fallbackReady = fallbackCount > 1;
+  const fallbackReady = Boolean(data.backup) || fallbackCount > 1;
   const fallbackSection = !data.selected
-    ? `<section class="fallback-section" aria-label="Fallback"><h3 class="fallback-title">Fallback</h3>` +
+    ? `<section class="fallback-section is-disabled" id="ai-fallback-field" tabindex="-1" aria-label="Fallback"><h3 class="fallback-title">Fallback</h3>` +
       `<p class="sub">If the main model hits a limit or stops answering, gloss sends that request to this model.</p>` +
-      `<button type="button" id="ai-fallback" class="select fallback-trigger" disabled><span>None</span><span class="chev" aria-hidden="true">⌄</span></button></section>`
+      `<button type="button" class="select fallback-trigger" disabled><span>None</span><span class="chev" aria-hidden="true">⌄</span></button></section>`
     : !fallbackReady
-    ? `<section class="fallback-section is-disabled" aria-label="Fallback"><h3 class="fallback-title">Fallback</h3>` +
+    ? `<section class="fallback-section is-disabled" id="ai-fallback-field" tabindex="-1" aria-label="Fallback"><h3 class="fallback-title">Fallback</h3>` +
       `<p class="sub">Add another model or provider to use a fallback</p>` +
       `<button type="button" class="link" data-action="go" data-page="providers">Providers <span class="chev">›</span></button></section>`
     : `<section class="fallback-section" aria-label="Fallback"><h3 class="fallback-title">Fallback</h3>` +
@@ -162,8 +185,7 @@ export function renderModels(
           `<span>${esc(fallbackLabel)}</span><span class="chev" aria-hidden="true">⌄</span></button>` +
         (fallbackOpen
           ? `<div class="model-picker-wrap">${renderModelPicker(
-              fallbackBase, backupKey, query, "set-fallback", "ai-fallback-picker", true,
-              task === "dictation" ? null : (preset && fullList(data).some((model) => model.provider === "openrouter") ? preset : null))}</div>`
+              fallbackBase, backupKey, query, "set-fallback", "ai-fallback-picker", true, presetField, providerStates)}</div>`
           : "") +
       `</div></section>`;
   return `<div class="head"><div class="htabs" role="tablist">${TASKS.map((item) =>

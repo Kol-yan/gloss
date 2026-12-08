@@ -2178,6 +2178,7 @@ mod tests {
     fn the_settings_page_reaches_only_settings_routes() {
         assert!(ai_settings_path_allowed("/api/ai-settings"));
         assert!(ai_settings_path_allowed("/api/ai-settings/keys/groq/test"));
+        assert!(ai_settings_path_allowed("/api/ai-settings/models/openrouter/writing/100"));
         for bad in [
             "/api/me",
             "/api/ai-settings/../me",
@@ -2185,6 +2186,7 @@ mod tests {
             "/api/ai-settingsx",
             "api/ai-settings",
             "/api/ai-settings?x=1",
+            "/api/ai-settings/models/openrouter/writing?offset=100",
         ] {
             assert!(!ai_settings_path_allowed(bad), "{bad}");
         }
