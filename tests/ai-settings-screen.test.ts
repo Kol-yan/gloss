@@ -244,14 +244,27 @@ describe("custom address", () => {
     const temp = createTempDb();
     const learner = createByokSession({ db: temp.db }).learner;
     const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    const keyEndpointCalls: Array<{ url: string; authorization: string | null }> = [];
+    const fetcher = async (url: string, init: RequestInit) => {
+      keyEndpointCalls.push({ url, authorization: new Headers(init.headers).get("authorization") });
+      return Response.json({ data: { limit_remaining: 10 } });
+    };
     try {
       for (const provider of SCREEN_PROVIDERS) {
         const key = provider.id === "openrouter" ? `sk-or-v1-${"r".repeat(16)}` : `fake-${provider.id}-${"z".repeat(14)}`;
         const before = providerCall.mock.calls.length;
         await handleAddKey(put({ key }), learner, provider.id, {
-          db: temp.db, secret,
+          db: temp.db, secret, fetcher,
         });
         const calls = providerCall.mock.calls.slice(before);
+        if (provider.id === "openrouter") {
+          expect(calls, provider.id).toHaveLength(0);
+          expect(keyEndpointCalls.at(-1)).toEqual({
+            url: "https://openrouter.ai/api/v1/key",
+            authorization: `Bearer ${key}`,
+          });
+          continue;
+        }
         expect(calls.length, provider.id).toBeGreaterThan(0);
         for (const [url, init] of calls) {
           expect(new URL(url).origin, provider.id).toBe(new URL(provider.address).origin);

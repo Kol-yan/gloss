@@ -264,6 +264,10 @@ async function checkProviderWithGloss(
   if (fundingSource(learner.id, db) !== "byok") {
     return { ok: false, message: KEY_BYOK_REQUIRED_MESSAGE };
   }
+  if (provider === "openrouter") {
+    const result = await testProviderKeyDetailed(provider, key, { fetcher: options.fetcher });
+    return result.ok ? { ok: true } : { ok: false, message: result.message ?? KEY_FAILED_MESSAGE };
+  }
   const target = keyCheckTarget(provider, custom?.models, selectedModel);
   if (!target) return { ok: false, message: KEY_NO_MODEL_MESSAGE };
 

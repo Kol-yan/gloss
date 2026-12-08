@@ -40,6 +40,7 @@ describe("OpenRouter budget transport", () => {
         model: OPENROUTER_FAST_MODEL, price: textPrice(OPENROUTER_FAST_MODEL), apiKey: byokKey };
       const result = await fixture.run(() => openRouterChat(chatInput, route, config));
       expect(result.content).toBe('{"reply":"ok"}');
+      expect(result.content).toContain("reply");
       const row = fixture.db.prepare("SELECT status, reported_cost_micros FROM usage_reservations WHERE id = ?")
         .get(fixture.reservation.id);
       expect(row).toMatchObject({ status: "settled", reported_cost_micros: 1 });
@@ -50,6 +51,7 @@ describe("OpenRouter budget transport", () => {
       expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${byokKey}`);
       expect(JSON.parse(init.body)).toMatchObject({
         model: OPENROUTER_FAST_MODEL,
+        max_tokens: 2048,
         provider: {
           require_parameters: true,
           allow_fallbacks: true,

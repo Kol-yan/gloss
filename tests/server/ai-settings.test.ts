@@ -13,6 +13,7 @@ import { SCREEN_PROVIDERS } from "@/server/models/screen-providers";
 import { readProviderKey, saveProviderKey } from "@/server/models/key-store";
 import { readModelPreferences } from "@/server/models/settings";
 import * as mockProvider from "@/server/models/mock-provider";
+import { MOCK_RAW_ERROR_DETAIL } from "@/server/models/mock-provider";
 import { recordModelUsage } from "@/server/usage/counter";
 import { createTempDb, type TempDb } from "./helpers/db";
 import type { AiSettingsView } from "@/shared/ai-settings";
@@ -58,15 +59,17 @@ async function addKey(ctx: ReturnType<typeof setup>, provider: string, key = FAK
 }
 
 describe("models offered by the settings screen", () => {
-  it("checks a format-only key through the provider adapter in mock mode", async () => {
+  it("checks a format-only OpenRouter key without making a model request", async () => {
     const ctx = setup();
     const key = ["sk", "or", "v1", "mock-placeholder-key-00000000"].join("-");
     const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
     try {
       expect(await addKey(ctx, "openrouter", key)).toEqual({ ok: true });
-      expect(ctx.calls).toEqual([]);
-      expect(providerCall).toHaveBeenCalledTimes(1);
-      expect(providerCall.mock.calls[0]?.[0]).toBe("https://openrouter.ai/api/v1/chat/completions");
+      expect(ctx.calls).toEqual([{
+        url: "https://openrouter.ai/api/v1/key",
+        auth: `Bearer ${key}`,
+      }]);
+      expect(providerCall).not.toHaveBeenCalled();
       expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(key);
     } finally {
       providerCall.mockRestore();
@@ -196,10 +199,17 @@ describe("adding a key", () => {
       expect(readProviderKey(ctx.learner.id, "groq", ctx.options)).toBe(FAKE_KEY);
 
       vi.stubEnv("GLOSSY_MODEL_MOCK_FAULT", "invalid_key");
+      ctx.options.fetcher = async (url, init) => {
+        ctx.calls.push({ url, auth: new Headers(init.headers).get("authorization") });
+        return Response.json({ error: { message: MOCK_RAW_ERROR_DETAIL } }, { status: 401 });
+      };
       const bad = await addKey(ctx, "openrouter", OTHER_OPENROUTER_KEY);
       expect(bad).toEqual({ ok: false, message: "That key did not work." });
-      expect(providerCall).toHaveBeenCalledTimes(2);
-      expect(providerCall.mock.calls[1]?.[0]).toBe("https://openrouter.ai/api/v1/chat/completions");
+      expect(providerCall).toHaveBeenCalledTimes(1);
+      expect(ctx.calls.at(-1)).toEqual({
+        url: "https://openrouter.ai/api/v1/key",
+        auth: `Bearer ${OTHER_OPENROUTER_KEY}`,
+      });
       expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBeNull();
       expect((await view(ctx.learner, ctx.options)).providers.find((p) => p.id === "openrouter")?.keyAdded).toBe(false);
     } finally { providerCall.mockRestore(); ctx.temp.cleanup(); }
@@ -215,6 +225,7 @@ describe("adding a key", () => {
       }
       const addCalls = providerCall.mock.calls.slice();
       for (const provider of SCREEN_PROVIDERS) {
+        if (provider.id === "openrouter") continue;
         expect(addCalls.some(([url]) => new URL(url).origin === new URL(provider.address).origin), provider.id).toBe(true);
       }
       for (const provider of SCREEN_PROVIDERS) {

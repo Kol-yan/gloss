@@ -191,15 +191,32 @@ export async function testProviderKeyDetailed(provider: string, key: string, opt
       headers: { Authorization: `Bearer ${key.trim()}`, Accept: "application/json" },
       signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
-    if (response.ok) {
+    if (response.ok && (provider !== "openrouter" || response.status === 200)) {
+      if (!custom && provider === "openrouter") {
+        try {
+          const body = await response.json() as { data?: { limit_remaining?: unknown } };
+          const remaining = body?.data?.limit_remaining;
+          if (typeof remaining === "number" && remaining <= 0) {
+            return { ok: false, message: KEY_CREDIT_MESSAGE };
+          }
+        } catch {
+          // The endpoint's 200 status verifies the key. Only an explicit
+          // exhausted credit value rejects it.
+        }
+      }
       if (!custom) return { ok: true };
       let models: string[] = [];
       try { models = modelIds(await response.json()); } catch { models = []; }
       return { ok: true, models };
     }
     if (response.status === 401) return { ok: false, message: KEY_FAILED_MESSAGE };
-    if (response.status === 403 || response.status === 404) return { ok: false, message: KEY_MODEL_ACCESS_MESSAGE };
+    if (provider !== "openrouter" && (response.status === 403 || response.status === 404)) {
+      return { ok: false, message: KEY_MODEL_ACCESS_MESSAGE };
+    }
     if (response.status === 402) return { ok: false, message: KEY_CREDIT_MESSAGE };
+    if (provider === "openrouter" && (response.status === 429 || response.status >= 500)) {
+      return { ok: false, message: KEY_UNCHECKED_MESSAGE };
+    }
     return { ok: false, message: KEY_UNCHECKED_MESSAGE };
   } catch {
     return { ok: false, message: KEY_PROVIDER_UNREACHABLE_MESSAGE };
