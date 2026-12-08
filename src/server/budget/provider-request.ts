@@ -683,33 +683,23 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
   }
   if (openRouterCompatible) {
     const provider = payload.provider;
-    if (!isRecord(provider) || provider.require_parameters !== true || provider.data_collection !== "deny") {
+    if (!isRecord(provider) || provider.require_parameters !== true || provider.allow_fallbacks !== true ||
+      provider.sort !== "throughput" || provider.data_collection !== "deny") {
       throw new ProviderRequestBlockedError();
     }
     const providerKeys = new Set(["require_parameters", "data_collection", "max_price", "allow_fallbacks", "sort"]);
-    if (Object.keys(provider).some((key) => !providerKeys.has(key)) ||
-      (policy.priceKnown !== false && (!isRecord(provider.max_price) || Object.keys(provider.max_price).length !== 2 ||
-        !Object.hasOwn(provider.max_price, "prompt") || !Object.hasOwn(provider.max_price, "completion"))) ||
-      (policy.priceKnown === false && Object.hasOwn(provider, "max_price"))) {
+    if (Object.keys(provider).some((key) => !providerKeys.has(key)) || !isRecord(provider.max_price) ||
+      Object.keys(provider.max_price).length !== 2 || provider.max_price.prompt !== 0.16 ||
+      provider.max_price.completion !== 0.66) {
       throw new ProviderRequestBlockedError();
     }
-    if (payload.reasoning !== undefined && (!isRecord(payload.reasoning) ||
-      Object.keys(payload.reasoning).length !== 1 || payload.reasoning.effort !== "low")) {
+    if (payload.reasoning_effort !== undefined || !isRecord(payload.reasoning) ||
+      Object.keys(payload.reasoning).length !== 1 || payload.reasoning.enabled !== true) {
       throw new ProviderRequestBlockedError();
     }
     if (payload.usage !== undefined && (!isRecord(payload.usage) ||
       Object.keys(payload.usage).length !== 1 || payload.usage.include !== true)) {
       throw new ProviderRequestBlockedError();
-    }
-    if (provider.allow_fallbacks !== undefined && provider.allow_fallbacks !== true) throw new ProviderRequestBlockedError();
-    if (provider.sort !== undefined && provider.sort !== "throughput") throw new ProviderRequestBlockedError();
-    if (policy.priceKnown !== false) {
-      const maxPrice = provider.max_price as Record<string, unknown>;
-      const price = policy.price as TextPrice;
-      if (typeof maxPrice.prompt !== "number" || maxPrice.prompt <= 0 || maxPrice.prompt > price.inputUsdPerMTok ||
-        typeof maxPrice.completion !== "number" || maxPrice.completion <= 0 || maxPrice.completion > price.outputUsdPerMTok) {
-        throw new ProviderRequestBlockedError();
-      }
     }
   }
 }

@@ -117,7 +117,7 @@ describe("routing of operator-funded jobs", () => {
     expect(db().prepare("SELECT model FROM practice_tasks WHERE id = ?").get(task.id)).toEqual({ model: "openai/gpt-oss-120b" });
   });
 
-  it("asks OpenRouter for strict structured output from a capable provider, at low reasoning", async () => {
+  it("asks OpenRouter for strict structured output with reasoning enabled", async () => {
     start();
     const timeout = vi.spyOn(AbortSignal, "timeout");
     fetchMock.mockResolvedValueOnce(proofreadReply([]));
@@ -127,14 +127,13 @@ describe("routing of operator-funded jobs", () => {
       model: "openai/gpt-oss-120b",
       max_tokens: 4096,
       temperature: 0,
-      reasoning: { effort: "low" },
-      // Plain model IDs use defaults aligned with the owner's OpenRouter preset.
+      reasoning: { enabled: true },
       provider: {
         require_parameters: true,
         allow_fallbacks: true,
         data_collection: "deny",
         sort: "throughput",
-        max_price: { prompt: 0.16, completion: 0.65 },
+        max_price: { prompt: 0.16, completion: 0.66 },
       },
       response_format: { type: "json_schema", json_schema: { name: "proofread_sentences", strict: true } },
     });
@@ -423,14 +422,14 @@ describe("routing of visitor-funded (BYOK) jobs", () => {
       [OPENROUTER_CHAT, `Bearer ${visitorKey}`],
       [OPENROUTER_CHAT, `Bearer ${visitorKey}`],
     ]);
-    expect(sentBody(0)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { effort: "low" },
+    expect(sentBody(0)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { enabled: true },
       provider: { require_parameters: true } });
     expect(sentBody(0)).not.toHaveProperty("usage");
-    expect(sentBody(1)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { effort: "low" } });
-    expect(sentBody(2)).toMatchObject({ model: "meta/muse-spark-1.3", reasoning_effort: "low" });
-    // The fast tier uses throughput defaults; smart model routing stays independent.
-    expect(sentBody(0).provider).toMatchObject({ sort: "throughput" });
-    expect(sentBody(2).provider).not.toHaveProperty("sort");
+    expect(sentBody(1)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { enabled: true } });
+    expect(sentBody(2)).toMatchObject({ model: "meta/muse-spark-1.3", reasoning: { enabled: true },
+      provider: { sort: "throughput", max_price: { prompt: 0.16, completion: 0.66 } } });
+    expect(sentBody(0).provider).toMatchObject({ sort: "throughput", max_price: { prompt: 0.16, completion: 0.66 } });
+    expect(sentBody(2).provider).toHaveProperty("sort", "throughput");
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain(OWNER_OPENROUTER_KEY);
   });
 

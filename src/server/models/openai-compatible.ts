@@ -50,8 +50,7 @@ export async function openAiCompatibleChat(
     messages,
     max_tokens: input.maxTokens,
     ...(isOpenRouter
-      ? route.tier === "fast" ? { reasoning: { effort: "low" } }
-        : input.reasoningEffort ? { reasoning_effort: input.reasoningEffort } : {}
+      ? { reasoning: { enabled: true } }
       : !descriptor?.acceptsReasoningEffort || input.reasoningEffort === undefined
         ? {} : { reasoning_effort: input.reasoningEffort }),
     ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
@@ -59,14 +58,10 @@ export async function openAiCompatibleChat(
     ...(isOpenRouter ? {
       provider: {
         require_parameters: true,
-        ...(route.tier === "fast" && !route.model.startsWith("@preset/") ? { allow_fallbacks: true, sort: "throughput" } : {}),
+        allow_fallbacks: true,
+        sort: "throughput",
         data_collection: "deny",
-        ...(route.priceKnown !== false ? { max_price: {
-          prompt: route.tier === "fast" && !route.model.startsWith("@preset/")
-            ? Math.min(0.16, route.price.inputUsdPerMTok) : route.price.inputUsdPerMTok,
-          completion: route.tier === "fast" && !route.model.startsWith("@preset/")
-            ? Math.min(0.65, route.price.outputUsdPerMTok) : route.price.outputUsdPerMTok,
-        } } : {}),
+        max_price: { prompt: 0.16, completion: 0.66 },
       },
     } : {}),
   };
