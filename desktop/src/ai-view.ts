@@ -113,7 +113,7 @@ export function renderModels(
               const value = `${model.provider}|${model.model}`;
               const selected = value === backupKey;
               return `<button type="button" role="option" aria-selected="${selected}" class="fallback-option" data-action="set-fallback" data-choice="${esc(value)}">
-                <span>${esc(model.providerName)} · ${esc(model.name)}</span>${model.sameModel ? sameModelBadge : ""}
+                <span class="fallback-option-label">${esc(model.providerName)} · ${esc(model.name)}</span>${model.sameModel ? sameModelBadge : ""}
               </button>`;
             }).join("")}
           </div>` : ""}
