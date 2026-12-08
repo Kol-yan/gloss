@@ -147,6 +147,7 @@ const PROVIDER_FACTS: readonly Omit<ProviderDescriptor, "screen">[] = [
     recommended: false,
     badge: "Routes to many providers",
     baseUrl: "https://openrouter.ai/api/v1",
+    keyTestUrl: "https://openrouter.ai/api/v1/key",
     enabled: true,
     sourceUrl: "https://openrouter.ai/docs/guides/routing/provider-selection",
     verifiedAt: CATALOG_VERIFIED_AT,

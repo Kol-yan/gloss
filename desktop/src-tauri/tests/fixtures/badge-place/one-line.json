@@ -1,0 +1,21 @@
+{
+  "description": "A one-line search field: the badge keeps its vertically centred place at the right end.",
+  "screen": { "x": 0, "y": 25, "width": 1440, "height": 875 },
+  "window": { "x": 200, "y": 100, "width": 900, "height": 600 },
+  "field": { "x": 420, "y": 120, "width": 360, "height": 30 },
+  "text": { "x": 428, "y": 126, "width": 340, "height": 18 },
+  "expected": {
+    "default_dot": { "x": 734, "y": 121, "width": 28, "height": 28 },
+    "drag_area": { "x": 200, "y": 100, "width": 900, "height": 600 },
+    "anchors": [
+      { "spot": "field-right", "dot": { "x": 784, "y": 121, "width": 28, "height": 28 } },
+      { "spot": "field-left", "dot": { "x": 388, "y": 121, "width": 28, "height": 28 } },
+      { "spot": "field-top", "dot": { "x": 586, "y": 100, "width": 28, "height": 28 } },
+      { "spot": "field-bottom", "dot": { "x": 586, "y": 154, "width": 28, "height": 28 } },
+      { "spot": "window-bottom-right", "dot": { "x": 1060, "y": 660, "width": 28, "height": 28 } },
+      { "spot": "window-top-right", "dot": { "x": 1060, "y": 112, "width": 28, "height": 28 } },
+      { "spot": "window-bottom-left", "dot": { "x": 212, "y": 660, "width": 28, "height": 28 } },
+      { "spot": "window-top-left", "dot": { "x": 212, "y": 112, "width": 28, "height": 28 } }
+    ]
+  }
+}

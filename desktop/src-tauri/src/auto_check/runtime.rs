@@ -200,6 +200,15 @@ static WATCHER: Mutex<Option<Watcher>> = Mutex::new(None);
 static LAST_FIELD: Mutex<Option<TextField>> = Mutex::new(None);
 /// The visible part of the field, where the badge goes.
 static BADGE_FRAME: Mutex<Option<(f64, f64, f64, f64)>> = Mutex::new(None);
+/// What surrounds the badge's field, recorded with the badge frame it was
+/// measured for: a stale record never places a badge for another field.
+static BADGE_AROUND: Mutex<Option<((f64, f64, f64, f64), BadgeSurroundings)>> = Mutex::new(None);
+/// The app the reader watches: its name as the menu shows it and the key
+/// its dragged badge place is saved under.
+static FRONT_PLACE: Mutex<Option<(String, String)>> = Mutex::new(None);
+/// True while the learner drags the badge: the press protection holds for
+/// the whole drag and the hover card stays closed.
+static BADGE_DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Probe results, per app and version, for this run of gloss.
 static LEVELS: LazyLock<Mutex<LevelStore>> = LazyLock::new(|| Mutex::new(LevelStore::default()));
 /// When changed sentences last went to the model, per field; fed on every
@@ -227,7 +236,6 @@ enum CardIntent {
     CopyFix { token: u64 },
     /// The compact window shows another sentence: move the highlight there.
     Preview { token: u64 },
-    BadgeDrag { dx: f64, dy: f64 },
 }
 
 /// What the Undo link takes back: the field text around an accepted fix, or
@@ -1512,6 +1520,12 @@ impl Reader {
             self.badge_press_at = Some(now);
             return true;
         }
+        // A drag holds the press for as long as it runs, and for the usual
+        // press window after the release.
+        if badge_dragging() {
+            self.badge_press_at = Some(now);
+            return true;
+        }
         if self.badge_press_at.is_some_and(|at| now.saturating_duration_since(at) <= BADGE_PRESS_WINDOW) {
             return true;
         }
@@ -1634,7 +1648,8 @@ impl Reader {
             return false;
         }
         let session = self.compact_open || self.hover.open_token().is_some() || self.cards.open_token().is_some();
-        let pending = self.badge_press_at.is_some_and(|at| at.elapsed() <= BADGE_PRESS_WINDOW);
+        let pending =
+            badge_dragging() || self.badge_press_at.is_some_and(|at| at.elapsed() <= BADGE_PRESS_WINDOW);
         self.with_state(|state| {
             let Some(frontmost) = state.platform.focused_app() else { return false };
             let own_front = state.platform.is_own_app(frontmost);
@@ -1749,8 +1764,26 @@ impl Reader {
             log::info!("[gloss] as-you-type: asked {} for its accessibility tree ({accepted})", identity.name);
         }
         let key = AppKey { bundle: identity.bundle.clone(), version: identity.version.clone() };
+        self.note_front_place(&identity);
         self.second_probe = None;
         self.front = Some(FrontApp { pid, identity, key });
+    }
+
+    /// Remembers the watched app's badge place key, and refreshes the menu
+    /// bar menu when it changed (its "Reset badge position" row follows the
+    /// app). Browsers are keyed per app: the reader does not read the page
+    /// address, so no site is known here.
+    fn note_front_place(&self, identity: &AppIdentity) {
+        let place = super::badge_anchor::place_key(&identity.bundle, None).map(|key| (identity.name.clone(), key));
+        let changed = {
+            let mut front = lock(&FRONT_PLACE);
+            let changed = *front != place;
+            *front = place;
+            changed
+        };
+        if changed && let Some(app) = self.app() {
+            crate::tray::refresh(&app);
+        }
     }
 
     fn level(&self) -> Option<Level> {
@@ -1920,7 +1953,8 @@ impl Reader {
 
     /// The pointer moved: hit-test the underline layout and feed the hover machine.
     fn pointer_moved(&mut self, x: f64, y: f64) {
-        if self.suggestions.is_empty() || self.layout.lines.is_empty() {
+        // A badge dragged across the text never opens a card on the way.
+        if self.suggestions.is_empty() || self.layout.lines.is_empty() || badge_dragging() {
             return;
         }
         let now = Instant::now();
@@ -2426,11 +2460,6 @@ impl Reader {
                 self.preview_sentence(token as usize);
             }
             CardIntent::SeeMore { token } => self.open_compact(token),
-            CardIntent::BadgeDrag { dx, dy } => {
-                if let Some(app) = self.app() {
-                    windows::note_badge_drag(&app, dx, dy);
-                }
-            }
         }
     }
 
@@ -3188,16 +3217,37 @@ impl Reader {
         changed
     }
 
-    /// The badge goes to the corner of the visible part of the field.
+    /// The badge goes beside the visible part of the field. Its window, the
+    /// extent of its text and the app's place key are recorded with it.
     fn place_badge(&self) {
-        let frame = self
-            .field
-            .as_ref()
-            .and_then(geometry::geometry)
+        let current = self.field.as_ref().and_then(geometry::geometry);
+        let frame = current
             .and_then(|current| current.visible)
             .map(|rect| (rect.x, rect.y, rect.width, rect.height))
             .or_else(|| self.field.as_ref().and_then(|field| field.frame));
         *lock(&BADGE_FRAME) = frame;
+        let Some(frame) = frame else { return };
+        let field_rect = Rect { x: frame.0, y: frame.1, width: frame.2, height: frame.3 };
+        let text = self.field.as_ref().and_then(|field| {
+            let range = super::badge_anchor::text_range(
+                &field.value,
+                field.slice,
+                current.and_then(|current| current.visible_range),
+            );
+            let bounds = range.and_then(|(start, length)| geometry::bounds_for_range(field, start, length));
+            super::badge_anchor::text_extent(bounds, range.is_some(), field_rect)
+        });
+        self.note_badge_surroundings(frame, text);
+    }
+
+    /// Records what surrounds the badge drawn at `frame`.
+    fn note_badge_surroundings(&self, frame: (f64, f64, f64, f64), text: Option<Rect>) {
+        let window = self.source_window.as_ref().map(|window| {
+            let (x, y, width, height) = window.frame();
+            Rect { x, y, width, height }
+        });
+        let key = self.front.as_ref().and_then(|front| super::badge_anchor::place_key(&front.identity.bundle, None));
+        *lock(&BADGE_AROUND) = Some((frame, BadgeSurroundings { window, text, key }));
     }
 
     /// The grey badge for a text role without a readable field. It keeps the
@@ -3211,6 +3261,10 @@ impl Reader {
             return;
         }
         *lock(&BADGE_FRAME) = Some((frame.x, frame.y, frame.width, frame.height));
+        // The grey badge's text cannot be read, so it may fill the field:
+        // a multi-line field keeps the badge off it where there is room.
+        let text = super::badge_anchor::text_extent(None, true, frame);
+        self.note_badge_surroundings((frame.x, frame.y, frame.width, frame.height), text);
         if let Some(app) = self.app() {
             windows::show_unavailable_badge(&app);
         }
@@ -3637,13 +3691,47 @@ pub fn dismiss_compact() {
 }
 
 
-/// The badge was dragged by (`dx`, `dy`) points.
-pub fn badge_drag(dx: f64, dy: f64) {
-    send(Event::CardIntent(CardIntent::BadgeDrag { dx, dy }));
-}
-
 pub fn last_field() -> Option<TextField> {
     lock(&LAST_FIELD).clone()
+}
+
+/// What surrounds the field the badge belongs to: the window that holds it,
+/// the part of the field its text covers and the key the dragged place is
+/// saved under. Rectangles and an app id only, never the text itself.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BadgeSurroundings {
+    pub window: Option<Rect>,
+    pub text: Option<Rect>,
+    pub key: Option<String>,
+}
+
+/// The surroundings of the badge's current field. Unknown parts are None;
+/// the key falls back to the app the reader watches.
+pub fn badge_surroundings() -> BadgeSurroundings {
+    let frame = badge_frame();
+    let recorded = lock(&BADGE_AROUND)
+        .as_ref()
+        .filter(|(at, _)| Some(*at) == frame)
+        .map(|(_, around)| around.clone());
+    let mut around = recorded.unwrap_or_default();
+    if around.key.is_none() {
+        around.key = lock(&FRONT_PLACE).as_ref().map(|(_, key)| key.clone());
+    }
+    around
+}
+
+/// The app the reader watches: (its name as the menu shows it, its place key).
+pub fn front_place_key() -> Option<(String, String)> {
+    lock(&FRONT_PLACE).clone()
+}
+
+/// The badge drag started or ended (see `windows::begin_badge_drag`).
+pub fn badge_drag_changed(running: bool) {
+    BADGE_DRAGGING.store(running, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn badge_dragging() -> bool {
+    BADGE_DRAGGING.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// The visible part of the field the badge belongs to, in Accessibility points.

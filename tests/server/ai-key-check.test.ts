@@ -29,7 +29,10 @@ function setup() {
   return { temp, learner, secret, options };
 }
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 describe("checking a provider key with gloss", () => {
   it("calls the text adapter once before it saves the key and records the check role", async () => {
@@ -233,6 +236,213 @@ describe("checking a provider key with gloss", () => {
         reason: "truncated",
       });
       expect(providerCall).toHaveBeenCalledTimes(1);
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+});
+
+// OpenRouter documents a free key check at this endpoint, so the key check
+// must never spend a model token on it. The fake covers both seams the
+// handler may use: the injected fetcher and the global fetch.
+function installOpenRouterKeyEndpoint(status: number, body: unknown) {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const handler = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    calls.push({ url, init: init ?? {} });
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const fetchSpy = vi.fn(handler);
+  vi.stubGlobal("fetch", fetchSpy);
+  return {
+    calls,
+    fetcher: (url: string, init: RequestInit) => fetchSpy(url, init),
+  };
+}
+
+function expectNoModelSpend(ctx: ReturnType<typeof setup>) {
+  expect(ctx.temp.db.prepare("SELECT COUNT(*) AS count FROM usage_reservations").get()).toEqual({ count: 0 });
+  expect(ctx.temp.db.prepare("SELECT COUNT(*) AS count FROM budget_dispatches").get()).toEqual({ count: 0 });
+  expect(readDailyModelUsage(ctx.learner.id, { db: ctx.temp.db })).toEqual([]);
+}
+
+function expectOpenRouterKeyCall(
+  calls: Array<{ url: string; init: RequestInit }>,
+  key: string,
+) {
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.url).toBe("https://openrouter.ai/api/v1/key");
+  expect(calls[0]!.init.method).toBe("GET");
+  expect(new Headers(calls[0]!.init.headers).get("authorization")).toBe(`Bearer ${key}`);
+}
+
+describe("checking an OpenRouter key without spending a model token", () => {
+  it("accepts an OpenRouter key when the key endpoint reports remaining credit", async () => {
+    const ctx = setup();
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    const endpoint = installOpenRouterKeyEndpoint(200, {
+      data: { label: "key", limit: 10, usage: 2.5, limit_remaining: 7.5, is_free_tier: false },
+    });
+    ctx.options.fetcher = endpoint.fetcher;
+    try {
+      const result = await (await handleAddKey(put({ key: KEY }), ctx.learner, "openrouter", ctx.options))
+        .json();
+
+      expect(result).toEqual({ ok: true });
+      expectOpenRouterKeyCall(endpoint.calls, KEY);
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(KEY);
+      expectNoModelSpend(ctx);
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
+  it("accepts a successful OpenRouter key response when remaining credit is not reported", async () => {
+    const ctx = setup();
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    const endpoint = installOpenRouterKeyEndpoint(200, { data: { label: "key" } });
+    ctx.options.fetcher = endpoint.fetcher;
+    try {
+      const result = await (await handleAddKey(put({ key: KEY }), ctx.learner, "openrouter", ctx.options))
+        .json();
+
+      expect(result).toEqual({ ok: true });
+      expectOpenRouterKeyCall(endpoint.calls, KEY);
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(KEY);
+      expectNoModelSpend(ctx);
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
+  it.each([
+    {
+      label: "a zero limit_remaining",
+      status: 200,
+      body: { data: { limit: 10, usage: 10, limit_remaining: 0 } },
+      expected: "This provider has no credit available.",
+    },
+    {
+      label: "a negative limit_remaining",
+      status: 200,
+      body: { data: { limit: 10, usage: 12.5, limit_remaining: -2.5 } },
+      expected: "This provider has no credit available.",
+    },
+    {
+      label: "an HTTP 401",
+      status: 401,
+      body: { error: { message: MOCK_RAW_ERROR_DETAIL } },
+      expected: "That key did not work.",
+    },
+    {
+      label: "an HTTP 402",
+      status: 402,
+      body: { error: { message: MOCK_RAW_ERROR_DETAIL } },
+      expected: "This provider has no credit available.",
+    },
+    {
+      label: "an HTTP 403 with no documented key-check mapping",
+      status: 403,
+      body: { error: { message: MOCK_RAW_ERROR_DETAIL } },
+      expected: "The provider could not complete the check right now.",
+    },
+    {
+      label: "an HTTP 429",
+      status: 429,
+      body: { error: { message: MOCK_RAW_ERROR_DETAIL } },
+      expected: "The provider could not complete the check right now.",
+    },
+    {
+      label: "an HTTP 500",
+      status: 500,
+      body: { error: { message: MOCK_RAW_ERROR_DETAIL } },
+      expected: "The provider could not complete the check right now.",
+    },
+    {
+      label: "an HTTP 503",
+      status: 503,
+      body: { error: { message: MOCK_RAW_ERROR_DETAIL } },
+      expected: "The provider could not complete the check right now.",
+    },
+  ])("reports $label safely and saves nothing", async ({ status, body, expected }) => {
+    const ctx = setup();
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    const endpoint = installOpenRouterKeyEndpoint(status, body);
+    ctx.options.fetcher = endpoint.fetcher;
+    try {
+      const result = await (await handleAddKey(put({ key: KEY }), ctx.learner, "openrouter", ctx.options))
+        .json() as { ok: boolean; message?: string };
+
+      expect(result).toEqual({ ok: false, message: expected });
+      expect(result.message).not.toContain(MOCK_RAW_ERROR_DETAIL);
+      expect(result.message?.split(/[.!?]+/).filter(Boolean)).toHaveLength(1);
+      expectOpenRouterKeyCall(endpoint.calls, KEY);
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBeNull();
+      const view = await (await handleGetSettings(ctx.learner, ctx.options)).json() as {
+        providers: Array<{ id: string; keyAdded: boolean }>;
+      };
+      expect(view.providers.find((provider) => provider.id === "openrouter")?.keyAdded).toBe(false);
+      expectNoModelSpend(ctx);
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
+  it("uses the same key endpoint from the row-menu test", async () => {
+    const ctx = setup();
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    saveProviderKey(ctx.learner.id, "openrouter", KEY, {}, ctx.options);
+    const endpoint = installOpenRouterKeyEndpoint(200, {
+      data: { limit: 5, usage: 1, limit_remaining: 4 },
+    });
+    ctx.options.fetcher = endpoint.fetcher;
+    try {
+      const result = await (await handleTestKey(ctx.learner, "openrouter", ctx.options)).json();
+
+      expect(result).toEqual({ ok: true });
+      expectOpenRouterKeyCall(endpoint.calls, KEY);
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(KEY);
+      expectNoModelSpend(ctx);
+    } finally {
+      providerCall.mockRestore();
+      ctx.temp.cleanup();
+    }
+  });
+
+  it("keeps a stored OpenRouter key when the row-menu test is rejected", async () => {
+    const ctx = setup();
+    const providerCall = vi.spyOn(mockProvider, "mockProviderFetch");
+    vi.stubEnv("GLOSSY_MODEL_MOCK", "true");
+    saveProviderKey(ctx.learner.id, "openrouter", KEY, {}, ctx.options);
+    const endpoint = installOpenRouterKeyEndpoint(401, { error: { message: MOCK_RAW_ERROR_DETAIL } });
+    ctx.options.fetcher = endpoint.fetcher;
+    try {
+      const result = await (await handleTestKey(ctx.learner, "openrouter", ctx.options)).json() as {
+        ok: boolean;
+        message?: string;
+      };
+
+      expect(result).toEqual({ ok: false, message: "That key did not work." });
+      expect(result.message).not.toContain(MOCK_RAW_ERROR_DETAIL);
+      expectOpenRouterKeyCall(endpoint.calls, KEY);
+      expect(providerCall).not.toHaveBeenCalled();
+      expect(readProviderKey(ctx.learner.id, "openrouter", ctx.options)).toBe(KEY);
+      expectNoModelSpend(ctx);
     } finally {
       providerCall.mockRestore();
       ctx.temp.cleanup();

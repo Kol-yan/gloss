@@ -4,7 +4,8 @@ import { El, installDocument } from "./helpers/fake-dom";
 
 // The Mac field badge window (desktop/src/badge.ts) on a fake DOM and a
 // recording bridge: the shared round badge face, the grey "No text
-// available" badge, dragging and the hover label window.
+// available" badge, click versus drag and the hover label window. The drag
+// itself is covered in desktop-badge-drag.test.ts.
 
 type Fire = (event: string, payload?: unknown) => void;
 
@@ -38,7 +39,13 @@ beforeEach(() => {
 
 it("draws the shared round badge with the count from the shared view model", async () => {
   const { badge, handlers } = await loadBadge();
-  expect([...handlers.keys()].sort()).toEqual(["badge", "badge-checking", "badge-unavailable"]);
+  expect([...handlers.keys()].sort()).toEqual([
+    "badge",
+    "badge-checking",
+    "badge-drag-cancel",
+    "badge-drag-reset",
+    "badge-unavailable",
+  ]);
   const receive = handlers.get("badge")!;
   receive(3);
   expect(badge.getAttribute("data-state")).toBe("count");
@@ -81,20 +88,31 @@ it("shows a gray badge that only says No text available where text cannot be rea
   expect(calls.map(([command]) => command)).toEqual(["badge_click"]);
 });
 
-it("drags the badge instead of opening it when the pointer moves", async () => {
+it("a click without movement still opens the suggestions; a moved press starts a drag instead", async () => {
   const { handlers, calls, fire } = await loadBadge();
   handlers.get("badge")!(2);
+  // A press that moves less than the drag threshold is a click.
+  fire("pointerdown", { button: 0, screenX: 10, screenY: 10, pointerId: 1 });
+  fire("pointermove", { button: 0, screenX: 12, screenY: 11, pointerId: 1 });
+  fire("pointerup", { button: 0, screenX: 12, screenY: 11, pointerId: 1 });
+  fire("click");
+  await Promise.resolve();
+  expect(calls).toEqual([["badge_click", null]]);
+  // A press that moves further asks Rust to start a drag and opens nothing.
   fire("pointerdown", { button: 0, screenX: 100, screenY: 100, pointerId: 1 });
+  fire("pointermove", { button: 0, screenX: 130, screenY: 92, pointerId: 1 });
   fire("pointerup", { button: 0, screenX: 130, screenY: 92, pointerId: 1 });
   fire("click");
-  await Promise.resolve();
-  expect(calls).toEqual([["badge_drag", { dx: 30, dy: -8 }]]);
-  // A press that barely moves is a click and opens the compact window.
+  for (let index = 0; index < 5; index += 1) await Promise.resolve();
+  expect(calls.map(([command]) => command)).toEqual(["badge_click", "badge_drag_begin"]);
+  // Only the main button drags; the next plain click opens again.
+  fire("pointerdown", { button: 2, screenX: 10, screenY: 10, pointerId: 1 });
+  fire("pointermove", { button: 2, screenX: 60, screenY: 10, pointerId: 1 });
   fire("pointerdown", { button: 0, screenX: 10, screenY: 10, pointerId: 1 });
-  fire("pointerup", { button: 0, screenX: 11, screenY: 10, pointerId: 1 });
+  fire("pointerup", { button: 0, screenX: 10, screenY: 10, pointerId: 1 });
   fire("click");
   await Promise.resolve();
-  expect(calls.map(([command]) => command)).toEqual(["badge_drag", "badge_click"]);
+  expect(calls.map(([command]) => command)).toEqual(["badge_click", "badge_drag_begin", "badge_click"]);
 });
 
 it("grows the gray badge window for its hover label and shrinks it back", async () => {

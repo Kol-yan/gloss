@@ -13,6 +13,22 @@ body.badge { display: block; height: 100vh; }
  * the 64x40 window), so the window can grow left for the hover label
  * without moving the badge (windows.rs badge_tip_frame). */
 body.badge .gs-badge { position: absolute; top: 6px; right: 18px; }
+/* Dragging: the window covers the field's window, the badge follows the
+ * pointer (inline left/top from badge.ts) and small dots in the gloss
+ * colour mark the anchor points; the one that would catch the badge grows.
+ * On release the badge glides to its anchor. */
+body.badge .gs-badge { touch-action: none; }
+body.badge.dragging, body.badge.dragging .gs-badge { cursor: grabbing; }
+body.badge.dragging .gs-badge { z-index: 1; }
+body.badge .gs-badge.landing { transition-property: left, top; transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); }
+.badge-anchors { position: absolute; inset: 0; pointer-events: none; }
+.badge-anchor { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%;
+  background: var(--gs-brand); box-shadow: 0 0 0 2px rgb(255 255 255 / 0.9), 0 1px 3px rgb(32 49 57 / 0.35);
+  transition: transform 120ms ease-out; }
+.badge-anchor.near { transform: scale(1.75); }
+@media (prefers-reduced-motion: reduce) {
+  body.badge .gs-badge.landing, .badge-anchor { transition: none; }
+}
 .gs-badge .badge-tip { position: absolute; top: calc(100% + 4px); right: 0; left: auto; white-space: nowrap;
   font: 400 12px/1.4 var(--gs-font); color: var(--gs-muted); background: var(--gs-surface);
   border: 1px solid var(--gs-border); border-radius: 6px; padding: 2px 8px; pointer-events: none; }
