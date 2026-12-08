@@ -116,6 +116,30 @@ mod tests {
     }
 
     #[test]
+    fn a_dragged_badge_window_and_its_dots_stay_below_foreign_floating_windows() {
+        use crate::auto_check::badge_anchor::{Scene, anchors, drag_area};
+        // The recorded chat field (tests/fixtures/badge-place/chat-multiline.json):
+        // while dragged, the badge window grows over the field's whole window
+        // and keeps the field-surface level, so a floating window of another
+        // app on top of it stays on top.
+        let rect = |x: f64, y: f64, width: f64, height: f64| Rect { x, y, width, height };
+        let scene = Scene {
+            field: rect(406.0, 708.0, 700.0, 128.0),
+            window: Some(rect(156.0, 60.0, 1200.0, 860.0)),
+            text: None,
+            screen: rect(0.0, 37.0, 1512.0, 945.0),
+        };
+        let found = anchors(&scene, 28.0);
+        let area = drag_area(&scene, &found, rect(1110.0, 808.0, 28.0, 28.0));
+        let mut targets = vec![area];
+        targets.extend(found.iter().map(|anchor| anchor.dot));
+        let windows = recorded("overlapping-floating");
+        assert!(overlaps_foreign_floating_window(&windows, 100, &[area]));
+        assert!(is_below_overlapping_floating_windows(&windows, 100, &targets, FIELD_SURFACE_LEVEL as i32));
+        assert!(!overlaps_foreign_floating_window(&recorded("own-floating"), 100, &targets));
+    }
+
+    #[test]
     fn gloss_owned_windows_are_excluded_from_recorded_overlaps() {
         let windows = recorded("own-floating");
         let badge = Rect { x: 300.0, y: 200.0, width: 28.0, height: 28.0 };

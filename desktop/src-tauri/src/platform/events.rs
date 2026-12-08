@@ -207,6 +207,56 @@ pub fn subscribe_presses(
     Some((mouse, key))
 }
 
+/// Virtual key code of the Escape key on every Mac keyboard layout.
+pub const ESCAPE_KEY_CODE: u16 = 53;
+
+/// Whether a key code is the Escape key. Pure, so tests can run it.
+pub fn is_escape(key_code: u16) -> bool {
+    key_code == ESCAPE_KEY_CODE
+}
+
+/// The Escape watch of one badge drag: a global monitor (another app holds
+/// the keyboard, the usual case) and a local one (gloss does). Dropping it
+/// removes both. Only the key code is compared, never characters or text,
+/// and the key still reaches the app in front.
+pub struct EscapeWatch {
+    global: Option<Retained<AnyObject>>,
+    local: Option<Retained<AnyObject>>,
+}
+
+/// Starts watching for Escape while the badge is dragged. Main thread only.
+pub fn watch_escape(on_escape: impl Fn() + Clone + 'static) -> EscapeWatch {
+    let global_escape = on_escape.clone();
+    let seen = RcBlock::new(move |event: NonNull<NSEvent>| {
+        // SAFETY: the event is valid for the duration of the callback; only
+        // its key code is read.
+        if is_escape(unsafe { event.as_ref() }.keyCode()) {
+            global_escape();
+        }
+    });
+    let global = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &seen);
+    let own = RcBlock::new(move |event: NonNull<NSEvent>| {
+        // SAFETY: as above; the event is handed back unmodified.
+        if is_escape(unsafe { event.as_ref() }.keyCode()) {
+            on_escape();
+        }
+        event.as_ptr() as *mut NSEvent
+    });
+    // SAFETY: the block returns the received event pointer, which is what a
+    // local monitor must hand back.
+    let local = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &own) };
+    EscapeWatch { global, local }
+}
+
+impl Drop for EscapeWatch {
+    fn drop(&mut self) {
+        for monitor in [self.global.take(), self.local.take()].into_iter().flatten() {
+            // SAFETY: the monitor is the one AppKit returned above.
+            unsafe { NSEvent::removeMonitor(&monitor) };
+        }
+    }
+}
+
 /// Keeps press monitors alive with the other subscriptions.
 pub fn attach_presses(
     subscriptions: &mut Subscriptions,
@@ -259,12 +309,21 @@ impl Drop for Subscriptions {
 
 #[cfg(test)]
 mod tests {
-    use super::Subscriptions;
+    use super::{Subscriptions, is_escape};
 
     #[test]
     fn security_notification_names_are_the_system_ones() {
         assert_eq!(Subscriptions::security_change_from_name("com.apple.screenIsLocked"), Some(true));
         assert_eq!(Subscriptions::security_change_from_name("com.apple.screenIsUnlocked"), Some(false));
         assert_eq!(Subscriptions::security_change_from_name("something-else"), None);
+    }
+
+    #[test]
+    fn only_the_escape_key_cancels_a_badge_drag() {
+        assert!(is_escape(53));
+        // Return, Space, Delete and a letter never cancel.
+        for other in [36u16, 49, 51, 0] {
+            assert!(!is_escape(other), "{other}");
+        }
     }
 }

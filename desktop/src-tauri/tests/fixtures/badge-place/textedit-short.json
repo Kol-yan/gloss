@@ -1,0 +1,23 @@
+{
+  "description": "A plain text document with two short lines: the text area fills the window below its toolbar and the bottom-right corner is free.",
+  "screen": { "x": 0, "y": 25, "width": 1440, "height": 875 },
+  "window": { "x": 200, "y": 100, "width": 700, "height": 500 },
+  "field": { "x": 200, "y": 152, "width": 685, "height": 448 },
+  "text": { "x": 205, "y": 156, "width": 400, "height": 34 },
+  "expected": {
+    "default_dot": { "x": 839, "y": 560, "width": 28, "height": 28 },
+    "drag_area": { "x": 200, "y": 100, "width": 700, "height": 500 },
+    "anchors": [
+      { "spot": "field-right", "dot": { "x": 872, "y": 362, "width": 28, "height": 28 } },
+      { "spot": "field-left", "dot": { "x": 200, "y": 362, "width": 28, "height": 28 } },
+      { "spot": "field-top", "dot": { "x": 528.5, "y": 120, "width": 28, "height": 28 } },
+      { "spot": "field-bottom", "dot": { "x": 528.5, "y": 572, "width": 28, "height": 28 } },
+      { "spot": "field-bottom-right", "dot": { "x": 872, "y": 572, "width": 28, "height": 28 } },
+      { "spot": "field-top-right", "dot": { "x": 872, "y": 152, "width": 28, "height": 28 } },
+      { "spot": "field-bottom-left", "dot": { "x": 200, "y": 572, "width": 28, "height": 28 } },
+      { "spot": "field-top-left", "dot": { "x": 200, "y": 152, "width": 28, "height": 28 } },
+      { "spot": "window-top-right", "dot": { "x": 860, "y": 112, "width": 28, "height": 28 } },
+      { "spot": "window-top-left", "dot": { "x": 212, "y": 112, "width": 28, "height": 28 } }
+    ]
+  }
+}

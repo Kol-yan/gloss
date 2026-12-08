@@ -68,12 +68,17 @@ it("draws the unavailable hint inside the badge panel", () => {
   expect(NO_TEXT_LABEL).toBe("No text available");
 });
 
-it("remembers the badge drag offset per app", () => {
+it("drags the badge to an anchor point and remembers it per app", () => {
   const source = readFileSync("desktop/src/badge.ts", "utf8");
-  expect(source).toContain("badge_drag");
-  expect(source).toContain("badgeDragDelta");
+  for (const command of ["badge_drag_begin", "badge_drag_release", "badge_drag_finish"]) expect(source).toContain(command);
+  expect(readFileSync("desktop/src/badge-drag.ts", "utf8")).toContain("badgeDragDelta");
+  const lib = readFileSync("desktop/src-tauri/src/lib.rs", "utf8");
+  for (const command of ["commands::badge_drag_begin", "commands::badge_drag_release", "commands::badge_drag_finish"]) {
+    expect(lib).toContain(command);
+  }
   const rust = readFileSync("desktop/src-tauri/src/windows.rs", "utf8");
-  expect(rust).toContain("badge_offset_key");
+  expect(rust).toContain("badge_anchor::placed_dot");
+  expect(readFileSync("desktop/src-tauri/src/settings.rs", "utf8")).toContain("badge_places");
 });
 
 it("computes the badge drag delta", () => {

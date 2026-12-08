@@ -26,6 +26,9 @@ const CHECK_ITEM: &str = "check";
 const DICTATE_ITEM: &str = "dictate";
 const TOGGLE_APP_ITEM: &str = "toggle-app";
 const SNOOZE_APP_ITEM: &str = "snooze-app";
+const RESET_BADGE_ITEM: &str = "reset-badge";
+/// The row that forgets where the badge was dragged in the app in front.
+pub(crate) const RESET_BADGE_TEXT: &str = "Reset badge position";
 
 // Cheap handles; they are cloned out of the state so no lock is held while a
 // call waits for the main thread. Once a full or minimal root attaches, it
@@ -60,6 +63,9 @@ pub(crate) struct MenuContent {
     pub dictate: String,
     pub toggle: Option<String>,
     pub snooze: Option<String>,
+    /// True when the badge was dragged to a place of its own in the app in
+    /// front: the menu offers to put it back.
+    pub reset_badge: bool,
     pub check_shortcut: String,
 }
 
@@ -175,6 +181,7 @@ fn menu_event_handler() -> impl Fn(&AppHandle, tauri::menu::MenuEvent) + Send + 
         "dictate" => dictation::toggle(app),
         "toggle-app" => toggle_front_program(app),
         "snooze-app" => snooze_front_program(app),
+        "reset-badge" => windows::reset_badge_place(app),
         "open" => open_editor(app),
         "settings" => windows::show_settings(app),
         "quit" => app.exit(0),
@@ -301,6 +308,7 @@ fn menu_content(app: &AppHandle) -> MenuContent {
         dictate: dictate_text,
         toggle: app_menu.as_ref().map(|(toggle, _)| toggle.clone()),
         snooze: app_menu.as_ref().map(|(_, snooze)| snooze.clone()),
+        reset_badge: windows::badge_place_saved(app),
         check_shortcut: stored.check_shortcut,
     }
 }
@@ -438,20 +446,15 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     let open = MenuItem::with_id(app, "open", "Open gloss editor", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit gloss", true, None::<&str>)?;
-    match (content.toggle.as_deref(), content.snooze.as_deref()) {
-        (Some(toggle_text), Some(snooze_text)) => {
-            let toggle = MenuItem::with_id(app, TOGGLE_APP_ITEM, toggle_text, true, None::<&str>)?;
-            let snooze = MenuItem::with_id(app, SNOOZE_APP_ITEM, snooze_text, true, None::<&str>)?;
-            let app_separator = PredefinedMenuItem::separator(app)?;
-            items.push(MenuItemKind::MenuItem(toggle));
-            items.push(MenuItemKind::MenuItem(snooze));
-            items.push(MenuItemKind::Predefined(app_separator));
+    // `menu_content` always fills or clears both app rows together; an
+    // unpaired pair is an internal mismatch, so the build fails the same
+    // way a missing native row would and the old menu stays attached.
+    let app_rows = app_section(content).ok_or(tauri::Error::FailedToReceiveMessage)?;
+    if !app_rows.is_empty() {
+        for (id, text) in app_rows {
+            items.push(MenuItemKind::MenuItem(MenuItem::with_id(app, id, text, true, None::<&str>)?));
         }
-        (None, None) => {}
-        // `menu_content` always fills or clears both app rows together; an
-        // unpaired pair is an internal mismatch, so the build fails the same
-        // way a missing native row would and the old menu stays attached.
-        _ => return Err(tauri::Error::FailedToReceiveMessage),
+        items.push(MenuItemKind::Predefined(PredefinedMenuItem::separator(app)?));
     }
     let separator = PredefinedMenuItem::separator(app)?;
     let separator2 = PredefinedMenuItem::separator(app)?;
@@ -470,6 +473,25 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
 
 /// The minimal menu attached when the full menu cannot be built: it always
 /// starts gloss with an icon and a working menu of Settings and Quit gloss.
+/// The rows about the app in front, as (id, text): turn gloss off there,
+/// turn it off for an hour, and put a dragged badge back. None when the
+/// toggle and snooze rows are not paired.
+pub(crate) fn app_section(content: &MenuContent) -> Option<Vec<(&'static str, &str)>> {
+    let mut rows = Vec::new();
+    match (content.toggle.as_deref(), content.snooze.as_deref()) {
+        (Some(toggle), Some(snooze)) => {
+            rows.push((TOGGLE_APP_ITEM, toggle));
+            rows.push((SNOOZE_APP_ITEM, snooze));
+        }
+        (None, None) => {}
+        _ => return None,
+    }
+    if content.reset_badge {
+        rows.push((RESET_BADGE_ITEM, RESET_BADGE_TEXT));
+    }
+    Some(rows)
+}
+
 fn build_minimal_items(app: &AppHandle) -> tauri::Result<Vec<MenuItemKind<tauri::Wry>>> {
     let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit gloss", true, None::<&str>)?;
@@ -579,8 +601,27 @@ mod tests {
             dictate: "Start dictation".into(),
             toggle: Some("Turn off gloss in TextEdit".into()),
             snooze: Some("Turn off gloss in TextEdit for 1 hour".into()),
+            reset_badge: false,
             check_shortcut: "Cmd+Shift+K".into(),
         }
+    }
+
+    #[test]
+    fn the_reset_badge_row_follows_a_dragged_badge_in_the_app_in_front() {
+        let plain = content(&[]);
+        let ids = |rows: Vec<(&'static str, &str)>| rows.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids(app_section(&plain).unwrap()), vec![TOGGLE_APP_ITEM, SNOOZE_APP_ITEM]);
+        let dragged = MenuContent { reset_badge: true, ..content(&[]) };
+        let rows = app_section(&dragged).unwrap();
+        assert_eq!(rows.last(), Some(&(RESET_BADGE_ITEM, "Reset badge position")));
+        // A browser the extension covers has no toggle rows, but a dragged
+        // badge can still be put back.
+        let browser = MenuContent { toggle: None, snooze: None, reset_badge: true, ..content(&[]) };
+        assert_eq!(ids(app_section(&browser).unwrap()), vec![RESET_BADGE_ITEM]);
+        // Changing only the reset row republishes the menu.
+        assert!(MenuGate { content: Some(plain.clone()), rebuilds: 1 }.needs_rebuild(&dragged));
+        let unpaired = MenuContent { snooze: None, ..content(&[]) };
+        assert_eq!(app_section(&unpaired), None);
     }
 
     /// A headless stand-in for the attached root: records calls and keeps a

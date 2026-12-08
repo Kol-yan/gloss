@@ -331,10 +331,25 @@ pub fn card_escape() {
     crate::auto_check::runtime::card_escape();
 }
 
-/// The badge was dragged by (`dx`, `dy`) points.
+/// The learner started dragging the badge: the badge window grows over the
+/// field's window and the page gets the anchor points to draw. None leaves
+/// the badge where it is (nothing to drag to).
 #[tauri::command]
-pub fn badge_drag(dx: f64, dy: f64) {
-    crate::auto_check::runtime::badge_drag(dx, dy);
+pub fn badge_drag_begin(app: AppHandle) -> Option<crate::windows::BadgeDragLayout> {
+    crate::windows::begin_badge_drag(&app)
+}
+
+/// The dragged badge was released with its centre at (`x`, `y`) points, or
+/// Escape cancelled the drag. Returns where the badge lands.
+#[tauri::command]
+pub fn badge_drag_release(app: AppHandle, x: f64, y: f64, cancel: bool) -> Option<crate::windows::BadgeFrame> {
+    crate::windows::release_badge_drag(&app, x, y, cancel)
+}
+
+/// The badge finished its snap movement: its window goes back to normal size.
+#[tauri::command]
+pub fn badge_drag_finish(app: AppHandle) {
+    crate::windows::finish_badge_drag(&app);
 }
 
 /// The gray badge hover label was shown or hidden: grow the window so the

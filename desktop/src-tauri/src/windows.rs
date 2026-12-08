@@ -3,6 +3,8 @@
 
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Position, Runtime};
 
+use crate::auto_check::badge_anchor::{self, BadgeGeometry, Scene, Spot};
+
 #[cfg(target_os = "macos")]
 #[path = "windows_source.rs"]
 pub(crate) mod windows_source;
@@ -635,6 +637,7 @@ pub fn hide_badge(app: &AppHandle) {
 /// Automatic-check paths name their boundary; explicit Apply uses the
 /// `hide_badge` wrapper above.
 pub fn hide_badge_with(app: &AppHandle, reason: &'static str) {
+    abandon_badge_drag(app);
     if let Some(window) = app.get_webview_window(BADGE) {
         log_window_hide(window.is_visible().unwrap_or(false), "badge", reason);
         let _ = window.hide();
@@ -826,6 +829,9 @@ pub fn badge_tip_frame(left: f64, top: f64, show: bool) -> (f64, f64, f64, f64) 
 pub fn set_badge_tip(app: &AppHandle, show: bool) {
     use std::sync::atomic::Ordering;
     let Some(window) = app.get_webview_window(BADGE) else { return };
+    if badge_drag_active(app) {
+        return;
+    }
     if BADGE_TIP_OPEN.swap(show, Ordering::SeqCst) == show {
         return;
     }
@@ -1042,61 +1048,361 @@ fn order_ns_window_front(window: &tauri::WebviewWindow) {
     }
 }
 
-/// Storage key for the badge drag offset of one app: the badge can be
-/// dragged around the field and the offset is remembered per app.
-pub fn badge_offset_key(app_name: &str) -> String {
-    let mut key = String::with_capacity(app_name.len() + 12);
-    for byte in app_name.bytes() {
-        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
-            key.push(byte as char);
-        } else {
-            key.push('_');
-        }
-    }
-    key.push_str(".badge_dx_dy");
-    key
+/// The badge window and its round badge, as badge placement sees them.
+pub const BADGE_GEOMETRY: BadgeGeometry = BadgeGeometry { window: BADGE_SIZE, dot: BADGE_DOT, gap: BADGE_GAP };
+/// A drag that saw no release for this long is over: the badge window
+/// goes back to its normal size at the next placement.
+const BADGE_DRAG_STALE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// One rectangle as the badge page receives it (points, top-left origin).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct BadgeFrame {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
-/// Applies a persisted drag offset (dx, dy in points) to a badge corner.
-pub fn apply_badge_offset(left: f64, top: f64, offset: (f64, f64)) -> (f64, f64) {
-    (left + offset.0, top + offset.1)
-}
-
-/// The remembered drag offset for one app, or zero when the badge was never
-/// dragged there. Pure: the caller owns storage.
-pub fn badge_offset_for(settings: &crate::settings::Settings, app_name: &str) -> (f64, f64) {
-    match settings.badge_offsets.get(app_name.trim()) {
-        Some([dx, dy]) => (*dx, *dy),
-        None => (0.0, 0.0),
+impl From<Rect> for BadgeFrame {
+    fn from(rect: Rect) -> Self {
+        Self { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
     }
 }
 
-/// Remembers a badge drag for the frontmost app and moves the badge there.
-/// The offset accumulates per app and is saved with the settings, so the
-/// place survives restarts.
-pub fn note_badge_drag(app: &AppHandle, dx: f64, dy: f64) {
-    let Some(state) = app.try_state::<crate::state::AppState>() else { return };
-    let name = crate::state::lock(&state.current_program).clone().unwrap_or_default();
-    if name.trim().is_empty() {
-        return;
+/// One anchor point as the badge page draws it during a drag.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct BadgeAnchorView {
+    pub spot: &'static str,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// What the badge page needs to draw a drag: the frame the badge window
+/// covers while dragged, the badge's place before the drag, the anchor
+/// points and the snap distance (all in points, top-left origin).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BadgeDragLayout {
+    pub area: BadgeFrame,
+    pub home: BadgeFrame,
+    pub anchors: Vec<BadgeAnchorView>,
+    pub snap_radius: f64,
+}
+
+/// The badge while it is dragged: where it was, its anchors, the key its
+/// place is saved under and, once released, where it lands.
+struct BadgeDrag {
+    home: Rect,
+    anchors: Vec<badge_anchor::Anchor>,
+    key: Option<String>,
+    landing: Option<Rect>,
+    started: std::time::Instant,
+}
+
+static BADGE_DRAG: std::sync::Mutex<Option<BadgeDrag>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    // Main thread only: the Escape watch of the running drag.
+    static ESCAPE_WATCH: std::cell::RefCell<Option<crate::platform::events::EscapeWatch>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Pure: the drag layout for one scene and the badge's current place, or
+/// None when the scene offers no anchor to drag to.
+pub fn badge_drag_layout(scene: &Scene, home: Rect) -> Option<(BadgeDragLayout, Vec<badge_anchor::Anchor>)> {
+    let anchors = badge_anchor::anchors(scene, BADGE_DOT);
+    if anchors.is_empty() {
+        return None;
     }
-    let mut stored = state.settings();
-    let moved = {
-        let entry = stored.badge_offsets.entry(name.clone()).or_insert([0.0, 0.0]);
-        // A drag cannot push the badge more than a screen away from its corner.
-        entry[0] = (entry[0] + dx).clamp(-2000.0, 2000.0);
-        entry[1] = (entry[1] + dy).clamp(-2000.0, 2000.0);
-        *entry
+    let area = badge_anchor::drag_area(scene, &anchors, home);
+    let layout = BadgeDragLayout {
+        area: area.into(),
+        home: home.into(),
+        anchors: anchors
+            .iter()
+            .map(|anchor| BadgeAnchorView {
+                spot: anchor.spot.name(),
+                x: anchor.dot.x,
+                y: anchor.dot.y,
+                width: anchor.dot.width,
+                height: anchor.dot.height,
+            })
+            .collect(),
+        snap_radius: badge_anchor::SNAP_RADIUS,
     };
+    Some((layout, anchors))
+}
+
+/// Pure: where a released badge lands and the spot to save. A release far
+/// from every anchor, or a cancelled drag (`released` is None), goes back
+/// home and saves nothing.
+pub fn badge_drag_landing(
+    anchors: &[badge_anchor::Anchor],
+    home: Rect,
+    released: Option<(f64, f64)>,
+) -> (Rect, Option<Spot>) {
+    match released.and_then(|point| badge_anchor::snap(anchors, point, badge_anchor::SNAP_RADIUS)) {
+        Some(anchor) => (anchor.dot, Some(anchor.spot)),
+        None => (home, None),
+    }
+}
+
+/// Whether a drag is running. A drag without a release for
+/// `BADGE_DRAG_STALE` is ended here, so a lost release never leaves the
+/// badge window large.
+fn badge_drag_active(app: &AppHandle) -> bool {
+    let stale = {
+        let mut drag = crate::state::lock(&BADGE_DRAG);
+        match drag.as_ref() {
+            None => return false,
+            Some(running) if running.started.elapsed() <= BADGE_DRAG_STALE => return true,
+            Some(_) => drag.take().is_some(),
+        }
+    };
+    if stale {
+        log::info!("[gloss] badge: drag ended reason=stale");
+        end_badge_drag_watch(app);
+        tell_badge_drag_reset(app);
+    }
+    false
+}
+
+/// Tells the badge page that Rust ended the drag: it drops the dots and
+/// goes back to the normal badge layout.
+fn tell_badge_drag_reset(app: &AppHandle) {
+    use tauri::Emitter;
+    let _ = app.emit_to(BADGE, "badge-drag-reset", ());
+}
+
+/// What the badge is placed against right now, and the key its dragged
+/// place is saved under. None when no field is known or no screen holds it.
+#[cfg(target_os = "macos")]
+fn badge_scene(app: &AppHandle) -> Option<(Scene, Option<String>)> {
+    let (x, y, width, height) = crate::auto_check::runtime::badge_frame()?;
+    let around = crate::auto_check::runtime::badge_surroundings();
+    let monitor = app.monitor_from_point(x, y).ok().flatten()?;
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let screen = Rect {
+        x: area.position.x as f64 / scale,
+        y: area.position.y as f64 / scale,
+        width: area.size.width as f64 / scale,
+        height: area.size.height as f64 / scale,
+    };
+    let field = Rect { x, y, width, height };
+    Some((Scene { field, window: around.window, text: around.text, screen }, around.key))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn badge_scene(_app: &AppHandle) -> Option<(Scene, Option<String>)> {
+    None
+}
+
+/// The place key of the app in front, when it is the program the menu
+/// shows (a key left from another app never resets this one).
+fn front_place_key(app: &AppHandle) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (name, key) = crate::auto_check::runtime::front_place_key()?;
+        let state = app.try_state::<crate::state::AppState>()?;
+        let front = crate::state::lock(&state.current_program).clone()?;
+        (front.trim() == name.trim()).then_some(key)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        None
+    }
+}
+
+/// Saves (or with None forgets) the badge place of one key. True when the
+/// saved places hold the wish afterwards.
+fn save_badge_place(app: &AppHandle, key: &str, spot: Option<Spot>) -> bool {
+    let Some(state) = app.try_state::<crate::state::AppState>() else { return false };
+    let mut stored = state.settings();
+    if !stored.set_badge_place(key, spot) {
+        return stored.badge_place(key) == spot;
+    }
     if state.store.save(&stored).is_err() {
-        log::warn!("[gloss] badge: drag offset could not be saved");
-        return;
+        log::warn!("[gloss] badge: place could not be saved");
+        return false;
     }
     *crate::state::lock(&state.settings) = stored;
-    log::info!("[gloss] badge: dragged in {name} to ({}, {})", moved[0], moved[1]);
-    if let Some(window) = app.get_webview_window(BADGE) {
+    crate::tray::refresh(app);
+    true
+}
+
+/// Whether the app in front has a badge place the learner chose by dragging.
+pub fn badge_place_saved(app: &AppHandle) -> bool {
+    let Some(key) = front_place_key(app) else { return false };
+    app.try_state::<crate::state::AppState>().is_some_and(|state| state.settings().badge_place(&key).is_some())
+}
+
+/// Forgets the dragged badge place of the app in front (menu bar "Reset
+/// badge position"): its badge goes back to the default place.
+pub fn reset_badge_place(app: &AppHandle) {
+    let Some(key) = front_place_key(app) else { return };
+    if !save_badge_place(app, &key, None) {
+        return;
+    }
+    log::info!("[gloss] badge: place reset");
+    if let Some(window) = app.get_webview_window(BADGE)
+        && window.is_visible().unwrap_or(false)
+        && !badge_drag_active(app)
+    {
         place_badge(app, &window);
     }
+}
+
+/// The learner started dragging the badge: the badge window grows over the
+/// field's window so the page can draw the anchor dots and move the badge
+/// under the pointer. None when there is nothing to drag to; the page then
+/// leaves the badge where it is.
+pub fn begin_badge_drag(app: &AppHandle) -> Option<BadgeDragLayout> {
+    let window = app.get_webview_window(BADGE)?;
+    if !window.is_visible().unwrap_or(false) {
+        return None;
+    }
+    let tip_open = BADGE_TIP_OPEN.load(std::sync::atomic::Ordering::SeqCst);
+    let (scene, key) = badge_scene(app)?;
+    // Home is where the badge sits now: the place `place_badge` gives it,
+    // or, when that cannot be worked out, the window's own position.
+    let saved = app
+        .try_state::<crate::state::AppState>()
+        .and_then(|state| key.as_deref().and_then(|key| state.settings().badge_place(key)));
+    let home = match badge_anchor::placed_dot(&scene, saved, BADGE_GEOMETRY) {
+        Some(home) => home,
+        None => {
+            let scale = window.scale_factor().ok()?;
+            let position = window.outer_position().ok()?;
+            let grown = if tip_open { BADGE_TIP_SIZE.0 - BADGE_SIZE.0 } else { 0.0 };
+            BADGE_GEOMETRY.dot_in_window(position.x as f64 / scale + grown, position.y as f64 / scale)
+        }
+    };
+    let (layout, anchors) = badge_drag_layout(&scene, home)?;
+    // The grey badge's hover label goes away for the drag.
+    BADGE_TIP_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+    let area = Rect { x: layout.area.x, y: layout.area.y, width: layout.area.width, height: layout.area.height };
+    let replaced = crate::state::lock(&BADGE_DRAG)
+        .replace(BadgeDrag { home, anchors, key, landing: None, started: std::time::Instant::now() })
+        .is_some();
+    if !replaced {
+        watch_badge_drag_escape(app);
+        #[cfg(target_os = "macos")]
+        crate::auto_check::runtime::badge_drag_changed(true);
+    }
+    set_badge_frame(app, &window, area);
+    log::info!("[gloss] badge: drag started anchors={}", layout.anchors.len());
+    Some(layout)
+}
+
+/// The learner released the dragged badge with its centre at (`x`, `y`)
+/// (or pressed Escape: `cancel`). Returns where the badge lands so the page
+/// can move it there; a snapped place is saved for the app in front.
+pub fn release_badge_drag(app: &AppHandle, x: f64, y: f64, cancel: bool) -> Option<BadgeFrame> {
+    let (landing, spot, key) = {
+        let mut drag = crate::state::lock(&BADGE_DRAG);
+        let running = drag.as_mut()?;
+        let released = (!cancel).then_some((x, y));
+        let (landing, spot) = badge_drag_landing(&running.anchors, running.home, released);
+        running.landing = Some(landing);
+        (landing, spot, running.key.clone())
+    };
+    match (spot, key) {
+        (Some(spot), Some(key)) => {
+            let saved = save_badge_place(app, &key, Some(spot));
+            log::info!("[gloss] badge: drag snapped spot={} saved={saved}", spot.name());
+        }
+        (Some(spot), None) => log::info!("[gloss] badge: drag snapped spot={} saved=false", spot.name()),
+        (None, _) if cancel => log::info!("[gloss] badge: drag cancelled"),
+        (None, _) => log::info!("[gloss] badge: drag returned"),
+    }
+    Some(landing.into())
+}
+
+/// The page finished the snap movement: the badge window goes back to its
+/// normal size around the landed badge.
+pub fn finish_badge_drag(app: &AppHandle) {
+    let Some(ended) = crate::state::lock(&BADGE_DRAG).take() else { return };
+    end_badge_drag_watch(app);
+    let Some(window) = app.get_webview_window(BADGE) else { return };
+    let landed = ended.landing.unwrap_or(ended.home);
+    set_badge_frame(app, &window, BADGE_GEOMETRY.window_for_dot(landed));
+    make_non_activating(&window);
+}
+
+/// Ends a running drag without a landing (the badge was hidden): the Escape
+/// watch stops and the reader no longer keeps the badge for the drag.
+fn abandon_badge_drag(app: &AppHandle) {
+    if crate::state::lock(&BADGE_DRAG).take().is_some() {
+        log::info!("[gloss] badge: drag ended reason=hidden");
+        end_badge_drag_watch(app);
+        tell_badge_drag_reset(app);
+    }
+}
+
+fn end_badge_drag_watch(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        crate::auto_check::runtime::badge_drag_changed(false);
+        run_badge_main(app, |_| ESCAPE_WATCH.with(|slot| drop(slot.borrow_mut().take())));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// Escape during a drag sends the badge back where it was. The badge window
+/// never takes the keyboard, so the key is watched while the drag runs.
+fn watch_badge_drag_escape(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    run_badge_main(app, |owner| {
+        let emitter = owner.clone();
+        let watch = crate::platform::events::watch_escape(move || {
+            use tauri::Emitter;
+            let _ = emitter.emit_to(BADGE, "badge-drag-cancel", ());
+        });
+        ESCAPE_WATCH.with(|slot| *slot.borrow_mut() = Some(watch));
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// Runs `work` on the main thread: now when already there, queued otherwise.
+#[cfg(target_os = "macos")]
+fn run_badge_main(app: &AppHandle, work: impl FnOnce(&AppHandle) + Send + 'static) {
+    if objc2::MainThreadMarker::new().is_some() {
+        work(app);
+    } else {
+        let owner = app.clone();
+        let _ = app.run_on_main_thread(move || work(&owner));
+    }
+}
+
+/// Moves and resizes the badge window in one step (`frame` in points,
+/// top-left origin), so it never shows a half-moved frame.
+#[cfg(target_os = "macos")]
+fn set_badge_frame(app: &AppHandle, window: &tauri::WebviewWindow, frame: Rect) {
+    let window = window.clone();
+    run_badge_main(app, move |_| {
+        let Ok(ptr) = window.ns_window() else { return };
+        let main_height = crate::platform::text_geometry::main_screen_height();
+        let rect = objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(frame.x, main_height - frame.y - frame.height),
+            objc2_foundation::NSSize::new(frame.width, frame.height),
+        );
+        // SAFETY: main thread, live window from Tauri, borrowed for the call.
+        let ns_window: &objc2_app_kit::NSWindow = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
+        ns_window.setFrame_display(rect, true);
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_badge_frame(_app: &AppHandle, window: &tauri::WebviewWindow, frame: Rect) {
+    let _ = window.set_size(LogicalSize::new(frame.width, frame.height));
+    let _ = window.set_position(Position::Logical(LogicalPosition::new(frame.x, frame.y)));
 }
 
 /// Shows the badge with the number of fixes at the bottom-right corner of
@@ -1133,37 +1439,19 @@ pub fn show_unavailable_badge(app: &AppHandle) {
 }
 
 fn place_badge(app: &AppHandle, window: &tauri::WebviewWindow) -> bool {
-    #[cfg(target_os = "macos")]
-    let frame = crate::auto_check::runtime::badge_frame();
-    #[cfg(not(target_os = "macos"))]
-    let frame: Option<(f64, f64, f64, f64)> = None;
-    let Some((x, y, width, height)) = frame else { return false };
-    let Some(monitor) = app.monitor_from_point(x, y).ok().flatten() else { return false };
-    let scale = monitor.scale_factor();
-    let (badge_w, badge_h) = BADGE_SIZE;
-    let area = monitor.work_area();
-    let (ax, ay) = (area.position.x as f64 / scale, area.position.y as f64 / scale);
-    let (aw, ah) = (area.size.width as f64 / scale, area.size.height as f64 / scale);
-    let Some(base) = crate::auto_check::place::badge_window_frame(
-        crate::auto_check::underlines::Rect { x, y, width, height },
-        BADGE_SIZE,
-        (BADGE_DOT, BADGE_DOT),
-        crate::auto_check::underlines::Rect { x: ax, y: ay, width: aw, height: ah },
-        BADGE_GAP,
-    ) else { return false };
-    // A re-placed badge starts without the hover label.
-    if BADGE_TIP_OPEN.swap(false, std::sync::atomic::Ordering::SeqCst) {
-        let _ = window.set_size(LogicalSize::new(badge_w, badge_h));
+    // A badge being dragged keeps the drag's frame until the release.
+    if badge_drag_active(app) {
+        return true;
     }
-    // A dragged badge keeps its per-app place around the field.
-    let (left, top) = match app.try_state::<crate::state::AppState>() {
-        Some(state) => {
-            let name = crate::state::lock(&state.current_program).clone().unwrap_or_default();
-            apply_badge_offset(base.x, base.y, badge_offset_for(&state.settings(), &name))
-        }
-        None => (base.x, base.y),
-    };
-    let _ = window.set_position(Position::Logical(LogicalPosition::new(left, top)));
+    let Some((scene, key)) = badge_scene(app) else { return false };
+    // A dragged badge keeps the place the learner chose in this app.
+    let saved = app
+        .try_state::<crate::state::AppState>()
+        .and_then(|state| key.as_deref().and_then(|key| state.settings().badge_place(key)));
+    let Some(dot) = badge_anchor::placed_dot(&scene, saved, BADGE_GEOMETRY) else { return false };
+    // A re-placed badge starts without the hover label.
+    BADGE_TIP_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
+    set_badge_frame(app, window, BADGE_GEOMETRY.window_for_dot(dot));
     make_non_activating(window);
     true
 }
@@ -1284,8 +1572,24 @@ mod dictation_island_tests {
 mod card_tests {
     use super::{
         BADGE_DOT, BADGE_SIZE, BADGE_TIP_SIZE, CARD_MAX_HEIGHT, CARD_MIN_HEIGHT, CARD_WIDTH, PANEL_MAX_HEIGHT, PANEL_MIN_HEIGHT,
-        apply_badge_offset, badge_dot_at, badge_offset_for, badge_tip_frame, badge_offset_key, card_height, compact_height,
+        badge_dot_at, badge_drag_landing, badge_drag_layout, badge_tip_frame, card_height, compact_height,
     };
+    use crate::auto_check::badge_anchor::{SNAP_RADIUS, Scene, Spot};
+    use crate::auto_check::underlines::Rect;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
+        Rect { x, y, width, height }
+    }
+
+    /// A multi-line field in a window on a laptop screen.
+    fn scene() -> Scene {
+        Scene {
+            field: rect(400.0, 500.0, 500.0, 160.0),
+            window: Some(rect(100.0, 80.0, 1100.0, 760.0)),
+            text: None,
+            screen: rect(0.0, 25.0, 1440.0, 875.0),
+        }
+    }
 
     #[test]
     fn card_window_stays_small() {
@@ -1294,15 +1598,38 @@ mod card_tests {
     }
 
     #[test]
-    fn badge_drag_offset_is_keyed_per_app() {
-        assert_eq!(badge_offset_key("TextEdit"), "TextEdit.badge_dx_dy");
-        assert_eq!(badge_offset_key("My App!"), "My_App_.badge_dx_dy");
-        assert_ne!(badge_offset_key("TextEdit"), badge_offset_key("Safari"));
+    fn a_drag_sends_the_page_every_anchor_inside_the_frame_it_covers() {
+        let home = rect(904.0, 632.0, 28.0, 28.0);
+        let (layout, anchors) = badge_drag_layout(&scene(), home).expect("anchors to drag to");
+        assert_eq!(layout.anchors.len(), 12);
+        assert_eq!(anchors.len(), 12);
+        assert_eq!(layout.snap_radius, SNAP_RADIUS);
+        assert_eq!(layout.home, home.into());
+        let area = layout.area;
+        for anchor in &layout.anchors {
+            assert!(anchor.x >= area.x && anchor.y >= area.y, "{anchor:?}");
+            assert!(anchor.x + anchor.width <= area.x + area.width, "{anchor:?}");
+            assert!(anchor.y + anchor.height <= area.y + area.height, "{anchor:?}");
+        }
+        // The page reads camelCase names and the stable spot names.
+        let sent = serde_json::to_value(&layout).unwrap();
+        assert_eq!(sent["snapRadius"], serde_json::json!(SNAP_RADIUS));
+        assert_eq!(sent["anchors"][0]["spot"], "field-right");
+        assert_eq!(sent["area"]["width"], serde_json::json!(1100.0));
+        // A field too small to measure offers nothing to drag to.
+        let unusable = Scene { field: rect(f64::NAN, 0.0, 10.0, 10.0), ..scene() };
+        assert!(badge_drag_layout(&unusable, home).is_none());
     }
 
     #[test]
-    fn badge_drag_offset_shifts_the_corner() {
-        assert_eq!(apply_badge_offset(100.0, 200.0, (10.0, -5.0)), (110.0, 195.0));
+    fn a_release_near_an_anchor_lands_there_and_a_far_or_cancelled_one_goes_home() {
+        let home = rect(904.0, 632.0, 28.0, 28.0);
+        let (_, anchors) = badge_drag_layout(&scene(), home).unwrap();
+        let corner = anchors.iter().find(|anchor| anchor.spot == Spot::WindowBottomRight).unwrap();
+        let (x, y) = corner.center();
+        assert_eq!(badge_drag_landing(&anchors, home, Some((x - 10.0, y + 6.0))), (corner.dot, Some(Spot::WindowBottomRight)));
+        assert_eq!(badge_drag_landing(&anchors, home, Some((650.0, 300.0))), (home, None), "far from every anchor");
+        assert_eq!(badge_drag_landing(&anchors, home, None), (home, None), "Escape");
     }
 
     #[test]
@@ -1336,15 +1663,6 @@ mod card_tests {
         assert!(BADGE_TIP_SIZE.0 >= BADGE_SIZE.0);
         assert!(BADGE_TIP_SIZE.1 >= BADGE_SIZE.1);
         assert!(BADGE_TIP_SIZE.0 >= 120.0);
-    }
-
-    #[test]
-    fn badge_offset_defaults_to_zero_and_reads_per_app() {
-        let mut settings = crate::settings::Settings::default();
-        assert_eq!(badge_offset_for(&settings, "TextEdit"), (0.0, 0.0));
-        settings.badge_offsets.insert("TextEdit".into(), [12.0, -4.0]);
-        assert_eq!(badge_offset_for(&settings, "TextEdit"), (12.0, -4.0));
-        assert_eq!(badge_offset_for(&settings, "Notes"), (0.0, 0.0));
     }
 }
 

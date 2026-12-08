@@ -4,8 +4,9 @@
 // that only says "No text available" where an app does not let gloss read
 // its text. The window itself never takes focus (see tauri.conf.json).
 import { byId, invoke, listen } from "./bridge";
-import { NO_TEXT_LABEL, badgeDragDelta } from "../../src/shared/suggestions/ui/badge";
+import { NO_TEXT_LABEL } from "../../src/shared/suggestions/ui/badge";
 import { renderMacBadge } from "./badge-view";
+import { BadgeDrag, type DragLayout, type DragView, type Frame, type Point } from "./badge-drag";
 
 const badge = byId<HTMLButtonElement>("badge");
 let unavailable = false;
@@ -36,26 +37,98 @@ badge.addEventListener("mouseleave", () => {
   }
 });
 
-// Badge drag: the learner can drag the badge around the field. The Rust
-// side remembers the offset per app (see badge_offset_key in windows.rs).
-let dragStart: { x: number; y: number } | null = null;
-let suppressClickAfterDrag = false;
+// Badge drag: pressing the badge and moving the pointer drags it to one of
+// the anchor points Rust sends (see badge-drag.ts); Rust saves the chosen
+// point per app. A press that barely moves stays a click.
+let dots: HTMLElement | null = null;
+
+function placeBadge(at: Point): void {
+  badge.style.left = `${at.x}px`;
+  badge.style.top = `${at.y}px`;
+  badge.style.right = "auto";
+}
+
+function dotLayer(): HTMLElement {
+  if (!dots) {
+    dots = document.createElement("div");
+    dots.className = "badge-anchors";
+    dots.setAttribute("aria-hidden", "true");
+    // First in the page, so the badge is drawn above the dots.
+    document.body.prepend(dots);
+  }
+  return dots;
+}
+
+const dragView: DragView = {
+  open(layout: DragLayout, at: Point) {
+    const layer = dotLayer();
+    layer.replaceChildren(
+      ...layout.anchors.map((anchor) => {
+        const dot = document.createElement("span");
+        dot.className = "badge-anchor";
+        dot.dataset.spot = anchor.spot;
+        dot.style.left = `${anchor.x - layout.area.x + anchor.width / 2}px`;
+        dot.style.top = `${anchor.y - layout.area.y + anchor.height / 2}px`;
+        return dot;
+      }),
+    );
+    layer.hidden = false;
+    tip.hidden = true;
+    document.body.classList.add("dragging");
+    placeBadge(at);
+  },
+  move(at: Point, near: number) {
+    placeBadge(at);
+    Array.from(dotLayer().children).forEach((dot, index) => dot.classList.toggle("near", index === near));
+  },
+  land(at: Point, ms: number) {
+    dotLayer().hidden = true;
+    badge.style.transitionDuration = `${ms}ms`;
+    badge.classList.add("landing");
+    placeBadge(at);
+  },
+  close() {
+    document.body.classList.remove("dragging");
+    badge.classList.remove("landing");
+    badge.style.transitionDuration = "";
+    badge.style.left = "";
+    badge.style.top = "";
+    badge.style.right = "";
+    if (dots) {
+      dots.replaceChildren();
+      dots.hidden = true;
+    }
+  },
+};
+
+const drag = new BadgeDrag(
+  {
+    begin: () => invoke<DragLayout | null>("badge_drag_begin"),
+    release: (center: Point, cancel: boolean) =>
+      invoke<Frame | null>("badge_drag_release", { x: center.x, y: center.y, cancel }),
+    finish: () => invoke("badge_drag_finish"),
+  },
+  dragView,
+  (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+);
+
+function screenPoint(event: PointerEvent): Point {
+  return { x: event.screenX, y: event.screenY };
+}
 
 badge.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) return;
-  dragStart = { x: event.screenX, y: event.screenY };
-  badge.setPointerCapture(event.pointerId);
-});
-
-badge.addEventListener("pointerup", (event) => {
-  if (!dragStart) return;
-  const delta = badgeDragDelta(dragStart, { x: event.screenX, y: event.screenY });
-  dragStart = null;
-  if (delta) {
-    void invoke("badge_drag", { dx: delta.dx, dy: delta.dy }).catch(() => undefined);
-    suppressClickAfterDrag = true;
+  drag.press(screenPoint(event));
+  try {
+    badge.setPointerCapture(event.pointerId);
+  } catch {
+    // Capture is a convenience: without it the drag still ends on release.
   }
 });
+
+badge.addEventListener("pointermove", (event) => drag.move(screenPoint(event)));
+badge.addEventListener("pointerup", (event) => drag.release(screenPoint(event)));
+badge.addEventListener("pointercancel", () => drag.cancel());
 
 function render(count?: number) {
   unavailable = false;
@@ -71,10 +144,7 @@ function renderUnavailable() {
 }
 
 badge.addEventListener("click", () => {
-  if (suppressClickAfterDrag) {
-    suppressClickAfterDrag = false;
-    return;
-  }
+  if (!drag.takeClick()) return;
   if (unavailable) return;
   void invoke("badge_click").catch(() => undefined);
 });
@@ -86,3 +156,7 @@ void listen<boolean>("badge-checking", (value) => {
   if (!unavailable) render();
 });
 void listen<null>("badge-unavailable", renderUnavailable);
+// Escape during a drag (watched by Rust: the badge never takes the keyboard).
+void listen<null>("badge-drag-cancel", () => drag.cancel());
+// Rust ended the drag itself, for example because the badge was hidden.
+void listen<null>("badge-drag-reset", () => drag.reset());
