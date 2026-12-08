@@ -52,9 +52,12 @@ describe("OpenRouter budget transport", () => {
         model: OPENROUTER_FAST_MODEL,
         provider: {
           require_parameters: true,
+          allow_fallbacks: true,
+          sort: "throughput",
           data_collection: "deny",
-          max_price: { prompt: 0.16, completion: 0.65 },
+          max_price: { prompt: 0.16, completion: 0.66 },
         },
+        reasoning: { enabled: true },
       });
     } finally {
       fixture.cleanup();

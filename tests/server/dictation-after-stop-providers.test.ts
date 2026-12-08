@@ -239,7 +239,7 @@ describe("dictation after you stop with every listed provider", () => {
       String(url) === TRANSCRIPTION_URLS.groq));
   });
 
-  it("reports the provider as unavailable when transcription fails", async () => {
+  it("reports a safe provider pause when transcription fails without a fallback", async () => {
     const { saveProviderKey } = await import("@/server/models/key-store");
     const learner = byokLearner();
     saveProviderKey(learner.id, "soniox", SONIOX_KEY);
@@ -252,8 +252,11 @@ describe("dictation after you stop with every listed provider", () => {
 
     const response = await upload(makeWav({ seconds: 2 }));
 
-    expect(response.status).toBe(503);
-    expect((await response.json()).error.code).toBe("model_unavailable");
+    expect(response.status).toBe(429);
+    expect((await response.json()).error).toMatchObject({
+      code: "rate_limited",
+      retryAt: expect.any(Number),
+    });
   });
 
   it("returns empty text without cleanup when nothing was heard", async () => {

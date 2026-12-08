@@ -111,9 +111,9 @@ describe("desktop provider readiness regressions", () => {
       tasks: {
         dictation: { models: [{ provider: "vercel", providerName: "Vercel AI Gateway", model: MODEL,
           name: "MAI-Transcribe 2 Streaming", recommended: false, phrase: "", tooltip: "", preview: false, mode: "Live" }],
-          selected: { provider: "vercel", model: MODEL }, backup: null },
-        writing: { models: [], selected: null, backup: null },
-        practice: { models: [], selected: null, backup: null },
+          fallbackModels: [], selected: { provider: "vercel", model: MODEL }, backup: null },
+        writing: { models: [], fallbackModels: [], selected: null, backup: null },
+        practice: { models: [], fallbackModels: [], selected: null, backup: null },
       },
     };
     const button = renderModels(view, "dictation");

@@ -1,8 +1,9 @@
 // The settings view combines catalog choices with this learner's saved keys.
 // No call to a provider happens here.
 import type { DatabaseSync } from "node:sqlite";
-import type {
-  AiChoice, AiGroup, AiModelView, AiProviderView, AiSettingsView, AiTask, AiUsageView,
+import {
+  sameModelId,
+  type AiChoice, type AiGroup, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
 } from "@/shared/ai-settings";
 import { getDb } from "../db";
 import { readDailyModelUsage } from "../usage/counter";
@@ -126,7 +127,13 @@ export function buildSettingsView(learnerId: string, options: KeyStoreOptions = 
     tasks[task] = {
       models,
       selected: offers(choice.primary) ? choice.primary : null,
-      backup: offers(choice.primary) && offers(choice.fallback) ? choice.fallback! : null,
+      backup: offers(choice.primary) && offers(choice.fallback) && choice.fallback!.provider !== choice.primary.provider
+        ? choice.fallback! : null,
+      fallbackModels: offers(choice.primary)
+        ? models.filter((model) => model.provider !== choice.primary.provider)
+          .map((model) => ({ ...model, sameModel: sameModelId(model, choice.primary) }))
+          .sort((left, right) => Number(right.sameModel) - Number(left.sameModel))
+        : [],
     };
   }
   return { providers: providerViews(added, stored.find((key) => key.provider === CUSTOM_PROVIDER)), tasks };
@@ -147,7 +154,7 @@ export function saveTaskChoice(
   const offered = (choice: AiChoice) => models.some((model) => model.provider === choice.provider &&
     model.model === choice.model);
   if (!offered(primary)) throw new InvalidChoiceError();
-  if (backup && (!offered(backup) || (backup.provider === primary.provider && backup.model === primary.model))) {
+  if (backup && (!offered(backup) || backup.provider === primary.provider)) {
     throw new InvalidChoiceError();
   }
   const prefs = readModelPreferences(learnerId, db);

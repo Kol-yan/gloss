@@ -121,16 +121,17 @@ function installShim(): void {
 installShim();
 
 describe("shared suggestions ui", () => {
-  it("shows one safe pause notice with a Settings link, then clears it without a deadline", () => {
+  it("shows one safe pause notice with a fallback link, then clears it without a deadline", () => {
     let opened = 0;
     const rendered = renderProviderPauseNotice(Date.now() + 60 * 60 * 1000, () => { opened += 1; });
     expect(rendered).not.toBeNull();
     const notice = rendered as unknown as El;
     expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.queryAll("button")[0]?.getAttribute("aria-label")).toBe("Set a fallback in Settings, Providers");
     expect(notice.textContent).toContain("AI checks paused until");
     expect(notice.textContent).toContain("Spelling and grammar checks still work.");
     const link = notice.queryAll("button")[0];
-    expect(link.textContent).toBe("Settings, Providers");
+    expect(link.textContent).toBe("Set a fallback");
     link.listeners.get("click")?.();
     expect(opened).toBe(1);
     expect(renderProviderPauseNotice(undefined, () => undefined)).toBeNull();

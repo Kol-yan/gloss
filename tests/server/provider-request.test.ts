@@ -53,7 +53,7 @@ describe("mandatory provider budget transport", () => {
         model: openRouterInput.model,
       messages: openRouterInput.messages,
       max_tokens: openRouterInput.maxTokens,
-      reasoning_effort: "low",
+      reasoning: { enabled: true },
       response_format: {
         type: "json_schema",
         json_schema: { name: "reply", strict: true, schema: openRouterInput.jsonSchema.schema },
@@ -61,8 +61,10 @@ describe("mandatory provider budget transport", () => {
       usage: { include: true },
       provider: {
         require_parameters: true,
+        allow_fallbacks: true,
+        sort: "throughput",
         data_collection: "deny",
-        max_price: { prompt: 0.7, completion: 1.9 },
+        max_price: { prompt: 0.16, completion: 0.66 },
       },
     };
 

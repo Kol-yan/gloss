@@ -2,6 +2,8 @@
 // bodies or learner text, so they are safe to log.
 
 import type { UsageRecord } from "../usage";
+import { RateLimitedError } from "../errors";
+import type { ModelTask } from "./settings";
 
 // Adapters return the normalized record. The aggregate pair remains required
 // for older internal callers and tests that represent incomplete usage.
@@ -57,6 +59,24 @@ export class ModelUnavailableError extends ModelHttpError {
   ) {
     super(status, latencyMs);
     this.name = "ModelUnavailableError";
+  }
+}
+
+// A provider's known Retry-After window, separate from the app's own
+// concurrency limiter so only provider pauses trigger a model fallback.
+export class ModelProviderPausedError extends RateLimitedError {
+  constructor(readonly provider: string, retryAtMs: number) {
+    super(0, retryAtMs);
+    this.name = "ModelProviderPausedError";
+  }
+}
+
+// The selected route could not answer and no second route completed. Reuse
+// the existing pause contract so clients keep local checks available.
+export class TaskModelUnavailableError extends RateLimitedError {
+  constructor(readonly task: ModelTask, readonly fallbackConfigured: boolean, retryAtMs: number) {
+    super(0, retryAtMs);
+    this.name = "TaskModelUnavailableError";
   }
 }
 

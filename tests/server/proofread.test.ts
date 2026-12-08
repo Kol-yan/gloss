@@ -399,7 +399,7 @@ describe("POST /api/proofread", () => {
     const sent = JSON.parse(init.body);
     expect(sent.model).toBe("openai/gpt-oss-120b");
     expect(sent.max_tokens).toBeGreaterThanOrEqual(2048);
-    expect(sent.reasoning).toEqual({ effort: "low" });
+    expect(sent.reasoning).toEqual({ enabled: true });
     expect(sent).not.toHaveProperty("usage");
     expect(sent.provider.require_parameters).toBe(true);
     expect(sent.response_format.type).toBe("json_schema");
@@ -445,7 +445,7 @@ describe("POST /api/proofread", () => {
       allow_fallbacks: true,
       data_collection: "deny",
       sort: "throughput",
-      max_price: { prompt: 0.16, completion: 0.65 },
+      max_price: { prompt: 0.16, completion: 0.66 },
     });
   });
 

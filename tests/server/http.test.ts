@@ -16,6 +16,7 @@ import {
   ModelNotConfiguredError,
   ModelOutputError,
   ModelTimeoutError,
+  TaskModelUnavailableError,
   UnknownModelError,
 } from "@/server/models/errors";
 
@@ -73,6 +74,15 @@ describe("errorResponse", () => {
       expect(response.status).toBe(status);
       expect(ApiError.parse(await response.json()).error.code).toBe(code);
     }
+  });
+
+  it("keeps only the task pause fields needed by clients", async () => {
+    const retryAt = Date.UTC(2026, 11, 7, 20, 0);
+    const response = errorResponse(new TaskModelUnavailableError("writing", false, retryAt));
+    expect(response.status).toBe(429);
+    expect(ApiError.parse(await response.json()).error).toMatchObject({
+      code: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    });
   });
   it("uses setup guidance without naming an obsolete provider", async () => {
     const message = (await errorResponse(new UnauthorizedError()).json()).error.message;

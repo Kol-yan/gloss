@@ -7,7 +7,7 @@ import { loadConfig } from "@/server/config";
 import { ApiError } from "@/shared/contracts";
 import { RateLimitedError } from "@/server/errors";
 import { errorResponse } from "@/server/http";
-import { ModelHttpError, ModelNotConfiguredError, ModelTimeoutError } from "@/server/models/errors";
+import { ModelHttpError, ModelNotConfiguredError, TaskModelUnavailableError } from "@/server/models/errors";
 import { providerAccessForLearner, resolveTextRoute, speechModel } from "@/server/models/access";
 import { saveProviderKey } from "@/server/models/key-store";
 import { defaultTaskForRole } from "@/server/models/roles";
@@ -106,6 +106,7 @@ describe("BYOK task routes and documented quota fallback", () => {
 
   it("uses provider fixture answers, falls back once on OpenRouter credits, and returns answeredBy", async () => {
     const state = setup();
+    const logs = vi.spyOn(console, "info").mockImplementation(() => {});
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(quotaAnswer("openrouter"))
       .mockResolvedValueOnce(answer("fallback answer"));
@@ -133,6 +134,11 @@ describe("BYOK task routes and documented quota fallback", () => {
           { provider: "groq", task: "writing", requests: 1, priceStatus: "estimated", cacheHitRate: 0.4 },
           { provider: "openrouter", task: "writing", requests: 1, costMicros: 0, unpricedRequests: 1, priceStatus: "known" },
         ]);
+      expect(readDailyModelUsage(state.learner.id, { day: DAY, db: state.temp.db })
+        .find((row) => row.provider === "groq")?.costMicros).toBeGreaterThan(0);
+      expect(logs.mock.calls).toEqual([[
+        "[gloss] model fallback task=writing provider=groq reason=openrouter_credits",
+      ]]);
       settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
     } finally {
       state.temp.cleanup();
@@ -189,6 +195,39 @@ describe("BYOK task routes and documented quota fallback", () => {
       settle(reservation.id, 0, { db: temp.db, now: NOW });
     } finally {
       logs.mockRestore();
+      temp.cleanup();
+    }
+  });
+
+  it("uses the Dictation fallback after a primary timeout", async () => {
+    const temp = createTempDb();
+    const learner = createByokSession({ db: temp.db, now: NOW }).learner;
+    storeKeys(learner.id, temp.db, { openrouter: OPENROUTER_KEY, meta: META_KEY });
+    const access = providerAccessForLearner(learner, { db: temp.db, secret: MODEL_KEY_SECRET });
+    const preferences = defaultModelPreferences();
+    preferences.tasks.dictation = {
+      primary: { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" },
+      fallback: { provider: "meta", model: "muse-voice-transcribe-1.0" },
+    };
+    saveModelPreferences(learner.id, preferences, { db: temp.db, now: NOW });
+    const reservation = reserve({ learnerId: learner.id, kind: "asrSeconds", role: "dictation_asr",
+      requestId: crypto.randomUUID(), units: 2, maxCostMicros: 0 }, { db: temp.db, now: NOW, config });
+    const logs = vi.spyOn(console, "info").mockImplementation(() => {});
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new TypeError("temporary network failure"))
+      .mockResolvedValueOnce(Response.json({ transcript: "Fallback transcript.", audioDurationMs: 2000 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await transcribeWithAccess({ model: "legacy", audio: makeWav({ seconds: 2 }) }, access, config,
+        { reservation, db: temp.db, now: NOW });
+      expect(result.text).toBe("Fallback transcript.");
+      expect(result.answeredBy).toEqual({ provider: "meta", model: "muse-voice-transcribe-1.0" });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(logs.mock.calls).toEqual([[
+        "[gloss] model fallback task=dictation provider=meta reason=timeout",
+      ]]);
+      settle(reservation.id, 0, { db: temp.db, now: NOW });
+    } finally {
       temp.cleanup();
     }
   });
@@ -300,39 +339,22 @@ describe("BYOK task routes and documented quota fallback", () => {
     }
   });
 
-  it("does not fall back on a regular provider error or a timeout", async () => {
-    for (const [response, expected] of [
-      [new Response(JSON.stringify({ error: { message: "ordinary failure" } }), { status: 500 }), ModelHttpError],
-      [new Response(JSON.stringify({ error: { code: "rate_limit_exceeded" } }), { status: 429 }), ModelHttpError],
-      [new TypeError("network down"), ModelTimeoutError],
-    ] as const) {
-      const state = setup();
-      const fetchMock = vi.fn();
-      if (response instanceof Error) fetchMock.mockRejectedValueOnce(response);
-      else fetchMock.mockResolvedValueOnce(response);
-      vi.stubGlobal("fetch", fetchMock);
-      try {
-        await expect(chatWithRoute(chat, state.route, config,
-          { reservation: state.reservation, db: state.temp.db, now: NOW })).rejects.toBeInstanceOf(expected);
-        expect(fetchMock).toHaveBeenCalledOnce();
-        settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
-      } finally {
-        state.temp.cleanup();
-      }
-    }
-  });
-
-  it("does not fall back when a provider request reaches its deadline", async () => {
+  it("uses the fallback when a provider request reaches its deadline", async () => {
     const state = setup();
-    const fetchMock = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
-      const signal = init?.signal as AbortSignal;
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    }));
+    const fetchMock = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => {
+      if (fetchMock.mock.calls.length > 1) return Promise.resolve(answer("fallback after deadline"));
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal as AbortSignal;
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    });
     vi.stubGlobal("fetch", fetchMock);
     try {
-      await expect(chatWithRoute({ ...chat, timeoutMs: 5 }, state.route, config,
-        { reservation: state.reservation, db: state.temp.db, now: NOW })).rejects.toBeInstanceOf(ModelTimeoutError);
-      expect(fetchMock).toHaveBeenCalledOnce();
+      const result = await chatWithRoute({ ...chat, timeoutMs: 5 }, state.route, config,
+        { reservation: state.reservation, db: state.temp.db, now: NOW });
+      expect(result.content).toContain("fallback after deadline");
+      expect(result.answeredBy?.provider).toBe("groq");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
       settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
     } finally {
       state.temp.cleanup();
@@ -348,39 +370,30 @@ describe("BYOK task routes and documented quota fallback", () => {
       apiKey: pauseKey,
       connections: { ...state.route.connections, openrouter: pauseKey },
     };
-    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json(
       { error: { code: 429, message: "provider body is not for the learner" } },
       { status: 429, headers: { "Retry-After": "172800" } },
-    ));
+      ))
+      .mockResolvedValueOnce(answer("fallback during Retry-After"))
+      .mockResolvedValueOnce(answer("fallback without primary retry"));
     vi.stubGlobal("fetch", fetchMock);
     try {
-      const firstError = await chatWithRoute(chat, state.route, config,
-        { reservation: state.reservation, db: state.temp.db, now: NOW }).then(
-        () => null,
-        (error: unknown) => error,
-      );
-      expect(firstError).toMatchObject({
-          retryAtMs: expect.any(Number),
-        });
-      const response = errorResponse(firstError);
-      const body = ApiError.parse(await response.json());
-      expect(response.status).toBe(429);
-      expect(body.error).toMatchObject({
-        code: "rate_limited",
-        message: "Please wait a moment before trying again.",
-      });
-      expect(body.error.message).not.toContain("provider body");
-      expect(body.error.retryAt).toBeGreaterThanOrEqual(startedAt + 24 * 60 * 60 * 1000 - 1_000);
-      expect(body.error.retryAt).toBeLessThanOrEqual(startedAt + 24 * 60 * 60 * 1000 + 1_000);
+      const first = await chatWithRoute(chat, state.route, config,
+        { reservation: state.reservation, db: state.temp.db, now: NOW });
+      expect(first.content).toContain("fallback during Retry-After");
+      expect(first.answeredBy?.provider).toBe("groq");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
       settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
 
       const nextReservation = reserve({ learnerId: state.learner.id, kind: "proofread", role: "proofread",
         requestId: crypto.randomUUID(), units: 1, maxCostMicros: 0 }, { db: state.temp.db, now: NOW, config });
-      await expect(chatWithRoute(chat, state.route, config,
-        { reservation: nextReservation, db: state.temp.db, now: NOW })).rejects.toMatchObject({
-          retryAtMs: expect.any(Number),
-        });
-      expect(fetchMock).toHaveBeenCalledOnce();
+      const next = await chatWithRoute(chat, state.route, config,
+        { reservation: nextReservation, db: state.temp.db, now: NOW });
+      expect(next.content).toContain("fallback without primary retry");
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock.mock.calls[2]?.[0]).toBe("https://api.groq.com/openai/v1/chat/completions");
+      expect(Date.now()).toBeLessThan(startedAt + 24 * 60 * 60 * 1000);
       const tables = state.temp.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
         .all() as Array<{ name: string }>;
       const rows = tables.flatMap(({ name }) => state.temp.db.prepare(`SELECT * FROM "${name}"`).all());
@@ -391,7 +404,72 @@ describe("BYOK task routes and documented quota fallback", () => {
     }
   });
 
-  it("does not retry a fallback quota answer", async () => {
+  it("returns a safe provider pause for a rate-limited task with no fallback", async () => {
+    const state = setup();
+    const noFallbackKey = ["sk", "or", "v1", "no-fallback-test-abcdefgh"].join("-");
+    state.route = {
+      ...state.route,
+      apiKey: noFallbackKey,
+      connections: { ...state.route.connections, openrouter: noFallbackKey },
+    };
+    const preferences = defaultModelPreferences();
+    preferences.tasks.writing = { primary: { provider: "openrouter", model: "openai/gpt-oss-120b" } };
+    saveModelPreferences(state.learner.id, preferences, { db: state.temp.db, now: NOW });
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(
+      { error: { message: "provider-only detail" } },
+      { status: 429, headers: { "Retry-After": "30" } },
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const failure = await chatWithRoute(chat, state.route, config,
+        { reservation: state.reservation, db: state.temp.db, now: NOW }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(TaskModelUnavailableError);
+      expect(failure).toMatchObject({ task: "writing", fallbackConfigured: false, retryAtMs: expect.any(Number) });
+      const response = errorResponse(failure);
+      const body = await response.json();
+      expect(response.status).toBe(429);
+      expect(ApiError.parse(body).error).toMatchObject({
+        code: "rate_limited",
+        retryAt: expect.any(Number),
+      });
+      expect(JSON.stringify(body)).not.toContain("provider-only detail");
+      expect(fetchMock).toHaveBeenCalledOnce();
+      settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
+    } finally {
+      state.temp.cleanup();
+    }
+  });
+
+  it("uses the OpenRouter routing template when it is the selected fallback", async () => {
+    const state = setup("groq", "openrouter");
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: { message: "busy" } }, { status: 429 }))
+      .mockResolvedValueOnce(answer("OpenRouter fallback answer"));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await chatWithRoute(chat, state.route, config,
+        { reservation: state.reservation, db: state.temp.db, now: NOW });
+      expect(result.answeredBy).toEqual({ provider: "openrouter", model: "openai/gpt-oss-120b" });
+      const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+      expect(body).toMatchObject({
+        reasoning: { enabled: true },
+        provider: {
+          sort: "throughput",
+          max_price: { prompt: 0.16, completion: 0.66 },
+          data_collection: "deny",
+        },
+      });
+      expect(body.reasoning_effort).toBeUndefined();
+      settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
+    } finally {
+      state.temp.cleanup();
+    }
+  });
+
+  it("shows a provider pause when the configured fallback also hits a limit", async () => {
     const state = setup();
     const fetchMock = vi.fn().mockResolvedValueOnce(quotaAnswer("openrouter")).mockResolvedValueOnce(
       Response.json({ error: { code: "blocked_api_access", message: "spend limit reached" } }, { status: 400 }),
@@ -399,7 +477,7 @@ describe("BYOK task routes and documented quota fallback", () => {
     vi.stubGlobal("fetch", fetchMock);
     try {
       await expect(chatWithRoute(chat, state.route, config,
-        { reservation: state.reservation, db: state.temp.db, now: NOW })).rejects.toBeInstanceOf(ModelHttpError);
+        { reservation: state.reservation, db: state.temp.db, now: NOW })).rejects.toBeInstanceOf(TaskModelUnavailableError);
       expect(fetchMock).toHaveBeenCalledTimes(2);
       settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
     } finally {
@@ -726,5 +804,121 @@ describe("BYOK task routes and documented quota fallback", () => {
     expect(documentedQuotaAnswer("openrouter", 429, JSON.stringify({ error: { code: 429 } }))).toBeNull();
     expect(documentedQuotaAnswer("groq", 429, JSON.stringify({ error: { code: "rate_limit_exceeded" } }),
       new Headers({ "x-ratelimit-remaining-requests": "10" }))).toBeNull();
+  });
+});
+
+describe("task fallback on limits", () => {
+  it("switches to the configured fallback on an arbitrary primary 429", async () => {
+    const state = setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "slow down" } }), { status: 429 }))
+      .mockResolvedValueOnce(answer("fallback after 429"));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await chatWithRoute(chat, state.route, config,
+        { reservation: state.reservation, db: state.temp.db, now: NOW });
+      expect(result.content).toContain("fallback after 429");
+      expect(result.answeredBy).toEqual({ provider: "groq", model: "openai/gpt-oss-120b" });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[1][0]).toBe("https://api.groq.com/openai/v1/chat/completions");
+      settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
+    } finally {
+      state.temp.cleanup();
+    }
+  });
+
+  it("switches to the configured fallback on an arbitrary primary 5xx", async () => {
+    const state = setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "ordinary failure" } }), { status: 500 }))
+      .mockResolvedValueOnce(answer("fallback after 5xx"));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await chatWithRoute(chat, state.route, config,
+        { reservation: state.reservation, db: state.temp.db, now: NOW });
+      expect(result.content).toContain("fallback after 5xx");
+      expect(result.answeredBy).toEqual({ provider: "groq", model: "openai/gpt-oss-120b" });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
+    } finally {
+      state.temp.cleanup();
+    }
+  });
+
+  it("switches to the configured fallback on a primary timeout", async () => {
+    const state = setup();
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new TypeError("network down"))
+      .mockResolvedValueOnce(answer("fallback after timeout"));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await chatWithRoute(chat, state.route, config,
+        { reservation: state.reservation, db: state.temp.db, now: NOW });
+      expect(result.content).toContain("fallback after timeout");
+      expect(result.answeredBy).toEqual({ provider: "groq", model: "openai/gpt-oss-120b" });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
+    } finally {
+      state.temp.cleanup();
+    }
+  });
+
+  it("never switches to the fallback on primary 400 or 401", async () => {
+    for (const status of [400, 401] as const) {
+      const state = setup();
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "bad request" } }), { status }));
+      vi.stubGlobal("fetch", fetchMock);
+      try {
+        await expect(chatWithRoute(chat, state.route, config,
+          { reservation: state.reservation, db: state.temp.db, now: NOW })).rejects.toBeInstanceOf(ModelHttpError);
+        expect(fetchMock).toHaveBeenCalledOnce();
+        settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
+      } finally {
+        state.temp.cleanup();
+      }
+    }
+  });
+
+  it("goes straight to the fallback while the limit lasts, then back to the primary", async () => {
+    const state = setup();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: { message: "slow down" } },
+        { status: 429, headers: { "Retry-After": "60" } }))
+      .mockResolvedValueOnce(answer("fallback during pause"))
+      .mockResolvedValueOnce(answer("fallback while paused"))
+      .mockResolvedValueOnce(answer("primary again"));
+    vi.stubGlobal("fetch", fetchMock);
+    const realNow = Date.now;
+    try {
+      const first = await chatWithRoute(chat, state.route, config,
+        { reservation: state.reservation, db: state.temp.db, now: NOW });
+      expect(first.content).toContain("fallback during pause");
+      expect(first.answeredBy).toEqual({ provider: "groq", model: "openai/gpt-oss-120b" });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
+
+      const secondReservation = reserve({ learnerId: state.learner.id, kind: "proofread", role: "proofread",
+        requestId: crypto.randomUUID(), units: 1, maxCostMicros: 0 }, { db: state.temp.db, now: NOW, config });
+      const second = await chatWithRoute(chat, state.route, config,
+        { reservation: secondReservation, db: state.temp.db, now: NOW });
+      expect(second.content).toContain("fallback while paused");
+      expect(second.answeredBy).toEqual({ provider: "groq", model: "openai/gpt-oss-120b" });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock.mock.calls[2][0]).toBe("https://api.groq.com/openai/v1/chat/completions");
+      settle(secondReservation.id, 0, { db: state.temp.db, now: NOW });
+
+      vi.spyOn(Date, "now").mockReturnValue(realNow() + 61_000);
+      const thirdReservation = reserve({ learnerId: state.learner.id, kind: "proofread", role: "proofread",
+        requestId: crypto.randomUUID(), units: 1, maxCostMicros: 0 }, { db: state.temp.db, now: NOW, config });
+      const third = await chatWithRoute(chat, state.route, config,
+        { reservation: thirdReservation, db: state.temp.db, now: NOW });
+      expect(third.content).toContain("primary again");
+      expect(fetchMock.mock.calls[3][0]).toBe("https://openrouter.ai/api/v1/chat/completions");
+      settle(thirdReservation.id, 0, { db: state.temp.db, now: NOW });
+    } finally {
+      vi.spyOn(Date, "now").mockRestore();
+      state.temp.cleanup();
+    }
   });
 });

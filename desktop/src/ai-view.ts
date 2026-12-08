@@ -1,8 +1,8 @@
 // The AI pages of the settings window as HTML text. Everything here is a pure
 // function of the data it is given, so tests can render each state. The page
 // styles live in styles.css; nothing here sets a style or runs a script.
-import type {
-  AiModelView, AiProviderView, AiSettingsView, AiTask, AiUsageView,
+import {
+  sameModelId, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
 } from "../../src/shared/ai-settings";
 import { providerIcon } from "./ai-icons";
 
@@ -59,7 +59,12 @@ function modelRow(task: AiTask, model: AiModelView, selected: boolean): string {
     </div></div>${mode}</div>`;
 }
 
-export function renderModels(view: AiSettingsView, task: AiTask, testNote: string | null = null): string {
+export function renderModels(
+  view: AiSettingsView,
+  task: AiTask,
+  testNote: string | null = null,
+  fallbackOpen = false,
+): string {
   const current = TASKS.find((item) => item.id === task)!;
   const data = view.tasks[task];
   const dictation = task === "dictation";
@@ -76,13 +81,43 @@ export function renderModels(view: AiSettingsView, task: AiTask, testNote: strin
   const selectedKey = data.selected ? `${data.selected.provider}|${data.selected.model}` : "";
   const rows = data.models.map((model) =>
     modelRow(task, model, `${model.provider}|${model.model}` === selectedKey)).join("");
+  const fallbackModels = data.fallbackModels ?? data.models
+    .filter((model) => model.provider !== data.selected?.provider)
+    .map((model) => ({ ...model, sameModel: data.selected ? sameModelId(model, data.selected) : false }))
+    .sort((left, right) => Number(right.sameModel) - Number(left.sameModel));
   const backupKey = data.backup ? `${data.backup.provider}|${data.backup.model}` : "";
-  const options = data.models
-    .filter((model) => `${model.provider}|${model.model}` !== selectedKey)
-    .map((model) => {
-      const value = `${model.provider}|${model.model}`;
-      return `<option value="${esc(value)}"${value === backupKey ? " selected" : ""}>${esc(model.providerName)} · ${esc(model.name)}</option>`;
-    }).join("");
+  const selectedFallback = fallbackModels.find((model) =>
+    `${model.provider}|${model.model}` === backupKey);
+  const fallbackLabel = selectedFallback
+    ? `${selectedFallback.providerName} · ${selectedFallback.name}`
+    : "None";
+  const sameModelBadge = `<span class="rec">Same model</span>`;
+  const fallbackField = !data.selected
+    ? `<div class="backup" id="ai-fallback-field"><label class="muted" for="ai-fallback">Fallback</label>
+        <button type="button" id="ai-fallback" class="select fallback-trigger" disabled><span>None</span><span class="chev" aria-hidden="true">⌄</span></button>
+        ${tip("Used when the main model hits a limit or is unavailable.")}</div>`
+    : fallbackModels.length === 0
+    ? `<div class="backup-empty" id="ai-fallback-field" tabindex="-1"><span class="muted">Fallback</span><span>Connect another provider to add a fallback</span>
+        <button type="button" class="link" data-action="go" data-page="providers">Providers <span class="chev">›</span></button>
+        ${tip("Used when the main model hits a limit or is unavailable.")}</div>`
+    : `<div class="backup" id="ai-fallback-field"><label class="muted" for="ai-fallback">Fallback</label>
+        <div class="fallback-picker">
+          <button type="button" id="ai-fallback" class="select fallback-trigger" data-action="toggle-fallback"
+            aria-haspopup="listbox" aria-expanded="${fallbackOpen}"${data.selected ? "" : " disabled"}>
+            <span>${esc(fallbackLabel)}</span>
+            <span class="chev" aria-hidden="true">⌄</span>
+          </button>
+          ${fallbackOpen ? `<div class="fallback-options" role="listbox" aria-label="Fallback model">
+            <button type="button" role="option" aria-selected="${!selectedFallback}" class="fallback-option" data-action="set-fallback" data-choice="">None</button>
+            ${fallbackModels.map((model) => {
+              const value = `${model.provider}|${model.model}`;
+              const selected = value === backupKey;
+              return `<button type="button" role="option" aria-selected="${selected}" class="fallback-option" data-action="set-fallback" data-choice="${esc(value)}">
+                <span>${esc(model.providerName)} · ${esc(model.name)}</span>${model.sameModel ? sameModelBadge : ""}
+              </button>`;
+            }).join("")}
+          </div>` : ""}
+        </div>${tip("Used when the main model hits a limit or is unavailable.")}</div>`;
   return `<div class="head"><div class="htabs" role="tablist">${TASKS.map((item) =>
     `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}</button>`).join("")}</div>
     <div class="seg"><span class="on">API keys</span><span class="off" title="Later" aria-disabled="true">Local models</span></div></div>
@@ -90,10 +125,7 @@ export function renderModels(view: AiSettingsView, task: AiTask, testNote: strin
     <div class="card" role="radiogroup" aria-label="${current.label} model">
       <div class="thead mrow${dictation ? " with-mode" : ""}"><span></span><span>Model</span>${dictation ? "<span>Mode</span>" : ""}</div>${rows}
       <div class="foot"><button type="button" class="link" data-action="go" data-page="providers">+ Add provider</button>
-        <span class="backup"><label class="muted" for="ai-backup">Backup</label>
-          <select id="ai-backup" class="select" data-action="backup"${data.selected ? "" : " disabled"}>
-            <option value="">None</option>${options}</select>
-          ${tip("Used only when the main model’s quota or credits run out.")}</span></div></div>
+        ${fallbackField}</div></div>
     <p class="ai-note" role="status">${testNote ? esc(testNote) : ""}</p>`;
 }
 

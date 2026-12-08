@@ -797,6 +797,63 @@ describe("active writing controller", () => {
     expect(h.panel.model?.flags).toEqual([]);
   });
 
+  it("shows the provider pause and offers the existing Providers page when no fallback is set", async () => {
+    const retryAt = 1_800_000_060_000;
+    const h = harness({ handler: (message) => message.type === "analyze" ? {
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    } : undefined });
+    const input = h.field("A typed sentence.");
+    await h.flush();
+    h.change(input, "A typed sentence changed.");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+
+    expect(h.panel.model?.status).toContain("AI checks paused until");
+    expect(h.panel.model?.statusAction).toBe("Set a fallback");
+    h.panel.handlers.onStatusAction();
+    expect(h.messages.some((message) => message.type === "open" && message.target === "settings")).toBe(true);
+  });
+
+  it("does not show a fallback link when one is already configured", async () => {
+    const retryAt = 1_800_000_060_000;
+    const h = harness({ handler: (message) => message.type === "analyze" ? {
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: true,
+    } : undefined });
+    const input = h.field("A typed sentence.");
+    await h.flush();
+    h.change(input, "A typed sentence changed.");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+
+    expect(h.panel.model?.status).toContain("AI checks paused until");
+    expect(h.panel.model?.statusAction).toBe("");
+  });
+
+  it("shows the pause when automatic sentence detection hits the provider limit", async () => {
+    const retryAt = 1_800_000_060_000;
+    const h = harness({ handler: (message) => message.type === "detect" ? {
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    } : undefined });
+    const input = h.field("A sentence.");
+    await h.flush();
+    h.change(input, "A sentence changed.");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+
+    expect(h.messages.some((message) => message.type === "detect")).toBe(true);
+    expect(h.panel.model?.status).toContain("AI checks paused until");
+    expect(h.panel.model?.statusAction).toBe("Set a fallback");
+  });
+
   it("shows the same actionable setup sentence in the AI tab and drops provider text", async () => {
     const cases = [
       ["provider_key_missing", "Add the provider key in gloss Settings, Providers."],

@@ -9,6 +9,8 @@ import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import type { DetectorStatus } from "./sentence-detect";
 import type { CheckStatus } from "./types";
 import type { LocalCheckStatus } from "./local-checker";
+import { ProviderPauseNotice } from "./provider-pause-notice";
+import type { ProviderPause } from "./types";
 
 const MESSAGES: Partial<Record<CheckStatus, ReactNode>> = {
   pending: "Checking your text…",
@@ -35,6 +37,7 @@ export function CheckBar({
   onOpenSheet,
   localCheckStatus,
   detectStatus = "idle",
+  providerPause = null,
 }: {
   status: CheckStatus;
   // null when the number is unknown; the slot is then hidden.
@@ -48,6 +51,7 @@ export function CheckBar({
   // Automatic sentence scanning. Only "scanning" (a request is really running)
   // and "quota" (it stopped for today) say anything.
   detectStatus?: DetectorStatus;
+  providerPause?: ProviderPause | null;
 }) {
   // An empty editor explains itself; the "unavailable" note only matters once there is text to check.
   const message = status === "unavailable" && textIsEmpty ? undefined : MESSAGES[status];
@@ -61,6 +65,7 @@ export function CheckBar({
 
   return (
     <div className="relative shrink-0 border-t border-line bg-paper/95 px-4 py-2.5">
+      <ProviderPauseNotice pause={providerPause} />
       {localCheckStatus === "starting" ? (
         <p role="status" className="mb-2 text-sm leading-snug text-ink-muted">Starting on-device checks…</p>
       ) : null}

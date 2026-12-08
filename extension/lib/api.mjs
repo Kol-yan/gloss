@@ -49,6 +49,18 @@ export function errorFromResponse(status, body) {
   }
 }
 
+function providerPauseFromResponse(body) {
+  const pause = body?.error;
+  const tasks = new Set(["dictation", "writing", "practice"]);
+  if (!Number.isSafeInteger(pause?.retryAt) || pause.retryAt <= 0
+    || !tasks.has(pause?.task) || typeof pause?.fallbackConfigured !== "boolean") return null;
+  return {
+    retryAt: pause.retryAt,
+    task: pause.task,
+    fallbackConfigured: pause.fallbackConfigured,
+  };
+}
+
 const isText = (value) => typeof value === "string";
 const isIndex = (value) => Number.isInteger(value) && value >= 0;
 const normalizeText = (text) => text.normalize("NFC").replace(/\r\n?/g, "\n");
@@ -193,7 +205,11 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
     } catch {
       // Not a gloss answer; handled below by status.
     }
-    if (!response.ok) return { ok: false, error: errorFromResponse(response.status, json) };
+    if (!response.ok) {
+      const error = errorFromResponse(response.status, json);
+      const providerPause = error === "rate_limited" ? providerPauseFromResponse(json) : null;
+      return { ok: false, error, ...(providerPause ?? {}) };
+    }
     if (json === null || typeof json !== "object") return { ok: false, error: "unavailable" };
     return { ok: true, data: json, origin: target.origin };
   }

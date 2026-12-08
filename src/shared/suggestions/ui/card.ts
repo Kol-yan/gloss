@@ -170,27 +170,37 @@ function wire(node: Element, onClick: () => void): void {
  * on the server. */
 export function renderProviderPauseNotice(
   retryAtMs: number | null | undefined,
-  onOpenProviders: () => void,
+  onSetFallback: () => void,
 ): Element | null {
-  if (typeof retryAtMs !== "number" || !Number.isFinite(retryAtMs) || retryAtMs <= Date.now()) return null;
-  const deadline = new Date(retryAtMs);
-  const now = new Date();
-  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(deadline);
-  const today = deadline.getFullYear() === now.getFullYear()
-    && deadline.getMonth() === now.getMonth()
-    && deadline.getDate() === now.getDate();
-  const date = today ? "" : `${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(deadline)} at `;
+  const message = providerPauseNoticeMessage(retryAtMs);
+  if (!message) return null;
   const notice = el("div", { className: "sl-pause-notice", role: "status" });
-  notice.append(el("span", { text: `AI checks paused until ${date}${time} because your provider hit a limit. Spelling and grammar checks still work.` }));
+  notice.append(el("span", { text: message }));
   const link = el("button", {
     className: "sl-pause-link",
     type: "button",
-    "aria-label": "Open Settings, Providers",
-    text: "Settings, Providers",
+    "aria-label": "Set a fallback in Settings, Providers",
+    text: "Set a fallback",
   });
-  wire(link, onOpenProviders);
+  wire(link, onSetFallback);
   notice.append(link);
   return notice;
+}
+
+export function providerPauseNoticeMessage(
+  retryAtMs: number | null | undefined,
+  nowMs: number | null = Date.now(),
+): string | null {
+  if (typeof retryAtMs !== "number" || !Number.isFinite(retryAtMs)
+    || (nowMs !== null && retryAtMs <= nowMs)) return null;
+  const deadline = new Date(retryAtMs);
+  const now = nowMs === null ? null : new Date(nowMs);
+  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(deadline);
+  const today = now !== null && deadline.getFullYear() === now.getFullYear()
+    && deadline.getMonth() === now.getMonth()
+    && deadline.getDate() === now.getDate();
+  const date = now === null || today ? "" : `${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(deadline)} at `;
+  return `AI checks paused until ${date}${time} because your provider hit a limit. Spelling and grammar checks still work.`;
 }
 
 function fragment(tag: string, text: string | null | undefined, className = ""): Element {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { DemoSpentNotice } from "@/components/invite-required";
 import {
   createExpression,
@@ -30,7 +30,7 @@ import type { WritingRange } from "@/lib/expression-matches";
 import { EditorScreen } from "./editor-screen";
 import { checkLocal, getLocalCheckerStatus, getServerLocalCheckerStatus, subscribeLocalChecker } from "./local-checker";
 import { bindToLearner, type DetectOutcome, type DetectSentences } from "./sentence-detect";
-import { NO_RECHECK, type CheckWithAi, type Dictate, type DictationOutcome, type ProofreadOutcome, type RecheckSentences } from "./types";
+import { NO_RECHECK, type CheckWithAi, type Dictate, type DictationOutcome, type ProofreadOutcome, type ProviderPause, type RecheckSentences } from "./types";
 
 // A decision is a courtesy to the server's records; failing to send it must never disturb writing.
 async function safeHash(text: string): Promise<string> {
@@ -47,6 +47,7 @@ async function safeHash(text: string): Promise<string> {
 // it does nothing until a sentence-level check is plugged in.
 export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSentences?: RecheckSentences } = {}) {
   const access = useAccess();
+  const [providerPause, setProviderPause] = useState<ProviderPause | null>(null);
   const capture = useSyncExternalStore(subscribeSelection, getSelectionSnapshot, getServerSelectionSnapshot);
   const localCheckStatus = useSyncExternalStore(subscribeLocalChecker, getLocalCheckerStatus, getServerLocalCheckerStatus);
   const { result: me } = useLoad(getMe);
@@ -58,8 +59,13 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
   const checkWithAi: CheckWithAi = useCallback(async (text): Promise<ProofreadOutcome> => {
     const result = await proofread(text);
     if (result.ok) {
+      setProviderPause(null);
       const { quota, suggestions } = result.data;
       return { ok: true, suggestions, checksLeft: checksRemaining(quota) ?? undefined };
+    }
+    if (result.code === "rate_limited" && result.retryAt !== undefined
+      && result.task !== undefined && result.fallbackConfigured !== undefined) {
+      setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
     }
     if (isUnauthorized(result)) void getMe();
     if (isQuota(result)) return { ok: false, reason: "quota" };
@@ -69,7 +75,14 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
 
   const dictateSpeech: Dictate = useCallback(async (audio, signal): Promise<DictationOutcome> => {
     const result = await dictate(audio, signal);
-    if (result.ok) return { ok: true, text: result.data.text };
+    if (result.ok) {
+      setProviderPause(null);
+      return { ok: true, text: result.data.text };
+    }
+    if (result.code === "rate_limited" && result.retryAt !== undefined
+      && result.task !== undefined && result.fallbackConfigured !== undefined) {
+      setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
+    }
     if (isUnauthorized(result)) void getMe();
     if (isQuota(result)) return { ok: false, reason: "quota" };
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
@@ -81,6 +94,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
   const sendSentences: DetectSentences = useCallback(async (sentences): Promise<DetectOutcome> => {
     const result = await detect(sentences);
     if (result.ok) {
+      setProviderPause(null);
       const { sentences: answers, quota } = result.data;
       return {
         ok: true,
@@ -98,7 +112,12 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     if (isUnauthorized(result)) void getMe();
     if (isQuota(result)) return { ok: false, reason: "quota" };
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
-    if (result.code === "rate_limited") return { ok: false, reason: "busy" };
+    if (result.code === "rate_limited") {
+      if (result.retryAt !== undefined && result.task !== undefined && result.fallbackConfigured !== undefined) {
+        setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
+      }
+      return { ok: false, reason: "busy" };
+    }
     return { ok: false, reason: "failed" };
   }, []);
   // The text belongs to the learner who is signed in now. Every request re-checks
@@ -173,6 +192,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           onIndependentWriting={onIndependentWriting}
           checksLeft={checksRemaining(quota)}
           unlimitedChecks={quota?.unlimited}
+          providerPause={providerPause}
           aiAvailable={me?.ok ? me.data.aiEnabled && (me.data.accessMode !== "byok" || access.hasKey) : false}
           checkWithAi={checkWithAi}
           dictate={dictateSpeech}

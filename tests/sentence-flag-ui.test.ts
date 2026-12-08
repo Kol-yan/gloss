@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { CheckBar } from "@/features/editor/check-bar";
+import { ProviderPauseNotice } from "@/features/editor/provider-pause-notice";
 import type { SentenceFlag } from "@/features/editor/sentence-detect";
 import { SentenceFlagCard, excerpt } from "@/features/editor/sentence-flag-card";
 import { SuggestionRail } from "@/features/editor/suggestion-rail";
@@ -151,5 +152,22 @@ describe("check bar scanning status", () => {
     expect(html).toContain(TODAY_FREE_CHECKS_USED_UP.replace("'", "&#x27;"));
     expect(html).not.toContain("free demo is used up");
     expect(html).not.toContain("try again in a moment");
+  });
+});
+
+describe("provider pause notice", () => {
+  it("shows the retry deadline and Providers link only when no fallback is configured", () => {
+    const html = renderToStaticMarkup(createElement(ProviderPauseNotice, {
+      pause: { retryAt: Date.now() + 60_000, task: "writing", fallbackConfigured: false },
+    }));
+    expect(html).toContain("AI checks paused until");
+    expect(html).toContain('href="gloss://settings/providers"');
+    expect(html).toContain("Set a fallback");
+
+    const configured = renderToStaticMarkup(createElement(ProviderPauseNotice, {
+      pause: { retryAt: Date.now() + 60_000, task: "writing", fallbackConfigured: true },
+    }));
+    expect(configured).toContain("AI checks paused until");
+    expect(configured).not.toContain("Set a fallback");
   });
 });

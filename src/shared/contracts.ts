@@ -1028,6 +1028,8 @@ export const ApiError = z.object({
     message: z.string(),
     // Optional local deadline for a provider pause. It contains no provider body.
     retryAt: z.number().int().positive().optional(),
+    task: z.enum(["dictation", "writing", "practice"]).optional(),
+    fallbackConfigured: z.boolean().optional(),
   }),
 });
 export type ApiError = z.infer<typeof ApiError>;

@@ -21,6 +21,7 @@ import {
   ModelQuotaError,
   ModelOutputError,
   ModelTimeoutError,
+  TaskModelUnavailableError,
   UnknownModelError,
 } from "./models/errors";
 
@@ -68,8 +69,14 @@ export function jsonError(
   status: number = DEFAULT_STATUS[code],
   message: string = MESSAGES[code],
   retryAt?: number,
+  providerPause?: { task: "dictation" | "writing" | "practice"; fallbackConfigured: boolean },
 ): Response {
-  const body: ApiError = { error: { code, message, ...(retryAt === undefined ? {} : { retryAt }) } };
+  const body: ApiError = { error: {
+    code,
+    message,
+    ...(retryAt === undefined ? {} : { retryAt }),
+    ...(providerPause ?? {}),
+  } };
   return Response.json(body, { status, headers: NO_STORE });
 }
 
@@ -109,6 +116,12 @@ export function errorResponse(error: unknown): Response {
     return error.kind === "asrSeconds"
       ? jsonError("quota_exceeded", 429, "Today's audio allowance is used up.")
       : jsonError("quota_exceeded");
+  }
+  if (error instanceof TaskModelUnavailableError) {
+    return jsonError("rate_limited", 429, undefined, error.retryAtMs, {
+      task: error.task,
+      fallbackConfigured: error.fallbackConfigured,
+    });
   }
   if (error instanceof RateLimitedError) {
     return jsonError("rate_limited", 429, undefined, error.retryAtMs);

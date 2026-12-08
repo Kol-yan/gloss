@@ -48,6 +48,7 @@ pub fn settings_page_from_url(link: &str) -> Option<&'static str> {
     match url.path().trim_matches('/') {
         "providers" => Some("providers"),
         "models" => Some("models"),
+        "models-writing-fallback" => Some("models-writing-fallback"),
         "usage" => Some("usage"),
         _ => None,
     }
@@ -1049,6 +1050,7 @@ mod link_tests {
     fn links_name_the_ai_pages_only() {
         assert_eq!(settings_page_from_url("gloss://settings/providers"), Some("providers"));
         assert_eq!(settings_page_from_url("gloss://settings/providers/"), Some("providers"));
+        assert_eq!(settings_page_from_url("gloss://settings/models-writing-fallback"), Some("models-writing-fallback"));
         assert_eq!(settings_page_from_url("gloss://settings/usage"), Some("usage"));
         assert_eq!(settings_page_from_url("gloss://settings/general"), None);
         assert_eq!(settings_page_from_url("gloss://other/providers"), None);
