@@ -78,11 +78,22 @@ pub fn note_local_press(x: f64, y: f64, window_number: i64) {
     *LAST_LOCAL_PRESS.lock().unwrap() = Some((std::time::Instant::now(), x, y, window_number));
 }
 
-/// Takes the last local mousedown, if any. The reader matches the window
-/// number against the badge native window, with the visible badge frame as
-/// a bounded fallback; anything else is dropped here.
+/// Takes the last local mousedown, if any. The reader matches its window
+/// number against the recorded badge, card or compact window and rejects
+/// expired records. No field content is retained here.
 pub fn take_local_press() -> Option<(std::time::Instant, f64, f64, i64)> {
     LAST_LOCAL_PRESS.lock().unwrap().take()
+}
+
+/// Discards the recorded local mousedown only when it is not newer than
+/// `at`: a queued older source event must never erase a newer own press,
+/// while a confirmed real input clears the stale record so it cannot
+/// repopulate the reader's pending press on the next missing-focus read.
+pub fn discard_local_press_through(at: std::time::Instant) {
+    let mut slot = LAST_LOCAL_PRESS.lock().unwrap();
+    if slot.is_some_and(|(captured_at, _, _, _)| captured_at <= at) {
+        *slot = None;
+    }
 }
 
 /// Local left-mousedown monitor: unlike the global press monitors it also

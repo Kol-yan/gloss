@@ -301,12 +301,12 @@ fn show_panel_with_focus(app: &AppHandle) {
         use objc2::MainThreadMarker;
         if MainThreadMarker::new().is_some() {
             let _ = window.show();
-            make_non_activating(&window);
+            make_non_activating_for_focused_panel(&window);
             let _ = window.set_focus();
         } else if app
             .run_on_main_thread(move || {
                 let _ = window.show();
-                make_non_activating(&window);
+                make_non_activating_for_focused_panel(&window);
                 let _ = window.set_focus();
             })
             .is_err()
@@ -846,50 +846,104 @@ fn place_window_at_logical(window: &tauri::WebviewWindow, x: f64, y: f64) {
 /// A full NSPanel swap of a Tauri-created window is unsafe (Tauri owns the
 /// NSWindow and its delegate chain), so the hook applies the panel-equivalent
 /// subset from `platform::panel` on every show: the `NonactivatingPanel`
-/// style-mask bit (what keeps the click from activating Gloss) plus
-/// `hidesOnDeactivate = false`. It is idempotent, so calling it lazily on
-/// each show also covers windows created hidden at start-up.
+/// style-mask bit plus `hidesOnDeactivate = false`. The mask alone does not
+/// synchronize activation prevention on an existing NSWindow. The floating
+/// surfaces (badge, card, compact
+/// panel) synchronize the prevention flag as true after the mask change; the
+/// explicit hotkey/menu panel path actively synchronizes it as false (the
+/// panel window is reused after compact) and then takes focus. It is
+/// idempotent, so calling it lazily on each show also
+/// covers windows created hidden at start-up.
 #[cfg(target_os = "macos")]
 fn make_non_activating(window: &tauri::WebviewWindow) {
+    make_non_activating_with_prevention(window, true);
+}
+
+/// Focused variant for the explicit hotkey/menu panel path: applies the same
+/// mask subset, then actively synchronizes the prevention flag as false so a
+/// window reused after compact can become key, then the caller takes focus.
+#[cfg(target_os = "macos")]
+fn make_non_activating_for_focused_panel(window: &tauri::WebviewWindow) {
+    make_non_activating_with_prevention(window, false);
+}
+
+#[cfg(target_os = "macos")]
+fn make_non_activating_with_prevention(window: &tauri::WebviewWindow, sync_prevents: bool) {
     if let Ok(ptr) = window.ns_window() {
-        crate::platform::panel::apply_to_ns_window(ptr);
+        if sync_prevents {
+            crate::platform::panel::apply_to_ns_window(ptr);
+        } else {
+            crate::platform::panel::apply_for_focused_window(ptr);
+        }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 fn make_non_activating(_window: &tauri::WebviewWindow) {}
 
-/// The badge native window number, recorded on the main thread whenever the
-/// badge is ordered front (the badge window is created once, so the number
-/// is stable). The badge never takes focus, so its number is the exact
-/// identity of a badge press (matched against the local mousedown's event
-/// window), never coordinates alone. Zero means none recorded yet.
-#[cfg(target_os = "macos")]
+/// The suggestion-surface native window numbers, recorded on the main thread
+/// whenever a suggestion surface is ordered front (each window is created
+/// once, so its number is stable). The badge and card need not take focus,
+/// so the number is the exact identity of a surface press (matched against
+/// the local mousedown's event window), never coordinates alone. Zero means
+/// none recorded yet. Settings and dictation windows are never recorded.
 static BADGE_WINDOW_NUMBER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static CARD_WINDOW_NUMBER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static PANEL_WINDOW_NUMBER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// The badge native window number, when one was recorded. Metadata only.
-#[cfg(target_os = "macos")]
+/// Kept for the existing badge-press reader; new code should prefer
+/// `is_suggestion_window_number`.
 pub fn recorded_badge_window_number() -> Option<i64> {
     let number = BADGE_WINDOW_NUMBER.load(std::sync::atomic::Ordering::SeqCst);
     (number != 0).then_some(number)
 }
 
-/// Records the badge native window number. Main thread only: the caller
-/// owns dispatch (every `order_front_non_activating` call site is
-/// main-thread). Only the badge number is kept: card and compact presses
-/// never preserve a session.
+/// Whether a native window number is exactly one of the recorded
+/// suggestion-surface numbers (badge, card, compact panel). Zero never
+/// matches. Settings and dictation are excluded. The explicit-check panel
+/// shares the compact's native identity; its keyboard-focus policy remains
+/// separate. No coordinates or focus state stand in for window identity.
+pub fn is_suggestion_window_number(number: i64) -> bool {
+    use std::sync::atomic::Ordering;
+    matches_recorded_suggestion_number(
+        number,
+        &[
+            BADGE_WINDOW_NUMBER.load(Ordering::SeqCst),
+            CARD_WINDOW_NUMBER.load(Ordering::SeqCst),
+            PANEL_WINDOW_NUMBER.load(Ordering::SeqCst),
+        ],
+    )
+}
+
+/// Pure matcher behind `is_suggestion_window_number`, unit-testable without
+/// AppKit: matches only exact nonzero recorded numbers.
+pub fn matches_recorded_suggestion_number(number: i64, recorded: &[i64]) -> bool {
+    number != 0 && recorded.iter().any(|known| *known != 0 && *known == number)
+}
+
+/// Records a suggestion-surface native window number. Main thread only: the
+/// caller owns dispatch (every `order_front_non_activating` call site is
+/// main-thread). Only the exact known suggestion labels (badge, card, panel)
+/// are recorded; settings, dictation and any unknown label are ignored.
 #[cfg(target_os = "macos")]
 fn record_window_number(label: &'static str, window: &tauri::WebviewWindow) {
-    if label != BADGE {
+    let slot = if label == BADGE {
+        &BADGE_WINDOW_NUMBER
+    } else if label == CARD {
+        &CARD_WINDOW_NUMBER
+    } else if label == PANEL {
+        &PANEL_WINDOW_NUMBER
+    } else {
         return;
-    }
+    };
     if let Ok(ptr) = window.ns_window() {
         // SAFETY: main thread, live window, borrowed for the call only.
         let number: i64 = unsafe {
             let object: &objc2::runtime::AnyObject = &*ptr.cast::<objc2::runtime::AnyObject>();
             objc2::msg_send![object, windowNumber]
         };
-        BADGE_WINDOW_NUMBER.store(number, std::sync::atomic::Ordering::SeqCst);
+        slot.store(number, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -1292,6 +1346,24 @@ mod card_tests {
         assert_eq!(badge_offset_for(&settings, "TextEdit"), (12.0, -4.0));
         assert_eq!(badge_offset_for(&settings, "Notes"), (0.0, 0.0));
     }
+}
+
+#[cfg(test)]
+mod suggestion_identity_tests {
+    use super::matches_recorded_suggestion_number;
+
+    #[test]
+    fn matcher_accepts_only_exact_nonzero_recorded_numbers() {
+        assert!(matches_recorded_suggestion_number(42, &[42, 7, 9]));
+        assert!(matches_recorded_suggestion_number(7, &[42, 7, 9]));
+        assert!(matches_recorded_suggestion_number(9, &[42, 7, 9]));
+        assert!(!matches_recorded_suggestion_number(0, &[42, 7, 9]));
+        assert!(!matches_recorded_suggestion_number(42, &[0, 7, 9]));
+        assert!(!matches_recorded_suggestion_number(43, &[42, 7, 9]));
+        assert!(!matches_recorded_suggestion_number(42, &[]));
+        assert!(!matches_recorded_suggestion_number(0, &[0, 0, 0]));
+    }
+
 }
 
 #[cfg(test)]
