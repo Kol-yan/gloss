@@ -225,21 +225,16 @@ describe("public BYOK access", () => {
       expect(url).toMatch(/^https:\/\/openrouter\.ai\/api\/v1\//);
       expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${visitorKey}`);
     }
-    // OpenRouter task choices use the same inline provider cap on every tier.
+    // OpenRouter carries no routing choices: only require_parameters, so the
+    // person's own presets decide. The same block rides every tier.
     const options = { max_tokens: 4096 };
-    const fastProvider = {
-      require_parameters: true,
-      allow_fallbacks: true,
-      data_collection: "deny",
-      sort: "throughput",
-      max_price: { prompt: 0.16, completion: 0.66 },
-    };
+    const noRouting = { require_parameters: true };
     expect(sentBody(0)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { enabled: true },
-      ...options, provider: fastProvider });
+      ...options, provider: noRouting });
     expect(sentBody(1)).toMatchObject({ model: "openai/gpt-oss-120b", reasoning: { enabled: true },
-      ...options, provider: fastProvider });
+      ...options, provider: noRouting });
     expect(sentBody(2)).toMatchObject({ model: "meta/muse-spark-1.3", reasoning: { enabled: true },
-      ...options, provider: fastProvider });
+      ...options, provider: noRouting });
     expect(sentBody(2)).not.toHaveProperty("reasoning_effort");
     for (const index of [0, 1, 2]) expect(sentBody(index)).not.toHaveProperty("usage");
     const speechInit = fetchMock.mock.calls[3][1];

@@ -1,5 +1,9 @@
 // Groq documents this OpenAI-compatible multipart endpoint and its multilingual
 // Whisper models: https://console.groq.com/docs/speech-to-text (read 2026-11-20).
+// Mistral documents the same multipart shape at
+// https://docs.mistral.ai/api/endpoint/audio/transcriptions (read 2026-12-07):
+// POST /v1/audio/transcriptions with file and model fields, { text } back,
+// and no response_format field. The option below exists only for that reuse.
 import { sendProviderRequest } from "../budget/provider-request";
 import type { AppConfig } from "../config";
 import { ModelNotConfiguredError, ModelOutputError } from "./errors";
@@ -10,6 +14,9 @@ interface OpenAiCompatibleTranscribeOptions {
   apiKey: string;
   baseUrl: string;
   config: AppConfig;
+  provider?: "groq" | "mistral";
+  // Mistral lists no response_format: omit the field there. Groq keeps json.
+  responseFormat?: "json" | null;
 }
 
 export async function openAiCompatibleTranscribe(
@@ -17,11 +24,12 @@ export async function openAiCompatibleTranscribe(
   options: OpenAiCompatibleTranscribeOptions,
 ): Promise<MetaTranscribeResult> {
   if (!options.apiKey || !options.baseUrl) throw new ModelNotConfiguredError();
+  const provider = options.provider ?? "groq";
 
   const form = new FormData();
   form.append("file", new Blob([input.audio as Uint8Array<ArrayBuffer>], { type: "audio/wav" }), "audio.wav");
   form.append("model", input.model);
-  form.append("response_format", "json");
+  if (options.responseFormat !== null) form.append("response_format", "json");
 
   const { bodyText, latencyMs } = await sendProviderRequest(
     `${options.baseUrl}/audio/transcriptions`,
@@ -29,7 +37,7 @@ export async function openAiCompatibleTranscribe(
       method: "POST",
       redirect: "error",
       headers: {
-        Authorization: `Bearer ${providerKey(options.apiKey, "groq")}`,
+        Authorization: `Bearer ${providerKey(options.apiKey, provider)}`,
         Accept: "application/json",
       },
       body: form,

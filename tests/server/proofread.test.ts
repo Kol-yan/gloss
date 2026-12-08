@@ -432,7 +432,7 @@ describe("POST /api/proofread", () => {
     vi.restoreAllMocks();
   });
 
-  it("uses throughput routing and the preset's price ceiling for a plain fast model", async () => {
+  it("sends no routing block, only require_parameters, for a plain fast model", async () => {
     login();
     process.env.OPENROUTER_FAST_MODEL = "openai/gpt-oss-120b";
     fetchMock.mockResolvedValueOnce(modelReply([]));
@@ -440,13 +440,7 @@ describe("POST /api/proofread", () => {
 
     const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(sent.model).toBe("openai/gpt-oss-120b");
-    expect(sent.provider).toEqual({
-      require_parameters: true,
-      allow_fallbacks: true,
-      data_collection: "deny",
-      sort: "throughput",
-      max_price: { prompt: 0.16, completion: 0.66 },
-    });
+    expect(sent.provider).toEqual({ require_parameters: true });
   });
 
   it("stores the serving provider and the settled cost on the check run", async () => {

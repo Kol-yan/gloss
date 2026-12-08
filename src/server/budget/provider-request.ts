@@ -9,7 +9,7 @@ import {
 import {
   ModelHttpError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
 } from "../models/errors";
-import { getModelDescriptor, getProviderDescriptor } from "../models/catalog";
+import { getProviderDescriptor } from "../models/catalog";
 import type { BudgetDeps, Reservation } from "./index";
 import { getBudgetStatus, readFundedUntilMs, recordProviderReportedCost } from "./index";
 import { immediate } from "../db";
@@ -37,6 +37,8 @@ import {
   defaultTaskForRole,
   KEY_CHECK_SPEECH_ROLE_NAME,
   KEY_CHECK_TEXT_ROLE_NAME,
+  MODEL_CHECK_ROLE_NAME,
+  MODEL_CHECK_SPEECH_ROLE_NAME,
 } from "../models/roles";
 
 export type ModelProvider = string;
@@ -90,6 +92,7 @@ export const PRACTICE_TRANSLATION_MAX_COST_MICROS = 10_000;
 export const WORD_MEANING_MAX_COST_MICROS = 10_000;
 export const KEY_CHECK_TEXT_MAX_COST_MICROS = 10_000;
 export const KEY_CHECK_SPEECH_MAX_COST_MICROS = 10_000;
+export const MODEL_CHECK_MAX_COST_MICROS = 10_000;
 
 const ROLE_CONTRACTS: Record<string, { kind: string; operation: ModelOperation; maxTokens?: number; maxCostMicros?: number }> = {
   proofread: { kind: "proofread", operation: "chat", maxTokens: 4096 },
@@ -106,6 +109,13 @@ const ROLE_CONTRACTS: Record<string, { kind: string; operation: ModelOperation; 
   [KEY_CHECK_TEXT_ROLE_NAME]: {
     kind: "detect", operation: "chat", maxTokens: 2048, maxCostMicros: KEY_CHECK_TEXT_MAX_COST_MICROS,
   },
+  // One-shot compatibility probe for a model gloss has not checked. Its own
+  // contract carries the full 2048-token output budget a reasoning model
+  // needs; it never reuses the key-check role and its one-token sentinel.
+  [MODEL_CHECK_ROLE_NAME]: {
+    kind: "detect", operation: "chat", maxTokens: 2048, maxCostMicros: MODEL_CHECK_MAX_COST_MICROS,
+  },
+  [MODEL_CHECK_SPEECH_ROLE_NAME]: { kind: "asrSeconds", operation: "asr", maxCostMicros: MODEL_CHECK_MAX_COST_MICROS },
   [KEY_CHECK_SPEECH_ROLE_NAME]: {
     kind: "asrSeconds", operation: "asr", maxCostMicros: KEY_CHECK_SPEECH_MAX_COST_MICROS,
   },
@@ -234,7 +244,10 @@ export async function sendProviderRequest(
 }
 
 function providerPauseIdentity(policy: ProviderCallPolicy): string {
-  return createHash("sha256").update(`${policy.provider}\u0000${policy.apiKey}`).digest("hex");
+  // Groq rate limits are per model; another model on the same key can
+  // serve the saved fallback while this model waits.
+  const modelScope = policy.provider === "groq" ? policy.model : "";
+  return createHash("sha256").update(`${policy.provider}\u0000${policy.apiKey}\u0000${modelScope}`).digest("hex");
 }
 
 function providerConnectionIdentity(learnerId: string, policy: ProviderCallPolicy): string {
@@ -454,8 +467,9 @@ async function inspectRequest(
   }
   const openRouterCompatible = getProviderDescriptor(policy.provider)?.protocol === "openrouter-compatible";
   const groqAsr = policy.provider === "groq" && policy.operation === "asr";
+  const mistralAsr = policy.provider === "mistral" && policy.operation === "asr";
   const vercelAsr = policy.provider === "vercel" && policy.operation === "asr";
-  const allowedHeaders = new Set(elevenLabsAsr ? ["xi-api-key", "accept"] : groqAsr ? ["authorization", "accept"] : vercelAsr
+  const allowedHeaders = new Set(elevenLabsAsr ? ["xi-api-key", "accept"] : groqAsr || mistralAsr ? ["authorization", "accept"] : vercelAsr
     ? ["authorization", "content-type", "ai-gateway-protocol-version",
       "ai-transcription-model-specification-version", "ai-model-id"] : openRouterCompatible
     ? ["authorization", "accept", "content-type", "http-referer", "x-openrouter-title"]
@@ -514,9 +528,10 @@ async function inspectRequest(
     ? await inspectOpenRouterAudio(init.body, policy)
     : policy.provider === "meta" && init.body instanceof FormData ? await inspectMetaAudio(init.body, policy)
       : groqAsr && init.body instanceof FormData ? await inspectGroqAudio(init.body, policy)
-        : elevenLabsAsr && init.body instanceof FormData ? await inspectElevenLabsAudio(init.body, policy)
-          : vercelAsr ? await inspectVercelAudio(init.body)
-            : (() => { throw new ProviderRequestBlockedError(); })();
+        : mistralAsr && init.body instanceof FormData ? await inspectMistralAudio(init.body, policy)
+          : elevenLabsAsr && init.body instanceof FormData ? await inspectElevenLabsAudio(init.body, policy)
+            : vercelAsr ? await inspectVercelAudio(init.body)
+              : (() => { throw new ProviderRequestBlockedError(); })();
   const units = Math.ceil(audio.seconds);
   if (audio.seconds <= 0 || audio.seconds > MAX_AUDIO_SECONDS || units > MAX_AUDIO_SECONDS) {
     throw new ProviderRequestBlockedError();
@@ -533,6 +548,20 @@ async function inspectGroqAudio(body: FormData, policy: ProviderCallPolicy): Pro
   if (entries.length !== 3 || new Set(entries.map(([key]) => key)).size !== 3 ||
     entries.some(([key]) => !["file", "model", "response_format"].includes(key)) ||
     values.get("model") !== policy.model || values.get("response_format") !== "json") {
+    throw new ProviderRequestBlockedError();
+  }
+  return readAudio(values.get("file"));
+}
+
+// Mistral documents only file and model for POST /v1/audio/transcriptions
+// (https://docs.mistral.ai/api/endpoint/audio/transcriptions, 2026-12-07):
+// sending response_format would be an undocumented field.
+async function inspectMistralAudio(body: FormData, policy: ProviderCallPolicy): Promise<AudioForm> {
+  const entries = [...body.entries()];
+  const values = new Map(entries.map(([key, value]) => [key, value]));
+  if (entries.length !== 2 || new Set(entries.map(([key]) => key)).size !== 2 ||
+    entries.some(([key]) => !["file", "model"].includes(key)) ||
+    values.get("model") !== policy.model) {
     throw new ProviderRequestBlockedError();
   }
   return readAudio(values.get("file"));
@@ -700,15 +729,22 @@ function validateChatPayload(payload: Record<string, unknown>, policy: ProviderC
   }
   if (openRouterCompatible) {
     const provider = payload.provider;
-    if (!isRecord(provider) || provider.require_parameters !== true || provider.allow_fallbacks !== true ||
-      provider.sort !== "throughput" || provider.data_collection !== "deny") {
-      throw new ProviderRequestBlockedError();
-    }
-    const providerKeys = new Set(["require_parameters", "data_collection", "max_price", "allow_fallbacks", "sort"]);
-    if (Object.keys(provider).some((key) => !providerKeys.has(key)) || !isRecord(provider.max_price) ||
-      Object.keys(provider.max_price).length !== 2 || provider.max_price.prompt !== 0.16 ||
-      provider.max_price.completion !== 0.66) {
-      throw new ProviderRequestBlockedError();
+    const isPreset = policy.model.startsWith("@preset/");
+    if (isPreset) {
+      // A preset owns its whole routing: any provider block would
+      // shallow-merge over it, so none may be sent.
+      if (provider !== undefined) throw new ProviderRequestBlockedError();
+    } else {
+      if (!isRecord(provider) || provider.require_parameters !== true) {
+        throw new ProviderRequestBlockedError();
+      }
+      // Routing is the person's own presets: no sort, price cap or
+      // data_collection may be injected. Only the unchecked-model probe pins
+      // a single upstream, and only the probe role may carry that flag.
+      const probe = role === MODEL_CHECK_ROLE_NAME;
+      const allowed = new Set(["require_parameters", ...(probe ? ["allow_fallbacks"] : [])]);
+      if (Object.keys(provider).some((key) => !allowed.has(key))) throw new ProviderRequestBlockedError();
+      if (probe && provider.allow_fallbacks !== false) throw new ProviderRequestBlockedError();
     }
     if (payload.reasoning_effort !== undefined || !isRecord(payload.reasoning) ||
       Object.keys(payload.reasoning).length !== 1 || payload.reasoning.enabled !== true) {
@@ -807,6 +843,9 @@ function expectedProviderUrl(policy: ProviderCallPolicy, config: AppConfig, fund
   if (policy.provider === "elevenlabs" && policy.operation === "asr") {
     return "https://api.elevenlabs.io/v1/speech-to-text";
   }
+  if (policy.provider === "mistral" && policy.operation === "asr") {
+    return "https://api.mistral.ai/v1/audio/transcriptions";
+  }
   return `${baseUrl}${policy.operation === "chat" ? "/chat/completions" : "/audio/transcriptions"}`;
 }
 
@@ -845,9 +884,12 @@ function claimReservation(context: BudgetedCallContext, outbound: InspectedReque
         WHERE (d.provider_connection = ? OR d.fallback_connection = ?)
           AND r.status = 'reserved' AND r.id <> ?`)
         .get(connection, connection, context.reservationId);
-      const currentOnConnection = context.dispatchKind === "fallback" &&
-        (previous?.provider_connection === connection || previous?.fallback_connection === connection) ? 1 : 0;
-      if (Number(active?.n ?? 0) + currentOnConnection >= 2) throw new RateLimitedError();
+      // The previous row found below is this same reservation's own primary
+      // dispatch, already finished before the fallback runs: it must not
+      // occupy a slot. One other active request on the connection still
+      // leaves room for the single fallback; a third concurrent request is
+      // denied.
+      if (Number(active?.n ?? 0) >= 2) throw new RateLimitedError();
     }
     if (outbound.sonioxStep && outbound.sonioxStep !== "upload") {
       if (!previous) throw new ProviderRequestBlockedError();
@@ -947,8 +989,12 @@ function resolveCanonicalPolicy(
       throw new ProviderRequestBlockedError();
     }
     providerKey(policy.apiKey, "meta");
-    if (policy.operation === "chat" && getModelDescriptor("meta", policy.model)?.verified) return policy.price;
-    if (policy.operation === "asr" && getModelDescriptor("meta", policy.model)?.tasks.includes("Dictation")) {
+    // A BYOK learner may use a model gloss has not catalogued: the provider,
+    // address and budget reservation are still pinned, only the model name is
+    // the person's own choice. Hosted Meta routes stay on their configured
+    // models (checked above).
+    if (policy.operation === "chat" && isModelName(policy.model)) return policy.price;
+    if (policy.operation === "asr" && isModelName(policy.model)) {
       return policy.price;
     }
     throw new ProviderRequestBlockedError();
@@ -978,7 +1024,7 @@ function resolveCanonicalPolicy(
     }
     if (policy.operation !== "chat" || policy.priceKnown !== false || !stored ||
       !savedBaseUrl || savedBaseUrl !== stored.address || requestBaseUrl !== savedBaseUrl ||
-      policy.model.length > 160 || !stored.models.includes(policy.model) ||
+      !isModelName(policy.model) ||
       policy.apiKey === config.meta.apiKey || policy.apiKey === config.openRouter.apiKey) {
       throw new ProviderRequestBlockedError();
     }
@@ -995,10 +1041,13 @@ function resolveCanonicalPolicy(
   if (policy.operation === "chat" && descriptor.protocol === "unknown") {
     throw new ProviderRequestBlockedError();
   }
-  if (policy.operation === "chat" && getModelDescriptor(policy.provider, policy.model)?.verified) {
+  // Same narrow BYOK acceptance as the Meta branch above: a connected
+  // provider with a verified descriptor may serve a non-catalog model name.
+  // Hosted bounds are unchanged (checked earlier in this function).
+  if (policy.operation === "chat" && isModelName(policy.model)) {
     return policy.price as TextPrice;
   }
-  if (policy.operation === "asr" && getModelDescriptor(policy.provider, policy.model)?.tasks.includes("Dictation")) {
+  if (policy.operation === "asr" && isModelName(policy.model)) {
     return policy.price;
   }
   throw new ProviderRequestBlockedError();
@@ -1014,6 +1063,12 @@ function samePrice(left: TextPrice | AsrPrice, right: TextPrice | AsrPrice): boo
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Model names accepted for BYOK non-catalog calls use the same shape the
+// settings save validates: no secrets, paths or control characters.
+function isModelName(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9@._:/-]{1,160}$/.test(value);
 }
 
 function freezeConfig(config: AppConfig): AppConfig {

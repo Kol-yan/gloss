@@ -50,11 +50,22 @@ export interface AiModelView {
   preview: boolean;
   // Only dictation models carry a mode.
   mode: "Live" | "After you stop" | null;
+  // Absent on legacy rows, which the UI reads as checked. Models fetched from
+  // a connected provider's own list carry checked: false until gloss verifies
+  // them; the probe result then arrives in checkResult.
+  checked?: boolean;
+  // Present only for models gloss has not checked. "ok" is a short Works
+  // label; otherwise message is a short human reason.
+  checkResult?: { ok: boolean; message: string };
 }
 
 export interface AiTaskView {
   models: AiModelView[];
-  // Connected models from other providers that can serve this task. An exact
+  // The full eligible list for the picker: the short recommended and checked
+  // rows first, then one group per connected provider with all its models
+  // that can do the task. Absent until the async discovery load runs.
+  allModels?: AiModelView[];
+  // Connected models that can serve this task, excluding the exact primary. An exact
   // model match on another provider is listed first and marked for the UI.
   fallbackModels: Array<AiModelView & { sameModel: boolean }>;
   selected: AiChoice | null;
