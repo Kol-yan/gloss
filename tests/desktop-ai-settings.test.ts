@@ -1,12 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AiSettingsView, AiUsageView } from "@/shared/ai-settings";
 import { PROVIDER_ICONS } from "../desktop/src/ai-icons";
 import {
   failedAddKeyState, formatSpent, logo, renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS,
 } from "../desktop/src/ai-view";
 import { SCREEN_PROVIDERS } from "../src/server/models/screen-providers";
+import { focusFallbackField } from "../desktop/src/fallback-field";
+import { fallbackTaskFromSettingsPage } from "../src/shared/suggestions/ui/fallback-link";
 
 const view: AiSettingsView = {
   providers: [
@@ -181,10 +183,42 @@ describe("AI pages of the settings window", () => {
     expect(settings).toMatch(/case "test-model"[\s\S]*?const model = target\.dataset\.model \?\? ""[\s\S]*?aiApi\.testKey\(owner, model\)/);
   });
 
-  it("opens a provider pause link on the Writing Fallback field", () => {
+  it("opens a task Fallback field, focuses it and scrolls it into view", () => {
     const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
-    expect(settings).toMatch(/name === "models-writing-fallback"[\s\S]*?task = "writing"[\s\S]*?fallbackOpen = true[\s\S]*?name = "models"/);
-    expect(settings).toContain('root.querySelector<HTMLElement>("#ai-fallback-field")');
+    expect(settings).toContain("fallbackTaskFromSettingsPage(name)");
+    expect(settings).toContain("fallbackOpen = true");
+    expect(settings).toContain("focusFallbackField(root)");
+    expect(settings).toMatch(/async function refresh\(\)[\s\S]*?render\(\);[\s\S]*?focusFallback = false;/);
+
+    const focus = vi.fn();
+    const scrollIntoView = vi.fn();
+    const control = { focus };
+    const field = { querySelector: vi.fn(() => control), scrollIntoView };
+    const root = { querySelector: vi.fn(() => field) };
+    expect(focusFallbackField(root as unknown as ParentNode)).toBe(true);
+    expect(focus).toHaveBeenCalledOnce();
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+  });
+
+  it.each([
+    ["models-dictation-fallback", "dictation"],
+    ["models-writing-fallback", "writing"],
+    ["models-practice-fallback", "practice"],
+    ["models-other-fallback", null],
+  ] as const)("maps linked page %s to task %s", (page, task) => {
+    expect(fallbackTaskFromSettingsPage(page)).toBe(task);
+  });
+
+  it("keeps fallback option labels ellipsized before a fixed Same model badge", () => {
+    const long = structuredClone(view);
+    long.tasks.writing.fallbackModels = [{ provider: "openrouter", providerName: "Long connected provider name",
+      model: "openai/gpt-oss-120b", name: "A long model display name for this writing task", recommended: false,
+      phrase: "", tooltip: "", preview: false, mode: null, sameModel: true }];
+    const html = renderModels(long, "writing", null, true);
+    expect(html).toContain('<span class="fallback-option-label">Long connected provider name · A long model display name for this writing task</span><span class="rec">Same model</span>');
+    const css = readFileSync("desktop/src/styles.css", "utf8");
+    expect(css).toMatch(/\.fallback-option-label[\s\S]*?text-overflow:\s*ellipsis/);
+    expect(css).toMatch(/\.fallback-option\s*>\s*\.rec[\s\S]*?flex:\s*none/);
   });
 
   it("builds Providers with groups, badges, key states, a key menu and the More link", () => {

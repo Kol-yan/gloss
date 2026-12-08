@@ -408,12 +408,18 @@ pub fn open_microphone_settings(state: State<'_, AppState>) {
 
 #[tauri::command]
 pub fn open_settings_page(app: AppHandle, page: String) {
-    let page = match page.as_str() {
-        "models" => "models",
-        "models-writing-fallback" => "models-writing-fallback",
-        _ => "providers",
-    };
+    let page = linked_settings_page(&page);
     crate::windows::open_settings_link(&app, &format!("gloss://settings/{page}"));
+}
+
+fn linked_settings_page(page: &str) -> &'static str {
+    match page {
+        "models" => "models",
+        "models-dictation-fallback" => "models-dictation-fallback",
+        "models-writing-fallback" => "models-writing-fallback",
+        "models-practice-fallback" => "models-practice-fallback",
+        _ => "providers",
+    }
 }
 
 /// One call to the server's settings routes for the settings page, which has no
@@ -654,6 +660,16 @@ pub fn panel_action<R: tauri::Runtime>(app: AppHandle<R>, action: PanelAction) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_command_keeps_generic_settings_and_all_fallback_tasks() {
+        assert_eq!(linked_settings_page("models"), "models");
+        assert_eq!(linked_settings_page("models-dictation-fallback"), "models-dictation-fallback");
+        assert_eq!(linked_settings_page("models-writing-fallback"), "models-writing-fallback");
+        assert_eq!(linked_settings_page("models-practice-fallback"), "models-practice-fallback");
+        assert_eq!(linked_settings_page("providers"), "providers");
+        assert_eq!(linked_settings_page("unrecognized"), "providers");
+    }
 
     #[test]
     fn a_registration_failure_restores_the_previous_shortcut_without_persisting() {

@@ -156,12 +156,18 @@ describe("check bar scanning status", () => {
 });
 
 describe("provider pause notice", () => {
-  it("shows the retry deadline and Providers link only when no fallback is configured", () => {
+  it.each([
+    ["dictation", "gloss://settings/models-dictation-fallback", "Dictation tab, Fallback field"],
+    ["writing", "gloss://settings/models-writing-fallback", "Writing tab, Fallback field"],
+    ["practice", "gloss://settings/models-practice-fallback", "Practice tab, Fallback field"],
+    ["unknown", "gloss://settings/models-writing-fallback", "Writing tab, Fallback field"],
+  ])("links the %s pause to its Fallback field", (task, target, label) => {
     const html = renderToStaticMarkup(createElement(ProviderPauseNotice, {
-      pause: { retryAt: Date.now() + 60_000, task: "writing", fallbackConfigured: false },
+      pause: { retryAt: Date.now() + 60_000, task, fallbackConfigured: false } as never,
     }));
     expect(html).toContain("AI checks paused until");
-    expect(html).toContain('href="gloss://settings/providers"');
+    expect(html).toContain(`href="${target}"`);
+    expect(html).toContain(`aria-label="Set a fallback in Settings, ${label}"`);
     expect(html).toContain("Set a fallback");
 
     const configured = renderToStaticMarkup(createElement(ProviderPauseNotice, {

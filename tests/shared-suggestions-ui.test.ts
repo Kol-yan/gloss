@@ -122,20 +122,34 @@ installShim();
 
 describe("shared suggestions ui", () => {
   it("shows one safe pause notice with a fallback link, then clears it without a deadline", () => {
-    let opened = 0;
-    const rendered = renderProviderPauseNotice(Date.now() + 60 * 60 * 1000, () => { opened += 1; });
+    let opened = "";
+    const rendered = renderProviderPauseNotice(Date.now() + 60 * 60 * 1000, (page) => { opened = page; });
     expect(rendered).not.toBeNull();
     const notice = rendered as unknown as El;
     expect(notice.getAttribute("role")).toBe("status");
-    expect(notice.queryAll("button")[0]?.getAttribute("aria-label")).toBe("Set a fallback in Settings, Providers");
+    expect(notice.queryAll("button")[0]?.getAttribute("aria-label")).toBe("Set a fallback in Settings, Writing tab, Fallback field");
     expect(notice.textContent).toContain("AI checks paused until");
     expect(notice.textContent).toContain("Spelling and grammar checks still work.");
     const link = notice.queryAll("button")[0];
     expect(link.textContent).toBe("Set a fallback");
     link.listeners.get("click")?.();
-    expect(opened).toBe(1);
+    expect(opened).toBe("models-writing-fallback");
     expect(renderProviderPauseNotice(undefined, () => undefined)).toBeNull();
     expect(renderProviderPauseNotice(Date.now() - 1, () => undefined)).toBeNull();
+  });
+
+  it.each([
+    ["dictation", "models-dictation-fallback", "Set a fallback in Settings, Dictation tab, Fallback field"],
+    ["writing", "models-writing-fallback", "Set a fallback in Settings, Writing tab, Fallback field"],
+    ["practice", "models-practice-fallback", "Set a fallback in Settings, Practice tab, Fallback field"],
+    ["unknown", "models-writing-fallback", "Set a fallback in Settings, Writing tab, Fallback field"],
+  ])("targets the %s Fallback field", (task, expectedPage, expectedLabel) => {
+    let opened = "";
+    const notice = renderProviderPauseNotice(Date.now() + 60 * 60 * 1000, (page) => { opened = page; }, task) as unknown as El;
+    const link = notice.queryAll("button")[0];
+    expect(link?.getAttribute("aria-label")).toBe(expectedLabel);
+    link?.listeners.get("click")?.();
+    expect(opened).toBe(expectedPage);
   });
 
   it("includes the local date when the provider pause crosses midnight", () => {

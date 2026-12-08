@@ -5,6 +5,8 @@
 // correction as the prominent control, then quiet icons, alternatives or the
 // muted reason, then the meaning-change warning.
 
+import { fallbackSettingsTarget } from "./fallback-link";
+
 export const CARD_CSS = [
   ".sl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }",
   ".sl p { margin: 0; }",
@@ -170,19 +172,21 @@ function wire(node: Element, onClick: () => void): void {
  * on the server. */
 export function renderProviderPauseNotice(
   retryAtMs: number | null | undefined,
-  onSetFallback: () => void,
+  onSetFallback: (page: string) => void,
+  task?: unknown,
 ): Element | null {
   const message = providerPauseNoticeMessage(retryAtMs);
   if (!message) return null;
+  const target = fallbackSettingsTarget(task);
   const notice = el("div", { className: "sl-pause-notice", role: "status" });
   notice.append(el("span", { text: message }));
   const link = el("button", {
     className: "sl-pause-link",
     type: "button",
-    "aria-label": "Set a fallback in Settings, Providers",
+    "aria-label": target.ariaLabel,
     text: "Set a fallback",
   });
-  wire(link, onSetFallback);
+  wire(link, () => onSetFallback(target.page));
   notice.append(link);
   return notice;
 }

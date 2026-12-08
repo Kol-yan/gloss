@@ -814,7 +814,8 @@ describe("active writing controller", () => {
     expect(h.panel.model?.status).toContain("AI checks paused until");
     expect(h.panel.model?.statusAction).toBe("Set a fallback");
     h.panel.handlers.onStatusAction();
-    expect(h.messages.some((message) => message.type === "open" && message.target === "settings")).toBe(true);
+    expect(h.messages.some((message) => message.type === "open" && message.target === "fallback")).toBe(true);
+    expect(h.messages.some((message) => message.type === "open" && message.target === "settings")).toBe(false);
   });
 
   it("does not show a fallback link when one is already configured", async () => {
