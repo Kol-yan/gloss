@@ -10,6 +10,18 @@ export const OPEN_TITLE = "Open gloss writing suggestions";
 
 export type BadgeShown = { fixes: number; checking?: boolean } | { unavailable: true };
 
+/** Every redraw replaces the glyphs. Chromium sends no click when the element
+ * that received the press has been removed by the release, and pointer
+ * capture on the button does not change that. So the glyphs take no pointer
+ * events: a press on them lands on the button, which is never replaced. The
+ * look is unchanged. */
+function keepPressOnButton(badge: HTMLElement): void {
+  for (const glyph of Array.from(badge.children)) {
+    const style = glyph.getAttribute("style");
+    glyph.setAttribute("style", [style, "pointer-events: none"].filter(Boolean).join("; "));
+  }
+}
+
 /** Draws the badge face and its names. `tip` is the grey badge's own hover
  * label, put back after the face is redrawn. */
 export function renderMacBadge(badge: HTMLElement, shown: BadgeShown, tip?: Element): void {
@@ -17,6 +29,7 @@ export function renderMacBadge(badge: HTMLElement, shown: BadgeShown, tip?: Elem
   const fixes = unavailable ? 0 : shown.fixes;
   const checking = !unavailable && "checking" in shown && shown.checking === true;
   renderBadgeFace(badge, { total: fixes, checking, unavailable });
+  keepPressOnButton(badge);
   const name = unavailable ? NO_TEXT_LABEL : badgeAccessibleName(fixes);
   badge.setAttribute("aria-label", name);
   badge.title = unavailable ? NO_TEXT_LABEL : OPEN_TITLE;
