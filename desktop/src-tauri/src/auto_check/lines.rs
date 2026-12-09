@@ -16,6 +16,9 @@ pub const MOVE_SETTLE: Duration = Duration::from_millis(150);
 pub const SCROLL_SETTLE: Duration = Duration::from_millis(120);
 /// The safety check runs this often while lines can be on screen.
 pub const SAFETY_TICK: Duration = Duration::from_secs(1);
+/// A refused draw is retried once after this short wait (one frame). Repeated
+/// refusals wait for the safety check, so a persistent refusal never spins.
+pub const DRAW_RETRY: Duration = Duration::from_millis(16);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineAction {
@@ -37,6 +40,8 @@ pub struct Lines {
     shown: bool,
     measure_at: Option<Instant>,
     safety_at: Option<Instant>,
+    /// Draws the window refused in a row since the last accepted one.
+    refusals: u32,
 }
 
 impl Lines {
@@ -52,6 +57,7 @@ impl Lines {
         self.measure_at = None;
         self.safety_at = None;
         self.shown = false;
+        self.refusals = 0;
         vec![LineAction::Hide]
     }
 
@@ -86,6 +92,7 @@ impl Lines {
         self.measure_at = Some(at);
         self.safety_at = None;
         self.shown = false;
+        self.refusals = 0;
         vec![LineAction::Hide]
     }
 
@@ -95,6 +102,7 @@ impl Lines {
         self.shown = false;
         self.measure_at = None;
         self.safety_at = None;
+        self.refusals = 0;
         vec![LineAction::Hide]
     }
 
@@ -108,6 +116,37 @@ impl Lines {
     pub fn cleared(&mut self) -> Vec<LineAction> {
         *self = Self::default();
         vec![LineAction::Hide]
+    }
+
+    /// The native draw was accepted: the refusal streak ends.
+    pub fn accepted(&mut self) {
+        self.refusals = 0;
+    }
+
+    /// The native draw was refused (lock, secure prompt, the window was not
+    /// ordered front). The lines are not on screen, so they are not counted
+    /// as shown. The first refusal of a streak retries after `DRAW_RETRY`;
+    /// later ones wait for the safety check. The retry is a timer, and
+    /// timers pass the privacy gate before they run.
+    pub fn refused(&mut self, now: Instant) {
+        self.shown = false;
+        self.refusals = self.refusals.saturating_add(1);
+        if !self.marks || !self.front {
+            return;
+        }
+        self.measure_at = (self.refusals == 1).then(|| now + DRAW_RETRY);
+        self.safety_at = Some(now + SAFETY_TICK);
+    }
+
+    /// The field was read again with the same text while its marks are not
+    /// on screen: measure now, without taking anything down first.
+    pub fn refocused(&mut self) -> Vec<LineAction> {
+        if self.marks && self.front && self.refusals > 0 && !self.shown {
+            self.measure_at = None;
+            vec![LineAction::Measure]
+        } else {
+            Vec::new()
+        }
     }
 
     /// A measurement drew `count` lines.

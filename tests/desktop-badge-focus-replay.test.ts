@@ -37,7 +37,6 @@ const EXTRACTED_METHODS = [
   "badge_press_pending",
   "validated_badge_press",
   "preserve_missing_focus",
-  "preserve_badge_return_focus",
   "take_missing_focus",
   "source_pressed",
 ] as const;
@@ -144,17 +143,77 @@ function extractConst(source: string): string {
 /// completed drag belong in that block.
 function extractDragFlag(source: string): string {
   const flag = source.match(/static BADGE_DRAGGING: [^\n]+;/);
-  const returnFlags = ["BADGE_RETURN_ARMED", "BADGE_FOCUS_RETURN_PENDING"].map((name) => {
-    const found = source.match(new RegExp(`static ${name}:[\\s\\S]*?;`));
-    return found?.[0] ?? `static ${name}: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);`;
-  });
+  const armed = source.match(/static BADGE_RETURN_ARMED:[\s\S]*?;/)?.[0]
+    ?? "static BADGE_RETURN_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);";
+  const until = source.match(/static BADGE_FOCUS_RETURN_UNTIL:[^\n]+;/)?.[0];
   const start = source.indexOf("/// The badge drag started");
-  const dragging = source.indexOf("fn badge_dragging(", start);
-  const end = source.indexOf("\n}", dragging);
-  if (!flag || start < 0 || dragging < 0 || end < 0) {
+  const last = source.indexOf(until ? "fn badge_focus_return_until(" : "fn badge_dragging(", start);
+  const end = source.indexOf("\n}", last);
+  if (!flag || start < 0 || last < 0 || end < 0) {
     throw new Error("BADGE_DRAGGING block not found");
   }
-  return [flag[0], ...returnFlags, source.slice(start, end + 2)].join("\n\n");
+  const slot = until ?? [
+    "static BADGE_FOCUS_RETURN_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);",
+    "fn set_badge_focus_return(at: Option<Instant>) {",
+    "    BADGE_FOCUS_RETURN_PENDING.store(at.is_some(), std::sync::atomic::Ordering::SeqCst);",
+    "}",
+    "fn badge_focus_return_until() -> Option<Instant> {",
+    "    BADGE_FOCUS_RETURN_PENDING.load(std::sync::atomic::Ordering::SeqCst).then(Instant::now)",
+    "}",
+  ].join("\n");
+  return [flag[0], armed, slot, source.slice(start, end + 2)].join("\n\n");
+}
+
+/// Extracts the draw-report fence verbatim: the pure function that decides
+/// whether a native draw answer still describes the overlay on screen.
+/// Legacy fallback for a source without the draw fence: no draw answer is
+/// current, so the replay reaches the behaviour assertions instead of a
+/// missing-API error.
+const LEGACY_DRAW_FENCE = `fn draw_report_current(_latest: u64, _reported: u64, _field_now: Option<u64>, _reported_field: u64) -> bool {
+    false
+}`;
+
+function extractDrawFence(source: string): string {
+  const start = source.indexOf("fn draw_report_current(");
+  const end = source.indexOf("\n}", start);
+  if (start < 0 || end < 0) {
+    return LEGACY_DRAW_FENCE;
+  }
+  return source.slice(start, end + 2);
+}
+
+/// The one line that arms the return when the compact closes by the source,
+/// extracted verbatim from the production close path. Without it a source
+/// activation that closes the suggestions first would never open the window.
+/// Legacy source (no arm): nothing is added, which is the baseline behaviour.
+function extractCloseArm(source: string): string {
+  const close = source.indexOf("    fn close_compact(&mut self");
+  const arm = source.indexOf("if reason == CompactHideReason::SourceClickedOrTyped {", close);
+  const end = arm < 0 ? -1 : source.indexOf("\n        }", arm);
+  if (close < 0 || arm < 0 || end < 0) {
+    return "";
+  }
+  return source.slice(arm, end + "\n        }".length);
+}
+
+/// The production `take_field` prefix, verbatim: everything after the
+/// `let now` line up to the first statement that logs and applies the field.
+/// It holds the same-field decision and the badge-return reset, so the replay
+/// runs the exact code the reader runs for a field read.
+function extractTakeFieldPrefix(source: string): string {
+  const start = source.indexOf("    fn take_field(&mut self");
+  const now = source.indexOf("        let now = Instant::now();\n", start);
+  const end = source.indexOf("        if !same_field {\n", now);
+  if (start < 0 || now < 0 || end < 0) {
+    throw new Error("take_field prefix not found");
+  }
+  return source.slice(now + "        let now = Instant::now();\n".length, end);
+}
+
+/// A method that may be missing from a legacy source: the verbatim body when
+/// present, otherwise the documented legacy stand-in.
+function extractOptionalMethod(source: string, name: string, legacy: string): string {
+  return source.includes(`    fn ${name}(`) ? extractMethod(source, name) : legacy;
 }
 
 /// Extracts the whole `lines.rs` state machine verbatim (constants, the
@@ -172,14 +231,24 @@ function extractLines(): string {
 
 function shellRuntime(extraScenarios = ""): string {
   const source = readFileSync(RUNTIME_RS, "utf8");
-  const methods = EXTRACTED_METHODS.map((name) => {
-    if (name === "preserve_badge_return_focus" && !source.includes("fn preserve_badge_return_focus(")) {
-      return "fn preserve_badge_return_focus(&self) -> bool { false }";
-    }
-    return extractMethod(source, name);
-  }).join("\n\n");
+  const methods = [
+    ...EXTRACTED_METHODS.map((name) => extractMethod(source, name)),
+    ...(source.includes("fn preserve_badge_return_focus(") ? [extractMethod(source, "preserve_badge_return_focus")] : []),
+    extractOptionalMethod(source, "badge_return_deadline", "    fn badge_return_deadline(&self, _now: Instant) -> Option<Instant> { None }"),
+    // Native press adoption is new; a legacy source has no such method and
+    // keeps its own pending decision (documented stand-ins).
+    extractOptionalMethod(source, "adopt_native_badge_press", "    fn adopt_native_badge_press(&mut self, _now: Instant) {}"),
+    extractOptionalMethod(
+      source,
+      "is_suggestion_press",
+      "    fn is_suggestion_press(&self, number: i64) -> bool { windows::is_suggestion_window_number(number) }",
+    ),
+  ].join("\n\n");
   const window = extractConst(source);
   const dragFlag = extractDragFlag(source);
+  const closeArm = extractCloseArm(source);
+  const drawFence = extractDrawFence(source);
+  const takePrefix = extractTakeFieldPrefix(source);
   const targetReader = extractTargetReader();
   return `// Generated replay shell: the production decision methods below are
 // extracted verbatim from auto_check/runtime.rs, and the underlines state
@@ -195,6 +264,21 @@ use std::time::{Duration, Instant};
 ${window}
 
 ${dragFlag}
+
+${drawFence}
+
+/// The watcher record take_field compares the next read with. Production keeps
+/// it in WATCHER with the same shape and the same get-or-insert access.
+struct Watcher {
+    field: Option<TextField>,
+}
+
+static WATCHER: Mutex<Option<Watcher>> = Mutex::new(None);
+
+fn with_watcher<T>(change: impl FnOnce(&mut Watcher) -> T) -> T {
+    let mut slot = lock(&WATCHER);
+    change(slot.get_or_insert_with(|| Watcher { field: None }))
+}
 
 ${extractLines()}
 
@@ -233,6 +317,7 @@ ${targetReader}
 #[derive(Clone, Debug)]
 struct TextField {
     token: u64,
+    value: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -280,10 +365,15 @@ mod events {
         SCRIPTED.lock().unwrap().take()
     }
 
-    /// Stub for the native raw-record discard; the scripted record is not
-    /// used by the drag-return scenarios.
-    pub fn discard_local_press_through(_at: Instant) {
-        *SCRIPTED.lock().unwrap() = None;
+    pub fn local_press() -> Option<(Instant, f64, f64, i64)> {
+        *SCRIPTED.lock().unwrap()
+    }
+
+    pub fn discard_local_press_through(at: Instant) {
+        let mut record = SCRIPTED.lock().unwrap();
+        if record.is_some_and(|(captured, _, _, _)| captured <= at) {
+            *record = None;
+        }
     }
 }
 
@@ -388,6 +478,7 @@ struct Reader {
     hover: HoverShell,
     cards: CardShell,
     badge_press_at: Option<Instant>,
+    badge_return_recheck_at: Option<Instant>,
     compact_source_pid: Option<i32>,
     field_pid: Option<i32>,
     observed: Option<i32>,
@@ -405,11 +496,12 @@ impl Reader {
         *lock(&BADGE_FRAME) = Some((10.0, 10.0, 400.0, 40.0));
         *lock(&BADGE_COUNT) = Some(3);
         Self {
-            field: Some(TextField { token: 7 }),
+            field: Some(TextField { token: 7, value: "She go to school.".to_owned() }),
             compact_open,
             hover: HoverShell { token: None },
             cards: CardShell { token: Some(3) },
             badge_press_at: None,
+            badge_return_recheck_at: None,
             compact_source_pid: compact_open.then_some(100),
             field_pid: Some(100),
             observed: Some(100),
@@ -450,9 +542,10 @@ impl Reader {
         self.state.allowed
     }
 
-    fn close_compact(&mut self, _reason: CompactHideReason) {
+    fn close_compact(&mut self, reason: CompactHideReason) {
         self.compact_open = false;
         self.compact_source_pid = None;
+        ${closeArm}
     }
 
     fn security_clear(&mut self) {
@@ -463,7 +556,7 @@ impl Reader {
         lock(&BADGE_COUNT).take();
         self.badge_press_at = None;
         BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
-        BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+        set_badge_focus_return(None);
     }
 
     fn clear_current_field(&mut self, reason: CompactHideReason) {
@@ -474,7 +567,7 @@ impl Reader {
         lock(&BADGE_COUNT).take();
         self.badge_press_at = None;
         BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
-        BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+        set_badge_focus_return(None);
     }
 
     fn level(&self) -> Option<Level> {
@@ -483,6 +576,16 @@ impl Reader {
 
     fn show_unavailable(&mut self, _frame: Option<Rect>) {
         self.unavailable_shown = true;
+    }
+
+    /// The production take_field prefix, verbatim: the same-field decision and
+    /// the badge-return reset. The watcher record that production update_focus
+    /// writes right after it is shown as one statement.
+    fn take_field_decision(&mut self, field: TextField) -> (bool, bool) {
+        let now = Instant::now();
+${takePrefix}
+        with_watcher(|watcher| watcher.field = Some(field.clone()));
+        (same_field, text_changed)
     }
 
 ${methods}
@@ -496,7 +599,7 @@ fn check(label: &str, held: bool) {
 fn main() {
     BADGE_DRAGGING.store(false, std::sync::atomic::Ordering::SeqCst);
     BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
-    BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+    set_badge_focus_return(None);
     // 1. The logged order: native badge press pending, source still front,
     // no key window, then FocusChanged reading Nothing (our own click).
     // The frame must survive so the late command can open over the badge.
@@ -599,6 +702,92 @@ fn main() {
     after.take_missing_focus("Src", None);
     check("after the drag a real missing focus clears", after.field.is_none());
 
+    // 7. Activation first: the source's own activation closes the suggestions
+    // before the confirmed press. The close arms the return on the new code;
+    // the legacy shell has no such arm and keeps the old behaviour. The same
+    // unchanged field is then read through the production take_field prefix.
+    let mut activation_first = Reader::session(true);
+    activation_first.close_compact(CompactHideReason::SourceClickedOrTyped);
+    let same = activation_first.field.clone().expect("the field is retained");
+    let (same_field, text_changed) = activation_first.take_field_decision(same);
+    check("an activation return reads the same unchanged field", same_field && !text_changed);
+    activation_first.source_pressed(Some(100), Instant::now());
+    activation_first.take_missing_focus("Src", None);
+    check(
+        "after an activation return the same unchanged field survives the empty read",
+        activation_first.field.as_ref().is_some_and(|field| field.token == 7),
+    );
+    let expires = activation_first.badge_return_recheck_at.expect("an empty return schedules a focus recheck");
+    check("an empty source read can retain the field before expiry", activation_first.badge_return_deadline(expires - Duration::from_millis(1)).is_some());
+    check("an expired return can no longer retain the field", activation_first.badge_return_deadline(expires).is_none());
+    set_badge_focus_return(None);
+
+    // 7b. Press first: the confirmed press closes the suggestions and arms the
+    // return; the same unchanged field read follows, then the empty read.
+    let mut press_first = Reader::session(true);
+    press_first.source_pressed(Some(100), Instant::now());
+    let same = press_first.field.clone().expect("the field is retained");
+    let (same_field, text_changed) = press_first.take_field_decision(same);
+    check("a press return reads the same unchanged field", same_field && !text_changed);
+    press_first.take_missing_focus("Src", None);
+    check(
+        "after a press return the same unchanged field survives the empty read",
+        press_first.field.as_ref().is_some_and(|field| field.token == 7),
+    );
+    set_badge_focus_return(None);
+
+    // 7c. Changed text on the return ends it: the edit is seen even though the
+    // watcher has no record yet (the retained field's text is compared), and
+    // the following empty read clears.
+    let mut edited = Reader::session(true);
+    edited.source_pressed(Some(100), Instant::now());
+    let mut changed = edited.field.clone().expect("the field is retained");
+    changed.value.push_str(" Edited.");
+    let (same_field, text_changed) = edited.take_field_decision(changed);
+    check("an edited return reads the same field with changed text", same_field && text_changed);
+    check("changed text ends the return", badge_focus_return_until().is_none());
+    edited.take_missing_focus("Src", None);
+    check("the empty read after an edit clears the field", edited.field.is_none());
+    set_badge_focus_return(None);
+
+    // 12. A queued press captured before the badge press that opened the
+    // compact neither closes it nor arms a return; a later press closes it.
+    let mut queued = Reader::session(true);
+    let newer = Instant::now();
+    queued.badge_press_at = Some(newer);
+    set_badge_focus_return(None);
+    queued.source_pressed(Some(100), newer - Duration::from_millis(40));
+    check("a queued older press keeps the compact open", queued.compact_open);
+    check("a queued older press arms no return", badge_focus_return_until().is_none());
+    queued.source_pressed(Some(100), newer + Duration::from_millis(5));
+    check("a real press after the badge closes the compact", !queued.compact_open);
+    set_badge_focus_return(None);
+
+    // 13. A native badge press that is validated (not yet opened) becomes the
+    // pending press, so a source press captured before it cannot close the
+    // compact it opened.
+    windows::record(&[555]);
+    let mut validated = Reader::session(true);
+    validated.badge_press_at = None;
+    let source_at = Instant::now() - Duration::from_millis(5);
+    events::script_press(555);
+    check("the native badge press validates", validated.badge_press_pending(Instant::now()));
+    validated.source_pressed(Some(100), source_at);
+    check("a queued older source press never closes the compact of a native badge press", validated.compact_open);
+    let _ = events::take_local_press();
+    let source_at = Instant::now() - Duration::from_millis(5);
+    events::script_press(777);
+    validated.source_pressed(Some(100), source_at);
+    check("an unrecognized newer raw press is left for later validation", events::take_local_press().is_some());
+    set_badge_focus_return(None);
+
+    // 11. Draw reports are fenced: only the newest request, for the field
+    // still in focus, can describe the overlay on screen.
+    check("the newest draw report for the focused field is current", draw_report_current(3, 3, Some(7), 7));
+    check("a stale draw report changes nothing", !draw_report_current(3, 2, Some(7), 7));
+    check("a draw report for another field changes nothing", !draw_report_current(3, 3, Some(8), 7));
+    check("a draw report without a focused field changes nothing", !draw_report_current(3, 3, None, 7));
+
 ${extraScenarios}
     println!("replay: all scenarios behaved as expected");
 }
@@ -611,7 +800,7 @@ function runReplay(extraScenarios: string, timeout = 180_000): void {
     const rs = join(dir, "replay.rs");
     const bin = join(dir, "replay");
     writeFileSync(rs, shellRuntime(extraScenarios));
-    execFileSync("rustc", ["--edition", "2021", "-o", bin, rs], {
+    execFileSync("rustc", ["--edition", "2024", "-o", bin, rs], {
       encoding: "utf8",
       timeout: 120_000,
     });
@@ -677,7 +866,7 @@ function dragReturnScenario(fixture: DragReturnFixture): string {
     let drag_started = Instant::now();
     let mut returned = Reader::session(false);
     returned.cards.token = None;
-    returned.field = Some(TextField { token: ${fixture.fieldToken} });
+    returned.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned() });
     returned.field_pid = Some(${fixture.sourcePid});
     returned.observed = Some(${fixture.sourcePid});
     *lock(&BADGE_COUNT) = Some(${fixture.badgeCount});
@@ -728,7 +917,7 @@ function badgeClickReturnScenario(
     let drawn_lines = lines.shown();
     let mut clicked = Reader::session(false);
     clicked.cards.token = Some(3);
-    clicked.field = Some(TextField { token: ${fixture.fieldToken} });
+    clicked.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned() });
     clicked.field_pid = Some(${fixture.sourcePid});
     clicked.observed = Some(${fixture.sourcePid});
     *lock(&BADGE_COUNT) = Some(${fixture.badgeCount});
@@ -839,7 +1028,7 @@ function sameWindowTargetChangeScenario(
     check(&format!("the AX reader identifies a focused unreadable target: {focus:?}"), unreadable.is_some());
     check(
         "the confirmed source click arms only the transient return window",
-        BADGE_FOCUS_RETURN_PENDING.load(std::sync::atomic::Ordering::SeqCst),
+        badge_focus_return_until().is_some(),
     );
     changed.take_missing_focus("Src", unreadable);`;
       default:
@@ -862,7 +1051,7 @@ function sameWindowTargetChangeScenario(
     check("an absent AX target stays distinct from a known target", matches!(absent, Focus::Nothing));
     let mut changed = Reader::session(false);
     changed.cards.token = None;
-    changed.field = Some(TextField { token: ${fixture.fieldToken} });
+    changed.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned() });
     changed.field_pid = Some(${fixture.sourcePid});
     changed.observed = Some(${fixture.sourcePid});
     *lock(&BADGE_COUNT) = Some(${fixture.badgeCount});
@@ -914,7 +1103,7 @@ it.skipIf(!HAS_RUSTC)("replays the badge-click focus order against verbatim prod
     const rs = join(dir, "replay.rs");
     const bin = join(dir, "replay");
     writeFileSync(rs, shellRuntime());
-    execFileSync("rustc", ["--edition", "2021", "-o", bin, rs], {
+    execFileSync("rustc", ["--edition", "2024", "-o", bin, rs], {
       encoding: "utf8",
       timeout: 120_000,
     });

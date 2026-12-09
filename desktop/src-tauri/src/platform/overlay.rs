@@ -77,17 +77,19 @@ pub fn show(frame: Rect, lines: &[Line]) {
 /// Same as `show` plus pink sentence-background rects drawn under the lines.
 /// A lock screen, a system security prompt or a secure focus in front hides
 /// the overlay instead: a stale queued draw must never appear over one.
-pub fn show_with_highlights(frame: Rect, highlights: &[Highlight], lines: &[Line]) {
+/// Returns whether the window was drawn; `false` means the window is off
+/// screen, and the reader must not count its lines as shown.
+pub fn show_with_highlights(frame: Rect, highlights: &[Highlight], lines: &[Line]) -> bool {
     if !super::macos::writing_access_allowed_now() {
         hide_with_reason("privacy");
-        return;
+        return false;
     }
-    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(mtm) = MainThreadMarker::new() else { return false };
     OVERLAY.with(|cell| {
         let mut slot = cell.borrow_mut();
         let overlay = slot.get_or_insert_with(|| Overlay::new(mtm));
-        overlay.draw(mtm, frame, highlights, lines);
-    });
+        overlay.draw(mtm, frame, highlights, lines)
+    })
 }
 
 /// Takes the overlay off screen, logging one static reason code and no
@@ -139,14 +141,20 @@ impl Overlay {
         Self { window, backs: Vec::new(), lines: Vec::new() }
     }
 
-    fn draw(&mut self, mtm: MainThreadMarker, frame: Rect, highlights: &[Highlight], lines: &[Line]) {
+    /// Draws the layers and orders the window front. Returns true only when the
+    /// window was ordered front; an empty layout, an unusable frame or a window
+    /// without content view is not drawn and reports false.
+    fn draw(&mut self, mtm: MainThreadMarker, frame: Rect, highlights: &[Highlight], lines: &[Line]) -> bool {
         if (lines.is_empty() && highlights.is_empty()) || frame.width <= 0.0 || frame.height <= 0.0 {
             log::info!("[gloss] window-hide surface=overlay reason=empty-layout");
             self.window.orderOut(None);
-            return;
+            return false;
         }
         self.window.setFrame_display(ns_rect(frame), false);
-        let Some(content) = self.window.contentView() else { return };
+        let Some(content) = self.window.contentView() else {
+            self.window.orderOut(None);
+            return false;
+        };
         while self.backs.len() < highlights.len() {
             let back = new_back(mtm);
             content.addSubview(&back);
@@ -190,6 +198,7 @@ impl Overlay {
         }
         content.setNeedsDisplay(true);
         self.window.orderFrontRegardless();
+        self.window.isVisible()
     }
 }
 

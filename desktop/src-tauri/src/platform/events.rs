@@ -78,9 +78,13 @@ pub fn note_local_press(x: f64, y: f64, window_number: i64) {
     *LAST_LOCAL_PRESS.lock().unwrap() = Some((std::time::Instant::now(), x, y, window_number));
 }
 
-/// Takes the last local mousedown, if any. The reader matches its window
-/// number against the recorded badge, card or compact window and rejects
-/// expired records. No field content is retained here.
+/// Reads the last local mousedown without consuming it. The reader only
+/// takes ownership after validating the suggestion window and capture time.
+pub fn local_press() -> Option<(std::time::Instant, f64, f64, i64)> {
+    *LAST_LOCAL_PRESS.lock().unwrap()
+}
+
+#[cfg(test)]
 pub fn take_local_press() -> Option<(std::time::Instant, f64, f64, i64)> {
     LAST_LOCAL_PRESS.lock().unwrap().take()
 }
