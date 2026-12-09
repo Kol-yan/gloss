@@ -284,7 +284,8 @@
   function fieldTallEnough(element) {
     try {
       const height = element?.getBoundingClientRect?.().height;
-      return typeof height === "number" && height >= MIN_FIELD_HEIGHT;
+      // Browser zoom can turn the minimum 38px field into a fractional box just below the threshold.
+      return typeof height === "number" && Math.round(height) >= MIN_FIELD_HEIGHT;
     } catch {
       return false;
     }

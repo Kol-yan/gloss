@@ -1220,8 +1220,8 @@ pub(crate) mod text_geometry {
     use std::path::Path;
 
     use objc2_app_kit::NSRunningApplication;
-    use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
-    use objc2_core_foundation::{CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
+    use objc2_application_services::{AXError, AXTextMarkerRange, AXUIElement, AXValue, AXValueType};
+    use objc2_core_foundation::{CFArray, CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{CGDisplayBounds, CGGetActiveDisplayList, CGMainDisplayID};
     use objc2_foundation::{NSBundle, NSString};
     use std::ptr::NonNull;
@@ -1244,10 +1244,53 @@ pub(crate) mod text_geometry {
     /// cannot hang the reader.
     const MESSAGING_TIMEOUT: f32 = 0.25;
 
+    /// Uses Chromium's text-marker parameterized attributes to ask the field
+    /// for the actual screen bounds of a UTF-16 text range. The closures keep
+    /// the index/range policy testable without a live Accessibility client.
+    pub fn marker_bounds_for_range<T, R>(
+        document_offset: usize,
+        start: usize,
+        length: usize,
+        mut marker_for_index: impl FnMut(usize) -> Option<T>,
+        mut index_for_marker: impl FnMut(&T) -> Option<usize>,
+        mut range_for_unordered: impl FnMut(&T, &T) -> Option<R>,
+        mut bounds_for_marker_range: impl FnMut(R) -> Option<Rect>,
+    ) -> Option<Rect> {
+        let local_end = start.checked_add(length)?;
+        let document_start = document_offset.checked_add(start)?;
+        let document_end = document_offset.checked_add(local_end)?;
+        let start_marker = marker_for_index(document_start)?;
+        let end_marker = marker_for_index(document_end)?;
+
+        // Chromium exposes the inverse mapping on some roles. If it returns
+        // either endpoint, require both to round-trip exactly; marker ranges
+        // still work on roles that omit this optional attribute entirely.
+        match (index_for_marker(&start_marker), index_for_marker(&end_marker)) {
+            (Some(start_index), Some(end_index))
+                if start_index == document_start && end_index == document_end => {}
+            (None, None) => {}
+            _ => return None,
+        }
+
+        let marker_range = range_for_unordered(&start_marker, &end_marker)?;
+        bounds_for_marker_range(marker_range)
+    }
+
+    /// Gets the field start marker from its own marker range and translates it
+    /// into the document index space used by Chromium's marker lookup.
+    pub fn field_start_offset<R, M>(
+        field_marker_range: &R,
+        mut start_marker_for_range: impl FnMut(&R) -> Option<M>,
+        mut index_for_marker: impl FnMut(&M) -> Option<usize>,
+    ) -> Option<usize> {
+        let start_marker = start_marker_for_range(field_marker_range)?;
+        index_for_marker(&start_marker)
+    }
+
     /// What has keyboard focus in the frontmost app.
     pub enum Focus {
         Field(TextField),
-        /// A typing place whose text cannot be read.
+        /// A focused target that cannot be used as a readable text field.
         Unreadable { frame: Option<Rect>, text_role: bool },
         /// No element, a password field, or the app does not answer.
         Nothing,
@@ -1331,18 +1374,57 @@ pub(crate) mod text_geometry {
         read(root)
     }
 
+    /// The writing reader needs to distinguish an absent AX focus from a
+    /// known focused control or a wrapper whose bounded field fallback was
+    /// refused. Those targets are not read for text; they are reported as an
+    /// unreadable focus so the caller can clear the previous field session.
+    pub fn read_focus_from_checked_with_target<T: Clone, R>(
+        meta: &NodeMeta,
+        root: T,
+        nothing: R,
+        focused_without_field: impl FnOnce() -> R,
+        mut read: impl FnMut(T) -> R,
+        mut fallback: impl FnMut(T) -> Option<T>,
+        is_unreadable: impl Fn(&R) -> bool,
+    ) -> R {
+        if node_is_secure(meta) {
+            return nothing;
+        }
+        if is_control_role(&meta.role) {
+            return focused_without_field();
+        }
+        if !root_is_self(meta) {
+            return match fallback(root) {
+                Some(target) => read(target),
+                None => focused_without_field(),
+            };
+        }
+        if is_plain_text_role(&meta.role) {
+            let verdict = read(root.clone());
+            if is_unreadable(&verdict) {
+                return match fallback(root) {
+                    Some(target) => read(target),
+                    None => verdict,
+                };
+            }
+            return verdict;
+        }
+        read(root)
+    }
+
     /// The whole `read_focus` decision before any value probe, over
     /// closures: the saved selected element is classified once, the
     /// ownership guard then decides whether it may be read, and only then
     /// the shared root-vs-fallback reader runs. A missing element, a secure
-    /// verdict or an ownership marker answers `nothing` without calling
-    /// `read`. Tests drive this with synthetic trees and count value
-    /// callbacks.
+    /// verdict or an ownership marker answers `nothing`; a known non-field
+    /// target uses `focused_without_field`. Tests drive this with synthetic
+    /// trees and count value callbacks.
     pub fn read_selected_focus<T: Clone, R>(
         selected: Option<T>,
         secure: impl FnOnce(&T) -> bool,
         owned: impl FnOnce(&T) -> bool,
         nothing: R,
+        focused_without_field: impl FnOnce() -> R,
         meta: impl FnOnce(&T) -> NodeMeta,
         read: impl FnMut(T) -> R,
         fallback: impl FnMut(T) -> Option<T>,
@@ -1353,7 +1435,15 @@ pub(crate) mod text_geometry {
             return nothing;
         }
         let meta = meta(&selected);
-        read_focus_from_checked(&meta, selected, nothing, read, fallback, is_unreadable)
+        read_focus_from_checked_with_target(
+            &meta,
+            selected,
+            nothing,
+            focused_without_field,
+            read,
+            fallback,
+            is_unreadable,
+        )
     }
 
     /// Reads the focused element of the frontmost app. The lock screen and
@@ -1379,6 +1469,7 @@ pub(crate) mod text_geometry {
                 |element| classify_element(element.clone()),
                 |element| extension_owns_focus_element(element),
                 Focus::Nothing,
+                || Focus::Unreadable { frame: None, text_role: false },
                 |element| live_meta(element),
                 |element| read_element(element),
                 |element| writing_fallback(element),
@@ -1530,14 +1621,134 @@ pub(crate) mod text_geometry {
         let element = element_for(field.token)?;
         // SAFETY: the range value outlives the call; the answer is checked.
         unsafe {
-            let range = ax_range_value(CFRange { location: start as isize, length: length as isize })?;
-            let value = parameterized(&element, "AXBoundsForRange", range.as_ref())?;
-            let value = value.downcast::<AXValue>().ok()?;
-            let mut rect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 0.0, height: 0.0 } };
-            value
-                .value(AXValueType::CGRect, NonNull::from(&mut rect).cast())
-                .then_some(Rect { x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height })
+            let _ = element.set_messaging_timeout(MESSAGING_TIMEOUT);
+            let native = isize::try_from(start)
+                .ok()
+                .zip(isize::try_from(length).ok())
+                .and_then(|(location, length)| ax_range_value(CFRange { location, length }))
+                .and_then(|range| parameterized(&element, "AXBoundsForRange", range.as_ref()))
+                .and_then(rect_from_ax_value);
+            native.or_else(|| marker_bounds_for_element(&element, start, length))
         }
+    }
+
+    /// Reads supported parameterized attribute names for one still-authorized
+    /// field. A failed AX names query is reported as an empty list, never as
+    /// values or text from the field.
+    pub fn parameterized_attribute_names(field: &TextField) -> Option<Vec<String>> {
+        if !writing_target_allowed_now(field) {
+            return None;
+        }
+        let element = element_for(field.token)?;
+        // SAFETY: the array out pointer is valid and the Copy rule transfers
+        // ownership of the returned +1 CFArray on success.
+        unsafe {
+            let _ = element.set_messaging_timeout(MESSAGING_TIMEOUT);
+            let mut names: *const CFArray = std::ptr::null();
+            let status = element.copy_parameterized_attribute_names(NonNull::from(&mut names));
+            if status != AXError::Success {
+                return Some(Vec::new());
+            }
+            let Some(names) = NonNull::new(names.cast_mut()) else { return Some(Vec::new()) };
+            let names = CFRetained::from_raw(names);
+            let names: CFRetained<CFArray<CFType>> = CFRetained::cast_unchecked(names);
+            Some(
+                names
+                    .iter()
+                    .filter_map(|name| name.downcast::<CFString>().ok().map(|name| name.to_string()))
+                    .collect(),
+            )
+        }
+    }
+
+    unsafe fn marker_bounds_for_element(element: &AXUIElement, start: usize, length: usize) -> Option<Rect> {
+        // SAFETY: the retained element is valid for the synchronous metadata
+        // and marker calls below.
+        let _ = unsafe { element.set_messaging_timeout(MESSAGING_TIMEOUT) };
+        let document = unsafe { text_document_root(element) }?;
+        // Chromium's AXStartTextMarker is rooted at the document even when
+        // read from a descendant. Ask this editable element for its own range.
+        let field_marker_range = unsafe { parameterized(element, "AXTextMarkerRangeForUIElement", element) }?;
+        let document_offset = field_start_offset(
+            &field_marker_range,
+            |range| {
+                let range = range.downcast_ref::<AXTextMarkerRange>()?;
+                // SAFETY: the returned start marker is retained until the
+                // document index query completes.
+                Some(unsafe { CFRetained::cast_unchecked(range.start_marker()) })
+            },
+            |marker| {
+                let value = unsafe { parameterized(&document, "AXIndexForTextMarker", marker) }?;
+                value.downcast::<CFNumber>().ok()?.as_i64().and_then(|index| usize::try_from(index).ok())
+            },
+        )?;
+        // SAFETY: this retained AX element remains valid for the synchronous
+        // attribute calls below.
+        let _ = unsafe { document.set_messaging_timeout(MESSAGING_TIMEOUT) };
+        marker_bounds_for_range(
+            document_offset,
+            start,
+            length,
+            |index| {
+                // Chromium parses AXTextMarkerForIndex through a signed int.
+                let index = i32::try_from(index).ok()?;
+                let index = CFNumber::new_i32(index);
+                // SAFETY: the number is retained until the synchronous AX call returns.
+                unsafe { parameterized(&document, "AXTextMarkerForIndex", index.as_ref()) }
+            },
+            |marker| {
+                // SAFETY: the marker is retained for the synchronous AX call.
+                let value = unsafe { parameterized(&document, "AXIndexForTextMarker", marker) }?;
+                value.downcast::<CFNumber>().ok()?.as_i64().and_then(|index| usize::try_from(index).ok())
+            },
+            |start_marker, end_marker| unsafe { unordered_text_marker_range(&document, start_marker, end_marker) },
+            |range| {
+                // SAFETY: the range object is retained through both calls.
+                let value = unsafe { parameterized(&document, "AXBoundsForTextMarkerRange", &range) }?;
+                rect_from_ax_value(value)
+            },
+        )
+    }
+
+    /// Finds the nearest document root with a bounded metadata-only parent
+    /// walk. Without a confirmed root, text-marker indices are ambiguous.
+    unsafe fn text_document_root(element: &AXUIElement) -> Option<CFRetained<AXUIElement>> {
+        const MAX_ANCESTORS: usize = 64;
+        // SAFETY: `element` is a live borrowed AX object retained by the caller.
+        let mut current = unsafe { CFRetained::retain(NonNull::from(element)) };
+        for _ in 0..MAX_ANCESTORS {
+            // SAFETY: each retained ancestor remains valid for these AX reads.
+            let _ = unsafe { current.set_messaging_timeout(MESSAGING_TIMEOUT) };
+            if unsafe { string_attribute(&current, "AXRole") }.as_deref() == Some("AXWebArea") {
+                return Some(current);
+            }
+            current = unsafe { copy_attribute(&current, "AXParent") }?.downcast::<AXUIElement>().ok()?;
+        }
+        None
+    }
+
+    unsafe fn unordered_text_marker_range(
+        element: &AXUIElement,
+        start_marker: &CFType,
+        end_marker: &CFType,
+    ) -> Option<CFRetained<CFType>> {
+        let markers = CFArray::<CFType>::from_objects(&[start_marker, end_marker]);
+        // SAFETY: CFArray contains the two retained AX text markers.
+        let markers: CFRetained<CFType> = unsafe { CFRetained::cast_unchecked(markers) };
+        // SAFETY: the marker array remains retained through the AX call.
+        unsafe { parameterized(element, "AXTextMarkerRangeForUnorderedTextMarkers", &markers) }
+    }
+
+    fn rect_from_ax_value(value: CFRetained<CFType>) -> Option<Rect> {
+        let value = value.downcast::<AXValue>().ok()?;
+        let mut rect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: 0.0, height: 0.0 } };
+        // SAFETY: `rect` is a valid CGRect out pointer for this AXValue read.
+        if !unsafe { value.value(AXValueType::CGRect, NonNull::from(&mut rect).cast()) } {
+            return None;
+        }
+        let rect = Rect { x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height };
+        (rect.x.is_finite() && rect.y.is_finite() && rect.width.is_finite() && rect.height.is_finite() && rect.width > 0.0 && rect.height > 0.0)
+            .then_some(rect)
     }
 
     /// `AXLineForIndex`: the visual line that holds a UTF-16 index.
@@ -1950,6 +2161,7 @@ mod tests {
             |node: &&FixtureNode| classify_fixture(*node).0,
             |_: &&FixtureNode| false,
             "nothing",
+            || "focused-without-field",
             |node: &&FixtureNode| node.meta.clone(),
             |_: &FixtureNode| {
                 reads.set(reads.get() + 1);

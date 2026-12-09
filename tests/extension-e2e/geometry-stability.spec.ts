@@ -50,6 +50,7 @@ const WORD = "somthing";
 const FIXED = "something";
 const VIEWPORT = { width: 1000, height: 800 };
 const SHOTS_DIR = process.env.GLOSS_E_SHOTS_DIR?.trim() ?? "";
+const SHOT_PHASE = process.env.GLOSS_E_SHOT_PHASE?.trim() || "after";
 const runFile = promisify(execFile);
 
 let packageParent = "";
@@ -588,7 +589,7 @@ async function hoverWord(
 
 // Set Chromium's per-tab zoom through the extension API in the isolated test
 // package. This exercises browser zoom, not a CSS transform or page scale.
-async function setBrowserZoom(instance: Harness, page: Page, factor: 0.8 | 1 | 1.5): Promise<void> {
+async function setBrowserZoom(instance: Harness, page: Page, factor: number): Promise<void> {
   await page.bringToFront();
   await instance.worker.evaluate(async (zoom) => {
     const api = (globalThis as typeof globalThis & {
@@ -603,7 +604,8 @@ async function setBrowserZoom(instance: Harness, page: Page, factor: 0.8 | 1 | 1
     if (!Number.isInteger(tab?.id)) throw new Error("The active fixture tab is unavailable");
     await api.tabs.setZoom(tab.id as number, zoom);
   }, factor);
-  await expect.poll(() => page.evaluate((width) => width / window.innerWidth, VIEWPORT.width), { timeout: 10_000 })
+  const viewportWidth = page.viewportSize()?.width ?? VIEWPORT.width;
+  await expect.poll(() => page.evaluate((width) => width / window.innerWidth, viewportWidth), { timeout: 10_000 })
     .toBeCloseTo(factor, 1);
 }
 
@@ -758,6 +760,101 @@ test("E2 aligns the underlines in three input and textarea layouts on desktop an
       harness = null;
     }
   }
+});
+
+test("Backlog reference field and task title control stay within one pixel at each zoom and device scale", async () => {
+  const previous = activeHarness();
+  await previous.close();
+  harness = null;
+  const fixtureHtml = await readFile(path.resolve("tests/fixtures/backlog-board-page.html"), "utf8");
+  const fixtureCss = await readFile(path.resolve("tests/fixtures/backlog-board-page.css"), "utf8");
+  const text = "A clear note: somthing.";
+  const results: Array<{
+    viewport: string;
+    field: string;
+    deviceScaleFactor: number;
+    zoom: number;
+    wordLeft: number;
+    underlineLeft: number | null;
+    offsetPx: number | null;
+    absoluteOffsetPx: number | null;
+    missing: boolean;
+    devicePixelRatio: number;
+  }> = [];
+
+  for (const viewport of [
+    { name: "desktop", size: { width: 1440, height: 960 } },
+    { name: "phone", size: { width: 390, height: 844 } },
+  ]) {
+    for (const deviceScaleFactor of [1, 2]) {
+      for (const field of [
+        { name: "reference", selector: 'input[name="newRef"]' },
+        { name: "task-title-control", selector: 'input[aria-label="Task title"]' },
+      ]) {
+        const instance = await startHarness({
+          extensionPath: packageDirectory,
+          fixtureHtml,
+          fixturePages: { "/backlog-board-page.css": fixtureCss },
+          viewport: viewport.size,
+          deviceScaleFactor,
+        });
+        harness = instance;
+        const page = instance.page;
+        const cdp = await instance.context.newCDPSession(page);
+        try {
+          const locator = page.locator(field.selector);
+          await locator.fill(text);
+          await locator.focus();
+          await expect.poll(async () => (await cdpLineBoxes(cdp)).filter((entry) => entry.scope === "main").length, {
+            timeout: 30_000,
+          }).toBe(1);
+
+          for (const zoom of [0.9, 1, 1.1, 1.25]) {
+            await setBrowserZoom(instance, page, zoom);
+            await settle(page);
+            await expect.poll(async () => (await cdpLineBoxes(cdp)).filter((entry) => entry.scope === "main").length, {
+              timeout: 1_500,
+            }).toBeGreaterThan(0).catch(() => undefined);
+            const word = (await oracleWordRects(page, field.selector, "somthing")).words[0];
+            if (!word) throw new Error("The independent word oracle did not find the neutral typo");
+            const line = (await cdpLineBoxes(cdp)).find((entry) => entry.scope === "main")?.rect ?? null;
+            const offsetPx = line ? line.x - word.x : null;
+            const result = {
+              viewport: viewport.name,
+              field: field.name,
+              deviceScaleFactor,
+              zoom,
+              wordLeft: word.x,
+              underlineLeft: line?.x ?? null,
+              offsetPx,
+              absoluteOffsetPx: offsetPx === null ? null : Math.abs(offsetPx),
+              missing: !line,
+              devicePixelRatio: await page.evaluate(() => window.devicePixelRatio),
+            };
+            results.push(result);
+            console.log(`[board geometry] ${JSON.stringify(result)}`);
+
+            if (field.name === "reference" && deviceScaleFactor === 1 && (zoom === 1 || zoom === 1.1) && SHOTS_DIR) {
+              await mkdir(SHOTS_DIR, { recursive: true });
+              const zoomLabel = zoom === 1 ? "100" : "110";
+              await page.screenshot({
+                path: path.join(SHOTS_DIR, `E-backlog-fixture-${SHOT_PHASE}-${zoomLabel}-${viewport.name}.png`),
+                fullPage: true,
+              });
+            }
+          }
+        } finally {
+          await cdp.detach().catch(() => undefined);
+          await instance.close();
+          harness = null;
+        }
+      }
+    }
+  }
+
+  expect(results).toHaveLength(32);
+  const failures = results.filter((result) => result.missing || (result.absoluteOffsetPx ?? Infinity) > 1);
+  expect(failures, `Board input underline offsets over 1 px: ${JSON.stringify(results)}`).toEqual([]);
 });
 
 test("E3 keeps the badge at the field corner after scroll, resize and a late layout shift", async () => {
