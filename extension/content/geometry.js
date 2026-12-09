@@ -9,25 +9,27 @@
     "overflowWrap", "hyphens",
   ];
 
-  function visibleBox(element) {
+  function visibleBox({ element, kind }) {
     const box = element.getBoundingClientRect();
     if (box.width === 0 || box.height === 0 || box.bottom < 0 || box.top > window.innerHeight) return null;
     const style = getComputedStyle(element);
     if (style.visibility === "hidden" || style.display === "none") return null;
-    const scaleX = box.width / (element.offsetWidth || box.width) || 1;
+    const input = kind === "input" ? inputFrame(element, style, box) : null;
+    const scaleX = input?.scale ?? (box.width / (element.offsetWidth || box.width) || 1);
     const scaleY = box.height / (element.offsetHeight || box.height) || 1;
     const area = {
       box,
       style,
       scaleX,
       scaleY,
-      left: box.left + element.clientLeft * scaleX,
+      left: input?.left ?? box.left + element.clientLeft * scaleX,
       top: box.top + element.clientTop * scaleY,
-      right: box.left + (element.clientLeft + element.clientWidth) * scaleX,
+      right: input?.right ?? box.left + (element.clientLeft + element.clientWidth) * scaleX,
       bottom: box.top + (element.clientTop + element.clientHeight) * scaleY,
     };
-    area.contentLeft = area.left;
+    area.contentLeft = input?.mirrorLeft ?? area.left;
     area.contentTop = area.top;
+    area.inputWidth = input?.width;
     let ancestor = element.parentElement ?? element.getRootNode?.().host ?? null;
     while (ancestor && ancestor !== document.documentElement) {
       const parentStyle = getComputedStyle(ancestor);
@@ -66,28 +68,40 @@
     return { left, top, width: right - left, height: bottom - top, right, bottom };
   }
 
+  // Some browsers include the inline padding in input.clientLeft and exclude
+  // it from clientWidth. Use CSS edges for both the mirror origin (padding
+  // box) and the native text clip (content box) before clipping to ancestors.
+  function inputFrame(element, style, box) {
+    const borderLeft = parseFloat(style.borderLeftWidth) || 0;
+    const borderRight = parseFloat(style.borderRightWidth) || 0;
+    const padLeft = parseFloat(style.paddingLeft) || 0;
+    const padRight = parseFloat(style.paddingRight) || 0;
+    const insets = borderLeft + borderRight + padLeft + padRight;
+    const width = parseFloat(style.width);
+    const borderBox = style.boxSizing === "content-box"
+      ? width + insets
+      : width;
+    // Computed width preserves the fractional layout size under transforms.
+    const layoutWidth = borderBox > 0 ? borderBox : element.offsetWidth || box.width;
+    const scale = box.width / layoutWidth;
+    return {
+      scale,
+      mirrorLeft: box.left + borderLeft * scale,
+      left: box.left + (borderLeft + padLeft) * scale,
+      right: box.right - (borderRight + padRight) * scale,
+      width: Math.max(0, layoutWidth - insets),
+    };
+  }
+
   function measureField(field, snapshot, range, area) {
     const element = field.element;
     if (element.value !== snapshot.rawText) return [];
-    if (field.kind === "input") {
-      // Clip to the true native paint viewport (content box): input glyphs
-      // disappear under the padding edge when scrolled. contentLeft/contentTop
-      // stay the mirror coordinate origin. Derive from the preserved origin
-      // and intersect with the existing clip: visibleBox may already have
-      // narrowed area to an ancestor or the viewport, which must not be
-      // inset a second time.
-      const padL = parseFloat(area.style.paddingLeft) * area.scaleX;
-      const padR = parseFloat(area.style.paddingRight) * area.scaleX;
-      area = {
-        ...area,
-        left: Math.max(area.left, area.contentLeft + padL),
-        right: Math.min(area.right, area.contentLeft + element.clientWidth * area.scaleX - padR),
-      };
-    }
     const mirror = globalThis.glossUi.mirrorElement();
     for (const name of COPIED_STYLES) mirror.style[name] = area.style[name];
     mirror.style.boxSizing = "content-box";
-    mirror.style.width = `${element.clientWidth - parseFloat(area.style.paddingLeft) - parseFloat(area.style.paddingRight)}px`;
+    const width = area.inputWidth
+      ?? element.clientWidth - parseFloat(area.style.paddingLeft) - parseFloat(area.style.paddingRight);
+    mirror.style.width = `${width}px`;
     if (field.kind === "input") {
       const inner = element.clientHeight - parseFloat(area.style.paddingTop) - parseFloat(area.style.paddingBottom);
       mirror.style.whiteSpace = "pre";
@@ -143,7 +157,7 @@
       || range.start < 0 || range.end < range.start || range.end > snapshot.text.length) return [];
     const current = globalThis.glossFields.snapshot(field);
     if (!current || current.rawText !== snapshot.rawText || current.version !== snapshot.version) return [];
-    const area = visibleBox(field.element);
+    const area = visibleBox(field);
     if (!area) return [];
     return field.kind === "editable"
       ? measureEditable(field, snapshot, range, area)
