@@ -62,6 +62,7 @@ enum Event {
     ProviderPauseChanged,
     /// The pointer moved (AppKit screen points, origin bottom-left).
     MouseMoved { x: f64, y: f64 },
+    CardPointerMoved { x: f64, y: f64 },
     /// Position-only press signals (no key text): a mouse down or a key
     /// down while a field is retained. The front pid and the capture moment
     /// are taken at the callback moment: a queued event must not be
@@ -98,7 +99,7 @@ impl Event {
     /// were already gated. Anything they show (badge, card, underlines) is
     /// gated where it is drawn, so an idle pointer never asks the gate.
     fn needs_privacy_check(&self) -> bool {
-        !matches!(self, Event::MouseMoved { .. } | Event::Scrolled | Event::PanelDismiss)
+        !matches!(self, Event::MouseMoved { .. } | Event::CardPointerMoved { .. } | Event::Scrolled | Event::PanelDismiss)
     }
 }
 
@@ -283,7 +284,7 @@ fn card_result_json(kind: &str, ok: bool) -> serde_json::Value {
 fn card_target(layout: &Layout, suggestions: &[Suggestion], token: u64) -> Option<(usize, Rect)> {
     let line = layout.lines.iter().find(|line| line.fix as u64 == token)?;
     let index = line.fix;
-    if index < suggestions.len() { Some((index, line.rect)) } else { None }
+    if index < suggestions.len() { Some((index, line.word)) } else { None }
 }
 
 /// The zone the compact window must not cover: the caret's visual line,
@@ -967,6 +968,11 @@ struct Reader {
     /// Next recheck of the source window while something is drawn for it.
     source_watch_at: Option<Instant>,
     hover: Hover,
+    /// The exact visible word under the pointer when the card was armed.
+    /// The open card keeps this anchor through content refreshes.
+    hover_word: Option<Rect>,
+    /// A new hover can start at this point once the open card's grace ends.
+    hover_exit_point: Option<(f64, f64)>,
     cards: CardView,
     layout: Layout,
     suggestions: Vec<Suggestion>,
@@ -1021,6 +1027,8 @@ struct Reader {
     /// Scripted native measurement output; headless tests never query the Mac.
     #[cfg(test)]
     test_measurement: Option<(Rect, Vec<overlay::Line>)>,
+    #[cfg(test)]
+    test_card_frame: Option<Rect>,
 }
 
 /// Native placement inputs for the compact window: the badge anchor, the
@@ -1071,6 +1079,8 @@ impl Reader {
             source_window: None,
             source_watch_at: None,
             hover: Hover::default(),
+            hover_word: None,
+            hover_exit_point: None,
             cards: CardView::default(),
             layout: Layout::default(),
             suggestions: Vec::new(),
@@ -1098,6 +1108,8 @@ impl Reader {
             test_suggestion_window: None,
             #[cfg(test)]
             test_measurement: None,
+            #[cfg(test)]
+            test_card_frame: None,
         }
     }
 
@@ -1331,6 +1343,11 @@ impl Reader {
             }
             Event::ProviderPauseChanged => self.refresh_pause_notices(),
             Event::MouseMoved { x, y } => self.pointer_moved(x, y),
+            Event::CardPointerMoved { x, y } => {
+                if self.hover.open_token().is_some() {
+                    self.pointer_moved(x, y);
+                }
+            }
             Event::CardIntent(intent) => self.card_intent(intent),
             #[cfg(debug_assertions)]
             Event::Simulate(text) => self.simulate(&text),
@@ -1382,12 +1399,7 @@ impl Reader {
             }
             self.refresh();
         }
-        if self.hover.due(now)
-            && let Some(effect) = self.hover.poll(now)
-        {
-            let effects = vec![effect];
-            self.apply_hover(&effects);
-        }
+        self.poll_hover(now);
         if with_watcher(|watcher| watcher.due(now))
             && let Some(action) = with_watcher(|watcher| watcher.take_due(now))
         {
@@ -2058,20 +2070,58 @@ impl Reader {
         }
     }
 
-    /// The pointer moved: hit-test the underline layout and feed the hover machine.
+    /// Global pointer motion and local webview boundary events enter here.
     fn pointer_moved(&mut self, x: f64, y: f64) {
-        // A badge dragged across the text never opens a card on the way.
-        if self.suggestions.is_empty() || self.layout.lines.is_empty() || badge_dragging() {
+        self.pointer_moved_at(x, y, Instant::now());
+    }
+
+    fn pointer_moved_at(&mut self, x: f64, y: f64, now: Instant) {
+        if badge_dragging() {
             return;
         }
-        let now = Instant::now();
-        let word = underlines::hit_test(&self.layout, x, y).map(|index| index as u64);
-        let effects = self.hover.pointer_moved(word, now);
+        let effects = if self.hover.open_token().is_some() {
+            let inside = self.hover_word.is_some_and(|word| {
+                underlines::word_contains(word, x, y)
+                    || self.visible_card_frame(word).is_some_and(|card| {
+                        super::hover::over_card_or_gap(word, card, x, y)
+                    })
+            });
+            if inside {
+                self.hover_exit_point = None;
+                self.hover.pointer_entered_card()
+            } else {
+                self.hover_exit_point = Some((x, y));
+                self.hover.pointer_moved(None, now)
+            }
+        } else {
+            let target = underlines::hit_test(&self.layout, x, y)
+                .filter(|line| line.fix < self.suggestions.len());
+            self.hover_word = target.map(|line| line.word);
+            self.hover.pointer_moved(target.map(|line| line.fix as u64), now)
+        };
         self.apply_hover(&effects);
+    }
+
+    fn visible_card_frame(&self, word: Rect) -> Option<Rect> {
+        #[cfg(test)]
+        if self.app.is_none() {
+            return self.test_card_frame;
+        }
+        windows::card_pointer_frame(word)
     }
 
     fn apply_hover(&mut self, effects: &[HoverEffect]) {
         self.apply_hover_with_reason(effects, "hover-exit");
+    }
+
+    fn poll_hover(&mut self, now: Instant) {
+        if let Some(effect) = self.hover.poll(now) {
+            let next = self.hover_exit_point;
+            self.apply_hover(&[effect]);
+            if effect == HoverEffect::CloseCard && let Some((x, y)) = next {
+                self.pointer_moved_at(x, y, now);
+            }
+        }
     }
 
     fn apply_hover_with_reason(&mut self, effects: &[HoverEffect], reason: &'static str) {
@@ -2089,9 +2139,14 @@ impl Reader {
     fn open_card(&mut self, token: u64) {
         // The card points at a word of a window that is not verified: no card.
         if self.source_check() != Some(true) {
+            self.close_card("unverified-source");
             return;
         }
-        let Some((index, word)) = card_target(&self.layout, &self.suggestions, token) else { return };
+        let Some((index, measured_word)) = card_target(&self.layout, &self.suggestions, token) else {
+            self.close_card("missing-anchor");
+            return;
+        };
+        let word = self.hover_word.unwrap_or(measured_word);
         let suggestion = self.suggestions[index].clone();
         for effect in self.cards.opened(token) {
             let _ = effect;
@@ -2111,7 +2166,14 @@ impl Reader {
         );
         let highlight = group.and_then(|group| self.sentence_overlay(group));
         if let Some(app) = self.app() {
-            let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
+            let screens = geometry::screens();
+            let screen = screens.iter().copied().find(|screen| {
+                let x = word.x + word.width / 2.0;
+                let y = word.y + word.height / 2.0;
+                x >= screen.x && x < screen.x + screen.width
+                    && y >= screen.y && y < screen.y + screen.height
+            }).or_else(|| screens.first().copied())
+                .unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
             self.run_on_main(move || {
                 windows::show_card(&app, &view, (word.x, word.y, word.width, word.height), (screen.x, screen.y, screen.width, screen.height));
             });
@@ -2169,6 +2231,9 @@ impl Reader {
     /// Hides the hover card with a cause-specific static code. The native
     /// helper logs the actual hide once, so this path logs nothing itself.
     fn close_card(&mut self, reason: &'static str) {
+        self.hover = Hover::default();
+        self.hover_word = None;
+        self.hover_exit_point = None;
         #[cfg(test)]
         { self.last_card_hide = Some(reason); }
         for effect in self.cards.closed() {
@@ -2425,10 +2490,6 @@ impl Reader {
             self.close_card_state(CompactHideReason::SourceEdited);
         } else if self.own_front_now() {
             return;
-        } else {
-            // Hover card still follows the caret; the compact stays.
-            let fx = self.hover.caret_moved();
-            self.apply_hover_with_reason(&fx, "source-selection");
         }
         if !self.lines.wants_scroll() {
             return;
@@ -2512,7 +2573,7 @@ impl Reader {
         let effects = if self.hover.open_token().is_some() || self.cards.open_token().is_some() {
             vec![HoverEffect::CloseCard]
         } else {
-            Vec::new()
+            self.hover.escaped()
         };
         self.apply_hover_with_reason(&effects, reason.as_str());
         let _ = self.cards.text_changed();
@@ -2551,17 +2612,24 @@ impl Reader {
     }
 
     fn card_intent(&mut self, intent: CardIntent) {
-        let now = Instant::now();
         match intent {
-            CardIntent::HoverEnter => {
-                { let fx = self.hover.pointer_entered_card(); self.apply_hover(&fx); }
-            }
-            CardIntent::HoverLeave => {
-                { let fx = self.hover.pointer_left_card(now); self.apply_hover(&fx); }
+            CardIntent::HoverEnter | CardIntent::HoverLeave => {
+                if self.hover.open_token().is_some() {
+                    // Global motion skips our webview. Its boundary events ask
+                    // for a fresh native sample so delayed DOM events cannot
+                    // override the actual pointer position.
+                    let sender = self.sender.clone();
+                    self.run_on_main(move || {
+                        let (x, y) = events::mouse_position();
+                        let y = geometry::main_screen_height() - y;
+                        let _ = sender.send(Event::CardPointerMoved { x, y });
+                    });
+                }
             }
             CardIntent::Escape => {
-                { let fx = self.hover.escaped(); self.apply_hover_with_reason(&fx, "escape"); }
-                self.close_card("escape");
+                if self.hover.due_at().is_some() || self.hover.open_token().is_some() || self.cards.open_token().is_some() {
+                    self.close_card("escape");
+                }
                 // Explicit Escape in the compact closes it too.
                 self.close_compact(CompactHideReason::Escape);
             }
@@ -2709,7 +2777,6 @@ impl Reader {
             }
             log::info!("[gloss] as-you-type: card dismissed {} fixes in group {index}", dismissed.len());
         }
-        { let fx = self.hover.escaped(); self.apply_hover(&fx); }
         self.refresh_after_edit();
         did
     }
@@ -4497,8 +4564,8 @@ mod tests {
     fn card_target_resolves_a_fix_index_to_its_word_rect() {
         let layout = underlines::Layout {
             lines: vec![
-                crate::auto_check::underlines::Line { fix: 0, tone: Tone::Error, rect: Rect { x: 10.0, y: 20.0, width: 30.0, height: 2.0 } },
-                crate::auto_check::underlines::Line { fix: 1, tone: Tone::Style, rect: Rect { x: 50.0, y: 20.0, width: 30.0, height: 2.0 } },
+                crate::auto_check::underlines::Line { fix: 0, tone: Tone::Error, rect: Rect { x: 10.0, y: 20.0, width: 30.0, height: 2.0 }, word: Rect { x: 10.0, y: 4.0, width: 30.0, height: 18.0 } },
+                crate::auto_check::underlines::Line { fix: 1, tone: Tone::Style, rect: Rect { x: 50.0, y: 20.0, width: 30.0, height: 2.0 }, word: Rect { x: 50.0, y: 4.0, width: 30.0, height: 18.0 } },
             ],
             bounds: None,
             rejected: 0,
@@ -5023,6 +5090,12 @@ mod reader_key_window_tests {
         secure: AtomicBool,
         permission: AtomicBool,
         names: Mutex<HashMap<i32, String>>,
+        /// Opt-in fake field store for the Accept/Dismiss regressions: until
+        /// a test seeds text the stub refuses every selection read and
+        /// write, exactly as before.
+        fake_text: Mutex<Option<String>>,
+        fake_selection: Mutex<Option<(usize, usize)>>,
+        fake_writes: Mutex<Vec<String>>,
     }
 
     impl StubPlatform {
@@ -5037,7 +5110,23 @@ mod reader_key_window_tests {
                     (100, "Dia".to_owned()),
                     (300, "Other".to_owned()),
                 ])),
+                fake_text: Mutex::new(None),
+                fake_selection: Mutex::new(None),
+                fake_writes: Mutex::new(Vec::new()),
             }
+        }
+
+        /// Seeds the fake field store for one test. Until this is called the
+        /// stub refuses every selection read and write, as before.
+        fn seed_fake_text(&self, text: &str) {
+            *self.fake_text.lock().unwrap() = Some(text.to_owned());
+            *self.fake_selection.lock().unwrap() = None;
+            self.fake_writes.lock().unwrap().clear();
+        }
+
+        /// Every verified mock write since the seed, in order.
+        fn fake_writes(&self) -> Vec<String> {
+            self.fake_writes.lock().unwrap().clone()
         }
     }
 
@@ -5084,6 +5173,48 @@ mod reader_key_window_tests {
         }
         fn open_privacy_settings(&self, _: PrivacyPane) -> bool {
             panic!("must not open settings")
+        }
+        /// Opt-in fake selection write: only a seeded stub selects, so no
+        /// other fixture observes a new behaviour.
+        fn select_field_range(&self, _field: &TextField, start: usize, length: usize) -> bool {
+            if self.fake_text.lock().unwrap().is_none() {
+                return false;
+            }
+            *self.fake_selection.lock().unwrap() = Some((start, length));
+            true
+        }
+        /// Opt-in fake write: splices the seeded text at the current fake
+        /// selection (UTF-16 units) and records the verified mock write.
+        fn replace_field_selection(&self, _field: &TextField, text: &str) -> bool {
+            let current = self.fake_text.lock().unwrap().clone();
+            let Some(current) = current else {
+                return false;
+            };
+            let Some((start, length)) = *self.fake_selection.lock().unwrap() else {
+                return false;
+            };
+            let mut units: Vec<u16> = current.encode_utf16().collect();
+            if start > units.len() || start + length > units.len() {
+                return false;
+            }
+            units.splice(start..start + length, text.encode_utf16());
+            let next = String::from_utf16_lossy(&units);
+            *self.fake_text.lock().unwrap() = Some(next.clone());
+            *self.fake_selection.lock().unwrap() = Some((start, text.encode_utf16().count()));
+            self.fake_writes.lock().unwrap().push(next);
+            true
+        }
+        /// Opt-in fake re-read: only a seeded stub reports text, otherwise
+        /// the previous answer (nothing readable) is kept.
+        fn reread_text_field(&self, field: &TextField) -> Option<(String, Option<(usize, usize)>)> {
+            let text = self.fake_text.lock().unwrap().clone();
+            match text {
+                Some(text) => {
+                    let selection = *self.fake_selection.lock().unwrap();
+                    Some((text, selection))
+                }
+                None => self.read_text_field(field).map(|read| (read.value, read.selection)),
+            }
         }
     }
 
@@ -5156,6 +5287,8 @@ mod reader_key_window_tests {
                 source_window: None,
                 source_watch_at: None,
                 hover: Hover::default(),
+                hover_word: None,
+                hover_exit_point: None,
                 cards: CardView::default(),
                 layout: Layout::default(),
                 suggestions: Vec::new(),
@@ -5177,6 +5310,7 @@ mod reader_key_window_tests {
                 test_source_window_valid: Some(true),
                 test_suggestion_window: None,
                 test_measurement: None,
+                test_card_frame: None,
             };
             let field = TextField {
                 value: "She go to school.".into(),
@@ -5264,6 +5398,175 @@ mod reader_key_window_tests {
             *lock(&LEVELS) = LevelStore::default();
             let _ = std::fs::remove_dir_all(&self._dir);
         }
+    }
+
+    fn open_replayed_hover(fix: &mut Fixture, start: Instant) -> Rect {
+        let word = Rect { x: 120.0, y: 200.0, width: 36.0, height: 18.0 };
+        let screen = Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 };
+        fix.reader.cards = CardView::default();
+        fix.reader.layout = underlines::layout(
+            &[Fix::new(4, 6).unwrap()],
+            16,
+            Some(screen),
+            |_| vec![word],
+        );
+        fix.reader.test_sentence_frame = Some(screen);
+        fix.reader.test_card_frame = Some(super::super::place::card_frame_on_side(
+            word,
+            (320.0, 146.0),
+            super::super::place::CardSide::Below,
+            screen,
+        ));
+        fix.reader.pointer_moved_at(136.0, 208.0, start);
+        fix.reader.poll_hover(start + Duration::from_millis(299));
+        assert_eq!(fix.reader.cards.open_token(), None);
+        fix.reader.poll_hover(start + Duration::from_millis(300));
+        assert_eq!(fix.reader.cards.open_token(), Some(0));
+        word
+    }
+
+    #[test]
+    fn hover_replay_keeps_one_card_on_slow_diagonal_crossing_and_closes_after_exit() {
+        let mut fix = Fixture::session(false);
+        let start = Instant::now();
+        open_replayed_hover(&mut fix, start);
+        // From the word to the right side of the card, pausing in the gap
+        // longer than the close deadline and then moving over its controls.
+        for (ms, x, y) in [(340, 150.0, 220.0), (550, 220.0, 222.0), (620, 285.0, 240.0), (880, 340.0, 312.0)] {
+            let now = start + Duration::from_millis(ms);
+            fix.reader.pointer_moved_at(x, y, now);
+            fix.reader.poll_hover(now);
+            assert_eq!(fix.reader.cards.open_token(), Some(0), "card at {ms} ms");
+        }
+        assert_eq!(fix.reader.overlay_log, ["show"], "pointer travel draws one highlight");
+        let outside = start + Duration::from_millis(910);
+        fix.reader.pointer_moved_at(490.0, 318.0, outside);
+        fix.reader.poll_hover(outside + Duration::from_millis(199));
+        assert_eq!(fix.reader.cards.open_token(), Some(0));
+        fix.reader.poll_hover(outside + Duration::from_millis(200));
+        assert_eq!(fix.reader.cards.open_token(), None);
+        assert_eq!(fix.reader.last_card_hide, Some("hover-exit"));
+    }
+
+    #[test]
+    fn hover_replay_keeps_card_for_selection_and_closes_on_escape_or_edit() {
+        let mut fix = Fixture::session(false);
+        let start = Instant::now();
+        open_replayed_hover(&mut fix, start);
+        fix.reader.handle(Event::CardPointerMoved { x: 310.0, y: 255.0 });
+        fix.reader.notice_selection(100, start + Duration::from_millis(400));
+        assert_eq!(fix.reader.cards.open_token(), Some(0), "a selection notice is not an edit");
+        fix.reader.handle(Event::CardIntent(CardIntent::Escape));
+        assert_eq!(fix.reader.last_card_hide, Some("escape"));
+        fix.reader.handle(Event::CardPointerMoved { x: 136.0, y: 208.0 });
+        assert!(fix.reader.hover.due_at().is_none(), "a late webview sample cannot rearm the card");
+
+        open_replayed_hover(&mut fix, start + Duration::from_secs(1));
+        let mut edited = fix.reader.field.clone().unwrap();
+        edited.value.push('!');
+        fix.reader.handle(Event::CardPointerMoved { x: 310.0, y: 255.0 });
+        fix.reader.take_field(edited, "Dia");
+        assert_eq!(fix.reader.last_card_hide, Some("source-edited"));
+        assert!(fix.reader.cards.open_token().is_none());
+        assert!(fix.reader.hover.due_at().is_none());
+    }
+
+    /// Opens the first of two corrections by replaying the pointer path.
+    fn two_sentence_session() -> Fixture {
+        const TEXT: &str = "She go to school. I seen it.";
+        let mut fix = Fixture::session(false);
+        fix.reader.field.as_mut().expect("the session has a field").value = TEXT.to_owned();
+        fix.reader.suggestions = vec![
+            Suggestion {
+                id: "go-local".into(),
+                source: "local".into(),
+                category: SuggestionCategory::Error,
+                start: 4,
+                end: 6,
+                original: "go".into(),
+                replacement: "went".into(),
+                reason: "Past simple.".into(),
+                meaning_change: false,
+                meaning: None,
+                ipa: None,
+            },
+            Suggestion {
+                id: "seen-local".into(),
+                source: "local".into(),
+                category: SuggestionCategory::Error,
+                start: 20,
+                end: 24,
+                original: "seen".into(),
+                replacement: "saw".into(),
+                reason: "Past simple.".into(),
+                meaning_change: false,
+                meaning: None,
+                ipa: None,
+            },
+        ];
+        fix.stub.seed_fake_text(TEXT);
+        fix.checked_watcher();
+        let start = Instant::now();
+        open_replayed_hover(&mut fix, start);
+        fix.reader.pointer_moved_at(250.0, 236.0, start + Duration::from_millis(540));
+        fix.reader.poll_hover(start + Duration::from_millis(760));
+        assert_eq!(fix.reader.cards.open_token(), Some(0));
+        fix
+    }
+
+    /// Accept on the hover card routes through `Event::CardIntent`, writes only
+    /// the mock field, clears the accepted sentence and leaves the other
+    /// sentence's semantic red underline and the badge count intact.
+    #[test]
+    fn hover_card_accept_writes_mock_text_and_keeps_remaining_red_underline() {
+        let mut fix = two_sentence_session();
+        fix.reader.handle(Event::CardIntent(CardIntent::Accept {
+            token: 0,
+            replacement: Some("went".into()),
+        }));
+        assert_eq!(
+            fix.stub.fake_writes(),
+            vec!["She went to school. I seen it.".to_owned()],
+            "only one verified mock write happens for the accepted sentence"
+        );
+        assert_eq!(
+            fix.reader.field.as_ref().expect("the session has a field").value,
+            "She went to school. I seen it."
+        );
+        assert_eq!(fix.reader.marks.len(), 1, "the accepted sentence loses its underline");
+        assert_eq!(
+            (fix.reader.marks[0].start, fix.reader.marks[0].end),
+            (22, 26),
+            "the other sentence's underline moves with the accepted edit"
+        );
+        assert_eq!(fix.reader.marks[0].tone, Tone::Error, "an error keeps its semantic red");
+        assert_eq!(fix.reader.test_badge_fixes, Some(1), "the badge counts the remaining sentence");
+        assert_eq!(fix.reader.cards.open_token(), None, "the card closed cleanly");
+        assert_eq!(fix.reader.last_card_hide, Some("accept-dismiss-applied"), "the applied reason is recorded");
+    }
+
+    /// Dismiss on the hover card routes through `Event::CardIntent`, never
+    /// writes the field, still clears the dismissed sentence and leaves the
+    /// other sentence's semantic red underline and the badge count intact.
+    #[test]
+    fn hover_card_dismiss_keeps_text_and_remaining_red_underline() {
+        let mut fix = two_sentence_session();
+        fix.reader.handle(Event::CardIntent(CardIntent::Dismiss { token: 0 }));
+        assert!(fix.stub.fake_writes().is_empty(), "a dismiss never writes the field");
+        assert_eq!(
+            fix.reader.field.as_ref().expect("the session has a field").value,
+            "She go to school. I seen it."
+        );
+        assert_eq!(fix.reader.marks.len(), 1, "the dismissed sentence loses its underline");
+        assert_eq!(
+            (fix.reader.marks[0].start, fix.reader.marks[0].end),
+            (20, 24),
+            "the other sentence's underline stays"
+        );
+        assert_eq!(fix.reader.marks[0].tone, Tone::Error, "an error keeps its semantic red");
+        assert_eq!(fix.reader.test_badge_fixes, Some(1), "the badge counts the remaining sentence");
+        assert_eq!(fix.reader.cards.open_token(), None, "the card closed cleanly");
+        assert_eq!(fix.reader.last_card_hide, Some("accept-dismiss-applied"), "the applied reason is recorded");
     }
 
     #[test]

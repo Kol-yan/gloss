@@ -181,10 +181,16 @@ fn subscribe_distributed(
 /// Coordinates are AppKit screen points (origin bottom-left of the main screen).
 pub fn subscribe_mouse(on_move: impl Fn(f64, f64) + 'static) -> Option<Retained<AnyObject>> {
     let moved = RcBlock::new(move |_event: NonNull<NSEvent>| {
-        let point = NSEvent::mouseLocation();
-        on_move(point.x, point.y);
+        let (x, y) = mouse_position();
+        on_move(x, y);
     });
     NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::MouseMoved, &moved)
+}
+
+/// Current pointer in AppKit screen points. Sample on the main thread.
+pub fn mouse_position() -> (f64, f64) {
+    let point = NSEvent::mouseLocation();
+    (point.x, point.y)
 }
 
 /// Position-only press signals (mouse down and key down): coordinates only,

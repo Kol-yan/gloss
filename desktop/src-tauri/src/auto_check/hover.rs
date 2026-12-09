@@ -3,17 +3,17 @@
 //! Hovering an underlined word for a short delay opens the shared card in
 //! its own window under the word. The card stays while the pointer moves
 //! into it and closes when the pointer leaves both the word and the card,
-//! or immediately on Esc, caret moves, typing and app switches. This module
-//! is pure data over `Instant` (the Watcher pattern in `super`): the macOS
-//! side feeds it pointer and caret events and performs the side effects.
+//! or immediately on Esc, text changes and app switches. The macOS reader
+//! feeds it pointer positions and performs the side effects.
 
 use std::time::{Duration, Instant};
+
+use super::underlines::Rect;
 
 /// How long the pointer must rest on an underlined word before the card
 /// opens. Mirrors the extension's hover intent delay.
 pub const OPEN_DELAY: Duration = Duration::from_millis(300);
-/// How long the pointer may be outside both the word and the card before
-/// the card closes. Covers the word-to-card travel.
+/// How long a pointer outside the word, card and their gap can return.
 pub const CLOSE_GRACE: Duration = Duration::from_millis(200);
 
 /// What the macOS side should do. Timers are armed by returning a delay;
@@ -36,7 +36,7 @@ pub enum Effect {
 enum Phase {
     Idle,
     Waiting { token: u64, open_at: Instant },
-    Open { token: u64, in_card: bool },
+    Open { token: u64 },
     Closing { token: u64, close_at: Instant },
 }
 
@@ -65,70 +65,29 @@ impl Hover {
                 self.phase = Phase::Waiting { token, open_at: now + OPEN_DELAY };
                 vec![Effect::StartOpenTimer(OPEN_DELAY)]
             }
-            (Some(token), Phase::Open { token: current, .. }) if token == current => {
-                // Back on the word while open: never schedule a close.
-                if let Phase::Open { in_card, .. } = &mut self.phase {
-                    *in_card = false;
-                }
-                vec![Effect::CancelTimer]
+            (Some(token), Phase::Open { token: current }) if token == current => Vec::new(),
+            (Some(token), Phase::Closing { token: current, .. }) if token == current => {
+                self.pointer_entered_card()
             }
-            (Some(token), Phase::Open { .. }) => {
-                // Moved to another word while a card is open: swap now.
-                self.phase = Phase::Open { token, in_card: false };
-                vec![Effect::CancelTimer, Effect::OpenCard(token)]
+            (_, Phase::Open { token }) => {
+                self.phase = Phase::Closing { token, close_at: now + CLOSE_GRACE };
+                vec![Effect::StartCloseTimer(CLOSE_GRACE)]
             }
-            (Some(token), Phase::Closing { .. }) if self.closing_token() == Some(token) => {
-                // Back on the word inside the grace period: keep the card.
-                self.phase = Phase::Open { token, in_card: false };
-                vec![Effect::CancelTimer]
-            }
-            (Some(token), Phase::Closing { .. }) => {
-                self.phase = Phase::Open { token, in_card: false };
-                vec![Effect::CancelTimer, Effect::OpenCard(token)]
-            }
-            (None, Phase::Idle) => Vec::new(),
             (None, Phase::Waiting { .. }) => {
                 self.phase = Phase::Idle;
                 vec![Effect::CancelTimer]
             }
-            (None, Phase::Open { token, in_card: true }) => {
-                // Left the card while the card still shows: grace period.
-                let _ = token;
-                self.phase = Phase::Closing { token, close_at: now + CLOSE_GRACE };
-                vec![Effect::StartCloseTimer(CLOSE_GRACE)]
-            }
-            (None, Phase::Open { token, in_card: false }) => {
-                self.phase = Phase::Closing { token, close_at: now + CLOSE_GRACE };
-                vec![Effect::StartCloseTimer(CLOSE_GRACE)]
-            }
-            (None, Phase::Closing { .. }) => Vec::new(),
+            (None, Phase::Idle) | (_, Phase::Closing { .. }) => Vec::new(),
         }
     }
 
-    /// The pointer entered the card window.
+    /// A pointer sample is inside the current card or the gap leading to it.
     pub fn pointer_entered_card(&mut self) -> Vec<Effect> {
-        match self.phase {
-            Phase::Open { token, .. } => {
-                self.phase = Phase::Open { token, in_card: true };
-                vec![Effect::CancelTimer]
-            }
-            Phase::Closing { token, .. } => {
-                // Caught the pointer inside the grace period.
-                self.phase = Phase::Open { token, in_card: true };
-                vec![Effect::CancelTimer]
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    /// The pointer left the card window.
-    pub fn pointer_left_card(&mut self, now: Instant) -> Vec<Effect> {
-        match self.phase {
-            Phase::Open { token, in_card: true } => {
-                self.phase = Phase::Closing { token, close_at: now + CLOSE_GRACE };
-                vec![Effect::StartCloseTimer(CLOSE_GRACE)]
-            }
-            _ => Vec::new(),
+        if let Phase::Closing { token, .. } = self.phase {
+            self.phase = Phase::Open { token };
+            vec![Effect::CancelTimer]
+        } else {
+            Vec::new()
         }
     }
 
@@ -141,17 +100,12 @@ impl Hover {
         }
     }
 
-    /// True once the armed timer has passed.
-    pub fn due(&self, now: Instant) -> bool {
-        self.due_at().is_some_and(|due| now >= due)
-    }
-
     /// Fire the armed timer: opens the card after the open delay, closes it
     /// after the grace period. Returns `None` when nothing is due.
     pub fn poll(&mut self, now: Instant) -> Option<Effect> {
         match self.phase {
             Phase::Waiting { token, open_at } if now >= open_at => {
-                self.phase = Phase::Open { token, in_card: false };
+                self.phase = Phase::Open { token };
                 Some(Effect::OpenCard(token))
             }
             Phase::Closing { close_at, .. } if now >= close_at => {
@@ -170,13 +124,6 @@ impl Hover {
         }
     }
 
-    fn closing_token(&self) -> Option<u64> {
-        match self.phase {
-            Phase::Closing { token, .. } => Some(token),
-            _ => None,
-        }
-    }
-
     fn close_now(&mut self) -> Vec<Effect> {
         match self.phase {
             Phase::Idle => Vec::new(),
@@ -185,12 +132,6 @@ impl Hover {
                 vec![Effect::CancelTimer, Effect::CloseCard]
             }
         }
-    }
-
-    /// The caret moved: underlines moved with the text, the card would point
-    /// at the wrong place.
-    pub fn caret_moved(&mut self) -> Vec<Effect> {
-        self.close_now()
     }
 
     /// The learner typed: the text (and the fixes) changed.
@@ -209,6 +150,29 @@ impl Hover {
     }
 }
 
+/// The open card owns its frame and the short path between its near edge
+/// and the underline. The path widens toward the card so a diagonal move
+/// reaches its controls even when the screen edge forced it sideways.
+pub fn over_card_or_gap(word: Rect, card: Rect, x: f64, y: f64) -> bool {
+    if x >= card.x && x <= card.x + card.width && y >= card.y && y <= card.y + card.height {
+        return true;
+    }
+    let (near_word, near_card) = if card.y > word.y + word.height {
+        (word.y + word.height, card.y)
+    } else if card.y + card.height < word.y {
+        (word.y, card.y + card.height)
+    } else {
+        return false;
+    };
+    let along = (y - near_word) / (near_card - near_word);
+    if !(0.0..=1.0).contains(&along) {
+        return false;
+    }
+    let left = word.x + (card.x - word.x) * along;
+    let right = word.x + word.width + (card.x + card.width - word.x - word.width) * along;
+    x >= left && x <= right
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,8 +187,7 @@ mod tests {
         let start = t0();
         assert_eq!(hover.pointer_moved(Some(7), start), vec![Effect::StartOpenTimer(OPEN_DELAY)]);
         assert_eq!(hover.due_at(), Some(start + OPEN_DELAY));
-        assert!(!hover.due(start + Duration::from_millis(299)));
-        assert!(hover.due(start + OPEN_DELAY));
+        assert_eq!(hover.poll(start + Duration::from_millis(299)), None);
         assert_eq!(hover.poll(start + OPEN_DELAY), Some(Effect::OpenCard(7)));
         assert_eq!(hover.open_token(), Some(7));
         assert_eq!(hover.due_at(), None);
@@ -281,7 +244,7 @@ mod tests {
         hover.pointer_entered_card();
         let left = opened + Duration::from_millis(50);
         assert_eq!(
-            hover.pointer_left_card(left),
+            hover.pointer_moved(None, left),
             vec![Effect::StartCloseTimer(CLOSE_GRACE)]
         );
         assert_eq!(hover.poll(left + Duration::from_millis(199)), None);
@@ -305,10 +268,9 @@ mod tests {
     }
 
     #[test]
-    fn escape_caret_typing_and_app_switch_close_at_once() {
+    fn escape_typing_and_app_switch_close_at_once() {
         for close in [
             Hover::escaped as fn(&mut Hover) -> Vec<Effect>,
-            Hover::caret_moved,
             Hover::typed,
             Hover::app_deactivated,
         ] {
@@ -336,23 +298,24 @@ mod tests {
         let mut hover = Hover::default();
         assert!(hover.escaped().is_empty());
         assert!(hover.typed().is_empty());
-        assert!(hover.caret_moved().is_empty());
         assert!(hover.app_deactivated().is_empty());
         assert!(hover.pointer_entered_card().is_empty());
         let start = t0();
-        assert!(hover.pointer_left_card(start).is_empty());
+        assert!(hover.pointer_moved(None, start).is_empty());
     }
 
     #[test]
-    fn moving_to_another_word_while_open_swaps_the_card() {
+    fn crossing_another_underline_does_not_replace_the_open_card() {
         let mut hover = Hover::default();
         let start = t0();
-        hover.pointer_moved(Some(1), start);
-        hover.poll(start + OPEN_DELAY);
-        assert_eq!(
-            hover.pointer_moved(Some(2), start + OPEN_DELAY),
-            vec![Effect::CancelTimer, Effect::OpenCard(2)]
-        );
-        assert_eq!(hover.open_token(), Some(2));
+        hover.pointer_moved(Some(7), start);
+        let open = start + OPEN_DELAY;
+        assert_eq!(hover.poll(open), Some(Effect::OpenCard(7)));
+        hover.pointer_moved(None, open + Duration::from_millis(12));
+        let crossing = hover.pointer_moved(Some(8), open + Duration::from_millis(29));
+        assert!(!crossing.iter().any(|effect| matches!(effect, Effect::OpenCard(_))));
+        hover.pointer_entered_card();
+        assert_eq!(hover.open_token(), Some(7));
+        assert_eq!(hover.poll(open + CLOSE_GRACE + Duration::from_millis(30)), None);
     }
 }
