@@ -101,6 +101,15 @@ const dragView: DragView = {
   },
 };
 
+// Local to this window: a press must move this far before it is a drag, so a
+// small wobble of the hand stays a click (the browser extension keeps the
+// shared threshold). A deliberate drag moves much further than this.
+const MAC_DRAG_THRESHOLD = 8;
+
+function openSuggestions(): void {
+  void invoke("badge_click").catch(() => undefined);
+}
+
 const drag = new BadgeDrag(
   {
     begin: () => invoke<DragLayout | null>("badge_drag_begin"),
@@ -110,6 +119,12 @@ const drag = new BadgeDrag(
   },
   dragView,
   (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  MAC_DRAG_THRESHOLD,
+  // A click that came while the badge glided back opens once it has landed,
+  // unless the badge became unreadable meanwhile.
+  () => {
+    if (!unavailable) openSuggestions();
+  },
 );
 
 function screenPoint(event: PointerEvent): Point {
@@ -140,13 +155,16 @@ function render(count?: number) {
 // shown on hover. Clicking it opens nothing.
 function renderUnavailable() {
   unavailable = true;
+  // A click that waited for a glide must not open once the badge is readable again.
+  drag.dropQueuedClick();
   renderMacBadge(badge, { unavailable: true }, tip);
 }
 
-badge.addEventListener("click", () => {
-  if (!drag.takeClick()) return;
+// A keyboard activation (Enter or Space on the focused button) has detail 0.
+badge.addEventListener("click", (event) => {
+  if (!drag.takeClick(event?.detail === 0)) return;
   if (unavailable) return;
-  void invoke("badge_click").catch(() => undefined);
+  openSuggestions();
 });
 
 void listen<number>("badge", (count) => render(count));

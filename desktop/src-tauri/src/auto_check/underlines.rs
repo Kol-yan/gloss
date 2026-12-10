@@ -78,6 +78,8 @@ pub struct Line {
     pub fix: usize,
     pub tone: Tone,
     pub rect: Rect,
+    /// The visible word bounds measured with this underline.
+    pub word: Rect,
 }
 
 /// The lines to draw, and their bounding box.
@@ -180,17 +182,18 @@ pub fn layout(
                 }
                 continue;
             };
+            let word = intersect(Rect { width, ..rect }, visible).unwrap_or(clipped);
             let key = (clipped.x.to_bits(), clipped.y.to_bits(), clipped.width.to_bits(), clipped.height.to_bits());
             if let Some(&at) = seen.get(&key) {
                 // Same word underlined twice (local plus model): one layer.
                 // An error wins over a style tone on the same geometry.
                 if fix.tone == Tone::Error && lines[at].tone != Tone::Error {
-                    lines[at] = Line { fix: index, tone: fix.tone, rect: clipped };
+                    lines[at] = Line { fix: index, tone: fix.tone, rect: clipped, word };
                 }
                 continue;
             }
             seen.insert(key, lines.len());
-            lines.push(Line { fix: index, tone: fix.tone, rect: clipped });
+            lines.push(Line { fix: index, tone: fix.tone, rect: clipped, word });
         }
     }
     let bounds = bounding_box(&lines);
@@ -242,16 +245,16 @@ fn bounding_box(lines: &[Line]) -> Option<Rect> {
     Some(Rect { x: left, y: top, width: right - left, height: bottom - top })
 }
 
-/// The fix under a point `(x, y)` on screen, with a few points of slack.
-pub fn hit_test(layout: &Layout, x: f64, y: f64) -> Option<usize> {
-    layout.lines.iter().find_map(|line| {
-        let rect = line.rect;
-        let inside = x >= rect.x - HIT_SLOP
-            && x <= rect.x + rect.width + HIT_SLOP
-            && y >= rect.y - HIT_SLOP
-            && y <= rect.y + rect.height + HIT_SLOP;
-        inside.then_some(line.fix)
-    })
+/// The underlined word under a point on screen.
+pub fn hit_test(layout: &Layout, x: f64, y: f64) -> Option<&Line> {
+    layout.lines.iter().find(|line| word_contains(line.word, x, y))
+}
+
+pub fn word_contains(word: Rect, x: f64, y: f64) -> bool {
+    x >= word.x - HIT_SLOP
+        && x <= word.x + word.width + HIT_SLOP
+        && y >= word.y - HIT_SLOP
+        && y <= word.y + word.height + HIT_SLOP
 }
 
 #[cfg(test)]
@@ -406,8 +409,8 @@ mod tests {
             index.set(index.get() + 1);
             vec![Rect { x, y: 200.0, width, height: 20.0 }]
         });
-        assert_eq!(hit_test(&layout, 110.0, 219.0), Some(0));
-        assert_eq!(hit_test(&layout, 220.0, 219.0), Some(1));
+        assert_eq!(hit_test(&layout, 110.0, 208.0).map(|line| line.fix), Some(0));
+        assert_eq!(hit_test(&layout, 220.0, 219.0).map(|line| line.fix), Some(1));
         assert_eq!(hit_test(&layout, 180.0, 219.0), None, "between the two words");
         assert_eq!(hit_test(&layout, 110.0, 260.0), None, "far below");
     }

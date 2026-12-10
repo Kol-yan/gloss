@@ -706,12 +706,31 @@ pub fn show_card(app: &AppHandle, view_json: &str, word: (f64, f64, f64, f64), s
     let Some(window) = app.get_webview_window(CARD) else { return };
     let word = crate::auto_check::underlines::Rect { x: word.0, y: word.1, width: word.2, height: word.3 };
     let screen = crate::auto_check::underlines::Rect { x: screen.0, y: screen.1, width: screen.2, height: screen.3 };
-    *crate::state::lock(&CARD_ANCHOR) = Some((word, screen));
-    let frame = crate::auto_check::place::card_frame(word, (CARD_WIDTH, CARD_MIN_HEIGHT), screen);
-    let _ = window.set_size(LogicalSize::new(CARD_WIDTH, CARD_MIN_HEIGHT));
-    place_window_at_logical(&window, frame.x, frame.y);
+    // A refresh of the same word on the same screen while the card is up only
+    // renews its content: the card keeps its size, side and place.
+    let current = *crate::state::lock(&CARD_PLACEMENT);
+    let live = current.filter(|placed| {
+        window.is_visible().unwrap_or(false)
+            && crate::auto_check::place::same_anchor(placed.word, placed.screen, word, screen)
+    });
+    if live.is_some() {
+        let _ = app.emit_to(CARD, "card-view", view_json.to_owned());
+        return;
+    }
+    // A new anchor, or a card that is not up, takes its side once, from the
+    // screen and the card's largest height; later fits keep that side.
+    let side = crate::auto_check::place::card_side(word, CARD_MAX_HEIGHT, screen);
+    let frame = crate::auto_check::place::card_frame_on_side(word, (CARD_WIDTH, CARD_MIN_HEIGHT), side, screen);
+    let Some(frame) = set_card_frame(&window, frame) else { return };
+    *crate::state::lock(&CARD_PLACEMENT) = Some(CardPlacement { word, screen, side, frame });
     let _ = app.emit_to(CARD, "card-view", view_json.to_owned());
     show_floating_without_activation(app, CARD);
+    #[cfg(target_os = "macos")]
+    CARD_ESCAPE_WATCH.with(|watch| {
+        watch.borrow_mut().get_or_insert_with(|| {
+            crate::platform::events::watch_escape(crate::auto_check::runtime::card_escape)
+        });
+    });
 }
 
 /// Where the round badge is on screen (Accessibility points, top-left
@@ -729,14 +748,67 @@ pub fn badge_dot_at(left: f64, top: f64) -> (f64, f64, f64, f64) {
     (left + (BADGE_SIZE.0 - BADGE_DOT) / 2.0, top + (BADGE_SIZE.1 - BADGE_DOT) / 2.0, BADGE_DOT, BADGE_DOT)
 }
 
-/// Where the card and the compact window were last anchored, so a window
-/// that grows to fit its content is placed again by the same rule (the card
-/// stays under, or above, its word; the compact window keeps off the caret
-/// line).
-static CARD_ANCHOR: std::sync::Mutex<Option<(Rect, Rect)>> = std::sync::Mutex::new(None);
+/// Where the compact window was last anchored, so a window that grows to fit
+/// its content is placed again by the same rule (the compact window keeps off
+/// the caret line).
 static COMPACT_ANCHOR: std::sync::Mutex<Option<(Rect, Rect, Rect)>> = std::sync::Mutex::new(None);
 
+/// The hover card's placement while it is up: its anchor word and screen,
+/// the side it was shown on and the frame it was last given. Set by show and
+/// fit, cleared by hide.
+#[derive(Debug, Clone, Copy)]
+struct CardPlacement {
+    word: Rect,
+    screen: Rect,
+    side: crate::auto_check::place::CardSide,
+    frame: Rect,
+}
+
+static CARD_PLACEMENT: std::sync::Mutex<Option<CardPlacement>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    // The non-activating card does not take the editor's keyboard focus.
+    static CARD_ESCAPE_WATCH: std::cell::RefCell<Option<crate::platform::events::EscapeWatch>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 type Rect = crate::auto_check::underlines::Rect;
+
+/// Snapshot of the native frame for this underline, in Accessibility points.
+pub fn card_pointer_frame(word: Rect) -> Option<Rect> {
+    let placed = (*crate::state::lock(&CARD_PLACEMENT))?;
+    (placed.word == word).then_some(placed.frame)
+}
+
+#[cfg(target_os = "macos")]
+fn set_card_frame(window: &tauri::WebviewWindow, frame: Rect) -> Option<Rect> {
+    objc2::MainThreadMarker::new()?;
+    let ptr = window.ns_window().ok()?;
+    let height = crate::platform::text_geometry::main_screen_height();
+    let rect = crate::auto_check::underlines::to_appkit(frame, height);
+    let native = objc2_foundation::NSRect::new(
+        objc2_foundation::NSPoint::new(rect.x, rect.y),
+        objc2_foundation::NSSize::new(rect.width, rect.height),
+    );
+    // SAFETY: Tauri owns the live window and this runs on the main thread.
+    let window = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
+    window.setFrame_display(native, true);
+    let actual = window.frame();
+    Some(Rect {
+        x: actual.origin.x,
+        y: height - actual.origin.y - actual.size.height,
+        width: actual.size.width,
+        height: actual.size.height,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_card_frame(window: &tauri::WebviewWindow, frame: Rect) -> Option<Rect> {
+    window.set_size(LogicalSize::new(frame.width, frame.height)).ok()?;
+    place_window_at_logical(window, frame.x, frame.y);
+    Some(frame)
+}
 
 /// The card height for the content height the card page measured.
 pub fn card_height(content: f64) -> f64 {
@@ -748,14 +820,23 @@ pub fn compact_height(content: f64) -> f64 {
     if content.is_finite() { content.ceil().clamp(PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT) } else { PANEL_MIN_HEIGHT }
 }
 
-/// Resizes the card window to its content and places it again under its word.
+/// Resizes the card window to its content, keeping the side it was shown on
+/// and the edge that touches its word. Ignored while no card is placed.
 pub fn fit_card(app: &AppHandle, content: f64) {
+    let owner = app.clone();
+    let _ = app.run_on_main_thread(move || fit_card_on_main(&owner, content));
+}
+
+fn fit_card_on_main(app: &AppHandle, content: f64) {
     let Some(window) = app.get_webview_window(CARD) else { return };
+    let Some(current) = *crate::state::lock(&CARD_PLACEMENT) else { return };
     let height = card_height(content);
-    let _ = window.set_size(LogicalSize::new(CARD_WIDTH, height));
-    if let Some((word, screen)) = *crate::state::lock(&CARD_ANCHOR) {
-        let frame = crate::auto_check::place::card_frame(word, (CARD_WIDTH, height), screen);
-        place_window_at_logical(&window, frame.x, frame.y);
+    let frame = crate::auto_check::place::card_frame_on_side(current.word, (CARD_WIDTH, height), current.side, current.screen);
+    if height == current.frame.height {
+        return;
+    }
+    if let Some(frame) = set_card_frame(&window, frame) {
+        *crate::state::lock(&CARD_PLACEMENT) = Some(CardPlacement { frame, ..current });
     }
 }
 
@@ -802,6 +883,9 @@ pub fn show_compact(
 }
 
 pub fn hide_card(app: &AppHandle, reason: &'static str) {
+    *crate::state::lock(&CARD_PLACEMENT) = None;
+    #[cfg(target_os = "macos")]
+    CARD_ESCAPE_WATCH.with(|watch| drop(watch.borrow_mut().take()));
     if let Some(window) = app.get_webview_window(CARD) {
         log_window_hide(window.is_visible().unwrap_or(false), "card", reason);
         let _ = window.hide();

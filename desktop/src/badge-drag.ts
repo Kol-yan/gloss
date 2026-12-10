@@ -75,12 +75,21 @@ export class BadgeDrag {
   private layout: DragLayout | null = null;
   private pending: { cancel: boolean } | null = null;
   private suppressClick = false;
+  // A click that may wait for the glide back to its anchor: it follows a press
+  // made during the glide, or it is a keyboard activation.
+  private queuedClick = false;
+  private pressedDuringLanding = false;
 
+  /**
+   * @param onQueuedClick runs once after the landing when a fresh click
+   *   arrived during it; a cancel, a reset or a hidden badge drops it.
+   */
   constructor(
     private readonly bridge: DragBridge,
     private readonly view: DragView,
     private readonly wait: (ms: number) => Promise<void>,
     private readonly threshold = BADGE_DRAG_THRESHOLD,
+    private readonly onQueuedClick: () => void = () => undefined,
   ) {}
 
   /** True from the moment a press became a drag until the badge landed. */
@@ -89,11 +98,20 @@ export class BadgeDrag {
   }
 
   press(point: Point): void {
-    if (this.phase !== "idle") return;
+    // A new press always ends the suppression of the previous drag's click,
+    // even when it arrives during the glide back.
+    if (this.phase === "landing") {
+      this.suppressClick = false;
+      this.pressedDuringLanding = true;
+      return;
+    }
+    // A press still marked pressed has lost its release (the badge was hidden
+    // or the pointer left the window): a fresh press starts over from here.
+    if (this.phase !== "idle" && this.phase !== "pressed") return;
+    this.suppressClick = false;
     this.phase = "pressed";
     this.start = point;
     this.last = point;
-    this.suppressClick = false;
   }
 
   move(point: Point): void {
@@ -131,7 +149,17 @@ export class BadgeDrag {
       this.pending = { cancel: true };
     } else if (this.phase === "dragging") {
       void this.drop(true);
+    } else if (this.phase === "landing") {
+      // Escape during the glide drops a click that waited for it.
+      this.dropQueuedClick();
     }
+  }
+
+  /** The badge can no longer be read or was cancelled: a click that waited for
+   * the glide is dropped, and so is a press made during it. */
+  dropQueuedClick(): void {
+    this.queuedClick = false;
+    this.pressedDuringLanding = false;
   }
 
   /** Rust ended the drag on its own (the badge was hidden). */
@@ -140,12 +168,21 @@ export class BadgeDrag {
     this.toIdle();
   }
 
-  /** Whether the click that follows a press opens the suggestions: never
-   * after a drag, and never while one runs. */
-  takeClick(): boolean {
-    const allowed = !this.suppressClick && this.phase === "idle";
-    this.suppressClick = false;
-    return allowed;
+  /** Whether the click that follows a press opens the suggestions: never the
+   * click that ends a drag (a keyboard activation is not that click), and
+   * never while one runs. A click that follows a press during the glide back,
+   * or a keyboard activation, is queued and opens once the badge has landed. */
+  takeClick(keyboard = false): boolean {
+    if (!keyboard && this.suppressClick) {
+      this.suppressClick = false;
+      return false;
+    }
+    if (this.phase === "landing") {
+      if (keyboard || this.pressedDuringLanding) this.queuedClick = true;
+      this.pressedDuringLanding = false;
+      return false;
+    }
+    return this.phase === "idle";
   }
 
   private toIdle(): void {
@@ -154,6 +191,8 @@ export class BadgeDrag {
     this.last = null;
     this.layout = null;
     this.pending = null;
+    this.queuedClick = false;
+    this.pressedDuringLanding = false;
   }
 
   private current(): Frame | null {
@@ -219,6 +258,8 @@ export class BadgeDrag {
     }
     if (this.phase !== "landing") return;
     this.view.close();
+    const queued = this.queuedClick;
     this.toIdle();
+    if (queued) this.onQueuedClick();
   }
 }

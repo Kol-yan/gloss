@@ -149,7 +149,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
     }, undoable ? handlers : { ...handlers, onUndo: undefined });
     const notice = renderProviderPauseNotice(model.providerPauseUntil, (page) => {
       void env.send("open_settings_page", { page });
-    }, model.providerPauseTask);
+    }, model.providerPauseTask, model.providerPauseFallbackConfigured);
     if (notice) env.host.prepend(notice);
     env.fit();
   }

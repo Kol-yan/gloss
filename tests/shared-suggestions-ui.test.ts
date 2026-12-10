@@ -123,19 +123,19 @@ installShim();
 describe("shared suggestions ui", () => {
   it("shows one safe pause notice with a fallback link, then clears it without a deadline", () => {
     let opened = "";
-    const rendered = renderProviderPauseNotice(Date.now() + 60 * 60 * 1000, (page) => { opened = page; });
+    const rendered = renderProviderPauseNotice(Date.now() + 60 * 60 * 1000, (page) => { opened = page; }, undefined, false);
     expect(rendered).not.toBeNull();
     const notice = rendered as unknown as El;
     expect(notice.getAttribute("role")).toBe("status");
     expect(notice.queryAll("button")[0]?.getAttribute("aria-label")).toBe("Set a fallback in Settings, Writing tab, Fallback field");
     expect(notice.textContent).toContain("AI checks paused until");
-    expect(notice.textContent).toContain("Spelling and grammar checks still work.");
+    expect(notice.textContent).toContain("no fallback is set");
     const link = notice.queryAll("button")[0];
     expect(link.textContent).toBe("Set a fallback");
     link.listeners.get("click")?.();
     expect(opened).toBe("models-writing-fallback");
-    expect(renderProviderPauseNotice(undefined, () => undefined)).toBeNull();
-    expect(renderProviderPauseNotice(Date.now() - 1, () => undefined)).toBeNull();
+    expect(renderProviderPauseNotice(undefined, () => undefined, undefined, false)).toBeNull();
+    expect(renderProviderPauseNotice(Date.now() - 1, () => undefined, undefined, false)).toBeNull();
   });
 
   it.each([
@@ -145,7 +145,7 @@ describe("shared suggestions ui", () => {
     ["unknown", "models-writing-fallback", "Set a fallback in Settings, Writing tab, Fallback field"],
   ])("targets the %s Fallback field", (task, expectedPage, expectedLabel) => {
     let opened = "";
-    const notice = renderProviderPauseNotice(Date.now() + 60 * 60 * 1000, (page) => { opened = page; }, task) as unknown as El;
+    const notice = renderProviderPauseNotice(Date.now() + 60 * 60 * 1000, (page) => { opened = page; }, task, false) as unknown as El;
     const link = notice.queryAll("button")[0];
     expect(link?.getAttribute("aria-label")).toBe(expectedLabel);
     link?.listeners.get("click")?.();
@@ -158,12 +158,32 @@ describe("shared suggestions ui", () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     try {
-      const notice = renderProviderPauseNotice(deadline.getTime(), () => undefined) as unknown as El;
+      const notice = renderProviderPauseNotice(deadline.getTime(), () => undefined, undefined, false) as unknown as El;
       const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(deadline);
       expect(notice.textContent).toContain(`until ${date} at`);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("says when no fallback is configured and does not offer setup for an already configured fallback", () => {
+    const future = Date.now() + 60 * 60 * 1000;
+    let opened = "";
+    const notice = renderProviderPauseNotice(future, (page) => { opened = page; }, "writing", false) as unknown as El;
+    expect(notice).not.toBeNull();
+    expect(notice.textContent).toContain("AI checks paused");
+    expect(notice.textContent).toMatch(/no fallback/i);
+    const link = notice.queryAll("button")[0];
+    expect(link?.textContent).toBe("Set a fallback");
+    link?.listeners.get("click")?.();
+    expect(opened).toBe("models-writing-fallback");
+    const withFallback = renderProviderPauseNotice(future, () => undefined, undefined, true) as unknown as El;
+    expect(withFallback).not.toBeNull();
+    expect(withFallback.textContent).not.toMatch(/no fallback/i);
+    expect(withFallback.queryAll("button").map((node) => node.textContent)).not.toContain("Set a fallback");
+    expect(renderProviderPauseNotice(undefined, () => undefined, undefined, false)).toBeNull();
+    expect(renderProviderPauseNotice(Date.now() - 1, () => undefined, undefined, false)).toBeNull();
+    expect(renderProviderPauseNotice(undefined, () => undefined, undefined, true)).toBeNull();
   });
 
   it("renders the card line in card order: struck original, correction control, Dismiss, See more", () => {

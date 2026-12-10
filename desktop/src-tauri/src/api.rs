@@ -388,6 +388,8 @@ struct ApiErrorDetail {
     message: String,
     #[serde(default)]
     retry_at: Option<u64>,
+    #[serde(default)]
+    fallback_configured: Option<bool>,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -398,7 +400,7 @@ pub enum ApiError {
     /// The writing provider is temporarily paused. The deadline is supplied
     /// by the server as a Unix timestamp in milliseconds, never provider text.
     #[error("provider paused")]
-    ProviderPaused { retry_at_ms: u64 },
+    ProviderPaused { retry_at_ms: u64, fallback_configured: Option<bool> },
     #[error("network")]
     Network,
     #[error("bad response")]
@@ -811,7 +813,7 @@ impl Client {
         provider_pause_until_ms: Option<u64>,
     ) -> ApiResult<ProofreadResponse> {
         if let Some(retry_at_ms) = provider_pause_until_ms {
-            return Err(ApiError::ProviderPaused { retry_at_ms });
+            return Err(ApiError::ProviderPaused { retry_at_ms, fallback_configured: None });
         }
         // The id lets the server answer a retried request from its record.
         let body = match sentences {
@@ -838,8 +840,8 @@ impl Client {
         let status = response.status().as_u16();
         let result = parse(response).await;
         log::info!("[gloss] proofread: HTTP status={status} elapsed_ms={}", started.elapsed().as_millis());
-        if let Err(ApiError::ProviderPaused { retry_at_ms }) = &result {
-            crate::auto_check::runtime::note_provider_pause(*retry_at_ms);
+        if let Err(ApiError::ProviderPaused { retry_at_ms, fallback_configured }) = &result {
+            crate::auto_check::runtime::note_provider_pause(*retry_at_ms, *fallback_configured);
         }
         result
     }
@@ -1237,7 +1239,10 @@ fn error_from_body(status: StatusCode, body: Option<&[u8]>) -> ApiError {
                 && parsed.error.code == "rate_limited"
                 && parsed.error.retry_at.is_some_and(|deadline| deadline > 0) =>
         {
-            ApiError::ProviderPaused { retry_at_ms: parsed.error.retry_at.unwrap_or_default() }
+            ApiError::ProviderPaused {
+                retry_at_ms: parsed.error.retry_at.unwrap_or_default(),
+                fallback_configured: parsed.error.fallback_configured,
+            }
         }
         Some(parsed) => ApiError::Server { code: parsed.error.code, message: parsed.error.message },
         None if status == StatusCode::UNAUTHORIZED => {
@@ -1569,11 +1574,21 @@ mod tests {
     fn maps_only_safe_rate_limit_deadlines_to_provider_pause() {
         let body = br#"{"error":{"code":"rate_limited","message":"Do not show provider text","retryAt":1796500000000}}"#;
         let error = error_from_body(StatusCode::TOO_MANY_REQUESTS, Some(body));
-        assert!(matches!(error, ApiError::ProviderPaused { retry_at_ms: 1796500000000 }));
+        assert!(matches!(error, ApiError::ProviderPaused { retry_at_ms: 1796500000000, fallback_configured: None }));
         assert_eq!(
             error.learner_message("https://gloss.li"),
             "AI checks are paused for now. Spelling and grammar checks still work."
         );
+
+        for (configured, expected) in [(false, Some(false)), (true, Some(true))] {
+            let body = format!(
+                r#"{{"error":{{"code":"rate_limited","message":"Wait","retryAt":1796500000000,"fallbackConfigured":{configured}}}}}"#
+            );
+            assert!(matches!(
+                error_from_body(StatusCode::TOO_MANY_REQUESTS, Some(body.as_bytes())),
+                ApiError::ProviderPaused { fallback_configured, .. } if fallback_configured == expected
+            ));
+        }
 
         let other_code = br#"{"error":{"code":"provider_key_rejected","message":"Safe server message","retryAt":1796500000000}}"#;
         assert!(matches!(
@@ -1608,7 +1623,7 @@ mod tests {
             Err(error) => error,
             Ok(_) => panic!("a remembered pause must stop before opening a connection"),
         };
-        assert!(matches!(error, ApiError::ProviderPaused { retry_at_ms: 1_796_500_000_000 }));
+        assert!(matches!(error, ApiError::ProviderPaused { retry_at_ms: 1_796_500_000_000, fallback_configured: None }));
         assert_eq!(
             error.learner_message("http://127.0.0.1"),
             "AI checks are paused for now. Spelling and grammar checks still work."

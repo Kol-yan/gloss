@@ -11,6 +11,8 @@ export type CardViewModel = {
   token: number;
   /** While the AI provider pauses checks: when they resume (ms since epoch). */
   providerPauseUntil?: number | null;
+  /** Whether the server has a task fallback configured for this pause. */
+  providerPauseFallbackConfigured?: boolean | null;
   providerPauseTask?: unknown;
 };
 
@@ -34,6 +36,6 @@ export function renderMacCard(host: Element, view: CardViewModel, send: Send): v
   });
   const notice = renderProviderPauseNotice(view.providerPauseUntil, (page) => {
     void send("open_settings_page", { page });
-  }, view.providerPauseTask);
+  }, view.providerPauseTask, view.providerPauseFallbackConfigured);
   if (notice) host.prepend(notice);
 }

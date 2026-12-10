@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(api_error_class(&ApiError::Network), "network");
         assert_eq!(api_error_class(&ApiError::BadResponse), "bad_response");
         assert_eq!(api_error_class(&ApiError::Unauthorized), "unauthorized");
-        assert_eq!(api_error_class(&ApiError::ProviderPaused { retry_at_ms: 5 }), "provider_paused");
+        assert_eq!(api_error_class(&ApiError::ProviderPaused { retry_at_ms: 5, fallback_configured: None }), "provider_paused");
     }
 
     #[test]

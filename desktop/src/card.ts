@@ -8,27 +8,42 @@ import { renderMacCard, type CardViewModel } from "./card-view";
 // Styles come from the linked suggestion-ui.css: the app CSP (style-src
 // 'self') forbids injected <style> tags.
 const host = byId<HTMLElement>("card");
+let viewKey: string | undefined;
+let pendingFit: number | undefined;
 
 function clear(): void {
+  cancelFit();
+  viewKey = undefined;
   host.replaceChildren();
   host.removeAttribute("class");
   host.removeAttribute("data-kind");
 }
 
+function cancelFit(): void {
+  if (pendingFit !== undefined) cancelAnimationFrame(pendingFit);
+  pendingFit = undefined;
+}
+
 function render(view: CardViewModel): void {
+  const key = JSON.stringify(view);
+  if (key === viewKey) return;
+  viewKey = key;
+  cancelFit();
   renderMacCard(host, view, invoke);
-  // The window grows or shrinks to the card; Rust keeps it under the word.
-  requestAnimationFrame(() => {
+  // Resize on the current side of the word, after this view is laid out.
+  pendingFit = requestAnimationFrame(() => {
+    pendingFit = undefined;
     const height = Math.ceil(host.getBoundingClientRect().height);
     void invoke("card_fit", { height }).catch(() => undefined);
   });
 }
 
-host.addEventListener("mouseenter", () => {
+// Window boundary signals request a native pointer sample.
+document.documentElement.addEventListener("mouseenter", () => {
   void invoke("card_hover_enter").catch(() => undefined);
 });
 
-host.addEventListener("mouseleave", () => {
+document.documentElement.addEventListener("mouseleave", () => {
   void invoke("card_hover_leave").catch(() => undefined);
 });
 
