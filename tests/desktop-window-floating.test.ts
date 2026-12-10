@@ -77,11 +77,32 @@ it("routes hotkey/menu panel shows and notices to Take, badge-path shows to Keep
   expect(keepBody).toContain("show_panel(app, focus)");
 });
 
-it("keeps the settings and dictation windows on their old activating show", () => {
-  const source = windowsRs();
-  expect(bodyOf(source, "show_settings")).toContain("set_focus");
-  expect(bodyOf(source, "show_dictation_island")).toContain("window.show()");
-  expect(bodyOf(source, "show_dictation_island")).not.toContain("show_floating_without_activation");
+it("keeps the settings window on its activating show", () => {
+  expect(bodyOf(windowsRs(), "show_settings")).toContain("set_focus");
+});
+
+it("shows the dictation pill without activating gloss, so Cancel and Finish never bring gloss forward", () => {
+  const body = bodyOf(windowsRs(), "show_dictation_island");
+  expect(body).toContain("show_floating_without_activation(app, DICTATION)");
+  expect(body).not.toContain("window.show()");
+  expect(body).not.toContain("set_focus");
+  expect(body).not.toContain("activate");
+  expect(body).not.toContain("ActivationPolicy");
+});
+
+it("handles the pill buttons with commands that never open a gloss window", () => {
+  const island = readFileSync(join(__dirname, "../desktop/src/island.ts"), "utf8");
+  for (const id of ["stop", "cancel"]) {
+    const start = island.indexOf(`${id}.addEventListener("click"`);
+    expect(start, id).toBeGreaterThan(-1);
+    const body = island.slice(start, island.indexOf("\n});", start));
+    expect(body, id).not.toContain("open_settings");
+    expect(body, id).not.toContain("open_editor");
+  }
+  const dismiss = readFileSync(join(TAURI_DIR, "dictation.rs"), "utf8");
+  const dismissBody = bodyOf(dismiss, "dismiss_island");
+  expect(dismissBody).not.toContain("show_settings");
+  expect(dismissBody).not.toContain("set_focus");
 });
 
 it("orders front without making key on the main thread and re-dispatches off it", () => {
