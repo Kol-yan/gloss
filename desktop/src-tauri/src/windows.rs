@@ -13,6 +13,7 @@ const SETTINGS: &str = "settings";
 const PANEL: &str = "panel";
 const BADGE: &str = "badge";
 const CARD: &str = "card";
+const DICTATION: &str = "dictation";
 /// Card window content size: small gray label, one sentence, one row.
 pub const CARD_WIDTH: f64 = 320.0;
 pub const CARD_MIN_HEIGHT: f64 = 96.0;
@@ -347,7 +348,7 @@ pub fn fit_panel(app: &AppHandle, height: f64) {
 /// Shows the dictation island on the source field's monitor. Pointer position
 /// is consulted only when the recording has no captured target geometry.
 pub fn show_dictation_island(app: &AppHandle, anchor: Option<&crate::island::IslandAnchor>) {
-    let Some(window) = app.get_webview_window("dictation") else { return };
+    let Some(window) = app.get_webview_window(DICTATION) else { return };
     // The retained AX frame is in global screen points. On macOS Tao's
     // monitor_from_point checks CGDisplayBounds in the same point space, so
     // do not multiply these coordinates by the Retina scale factor.
@@ -379,9 +380,10 @@ pub fn show_dictation_island(app: &AppHandle, anchor: Option<&crate::island::Isl
         let _ = window.set_ignore_cursor_events(true);
         spawn_island_pointer_watch(app);
     }
-    // `focus: false` and `focusable: false` in tauri.conf keep this show from
-    // activating gloss or moving focus away from the source application.
-    let _ = window.show();
+    // Tao's `show()` makes the window key, and a press on a plain window
+    // (Cancel, Finish) brings gloss forward. The floating show keeps the
+    // source application in front, like the badge and the card.
+    show_floating_without_activation(app, DICTATION);
 }
 
 /// The dictation window's place on a monitor's work area: centred above the

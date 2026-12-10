@@ -1,6 +1,7 @@
 // The sidebar and the AI pages (Models, Providers, Usage) of the settings
 // window. General, Shortcuts and Block list are plain sections handled by
 // settings.ts.
+import { providersToLoad } from "./provider-load";
 import { aiApi, type AiProviderModelsView } from "./ai-api";
 import {
   failedAddKeyState, moreProviders, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
@@ -201,7 +202,7 @@ function providerGroupForTask(taskId: AiTask): "Dictation" | "Text" {
 
 async function loadProviderModelsForTask(base: AiSettingsView, taskId: AiTask, revision: number) {
   const group = providerGroupForTask(taskId);
-  const connected = base.providers.filter((provider) => provider.keyAdded && provider.group === group);
+  const connected = providersToLoad(base.providers, group, taskId);
   const results = providerModelsByTask.get(taskId) ?? new Map<string, AiProviderModelsView>();
   providerModelsByTask.set(taskId, results);
   const states = connected.flatMap<PickerProviderState>((provider) => {
