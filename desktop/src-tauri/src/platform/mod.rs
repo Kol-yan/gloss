@@ -54,6 +54,22 @@ pub enum Permission {
     NotRequired,
 }
 
+/// What the system says about microphone access. Reading it never shows a
+/// prompt; macOS asks by itself the first time dictation opens the microphone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MicrophoneAccess {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Granted,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Missing,
+    /// The system has not asked yet.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    NotAsked,
+    /// The platform does not ask for this permission.
+    NotRequired,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrivacyPane {
     Accessibility,
@@ -204,6 +220,10 @@ pub trait Platform: Send + Sync {
     fn accessibility(&self) -> Permission;
     /// Shows the system prompt that leads to the accessibility setting.
     fn request_accessibility(&self);
+    /// Microphone access for dictation, read without asking.
+    fn microphone(&self) -> MicrophoneAccess {
+        MicrophoneAccess::NotRequired
+    }
     fn open_privacy_settings(&self, pane: PrivacyPane) -> bool;
 }
 

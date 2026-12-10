@@ -4,12 +4,12 @@
 import { aiApi, type AiProviderModelsView } from "./ai-api";
 import {
   failedAddKeyState, moreProviders, renderAddKey, renderModels, renderMore, renderOnboarding, renderOnboardingMore, renderProviders, renderUsage,
-  type AddKeyState,
+  type AddKeyState, type ModelStatus,
 } from "./ai-view";
 import { errorMessage, invoke, listen } from "./bridge";
 import { focusFallbackField } from "./fallback-field";
-import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, orderedChoiceKeys, planProbe, positionPicker,
-  type PickerModel, type PickerProviderState } from "./model-picker";
+import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, orderedChoiceKeys, pickerKey, planProbe, positionPicker,
+  type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
 import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
 import { sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
 
@@ -30,11 +30,17 @@ const providerStatesByTask = new Map<AiTask, PickerProviderState[]>();
 let usage: AiUsageView | null = null;
 let menu: string | null = null;
 const notes: Record<string, string> = {};
-let modelNote: string | null = null;
+// The one status line under the model card: a test that runs or just ended,
+// or a save that failed.
+let modelStatus: ModelStatus | null = null;
 let fallbackOpen = false;
 let modelsOpen = false;
 let pickerQuery = "";
 let pickerActive = 0;
+// Where the open picker sits stays fixed while it is open, so typing a search
+// never makes it jump; it opens with the chosen model in view.
+let pickerPlacement: PickerPlacement | null = null;
+let revealSelected = false;
 let focusSearch: "main" | "fallback" | null = null;
 let searchCaret = 0;
 // The preset paste field inside the OpenRouter group. The value stays while
@@ -106,6 +112,7 @@ async function startStep() {
 function show(next: Page) {
   if (onboarding) return;
   if (next !== "models") ++settingsLoadRevision;
+  if (next !== page) modelStatus = null;
   page = next;
   menu = null;
   closePickers();
@@ -126,6 +133,8 @@ function closePickers() {
   modelsOpen = false;
   pickerQuery = "";
   pickerActive = 0;
+  pickerPlacement = null;
+  revealSelected = false;
   focusSearch = null;
   presetOpen = false;
   presetValue = "";
@@ -234,26 +243,39 @@ async function refreshUsage() {
   render();
 }
 
-// Pins the open picker to the viewport: fixed geometry, clamped, opening
-// upward when there is no room below the trigger.
+// Pins the open picker to the viewport: as wide as the model card, below or
+// above its button, or over the page under the task title.
 function placePicker() {
   if (!root || (!modelsOpen && !fallbackOpen)) return;
   const id = modelsOpen ? "ai-model-picker" : "ai-fallback-picker";
   const popover = root.querySelector<HTMLElement>(`#${id}`);
-  const trigger = (modelsOpen
-    ? root.querySelector<HTMLElement>('[data-action="toggle-models"]')
-    : root.querySelector<HTMLElement>('#ai-fallback')) as HTMLElement | null;
-  if (!popover || !trigger) return;
+  const trigger = root.querySelector<HTMLElement>(modelsOpen ? '[data-action="toggle-models"]' : "#ai-fallback");
+  const card = root.querySelector<HTMLElement>("#ai-model-card");
+  const head = root.querySelector<HTMLElement>(".models-head");
+  if (!popover || !trigger || !card) return;
+  if (pickerPlacement === null && head && head.getBoundingClientRect().top < 0) head.scrollIntoView?.({ block: "start" });
   const box = trigger.getBoundingClientRect();
+  const column = card.getBoundingClientRect();
   const geometry = positionPicker(
-    { top: box.top, bottom: box.bottom, left: box.left, width: box.width },
+    { top: box.top, bottom: box.bottom },
+    { left: column.left, width: column.width },
+    head ? head.getBoundingClientRect().bottom : 0,
     { width: window.innerWidth, height: window.innerHeight },
-    popover.offsetHeight || 320);
-  popover.style.top = `${geometry.top}px`;
+    popover.offsetHeight || 400,
+    { placement: pickerPlacement, keepTrigger: fallbackOpen });
+  pickerPlacement = geometry.placement;
+  popover.style.top = geometry.top === null ? "auto" : `${geometry.top}px`;
+  popover.style.bottom = geometry.bottom === null ? "auto" : `${geometry.bottom}px`;
   popover.style.left = `${geometry.left}px`;
   popover.style.width = `${geometry.width}px`;
   popover.style.maxHeight = `${geometry.maxHeight}px`;
-  popover.dataset.up = String(geometry.up);
+  popover.dataset.placement = geometry.placement;
+  if (revealSelected) {
+    revealSelected = false;
+    const list = popover.querySelector<HTMLElement>(".model-list");
+    const chosen = popover.querySelector<HTMLElement>('.model-option[aria-selected="true"]');
+    if (list && chosen) list.scrollTop = Math.max(0, chosen.offsetTop - list.clientHeight / 2 + chosen.offsetHeight / 2);
+  }
 }
 
 function render() {
@@ -266,7 +288,7 @@ function render() {
   else if (page === "usage") html = usage ? renderUsage(usage) : "";
   else if (!view) html = "";
   else if (page === "models") {
-    html = renderModels(view, task, modelNote, fallbackOpen, modelsOpen, pickerQuery,
+    html = renderModels(view, task, modelStatus, fallbackOpen, modelsOpen, pickerQuery,
       presetOpen || presetValue || presetError ? { open: presetOpen, value: presetValue, error: presetError } : { open: false, value: "", error: null },
       providerStatesByTask.get(task) ?? []);
   }
@@ -318,7 +340,7 @@ function choiceFrom(value: string | undefined): { provider: string; model: strin
 function submitPreset(kind: "main" | "fallback") {
   const value = presetValue.trim();
   if (!isPresetValue(value)) {
-    presetError = "Use the @preset/slug format, for example @preset/my-preset.";
+    presetError = "Use the format @preset/name.";
     presetOpen = true;
     focusPreset = kind;
     presetCaret = presetValue.length;
@@ -353,7 +375,7 @@ async function choose(primary: { provider: string; model: string },
     return (known as { checked?: boolean }).checked === false;
   };
   closePickers();
-  modelNote = null;
+  modelStatus = null;
   if (focusSelector) focusTrigger = focusSelector;
   let saved = false;
   try {
@@ -364,7 +386,7 @@ async function choose(primary: { provider: string; model: string },
     view = withProviderModels(next);
   } catch (failure) {
     if (generation !== chooseGeneration) return;
-    modelNote = errorMessage(failure);
+    modelStatus = { kind: "error", text: errorMessage(failure) };
   }
   render();
   if (!saved) return;
@@ -373,12 +395,18 @@ async function choose(primary: { provider: string; model: string },
   // way; the arrived result attaches on the next load.
   const probe = planProbe(before, { primary, backup }, isUnchecked);
   if (!probe) return;
+  const name = full.find((model) => pickerKey(model) === pickerKey(probe))?.name ?? probe.model;
+  modelStatus = { kind: "testing", name };
+  render();
+  let result: ModelStatus;
   try {
-    await aiApi.checkModel(taskId, probe.provider, probe.model);
+    const answer = await aiApi.checkModel(taskId, probe.provider, probe.model);
+    result = answer.ok ? { kind: "ok", name } : { kind: "failed", name, reason: answer.message };
   } catch {
-    return;
+    result = { kind: "failed", name, reason: "The test could not run right now" };
   }
   if (generation !== chooseGeneration || task !== taskId) return;
+  modelStatus = result;
   const current = view?.tasks[taskId];
   const key = (choice: { provider: string; model: string } | null) =>
     choice ? `${choice.provider}|${choice.model}` : "";
@@ -386,6 +414,8 @@ async function choose(primary: { provider: string; model: string },
     // The probe refresh replaces the DOM again, so focus returns once more.
     if (focusSelector) focusTrigger = focusSelector;
     await refresh();
+  } else {
+    render();
   }
 }
 
@@ -457,7 +487,7 @@ function onClick(event: Event) {
   switch (action) {
     case "task": {
       task = target.dataset.task as AiTask;
-      modelNote = null;
+      modelStatus = null;
       closePickers();
       const revision = ++settingsLoadRevision;
       if (modelBaseView) {
@@ -472,6 +502,8 @@ function onClick(event: Event) {
       fallbackOpen = !fallbackOpen;
       pickerQuery = "";
       pickerActive = 0;
+      pickerPlacement = null;
+      revealSelected = fallbackOpen;
       if (fallbackOpen) { focusSearch = "fallback"; searchCaret = 0; }
       render();
       break;
@@ -480,6 +512,8 @@ function onClick(event: Event) {
       modelsOpen = !modelsOpen;
       pickerQuery = "";
       pickerActive = 0;
+      pickerPlacement = null;
+      revealSelected = modelsOpen;
       if (modelsOpen) { focusSearch = "main"; searchCaret = 0; }
       render();
       break;
@@ -492,6 +526,19 @@ function onClick(event: Event) {
     case "set-fallback": {
       const primary = view?.tasks[task].selected;
       if (primary) void choose(primary, choiceFrom(target.dataset.choice), "#ai-fallback");
+      break;
+    }
+    case "clear-search":
+      pickerQuery = "";
+      pickerActive = 0;
+      searchCaret = 0;
+      focusSearch = target.closest("#ai-fallback-picker") ? "fallback" : "main";
+      render();
+      break;
+    case "retry-provider": {
+      const results = providerModelsByTask.get(task);
+      if (provider) results?.delete(provider);
+      if (modelBaseView) void loadProviderModelsForTask(modelBaseView, task, settingsLoadRevision);
       break;
     }
     case "toggle-preset": {
@@ -511,11 +558,11 @@ function onClick(event: Event) {
       const page = pageAttr ?? "";
       void aiApi.openKeyPage(page).then((opened) => {
         if (!opened) {
-          presetError = `Could not open this page. Copy https://${page} into your browser.`;
+          presetError = `Could not open it. Copy https://${page}`;
           render();
         }
       }, () => {
-        presetError = `Could not open this page. Copy https://${page} into your browser.`;
+        presetError = `Could not open it. Copy https://${page}`;
         render();
       });
       break;
@@ -568,8 +615,13 @@ function onClick(event: Event) {
     case "test-model": {
       const owner = target.dataset.provider ?? "";
       const model = target.dataset.model ?? "";
-      void aiApi.testKey(owner, model).then((result) => { modelNote = result.ok ? "Key works" : result.message; render(); },
-        (failure) => { modelNote = errorMessage(failure); render(); });
+      const name = view?.tasks[task].models.find((item) => item.provider === owner && item.model === model)?.name ?? model;
+      modelStatus = { kind: "testing", name };
+      render();
+      void aiApi.testKey(owner, model).then((result) => {
+        modelStatus = result.ok ? { kind: "ok", name } : { kind: "failed", name, reason: result.message };
+        render();
+      }, (failure) => { modelStatus = { kind: "failed", name, reason: errorMessage(failure) }; render(); });
       break;
     }
     default: break;

@@ -3,6 +3,9 @@
 
 export type Permission = "granted" | "missing" | "notRequired";
 
+/** Microphone access as the system reports it; "notAsked" until the first dictation. */
+export type MicrophoneAccess = Permission | "notAsked";
+
 export interface QuotaState {
   used: number;
   limit: number;
@@ -36,6 +39,8 @@ export interface Overview {
   account: Account;
   os: string;
   accessibility: Permission;
+  /** Missing from an older app version, which could not read it. */
+  microphone?: MicrophoneAccess;
   shortcutError: string | null;
   /** "on" while the right Option monitor runs; "off" otherwise. */
   inputMonitoring: "on" | "off";

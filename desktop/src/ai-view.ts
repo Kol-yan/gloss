@@ -1,16 +1,18 @@
 // The AI pages of the settings window as HTML text. Everything here is a pure
 // function of the data it is given, so tests can render each state. The page
 // styles live in styles.css; nothing here sets a style or runs a script.
-import {
-  sameModelId, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
-} from "../../src/shared/ai-settings";
+import type { AiProviderView, AiSettingsView, AiTask, AiUsageView } from "../../src/shared/ai-settings";
 import { providerIcon } from "./ai-icons";
-import { renderModelPicker, type PickerModel, type PickerProviderState, type PresetField } from "./model-picker";
+import {
+  groupHead, groupModels, modelTags, modelText, modelTitle, pickerKey, renderModelPicker,
+  type PickerModel, type PickerProviderState, type PresetField,
+} from "./model-picker";
 
-export const TASKS: ReadonlyArray<{ id: AiTask; label: string; sub: string }> = [
-  { id: "dictation", label: "Dictation", sub: "Turns your voice into text." },
-  { id: "writing", label: "Writing", sub: "Checks what you write and tidies up dictation." },
-  { id: "practice", label: "Practice", sub: "Makes your lessons and checks your answers." },
+// Each task's explanation lives behind the "?" next to the tabs.
+export const TASKS: ReadonlyArray<{ id: AiTask; label: string; about: string }> = [
+  { id: "dictation", label: "Dictation", about: "Dictation turns your voice into text. Live models type as you speak." },
+  { id: "writing", label: "Writing", about: "Writing checks what you write and tidies up dictation." },
+  { id: "practice", label: "Practice", about: "Practice makes your lessons and checks your answers." },
 ];
 
 export function esc(text: string): string {
@@ -31,9 +33,10 @@ export function logo(provider: string): string {
 }
 
 // A small "?" whose text appears on hover or focus. Tooltips are the only
-// place where longer explanations live.
-export function tip(text: string): string {
-  return `<span class="q" tabindex="0" role="note" aria-label="${esc(text)}">?<span class="tb" role="tooltip">${esc(text)}</span></span>`;
+// place where longer explanations live; one near the top of the page opens
+// its text downward.
+export function tip(text: string, below = false): string {
+  return `<span class="q${below ? " below" : ""}" tabindex="0" role="note" aria-label="${esc(text)}">?<span class="tb" role="tooltip">${esc(text)}</span></span>`;
 }
 
 const recommended = (phrase: string) =>
@@ -41,37 +44,54 @@ const recommended = (phrase: string) =>
 
 // ---------------------------------------------------------------- Models
 
-function statusBadge(model: AiModelView & Partial<Pick<PickerModel, "checked" | "checkResult">>): string {
-  // Not checked stays a quiet caption on its own; the short-test result is a
-  // separate line under the model name (see checkResultLine).
-  return model.checked === false ? `<span class="tag">Not checked</span>` : "";
+// The one status line under the model card. It always stays one line: a long
+// model name gives way with "\u2026", and a failure's "?" opens with the full
+// name and the short reason.
+export type ModelStatus =
+  | { kind: "testing"; name: string }
+  | { kind: "ok"; name: string }
+  | { kind: "failed"; name: string; reason: string }
+  | { kind: "error"; text: string };
+
+const FALLBACK_ABOUT = "Used when the main model hits a limit or stops answering.";
+
+function sentence(text: string): string {
+  const trimmed = text.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 }
 
-function checkResultLine(model: AiModelView & Partial<Pick<PickerModel, "checkResult">>): string {
-  const proof = model.checkResult;
-  if (!proof) return "";
-  const text = proof.ok ? `<span class="rec">Works</span>` : esc(proof.message);
-  return `<div class="check-result">${text}</div>`;
+// "before", the name, "after" on one line; only the name shrinks.
+function noteLine(before: string, name: string, after: string): string {
+  return `<span class="note-line">${before ? `<span>${esc(before)}&nbsp;</span>` : ""}` +
+    `<span class="note-name" title="${esc(name)}">${esc(name)}</span><span>${after}</span></span>`;
 }
 
-function modelRow(task: AiTask, model: AiModelView, selected: boolean): string {
+function statusLine(status: ModelStatus | null): string {
+  if (!status) return `<p class="ai-note" role="status"></p>`;
+  if (status.kind === "testing") {
+    return `<p class="ai-note" role="status"><span class="spin" aria-hidden="true"></span>${noteLine("Testing", status.name, "…")}</p>`;
+  }
+  if (status.kind === "ok") return `<p class="ai-note ok" role="status">${noteLine("", status.name, "&nbsp;works.")}</p>`;
+  if (status.kind === "failed") {
+    return `<p class="ai-note bad" role="status">${noteLine("", status.name, "&nbsp;did not answer.")}` +
+      `${tip(`${status.name}: ${sentence(status.reason)} Pick another model.`)}</p>`;
+  }
+  return `<p class="ai-note bad" role="status"><span class="note-line"><span>Your choice was not saved.</span></span>${tip(sentence(status.text))}</p>`;
+}
+
+const MIC = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>`;
+const SEARCH = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>`;
+
+// A row of the short list: the same grid, type and spacing as a picker row,
+// with a radio instead of the check mark.
+function modelRow(task: AiTask, model: PickerModel, selected: boolean): string {
   const dictation = task === "dictation";
-  const key = `${model.provider}|${model.model}`;
   const test = dictation && selected && model.checked !== false
-    ? `<button type="button" class="test" data-action="test-model" data-provider="${esc(model.provider)}" data-model="${esc(model.model)}">` +
-      `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Test it</button>`
+    ? `<button type="button" class="test" data-action="test-model" data-provider="${esc(model.provider)}" data-model="${esc(model.model)}">${MIC}Test</button>`
     : "";
-  const mode = dictation
-    ? `<div class="feat"><i class="${model.mode === "Live" ? "" : "g"}"></i>${esc(model.mode ?? "After you stop")}</div>`
-    : "";
-  return `<div class="row mrow${dictation ? " with-mode" : ""}${selected ? " sel" : ""}" role="radio" aria-checked="${selected}" tabindex="0" data-action="choose" data-choice="${esc(key)}">
-    <div class="radio"></div>
-    <div class="mi">${logo(model.provider)}<div class="model-text">
-      <div class="mname"><span class="mname-text">${esc(model.name)}</span>${model.recommended ? recommended(model.phrase) : ""}${model.preview ? `<span class="chip">Preview</span>` : ""}${statusBadge(model)}</div>
-      ${checkResultLine(model)}
-      <div class="mid">${esc(model.providerName)} · <span class="mono">${esc(model.model)}</span></div>
-      ${test}
-    </div></div>${mode}</div>`;
+  return `<div class="row mrow${selected ? " sel" : ""}" role="radio" aria-checked="${selected}" tabindex="0" ` +
+    `data-action="choose" data-choice="${esc(pickerKey(model))}" title="${esc(modelTitle(model))}">` +
+    `<span class="radio" aria-hidden="true"></span>${modelText(model)}<span class="tags">${modelTags(model, dictation)}${test}</span></div>`;
 }
 
 // The full eligible list the server sends; older views carry only the short
@@ -84,24 +104,46 @@ function fullList(data: AiTaskViewOf): PickerModel[] {
 
 type AiTaskViewOf = AiSettingsView["tasks"][AiTask];
 
-function selectedBeyondList(data: AiTaskViewOf): PickerModel | null {
+function selectedBeyondList(data: AiTaskViewOf, providerName: (id: string) => string): PickerModel | null {
   const selected = data.selected;
   if (!selected) return null;
-  const key = `${selected.provider}|${selected.model}`;
-  if (data.models.some((model) => `${model.provider}|${model.model}` === key)) return null;
-  const known = fullList(data).find((model) => `${model.provider}|${model.model}` === key);
+  const key = pickerKey(selected);
+  if (data.models.some((model) => pickerKey(model) === key)) return null;
+  const known = fullList(data).find((model) => pickerKey(model) === key);
   if (known) return known;
   return {
-    provider: selected.provider, providerName: selected.provider, model: selected.model,
+    provider: selected.provider, providerName: providerName(selected.provider), model: selected.model,
     name: selected.model, recommended: false, phrase: "", tooltip: "", preview: false,
     mode: null, checked: false,
   };
 }
 
+function tabs(task: AiTask): string {
+  const current = TASKS.find((item) => item.id === task)!;
+  return `<div class="head models-head"><div class="htabs" role="tablist">${TASKS.map((item) =>
+    `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}</button>`).join("")}` +
+    `${tip(current.about, true)}</div></div>`;
+}
+
+// A failed check of the saved main model, or else of the saved fallback, stays
+// on the status line until the choice changes; "works" is shown only right
+// after a test.
+function savedFailure(data: AiTaskViewOf, fallback: PickerModel | undefined): ModelStatus | null {
+  const primary = data.selected
+    ? fullList(data).concat(data.models as PickerModel[]).find((model) => pickerKey(model) === pickerKey(data.selected!))
+    : undefined;
+  for (const model of [primary, fallback]) {
+    if (model?.checkResult && !model.checkResult.ok) {
+      return { kind: "failed", name: model.name, reason: model.checkResult.message };
+    }
+  }
+  return null;
+}
+
 export function renderModels(
   view: AiSettingsView,
   task: AiTask,
-  testNote: string | null = null,
+  status: ModelStatus | null = null,
   fallbackOpen = false,
   modelsOpen = false,
   query = "",
@@ -111,92 +153,67 @@ export function renderModels(
   const current = TASKS.find((item) => item.id === task)!;
   const data = view.tasks[task];
   const dictation = task === "dictation";
+  const providerName = (id: string) => view.providers.find((provider) => provider.id === id)?.name ?? id;
   const openRouterConnected = view.providers.some((provider) => provider.id === "openrouter" && provider.keyAdded);
   if (data.models.length === 0 && fullList(data).length === 0 && !modelsOpen &&
     !(task !== "dictation" && openRouterConnected)) {
     const hasProviderKey = view.providers.some((provider) => provider.keyAdded);
-    const emptyMessage = hasProviderKey
-      ? "No models are available for this task with your current keys."
-      : "Add a provider key to see models.";
-    return `<div class="head"><div class="htabs" role="tablist">${TASKS.map((item) =>
-      `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}</button>`).join("")}</div>
-      <div class="seg"><span class="on">API keys</span><span class="off" title="Later" aria-disabled="true">Local models</span></div></div>
-      <div class="card"><p class="sub">${emptyMessage}</p></div>`;
+    const title = hasProviderKey ? `No ${current.label} models yet` : "No models yet";
+    return `${tabs(task)}<div class="card model-card" id="ai-model-card"><div class="empty"><b>${title}</b>` +
+      `<button type="button" class="btn pri" data-action="go" data-page="providers">Add provider</button></div></div>`;
   }
-  const selectedKey = data.selected ? `${data.selected.provider}|${data.selected.model}` : "";
+  const selectedKey = data.selected ? pickerKey(data.selected) : "";
   // Presets belong to OpenRouter: the row only exists while that key is added.
   const presetField = task !== "dictation" && openRouterConnected ? preset : null;
-  const rows = data.models.filter((model) => model.checked !== false ||
-    `${model.provider}|${model.model}` === selectedKey).map((model) =>
-    modelRow(task, model, `${model.provider}|${model.model}` === selectedKey)).join("");
-  const extra = selectedBeyondList(data);
-  const extraRow = extra ? modelRow(task, extra, true) : "";
-  const chooseRow = `<button type="button" class="row mrow choose-row${dictation ? " with-mode" : ""}" data-action="toggle-models" aria-haspopup="listbox" aria-expanded="${modelsOpen}">` +
-    `<span class="radio" aria-hidden="true"></span><span class="choose-label">Choose another model…</span></button>`;
+  const shortList = (data.models as PickerModel[]).filter((model) => model.checked !== false ||
+    pickerKey(model) === selectedKey);
+  const extra = selectedBeyondList(data, providerName);
+  const groups = groupModels(extra ? [...shortList, extra] : shortList);
+  const rows = groups.map((group) => groupHead(group.provider, group.title) +
+    group.models.map((model) => modelRow(task, model, pickerKey(model) === selectedKey)).join("")).join("");
+  const total = fullList(data).length;
+  const browse = `<button type="button" class="browse-row" data-action="toggle-models" aria-haspopup="listbox" aria-expanded="${modelsOpen}">` +
+    `<span class="browse-icon">${SEARCH}</span><span>Browse all models <span class="count">(${total.toLocaleString("en-US")})</span></span></button>`;
   const mainPicker = modelsOpen
     ? `<div class="model-picker-wrap">${renderModelPicker(fullList(data), selectedKey, query, "pick-model", "ai-model-picker", false,
-      presetField, providerStates)}</div>`
+      presetField, providerStates, dictation)}</div>`
     : "";
-  // The fallback may be any model except the main one itself; the same model
-  // through another provider sorts first in both branches.
-  const fallbackBase = (data.fallbackModels && data.fallbackModels.length
+  // The fallback may be any model except the main one itself.
+  const fallbackBase = data.fallbackModels && data.fallbackModels.length
     ? (data.fallbackModels as PickerModel[])
-    : fullList(data)
-      .filter((model) => data.selected
-        ? `${model.provider}|${model.model}` !== `${data.selected.provider}|${data.selected.model}`
-        : true)
-      .map((model) => ({ ...model, sameModel: data.selected ? sameModelId(model, data.selected) : false }))
-  ).slice().sort((left, right) => Number(right.sameModel ?? false) - Number(left.sameModel ?? false));
-  const backupKey = data.backup ? `${data.backup.provider}|${data.backup.model}` : "";
-  const selectedFallback: PickerModel | undefined = fallbackBase.find((model) =>
-    `${model.provider}|${model.model}` === backupKey) ?? (data.backup ? {
-      provider: data.backup.provider,
-      providerName: view.providers.find((provider) => provider.id === data.backup!.provider)?.name ?? data.backup.provider,
-      model: data.backup.model,
-      name: data.backup.model,
-      recommended: false,
-      phrase: "",
-      tooltip: "",
-      preview: false,
-      mode: null,
-      checked: false,
+    : fullList(data).filter((model) => pickerKey(model) !== selectedKey);
+  const backupKey = data.backup ? pickerKey(data.backup) : "";
+  const selectedFallback: PickerModel | undefined = fallbackBase.find((model) => pickerKey(model) === backupKey) ??
+    (data.backup ? {
+      provider: data.backup.provider, providerName: providerName(data.backup.provider), model: data.backup.model,
+      name: data.backup.model, recommended: false, phrase: "", tooltip: "", preview: false, mode: null, checked: false,
     } : undefined);
-  const fallbackLabel = selectedFallback
-    ? `${selectedFallback.providerName} · ${selectedFallback.name}`
-    : "None";
-  const resultNote = testNote ?? (selectedFallback?.checkResult
-    ? selectedFallback.checkResult.ok ? "Works" : selectedFallback.checkResult.message
-    : null);
-  const fallbackCount = data.selected ? fullList(data).length : 0;
-  const fallbackReady = Boolean(data.backup) || fallbackCount > 1;
+  const fallbackReady = Boolean(data.backup) || (Boolean(data.selected) && fullList(data).length > 1);
+  const title = `<h3 class="fallback-title" id="ai-fallback-title">Fallback${tip(FALLBACK_ABOUT)}</h3>`;
+  const triggerBody = selectedFallback
+    ? `${logo(selectedFallback.provider)}${modelText(selectedFallback)}`
+    : `<span class="model-text"><span class="mname-text">No fallback</span></span>`;
   const fallbackSection = !data.selected
-    ? `<section class="fallback-section is-disabled" id="ai-fallback-field" tabindex="-1" aria-label="Fallback"><h3 class="fallback-title">Fallback</h3>` +
-      `<p class="sub">If the main model hits a limit or stops answering, gloss sends that request to this model.</p>` +
-      `<button type="button" class="select fallback-trigger" disabled><span>None</span><span class="chev" aria-hidden="true">⌄</span></button></section>`
+    ? `<section class="fallback-section is-disabled" id="ai-fallback-field" tabindex="-1" aria-labelledby="ai-fallback-title">${title}` +
+      `<button type="button" class="fallback-trigger" disabled>${triggerBody}<span class="chev" aria-hidden="true">⌄</span></button></section>`
     : !fallbackReady
-    ? `<section class="fallback-section is-disabled" id="ai-fallback-field" tabindex="-1" aria-label="Fallback"><h3 class="fallback-title">Fallback</h3>` +
-      `<p class="sub">Add another model or provider to use a fallback</p>` +
-      `<button type="button" class="link" data-action="go" data-page="providers">Providers <span class="chev">›</span></button></section>`
-    : `<section class="fallback-section" aria-label="Fallback"><h3 class="fallback-title">Fallback</h3>` +
-      `<p class="sub">If the main model hits a limit or stops answering, gloss sends that request to this model.</p>` +
-      `<div class="fallback-picker" id="ai-fallback-field">` +
-        `<button type="button" id="ai-fallback" class="select fallback-trigger" data-action="toggle-fallback"` +
-          ` aria-haspopup="listbox" aria-expanded="${fallbackOpen}">` +
-          `<span>${esc(fallbackLabel)}</span><span class="chev" aria-hidden="true">⌄</span></button>` +
+    ? `<section class="fallback-section is-disabled" id="ai-fallback-field" tabindex="-1" aria-labelledby="ai-fallback-title">${title}` +
+      `<p class="fallback-empty">Needs a second model. <button type="button" class="link" data-action="go" data-page="providers">Add provider</button></p></section>`
+    : `<section class="fallback-section" id="ai-fallback-field" tabindex="-1" aria-labelledby="ai-fallback-title">${title}` +
+      `<div class="fallback-picker">` +
+        `<button type="button" id="ai-fallback" class="fallback-trigger" data-action="toggle-fallback"` +
+          ` aria-haspopup="listbox" aria-expanded="${fallbackOpen}" title="${selectedFallback ? esc(modelTitle(selectedFallback)) : "No fallback"}">` +
+          `${triggerBody}<span class="chev" aria-hidden="true">⌄</span></button>` +
         (fallbackOpen
           ? `<div class="model-picker-wrap">${renderModelPicker(
-              fallbackBase, backupKey, query, "set-fallback", "ai-fallback-picker", true, presetField, providerStates)}</div>`
+              fallbackBase, backupKey, query, "set-fallback", "ai-fallback-picker", true, presetField, providerStates, dictation)}</div>`
           : "") +
       `</div></section>`;
-  return `<div class="head"><div class="htabs" role="tablist">${TASKS.map((item) =>
-    `<button type="button" role="tab" class="htab${item.id === task ? " on" : ""}" aria-selected="${item.id === task}" data-action="task" data-task="${item.id}">${item.label}</button>`).join("")}</div>
-    <div class="seg"><span class="on">API keys</span><span class="off" title="Later" aria-disabled="true">Local models</span></div></div>
-    <p class="sub">${current.sub}</p>
-    <div class="card" role="radiogroup" aria-label="${current.label} model">
-      <div class="thead mrow${dictation ? " with-mode" : ""}"><span></span><span>Model</span>${dictation ? "<span>Mode</span>" : ""}</div>${rows}${extraRow}${chooseRow}${mainPicker}
+  return `${tabs(task)}
+    <div class="card model-card" id="ai-model-card" role="radiogroup" aria-label="${current.label} model">${rows}${browse}${mainPicker}
       <div class="foot"><button type="button" class="link" data-action="go" data-page="providers">+ Add provider</button></div></div>
-    ${fallbackSection}
-    <p class="ai-note" role="status">${resultNote ? esc(resultNote) : ""}</p>`;
+    ${statusLine(status ?? savedFailure(data, selectedFallback))}
+    ${fallbackSection}`;
 }
 
 // ------------------------------------------------------------- Providers
@@ -340,19 +357,46 @@ export function formatSpent(costMicros: number): string {
   return `$${(Math.round(costMicros / 10_000) / 100).toFixed(2)}`;
 }
 
+// A lower bound never rounds up: $0.035 known reads "at least $0.03".
+function formatAtLeast(costMicros: number): string {
+  return `$${(Math.floor(costMicros / 10_000) / 100).toFixed(2)}`;
+}
+
+// "2026-12" reads as "December 2026".
+export function usageMonth(month: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!match) return "This month";
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1));
+  return date.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+// The estimated cost of one provider: the sum when every request had a price,
+// "at least" that sum when some had none, and "Unknown" when the known part
+// says nothing. The "?" tells why in a few words.
+export function usageCost(row: AiUsageView["rows"][number]): { text: string; why: string | null } {
+  const unpriced = row.unpricedRequests;
+  const missing = unpriced === null
+    ? "Some requests had no price, so they are not counted."
+    : `${unpriced.toLocaleString("en-US")} ${unpriced === 1 ? "request" : "requests"} had no price, so ${unpriced === 1 ? "it is" : "they are"} not counted.`;
+  if (row.costMicros === null) return { text: "Unknown", why: "Some requests this month had no price, so the total is unknown." };
+  if (!row.priceUnknown || unpriced === 0) return { text: formatSpent(row.costMicros), why: null };
+  if (row.costMicros < 10_000) return { text: "Unknown", why: missing };
+  return { text: `at least ${formatAtLeast(row.costMicros)}`, why: missing };
+}
+
+const ESTIMATE_ABOUT = "Counted from each provider's published prices. Your provider's bill is the real charge.";
+
 export function renderUsage(view: AiUsageView): string {
   if (view.rows.length === 0) {
-    return `<h2 class="title">Usage</h2><p class="sub">No provider spending yet.</p>`;
+    return `<h2 class="title">Usage</h2><div class="card usage-card"><div class="empty"><b>No usage this month yet</b></div></div>`;
   }
   const rows = view.rows.map((row) => {
-    const knownSpend = row.costMicros === null ? "known total incomplete" : formatSpent(row.costMicros);
-    const unpriced = row.unpricedRequests === null
-      ? "Unpriced count unavailable"
-      : row.unpricedRequests > 0 ? `${row.unpricedRequests.toLocaleString("en-US")} unpriced` : "";
+    const cost = usageCost(row);
     return `<div class="row urow"><div class="mi">${logo(row.provider)}<span class="mname">${esc(row.providerName)}</span></div>
-      <span class="amount">${knownSpend}${unpriced ? `<small class="usage-unpriced">${unpriced}</small>` : ""}</span>
-      <span class="amount muted">${row.requests.toLocaleString("en-US")}</span></div>`;
+      <span class="amount">${esc(cost.text)}${cost.why ? tip(cost.why) : ""}</span>
+      <span class="amount">${row.requests.toLocaleString("en-US")}</span></div>`;
   }).join("");
-  return `<h2 class="title">Usage</h2><p class="sub">This month, counted from each provider’s prices.</p>
-    <div class="card"><div class="thead urow"><span>Provider</span><span class="amount">Spent</span><span class="amount">Requests</span></div>${rows}</div>`;
+  return `<h2 class="title">Usage</h2>
+    <div class="card usage-card"><div class="thead urow"><span>${esc(usageMonth(view.month))}</span>` +
+    `<span class="amount">Estimated cost${tip(ESTIMATE_ABOUT, true)}</span><span class="amount">Requests</span></div>${rows}</div>`;
 }
