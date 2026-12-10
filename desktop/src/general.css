@@ -1,0 +1,204 @@
+/* Settings → General: setting rows, the Accessibility alert, Advanced, and the
+   sidebar footer. Colors come from the tokens in styles.css only. */
+
+.settings .content main[data-page="general"] {
+  max-width: calc(580px + 64px);
+}
+
+.settings main[data-page="general"] {
+  gap: 14px;
+}
+
+.settings main[data-page="general"] > .title {
+  margin: 0 0 16px;
+}
+
+.settings main[data-page="general"] .setting-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 13px 16px;
+}
+
+.settings main[data-page="general"] .setting-row:not([hidden]) ~ .setting-row:not([hidden]) {
+  border-top: 1px solid var(--line-soft);
+}
+
+.settings main[data-page="general"] .setting-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings main[data-page="general"] .setting-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.settings main[data-page="general"] .setting-side {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.settings main[data-page="general"] .icon-tile {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.settings main[data-page="general"] .icon-tile svg,
+.settings main[data-page="general"] .check-icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.settings main[data-page="general"] kbd.keycap {
+  font-family: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-radius: 6px;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+
+.settings main[data-page="general"] .permission-result {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.settings main[data-page="general"] .permission-note {
+  color: var(--ink-muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.settings main[data-page="general"] .permission-state {
+  color: var(--success);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.settings main[data-page="general"] .permission-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--caution) 35%, var(--caution-soft));
+  background: var(--caution-soft);
+}
+
+.settings main[data-page="general"] .permission-alert .icon-tile {
+  background: var(--card);
+  color: var(--caution);
+}
+
+/* In a narrow window the button moves to a second line instead of widening the column. */
+.settings main[data-page="general"] .permission-alert .setting-title {
+  flex: 1 1 auto;
+}
+
+.settings main[data-page="general"] .alert-button {
+  margin-left: auto;
+  white-space: nowrap;
+  border: 1px solid var(--caution);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+
+.settings main[data-page="general"] .alert-button:hover {
+  background: var(--surface);
+}
+
+.settings main[data-page="general"] label.setting-name {
+  cursor: default;
+}
+
+/* settings.ts sets the width from the address, so it shows whole, never cut. */
+.settings main[data-page="general"] #server {
+  box-sizing: content-box;
+  width: 22ch;
+  max-width: calc(100% - 16px);
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  font-size: 12.5px;
+  padding: 3px 8px;
+  text-overflow: ellipsis;
+}
+
+.settings main[data-page="general"] .advanced summary {
+  font-size: 13px;
+}
+
+/* The Advanced card lines up with the cards above it: same left edge, same width. */
+.settings main[data-page="general"] .advanced,
+.settings main[data-page="general"] .advanced-body {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.settings .side-foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border-top: 1px solid var(--line-soft);
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.settings .side-foot .brand-tile {
+  width: 20px;
+  height: 20px;
+}
+
+.settings .side-foot strong {
+  display: block;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings .side-foot #version {
+  display: block;
+}
+
+@media (max-width: 760px) {
+  .settings .side-foot {
+    display: none;
+  }
+}

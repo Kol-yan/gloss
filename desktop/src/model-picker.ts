@@ -1,8 +1,9 @@
 // Searchable model picker shared by the main model list and the Fallback
 // section. Rendering stays a pure function of the data; keyboard and geometry
 // are small pure helpers so the wired controller in ai-settings.ts and the
-// tests use the same code path.
-import { esc } from "./ai-view";
+// tests use the same code path. The short list on the Models page and both
+// pickers draw the same row and the same group header.
+import { esc, logo } from "./ai-view";
 import type { AiModelView } from "../../src/shared/ai-settings";
 
 // The server may add these fields; the UI treats every one as optional so an
@@ -14,6 +15,7 @@ export interface PickerModel extends AiModelView {
 }
 
 export interface PickerGroup {
+  provider: string;
   title: string;
   models: PickerModel[];
 }
@@ -32,30 +34,24 @@ export function dedupeModels(models: PickerModel[]): PickerModel[] {
   });
 }
 
-// Order: identical models on another provider first (stable), then
-// Recommended, then Checked by gloss, then one group per connected provider
-// in first-seen order. Checked means an explicit false only; a missing flag
-// is a legacy checked entry.
+// One group per provider. Providers that hold a recommended model come first,
+// then the rest from A to Z, so groups never move between openings. Inside a
+// group the recommended models lead and the provider's own order stays.
 export function groupModels(models: PickerModel[]): PickerGroup[] {
-  const unique = [...dedupeModels(models)].sort(
-    (left, right) => Number(right.sameModel ?? false) - Number(left.sameModel ?? false));
-  const recommended = unique.filter((model) => model.recommended);
-  const checked = unique.filter((model) => !model.recommended && model.checked !== false);
-  const rest = unique.filter((model) => !model.recommended && model.checked === false);
-  const byProvider = new Map<string, PickerModel[]>();
-  for (const model of rest) {
-    const bucket = byProvider.get(model.providerName) ?? [];
-    bucket.push(model);
-    byProvider.set(model.providerName, bucket);
+  const byProvider = new Map<string, PickerGroup>();
+  for (const model of dedupeModels(models)) {
+    const group = byProvider.get(model.provider)
+      ?? { provider: model.provider, title: model.providerName || model.provider, models: [] };
+    group.models.push(model);
+    byProvider.set(model.provider, group);
   }
-  const groups: PickerGroup[] = [];
-  if (recommended.length) groups.push({ title: "Recommended", models: recommended });
-  if (checked.length) groups.push({ title: "Checked by gloss", models: checked });
-  for (const [title, items] of byProvider) groups.push({ title, models: items });
-  // Groups holding the identical model on another provider lead, so the eye
-  // and the keyboard meet Same model first.
-  const leads = (group: PickerGroup) => group.models.some((model) => model.sameModel);
-  return [...groups].sort((left, right) => Number(leads(right)) - Number(leads(left)));
+  const groups = [...byProvider.values()].map((group) => ({
+    ...group,
+    models: [...group.models.filter((model) => model.recommended), ...group.models.filter((model) => !model.recommended)],
+  }));
+  const leads = (group: PickerGroup) => group.models.some((model) => model.recommended);
+  return groups.sort((left, right) => Number(leads(right)) - Number(leads(left)) ||
+    left.title.localeCompare(right.title, "en", { sensitivity: "base" }));
 }
 
 export function filterModels(models: PickerModel[], query: string): PickerModel[] {
@@ -70,29 +66,59 @@ export function flattenGroups(groups: PickerGroup[]): PickerModel[] {
   return groups.flatMap((group) => group.models);
 }
 
-// Where the fixed popover goes so it stays inside the viewport. Opens upward
-// when there is no room below the trigger.
+// The picker is as wide as the model card and starts at its left edge, so the
+// main picker and the Fallback picker always have the same width. It opens
+// below the button when there is room, else above it, else over the page
+// from just under the task title, which therefore always stays visible. The
+// Fallback picker keeps its own button in view (the button says what is being
+// chosen) whenever one side still has room for a useful list.
+export const PICKER_MAX_HEIGHT = 400;
+export const PICKER_COVER_MAX_HEIGHT = 520;
+export const PICKER_KEEP_TRIGGER_MIN_HEIGHT = 240;
+export type PickerPlacement = "below" | "above" | "cover";
+
+export interface PickerPlacementOptions {
+  // A placement chosen when the picker opened; kept so typing never moves it.
+  placement?: PickerPlacement | null;
+  keepTrigger?: boolean;
+  margin?: number;
+}
+
 export interface PickerGeometry {
-  top: number;
+  top: number | null;
+  bottom: number | null;
   left: number;
   width: number;
   maxHeight: number;
+  placement: PickerPlacement;
   up: boolean;
 }
 
-export function positionPicker(trigger: { top: number; bottom: number; left: number; width: number },
-  viewport: { width: number; height: number }, popoverHeight: number, margin = 8): PickerGeometry {
-  // The popover never grows past about 320 px: the search stays visible on
-  // top and the list scrolls inside itself.
-  const wanted = Math.min(popoverHeight, 320, viewport.height - margin * 2);
-  const below = viewport.height - trigger.bottom - margin;
-  const above = trigger.top - margin;
-  const up = below < wanted && above > below;
-  const maxHeight = Math.max(96, Math.min(wanted, up ? above : below));
-  const width = Math.min(Math.max(trigger.width, 280), viewport.width - margin * 2);
-  const left = Math.max(margin, Math.min(trigger.left, viewport.width - width - margin));
-  const top = up ? Math.max(margin, trigger.top - maxHeight - 4) : trigger.bottom + 4;
-  return { top, left, width, maxHeight, up };
+export function positionPicker(trigger: { top: number; bottom: number },
+  column: { left: number; width: number }, floor: number,
+  viewport: { width: number; height: number }, popoverHeight: number,
+  options: PickerPlacementOptions = {}): PickerGeometry {
+  const margin = options.margin ?? 8;
+  const width = Math.max(0, Math.min(column.width, viewport.width - margin * 2));
+  const left = Math.max(margin, Math.min(column.left, viewport.width - width - margin));
+  const ceiling = Math.max(0, floor) + margin;
+  const wanted = Math.min(Math.max(popoverHeight, 96), PICKER_MAX_HEIGHT);
+  const below = viewport.height - margin - (trigger.bottom + 4);
+  const above = trigger.top - 4 - ceiling;
+  const roomy = Math.max(below, above) >= PICKER_KEEP_TRIGGER_MIN_HEIGHT;
+  const chosen = options.placement ?? (below >= wanted ? "below" : above >= wanted ? "above"
+    : options.keepTrigger && roomy ? (below >= above ? "below" : "above") : "cover");
+  if (chosen === "below") {
+    return { top: trigger.bottom + 4, bottom: null, left, width, placement: chosen, up: false,
+      maxHeight: Math.max(96, Math.min(PICKER_MAX_HEIGHT, below)) };
+  }
+  if (chosen === "above") {
+    // Anchored by its bottom edge, so a shorter result list never moves it.
+    return { top: null, bottom: viewport.height - (trigger.top - 4), left, width, placement: chosen, up: true,
+      maxHeight: Math.max(96, Math.min(PICKER_MAX_HEIGHT, above)) };
+  }
+  return { top: ceiling, bottom: null, left, width, placement: chosen, up: false,
+    maxHeight: Math.max(96, Math.min(PICKER_COVER_MAX_HEIGHT, viewport.height - margin - ceiling)) };
 }
 
 // The visible picker choices in actual rendered DOM order (the None row
@@ -149,6 +175,7 @@ export function planProbe(
 // management key, and the inference key gloss holds gets a 403 there.
 export const PRESET_PATTERN = /^@preset\/[A-Za-z0-9._-]+$/;
 export const PRESET_MAX_LENGTH = 160;
+const PRESET_QUERY = /preset|^\s*@/i;
 
 export function isPresetValue(value: string): boolean {
   const trimmed = value.trim();
@@ -192,105 +219,147 @@ export function handlePickerKey(state: PickerState, key: string, count: number):
   return { kind: "none" };
 }
 
-function statusBadge(model: PickerModel): string {
-  // Not checked stays a quiet caption. A probe result lives on its own line
-  // (see optionResult) so the two messages never read as one sentence.
-  const unchecked = model.checked === false ? `<span class="tag">Not checked</span>` : "";
-  if (model.sameModel) return `${unchecked}<span class="rec">Same model</span>`;
-  return unchecked;
+// ------------------------------------------------------------ Shared row parts
+
+// The first match of the search is underlined in the name or the id.
+function highlight(text: string, query: string): string {
+  const needle = query.trim().toLowerCase();
+  const at = needle ? text.toLowerCase().indexOf(needle) : -1;
+  if (at < 0) return esc(text);
+  return `${esc(text.slice(0, at))}<mark>${esc(text.slice(at, at + needle.length))}</mark>${esc(text.slice(at + needle.length))}`;
 }
 
-function optionResult(model: PickerModel): string {
-  if (!model.checkResult) return "";
-  const text = model.checkResult.ok ? "Works" : model.checkResult.message;
-  return `<span class="model-option-result${model.checkResult.ok ? " ok" : ""}">${esc(text)}</span>`;
+// The model name, with "Preview" as quiet grey words inside the name and the
+// model id on a second line only when the name alone cannot tell it apart.
+export function modelText(model: PickerModel, query = "", showId = false): string {
+  const preview = model.preview ? ` <span class="preview">Preview</span>` : "";
+  const id = showId ? `<span class="mid mono">${highlight(model.model, query)}</span>` : "";
+  return `<span class="model-text"><span class="mname-text">${highlight(model.name, query)}${preview}</span>${id}</span>`;
 }
+
+// Recommended with its short phrase, and Live on Dictation models only. Other
+// dictation models carry no mark.
+export function modelTags(model: PickerModel, dictation: boolean): string {
+  const live = dictation && model.mode === "Live";
+  const phrase = model.phrase && !(live && model.phrase.trim().toLowerCase() === "live")
+    ? `<span class="tag">${esc(model.phrase)}</span>` : "";
+  const recommended = model.recommended ? `<span class="rec">Recommended</span>${phrase}` : "";
+  return `${recommended}${live ? `<span class="live">Live</span>` : ""}`;
+}
+
+export function modelTitle(model: PickerModel): string {
+  return `${model.name} · ${model.model}`;
+}
+
+// A group header: the provider's logo and name, and in the picker the number
+// of models right after the name.
+export function groupHead(provider: string, title: string, count: number | null = null): string {
+  return `<div class="ghead">${logo(provider)}<span class="gname">${esc(title)}</span>` +
+    `${count === null ? "" : `<span class="count">${count.toLocaleString("en-US")}</span>`}</div>`;
+}
+
+// ------------------------------------------------------------------ Picker rows
 
 function noneRow(selectedKey: string, action: string): string {
   const selected = selectedKey === "";
   return `<button type="button" role="option" aria-selected="${selected}" class="model-option" data-action="${action}" data-choice="">` +
-    `<span class="tick" aria-hidden="true">${selected ? "✓" : ""}</span><span class="model-option-label">None</span></button>`;
+    `<span class="tick" aria-hidden="true">${selected ? "✓" : ""}</span>` +
+    `<span class="model-text"><span class="mname-text">No fallback</span></span><span class="tags"></span></button>`;
 }
 
-function pickerRow(model: PickerModel, selectedKey: string, action: string): string {
+function pickerRow(model: PickerModel, selectedKey: string, action: string, query: string, showId: boolean,
+  dictation: boolean): string {
   const key = pickerKey(model);
   const selected = key === selectedKey;
-  return `<button type="button" role="option" aria-selected="${selected}" class="model-option" data-action="${action}" data-choice="${esc(key)}">` +
+  return `<button type="button" role="option" aria-selected="${selected}" class="model-option" data-action="${action}" ` +
+    `data-choice="${esc(key)}" title="${esc(modelTitle(model))}">` +
     `<span class="tick" aria-hidden="true">${selected ? "✓" : ""}</span>` +
-    `<span class="model-option-body"><span class="model-option-line">` +
-      `<span class="model-option-label">${esc(model.providerName)} · ${esc(model.name)}</span>${statusBadge(model)}</span>` +
-      optionResult(model) + `</span></button>`;
+    modelText(model, query, showId) + `<span class="tags">${modelTags(model, dictation)}</span></button>`;
+}
+
+// The id shows under the name when two models of one group share a name, or
+// when the search matched the id and not the name.
+function needsId(model: PickerModel, group: PickerModel[], query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (group.filter((other) => other.name === model.name).length > 1) return true;
+  return Boolean(needle) && model.model.toLowerCase().includes(needle) && !model.name.toLowerCase().includes(needle);
 }
 
 export const PRESET_HELP_PAGE = "openrouter.ai/settings/presets";
 export const PRESET_HELP_LINK = `https://${PRESET_HELP_PAGE}`;
 
-// The field replaces the whole list inside the same popover: the input, one
-// line of help with the system-browser link, and a way back to the list.
+// The field replaces the whole list inside the same popover: the input, the
+// two buttons, the link to the person's presets in the system browser, and a
+// way back to the list.
 function presetField(preset: PresetField): string {
   return `<div class="preset-field" role="group" aria-label="OpenRouter preset">` +
-    `<label class="preset-label" for="preset-input">Preset</label>` +
+    `<label class="preset-label" for="preset-input">OpenRouter preset</label>` +
     `<input class="preset-input" id="preset-input" type="text" value="${esc(preset.value)}" ` +
-      `placeholder="@preset/slug" autocomplete="off" spellcheck="false" aria-describedby="preset-help" />` +
-    `<p class="preset-help" id="preset-help">Paste a preset from OpenRouter. ` +
-      `<button type="button" class="link preset-link" data-action="open-preset-page" data-page="${PRESET_HELP_PAGE}">OpenRouter presets</button></p>` +
+      `placeholder="@preset/name" autocomplete="off" spellcheck="false"` +
+      `${preset.error ? ` aria-invalid="true" aria-describedby="preset-error"` : ""} />` +
+    (preset.error ? `<p class="preset-error" id="preset-error" role="alert">${esc(preset.error)}</p>` : "") +
     `<div class="preset-actions">` +
       `<button type="button" class="preset-apply" data-action="apply-preset">Use preset</button>` +
       `<button type="button" class="preset-back" data-action="toggle-preset">Back</button>` +
-    `</div>` +
-    (preset.error ? `<p class="preset-error" role="alert">${esc(preset.error)}</p>` : "") +
-    `</div>`;
+      `<button type="button" class="link preset-link" data-action="open-preset-page" data-page="${PRESET_HELP_PAGE}">Find your presets ↗</button>` +
+    `</div></div>`;
 }
 
 function presetRow(): string {
   // No data-choice: the row opens the field and stays out of the arrow-key list.
   return `<button type="button" class="model-option preset-row" data-action="toggle-preset">` +
-    `<span class="tick" aria-hidden="true"></span><span class="model-option-label">Use a preset…</span></button>`;
+    `<span class="tick" aria-hidden="true">+</span><span class="model-text"><span class="mname-text">Use a preset…</span></span>` +
+    `<span class="tags"></span></button>`;
+}
+
+function providerStateRow(item: PickerProviderState): string {
+  return item.state === "loading"
+    ? `<div class="model-provider-status" role="status" data-provider="${esc(item.provider)}">` +
+      `<span class="spin" aria-hidden="true"></span>Loading more ${esc(item.providerName)} models…</div>`
+    : `<div class="model-provider-status bad" role="status" data-provider="${esc(item.provider)}">` +
+      `Could not load more ${esc(item.providerName)} models. ` +
+      `<button type="button" class="link" data-action="retry-provider" data-provider="${esc(item.provider)}">Try again</button></div>`;
 }
 
 export function renderModelPicker(models: PickerModel[], selectedKey: string, query: string,
   action: string, id: string, noneFirst = false, preset: PresetField | null = null,
-  providerStates: PickerProviderState[] = []): string {
+  providerStates: PickerProviderState[] = [], dictation = false): string {
   if (preset?.open) {
-    return `<div class="model-picker" id="${esc(id)}" data-up="false">${presetField(preset)}</div>`;
+    return `<div class="model-picker" id="${esc(id)}">${presetField(preset)}</div>`;
   }
+  const searching = query.trim().length > 0;
+  // While searching, the preset row stays only for a query that asks for it.
+  const showPreset = preset !== null && (!searching || PRESET_QUERY.test(query));
   const filtered = filterModels(models, query);
   const groups = groupModels(filtered);
-  const openRouterTitle = providerStates.find((item) => item.provider === "openrouter")?.providerName
-    ?? models.find((model) => model.provider === "openrouter")?.providerName
-    ?? "OpenRouter";
-  const stateForGroup = (title: string) => providerStates.filter((item) => item.providerName === title)
-    .map((item) => `<div class="model-provider-status" role="status" data-provider="${esc(item.provider)}">` +
-      (item.state === "loading"
-        ? `Loading ${esc(item.providerName)} models…`
-        : `Could not load more models from ${esc(item.providerName)}.`) + `</div>`).join("");
-  const titles = new Set(groups.map((group) => group.title));
-  const needsOpenRouterGroup = !titles.has(openRouterTitle) &&
-    (Boolean(preset) || providerStates.some((item) => item.provider === "openrouter"));
-  // The None row lives inside the scrolling popover and the same keyboard
-  // list, ahead of every group.
+  // Providers that are still loading or failed get a group even before any of
+  // their models arrive; OpenRouter gets one for the preset row.
+  for (const item of providerStates) {
+    if (!groups.some((group) => group.provider === item.provider)) {
+      groups.push({ provider: item.provider, title: item.providerName, models: [] });
+    }
+  }
+  if (showPreset && !groups.some((group) => group.provider === "openrouter")) {
+    const title = models.find((model) => model.provider === "openrouter")?.providerName ?? "OpenRouter";
+    groups.push({ provider: "openrouter", title, models: [] });
+  }
   const none = noneFirst ? noneRow(selectedKey, action) : "";
-  const empty = filtered.length === 0 && (query.trim() || (!providerStates.length && !preset))
-    ? `<p class="model-empty" role="status">${query.trim() ? "No models match this search." : "No models are available for this task."}</p>`
-    : "";
-  const renderedGroups = groups.map((group) =>
-      `<div class="model-group" role="group" aria-label="${esc(group.title)}">` +
-      `<div class="model-group-title">${esc(group.title)}</div>` +
-      group.models.map((model) => pickerRow(model, selectedKey, action)).join("") +
-      stateForGroup(group.title) +
-      (preset && group.title === openRouterTitle ? presetRow() : "") + `</div>`).join("");
-  const extraProviderGroups = providerStates
-    .filter((item) => !titles.has(item.providerName) && item.provider !== "openrouter")
-    .map((item) => `<div class="model-group" role="group" aria-label="${esc(item.providerName)}">` +
-      `<div class="model-group-title">${esc(item.providerName)}</div>${stateForGroup(item.providerName)}</div>`)
-    .join("");
-  const presetGroup = needsOpenRouterGroup
-    ? `<div class="model-group" role="group" aria-label="${esc(openRouterTitle)}">` +
-      `<div class="model-group-title">${esc(openRouterTitle)}</div>` + stateForGroup(openRouterTitle) +
-      (preset ? presetRow() : "") + `</div>`
-    : "";
-  const body = empty + none + renderedGroups + extraProviderGroups + presetGroup;
-  return `<div class="model-picker" id="${esc(id)}" data-up="false">` +
-    `<input class="model-search" type="search" placeholder="Search models" value="${esc(query)}" aria-label="Search models" />` +
-    `<div class="model-list" role="listbox" aria-label="Models">${body}</div></div>`;
+  const empty = searching && filtered.length === 0 && !showPreset
+    ? `<div class="model-empty" role="status"><b>No models match “${esc(query.trim())}”</b>` +
+      `<button type="button" class="link" data-action="clear-search">Clear search</button></div>`
+    : !searching && groups.length === 0
+      ? `<div class="model-empty" role="status"><b>No models yet</b></div>` : "";
+  const body = groups.filter((group) => group.models.length || !searching ||
+    (showPreset && group.provider === "openrouter") ||
+    providerStates.some((item) => item.provider === group.provider)).map((group) =>
+    `<div class="model-group" role="group" aria-label="${esc(group.title)}">` +
+      groupHead(group.provider, group.title, group.models.length ? group.models.length : null) +
+      group.models.map((model) => pickerRow(model, selectedKey, action, query, needsId(model, group.models, query), dictation)).join("") +
+      providerStates.filter((item) => item.provider === group.provider).map(providerStateRow).join("") +
+      (showPreset && group.provider === "openrouter" ? presetRow() : "") +
+    `</div>`).join("");
+  return `<div class="model-picker" id="${esc(id)}">` +
+    `<div class="model-search-wrap"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>` +
+    `<input class="model-search" type="search" placeholder="Search models" value="${esc(query)}" aria-label="Search models" /></div>` +
+    `<div class="model-list" role="listbox" aria-label="Models">${none}${empty}${body}</div></div>`;
 }

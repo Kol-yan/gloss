@@ -12,7 +12,7 @@ use crate::api::{self, ApiError, QuotaState, Session};
 use crate::check::PanelSession;
 use crate::credentials::Credentials;
 use crate::dictation::DictationSession;
-use crate::platform::{self, Permission, Platform};
+use crate::platform::{self, MicrophoneAccess, Permission, Platform};
 use crate::settings::{self, Settings, SettingsStore};
 use crate::shortcuts::Registered;
 use crate::tray::TrayHandles;
@@ -70,6 +70,8 @@ pub struct Overview {
     pub account: AccountView,
     pub os: &'static str,
     pub accessibility: Permission,
+    /// Microphone access for dictation, read without a prompt.
+    pub microphone: MicrophoneAccess,
     pub shortcut_error: Option<String>,
     /// What the app knows about the permission the key monitor needs.
     pub input_monitoring: crate::push_to_talk::MonitorState,
@@ -189,6 +191,7 @@ impl AppState {
             account: lock(&self.account).clone(),
             os: platform::os_name(),
             accessibility: self.platform.accessibility(),
+            microphone: self.platform.microphone(),
             shortcut_error: lock(&self.shortcuts).error.clone(),
             input_monitoring: crate::push_to_talk::state(),
             version: env!("CARGO_PKG_VERSION"),

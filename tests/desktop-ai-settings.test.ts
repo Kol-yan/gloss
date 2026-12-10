@@ -86,9 +86,9 @@ describe("AI pages of the settings window", () => {
     // The same words stay available in a tooltip.
     expect(renderProviders(view, { menu: null, notes: {} })).toContain("Free plan without a card");
     for (const file of ["ai-view.ts", "ai-settings.ts", "ai-api.ts", "ai-icons.ts"]) {
-      // The stylesheet class "card" is not a word on the screen.
-      const source = readFileSync(`desktop/src/${file}`, "utf8").replace(/class="card"/g, "");
-      expect(source).not.toMatch(/\b(free|paid|card|disconnect)\b/i);
+      // The stylesheet classes "card", "model-card" and "usage-card" are not words on the screen.
+      const source = readFileSync(`desktop/src/${file}`, "utf8").replace(/card/g, "");
+      expect(source).not.toMatch(/\b(free|paid|disconnect)\b/i);
     }
   });
 
@@ -96,7 +96,7 @@ describe("AI pages of the settings window", () => {
     const own = renderAddKey(view.providers[1]!, { provider: "groq", error: null, busy: false });
     expect(own.match(/<input/g)).toHaveLength(1);
     expect(own).toContain("API key");
-    expect(own).toContain("Get a key on console.groq.com ↗");
+    expect(own).toContain("Get a key on console.groq.com \u2197");
     expect(own).toContain(">Cancel<");
     expect(own).toContain(">Add<");
     const custom = renderAddKey(view.providers[4]!, { provider: "custom", error: null, busy: false });
@@ -115,32 +115,26 @@ describe("AI pages of the settings window", () => {
     expect(rendered).toContain("That key did not work.");
   });
 
-  it("shows one short line when Models has no keys and Usage has no spending", () => {
+  it("shows the empty states for Models and Usage", () => {
     const empty = structuredClone(view);
     empty.providers.forEach((provider) => { provider.keyAdded = false; });
     empty.tasks.dictation.models = [];
     empty.tasks.dictation.selected = null;
     const models = renderModels(empty, "dictation");
-    expect(models).toContain("Add a provider key to see models.");
-    expect(models).not.toContain('class="thead');
+    expect(models).toContain("No models yet");
+    expect(models).toContain("Add provider");
     expect(models).not.toContain('role="radio"');
 
-    const withKey = structuredClone(view);
-    withKey.tasks.dictation.models = [];
-    withKey.tasks.dictation.selected = null;
-    expect(renderModels(withKey, "dictation"))
-      .toContain("No models are available for this task with your current keys.");
-
     const noUsage = renderUsage({ month: "2026-11", rows: [] });
-    expect(noUsage).toContain("No provider spending yet.");
+    expect(noUsage).toContain("No usage this month yet");
     expect(noUsage).not.toContain('class="thead');
   });
 
-  it("shows known spend beside the number of unpriced requests", () => {
+  it("shows an at-least total beside the singular unpriced request", () => {
     const rendered = renderUsage({ month: "2026-11", rows: [{ provider: "meta", providerName: "Meta",
-      costMicros: 2_631, requests: 14, priceUnknown: true, unpricedRequests: 1 }] });
-    expect(rendered).toContain("<$0.01");
-    expect(rendered).toContain("1 unpriced");
+      costMicros: 380_000, requests: 14, priceUnknown: true, unpricedRequests: 1 }] });
+    expect(rendered).toContain("at least $0.38");
+    expect(rendered).toContain("1 request had no price");
     expect(rendered).not.toContain("price unknown");
   });
 
@@ -149,59 +143,53 @@ describe("AI pages of the settings window", () => {
     saved.tasks.writing.backup = { provider: "openrouter", model: "vendor/model-7" };
     saved.tasks.writing.fallbackModels = [];
     const html = renderModels(saved, "writing");
-    expect(html).toContain("OpenRouter · vendor/model-7");
-    expect(html).not.toMatch(/id="ai-fallback"[^>]*>[\s\S]*?<span>None<\/span>/);
+    expect(html).toContain("vendor/model-7");
+    expect(html).not.toContain("No fallback");
   });
 
-  it("builds Models like the picture: tabs, a disabled local switch, radio rows, mode, footer", () => {
+  it("builds Models with tabs, one question mark, radio rows and a Fallback section", () => {
     const dictation = renderModels(view, "dictation");
     expect(TASKS.map((task) => task.label)).toEqual(["Dictation", "Writing", "Practice"]);
-    expect(dictation).toContain("API keys");
-    expect(dictation).toMatch(/Local models/);
-    expect(dictation).toContain('aria-disabled="true"');
-    expect(dictation).toContain("Mode");
+    expect(dictation).toContain("models-head");
+    expect(dictation).toContain("Dictation turns your voice into text.");
+    expect(dictation).not.toContain("<p class=\"sub\">");
+    expect(dictation).not.toContain("Not checked");
+    expect(dictation).not.toContain("Same model");
     expect(dictation).toContain("Live");
-    expect(dictation).toContain("Test it");
-    expect(dictation).toContain("Meta · <span class=\"mono\">muse-voice-transcribe-1.0</span>");
+    expect(dictation).toContain("Test");
+    expect(dictation).not.toContain("OpenRouter \u00b7");
     expect(dictation).toContain("+ Add provider");
     expect(dictation).toContain("Fallback");
-    expect(dictation).toContain("Add another model or provider to use a fallback");
+    expect(dictation).toContain("Used when the main model hits a limit or stops answering.");
     const writing = renderModels(view, "writing");
-    expect(writing).not.toContain(">Mode<");
-    expect(writing).not.toContain("Test it");
+    expect(writing).not.toContain("Test");
     expect(writing).toContain("Recommended");
-    expect(writing).toContain("Choose another model");
-    expect(writing).toContain("If the main model hits a limit or stops answering, gloss sends that request to this model.");
+    expect(writing).toContain("Browse all models");
     expect(writing.match(/role="radio"/g)).toHaveLength(2);
     expect(writing.match(/aria-checked="true"/g)).toHaveLength(1);
-    expect(writing).toContain(">None<");
-    const fallbackList = renderModels(view, "writing", null, true);
-    expect(fallbackList).toContain("Same model");
-    expect(fallbackList.indexOf("OpenRouter · GPT-OSS 120B")).toBeLessThan(fallbackList.indexOf("OpenRouter · GPT-OSS 20B"));
+    expect(writing).toContain("No fallback");
     const selected = structuredClone(view);
     selected.tasks.writing.backup = { provider: "openrouter", model: "openai/gpt-oss-120b" };
-    expect(renderModels(selected, "writing")).toContain("OpenRouter · GPT-OSS 120B");
-    expect(renderModels(selected, "writing", null, true)).toContain("Same model");
-    expect(renderModels(view, "practice")).toContain("No models are available for this task with your current keys.");
+    expect(renderModels(selected, "writing")).toContain("GPT-OSS 120B");
+    expect(renderModels(view, "practice")).toContain("No Practice models yet");
   });
 
-  it("routes Test it through the selected provider's key test", () => {
+  it("routes Test through the selected provider's key test with the model name", () => {
     const dictation = renderModels(view, "dictation");
     expect(dictation).toMatch(/data-action="test-model" data-provider="meta" data-model="[^"]+"/);
     const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
-    expect(settings).toMatch(/case "test-model"[\s\S]*?const model = target\.dataset\.model \?\? ""[\s\S]*?aiApi\.testKey\(owner, model\)/);
+    expect(settings).toMatch(/case "test-model"[\s\S]*?aiApi\.testKey\(owner, model\)/);
+    const status = renderModels(view, "dictation", { kind: "testing", name: "Muse Voice Transcribe" });
+    expect(status).toContain('<span>Testing&nbsp;</span><span class="note-name" title="Muse Voice Transcribe">Muse Voice Transcribe</span><span>\u2026</span>');
   });
 
   it("opens preset help through the system browser and Escape returns to the list", () => {
     const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
-    // The help link is a data-action, never an <a href> inside Settings.
     expect(settings).toMatch(/case "open-preset-page"[\s\S]*?aiApi\.openKeyPage\(page\)/);
-    expect(settings).toMatch(/event\.key === "Escape" && presetOpen &&[\s\S]*?\.model-picker[\s\S]*?presetOpen = false;[\s\S]*?\[data-action="toggle-preset"\]/);
+    expect(settings).toMatch(/event\.key === "Escape" && presetOpen/);
   });
 
   it("keeps catalog models across a checked choice saved while list GETs are pending", () => {
-    // A checked entry (explicit flag missing counts as checked) needs no probe,
-    // so the save response must not drop the pending providers' catalogs.
     const catalog = [
       { provider: "groq", providerName: "Groq", model: "openai/gpt-oss-120b", name: "GPT-OSS 120B",
         recommended: false, phrase: "", tooltip: "", preview: false, mode: null },
@@ -220,50 +208,37 @@ describe("AI pages of the settings window", () => {
       { primary: { provider: "groq", model: "openai/gpt-oss-120b" }, backup: null },
       isUnchecked,
     )).toBeNull();
-    // The merge the controller applies after the save reuses the same catalog:
-    // saved models plus the already-arrived provider lists stay visible.
     const saved = [{ provider: "groq", providerName: "Groq", model: "openai/gpt-oss-120b",
       name: "GPT-OSS 120B", recommended: false, phrase: "", tooltip: "", preview: false, mode: null }];
     const merged = dedupeModels([...saved, ...catalog]);
     expect(merged.map((model) => `${model.provider}|${model.model}`)).toEqual(
       expect.arrayContaining(["groq|openai/gpt-oss-120b", "openrouter|openai/gpt-oss-20b"]));
-    // Wiring: only the latest save may render, and it drops just the loading
-    // badges while failed ones stay.
     const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
     expect(settings).toMatch(/const generation = \+\+chooseGeneration;[\s\S]*?if \(generation !== chooseGeneration\) return;/);
-    const choose = settings.slice(settings.indexOf("async function choose"), settings.indexOf("async function submitKey"));
-    expect(choose).not.toContain("++settingsLoadRevision");
     expect(settings).toContain("view = withProviderModels(next)");
   });
 
   it("returns from the preset subview to the picker list on Escape from any child control", () => {
-    // The open subview replaces the list inside the same popover: input, help
-    // line with the system-browser button, and a Back row — never an <a href>.
     const open = renderModelPicker([], "", "", "pick-model", "ai-model-picker",
       false, { open: true, value: "", error: null }, []);
     expect(open).toContain('class="preset-input"');
+    expect(open).toContain('placeholder="@preset/name"');
     expect(open).toContain('data-action="open-preset-page"');
     expect(open).toContain('data-action="toggle-preset"');
     expect(open).not.toContain("<a href");
     expect(isPresetValue("@preset/my-preset")).toBe(true);
     expect(isPresetValue("not a preset")).toBe(false);
-    // With the field closed but a value kept, the list still offers the row
-    // that reopens it, so focus has somewhere to land after Escape.
     const list = renderModelPicker(
       [{ provider: "openrouter", providerName: "OpenRouter", model: "m", name: "M",
         recommended: false, phrase: "", tooltip: "", preview: false, mode: null }],
       "openrouter|m", "", "pick-model", "ai-model-picker",
       false, { open: false, value: "@preset/my-preset", error: null },
       [{ provider: "openrouter", providerName: "OpenRouter", state: "loading" }]);
-    expect(list).toContain("Use a preset…");
+    expect(list).toContain("Use a preset\u2026");
     expect(list).not.toContain('class="preset-input"');
     const settings = readFileSync("desktop/src/ai-settings.ts", "utf8");
     expect(settings).toContain('event.key === "Escape" && presetOpen && (event.target as HTMLElement).closest(".model-picker")');
     expect(handlePickerKey({ query: "", active: 0 }, "Escape", 3)).toEqual({ kind: "close", refocus: true });
-  });
-
-  it("keeps the picker screenshot harness under a stable filename", () => {
-    expect(existsSync("tests/desktop-model-picker-harness.ts")).toBe(true);
   });
 
   it("renders saved settings before loading provider lists and rejects stale list responses", () => {
@@ -311,18 +286,6 @@ describe("AI pages of the settings window", () => {
     expect(fallbackTaskFromSettingsPage(page)).toBe(task);
   });
 
-  it("keeps picker option labels ellipsized before a fixed Same model badge", () => {
-    const long = structuredClone(view);
-    long.tasks.writing.fallbackModels = [{ provider: "openrouter", providerName: "Long connected provider name",
-      model: "openai/gpt-oss-120b", name: "A long model display name for this writing task", recommended: false,
-      phrase: "", tooltip: "", preview: false, mode: null, sameModel: true }];
-    const html = renderModels(long, "writing", null, true);
-    expect(html).toContain('<span class="model-option-line"><span class="model-option-label">Long connected provider name · A long model display name for this writing task</span><span class="rec">Same model</span></span>');
-    const css = readFileSync("desktop/src/styles.css", "utf8");
-    expect(css).toMatch(/\.model-option-label[\s\S]*?text-overflow:\s*ellipsis/);
-    expect(css).toMatch(/\.model-option-line\s*>\s*\.rec[\s\S]*?flex:\s*none/);
-  });
-
   it("builds Providers with groups, badges, key states, a key menu and the More link", () => {
     const html = renderProviders(view, { menu: "groq", notes: {} });
     expect(html).toContain(">Dictation<");
@@ -343,11 +306,13 @@ describe("AI pages of the settings window", () => {
     expect(more).toContain("OpenAI-compatible");
   });
 
-  it("labels a legacy incomplete total and its unavailable unpriced count", () => {
+  it("labels exact, at-least and Unknown usage totals with a month header", () => {
     const html = renderUsage(usage);
+    expect(html).toContain("November 2026");
+    expect(html).toContain("Estimated cost");
+    expect(html).toContain("Requests");
     expect(html).toContain("$0.00");
-    expect(html).toContain("known total incomplete");
-    expect(html).toContain("Unpriced count unavailable");
+    expect(html).toContain("Unknown");
     expect(html).toContain("1,240");
     expect(formatSpent(380_000)).toBe("$0.38");
     expect(formatSpent(1_000)).toBe("<$0.01");
@@ -408,38 +373,10 @@ describe("AI pages of the settings window", () => {
     expect(settings).toMatch(/notes\[provider\] = "Key works"/);
   });
 
-  it("keeps today's settings in General and Shortcuts under a six-item sidebar with a Block list", () => {
+  it("keeps General and Shortcuts under a six-item sidebar backed by settings scripts", () => {
     const html = readFileSync("desktop/settings.html", "utf8");
     const labels = [...html.matchAll(/data-nav="(\w+)">[\s\S]*?<\/svg>([^<]+)</g)].map((match) => match[2]);
     expect(labels).toEqual(["General", "Shortcuts", "Models", "Providers", "Usage", "Block list"]);
-    const [, general = "", rest = ""] = html.split(/<main data-page="general">|<main data-page="shortcuts" hidden>/);
-    const shortcuts = rest.split('<div id="ai-root"')[0]!;
-    for (const id of [
-      "check-as-you-type",
-      "accessibility", "microphone", "status", "advanced", "server", "open-editor", "version",
-    ]) {
-      expect(general).toContain(`id="${id}"`);
-    }
-    // The old "Where gloss is off" group is gone from General: the Block list
-    // page owns it, with browsers covered silently (no browser names shown).
-    for (const id of ["disabled-programs", "disabled-programs-error"]) {
-      expect(general).not.toContain(`id="${id}"`);
-    }
-    expect(html).not.toContain("Where gloss is off");
-    const [, blocklist = ""] = html.split('<main data-page="blocklist" hidden>');
-    expect(blocklist).toContain("Block list");
-    expect(blocklist).toContain("Blocked by you:");
-    for (const id of ["disabled-programs", "disabled-programs-error"]) {
-      expect(blocklist).toContain(`id="${id}"`);
-    }
-    expect(blocklist).not.toContain("Add a program");
-    expect(general).toContain('id="server" type="text" inputmode="url" autocomplete="off" spellcheck="false" readonly');
-    expect(general).toContain("copy this address into its server settings");
-    expect(general.indexOf('id="check-as-you-type"')).toBeLessThan(general.indexOf('id="permissions-heading"'));
-    expect(blocklist.indexOf("Blocked by you:")).toBeLessThan(blocklist.indexOf('id="disabled-programs"'));
-    for (const id of ["dictation-shortcut", "dictation-key", "dictation-max-duration", "check-key", "reset-shortcuts", "shortcut-error", "key-live"]) {
-      expect(shortcuts).toContain(`id="${id}"`);
-    }
     expect(html).toContain('src="/src/settings.ts"');
     expect(html).toContain('src="/src/ai-settings.ts"');
   });

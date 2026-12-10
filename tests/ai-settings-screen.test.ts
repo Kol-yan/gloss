@@ -147,7 +147,7 @@ describe("the real settings screen", () => {
     singleProvider.tasks.writing.fallbackModels = [];
     singleProvider.tasks.writing.allModels = singleProvider.tasks.writing.models;
     const html = renderModels(singleProvider, "writing");
-    expect(html).toContain("Add another model or provider to use a fallback");
+    expect(html).toContain("Needs a second model.");
     expect(html).toContain('data-page="providers"');
   });
 });
@@ -232,7 +232,9 @@ describe("custom address", () => {
         .toEqual(["alpha-1", "beta-2"]);
       expect(view.tasks.dictation.models).toEqual([]);
       expect(view.providers.filter((provider) => provider.id === "custom")).toHaveLength(1);
-      expect(renderModels(view, "writing")).toContain("Mine · <span class=\"mono\">alpha-1</span>");
+      const custom = renderModels(view, "writing");
+      expect(custom).toContain("<span class=\"gname\">Mine</span>");
+      expect(custom).toContain("data-choice=\"custom|alpha-1\"");
       const extra = await handleSaveChoice(put({
         task: "writing", primary: { provider: "custom", model: "not-listed" }, backup: null,
       }), learner, options);

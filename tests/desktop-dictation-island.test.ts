@@ -4,6 +4,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import { PILL, pillSize, reduceIslandState, type IslandPhase, type IslandState } from "../desktop/src/island-state";
+import { generalStatus, permissionView, tipShift } from "../desktop/src/general-view";
 
 function islandState(recordingId: number, phase: IslandPhase, overrides: Partial<IslandState> = {}): IslandState {
   return {
@@ -699,10 +700,13 @@ describe("dictation settings", () => {
     const ids = [
       "check-key", "dictation-key", "dictation-shortcut", "dictation-max-duration", "dictation-limit",
       "dictation-error", "dictation-byok-note", "reset-shortcuts", "shortcut-error", "check-as-you-type",
-      "disabled-programs", "disabled-programs-error", "accessibility", "accessibility-status", "microphone", "key-live", "status",
-      "advanced", "server-form", "server", "learning-journal", "export-learning-journal", "import-learning-journal",
+      "disabled-programs", "disabled-programs-error", "permissions", "accessibility-alert", "accessibility",
+      "accessibility-row", "accessibility-status", "microphone", "microphone-alert", "microphone-alert-button",
+      "microphone-row", "microphone-allowed", "microphone-not-asked", "key-live", "status",
+      "general-check-key", "general-dictation-key", "change-check-key", "change-dictation-key",
+      "advanced", "server", "copy-server", "learning-journal", "export-learning-journal", "import-learning-journal",
       "learning-journal-status", "learning-import-confirmation", "learning-import-confirm", "learning-import-cancel",
-      "server-error", "open-editor", "version",
+      "version",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
     elements.get("dictation-shortcut")!.options = ["rightCommand", "rightOption", "rightControl", "custom"].map((value) => ({
@@ -720,7 +724,7 @@ describe("dictation settings", () => {
         signedIn: true, displayName: "Learner", accessMode: "byok", aiEnabled: true, checks: null,
         dictationSeconds: null, notice: null, remembered: true, shortcutPressed: false,
       },
-      os: "macos", accessibility: "granted", shortcutError: null, inputMonitoring: "on", version: "1.0.0",
+      os: "macos", accessibility: "granted", microphone: "granted", shortcutError: null, inputMonitoring: "on", version: "1.0.0",
     });
     let current = overview("RightCommand", 15);
     let failNextSave = false;
@@ -728,18 +732,16 @@ describe("dictation settings", () => {
     const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
     const source = readFileSync("desktop/src/settings.ts", "utf8")
       .replace(/^import .* from "\.\/bridge";\n/m, "")
-      .replace(/^import \{ accessibilityStatus as permissionStatusFor \} from "\.\/accessibility-status";\n/m, "")
       .replace(/^import \{ renderDisabledPrograms \} from "\.\/disabled-programs";\n/m, "")
       .replace(/^import \{\n[\s\S]*?\} from "\.\/learning-journal";\n/m, "")
-      .replace(/^import \{ remaining, type Overview \} from "\.\/types";\n/m, "")
+      .replace(/^import \{ generalStatus, permissionView, tipShift \} from "\.\/general-view";\n/m, "")
+      .replace(/^import type \{ Overview \} from "\.\/types";\n/m, "")
       .replaceAll("import.meta.url", '"http://localhost"');
     runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
       byId: (id: string) => elements.get(id),
-      permissionStatusFor: (permission: string) => ({
-        label: permission === "granted" ? "On" : "Off",
-        state: permission === "granted" ? "on" : "off",
-      }),
-      remaining: () => null,
+      generalStatus,
+      permissionView,
+      tipShift,
       renderDisabledPrograms: () => undefined,
       learningJournalExportFailureMessage: () => "Export failed.",
       learningJournalExportMessage: () => "Saved.",
@@ -764,14 +766,45 @@ describe("dictation settings", () => {
         return () => undefined;
       },
       window: { addEventListener() {} },
-      document: { createElement: () => mockElement() },
+      document: { createElement: () => mockElement(), addEventListener() {} },
     });
     await flushMicrotasks();
-    expect(elements.get("accessibility-status")?.textContent).toBe("On");
+    expect(elements.get("accessibility-status")?.textContent).toBe("Allowed");
     expect(elements.get("accessibility-status")?.dataset.state).toBe("on");
+    expect(elements.get("accessibility-alert")?.getAttribute("hidden")).toBe("");
+    expect(elements.get("accessibility-row")?.getAttribute("hidden")).toBeNull();
+    const shown = (id: string) => elements.get(id)?.getAttribute("hidden") === null;
+    expect(shown("microphone-row")).toBe(true);
+    expect(shown("microphone-allowed")).toBe(true);
+    expect(shown("microphone-not-asked")).toBe(false);
+    expect(shown("microphone")).toBe(false);
+    expect(shown("microphone-alert")).toBe(false);
+    expect(shown("permissions")).toBe(true);
     overviewHandler?.({ ...current, accessibility: "missing" });
     expect(elements.get("accessibility-status")?.textContent).toBe("Off");
     expect(elements.get("accessibility-status")?.dataset.state).toBe("off");
+    expect(elements.get("accessibility-alert")?.getAttribute("hidden")).toBeNull();
+    expect(elements.get("accessibility-row")?.getAttribute("hidden")).toBe("");
+    // Microphone access off: its alert replaces the row; with both off the
+    // permissions card has nothing left and hides.
+    overviewHandler?.({ ...current, accessibility: "missing", microphone: "missing" });
+    expect(shown("microphone-alert")).toBe(true);
+    expect(shown("microphone-row")).toBe(false);
+    expect(shown("permissions")).toBe(false);
+    overviewHandler?.({ ...current, microphone: "notAsked" });
+    expect(shown("microphone-alert")).toBe(false);
+    expect(shown("microphone-not-asked")).toBe(true);
+    expect(shown("microphone-allowed")).toBe(false);
+    expect(shown("microphone")).toBe(false);
+    // An older app sends no microphone field: only the way to System Settings.
+    const older: Partial<typeof current> = { ...current };
+    delete older.microphone;
+    overviewHandler?.(older as typeof current);
+    expect(shown("microphone")).toBe(true);
+    expect(shown("microphone-allowed")).toBe(false);
+    elements.get("microphone-alert-button")!.dispatch("click");
+    expect(calls.filter((call) => call.command === "open_microphone_settings")).toHaveLength(1);
+    overviewHandler?.(current);
 
     const shortcut = elements.get("dictation-shortcut")!;
     shortcut.value = "RightOption";

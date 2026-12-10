@@ -8,8 +8,8 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{AnyThread, rc::Retained};
+use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
+use objc2::{AnyThread, msg_send, rc::Retained};
 use objc2_app_kit::{
     NSApplicationActivationOptions, NSBitmapImageFileType, NSBitmapImageRep, NSBitmapImageRepPropertyKey,
     NSCalibratedRGBColorSpace, NSCompositingOperation, NSGraphicsContext, NSImage, NSPasteboard, NSPasteboardItem,
@@ -26,8 +26,8 @@ use objc2_foundation::{NSArray, NSData, NSDictionary, NSPoint, NSRect, NSSize, N
 
 use super::{
     privacy_gate::{self, Denial, Gate, ProcessIdentity},
-    AppPresentation, ClipItem, ClipSnapshot, Clipboard, EditKey, FocusedApp, Permission, Platform, PlatformError,
-    PrivacyPane, TextField,
+    AppPresentation, ClipItem, ClipSnapshot, Clipboard, EditKey, FocusedApp, MicrophoneAccess, Permission, Platform,
+    PlatformError, PrivacyPane, TextField,
 };
 use super::privacy_gate::is_secure_field;
 use super::writing_guard::{self, SurfaceMeta};
@@ -38,6 +38,33 @@ unsafe extern "C" {
     /// null. Declared directly from the installed CoreGraphics so this file
     /// needs no new dependency.
     fn CGSessionCopyCurrentDictionary() -> *mut CFType;
+}
+
+#[link(name = "AVFoundation", kind = "framework")]
+unsafe extern "C" {
+    /// The audio media type, declared directly from the installed
+    /// AVFoundation so this file needs no new dependency.
+    static AVMediaTypeAudio: Option<&'static NSString>;
+}
+
+/// `AVCaptureDevice.authorizationStatus(for: .audio)` without a prompt:
+/// 0 not determined, 1 restricted, 2 denied, 3 authorized.
+fn microphone_access() -> MicrophoneAccess {
+    // SAFETY: a constant string exported by AVFoundation, linked above.
+    let Some(audio) = (unsafe { AVMediaTypeAudio }) else { return MicrophoneAccess::NotAsked };
+    let Some(class) = AnyClass::get(c"AVCaptureDevice") else { return MicrophoneAccess::NotAsked };
+    // SAFETY: a documented class method that only reads the stored decision
+    // and answers an NSInteger; it never shows the system prompt.
+    let status: isize = unsafe { msg_send![class, authorizationStatusForMediaType: audio] };
+    microphone_from_status(status)
+}
+
+fn microphone_from_status(status: isize) -> MicrophoneAccess {
+    match status {
+        3 => MicrophoneAccess::Granted,
+        1 | 2 => MicrophoneAccess::Missing,
+        _ => MicrophoneAccess::NotAsked,
+    }
 }
 
 /// One boolean of the session dictionary, whether stored as a boolean or a
@@ -817,6 +844,10 @@ impl Platform for MacPlatform {
         } else {
             Permission::Missing
         }
+    }
+
+    fn microphone(&self) -> MicrophoneAccess {
+        microphone_access()
     }
 
     fn request_accessibility(&self) {
@@ -1968,6 +1999,22 @@ impl Clipboard for MacClipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microphone_status_maps_every_av_foundation_answer() {
+        assert_eq!(microphone_from_status(3), MicrophoneAccess::Granted);
+        assert_eq!(microphone_from_status(2), MicrophoneAccess::Missing);
+        assert_eq!(microphone_from_status(1), MicrophoneAccess::Missing);
+        assert_eq!(microphone_from_status(0), MicrophoneAccess::NotAsked);
+        assert_eq!(microphone_from_status(7), MicrophoneAccess::NotAsked);
+    }
+
+    #[test]
+    fn reading_microphone_access_answers_without_a_prompt() {
+        // The query only reads the stored decision; any answer is valid here.
+        let access = microphone_access();
+        assert_ne!(access, MicrophoneAccess::NotRequired);
+    }
 
     #[test]
     fn gloss_itself_is_never_a_foreign_process() {
