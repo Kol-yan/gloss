@@ -217,7 +217,7 @@ export function saveTaskChoice(
     const providerSupportsTask = choice.provider === CUSTOM_PROVIDER
       ? task !== "dictation" && hasStoredCustom(stored)
       : choice.provider === "openrouter"
-        ? task !== "dictation" && connected.has(choice.provider)
+        ? connected.has(choice.provider)
         : MODEL_CATALOG.some((model) => model.provider === choice.provider && model.tasks.includes(CATALOG_TASK[task]));
     return Boolean(apiKey && providerSupportsTask);
   };

@@ -774,4 +774,68 @@ describe("any model of a connected provider", () => {
     } finally { ctx.temp.cleanup(); }
   });
 
+  // Recorded shapes from OpenRouter's documentation (read 2026-12-10): the
+  // default models list holds text-output models only; transcription models
+  // come with output_modalities=transcription.
+  const orTextOnly = () => Response.json({ data: [
+    { id: "some-chat", name: "Some Chat", architecture: { modality: "text->text",
+      input_modalities: ["text"], output_modalities: ["text"] }, endpoints: ["/api/v1/chat/completions"] },
+  ] });
+  const orSpeechOnly = () => Response.json({ data: [
+    { id: "openai/whisper-1", name: "OpenAI: Whisper 1", architecture: { modality: "audio->transcription",
+      input_modalities: ["audio"], output_modalities: ["transcription"] }, endpoints: [] },
+    { id: "deepgram/nova-3", name: "Deepgram: Nova 3", architecture: { modality: "audio->transcription",
+      input_modalities: ["audio"], output_modalities: ["transcription"] }, endpoints: [] },
+  ] });
+  const orFetcher = (calls: string[] = []) => async (url: string | URL | Request) => {
+    const target = String(url);
+    calls.push(target);
+    return target.includes("output_modalities=transcription") ? orSpeechOnly() : orTextOnly();
+  };
+
+  it("lists OpenRouter speech models next to its text models", async () => {
+    const calls: string[] = [];
+    const models = await discoverProviderModels("openrouter", "k", { fetcher: orFetcher(calls) });
+    expect(calls).toHaveLength(2);
+    expect(filterDiscoveredForTask(models, "Dictation").map((m) => m.id))
+      .toEqual(["Deepgram: Nova 3", "OpenAI: Whisper 1"].map((n) => models.find((m) => m.name === n)!.id));
+    expect(filterDiscoveredForTask(models, "Writing").map((m) => m.id)).toEqual(["some-chat"]);
+  });
+
+  it("offers OpenRouter speech models in the Dictation list and the Fallback picker", async () => {
+    const ctx = setup();
+    try {
+      saveProviderKey(ctx.learner.id, "openrouter",
+        ["sk", "or", "v1", "speech-list".repeat(3)].join("-"), {}, { db: ctx.temp.db, secret: SECRET, now: NOW });
+      const view = await buildSettingsViewWithDiscovery(ctx.learner.id, { ...ctx.options, fetcher: orFetcher() });
+      const ids = (rows: { provider: string; model: string }[] | undefined) =>
+        (rows ?? []).filter((row) => row.provider === "openrouter").map((row) => row.model);
+      expect(ids(view.tasks.dictation.allModels)).toEqual(expect.arrayContaining(["openai/whisper-1", "deepgram/nova-3"]));
+      expect(ids(view.tasks.dictation.fallbackModels)).toEqual(expect.arrayContaining(["openai/whisper-1"]));
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("saves an OpenRouter speech model as the Dictation fallback", async () => {
+    const ctx = setup();
+    try {
+      saveProviderKey(ctx.learner.id, "openrouter",
+        ["sk", "or", "v1", "speech-save".repeat(3)].join("-"), {}, { db: ctx.temp.db, secret: SECRET, now: NOW });
+      await buildSettingsViewWithDiscovery(ctx.learner.id, { ...ctx.options, fetcher: orFetcher() });
+      saveTaskChoice(ctx.learner.id, "dictation", { provider: "groq", model: "whisper-large-v3-turbo" },
+        { provider: "openrouter", model: "openai/whisper-1" }, ctx.options);
+      expect(() => saveTaskChoice(ctx.learner.id, "dictation", { provider: "groq", model: "whisper-large-v3-turbo" },
+        { provider: "openrouter", model: "some-chat" }, ctx.options)).toThrow(InvalidChoiceError);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("saves an uncached OpenRouter speech model while the list is still loading", () => {
+    const ctx = setup();
+    try {
+      saveProviderKey(ctx.learner.id, "openrouter",
+        ["sk", "or", "v1", "speech-cold".repeat(3)].join("-"), {}, { db: ctx.temp.db, secret: SECRET, now: NOW });
+      saveTaskChoice(ctx.learner.id, "dictation", { provider: "groq", model: "whisper-large-v3-turbo" },
+        { provider: "openrouter", model: "openai/whisper-1" }, ctx.options);
+    } finally { ctx.temp.cleanup(); }
+  });
+
 });
