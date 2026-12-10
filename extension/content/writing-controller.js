@@ -1474,7 +1474,7 @@
       statusAction = "Open extension settings";
       statusActionTarget = "options";
     } else if (tab === "ai" && state.providerPause && state.providerPause.retryAt > Date.now()) {
-      status = G.providerPauseNoticeMessage?.(state.providerPause.retryAt) ?? "";
+      status = G.providerPauseNoticeMessage?.(state.providerPause.retryAt, Date.now(), state.providerPause.fallbackConfigured) ?? "";
       if (!state.providerPause.fallbackConfigured) {
         statusAction = "Set a fallback";
         statusActionTarget = "fallback";

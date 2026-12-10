@@ -59,7 +59,7 @@ enum Event {
         provider_status: ProviderStatus,
     },
     /// A proofread route learned or enforced the shared provider pause.
-    ProviderPauseChanged,
+    ProviderPauseChanged { fallback_configured: Option<bool> },
     /// The pointer moved (AppKit screen points, origin bottom-left).
     MouseMoved { x: f64, y: f64 },
     CardPointerMoved { x: f64, y: f64 },
@@ -88,7 +88,7 @@ enum Event {
 
 enum ProviderStatus {
     Unchanged,
-    Paused { until_ms: u64, deadline: Instant },
+    Paused { until_ms: u64, deadline: Instant, fallback_configured: Option<bool> },
     Resumed,
 }
 
@@ -354,7 +354,7 @@ fn card_json(
     group: Option<&SentenceGroup>,
     checking: bool,
 ) -> String {
-    card_json_with_pause(suggestions, suggestion, token, group, checking, None)
+    card_json_with_pause(suggestions, suggestion, token, group, checking, None, None)
 }
 
 fn card_json_with_pause(
@@ -364,11 +364,13 @@ fn card_json_with_pause(
     group: Option<&SentenceGroup>,
     checking: bool,
     provider_pause_until_ms: Option<u64>,
+    provider_pause_fallback_configured: Option<bool>,
 ) -> String {
     serde_json::json!({
         "token": token,
         "suggestion": suggestion_json(suggestions, suggestion, group, checking),
         "providerPauseUntil": provider_pause_until_ms,
+        "providerPauseFallbackConfigured": provider_pause_fallback_configured,
     })
         .to_string()
 }
@@ -391,7 +393,7 @@ fn compact_json(
     failed: Option<&str>,
     model_pending: bool,
 ) -> String {
-    compact_json_with_pause(suggestions, groups, index, token, failed, model_pending, None)
+    compact_json_with_pause(suggestions, groups, index, token, failed, model_pending, None, None)
 }
 
 fn compact_json_with_pause(
@@ -402,6 +404,7 @@ fn compact_json_with_pause(
     failed: Option<&str>,
     model_pending: bool,
     provider_pause_until_ms: Option<u64>,
+    provider_pause_fallback_configured: Option<bool>,
 ) -> String {
     let items: Vec<serde_json::Value> = groups
         .iter()
@@ -434,6 +437,7 @@ fn compact_json_with_pause(
         "total": items.len(),
         "counts": { "checks": checks, "ai": ai, "learning": 0 },
         "providerPauseUntil": provider_pause_until_ms,
+        "providerPauseFallbackConfigured": provider_pause_fallback_configured,
     });
     if let Some(failed) = failed {
         model["failed"] = serde_json::Value::String(failed.to_owned());
@@ -567,14 +571,16 @@ fn run_model_queue(app: &AppHandle, token: u64, generation: u64, raw: &str, queu
     let (result, request_text, request_sentences) = request_model_batch(queued, |text, normalized| {
         tauri::async_runtime::block_on(crate::check::proofread_sentences_with_recovery(&state, text, normalized))
     });
-    let provider_pause = if let Err(crate::api::ApiError::ProviderPaused { retry_at_ms }) = &result {
+    let provider_pause = if let Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured }) = &result {
         let (_, suggested_deadline) = clamp_provider_deadline(*retry_at_ms, Instant::now());
         let deadline = {
             let mut model = lock(&MODEL);
             model.park_after_provider_pause(&slices, suggested_deadline);
             model.provider_pause_until().unwrap_or(suggested_deadline)
         };
-        Some(ProviderStatus::Paused { until_ms: unix_deadline_for_monotonic(deadline), deadline })
+        Some(ProviderStatus::Paused {
+            until_ms: unix_deadline_for_monotonic(deadline), deadline, fallback_configured: *fallback_configured,
+        })
     } else {
         None
     };
@@ -607,12 +613,14 @@ fn run_model_queue(app: &AppHandle, token: u64, generation: u64, raw: &str, queu
             }
             provider_status_after_success(&mut model, pause_revision, Instant::now())
         }
-        Err(crate::api::ApiError::ProviderPaused { retry_at_ms }) => {
+        Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured }) => {
             provider_pause.unwrap_or_else(|| {
                 let (_, deadline) = clamp_provider_deadline(retry_at_ms, Instant::now());
                 model.park_after_provider_pause(&slices, deadline);
                 let deadline = model.provider_pause_until().unwrap_or(deadline);
-                ProviderStatus::Paused { until_ms: unix_deadline_for_monotonic(deadline), deadline }
+                ProviderStatus::Paused {
+                    until_ms: unix_deadline_for_monotonic(deadline), deadline, fallback_configured,
+                }
             })
         }
         Err(_) => {
@@ -682,6 +690,7 @@ fn provider_status_after_success(
         return ProviderStatus::Paused {
             until_ms: unix_deadline_for_monotonic(deadline),
             deadline,
+            fallback_configured: None,
         };
     }
     model.clear_provider_pause();
@@ -1004,6 +1013,8 @@ struct Reader {
     /// The safe provider retry deadline displayed in the card and compact
     /// window. Provider details never cross the Rust boundary.
     provider_pause_until_ms: Option<u64>,
+    /// Whether the task already has a configured fallback, from safe server metadata.
+    provider_pause_fallback_configured: Option<bool>,
     /// Monotonic wake-up for the deadline above, including while no field is
     /// active so the notice clears when the provider pause ends.
     provider_pause_deadline: Option<Instant>,
@@ -1095,6 +1106,7 @@ impl Reader {
             ownership_retry: PrivacyRetry::default(),
             verdict: EventVerdict::default(),
             provider_pause_until_ms,
+            provider_pause_fallback_configured: None,
             provider_pause_deadline,
             #[cfg(test)]
             test_badge_fixes: None,
@@ -1341,7 +1353,12 @@ impl Reader {
             Event::ModelAnswer { token, generation, provider_status } => {
                 self.model_answered(token, generation, provider_status)
             }
-            Event::ProviderPauseChanged => self.refresh_pause_notices(),
+            Event::ProviderPauseChanged { fallback_configured } => {
+                if fallback_configured.is_some() {
+                    self.provider_pause_fallback_configured = fallback_configured;
+                }
+                self.refresh_pause_notices();
+            }
             Event::MouseMoved { x, y } => self.pointer_moved(x, y),
             Event::CardPointerMoved { x, y } => {
                 if self.hover.open_token().is_some() {
@@ -2163,6 +2180,7 @@ impl Reader {
             group,
             checking,
             self.provider_pause_until_ms,
+            self.provider_pause_fallback_configured,
         );
         let highlight = group.and_then(|group| self.sentence_overlay(group));
         if let Some(app) = self.app() {
@@ -2933,6 +2951,7 @@ impl Reader {
             failed.as_deref(),
             model_pending,
             self.provider_pause_until_ms,
+            self.provider_pause_fallback_configured,
         );
         if let Some(app) = self.app() {
             let _ = app.emit_to("panel", "compact-view", view);
@@ -2984,6 +3003,7 @@ impl Reader {
             None,
             model_pending,
             self.provider_pause_until_ms,
+            self.provider_pause_fallback_configured,
         );
         self.compact_open = true;
         COMPACT_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -3366,13 +3386,17 @@ impl Reader {
     /// text matches reach the marks.
     fn model_answered(&mut self, _token: u64, generation: u64, provider_status: ProviderStatus) {
         match provider_status {
-            ProviderStatus::Paused { until_ms, deadline } => {
+            ProviderStatus::Paused { until_ms, deadline, fallback_configured } => {
                 self.provider_pause_until_ms = Some(until_ms);
                 self.provider_pause_deadline = Some(deadline);
+                if let Some(fallback_configured) = fallback_configured {
+                    self.provider_pause_fallback_configured = Some(fallback_configured);
+                }
             }
             ProviderStatus::Resumed => {
                 self.provider_pause_until_ms = None;
                 self.provider_pause_deadline = None;
+                self.provider_pause_fallback_configured = None;
             }
             ProviderStatus::Unchanged => {}
         }
@@ -3466,6 +3490,9 @@ impl Reader {
         let changed = self.provider_pause_deadline != deadline || self.provider_pause_until_ms != until_ms;
         self.provider_pause_deadline = deadline;
         self.provider_pause_until_ms = until_ms;
+        if deadline.is_none() {
+            self.provider_pause_fallback_configured = None;
+        }
         changed
     }
 
@@ -4050,7 +4077,7 @@ pub fn provider_pause_retry_at_ms() -> Option<u64> {
 /// Record a provider pause learned by any proofread path and refresh an open
 /// card or compact window. The server-provided timestamp is safe; no provider
 /// response body crosses this boundary.
-pub fn note_provider_pause(retry_at_ms: u64) -> u64 {
+pub fn note_provider_pause(retry_at_ms: u64, fallback_configured: Option<bool>) -> u64 {
     let (_, suggested_deadline) = clamp_provider_deadline(retry_at_ms, Instant::now());
     let deadline = {
         let mut model = lock(&MODEL);
@@ -4058,7 +4085,7 @@ pub fn note_provider_pause(retry_at_ms: u64) -> u64 {
         model.provider_pause_until().unwrap_or(suggested_deadline)
     };
     let until_ms = unix_deadline_for_monotonic(deadline);
-    send(Event::ProviderPauseChanged);
+    send(Event::ProviderPauseChanged { fallback_configured });
     until_ms
 }
 
@@ -4279,6 +4306,7 @@ mod tests {
             groups.first(),
             false,
             Some(until),
+            Some(false),
         ))
         .unwrap();
         let cleared_card: serde_json::Value = serde_json::from_str(&card_json_with_pause(
@@ -4287,6 +4315,7 @@ mod tests {
             0,
             groups.first(),
             false,
+            None,
             None,
         ))
         .unwrap();
@@ -4298,6 +4327,7 @@ mod tests {
             None,
             false,
             Some(until),
+            Some(false),
         ))
         .unwrap();
         let cleared_compact: serde_json::Value = serde_json::from_str(&compact_json_with_pause(
@@ -4308,12 +4338,17 @@ mod tests {
             None,
             false,
             None,
+            None,
         ))
         .unwrap();
         assert_eq!(card["providerPauseUntil"], until);
+        assert_eq!(card["providerPauseFallbackConfigured"], false);
         assert_eq!(compact["providerPauseUntil"], until);
+        assert_eq!(compact["providerPauseFallbackConfigured"], false);
         assert!(cleared_card["providerPauseUntil"].is_null());
+        assert!(cleared_card["providerPauseFallbackConfigured"].is_null());
         assert!(cleared_compact["providerPauseUntil"].is_null());
+        assert!(cleared_compact["providerPauseFallbackConfigured"].is_null());
     }
 
     /// The real focus mutation, not the pause helper alone: uncheckable text
@@ -4594,7 +4629,7 @@ mod tests {
 
     /// The card view models the Rust code really produces, for the desktop
     /// card harness: `card_json_with_pause` over the real `sentence_groups`.
-    /// The schema is asserted on every run; the five JSON files are written
+    /// The schema is asserted on every run; the card JSON files are written
     /// only when GLOSS_CARD_FIXTURE_DIR is set. No model call, no window.
     #[test]
     fn card_fixtures_export_the_real_card_json_when_requested() {
@@ -4615,13 +4650,14 @@ mod tests {
                 assert!(suggestion[key].is_boolean(), "{key} is a boolean");
             }
             assert!(view["providerPauseUntil"].is_null() || view["providerPauseUntil"].is_u64());
+            assert!(view["providerPauseFallbackConfigured"].is_null() || view["providerPauseFallbackConfigured"].is_boolean());
         }
 
-        let export = |name: &str, text: &str, suggestions: &[Suggestion], checking: bool, pause: Option<u64>| {
+        let export = |name: &str, text: &str, suggestions: &[Suggestion], checking: bool, pause: Option<u64>, fallback_configured: Option<bool>| {
             let text = crate::text::normalize(text);
             let groups = sentence_groups(&text, suggestions, |_| false);
             let group = groups.iter().find(|group| group.fixes.contains(&0));
-            let json = card_json_with_pause(suggestions, &suggestions[0], 0, group, checking, pause);
+            let json = card_json_with_pause(suggestions, &suggestions[0], 0, group, checking, pause, fallback_configured);
             let view: serde_json::Value = serde_json::from_str(&json).expect("card model is JSON");
             assert_card_schema(&view);
             if let Some(dir) = &dir {
@@ -4632,22 +4668,30 @@ mod tests {
 
         let ready_text = "She go to work yesterday.";
         let local = vec![fix_source(ready_text, "go", "went", "local")];
-        let ready = export("ready.json", ready_text, &local, false, None);
+        let ready = export("ready.json", ready_text, &local, false, None, None);
         assert_eq!(ready["suggestion"]["checking"], false);
         assert_eq!(ready["providerPauseUntil"], serde_json::Value::Null);
 
-        let checking = export("checking.json", ready_text, &local, true, None);
+        let checking = export("checking.json", ready_text, &local, true, None, None);
         assert_eq!(checking["suggestion"]["checking"], true, "a local-only sentence waits for the model");
 
         let rewrite_text = "Their is many reasons.";
         let mut rewrite = fix_source(rewrite_text, "Their is", "There are", "ai");
         rewrite.category = SuggestionCategory::Style;
-        let model = export("model-rewrite.json", rewrite_text, &[rewrite], false, None);
+        let model = export("model-rewrite.json", rewrite_text, &[rewrite], false, None, None);
         assert_eq!(model["suggestion"]["includesModelRewrite"], true);
         assert_eq!(model["suggestion"]["checking"], false, "a sentence with a model fix is not checking");
 
-        let paused = export("paused.json", ready_text, &local, false, Some(PAUSE_UNTIL_MS));
+        let fallback_text = "She go to school today.";
+        let fallback_fix = fix_source(fallback_text, "go", "went", "ai");
+        let fallback_served = export("fallback-served.json", fallback_text, &[fallback_fix], false, None, None);
+        assert_eq!(fallback_served["suggestion"]["source"], "ai");
+        assert_eq!(fallback_served["providerPauseUntil"], serde_json::Value::Null);
+        assert_eq!(fallback_served["providerPauseFallbackConfigured"], serde_json::Value::Null);
+
+        let paused = export("paused.json", ready_text, &local, false, Some(PAUSE_UNTIL_MS), Some(false));
         assert_eq!(paused["providerPauseUntil"], PAUSE_UNTIL_MS);
+        assert_eq!(paused["providerPauseFallbackConfigured"], false);
 
         // One sentence of about 600 characters, so the card's scroll region is
         // really exercised by the harness.
@@ -4662,7 +4706,7 @@ mod tests {
             fix_source(long_text, "buyed a", "bought an", "local"),
             fix_source(long_text, "should of", "should have", "local"),
         ];
-        let long_view = export("long.json", long_text, &long, false, None);
+        let long_view = export("long.json", long_text, &long, false, None, None);
         assert_eq!(long_view["suggestion"]["sentenceGroup"]["fixes"], serde_json::json!([0, 1, 2]));
         assert!(long_view["suggestion"]["sentenceParts"].as_array().is_some_and(|parts| !parts.is_empty()));
     }
@@ -5303,6 +5347,7 @@ mod reader_key_window_tests {
                 ownership_retry: PrivacyRetry::default(),
                 verdict: EventVerdict::default(),
                 provider_pause_until_ms: None,
+                provider_pause_fallback_configured: None,
                 provider_pause_deadline: None,
                 test_badge_fixes: None,
                 overlay_log: Vec::new(),
@@ -5682,7 +5727,7 @@ mod reader_key_window_tests {
 
         assert_eq!(fix.reader.test_badge_fixes, Some(0), "the zero-fix badge makes the notice reachable");
         let paused: serde_json::Value = serde_json::from_str(&compact_json_with_pause(
-            &[], &[], 0, 7, None, false, Some(unix_deadline_for_monotonic(until)),
+            &[], &[], 0, 7, None, false, Some(unix_deadline_for_monotonic(until)), Some(false),
         )).unwrap();
         assert_eq!(paused["total"], 0, "the notice does not fabricate a correction");
         assert!(paused["providerPauseUntil"].as_u64().is_some());
@@ -5698,7 +5743,7 @@ mod reader_key_window_tests {
         assert!(fix.reader.sync_provider_pause(until + Duration::from_millis(1)));
         fix.reader.refresh_pause_notices();
         assert_eq!(fix.reader.test_badge_fixes, None, "the pause badge disappears when checks resume");
-        let cleared: serde_json::Value = serde_json::from_str(&compact_json_with_pause(&[], &[], 0, 7, None, false, None)).unwrap();
+        let cleared: serde_json::Value = serde_json::from_str(&compact_json_with_pause(&[], &[], 0, 7, None, false, None, None)).unwrap();
         assert!(cleared["providerPauseUntil"].is_null());
     }
 

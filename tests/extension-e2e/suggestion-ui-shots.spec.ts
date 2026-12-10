@@ -673,6 +673,37 @@ const FRAMES: Frame[] = [
       await openWindow(page);
     },
   },
+  {
+    name: "provider-pause-no-fallback", frame: null, phone: true,
+    draw: async (page, cdp) => {
+      await run(page, () => {
+        const writing = Reflect.get(globalThis, "GlossWriting") as {
+          providerPauseNoticeMessage(retryAt: number, now: number, fallbackConfigured: boolean): string | null;
+        };
+        const now = Date.now();
+        const status = writing.providerPauseNoticeMessage(now + 60 * 60 * 1000, now, false);
+        shots.setText("The meeting was moved to a later time.");
+        shots.panel({ tab: "ai", status, statusAction: "Set a fallback" });
+      }, undefined);
+      await openWindow(page);
+      const showMore = await axCenter(cdp, "button", (name) => name === "Show more");
+      await page.mouse.click(showMore.x, showMore.y);
+    },
+  },
+  {
+    name: "provider-fallback-served", frame: null, phone: true,
+    draw: async (page) => {
+      const suggestion = aiSuggestion(AI_SENTENCE);
+      await run(page, (arg) => {
+        const { sentence, original, item: cardItem } = arg as { sentence: string; original: string; item: Item };
+        shots.setText(sentence);
+        shots.underline([{ text: original, kind: "ai" }]);
+        shots.panel({ tab: "ai", compactItems: [cardItem] });
+        shots.card(original, cardItem.suggestion);
+      }, { sentence: AI_SENTENCE, original: AI_ORIGINAL, item: item(suggestion) });
+      await openWindow(page);
+    },
+  },
 ];
 
 // Frame 3: the three badge faces on a small field, shot one by one.
