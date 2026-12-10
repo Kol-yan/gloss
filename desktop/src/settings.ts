@@ -1,5 +1,4 @@
 import { byId, errorMessage, invoke, listen } from "./bridge";
-import { accessibilityStatus as permissionStatusFor } from "./accessibility-status";
 import { renderDisabledPrograms } from "./disabled-programs";
 import {
   learningJournalExportFailureMessage,
@@ -7,7 +6,8 @@ import {
   learningJournalImportFailureMessage,
   learningJournalImportMessage,
 } from "./learning-journal";
-import { remaining, type Overview } from "./types";
+import { generalStatus, permissionView, tipShift } from "./general-view";
+import type { Overview } from "./types";
 
 const checkKey = byId<HTMLButtonElement>("check-key");
 const dictationKey = byId<HTMLButtonElement>("dictation-key");
@@ -24,10 +24,22 @@ const disabledProgramsError = byId<HTMLParagraphElement>("disabled-programs-erro
 const accessibility = byId<HTMLButtonElement>("accessibility");
 const accessibilityStatus = byId<HTMLSpanElement>("accessibility-status");
 const microphone = byId<HTMLButtonElement>("microphone");
+const microphoneAlert = byId<HTMLElement>("microphone-alert");
+const microphoneAlertButton = byId<HTMLButtonElement>("microphone-alert-button");
+const microphoneRow = byId<HTMLElement>("microphone-row");
+const microphoneAllowed = byId<HTMLElement>("microphone-allowed");
+const microphoneNotAsked = byId<HTMLElement>("microphone-not-asked");
+const permissionsCard = byId<HTMLElement>("permissions");
+const accessibilityAlert = byId<HTMLElement>("accessibility-alert");
+const accessibilityRow = byId<HTMLElement>("accessibility-row");
+const generalCheckKey = byId<HTMLElement>("general-check-key");
+const generalDictationKey = byId<HTMLElement>("general-dictation-key");
+const changeCheckKey = byId<HTMLButtonElement>("change-check-key");
+const changeDictationKey = byId<HTMLButtonElement>("change-dictation-key");
 const keyLive = byId<HTMLParagraphElement>("key-live");
 const status = byId<HTMLParagraphElement>("status");
 const server = byId<HTMLInputElement>("server");
-const openEditor = byId<HTMLButtonElement>("open-editor");
+const copyServer = byId<HTMLButtonElement>("copy-server");
 const version = byId<HTMLSpanElement>("version");
 const learningJournal = byId<HTMLElement>("learning-journal");
 const exportLearningJournal = byId<HTMLButtonElement>("export-learning-journal");
@@ -44,6 +56,7 @@ let recording: HTMLButtonElement | null = null;
 let savingDisabledPrograms = false;
 let learningJournalBusy = false;
 let pendingLearningJournal: string | null = null;
+let copiedTimer: number | undefined;
 
 // Shortcut accelerators as people read them: ⌃⌥G on macOS, Ctrl+Alt+G elsewhere.
 function keys(accelerator: string): string {
@@ -76,31 +89,11 @@ function keys(accelerator: string): string {
     .join(os === "macos" ? "" : "+");
 }
 
-function line(text: string, className: string): HTMLParagraphElement {
-  const p = document.createElement("p");
-  p.textContent = text;
-  p.className = className;
-  return p;
-}
-
-// One calm line about the workspace: what is left today, or what went wrong.
+// One status line: a shortcut error first, then a notice that matters.
 function renderStatus(overview: Overview) {
-  const { account } = overview;
-  const lines: HTMLElement[] = [];
-  if (account.notice) lines.push(line(account.notice, "notice"));
-  if (account.signedIn) {
-    const checks = remaining(account.checks);
-    const seconds = remaining(account.dictationSeconds);
-    const parts: string[] = [];
-    if (checks !== null) parts.push(`${checks} ${checks === 1 ? "check" : "checks"} left today`);
-    if (seconds !== null) parts.push(`${Math.floor(seconds / 60)} min of dictation left`);
-    if (parts.length) lines.push(line(parts.join(" · "), "hint"));
-    if (!account.remembered) {
-      lines.push(line("The workspace could not be saved, so it lasts until gloss restarts.", "hint"));
-    }
-  }
-  if (overview.shortcutError) lines.push(line(overview.shortcutError, "error"));
-  status.replaceChildren(...lines);
+  const current = generalStatus(overview);
+  status.className = current ? `status ${current.kind}` : "status";
+  status.textContent = current?.text ?? "";
 }
 
 function render(overview: Overview) {
@@ -108,7 +101,8 @@ function render(overview: Overview) {
   os = overview.os;
   checkKey.dataset.value = overview.settings.checkShortcut;
   const isPhysicalKey = ["RightCommand", "RightOption", "RightControl"].includes(overview.settings.dictationShortcut);
-  const mac = overview.os === "macos";
+  const permission = permissionView(overview);
+  const mac = permission.macos;
   learningJournal.toggleAttribute("hidden", !mac);
   for (const option of dictationShortcut.options) {
     if (option.value !== "custom") {
@@ -125,18 +119,29 @@ function render(overview: Overview) {
       ? keys(dictationKey.dataset.value)
       : "Record a combination";
   }
+  generalCheckKey.textContent = keys(overview.settings.checkShortcut);
+  generalDictationKey.textContent = keys(overview.settings.dictationShortcut);
   dictationMaxDuration.value = String(overview.settings.dictationMaxDurationMinutes);
   dictationLimit.textContent = `Up to ${overview.settings.dictationMaxDurationMinutes} minutes per recording. The server may set a shorter limit.`;
   dictationByokNote.hidden = overview.account.accessMode !== "byok";
   renderStatus(overview);
   server.value = overview.settings.serverUrl;
+  // The whole address shows, never cut: the field is as wide as its text.
+  server.style.width = `calc(${server.value.length}ch + 2px)`;
   // The permission rows are macOS-specific; elsewhere the system asks itself.
-  accessibility.closest(".permission-row")?.toggleAttribute("hidden", !mac);
-  microphone.closest(".permission-row")?.toggleAttribute("hidden", !mac);
-  // Live, visible Accessibility status driven by the latest overview.
-  const permissionStatus = permissionStatusFor(overview.accessibility);
-  accessibilityStatus.dataset.state = permissionStatus.state;
-  accessibilityStatus.textContent = permissionStatus.label;
+  // A missing permission shows one alert at the top instead of its row.
+  const allowed = permission.accessibility === "allowed";
+  accessibilityAlert.toggleAttribute("hidden", !mac || allowed);
+  const accessibilityHidden = accessibilityRow.toggleAttribute("hidden", !mac || !allowed);
+  accessibilityStatus.dataset.state = allowed ? "on" : "off";
+  accessibilityStatus.textContent = allowed ? "Allowed" : "Off";
+  const mic = permission.microphone;
+  microphoneAlert.toggleAttribute("hidden", !mac || mic !== "off");
+  const microphoneHidden = microphoneRow.toggleAttribute("hidden", !mac || mic === "off" || mic === "none");
+  microphoneAllowed.toggleAttribute("hidden", mic !== "allowed");
+  microphoneNotAsked.toggleAttribute("hidden", mic !== "notAsked");
+  microphone.toggleAttribute("hidden", mic !== "unknown");
+  permissionsCard.toggleAttribute("hidden", !mac || (accessibilityHidden && microphoneHidden));
   keyLive.hidden = !overview.account.shortcutPressed;
   // Checking as you type needs the same Accessibility permission anyway.
   checkAsYouType.checked = overview.settings.checkAsYouType;
@@ -162,7 +167,7 @@ function render(overview: Overview) {
         });
     },
   });
-  checkAsYouType.closest("section")?.toggleAttribute("hidden", !mac);
+  checkAsYouType.closest(".setting-row")?.toggleAttribute("hidden", !mac);
   version.textContent = `Version ${overview.version}`;
 }
 
@@ -266,7 +271,57 @@ accessibility.addEventListener("click", () => {
   void run(accessibility, null, () => invoke<Overview>("open_accessibility_settings"));
 });
 microphone.addEventListener("click", () => void invoke("open_microphone_settings"));
-openEditor.addEventListener("click", () => void invoke("open_editor"));
+microphoneAlertButton.addEventListener("click", () => void invoke("open_microphone_settings"));
+
+// "Change" opens the Shortcuts page and focuses its control; recording stays there.
+function openShortcutControl(control: HTMLElement) {
+  document.querySelector<HTMLButtonElement>('[data-nav="shortcuts"]')?.click();
+  control.focus();
+}
+changeCheckKey.addEventListener("click", () => openShortcutControl(checkKey));
+changeDictationKey.addEventListener("click", () => openShortcutControl(dictationShortcut));
+
+async function copyServerAddress() {
+  try {
+    await navigator.clipboard.writeText(server.value);
+  } catch {
+    // Without clipboard access, select the address so the person can copy it.
+    server.select();
+    return;
+  }
+  copyServer.textContent = "Copied";
+  window.clearTimeout(copiedTimer);
+  copiedTimer = window.setTimeout(() => {
+    copyServer.textContent = "Copy";
+  }, 1500);
+}
+copyServer.addEventListener("click", () => void copyServerAddress());
+
+// Escape hides the "?" tooltip that is focused or hovered (WCAG 1.4.13);
+// leaving the mark, or leaving its focus, shows it again.
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const tips = [...document.querySelectorAll<HTMLElement>(".q:hover .tb, .q:focus .tb")].filter((tip) => !tip.hidden);
+  for (const tip of tips) tip.hidden = true;
+  if (tips.length) event.preventDefault();
+});
+function showTipOf(target: EventTarget | null) {
+  const tip = target instanceof Element ? target.closest(".q")?.querySelector<HTMLElement>(".tb") : null;
+  if (tip) tip.hidden = false;
+}
+document.addEventListener("mouseleave", (event) => showTipOf(event.target), true);
+document.addEventListener("focusout", (event) => showTipOf(event.target));
+
+// A "?" near the window edge moves its text sideways so it stays readable.
+function fitTip(target: EventTarget | null) {
+  const tip = target instanceof Element ? target.closest(".q")?.querySelector<HTMLElement>(".tb") : null;
+  if (!tip) return;
+  tip.style.removeProperty("--tip-shift");
+  const shift = tipShift(tip.getBoundingClientRect(), window.innerWidth);
+  if (shift) tip.style.setProperty("--tip-shift", `${shift}px`);
+}
+document.addEventListener("mouseover", (event) => fitTip(event.target));
+document.addEventListener("focusin", (event) => fitTip(event.target));
 exportLearningJournal.addEventListener("click", () => {
   if (learningJournalBusy) return;
   learningJournalBusy = true;

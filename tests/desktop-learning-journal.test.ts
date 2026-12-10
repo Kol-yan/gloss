@@ -29,7 +29,7 @@ describe("learning history in desktop Settings", () => {
     expect(app).toContain("commands::export_learning_journal");
     expect(api).toContain("CONTENT_DISPOSITION");
     expect(learningJournalExportMessage("Downloads/gloss-learning-2026-11-23.json"))
-      .toBe("Saved to Downloads/gloss-learning-2026-11-23.json.");
+      .toBe("Saved as gloss-learning-2026-11-23.json.");
   });
 
   it("X.3 explains the merge before import and describes the result plainly", () => {
@@ -48,8 +48,8 @@ describe("learning history in desktop Settings", () => {
     const settings = source("desktop/src/settings.ts");
     expect(settings).toContain("learningJournalImportFailureMessage");
     expect(learningJournalImportFailureMessage(new Error("private parser details")))
-      .toBe("That file could not be imported, so your learning history was not changed.");
+      .toBe("That file could not be imported. Nothing changed.");
     expect(learningJournalImportFailureMessage("provider secret or stack trace"))
-      .toBe("That file could not be imported, so your learning history was not changed.");
+      .toBe("That file could not be imported. Nothing changed.");
   });
 });

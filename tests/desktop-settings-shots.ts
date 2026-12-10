@@ -1,0 +1,636 @@
+// After shots and geometry checks for the new settings screens.
+// Run: npx tsx tests/desktop-settings-shots.ts --out=<dir> [--prefix=S-after-] [--only=<state,...>]
+import fs from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const REPO = process.cwd();
+
+interface Args { out: string; prefix: string; only: Set<string> | null }
+function parseArgs(): Args {
+  const out = { out: "", prefix: "S-after-", only: null as Set<string> | null };
+  for (const a of process.argv.slice(2)) {
+    if (a.startsWith("--out=")) out.out = a.slice(6);
+    else if (a.startsWith("--prefix=")) out.prefix = a.slice(9);
+    else if (a.startsWith("--only=")) out.only = new Set(a.slice(7).split(",").filter(Boolean));
+  }
+  if (!out.out) throw new Error("missing --out=<dir>");
+  return out as Args;
+}
+
+// Vendor lists follow the approved mockup; every name starts with "Vendor: ".
+const OR_VENDORS: Record<string, string[]> = {
+  Aleph: ["Aleph Mini 5.5", "Aleph Pro 5.5", "Aleph Max 5.5"],
+  Cohere: ["Command A", "Command R+ 08-2026"],
+  DeepSeek: ["DeepSeek Flash", "DeepSeek V4", "DeepSeek V4 Pro", "DeepSeek R2"],
+  Google: ["Gemini 3.8 Flash", "Gemini 3.8 Flash Lite", "Gemini 4 Hydrogen", "Gemma 4 27B", "Gemma 4 9B"],
+  Meta: ["Muse Spark 1.3", "Muse Ember 1.0", "Llama 5 70B"],
+  Microsoft: ["MAI-1", "Phi-5 Mini"],
+  Mistral: ["Mistral Large 3", "Mistral Medium 3.2", "Mistral Small 4", "Codestral 3"],
+  Moonshot: ["Kimi K3", "Kimi K3 Thinking"],
+  NVIDIA: ["Nemotron 5 70B", "Nemotron 5 Nano"],
+  OpenAI: ["GPT-5.4", "GPT-5.4 Mini", "GPT-5.2 Coder", "GPT-OSS 120B", "GPT-OSS 20B"],
+  Qwen: ["Qwen3 Max", "Qwen3 235B A22B", "Qwen3 Coder Next 480B A35B Instruct (high-throughput reasoning preview edition)", "Qwen3 32B", "Qwen3 8B"],
+  SpaceXSI: ["Grok 4.5", "Grok 4.7", "Grok 4.7 (batch)", "Grok 4.7 Fast"],
+  StepFun: ["Step 3.7 Flash", "Step 5"],
+  Tencent: ["Hy-MT2-1.8B", "Hy-MT2-7B", "Hy-MT2-30B-A3B", "Hy3", "Hy4"],
+  "Z.ai": ["GLM-5", "GLM-5 Air"],
+};
+const FILL = ["AI21", "Alibaba", "Allen AI", "Amazon", "Arcee", "Baidu", "ByteDance", "Databricks", "Inflection", "Liquid", "MiniMax", "Nous", "Perplexity", "Reka", "Snowflake", "Upstage", "Xiaomi"];
+const FILLM = ["Mini", "Base", "Chat", "Instruct", "Pro", "Lite", "Turbo", "Reasoner"];
+
+// The fixture script is injected into the page; it builds the same data.
+const FIXTURE_SCRIPT = `
+const OR_VENDORS = ${JSON.stringify(OR_VENDORS)};
+const FILL = ${JSON.stringify(FILL)};
+const FILLM = ${JSON.stringify(FILLM)};
+function buildFixtures(fix) {
+  const mk = (provider, providerName, model, name, o) => Object.assign(
+    { provider, providerName, model, name, recommended: false, phrase: "", tooltip: "", preview: false, mode: null }, o || {});
+  const providers = fix.noKeys ? [
+    { id: "groq", name: "Groq", group: "Text", recommended: true, phrase: "Fast", tooltip: "t", keyAdded: false, more: false },
+    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, phrase: "Many", tooltip: "t", keyAdded: false, more: false },
+  ] : fix.needsProvider ? [
+    { id: "groq", name: "Groq", group: "Text", recommended: true, phrase: "Fast and cheap", tooltip: "t", keyAdded: true, more: false },
+    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, phrase: "Many models, one key", tooltip: "t", keyAdded: false, more: false },
+  ] : [
+    { id: "groq", name: "Groq", group: "Text", recommended: true, phrase: "Fast and cheap", tooltip: "Example", keyAdded: true, more: false },
+    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, phrase: "Many models, one key", tooltip: "Example", keyAdded: true, more: false },
+    { id: "vercel", name: "Vercel AI Gateway", group: "Text", recommended: false, phrase: "Fast", tooltip: "Example", keyAdded: true, more: false },
+    { id: "soniox", name: "Soniox", group: "Dictation", recommended: true, phrase: "Live", tooltip: "Example", keyAdded: true, more: false },
+    { id: "elevenlabs", name: "ElevenLabs", group: "Dictation", recommended: false, phrase: "Live", tooltip: "Example", keyAdded: false, more: false },
+    { id: "meta", name: "Meta", group: "Text", recommended: false, phrase: "Muse models", tooltip: "Example", keyAdded: false, more: true },
+  ];
+  const overview = {
+    os: "macos", version: "1.0.0",
+    accessibility: fix.accessibility === "missing" ? "missing" : "granted",
+    microphone: fix.microphone || "granted",
+    inputMonitoring: "on", shortcutError: null, currentProgram: "Notes",
+    settings: { serverUrl: "http://127.0.0.1:61274", checkShortcut: "Control+Alt+G", dictationShortcut: "RightControl",
+      dictationMaxDurationMinutes: 15, checkAsYouType: true, disabledPrograms: [] },
+    account: { signedIn: true, displayName: "Example", accessMode: "byok", aiEnabled: true,
+      checks: null, dictationSeconds: null, notice: null, remembered: true, shortcutPressed: false },
+  };
+  const short = fix.noKeys ? [] : fix.needsProvider ? [
+    mk("groq", "Groq", "openai/gpt-oss-120b", "GPT-OSS 120B", { recommended: true, phrase: "Fast and cheap", checked: true }),
+  ] : [
+    mk("groq", "Groq", "openai/gpt-oss-120b", "GPT-OSS 120B", { recommended: true, phrase: "Fast and cheap", checked: true }),
+    mk("groq", "Groq", "openai/gpt-oss-20b", "GPT-OSS 20B", { checked: true }),
+    mk("groq", "Groq", "qwen/qwen3.8-27b", "Qwen 3.8 27B", { preview: true, checked: true }),
+  ];
+  const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40);
+  const orVendorId = (v, m) => "openrouter:" + v.toLowerCase().replace(/[^a-z0-9]/g, "") + "/" + slug(m);
+  const vercel = [
+    ["google/gemini-3.8-flash", "Gemini 3.8 Flash"], ["google/gemini-3.8-flash-lite", "Gemini 3.8 Flash Lite"],
+    ["openai/gpt-5.4", "GPT-5.4"], ["openai/gpt-5.4-mini", "GPT-5.4 Mini"],
+    ["openai/gpt-5.2-coder-max-preview-reasoning", "GPT-5.2 Coder Max Preview Reasoning"],
+    ["openai/gpt-oss-120b", "GPT-OSS 120B"], ["aleph/aleph-pro-5.5", "Aleph Pro 5.5"],
+  ].map(([id, n]) => mk("vercel", "Vercel AI Gateway", id, n, { checked: false }));
+  const or = [];
+  for (const [v, list] of Object.entries(OR_VENDORS)) for (const m of list) or.push(mk("openrouter", "OpenRouter", orVendorId(v, m), v + ": " + m, { checked: false }));
+  let n = 0;
+  while (or.length < 300) {
+    const v = FILL[n % FILL.length], m = FILLM[Math.floor(n / FILL.length) % FILLM.length], sz = [3, 7, 13, 34, 70][(n * 7) % 5];
+    n += 1;
+    or.push(mk("openrouter", "OpenRouter", "openrouter:" + v.toLowerCase().replace(/[^a-z0-9]/g, "") + "/" + m.toLowerCase() + "-" + sz + "b-" + n, v + ": " + v.split(" ")[0] + " " + m + " " + sz + "B", { checked: false }));
+  }
+  // One model in all: the Fallback has nothing else to offer.
+  const all = fix.needsProvider ? [...short] : [...short, ...vercel, ...or];
+  const dict = fix.noKeys ? [] : [
+    mk("soniox", "Soniox", "stt-rt-v6", "Soniox Real-time", { recommended: true, phrase: "Live", mode: "Live" }),
+    mk("soniox", "Soniox", "stt-async-v6", "Soniox Async", { mode: "After you stop" }),
+    mk("groq", "Groq", "whisper-large-v3-turbo", "Whisper Large v3 Turbo", { mode: "After you stop" }),
+    mk("groq", "Groq", "whisper-large-v3", "Whisper Large v3", { mode: "After you stop" }),
+  ];
+  const sel = fix.noKeys ? null : fix.needsProvider ? { provider: "groq", model: "openai/gpt-oss-120b" } : { provider: "groq", model: "openai/gpt-oss-120b" };
+  const task = (models, all2, s) => ({
+    models, allModels: all2,
+    fallbackModels: all2.filter((m) => !s || (m.provider + "|" + m.model) !== (s.provider + "|" + s.model)).map((m) => ({ ...m, sameModel: false })),
+    selected: s, backup: fix.fallbackSet ? { provider: "vercel", model: "google/gemini-3.8-flash" } : null,
+  });
+  return { overview, providers,
+    tasks: { writing: task(short, all, sel), practice: task(short, all, sel), dictation: task(dict, dict, fix.noKeys ? null : { provider: "soniox", model: "stt-rt-v6" }) } };
+}
+`;
+
+async function main(): Promise<void> {
+  const args = parseArgs();
+  await fs.mkdir(args.out, { recursive: true });
+  const { build } = require(path.join(REPO, "node_modules/esbuild"));
+  const { chromium } = require(path.join(REPO, "node_modules/playwright"));
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "gloss-settings-shots-"));
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), "gloss-settings-shots-profile-"));
+  let context: import("playwright").BrowserContext | undefined;
+  let server: http.Server | undefined;
+  try {
+    for (const name of ["settings", "ai-settings"]) {
+      await build({
+        entryPoints: [path.join(REPO, "desktop/src/" + name + ".ts")],
+        bundle: true, format: "iife", platform: "browser",
+        outfile: path.join(temp, name + ".js"), logLevel: "error",
+      });
+    }
+    let html = await fs.readFile(path.join(REPO, "desktop/settings.html"), "utf8");
+    html = html
+      .replaceAll(/<link rel="stylesheet" href="\/src\/([^"]+)" \/>/g, '<link rel="stylesheet" href="/$1" />')
+      .replaceAll('type="module" src="/src/', 'defer src="/')
+      .replaceAll('.ts"></script>', '.js"></script>');
+    await fs.writeFile(path.join(temp, "index.html"), html);
+    for (const css of ["styles.css", "general.css"]) {
+      try { await fs.copyFile(path.join(REPO, "desktop/src/" + css), path.join(temp, css)); } catch { /* optional */ }
+    }
+    server = http.createServer(async (req, res) => {
+      try {
+        const u = (req.url ?? "/").split("?")[0];
+        let file = u === "/" ? "index.html" : u.slice(1);
+        if (file.startsWith("provider-logos/") || file.startsWith("brand/")) file = path.join(REPO, "desktop/public", file);
+        else file = path.join(temp, file);
+        const data = await fs.readFile(file);
+        res.setHeader("Content-Type",
+          file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css"
+            : file.endsWith(".svg") ? "image/svg+xml" : "text/html");
+        res.end(data);
+      } catch { res.writeHead(404); res.end(); }
+    });
+    let port = 0;
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+      const p = (server!.address() as import("node:net").AddressInfo).port;
+      if (p > 3600) { port = p; break; }
+      await new Promise<void>((r) => server!.close(() => r()));
+      if (i === 19) throw new Error("no port above 3600 after 20 tries");
+    }
+    const base = "http://127.0.0.1:" + port + "/";
+    context = await chromium.launchPersistentContext(profile, {
+      headless: true, viewport: { width: 920, height: 680 }, deviceScaleFactor: 1,
+    });
+    await context!.route("**/*", (route) =>
+      route.request().url().startsWith(base) ? route.continue() : route.abort());
+    // Plain string: tsx compiles closures with a __name helper that does not
+    // survive serialization into the page, so the checks ship as source.
+    await context!.addInitScript({ content: `
+      window.__shotChecks = (state) => {
+        const out = {};
+        const rectOf = (el) => el ? el.getBoundingClientRect() : null;
+        out.noHOverflow = document.documentElement.scrollWidth <= window.innerWidth;
+        const names = Array.from(document.querySelectorAll(".mname-text")).filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+        out.namesUncut = names.every((el) => el.scrollWidth <= el.clientWidth + 1);
+        out.namesChecked = names.length;
+        const pickerStates = new Set(["picker-open", "picker-scrolled", "picker-search", "picker-search-empty",
+          "picker-long-name", "picker-loading", "picker-failed", "picker-preset-row", "picker-preset-field",
+          "picker-preset-error", "picker-dictation", "models-chosen-failed", "fallback-open"]);
+        if (pickerStates.has(state)) {
+          const card = rectOf(document.querySelector("#ai-model-card"));
+          const main = rectOf(document.querySelector("#ai-model-picker"));
+          const fb = rectOf(document.querySelector("#ai-fallback-picker"));
+          const shown = main || fb;
+          if (card && shown) {
+            out.pickerWidth = Math.abs(shown.width - card.width) <= 1 ? Math.round(shown.width) : "fail:" + shown.width + "/" + card.width;
+            out.pickerLeft = Math.abs(shown.left - card.left) <= 1 ? Math.round(shown.left) : "fail:" + shown.left + "/" + card.left;
+          }
+          if (main && fb) out.sameWidth = Math.abs(main.width - fb.width) <= 1 ? Math.round(main.width) : "fail";
+          const head = rectOf(document.querySelector(".models-head"));
+          if (head && shown) out.pickerBelowHead = shown.top >= head.bottom - 1 ? Math.round(shown.top - head.bottom) : "fail:" + shown.top + "/" + head.bottom;
+          const tab = document.querySelector(".htab.on");
+          if (tab) {
+            const r = tab.getBoundingClientRect();
+            const inVp = r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth;
+            const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            out.tabVisible = inVp && (el === tab || (el && tab.contains(el))) ? true : "fail";
+          }
+          if (shown) out.pickerInViewport = shown.bottom <= window.innerHeight + 1 ? true : "fail:" + Math.round(shown.bottom - window.innerHeight);
+          if (state === "fallback-open") {
+            const trig = document.querySelector("#ai-fallback");
+            const r = rectOf(trig);
+            if (!trig || !r) { out.fallbackTriggerVisible = "fail:-1"; }
+            else {
+              const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+              const inVp = r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight + 1 && r.right <= window.innerWidth + 1;
+              const el = document.elementFromPoint(cx, cy);
+              const hit = el === trig || (el && trig.contains(el));
+              out.fallbackTriggerVisible = inVp && hit ? true : "fail:" + Math.round(cx) + "/" + Math.round(cy);
+            }
+          }
+        }
+        // Visible at capture time: inside the window, inside its scrolling
+        // list when it has one, and not covered by anything else.
+        const seen = (el, box) => {
+          if (!el) return "fail:-1";
+          const r = el.getBoundingClientRect();
+          const b = box ? box.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+          const inside = r.height > 0 && r.top >= Math.max(0, b.top) - 1 && r.bottom <= Math.min(window.innerHeight, b.bottom) + 1
+            && r.left >= 0 && r.right <= window.innerWidth + 1;
+          const hit = document.elementFromPoint(r.left + Math.min(r.width / 2, 24), r.top + r.height / 2);
+          return inside && hit && (hit === el || el.contains(hit)) ? true : "fail:" + Math.round(r.top) + "/" + Math.round(r.bottom);
+        };
+        if (state === "picker-loading" || state === "picker-failed") {
+          const status = document.querySelector('#ai-model-picker .model-provider-status[data-provider="openrouter"]');
+          const list = document.querySelector("#ai-model-picker .model-list");
+          out.providerStatusVisible = seen(status, list);
+          const text = status ? status.textContent || "" : "";
+          if (state === "picker-loading") {
+            out.providerStatus = status && !status.classList.contains("bad") && /Loading more/.test(text) ? "loading" : "fail:" + text.slice(0, 40);
+          } else {
+            out.providerStatus = status && status.classList.contains("bad") ? "failed" : "fail:" + text.slice(0, 40);
+            out.retryVisible = seen(status && status.querySelector('[data-action="retry-provider"]'), list);
+          }
+        }
+        if (state === "fallback-needs-provider") {
+          const empty = document.querySelector("#ai-fallback-field .fallback-empty");
+          out.needsSecondModel = empty && /Needs a second model/.test(empty.textContent || "") ? true : "fail:" + (empty ? (empty.textContent || "").slice(0, 40) : "-1");
+          out.addProviderVisible = seen(empty && empty.querySelector('[data-action="go"]'), null);
+          out.fallbackPickerAbsent = document.querySelector("#ai-fallback") ? "fail" : true;
+        }
+        if (state === "models-chosen-failed" || state === "models-failed-long-name") {
+          const note = document.querySelector(".ai-note");
+          const line = note && note.querySelector(".note-line");
+          const name = note && note.querySelector(".note-name");
+          const q = note && note.querySelector(".q");
+          const h = note ? note.getBoundingClientRect().height : -1;
+          out.noteOneLine = note && line && h <= 24 && line.getBoundingClientRect().height <= 24 ? Math.round(h) : "fail:" + Math.round(h);
+          out.noteVisible = seen(line, null);
+          const full = name ? name.getAttribute("title") || "" : "";
+          out.fullNameInTip = full && q && (q.getAttribute("aria-label") || "").indexOf(full + ":") === 0 ? true : "fail";
+          const tipWords = q ? (q.getAttribute("aria-label") || "").trim().split(/\\s+/).filter(Boolean).length : -1;
+          out.tipWords = tipWords > 0 && tipWords <= 25 ? tipWords : "fail:" + tipWords;
+          if (state === "models-failed-long-name") out.nameShortened = name && name.scrollWidth > name.clientWidth ? true : "fail:not-shortened";
+        }
+        if (/^general/.test(state)) {
+          const vis = (sel) => {
+            const el = document.querySelector(sel);
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
+          if (state === "general-microphone-off") {
+            out.microphone = vis("#microphone-alert") && !vis("#microphone-row") ? "off" : "fail:off";
+            out.microphoneAlertButton = seen(document.querySelector("#microphone-alert-button"), null);
+          } else if (state === "general-microphone-not-asked") {
+            out.microphone = vis("#microphone-not-asked") && !vis("#microphone-alert") && !vis("#microphone-allowed") ? "notAsked" : "fail:notAsked";
+          } else {
+            out.microphone = vis("#microphone-allowed") && !vis("#microphone-alert") && !vis("#microphone") ? "allowed" : "fail:allowed";
+          }
+        }
+        if (/^(models-|picker-)/.test(state)) {
+          const browse = document.querySelector('[data-action="toggle-models"]');
+          if (!browse) {
+            // The empty card offers "Add provider" instead of a browse row.
+            out.browseCount = state === "models-empty" ? "none" : "fail:-1";
+          } else {
+            const text = browse ? browse.textContent : "";
+            const m = /Browse all models \\(\\s*([\\d,]+)\\s*\\)/.exec(text);
+            out.browseCount = m ? m[1] : "fail:" + text.slice(0, 60);
+          }
+        }
+        if (/tip$/.test(state) || state === "models-chosen-failed" || state === "models-failed-long-name") {
+          const open = Array.from(document.querySelectorAll(".q")).filter((q) => {
+            const tb = q.querySelector(".tb");
+            if (!tb) return false;
+            const r = tb.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          });
+          out.tipOpen = open.length;
+          out.tipInViewport = open.every((q) => {
+            const r = q.querySelector(".tb").getBoundingClientRect();
+            return r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight + 1 && r.right <= window.innerWidth + 1;
+          });
+        }
+        if (state === "general" || state.indexOf("general") === 0) {
+          const adv = document.querySelector("#advanced");
+          if (state === "general") out.advancedClosed = adv && adv.hasAttribute("open") ? "fail" : true;
+          const keys = Array.from(document.querySelectorAll(".keycap")).map((el) => (el.textContent || "").trim());
+          out.keycaps = keys.includes("⌃⌥G") && keys.includes("Right Control") ? keys.join("|") : "fail:" + keys.join("|");
+          if (state === "general-advanced") {
+            const addr = document.querySelector("#server");
+            out.addressUncut = addr && addr.scrollWidth <= addr.clientWidth + 1 ? true : "fail:" + (addr ? addr.scrollWidth + "/" + addr.clientWidth : "-1");
+            const cards = Array.from(document.querySelectorAll('main[data-page="general"] .card'));
+            const first = cards.find((el) => !el.closest("#advanced"));
+            const advCard = document.querySelector("#advanced .card");
+            const rf = rectOf(first), ra = rectOf(advCard);
+            out.advancedAligned = rf && ra && Math.abs(rf.left - ra.left) <= 1 && Math.abs(rf.width - ra.width) <= 1
+              ? true : "fail:" + (rf && ra ? Math.round(rf.left) + "/" + Math.round(ra.left) + "/" + Math.round(rf.width) + "/" + Math.round(ra.width) : "-1");
+          }
+        }
+        if (/^(models-|picker-|fallback-|general|usage)/.test(state)) {
+          let col = null;
+          if (/^(models-|picker-|fallback-)/.test(state)) col = document.querySelector("#ai-model-card");
+          else if (/^general/.test(state)) {
+            const cards = Array.from(document.querySelectorAll('main[data-page="general"] .card'));
+            col = cards.find((el) => !el.closest("#advanced")) || null;
+          } else col = document.querySelector(".usage-card");
+          out.columnWidth = col ? Math.round(col.getBoundingClientRect().width) : "fail:-1";
+        }
+        return out;
+      };
+    ` });
+    await context!.addInitScript(
+      new Function(FIXTURE_SCRIPT + `
+      const raw = localStorage.getItem("shot-fix") || "{}";
+      const fix = JSON.parse(raw);
+      const locked = new Set();
+      let releaseResolvers = [];
+      window.__shotRelease = () => { for (const r of releaseResolvers) r(); releaseResolvers = []; };
+      const data = buildFixtures(fix);
+      window.__TAURI__ = { core: { invoke: async (command, a) => {
+        if (command === "get_overview" || command === "refresh_account") return data.overview;
+        if (command === "take_pending_settings_page") return null;
+        if (command === "open_key_page") return true;
+        if (command === "suspend_shortcuts" || command === "resume_shortcuts") return data.overview;
+        if (command === "save_dictation_settings" || command === "save_shortcuts" || command === "save_disabled_programs") return data.overview;
+        if (command === "ai_settings_request") {
+          const method = a.method, reqPath = a.path, body = a.body ? JSON.parse(a.body) : null;
+          if (method === "GET" && reqPath === "/api/ai-settings") return JSON.stringify({ providers: data.providers, tasks: data.tasks });
+          if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify({ month: "2026-12",
+            rows: [{ provider: "groq", providerName: "Groq", costMicros: 40000, requests: 24, priceUnknown: true, unpricedRequests: 2 },
+              { provider: "openrouter", providerName: "OpenRouter", costMicros: null, requests: 5, priceUnknown: true, unpricedRequests: null },
+              { provider: "vercel", providerName: "Vercel AI Gateway", costMicros: 1234567, requests: 310, priceUnknown: false, unpricedRequests: 0 }] });
+          if (method === "GET" && reqPath.startsWith("/api/ai-settings/models/")) {
+            const parts = reqPath.split("/");
+            const provider = decodeURIComponent(parts[4]);
+            if (fix.holdProvider && provider === fix.holdProvider) {
+              if (!locked.has(provider)) { locked.add(provider); await new Promise((r) => releaseResolvers.push(r)); }
+              return JSON.stringify({ status: "loaded", models: [], nextOffset: null });
+            }
+            if (fix.failProvider && provider === fix.failProvider)
+              return JSON.stringify({ status: "failed", models: [], nextOffset: null });
+            return JSON.stringify({ status: "loaded", models: [], nextOffset: null });
+          }
+          if (method === "PUT" && reqPath === "/api/ai-settings/choice") {
+            data.tasks[body.task].selected = body.primary; data.tasks[body.task].backup = body.backup;
+            return JSON.stringify({ providers: data.providers, tasks: data.tasks });
+          }
+          // The long name gets the app's longest stock reason (the C2 word limit case).
+          if (method === "POST" && reqPath === "/api/ai-settings/check")
+            return JSON.stringify({ ok: false, message: /qwen3-coder-next/.test(body.model || "")
+              ? "The provider did not answer the check right now"
+              : "This key cannot access the model" });
+          if (method === "POST" && reqPath.includes("/keys/") && reqPath.endsWith("/test")) return JSON.stringify({ ok: true });
+          if (method === "PUT" && reqPath.includes("/keys/")) return JSON.stringify({ ok: true });
+          if (method === "DELETE" && reqPath.includes("/keys/")) return JSON.stringify({ providers: data.providers, tasks: data.tasks });
+          if (method === "POST" && reqPath === "/api/ai-settings/check") return JSON.stringify({ ok: false });
+        }
+        throw new Error("Unexpected native command: " + command + " " + JSON.stringify(a));
+      } }, event: { listen: async () => () => {} } };`) as () => void,
+    );
+
+    const states = [
+      "models-writing", "models-practice", "models-dictation", "models-tab-tip", "models-chosen-failed", "models-failed-long-name",
+      "picker-open", "picker-scrolled", "picker-search", "picker-search-empty", "picker-long-name",
+      "picker-loading", "picker-failed", "picker-preset-row", "picker-preset-field", "picker-preset-error",
+      "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty",
+      "general", "general-accessibility-off", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-advanced-tip", "general-tip", "usage", "usage-tip",
+    ].filter((s) => !args.only || args.only.has(s));
+
+    const viewports = [{ w: 920, h: 680 }, { w: 390, h: 844 }];
+    const widths: Record<string, number[]> = { "920": [], "390": [] };
+    let shots = 0;
+    let failed = 0;
+    for (const vp of viewports) {
+      for (const state of states) {
+        const fix: Record<string, unknown> = {};
+        if (state === "general-accessibility-off") fix.accessibility = "missing";
+        if (state === "general-microphone-off") fix.microphone = "missing";
+        if (state === "general-microphone-not-asked") fix.microphone = "notAsked";
+        if (state === "models-empty") fix.noKeys = true;
+        if (state === "fallback-needs-provider") fix.needsProvider = true;
+        if (state === "fallback-set" || state === "fallback-open") fix.fallbackSet = true;
+        if (state === "picker-loading") fix.holdProvider = "openrouter";
+        if (state === "picker-failed") fix.failProvider = "openrouter";
+        const page = await context!.newPage();
+        const errors: string[] = [];
+        page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
+        try {
+          await page.setViewportSize({ width: vp.w, height: vp.h });
+          await page.goto(base);
+          await page.evaluate((f) => { localStorage.setItem("shot-fix", JSON.stringify(f)); }, fix);
+          await page.reload();
+          // The sidebar foot (with #version) hides at narrow widths; attach is enough.
+          await page.locator("#version").waitFor({ state: "attached", timeout: 15000 });
+          await interact(page, state);
+          await page.waitForTimeout(250);
+          const checks = await page.evaluate((s) => (window as unknown as { __shotChecks: (st: string) => Record<string, unknown> }).__shotChecks(s), state);
+          const bad = (v: unknown) => v === false || v === "fail" || (typeof v === "string" && v.indexOf("fail:") === 0);
+          const pass = errors.length === 0 && Object.values(checks).every((v) => !bad(v));
+          if (!pass) failed += 1;
+          if (typeof checks.columnWidth === "number") widths[String(vp.w)].push(checks.columnWidth);
+          console.log(JSON.stringify({ state, viewport: vp.w, pass, checks }));
+          await page.screenshot({ path: path.join(args.out, args.prefix + state + "-" + vp.w + ".png") });
+          shots += 1;
+        } catch (e) {
+          failed += 1;
+          console.log(JSON.stringify({ state, viewport: vp.w, pass: false, error: String(e).slice(0, 300) }));
+        } finally {
+          if (errors.length) console.log(JSON.stringify({ state, viewport: vp.w, pageerrors: errors.slice(0, 3) }));
+          await page.close();
+        }
+      }
+    }
+    const uniq: Record<string, number[]> = {};
+    for (const k of Object.keys(widths)) uniq[k] = Array.from(new Set(widths[k])).sort((a, b) => a - b);
+    console.log(JSON.stringify({ columnWidths: uniq }));
+    if (Object.values(uniq).some((a) => a.length > 1)) failed += 1;
+    console.log(JSON.stringify({ result: failed ? "FAIL" : "PASS", shots }));
+    if (failed) process.exitCode = 1;
+  } finally {
+    if (context) await context.close();
+    if (server) await new Promise<void>((r) => server!.close(() => r()));
+    await fs.rm(profile, { recursive: true, force: true });
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+}
+
+// Per-state interactions; called after the page is ready.
+async function interact(page: import("playwright").Page, state: string): Promise<void> {
+  const models = async (task: string) => {
+    await page.locator('[data-nav="models"]').click();
+    await page.locator(".models-head").waitFor();
+    const on = await page.locator('[data-action="task"].htab.on').getAttribute("data-task").catch(() => null);
+    if (on !== task) await page.locator(`[data-action="task"][data-task="${task}"]`).click();
+    await page.locator("#ai-model-card").waitFor();
+    await page.waitForTimeout(150);
+  };
+  switch (state) {
+    case "models-writing": await models("writing"); break;
+    case "models-practice": await models("practice"); break;
+    case "models-dictation": await models("dictation"); break;
+    case "models-tab-tip":
+      await models("writing");
+      await page.locator(".models-head .q").first().focus();
+      break;
+    case "models-chosen-failed": {
+      await models("writing");
+      await page.locator('[data-action="toggle-models"]').click();
+      await page.locator("#ai-model-picker .model-search").fill("gpt-5.4");
+      await page.waitForTimeout(300);
+      await page.locator('#ai-model-picker .model-option[data-choice="vercel|openai/gpt-5.4"]').click();
+      await page.locator(".ai-note", { hasText: "did not answer" }).waitFor({ timeout: 10000 });
+      await page.locator(".ai-note .q").first().focus();
+      break;
+    }
+    case "models-failed-long-name": {
+      await models("writing");
+      await page.locator('[data-action="toggle-models"]').click();
+      await page.locator("#ai-model-picker .model-search").fill("high-throughput");
+      await page.waitForTimeout(300);
+      await page.locator("#ai-model-picker .model-option", { hasText: "high-throughput" }).first().click();
+      await page.locator(".ai-note", { hasText: "did not answer" }).waitFor({ timeout: 10000 });
+      await page.locator(".ai-note .q").first().focus();
+      break;
+    }
+    case "picker-open":
+      await models("writing");
+      await page.locator('[data-action="toggle-models"]').click();
+      await page.locator("#ai-model-picker").waitFor();
+      break;
+    case "picker-scrolled": {
+      await models("writing");
+      await page.locator('[data-action="toggle-models"]').click();
+      await page.locator("#ai-model-picker").waitFor();
+      await page.evaluate(() => {
+        const list = document.querySelector("#ai-model-picker .model-list");
+        if (list) list.scrollTop = list.scrollHeight / 2;
+      });
+      break;
+    }
+    case "picker-search":
+      await models("writing");
+      await page.locator('[data-action="toggle-models"]').click();
+      await page.locator("#ai-model-picker .model-search").fill("gem");
+      await page.waitForTimeout(200);
+      break;
+    case "picker-search-empty":
+      await models("writing");
+      await page.locator('[data-action="toggle-models"]').click();
+      await page.locator("#ai-model-picker .model-search").fill("zzq");
+      await page.waitForTimeout(200);
+      break;
+    case "picker-long-name":
+      await models("writing");
+      await page.locator('[data-action="toggle-models"]').click();
+      await page.locator("#ai-model-picker .model-search").fill("high-throughput");
+      await page.waitForTimeout(200);
+      break;
+    case "picker-loading":
+    case "picker-failed": {
+      // The provider's answer is held (loading) or failed; the shot is taken
+      // with its status row scrolled into the list's visible part.
+      await models("writing");
+      await page.locator('[data-action="toggle-models"]').click();
+      const status = page.locator('#ai-model-picker .model-provider-status[data-provider="openrouter"]');
+      await status.waitFor({ timeout: 10000 });
+      await page.evaluate(() => {
+        const row = document.querySelector('#ai-model-picker .model-provider-status[data-provider="openrouter"]');
+        const list = document.querySelector("#ai-model-picker .model-list");
+        if (row && list) list.scrollTop += row.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 8;
+      });
+      break;
+    }
+    case "picker-preset-row": {
+      await models("writing");
+      await page.locator('[data-action="toggle-models"]').click();
+      await page.locator("#ai-model-picker").waitFor();
+      await page.evaluate(() => {
+        const list = document.querySelector("#ai-model-picker .model-list");
+        if (list) list.scrollTop = list.scrollHeight;
+      });
+      await page.locator("#ai-model-picker .preset-row").waitFor({ timeout: 10000 });
+      break;
+    }
+    case "picker-preset-field":
+      await models("writing");
+      await page.locator('[data-action="toggle-models"]').click();
+      await page.locator("#ai-model-picker .preset-row").waitFor({ timeout: 10000 });
+      await page.locator("#ai-model-picker .preset-row").click();
+      await page.locator("#ai-model-picker .preset-input").waitFor();
+      break;
+    case "picker-preset-error":
+      await models("writing");
+      await page.locator('[data-action="toggle-models"]').click();
+      await page.locator("#ai-model-picker .preset-row").waitFor({ timeout: 10000 });
+      await page.locator("#ai-model-picker .preset-row").click();
+      await page.locator("#ai-model-picker .preset-input").fill("proofreader");
+      await page.locator('#ai-model-picker [data-action="apply-preset"]').click();
+      await page.locator("#ai-model-picker .preset-error").waitFor({ timeout: 10000 });
+      break;
+    case "picker-dictation":
+      await models("dictation");
+      await page.locator('[data-action="toggle-models"]').click();
+      await page.locator("#ai-model-picker").waitFor();
+      break;
+    case "fallback-set":
+      await models("writing");
+      await page.locator("#ai-fallback-field").scrollIntoViewIfNeeded();
+      break;
+    case "fallback-open":
+      await models("writing");
+      await page.locator("#ai-fallback").scrollIntoViewIfNeeded();
+      await page.locator("#ai-fallback").click();
+      await page.locator("#ai-fallback-picker").waitFor();
+      break;
+    case "fallback-needs-provider":
+      await models("writing");
+      await page.locator("#ai-fallback-field").scrollIntoViewIfNeeded();
+      break;
+    case "fallback-tip":
+      await models("writing");
+      await page.locator(".fallback-title .q").first().focus();
+      break;
+    case "models-empty":
+      await page.locator('[data-nav="models"]').click();
+      await page.locator("#ai-model-card").waitFor();
+      break;
+    case "general":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("main[data-page=\"general\"]").waitFor();
+      break;
+    case "general-accessibility-off":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#accessibility-alert").waitFor();
+      break;
+    case "general-microphone-off":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#microphone-alert").waitFor();
+      break;
+    case "general-microphone-not-asked":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#microphone-not-asked").waitFor();
+      break;
+    case "general-advanced":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#advanced summary").click();
+      await page.locator("#advanced[open]").waitFor();
+      break;
+    case "general-advanced-tip":
+      await page.locator('[data-nav="general"]').click();
+      await page.locator("#advanced summary").click();
+      await page.locator("#advanced[open]").waitFor();
+      await page.locator("#advanced .q").first().focus();
+      break;
+    case "general-tip":
+      await page.locator('[data-nav="general"]').click();
+      await page.evaluate(() => {
+        const vis = Array.from(document.querySelectorAll('main[data-page="general"] .q')).find((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+        if (vis) (vis as HTMLElement).focus();
+      });
+      break;
+    case "usage":
+      await page.locator('[data-nav="usage"]').click();
+      await page.locator(".urow").first().waitFor();
+      break;
+    case "usage-tip":
+      await page.locator('[data-nav="usage"]').click();
+      await page.locator(".usage-card .q").first().focus();
+      break;
+  }
+}
+
+main().catch((e) => { console.error(e); process.exitCode = 1; });

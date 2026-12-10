@@ -1,9 +1,8 @@
 // The searchable model picker and the separate Fallback section.
-import { execFileSync } from "node:child_process";
-import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
 import type { AiSettingsView } from "@/shared/ai-settings";
-import { renderModels } from "../desktop/src/ai-view";
+import { renderModels, usageCost, usageMonth, renderUsage } from "../desktop/src/ai-view";
 import {
   changedChoice, dedupeModels, filterModels, groupModels, handlePickerKey, isPresetValue,
   nextBackupForPrimary, orderedChoiceKeys, planProbe, positionPicker, PRESET_HELP_LINK, PRESET_HELP_PAGE, renderModelPicker,
@@ -56,11 +55,12 @@ function sampleModels(): PickerModel[] {
 }
 
 describe("model picker groups", () => {
-  it("orders Recommended, Checked by gloss, then one group per provider, deduped", () => {
+  it("groups by provider with recommended groups first then A to Z, deduped", () => {
     const groups = groupModels(sampleModels());
-    expect(groups.map((group) => group.title)).toEqual(["Recommended", "Checked by gloss", "OpenRouter"]);
-    expect(groups[1]!.models.map((model) => model.model)).toEqual(["openai/gpt-oss-20b"]);
-    expect(groups[2]!.models).toHaveLength(1);
+    expect(groups.map((group) => group.title)).toEqual(["Groq", "OpenRouter"]);
+    expect(groups[0]!.models[0]!.recommended).toBe(true);
+    expect(groups[0]!.models.map((model) => model.model))
+      .toEqual(["openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
   });
 
   it("searches across model name, id and provider", () => {
@@ -75,6 +75,23 @@ describe("model picker groups", () => {
     expect(deduped).toHaveLength(3);
     expect(deduped.filter((model) => model.model === "openai/gpt-oss-120b").map((model) => model.provider).sort())
       .toEqual(["groq", "openrouter"]);
+  });
+
+  it("orders groups with a recommended model first, then A to Z by title", () => {
+    const models: PickerModel[] = [
+      { provider: "zeta", providerName: "Zeta", model: "z-1", name: "Z One",
+        recommended: false, phrase: "", tooltip: "", preview: false, mode: null },
+      { provider: "alpha", providerName: "Alpha", model: "a-1", name: "A One",
+        recommended: false, phrase: "", tooltip: "", preview: false, mode: null },
+      { provider: "mid", providerName: "Mid", model: "m-1", name: "M One",
+        recommended: true, phrase: "Fast", tooltip: "", preview: false, mode: null },
+    ];
+    expect(groupModels(models).map((group) => group.title)).toEqual(["Mid", "Alpha", "Zeta"]);
+  });
+
+  it("puts the count right after the group name", () => {
+    const html = renderModelPicker(sampleModels(), "", "", "pick-model", "probe");
+    expect(html).toMatch(/<span class="gname">Groq<\/span><span class="count">2<\/span>/);
   });
 });
 
@@ -93,14 +110,13 @@ describe("model picker keyboard", () => {
   });
 
   it("selects the rendered row the keyboard highlights in the fallback picker", () => {
-    // The controller reads choices from the rendered DOM order and feeds the
-    // highlighted index back into the same order. The None row opens the list.
     const html = renderModels(writingView(), "writing", null, true, false, "");
     const picker = html.slice(html.indexOf('id="ai-fallback-picker"'));
     expect(picker.indexOf('data-choice=""')).toBeLessThan(picker.indexOf('role="group"'));
     const keys = [...picker.matchAll(/data-choice="([^"]*)"/g)].map((match) => match[1]!);
     expect(keys[0]).toBe("");
-    expect(keys[1]).toBe("openrouter|openai/gpt-oss-120b");
+    expect(keys[1]).toBe("groq|openai/gpt-oss-20b");
+    expect(keys).toContain("groq|llama-3.3-70b");
     expect(keys).not.toContain("groq|openai/gpt-oss-120b");
     const ordered = orderedChoiceKeys(keys.map((key) => ({ dataset: { choice: key } })));
     expect(ordered).toEqual(keys);
@@ -108,51 +124,62 @@ describe("model picker keyboard", () => {
     expect(action).toEqual({ kind: "select", active: 1 });
     if (action.kind !== "select") throw new Error("expected a select action");
     const [provider, model] = ordered[action.active]!.split("|");
-    expect({ provider, model }).toEqual({ provider: "openrouter", model: "openai/gpt-oss-120b" });
+    expect({ provider, model }).toEqual({ provider: "groq", model: "openai/gpt-oss-20b" });
   });
 
-  it("keeps the same model first even when the server sends it last", () => {
-    const unsorted = writingView();
-    const task = unsorted.tasks.writing;
-    task.fallbackModels = [
-      { ...catalog, providerName: "Groq", model: "other-model", name: "Other", checked: true },
-      { provider: "openrouter", providerName: "OpenRouter", model: "openai/gpt-oss-120b",
-        name: "GPT-OSS 120B", recommended: false, phrase: "", tooltip: "",
-        preview: false, mode: null, sameModel: true },
-    ] as typeof task.fallbackModels;
-    const html = renderModels(unsorted, "writing", null, true, false, "");
-    const picker = html.slice(html.indexOf('id="ai-fallback-picker"'));
-    const keys = [...picker.matchAll(/data-choice="([^"]*)"/g)].map((match) => match[1]!);
-    expect(keys[1]).toBe("openrouter|openai/gpt-oss-120b");
-  });
-
-  it("caps the popover at about 320px so the search stays visible", () => {
+  it("width equals the column width for the main and the Fallback picker", () => {
+    const column = { left: 200, width: 320 };
     const viewport = { width: 920, height: 680 };
-    const trigger = { top: 100, bottom: 132, left: 300, width: 320 };
-    // A 300-row list reports a huge height; the popover still caps at 320.
-    expect(positionPicker(trigger, viewport, 2400).maxHeight).toBeLessThanOrEqual(320);
-    expect(positionPicker(trigger, viewport, 2400).maxHeight).toBeGreaterThanOrEqual(96);
-    // A short list keeps its content height.
-    expect(positionPicker(trigger, viewport, 200).maxHeight).toBe(200);
+    const main = positionPicker({ top: 100, bottom: 132 }, column, 0, viewport, 400);
+    expect(main.width).toBe(320);
+    expect(main.left).toBe(200);
+    const fallback = positionPicker({ top: 400, bottom: 432 }, column, 0, viewport, 400, { keepTrigger: true });
+    expect(fallback.width).toBe(320);
+    expect(fallback.width).toBe(main.width);
   });
 
-  it("keeps the popover inside the viewport on every axis and opens upward without room below", () => {
+  it("clamps width to the viewport minus margins", () => {
+    const geometry = positionPicker({ top: 100, bottom: 132 }, { left: 0, width: 800 },
+      0, { width: 640, height: 680 }, 400);
+    expect(geometry.width).toBe(640 - 16);
+    expect(geometry.left).toBe(8);
+  });
+
+  it("opens below when 400 px fit, above when only the top fits, anchored by bottom", () => {
     const viewport = { width: 920, height: 680 };
-    const trigger = { top: 560, bottom: 592, left: 700, width: 320 };
-    const up = positionPicker(trigger, viewport, 320);
-    expect(up.up).toBe(true);
-    expect(up.top).toBeGreaterThanOrEqual(8);
-    expect(up.top + up.maxHeight).toBeLessThanOrEqual(trigger.top - 4 + 1);
-    expect(up.left).toBeGreaterThanOrEqual(8);
-    expect(up.left + up.width).toBeLessThanOrEqual(920 - 8);
-    const down = positionPicker({ top: 100, bottom: 132, left: 300, width: 320 }, viewport, 320);
-    expect(down.up).toBe(false);
+    const down = positionPicker({ top: 100, bottom: 132 }, { left: 200, width: 320 }, 0, viewport, 400);
+    expect(down.placement).toBe("below");
     expect(down.top).toBe(136);
-    expect(down.left).toBe(300);
-    expect(down.width).toBe(320);
-    const narrow = positionPicker({ top: 100, bottom: 132, left: 600, width: 320 }, { width: 640, height: 680 }, 320);
-    expect(narrow.maxHeight).toBeLessThanOrEqual(680 - 16);
-    expect(narrow.left + narrow.width).toBeLessThanOrEqual(640 - 8);
+    expect(down.bottom).toBeNull();
+    const up = positionPicker({ top: 560, bottom: 592 }, { left: 200, width: 320 }, 0, viewport, 400);
+    expect(up.placement).toBe("above");
+    expect(up.up).toBe(true);
+    expect(up.top).toBeNull();
+    expect(up.bottom).toBe(680 - (560 - 4));
+  });
+
+  it("covers the page under the task title when neither side fits", () => {
+    const viewport = { width: 920, height: 300 };
+    const geometry = positionPicker({ top: 120, bottom: 152 }, { left: 200, width: 320 }, 48, viewport, 400);
+    expect(geometry.placement).toBe("cover");
+    expect(geometry.top).toBe(48 + 8);
+    expect(geometry.maxHeight).toBeLessThanOrEqual(520);
+  });
+
+  it("keeps the trigger visible with keepTrigger when one side holds 240 px", () => {
+    const viewport = { width: 920, height: 500 };
+    const keep = positionPicker({ top: 300, bottom: 332 }, { left: 200, width: 320 }, 0, viewport, 400, { keepTrigger: true });
+    expect(["below", "above"]).toContain(keep.placement);
+    expect(keep.maxHeight).toBeGreaterThanOrEqual(240);
+    const noKeep = positionPicker({ top: 300, bottom: 332 }, { left: 200, width: 320 }, 0, viewport, 400);
+    expect(noKeep.placement).toBe("cover");
+  });
+
+  it("keeps a given placement as is", () => {
+    const viewport = { width: 920, height: 680 };
+    const geometry = positionPicker({ top: 100, bottom: 132 }, { left: 200, width: 320 }, 0, viewport, 400,
+      { placement: "above" });
+    expect(geometry.placement).toBe("above");
   });
 });
 
@@ -179,7 +206,6 @@ describe("controller choice decisions", () => {
     expect(planProbe({ primary, backup: null }, { primary, backup: otherUnchecked }, isUnchecked))
       .toEqual(otherUnchecked);
     expect(planProbe({ primary, backup: null }, { primary, backup: primary }, () => false)).toBeNull();
-    // A new primary wins the single probe even when the fallback changed too.
     expect(planProbe({ primary, backup: null }, { primary: unchecked, backup: otherUnchecked }, isUnchecked))
       .toEqual(unchecked);
   });
@@ -208,24 +234,30 @@ describe("preset paste field", () => {
     expect(isPresetValue(`@preset/${"x".repeat(152)}`)).toBe(true);
   });
 
-  it("shows Use a preset inside the OpenRouter group for Writing and Practice, both pickers", () => {
+  it("shows Use a preset at the end of the OpenRouter group, both pickers, and while searching only when asked", () => {
     const main = renderModels(writingView(), "writing", null, false, true, "", field);
-    expect(main).toContain("Use a preset…");
-    expect(main).not.toContain("Your presets");
-    const fallback = renderModels(writingView(), "writing", null, true, false, "", field);
-    const picker = fallback.slice(fallback.indexOf('id="ai-fallback-picker"'));
-    expect(picker).toContain("Use a preset…");
+    const picker = main.slice(main.indexOf('id="ai-model-picker"'));
+    const group = picker.slice(picker.indexOf('aria-label="OpenRouter"'));
+    expect(picker).toContain("Use a preset\u2026");
+    expect(group.indexOf("Use a preset\u2026")).toBeGreaterThan(0);
     expect(picker).not.toContain("Your presets");
-    const practice = renderModels(writingView(), "practice", null, false, true, "", field);
-    expect(practice).toContain("Choose another model");
-    expect(practice).toContain("Use a preset…");
+    const fallback = renderModels(writingView(), "writing", null, true, false, "", field);
+    expect(fallback.slice(fallback.indexOf('id="ai-fallback-picker"'))).toContain("Use a preset\u2026");
+    const searching = renderModels(writingView(), "writing", null, false, true, "gpt", field);
+    expect(searching.slice(searching.indexOf('id="ai-model-picker"'))).not.toContain("Use a preset\u2026");
+    for (const query of ["preset", "@preset/demo"]) {
+      const asked = renderModels(writingView(), "writing", null, false, true, query, field);
+      const list = asked.slice(asked.indexOf('id="ai-model-picker"'));
+      expect(list).toContain("Use a preset\u2026");
+      expect(list).not.toContain("No models match");
+    }
   });
 
   it("hides Use a preset until OpenRouter is connected", () => {
     const disconnected = writingView();
     disconnected.providers.find((provider) => provider.id === "openrouter")!.keyAdded = false;
-    expect(renderModels(disconnected, "writing", null, false, true, "", field)).not.toContain("Use a preset…");
-    expect(renderModels(disconnected, "writing", null, true, false, "", field)).not.toContain("Use a preset…");
+    expect(renderModels(disconnected, "writing", null, false, true, "", field)).not.toContain("Use a preset");
+    expect(renderModels(disconnected, "writing", null, true, false, "", field)).not.toContain("Use a preset");
   });
 
   it("never shows the paste field for Dictation", () => {
@@ -239,72 +271,33 @@ describe("preset paste field", () => {
     expect(renderModels(view, "dictation", null, true, false, "", field)).not.toContain("Use a preset");
   });
 
-  it("puts Use a preset at the end of the OpenRouter group, not in a separate section", () => {
-    const html = renderModels(writingView(), "writing", null, false, true, "", field);
-    const picker = html.slice(html.indexOf('id="ai-model-picker"'));
-    expect(picker).not.toContain("Your presets");
-    expect(picker).not.toContain("model-foot");
-    const group = picker.slice(picker.indexOf('aria-label="OpenRouter"'));
-    expect(group).toContain("OpenRouter · GPT-OSS 120B");
-    expect(group.indexOf("Use a preset…")).toBeGreaterThan(group.indexOf("OpenRouter · GPT-OSS 120B"));
-  });
-
-  it("keeps the OpenRouter preset row visible when its models are all checked or filtered out", () => {
-    const checked = writingView();
-    const all = (checked.tasks.writing as unknown as { allModels: PickerModel[] }).allModels;
-    for (const model of all.filter((item) => item.provider === "openrouter")) model.checked = true;
-    const html = renderModels(checked, "writing", null, false, true, "", field);
-    const picker = html.slice(html.indexOf('id="ai-model-picker"'));
-    const group = picker.slice(picker.indexOf('aria-label="OpenRouter"'));
-    expect(group).toContain("Use a preset…");
-    expect(group).not.toContain("OpenRouter ·");
-
-    const filtered = renderModels(writingView(), "writing", null, false, true, "no-match", field);
-    expect(filtered.slice(filtered.indexOf('id="ai-model-picker"'))).toContain("Use a preset…");
-
-    const empty = writingView();
-    empty.tasks.writing.models = [];
-    (empty.tasks.writing as unknown as { allModels: PickerModel[] }).allModels = [];
-    empty.tasks.writing.fallbackModels = [];
-    const available = renderModels(empty, "writing", null, false, true, "", field);
-    expect(available).toContain("Choose another model");
-    expect(available.slice(available.indexOf('id="ai-model-picker"'))).toContain("Use a preset…");
-  });
-
-  it("replaces the whole list with the field, its help and a back control", () => {
+  it("replaces the whole list with the labeled field, placeholder and link button", () => {
     const html = renderModelPicker(sampleModels(), "", "", "pick-model", "probe", false,
       { open: true, value: "", error: null });
     expect(html).toContain('id="preset-input"');
-    expect(html).toContain("Paste a preset from OpenRouter.");
-    expect(html).toContain("Back");
+    expect(html).toContain("OpenRouter preset");
+    expect(html).toContain('placeholder="@preset/name"');
     expect(html).toContain("Use preset");
+    expect(html).toContain("Back");
+    expect(html).toContain("Find your presets \u2197");
+    expect(html).toContain('data-action="open-preset-page"');
     expect(html).not.toContain("model-list");
     expect(html).not.toContain("model-search");
-    expect(html).not.toContain("model-group-title");
   });
 
-  it("opens the field with help and a system-browser link, never a bare href", () => {
+  it("opens the link as a button with no href and reports errors with role alert", () => {
     const html = renderModelPicker([], "", "", "pick-model", "probe", false,
       { open: true, value: "@preset/demo", error: null });
-    expect(html).toContain('id="preset-input"');
     expect(html).toContain('value="@preset/demo"');
-    expect(html).toContain("Paste a preset from OpenRouter.");
-    expect(html).toContain('data-action="open-preset-page"');
     expect(html).toContain(`data-page="${PRESET_HELP_PAGE}"`);
     expect(PRESET_HELP_LINK).toBe("https://openrouter.ai/settings/presets");
-    // Any href in the picker would navigate inside the Settings window.
     expect(html).not.toMatch(/href=/);
-    const closed = renderModelPicker(sampleModels(), "", "", "pick-model", "probe", false,
-      { open: false, value: "", error: null });
-    expect(closed).toContain("Use a preset…");
-    expect(closed).not.toMatch(/href=/);
-  });
-
-  it("keeps an invalid value with a plain reason and probes a valid pasted preset", () => {
     const invalid = renderModelPicker([], "", "", "pick-model", "probe", false,
-      { open: true, value: "nope", error: "Use the @preset/slug format, for example @preset/my-preset." });
+      { open: true, value: "nope", error: "Use the format @preset/name." });
     expect(invalid).toContain('value="nope"');
-    expect(invalid).toContain("Use the @preset/slug format");
+    expect(invalid).toContain("Use the format @preset/name.");
+    expect(invalid).toContain('role="alert"');
+    expect(invalid).toContain('aria-invalid="true"');
     const preset = { provider: "openrouter", model: "@preset/demo" };
     expect(planProbe({ primary: { provider: "groq", model: "m" }, backup: null },
       { primary: preset, backup: null }, () => true)).toEqual(preset);
@@ -312,11 +305,11 @@ describe("preset paste field", () => {
 });
 
 describe("model picker rendering", () => {
-  it("keeps the main list short with a Choose another model row", () => {
+  it("reads Browse all models (N) inside the same element with the full count", () => {
     const html = renderModels(writingView(), "writing");
-    expect(html).toContain("Choose another model");
-    expect(html.match(/role="radio"/g)).toHaveLength(2);
     expect(html).toContain('data-action="toggle-models"');
+    const browse = html.slice(html.indexOf('data-action="toggle-models"'));
+    expect(browse).toMatch(/Browse all models <span class="count">\(4\)<\/span>/);
   });
 
   it("shows a chosen model outside the short list as a selected row", () => {
@@ -324,45 +317,15 @@ describe("model picker rendering", () => {
     picked.tasks.writing.selected = { provider: "groq", model: "llama-3.3-70b" };
     const html = renderModels(picked, "writing");
     expect(html).toContain("Llama 3.3 70B");
-    expect(html).toContain("Not checked");
     expect(html.match(/aria-checked="true"/g)).toHaveLength(1);
   });
 
-  it("keeps Not checked as a quiet caption and puts the check result on its own line", () => {
-    const picked = writingView();
-    picked.tasks.writing.selected = { provider: "groq", model: "llama-3.3-70b" };
-    const all = (picked.tasks.writing as unknown as { allModels: PickerModel[] }).allModels;
-    all[2]!.checkResult = { ok: true, message: "Works" };
-    const html = renderModels(picked, "writing");
-    expect(html).toMatch(/<span class="tag">Not checked<\/span><\/div>\s*<div class="check-result"><span class="rec">Works<\/span><\/div>/);
-    expect(html).not.toContain("Not checked. Works");
-    const failed = writingView();
-    failed.tasks.writing.selected = { provider: "groq", model: "llama-3.3-70b" };
-    const failedAll = (failed.tasks.writing as unknown as { allModels: PickerModel[] }).allModels;
-    failedAll[2]!.checkResult = { ok: false, message: "Did not answer in the format gloss needs" };
-    const failedHtml = renderModels(failed, "writing");
-    expect(failedHtml).toContain('<div class="check-result">Did not answer in the format gloss needs</div>');
-    expect(failedHtml).not.toContain("Not checked. Did not answer");
-  });
-
-  it("shows Fallback as its own section with the owner line and None by default", () => {
+  it("shows Fallback with its explanation and No fallback by default", () => {
     const html = renderModels(writingView(), "writing");
     expect(html).toContain('<section class="fallback-section"');
-    expect(html).toContain("If the main model hits a limit or stops answering, gloss sends that request to this model.");
-    expect(html).not.toContain("Connect another provider to add a fallback");
-    expect(html).toContain(">None<");
-  });
-
-  it("keeps the focus target on a disabled Fallback section", () => {
-    const single = writingView();
-    const all = (single.tasks.writing as unknown as { allModels: PickerModel[] }).allModels;
-    (single.tasks.writing as unknown as { allModels: PickerModel[] }).allModels = [all[0]!];
-    single.tasks.writing.models = [all[0]!];
-    single.tasks.writing.fallbackModels = [];
-    const html = renderModels(single, "writing");
-    const section = html.slice(html.indexOf('id="ai-fallback-field"'));
-    expect(section).toMatch(/^id="ai-fallback-field" tabindex="-1"/);
-    expect(readFileSync("desktop/src/fallback-field.ts", "utf8")).toContain('querySelector<HTMLElement>("#ai-fallback-field")');
+    expect(html).toContain("Used when the main model hits a limit or stops answering.");
+    expect(html).not.toContain("<p class=\"sub\">");
+    expect(html).toContain("No fallback");
   });
 
   it("disables the Fallback section while one model is available", () => {
@@ -371,101 +334,215 @@ describe("model picker rendering", () => {
       (single.tasks.writing as unknown as { allModels: PickerModel[] }).allModels.slice(0, 1);
     const html = renderModels(single, "writing");
     expect(html).toContain("is-disabled");
-    const section = html.slice(html.indexOf("fallback-section"));
-    expect(section).not.toContain('aria-disabled="true"');
-    expect(html).toContain("Add another model or provider to use a fallback");
+    expect(html).toContain("Needs a second model.");
     expect(html).toContain('data-page="providers"');
   });
 
-  it("renders a searchable grouped picker with status badges", () => {
+  it("renders grouped provider headers under short-list rows, no provider names in rows", () => {
     const html = renderModels(writingView(), "writing", null, false, true, "");
     expect(html).toContain('type="search"');
     expect(html).toContain("Recommended");
-    expect(html).toContain("Checked by gloss");
-    expect(html).toContain("Not checked");
+    expect(html).not.toContain("Not checked");
+    expect(html).not.toContain("Same model");
+    expect(html).not.toContain("OpenRouter \u00b7");
+    const browse = html.slice(html.indexOf('id="ai-model-card"'), html.indexOf("Browse all models"));
+    expect(browse).toContain('class="ghead"');
+  });
+
+  it("filters by search and wraps the first match in mark", () => {
     const searched = renderModels(writingView(), "writing", null, false, true, "llama");
     const picker = searched.slice(searched.indexOf('id="ai-model-picker"'));
     expect(picker).toContain("Llama 3.3 70B");
+    expect(picker).toContain("<mark>");
     expect(picker).not.toContain("GPT-OSS 120B");
     const empty = renderModelPicker([], "", "zzz", "pick-model", "probe");
-    expect(empty).toContain("No models match this search.");
+    expect(empty).toContain("No models match \u201czzz\u201d");
+    expect(empty).toContain('data-action="clear-search"');
   });
 
-  it("keeps the checked settings rows visible while provider catalogs load or fail", () => {
+  it("shows the model id only when names collide or the search matched the id", () => {
+    const same: PickerModel[] = [
+      { ...catalog, model: "a-1", name: "Same" },
+      { ...catalog, model: "a-2", name: "Same" },
+      { ...catalog, model: "other", name: "Other" },
+    ];
+    const html = renderModelPicker(same, "", "", "pick-model", "probe");
+    expect(html.match(/class="mid mono"/g)).toHaveLength(2);
+    const searched = renderModelPicker(
+      [{ ...catalog, model: "hidden-id-xyz", name: "Visible" }], "", "hidden-id", "pick-model", "probe");
+    expect(searched).toContain("hidden-id-xyz");
+    expect(searched).toContain("<mark>");
+  });
+
+  it("shows Preview inside the name and Live only for dictation in Live mode", () => {
+    const preview: PickerModel[] = [
+      { ...catalog, model: "p-1", name: "P One", preview: true },
+    ];
+    expect(renderModelPicker(preview, "", "", "pick-model", "probe")).toContain('<span class="preview">Preview</span>');
+    const live: PickerModel[] = [
+      { ...catalog, model: "l-1", name: "Stream One", mode: "Live" },
+    ];
+    expect(renderModelPicker(live, "", "", "pick-model", "probe", false, null, [], true)).toContain(">Live<");
+    expect(renderModelPicker(live, "", "", "pick-model", "probe", false, null, [], false)).not.toContain(">Live<");
+  });
+
+  it("keeps provider loading and failed rows with retry", () => {
     const loading = renderModels(writingView(), "writing", null, false, true, "", null, [
       { provider: "openrouter", providerName: "OpenRouter", state: "loading" },
       { provider: "groq", providerName: "Groq", state: "loading" },
     ]);
     expect(loading).toContain("GPT-OSS 120B");
     expect(loading).toContain("Recommended");
-    expect(loading).toContain('role="status" data-provider="openrouter">Loading OpenRouter models…');
-    expect(loading).toContain('role="status" data-provider="groq">Loading Groq models…');
-    expect(loading).not.toContain("Could not load more models");
+    expect(loading).toContain('role="status" data-provider="openrouter">');
+    expect(loading).toContain("Loading more OpenRouter models\u2026");
+    expect(loading).toContain("Loading more Groq models\u2026");
 
     const failed = renderModels(writingView(), "writing", null, false, true, "", null, [
       { provider: "openrouter", providerName: "OpenRouter", state: "failed" },
     ]);
-    expect(failed).toContain("Could not load more models from OpenRouter.");
+    expect(failed).toContain("Could not load more OpenRouter models.");
+    expect(failed).toContain('data-action="retry-provider"');
+    expect(failed).toContain("Try again");
   });
 
-  it("ticks the selected option like the reference picker", () => {
+  it("ticks the selected option", () => {
     const html = renderModels(writingView(), "writing", null, false, true, "");
     const picker = html.slice(html.indexOf('id="ai-model-picker"'));
-    expect(picker).toContain('<span class="tick" aria-hidden="true">✓</span>');
+    expect(picker).toContain('<span class="tick" aria-hidden="true">\u2713</span>');
     const fallback = renderModels(writingView(), "writing", null, true, false, "");
     expect(fallback.slice(fallback.indexOf('id="ai-fallback-picker"')))
-      .toContain('<span class="tick" aria-hidden="true">✓</span><span class="model-option-label">None</span>');
+      .toContain("No fallback");
   });
-  it("marks the same model on another provider and puts Works on its own line under Not checked", () => {
-    const html = renderModels(writingView(), "writing", null, true, false, "");
-    expect(html).toContain("Same model");
-    const view = writingView();
-    const all = (view.tasks.writing as unknown as { allModels: PickerModel[] }).allModels;
-    all[2]!.checkResult = { ok: true, message: "Works" };
-    all[3]!.checkResult = { ok: false, message: "Did not answer in the format gloss needs" };
-    const probed = renderModels(view, "writing", null, true, false, "");
-    // The quiet caption ends the name line; the result starts its own line.
-    expect(probed).toContain('<span class="tag">Not checked</span></span><span class="model-option-result ok">Works</span>');
-    expect(probed).toContain('<span class="model-option-result">Did not answer in the format gloss needs</span>');
-    expect(probed).not.toContain("Not checked. Works");
-    expect(probed).not.toContain("Not checked Works");
-    // The probe result never erases the unchecked identity.
-    expect(probed.match(/Not checked/g)!.length).toBeGreaterThanOrEqual(2);
-  });
-});
 
-describe("model picker styles", () => {
-  it("pins the picker to the viewport with an inner scroll and upward opening", () => {
+  // The visible words of the status line, without the "?" text.
+  const noteText = (html: string) => {
+    const note = /<p class="ai-note[^"]*" role="status">([\s\S]*?)<\/p>/.exec(html)?.[1] ?? "";
+    return note.replace(/<span class="q[\s\S]*?<\/span><\/span>/g, "").replace(/<[^>]+>/g, "").replaceAll("&nbsp;", " ");
+  };
+
+  it("renders Testing, works, failure and save-error status lines", () => {
+    expect(noteText(renderModels(writingView(), "writing", { kind: "testing", name: "GPT-OSS 120B" })))
+      .toBe("Testing GPT-OSS 120B\u2026");
+    const ok = renderModels(writingView(), "writing", { kind: "ok", name: "GPT-OSS 120B" });
+    expect(noteText(ok)).toBe("GPT-OSS 120B works.");
+    const failed = renderModels(writingView(), "writing",
+      { kind: "failed", name: "GPT-OSS 120B", reason: "Timed out" });
+    expect(noteText(failed)).toBe("GPT-OSS 120B did not answer.");
+    expect(failed).toContain("Pick another model.");
+    expect(failed).not.toContain("set a fallback");
+    const error = renderModels(writingView(), "writing", { kind: "error", text: "Offline" });
+    expect(noteText(error)).toBe("Your choice was not saved.");
+  });
+
+  it("keeps a long model name on one status line and puts the full name behind the ?", () => {
+    const name = "Qwen: Qwen3 Coder Next 480B A35B Instruct (high-throughput reasoning preview edition)";
+    const failed = renderModels(writingView(), "writing", { kind: "failed", name, reason: "This key cannot access the model" });
+    // Only the name may shrink; the rest of the line never wraps.
+    expect(failed).toContain(`<span class="note-name" title="${name}">${name}</span><span>&nbsp;did not answer.</span>`);
+    expect(failed).toContain(`aria-label="${name}: This key cannot access the model. Pick another model."`);
     const css = readFileSync("desktop/src/styles.css", "utf8");
-    expect(css).toMatch(/\.model-picker[^\{]*\{[^}]*position:\s*fixed/);
-    expect(css).toMatch(/\.model-picker\[data-up="true"\]/);
-    expect(css).toMatch(/\.model-list[^\{]*\{[^}]*overflow-y:\s*auto/);
-    expect(css).toMatch(/\.model-option-label[^\{]*\{[^}]*text-overflow:\s*ellipsis/);
-    expect(css).toMatch(/\.model-option\s+\.tick/);
-    expect(css).toMatch(/\.model-search[^\{]*\{[^}]*border:\s*1\.5px solid/);
-    expect(css).toMatch(/\.model-search:focus[^\{]*\{[^}]*border-color:\s*var\(--accent\)/);
-    // Group headers stay visible while a long group scrolls.
-    expect(css).toMatch(/\.model-group-title[^\{]*\{[^}]*position:\s*sticky/);
-    expect(css).toMatch(/\.model-group-title[^\{]*\{[^}]*background:\s*var\(--card\)/);
-    expect(css).toMatch(/\.model-option-result[^\{]*\{/);
-    expect(css).toMatch(/\.mname-text[^\{]*\{[^}]*text-overflow:\s*ellipsis/);
-    expect(css).toMatch(/\.fallback-section\.is-disabled/);
-    expect(css).not.toMatch(/\.is-disabled[^\{]*\.link[^\{]*\{[^}]*pointer-events/);
+    expect(css).toMatch(/\.ai-note \.note-line \{[^}]*white-space: nowrap/);
+    expect(css).toMatch(/\.note-line > \.note-name \{[^}]*text-overflow: ellipsis/);
+    for (const status of [{ kind: "testing", name }, { kind: "ok", name }] as const) {
+      expect(renderModels(writingView(), "writing", status)).toContain(`<span class="note-name" title="${name}">`);
+    }
+  });
+
+  it("shows one question mark per tabs plus Fallback and the empty Add provider state", () => {
+    const html = renderModels(writingView(), "writing");
+    expect(html).toContain("models-head");
+    expect(html).toContain("Dictation");
+    expect(html).toContain("Writing");
+    expect(html).toContain("Practice");
+    expect(html).toContain("+ Add provider");
+    expect(html).not.toContain("<p class=\"sub\">");
+    const empty = writingView();
+    empty.providers.forEach((provider) => { provider.keyAdded = false; });
+    empty.tasks.writing.models = [];
+    (empty.tasks.writing as unknown as { allModels: PickerModel[] }).allModels = [];
+    empty.tasks.writing.selected = null;
+    const emptyHtml = renderModels(empty, "writing");
+    expect(emptyHtml).toContain("No models yet");
+    expect(emptyHtml).toContain("Add provider");
+  });
+
+  it("keeps every ? text to 25 words or fewer", () => {
+    const words = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
+    for (const task of ["dictation", "writing", "practice"] as const) {
+      const html = renderModels(writingView(), task);
+      const tips = [...html.matchAll(/aria-label="([^"]+)"/g)].map((match) => match[1]!);
+      expect(tips.length).toBeGreaterThan(0);
+      for (const text of tips) expect(words(text)).toBeLessThanOrEqual(25);
+    }
+    // The worst stock case: the longest catalog name with every reason the app
+    // can return for a failed check (server check results and the local one).
+    const longName = "Qwen: Qwen3 Coder Next 480B A35B Instruct (high-throughput reasoning preview edition)";
+    for (const reason of [
+      "The provider did not answer the check right now",
+      "Did not answer in the format gloss needs",
+      "This key cannot access the model",
+      "The test could not run right now",
+    ]) {
+      const failed = renderModels(writingView(), "writing", { kind: "failed", name: longName, reason });
+      const tip = /<p class="ai-note bad"[^]*?aria-label="([^"]+)"/.exec(failed)?.[1] ?? "";
+      expect(tip.startsWith(`${longName}: ${reason}.`)).toBe(true);
+      expect(words(tip)).toBeLessThanOrEqual(25);
+    }
+    const usage = renderUsage({ month: "2026-11", rows: [
+      { provider: "groq", providerName: "Groq", costMicros: 100_000, requests: 10, priceUnknown: true, unpricedRequests: 2 },
+    ] });
+    for (const text of [...usage.matchAll(/aria-label="([^"]+)"/g)].map((match) => match[1]!)) {
+      expect(words(text)).toBeLessThanOrEqual(25);
+    }
   });
 });
 
-describe("shot harness plan", () => {
-  it("lists every picker state for both viewports without opening a browser", () => {
-    const out = execFileSync("node_modules/.bin/tsx", ["tests/desktop-model-picker-shots.ts", "--list"], {
-      encoding: "utf8", timeout: 60000,
-    });
-    const lines = out.trim().split("\n");
-    expect(lines).toHaveLength(20);
-    expect(lines.every((line) => line.startsWith("A-model-picker-"))).toBe(true);
-    for (const state of ["greyed-one-model", "picker-open-search", "dictation-fallback-up",
-      "openrouter-300-scrolled", "chosen-not-checked", "preset-field"]) {
-      expect(lines.filter((line) => line.includes(state))).toHaveLength(2);
-    }
-    expect(lines.every((line) => line.endsWith(".png"))).toBe(true);
-  }, 60000);
+describe("usage helpers", () => {
+  it("reads 2026-12 as December 2026 and renders headers with amounts", () => {
+    expect(usageMonth("2026-12")).toBe("December 2026");
+    expect(renderUsage({ month: "2026-12", rows: [
+      { provider: "groq", providerName: "Groq", costMicros: 0, requests: 5, priceUnknown: false, unpricedRequests: 0 },
+    ] })).toContain("December 2026");
+  });
+
+  it("returns the exact total when every request had a price", () => {
+    expect(usageCost({ provider: "g", providerName: "G", costMicros: 380_000, requests: 10, priceUnknown: false, unpricedRequests: 0 }))
+      .toEqual({ text: "$0.38", why: null });
+  });
+
+  it("returns at least X with singular and plural reasons", () => {
+    expect(usageCost({ provider: "g", providerName: "G", costMicros: 380_000, requests: 10, priceUnknown: true, unpricedRequests: 1 }))
+      .toEqual({ text: "at least $0.38", why: "1 request had no price, so it is not counted." });
+    expect(usageCost({ provider: "g", providerName: "G", costMicros: 380_000, requests: 10, priceUnknown: true, unpricedRequests: 3 }))
+      .toEqual({ text: "at least $0.38", why: "3 requests had no price, so they are not counted." });
+  });
+
+  it("rounds an at-least total down, never up, at a fraction of a cent", () => {
+    const row = { provider: "g", providerName: "G", requests: 2, priceUnknown: true, unpricedRequests: 1 };
+    expect(usageCost({ ...row, costMicros: 35_000 }).text).toBe("at least $0.03");
+    expect(usageCost({ ...row, costMicros: 39_999 }).text).toBe("at least $0.03");
+    expect(usageCost({ ...row, costMicros: 10_000 }).text).toBe("at least $0.01");
+    expect(usageCost({ ...row, costMicros: 1_234_567 }).text).toBe("at least $1.23");
+    expect(usageCost({ ...row, costMicros: 70_000 }).text).toBe("at least $0.07");
+    // An exact total still rounds to the nearest cent.
+    expect(usageCost({ ...row, costMicros: 35_000, priceUnknown: false, unpricedRequests: 0 }).text).toBe("$0.04");
+  });
+
+  it("returns Unknown for a null total and for a partly priced total under $0.01", () => {
+    expect(usageCost({ provider: "g", providerName: "G", costMicros: null, requests: 3, priceUnknown: true, unpricedRequests: null }))
+      .toEqual({ text: "Unknown", why: "Some requests this month had no price, so the total is unknown." });
+    expect(usageCost({ provider: "g", providerName: "G", costMicros: 1_000, requests: 14, priceUnknown: true, unpricedRequests: 1 }).text)
+      .toBe("Unknown");
+  });
+
+  it("renders the empty usage state with headers and amounts", () => {
+    expect(renderUsage({ month: "2026-12", rows: [] })).toContain("No usage this month yet");
+    const html = renderUsage({ month: "2026-12", rows: [
+      { provider: "groq", providerName: "Groq", costMicros: 380_000, requests: 1240, priceUnknown: false, unpricedRequests: 0 },
+    ] });
+    expect(html).toContain("December 2026");
+    expect(html).toContain("Estimated cost");
+    expect(html).toContain("Requests");
+    expect(html).toContain("1,240");
+  });
 });

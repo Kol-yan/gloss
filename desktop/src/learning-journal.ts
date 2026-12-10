@@ -3,8 +3,11 @@ export interface LearningJournalImportResult {
   alreadyPresent: number;
 }
 
+// One short line: the person picked the folder in the save dialog, so the
+// file name is enough.
 export function learningJournalExportMessage(path: string): string {
-  return `Saved to ${path}.`;
+  const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+  return `Saved as ${name}.`;
 }
 
 export function learningJournalImportMessage(result: LearningJournalImportResult): string {
@@ -14,7 +17,7 @@ export function learningJournalImportMessage(result: LearningJournalImportResult
 }
 
 export function learningJournalImportFailureMessage(_error: unknown): string {
-  return "That file could not be imported, so your learning history was not changed.";
+  return "That file could not be imported. Nothing changed.";
 }
 
 export function learningJournalExportFailureMessage(_error: unknown): string {

@@ -34,7 +34,8 @@ describe("model choice acceptance", () => {
       const html = renderModels(buildSettingsView(f.learner.id, f.options), "writing");
       expect(html).toContain('data-choice="groq|user-model"');
       expect(html).toContain('aria-checked="true"');
-      expect(html).toContain("Not checked");
+      expect(html).toContain("user-model");
+      expect(html).not.toContain("Not checked");
     } finally { f.temp.cleanup(); }
   });
   it("accepts the same-provider fallback without dropping either model", () => {
@@ -52,9 +53,9 @@ describe("model choice acceptance", () => {
     try {
       saveTaskChoice(f.learner.id, "writing", { provider: "groq", model: "openai/gpt-oss-120b" }, null, f.options);
       const html = renderModels(buildSettingsView(f.learner.id, f.options), "writing", null, true);
-      expect(html).toContain("If the main model hits a limit or stops answering, gloss sends that request to this model.");
+      expect(html).toContain("Used when the main model hits a limit or stops answering.");
+      expect(html).toContain('id="ai-fallback-picker"');
       expect(html).toContain('type="search"');
-      expect(html).toContain("Choose another model");
     } finally { f.temp.cleanup(); }
   });
   it("opens discovery when a provider has no checked models for the task", () => {
@@ -65,7 +66,7 @@ describe("model choice acceptance", () => {
       view.tasks.writing.selected = null;
       view.tasks.writing.allModels = [{ provider: "vercel", providerName: "Vercel", model: "new-text-model", name: "New text model", recommended: false, phrase: "", tooltip: "", preview: false, mode: null, checked: false }];
       const html = renderModels(view, "writing", null, false, true);
-      expect(html).toContain("Choose another model");
+      expect(html).toContain("Browse all models <span class=\"count\">(1)</span>");
       expect(html).toContain("New text model");
       expect(html).not.toContain("No models are available");
     } finally { f.temp.cleanup(); }

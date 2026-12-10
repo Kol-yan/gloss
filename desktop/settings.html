@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>gloss settings</title>
     <link rel="stylesheet" href="/src/styles.css" />
+    <link rel="stylesheet" href="/src/general.css" />
   </head>
   <body class="settings">
     <div class="shell">
@@ -15,59 +16,131 @@
         <button type="button" class="nav" data-nav="providers"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M17 6l3 3M15 8l2 2"/></svg>Providers</button>
         <button type="button" class="nav" data-nav="usage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Usage</button>
         <button type="button" class="nav" data-nav="blocklist"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></svg>Block list</button>
+        <div class="side-foot">
+          <img class="brand-tile" src="/brand/logo.svg" alt="" width="20" height="20" />
+          <div>
+            <strong>gloss</strong>
+            <span id="version"></span>
+          </div>
+        </div>
       </nav>
       <div class="content">
     <main data-page="general">
-      <header class="brand">
-        <img class="brand-tile" src="/brand/logo.svg" alt="" width="44" height="44" />
-        <div>
-          <h1 class="brand-name">gloss</h1>
-          <p>Check and dictate in any app.</p>
-        </div>
-      </header>
+      <h2 class="title">General</h2>
 
-      <section class="tile" aria-labelledby="auto-heading">
-        <div class="switch-row">
-          <div class="permission-text">
-            <h2 id="auto-heading">Check as I type</h2>
-            <span class="hint">A small gloss badge appears beside the field with the number of fixes. Local checks work offline; AI suggestions load when you open the panel.</span>
+      <section id="microphone-alert" class="permission-alert" role="alert" hidden>
+        <span class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5h.01"/></svg></span>
+        <div class="setting-title">
+          <span class="setting-name">Microphone access is off</span>
+          <span class="q" tabindex="0" role="note" aria-label="Dictation needs it to hear you.">?<span class="tb" role="tooltip">Dictation needs it to hear you.</span></span>
+        </div>
+        <button id="microphone-alert-button" type="button" class="alert-button">Open System Settings</button>
+      </section>
+
+      <section id="accessibility-alert" class="permission-alert" role="alert" hidden>
+        <span class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5h.01"/></svg></span>
+        <div class="setting-title">
+          <span class="setting-name">Accessibility is off</span>
+          <span class="q" tabindex="0" role="note" aria-label="gloss needs it to check text in other apps and to hear the dictation key.">?<span class="tb" role="tooltip">gloss needs it to check text in other apps and to hear the dictation key.</span></span>
+        </div>
+        <button id="accessibility" type="button" class="alert-button">Open System Settings</button>
+      </section>
+
+      <section class="card">
+        <div class="setting-row">
+          <div class="setting-title">
+            <span class="setting-name">Check as I type</span>
+            <span class="q" tabindex="0" role="note" aria-label="A small gloss badge appears beside the field with the number of fixes.">?<span class="tb" role="tooltip">A small gloss badge appears beside the field with the number of fixes.</span></span>
           </div>
-          <label class="switch">
-            <input id="check-as-you-type" type="checkbox" role="switch" checked />
-            <span class="track" aria-hidden="true"></span>
-          </label>
+          <div class="setting-side">
+            <label class="switch">
+              <input id="check-as-you-type" type="checkbox" role="switch" aria-label="Check as I type" checked />
+              <span class="track" aria-hidden="true"></span>
+            </label>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-title">
+            <span class="setting-name">Check selected text</span>
+            <span class="q" tabindex="0" role="note" aria-label="Select text in any app, then press the shortcut.">?<span class="tb" role="tooltip">Select text in any app, then press the shortcut.</span></span>
+          </div>
+          <div class="setting-side">
+            <kbd class="keycap" id="general-check-key"></kbd>
+            <button id="change-check-key" type="button" class="link-button">Change</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-title">
+            <span class="setting-name">Dictation</span>
+            <span class="q" tabindex="0" role="note" aria-label="Tap to start or stop, or hold while speaking.">?<span class="tb" role="tooltip">Tap to start or stop, or hold while speaking.</span></span>
+          </div>
+          <div class="setting-side">
+            <kbd class="keycap" id="general-dictation-key"></kbd>
+            <button id="change-dictation-key" type="button" class="link-button">Change</button>
+          </div>
         </div>
       </section>
 
-      <section class="tile permissions" aria-labelledby="permissions-heading">
-        <h2 id="permissions-heading" class="eyebrow">Permissions</h2>
-        <div class="permission-row">
-          <div class="permission-text">
-            <span class="permission-name">Microphone</span>
-            <span class="hint">For dictation.</span>
+      <section id="permissions" class="card">
+        <div id="microphone-row" class="setting-row">
+          <span class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
+          <div class="setting-title">
+            <span class="setting-name">Microphone</span>
+            <span class="q" tabindex="0" role="note" aria-label="Dictation needs it. macOS asks the first time you dictate.">?<span class="tb" role="tooltip">Dictation needs it. macOS asks the first time you dictate.</span></span>
           </div>
-          <button id="microphone" type="button" class="link-button">Open settings</button>
+          <div class="setting-side">
+            <span id="microphone-allowed" class="permission-result" hidden>
+              <svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg>
+              <span class="permission-state" data-state="on">Allowed</span>
+            </span>
+            <span id="microphone-not-asked" class="permission-note" hidden>Not asked yet</span>
+            <button id="microphone" type="button" class="link-button" hidden>Open System Settings</button>
+          </div>
         </div>
-        <div class="permission-row">
-          <div class="permission-text">
-            <span class="permission-name">Accessibility <span id="accessibility-status" class="permission-status" role="status" data-state="off">Off</span></span>
-            <span class="hint">Allow gloss to control your computer for checks and the dictation key.</span>
+        <div id="accessibility-row" class="setting-row" hidden>
+          <span class="icon-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><path d="M5 9l7 1.5L19 9M12 10.5V15l-3 5M12 15l3 5"/></svg></span>
+          <div class="setting-title">
+            <span class="setting-name">Accessibility</span>
           </div>
-          <button id="accessibility" type="button" class="link-button">Open settings</button>
+          <div class="setting-side">
+            <span class="permission-result">
+              <svg class="check-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg>
+              <span id="accessibility-status" class="permission-state" data-state="on">Allowed</span>
+            </span>
+          </div>
         </div>
       </section>
 
       <p id="status" class="status" aria-live="polite"></p>
 
-      <section id="learning-journal" class="tile learning-journal" aria-labelledby="learning-journal-heading">
-        <h2 id="learning-journal-heading">Learning history</h2>
-        <p class="hint">Save your words, progress and practice to a file, or bring them back from one.</p>
-        <div class="learning-journal-actions">
-          <button id="export-learning-journal" type="button" class="secondary">Export history</button>
-          <button id="import-learning-journal" type="button" class="secondary" aria-haspopup="dialog">Import history</button>
+      <details id="advanced" class="advanced">
+        <summary>Advanced</summary>
+        <div class="advanced-body">
+          <section class="card">
+            <div class="setting-row">
+              <div class="setting-title">
+                <label class="setting-name" for="server">Engine address</label>
+                <span class="q" tabindex="0" role="note" aria-label="Paste it into the browser extension to connect it by hand.">?<span class="tb" role="tooltip">Paste it into the browser extension to connect it by hand.</span></span>
+              </div>
+              <div class="setting-side">
+                <input id="server" type="text" inputmode="url" autocomplete="off" spellcheck="false" readonly />
+                <button id="copy-server" type="button" class="link-button">Copy</button>
+              </div>
+            </div>
+            <div id="learning-journal" class="setting-row">
+              <div class="setting-title">
+                <span class="setting-name">Learning history</span>
+                <span class="q" tabindex="0" role="note" aria-label="Your words, progress and practice. They stay on this Mac.">?<span class="tb" role="tooltip">Your words, progress and practice. They stay on this Mac.</span></span>
+              </div>
+              <div class="setting-side">
+                <button id="export-learning-journal" type="button" class="link-button">Export…</button>
+                <button id="import-learning-journal" type="button" class="link-button" aria-haspopup="dialog">Import…</button>
+              </div>
+            </div>
+          </section>
+          <p id="learning-journal-status" class="learning-journal-status" role="status" aria-live="polite"></p>
         </div>
-        <p id="learning-journal-status" class="learning-journal-status" role="status" aria-live="polite"></p>
-      </section>
+      </details>
 
       <dialog id="learning-import-confirmation" class="learning-dialog" aria-labelledby="learning-import-title" aria-describedby="learning-import-summary">
         <h2 id="learning-import-title">Import history?</h2>
@@ -77,29 +150,6 @@
           <button id="learning-import-confirm" type="button">Import history</button>
         </div>
       </dialog>
-
-      <details id="advanced" class="advanced" open>
-        <summary>Local engine</summary>
-        <div class="advanced-body">
-          <div class="stack">
-            <label for="server">Address on this computer</label>
-            <div class="row">
-              <input id="server" type="text" inputmode="url" autocomplete="off" spellcheck="false" readonly />
-            </div>
-            <p class="hint">To connect the extension on this computer, copy this address into its server settings.</p>
-          </div>
-          <div class="row end">
-            <button id="open-editor" type="button" class="link-button">Open the gloss editor</button>
-          </div>
-          <p class="hint subtle">
-            One learner and its learning data stay in this computer’s application-data folder.
-          </p>
-        </div>
-      </details>
-
-      <footer class="footer">
-        <span id="version"></span>
-      </footer>
     </main>
     <main data-page="shortcuts" hidden>
       <h2 class="title">Shortcuts</h2>
