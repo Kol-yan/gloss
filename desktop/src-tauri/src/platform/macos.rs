@@ -26,7 +26,7 @@ use objc2_foundation::{NSArray, NSData, NSDictionary, NSPoint, NSRect, NSSize, N
 
 use super::{
     privacy_gate::{self, Denial, Gate, ProcessIdentity},
-    AppPresentation, ClipItem, ClipSnapshot, Clipboard, EditKey, FocusedApp, MicrophoneAccess, Permission, Platform,
+    AppPresentation, ClipItem, ClipSnapshot, Clipboard, DictationAccess, EditKey, FocusedApp, MicrophoneAccess, Permission, Platform,
     PlatformError, PrivacyPane, TextField,
 };
 use super::privacy_gate::is_secure_field;
@@ -252,42 +252,60 @@ fn classify_metadata<T>(
     metadata: &mut impl FnMut(&T) -> NodeMeta,
     children: &mut impl FnMut(&T, usize) -> Result<Vec<T>, ()>,
 ) -> bool {
+    classify_metadata_verdict(root, metadata, children) != FocusVerdict::Clear
+}
+
+/// What the metadata walk found. `Unverified` means the walk hit its node,
+/// depth or child cap before it could rule a password field out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FocusVerdict {
+    Clear,
+    Secure,
+    Unverified,
+}
+
+fn classify_metadata_verdict<T>(
+    root: T,
+    metadata: &mut impl FnMut(&T) -> NodeMeta,
+    children: &mut impl FnMut(&T, usize) -> Result<Vec<T>, ()>,
+) -> FocusVerdict {
     // Secure always wins, even when the node also claims editable/settable.
     let root_meta = metadata(&root);
     if node_is_secure(&root_meta) {
-        return true;
+        return FocusVerdict::Secure;
     }
     // An editable root is terminal: read it, never look below it, and never
     // apply the wrapper traversal limits to its subtree.
     if node_is_terminal(&root_meta) {
-        return false;
+        return FocusVerdict::Clear;
     }
-    let Ok(mut level) = children(&root, SECURE_SCAN_NODE_BUDGET) else { return true };
+    let Ok(mut level) = children(&root, SECURE_SCAN_NODE_BUDGET) else { return FocusVerdict::Unverified };
     let mut budget = SECURE_SCAN_NODE_BUDGET;
     for _ in 0..SECURE_SCAN_MAX_DEPTH {
         if level.is_empty() {
-            return false;
+            return FocusVerdict::Clear;
         }
         let mut next = Vec::new();
         for node in level {
             if budget == 0 {
-                return true;
+                return FocusVerdict::Unverified;
             }
             budget -= 1;
             let meta = metadata(&node);
             if node_is_secure(&meta) {
-                return true;
+                return FocusVerdict::Secure;
             }
             // An encountered editable node does NOT terminate its branch:
             // a password field nested inside an editable descendant must
             // still deny. Descent stays bounded by budget and depth.
-            let Ok(kids) = children(&node, budget.saturating_sub(next.len())) else { return true };
+            let Ok(kids) = children(&node, budget.saturating_sub(next.len())) else { return FocusVerdict::Unverified };
             next.extend(kids);
         }
         level = next;
     }
-    // Depth exhausted with nodes still unverified: fail closed.
-    !level.is_empty()
+    // Depth exhausted with nodes still unverified: reads fail closed; dictation
+    // delivery treats this as "not positively secure".
+    if level.is_empty() { FocusVerdict::Clear } else { FocusVerdict::Unverified }
 }
 
 /// The live metadata of one element: role and subrole first, then
@@ -350,11 +368,11 @@ unsafe fn ax_focus_root(application: &AXUIElement) -> Option<CFRetained<AXUIElem
 
 /// The classifier body for one already-selected focus root: the same shared
 /// metadata walk the fixture adapter runs. Reads no value at any depth.
-unsafe fn classify_element(focused: CFRetained<AXUIElement>) -> bool {
+unsafe fn classify_element(focused: CFRetained<AXUIElement>) -> FocusVerdict {
     // SAFETY: every call uses retained elements; statuses are checked.
     let mut metadata = |element: &CFRetained<AXUIElement>| unsafe { live_meta(element) };
     let mut children = |element: &CFRetained<AXUIElement>, cap: usize| unsafe { child_elements(element, cap) };
-    classify_metadata(focused, &mut metadata, &mut children)
+    classify_metadata_verdict(focused, &mut metadata, &mut children)
 }
 
 /// The classifier body for a surface whose session and frontmost process
@@ -369,14 +387,21 @@ unsafe fn classify_element(focused: CFRetained<AXUIElement>) -> bool {
 /// selected text, at any depth. A subtree too large to verify within the
 /// node budget fails closed.
 unsafe fn secure_focus_metadata_after_precheck() -> bool {
+    // SAFETY: the verdict body reads metadata only.
+    unsafe { secure_focus_verdict_after_precheck() != FocusVerdict::Clear }
+}
+
+/// The three-way form of the classifier body, for the dictation delivery
+/// decision. No frontmost app or no focus root is `Clear`, as before.
+unsafe fn secure_focus_verdict_after_precheck() -> FocusVerdict {
     // SAFETY: every AX call below uses valid elements and attribute names and
     // checks its status; only role, subrole, editability, the settable probe
     // and children are requested, never a value.
     unsafe {
-        let Some(frontmost) = foreign_frontmost_application() else { return false };
+        let Some(frontmost) = foreign_frontmost_application() else { return FocusVerdict::Clear };
         let application = AXUIElement::new_application(frontmost.processIdentifier());
         let _ = application.set_messaging_timeout(0.4);
-        let Some(focused) = ax_focus_root(&application) else { return false };
+        let Some(focused) = ax_focus_root(&application) else { return FocusVerdict::Clear };
         // The native adapter reads live AX metadata through the shared
         // classifier: the focused window fallback gets the full check too.
         classify_element(focused)
@@ -431,6 +456,30 @@ pub(super) fn text_access_allowed_now() -> bool {
     }
     // SAFETY: the classifier reads role, subrole and children only.
     !unsafe { secure_focus_metadata_after_precheck() }
+}
+
+fn denial_label(denial: Denial) -> &'static str {
+    match denial {
+        Denial::LockedSession => "locked session",
+        Denial::SecurityProcess => "system security prompt",
+        Denial::SecureFocus => "secure focus",
+        Denial::UnverifiedSurface => "no confirmed frontmost app",
+    }
+}
+
+/// The dictation delivery verdict. A privacy denial and a positively
+/// identified password field block; a scan that ran out of budget on a large
+/// rich editor does not, so the paste goes to the captured app.
+pub(super) fn dictation_access_now() -> DictationAccess {
+    if let Some(denial) = privacy_denial() {
+        return DictationAccess::Denied(denial_label(denial));
+    }
+    // SAFETY: the classifier reads role, subrole and children only.
+    match unsafe { secure_focus_verdict_after_precheck() } {
+        FocusVerdict::Clear => DictationAccess::Allowed,
+        FocusVerdict::Secure => DictationAccess::SecureField,
+        FocusVerdict::Unverified => DictationAccess::AllowedScanUnfinished,
+    }
 }
 
 /// The DOM class tokens an element exposes to Accessibility. `None` means the
@@ -601,6 +650,32 @@ const TRANSIENT_TYPE: &str = "org.nspasteboard.TransientType";
 
 pub struct MacPlatform;
 
+impl MacPlatform {
+    fn post_edit_key(&self, key: EditKey) -> Result<(), PlatformError> {
+        if matches!(key, EditKey::Paste)
+            && let Some(field) = self.focused_text_field()
+        {
+            crate::writing::suppress_program_write(field.token);
+        }
+        let code = match key {
+            EditKey::Copy => KEY_C,
+            EditKey::Paste => KEY_V,
+        };
+        log::info!("[gloss] sending the {} keystroke", if matches!(key, EditKey::Copy) { "copy" } else { "paste" });
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
+        let down = CGEvent::new_keyboard_event(source.as_deref(), code, true).ok_or(PlatformError::Keystroke)?;
+        let up = CGEvent::new_keyboard_event(source.as_deref(), code, false).ok_or(PlatformError::Keystroke)?;
+        // Explicit flags: the event is Command+key even if other modifiers
+        // of the shortcut are still held down.
+        CGEvent::set_flags(Some(&down), CGEventFlags::MaskCommand);
+        CGEvent::set_flags(Some(&up), CGEventFlags::MaskCommand);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down));
+        sleep(Duration::from_millis(12));
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up));
+        Ok(())
+    }
+}
+
 impl Platform for MacPlatform {
     fn focused_app(&self) -> Option<FocusedApp> {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
@@ -728,6 +803,10 @@ impl Platform for MacPlatform {
         text_access_allowed_now()
     }
 
+    fn dictation_access(&self) -> DictationAccess {
+        dictation_access_now()
+    }
+
     fn writing_access_allowed(&self) -> bool {
         writing_access_allowed_now()
     }
@@ -809,27 +888,16 @@ impl Platform for MacPlatform {
         if !text_access_allowed_now() {
             return Err(PlatformError::Keystroke);
         }
-        if matches!(key, EditKey::Paste)
-            && let Some(field) = self.focused_text_field()
-        {
-            crate::writing::suppress_program_write(field.token);
+        self.post_edit_key(key)
+    }
+
+    fn send_dictation_paste(&self) -> Result<(), PlatformError> {
+        // Dictation's own gate: a privacy denial or a positive password field
+        // still blocks, an unfinished scan of a large editor does not.
+        if dictation_access_now().blocks_delivery() {
+            return Err(PlatformError::Keystroke);
         }
-        let code = match key {
-            EditKey::Copy => KEY_C,
-            EditKey::Paste => KEY_V,
-        };
-        log::info!("[gloss] sending the {} keystroke", if matches!(key, EditKey::Copy) { "copy" } else { "paste" });
-        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
-        let down = CGEvent::new_keyboard_event(source.as_deref(), code, true).ok_or(PlatformError::Keystroke)?;
-        let up = CGEvent::new_keyboard_event(source.as_deref(), code, false).ok_or(PlatformError::Keystroke)?;
-        // Explicit flags: the event is Command+key even if other modifiers
-        // of the shortcut are still held down.
-        CGEvent::set_flags(Some(&down), CGEventFlags::MaskCommand);
-        CGEvent::set_flags(Some(&up), CGEventFlags::MaskCommand);
-        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down));
-        sleep(Duration::from_millis(12));
-        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up));
-        Ok(())
+        self.post_edit_key(EditKey::Paste)
     }
 
     fn clipboard(&self) -> Result<Box<dyn Clipboard>, PlatformError> {
@@ -1258,7 +1326,7 @@ pub(crate) mod text_geometry {
     use std::ptr::NonNull;
 
     use super::{
-        NodeMeta, ax_focus_root, ax_range, ax_range_value, classify_element, copy_attribute, dom_class_list,
+        FocusVerdict, NodeMeta, ax_focus_root, ax_range, ax_range_value, classify_element, copy_attribute, dom_class_list,
         element_for, extension_owns_focus_element, is_control_role, is_plain_text_role, is_true, live_meta,
         foreign_frontmost_application, is_foreign_pid, node_is_secure, node_is_terminal, privacy_denial,
         read_if_text, register, root_is_self,
@@ -1497,7 +1565,7 @@ pub(crate) mod text_geometry {
             let selected = ax_focus_root(&application);
             read_selected_focus(
                 selected,
-                |element| classify_element(element.clone()),
+                |element| classify_element(element.clone()) != FocusVerdict::Clear,
                 |element| extension_owns_focus_element(element),
                 Focus::Nothing,
                 || Focus::Unreadable { frame: None, text_role: false },
@@ -2100,6 +2168,16 @@ mod tests {
     }
 
     #[test]
+    fn dictation_paste_uses_its_own_gate_and_the_strict_key_stays_strict() {
+        let source = include_str!("macos.rs");
+        let dictation = fn_source(source, "fn send_dictation_paste");
+        assert!(dictation.contains("dictation_access_now"), "dictation paste follows the dictation verdict");
+        assert!(!dictation.contains("text_access_allowed_now"), "an unfinished scan must not block the paste");
+        let strict = fn_source(source, "fn send_edit_key");
+        assert!(strict.contains("text_access_allowed_now"), "checks and copy keep the strict gate");
+    }
+
+    #[test]
     fn privacy_call_graph_has_no_recursion_and_no_value_reads() {
         let source = include_str!("macos.rs");
         // The metadata body runs only after the session and process check;
@@ -2107,14 +2185,14 @@ mod tests {
         // must never name a value attribute. The bounded walk lives in the
         // shared `classify_metadata`, used by the native and fixture
         // adapters alike.
-        let metadata = fn_source(source, "unsafe fn secure_focus_metadata_after_precheck");
+        let metadata = fn_source(source, "unsafe fn secure_focus_verdict_after_precheck");
         assert!(!metadata.contains("privacy_denial"), "the pre-check belongs to the caller, exactly once");
         assert!(!metadata.contains("text_access_allowed_now"), "the full guard calls the classifier, not back");
         assert!(!metadata.contains("text_subtree"), "classification never walks a value-holding subtree");
         assert!(metadata.contains("classify_element"), "one shared algorithm for native and fixture adapters");
         let element = fn_source(source, "unsafe fn classify_element");
         assert!(element.contains("classify_metadata"), "one shared algorithm for native and fixture adapters");
-        let shared = fn_source(source, "fn classify_metadata<T>(");
+        let shared = fn_source(source, "fn classify_metadata_verdict<T>(");
         assert!(shared.contains("SECURE_SCAN_NODE_BUDGET"), "traversal is bounded by a total node budget");
         assert!(shared.contains("SECURE_SCAN_MAX_DEPTH"), "traversal depth is bounded");
         assert!(shared.contains("budget == 0"), "an unverifiable subtree fails closed");
@@ -2180,7 +2258,7 @@ mod tests {
         assert_eq!(select_focus(|| None::<&str>, || Some("window")), Some("window"));
         assert_eq!(select_focus(|| None::<&str>, || None), None);
         let source = include_str!("macos.rs");
-        let guard = fn_source(source, "unsafe fn secure_focus_metadata_after_precheck");
+        let guard = fn_source(source, "unsafe fn secure_focus_verdict_after_precheck");
         assert!(guard.contains("ax_focus_root"), "the classifier selects focus through the shared adapter");
         let focus = fn_source(source, "pub fn read_focus()");
         assert!(focus.contains("ax_focus_root"), "the reader selects focus through the same adapter");
@@ -2523,6 +2601,27 @@ mod tests {
             }],
         };
         assert!(classify_fixture(&nested).0, "a nested secure field denies");
+    }
+
+    #[test]
+    fn unfinished_scan_is_unverified_not_secure_and_checks_stay_closed() {
+        fn verdict<'a>(tree: &'a FixtureNode) -> FocusVerdict {
+            let mut metadata = |node: &&'a FixtureNode| node.meta.clone();
+            let mut children = |node: &&'a FixtureNode, cap: usize| -> Result<Vec<&'a FixtureNode>, ()> {
+                if node.children.len() > cap {
+                    return Err(());
+                }
+                Ok(node.children.iter().collect())
+            };
+            classify_metadata_verdict(tree, &mut metadata, &mut children)
+        }
+        let rich = FixtureNode { meta: meta("AXGroup", None, false, false), children: huge_subtree() };
+        assert_eq!(verdict(&rich), FocusVerdict::Unverified);
+        // Reads and checks use the boolean form: an unfinished scan is still denied.
+        assert!(classify_fixture(&rich).0);
+
+        let password = FixtureNode { meta: meta("AXTextField", Some("AXSecureTextField"), true, true), children: vec![] };
+        assert_eq!(verdict(&password), FocusVerdict::Secure);
     }
 
     #[test]

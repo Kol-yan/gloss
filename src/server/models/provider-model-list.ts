@@ -346,6 +346,13 @@ function discoveryUrl(provider: string, baseUrl: string, pageToken?: string): st
   return `${baseUrl}/models`;
 }
 
+// OpenRouter's plain models list holds text-output models only; speech-to-text
+// models come with output_modalities=transcription (OpenRouter docs, Models API
+// and Speech-to-Text guide, read 2026-12-10). Both lists are merged.
+function discoveryPasses(provider: string): readonly string[] {
+  return provider === "openrouter" ? ["", "?output_modalities=transcription"] : [""];
+}
+
 // The body is bounded before allocation: overlong answers never reach the
 // JSON parser. Failures answer with null, never provider text.
 async function readBoundedJson(response: Response): Promise<unknown | null> {
@@ -418,31 +425,33 @@ async function loadProviderModels(
     return { models: stale, status: "failed" };
   };
   try {
-    let pageToken: string | undefined;
-    for (let page = 0; page < MAX_PAGES; page += 1) {
-      const url = discoveryUrl(provider, dbBase, pageToken);
-      if (!url) return failed();
-      const response = await send(url, {
-        method: "GET",
-        redirect: "error",
-        headers: discoveryHeaders(provider, apiKey),
-        signal: deadline,
-      });
-      if (!response.ok) return failed();
-      const json = await readBoundedJson(response);
-      if (!isRecord(json) && !Array.isArray(json)) return failed();
-      const rows = Array.isArray(json) ? json : Array.isArray(json.models) ? json.models : asArray(json.data);
-      const fallbackShape = isRecord(json) && !Array.isArray((json as Record<string, unknown>).models) &&
-        Array.isArray((json as Record<string, unknown>).data);
-      for (const raw of rows.slice(0, MAX_ROWS)) {
-        const entry = fallbackShape ? readFallbackEntry(provider, raw) : readEntry(provider, raw);
-        if (!entry || seen.has(entry.id)) continue;
-        seen.add(entry.id);
-        models.push(entry);
+    for (const suffix of discoveryPasses(provider)) {
+      let pageToken: string | undefined;
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const base = discoveryUrl(provider, dbBase, pageToken);
+        if (!base) return failed();
+        const response = await send(`${base}${suffix}`, {
+          method: "GET",
+          redirect: "error",
+          headers: discoveryHeaders(provider, apiKey),
+          signal: deadline,
+        });
+        if (!response.ok) return failed();
+        const json = await readBoundedJson(response);
+        if (!isRecord(json) && !Array.isArray(json)) return failed();
+        const rows = Array.isArray(json) ? json : Array.isArray(json.models) ? json.models : asArray(json.data);
+        const fallbackShape = isRecord(json) && !Array.isArray((json as Record<string, unknown>).models) &&
+          Array.isArray((json as Record<string, unknown>).data);
+        for (const raw of rows.slice(0, MAX_ROWS)) {
+          const entry = fallbackShape ? readFallbackEntry(provider, raw) : readEntry(provider, raw);
+          if (!entry || seen.has(entry.id)) continue;
+          seen.add(entry.id);
+          models.push(entry);
+        }
+        pageToken = provider === "gemini-compatible" && isRecord(json)
+          ? nonEmptyString((json as Record<string, unknown>).nextPageToken) ?? undefined : undefined;
+        if (!pageToken) break;
       }
-      pageToken = provider === "gemini-compatible" && isRecord(json)
-        ? nonEmptyString((json as Record<string, unknown>).nextPageToken) ?? undefined : undefined;
-      if (!pageToken) break;
     }
   } catch {
     return failed();

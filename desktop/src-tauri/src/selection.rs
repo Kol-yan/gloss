@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use crate::platform::{EditKey, FocusedApp, Permission, Platform, PlatformError, TextField};
+use crate::platform::{DictationAccess, EditKey, FocusedApp, Permission, Platform, PlatformError, TextField};
 
 // How long an app may take to put the copied selection on the clipboard.
 const COPY_TIMEOUT: Duration = Duration::from_millis(700);
@@ -103,19 +103,58 @@ impl DeliveryTarget {
 /// editable field: Chromium and Electron apps (browsers, chat apps) often
 /// report their web fields as not editable. Password fields and gloss's own
 /// windows remain Copy-only.
+#[cfg(test)]
 pub fn capture_delivery_target(platform: &dyn Platform) -> Option<DeliveryTarget> {
-    if platform.accessibility() == Permission::Missing || !platform.text_access_allowed() {
-        return None;
+    capture_delivery_decision(platform).ok()
+}
+
+/// Why dictation has no paste target and falls back to copy only. Carries
+/// no field text, only the kind of reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoTarget {
+    AccessibilityMissing,
+    PrivacyDenied(&'static str),
+    SecureField,
+    NoFocusedApp,
+    OwnApp,
+    FocusChanged,
+}
+
+impl NoTarget {
+    pub fn describe(self) -> String {
+        match self {
+            Self::AccessibilityMissing => "accessibility permission missing".into(),
+            Self::PrivacyDenied(kind) => format!("privacy denial ({kind})"),
+            Self::SecureField => "secure field (password)".into(),
+            Self::NoFocusedApp => "no app in front".into(),
+            Self::OwnApp => "gloss's own window".into(),
+            Self::FocusChanged => "focus changed during capture".into(),
+        }
     }
-    let app = platform.focused_app()?;
-    if platform.is_own_app(app) || platform.focused_field_is_secure() {
-        return None;
+}
+
+/// Like `capture_delivery_target`, with the reason when there is no target.
+/// Delivery is blocked only by a privacy denial or a positively identified
+/// secure field; an unfinished accessibility scan of a large editor is not
+/// evidence of a password field.
+pub fn capture_delivery_decision(platform: &dyn Platform) -> Result<DeliveryTarget, NoTarget> {
+    if platform.accessibility() == Permission::Missing {
+        return Err(NoTarget::AccessibilityMissing);
+    }
+    match platform.dictation_access() {
+        DictationAccess::Denied(kind) => return Err(NoTarget::PrivacyDenied(kind)),
+        DictationAccess::SecureField => return Err(NoTarget::SecureField),
+        DictationAccess::Allowed | DictationAccess::AllowedScanUnfinished => {}
+    }
+    let app = platform.focused_app().ok_or(NoTarget::NoFocusedApp)?;
+    if platform.is_own_app(app) {
+        return Err(NoTarget::OwnApp);
     }
     let field = platform.focused_text_field().filter(|field| field.editable && valid_target_selection(field));
     if platform.focused_app() != Some(app) {
-        return None;
+        return Err(NoTarget::FocusChanged);
     }
-    Some(DeliveryTarget { app, field, state: Arc::new(Mutex::new(DeliveryState::default())) })
+    Ok(DeliveryTarget { app, field, state: Arc::new(Mutex::new(DeliveryState::default())) })
 }
 
 fn valid_target_selection(field: &TextField) -> bool {
@@ -200,7 +239,7 @@ pub fn deliver_to_target_cancellable(
 
     let pasted = {
         let state = target.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.cancelled { None } else { Some(platform.send_edit_key(EditKey::Paste)) }
+        if state.cancelled { None } else { Some(platform.send_dictation_paste()) }
     };
     let Some(pasted) = pasted else {
         restore_if_unchanged(clipboard.as_mut(), saved, written, &paste_text);
@@ -222,10 +261,9 @@ pub fn deliver_to_target_cancellable(
 /// Words typed or a caret moved during dictation do not turn a paste into a
 /// copy: other dictation apps paste at the current caret too.
 fn target_is_current(platform: &dyn Platform, target: &DeliveryTarget) -> bool {
-    platform.text_access_allowed()
+    !platform.dictation_access().blocks_delivery()
         && platform.focused_app() == Some(target.app)
         && !platform.is_own_app(target.app)
-        && !platform.focused_field_is_secure()
 }
 
 /// Adds only the missing left boundary; the final transcript remains unchanged
@@ -529,6 +567,7 @@ mod tests {
         fail_writes: Arc<Mutex<bool>>,
         secure: Arc<Mutex<bool>>,
         text_access: bool,
+        scan_unfinished: bool,
         field_reads: std::sync::atomic::AtomicUsize,
         selection_reads: std::sync::atomic::AtomicUsize,
     }
@@ -551,6 +590,7 @@ mod tests {
                 fail_writes: Arc::new(Mutex::new(false)),
                 secure: Arc::new(Mutex::new(false)),
                 text_access: true,
+                scan_unfinished: false,
                 field_reads: std::sync::atomic::AtomicUsize::new(0),
                 selection_reads: std::sync::atomic::AtomicUsize::new(0),
             }
@@ -563,6 +603,24 @@ mod tests {
         fn change_target_after_wait(&self, app: FocusedApp, field: TextField) {
             *self.after_wait.lock().unwrap() = Some(FocusState { app: Some(app), field: Some(field) });
         }
+
+        fn post_key(&self, key: EditKey) -> Result<(), PlatformError> {
+            let mut board = self.board.lock().unwrap();
+            match key {
+                EditKey::Copy => {
+                    if let Some(selection) = board.selection.clone() {
+                        board.items = vec![text_item(&selection)];
+                        board.count += 1;
+                    }
+                }
+                EditKey::Paste => {
+                    let item = board.items.first().cloned().unwrap_or_default();
+                    let text = String::from_utf8(item.representations[0].1.clone()).unwrap();
+                    board.pasted.push(text);
+                }
+            }
+            Ok(())
+        }
     }
 
     impl Platform for FakePlatform {
@@ -570,7 +628,18 @@ mod tests {
             self.focus.lock().unwrap().app
         }
         fn text_access_allowed(&self) -> bool {
-            self.text_access
+            self.text_access && !self.scan_unfinished
+        }
+        fn dictation_access(&self) -> DictationAccess {
+            if !self.text_access {
+                DictationAccess::Denied("locked session")
+            } else if *self.secure.lock().unwrap() {
+                DictationAccess::SecureField
+            } else if self.scan_unfinished {
+                DictationAccess::AllowedScanUnfinished
+            } else {
+                DictationAccess::Allowed
+            }
         }
         fn focused_text_field(&self) -> Option<TextField> {
             self.field_reads.fetch_add(1, Ordering::SeqCst);
@@ -597,22 +666,19 @@ mod tests {
                 *self.focus.lock().unwrap() = focus;
             }
         }
-        fn send_edit_key(&self, key: EditKey) -> Result<(), PlatformError> {
-            let mut board = self.board.lock().unwrap();
-            match key {
-                EditKey::Copy => {
-                    if let Some(selection) = board.selection.clone() {
-                        board.items = vec![text_item(&selection)];
-                        board.count += 1;
-                    }
-                }
-                EditKey::Paste => {
-                    let item = board.items.first().cloned().unwrap_or_default();
-                    let text = String::from_utf8(item.representations[0].1.clone()).unwrap();
-                    board.pasted.push(text);
-                }
+        fn send_dictation_paste(&self) -> Result<(), PlatformError> {
+            // Mirrors the real adapter: the dictation gate, not the strict one.
+            if self.dictation_access().blocks_delivery() {
+                return Err(PlatformError::Keystroke);
             }
-            Ok(())
+            self.post_key(EditKey::Paste)
+        }
+        fn send_edit_key(&self, key: EditKey) -> Result<(), PlatformError> {
+            // Mirrors the real adapter: the final keystroke needs strict access.
+            if !self.text_access_allowed() {
+                return Err(PlatformError::Keystroke);
+            }
+            self.post_key(key)
         }
         fn clipboard(&self) -> Result<Box<dyn Clipboard>, PlatformError> {
             Ok(Box::new(FakeClipboard(
@@ -724,6 +790,36 @@ mod tests {
             assert_eq!(deliver_to_target(&platform, Some(&target), "spoken words"), DeliveryOutcome::Inserted);
             assert_eq!(platform.board.lock().unwrap().pasted, vec!["spoken words"]);
         }
+    }
+
+    #[test]
+    fn a_rich_editor_with_an_unfinished_scan_still_gets_the_paste() {
+        let mut platform = FakePlatform::new("kept", None);
+        platform.scan_unfinished = true;
+        platform.set_target(FocusedApp { pid: 40 }, target_field("", None, false, 1));
+        let target = capture_delivery_decision(&platform).expect("an unfinished scan is not a password field");
+        assert_eq!(deliver_to_target(&platform, Some(&target), "spoken words"), DeliveryOutcome::Inserted);
+        assert_eq!(platform.board.lock().unwrap().pasted, vec!["spoken words"]);
+        // Reads and checks stay closed on the same surface.
+        assert!(!platform.text_access_allowed());
+    }
+
+    #[test]
+    fn no_target_reasons_are_reported_without_field_text() {
+        let mut locked = FakePlatform::new("kept", None);
+        locked.text_access = false;
+        locked.set_target(FocusedApp { pid: 20 }, target_field("secret words", Some((0, 0)), true, 1));
+        assert_eq!(capture_delivery_decision(&locked).err(), Some(NoTarget::PrivacyDenied("locked session")));
+
+        let secure = FakePlatform::new("kept", None);
+        secure.set_target(FocusedApp { pid: 20 }, target_field("secret words", Some((0, 0)), true, 1));
+        *secure.secure.lock().unwrap() = true;
+        let reason = capture_delivery_decision(&secure).err().unwrap();
+        assert_eq!(reason, NoTarget::SecureField);
+        assert!(!reason.describe().contains("secret words"));
+
+        let nothing = FakePlatform::new("kept", None);
+        assert_eq!(capture_delivery_decision(&nothing).err(), Some(NoTarget::NoFocusedApp));
     }
 
     #[test]

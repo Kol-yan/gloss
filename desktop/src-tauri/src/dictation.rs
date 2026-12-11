@@ -412,7 +412,13 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
 
     // Capture the target before guest/session validation or any stream request.
     let source_app = state.platform.focused_app();
-    let mut target = selection::capture_delivery_target(state.platform.as_ref());
+    let decision = selection::capture_delivery_decision(state.platform.as_ref());
+    if let Err(reason) = &decision {
+        // Kind of reason and app name only, never field text.
+        let app_name = source_app.and_then(|source| state.platform.app_name(source)).unwrap_or_else(|| "unknown".into());
+        log::info!("[gloss] dictation copy only: {} (app: {app_name})", reason.describe());
+    }
+    let mut target = decision.ok();
     if source_app.is_some_and(|source| target.as_ref().is_some_and(|target| target.app_pid() != source.pid)) {
         if let Some(target) = target.take() {
             target.cancel();

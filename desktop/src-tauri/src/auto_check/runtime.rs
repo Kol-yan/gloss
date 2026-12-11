@@ -59,15 +59,21 @@ enum Event {
         provider_status: ProviderStatus,
     },
     /// A proofread route learned or enforced the shared provider pause.
-    ProviderPauseChanged,
+    ProviderPauseChanged { fallback_configured: Option<bool> },
     /// The pointer moved (AppKit screen points, origin bottom-left).
     MouseMoved { x: f64, y: f64 },
+    CardPointerMoved { x: f64, y: f64 },
     /// Position-only press signals (no key text): a mouse down or a key
     /// down while a field is retained. The front pid and the capture moment
     /// are taken at the callback moment: a queued event must not be
     /// re-gated against a front that moved on meanwhile, and a queued older
     /// event must never erase a newer press.
     SourcePressed { pid: Option<i32>, at: Instant },
+    /// The main thread answered a draw request: `shown` is false when the
+    /// native gate refused it and the window stayed off screen. Fenced by
+    /// the request's revision and field token, so a stale answer never
+    /// revives lines the reader already took down.
+    OverlayDrawn { token: u64, revision: u64, shown: bool },
     /// The panel asked to dismiss (parent wires the native hide).
     PanelDismiss,
     /// The login screen locked or unlocked, or a system security prompt
@@ -82,7 +88,7 @@ enum Event {
 
 enum ProviderStatus {
     Unchanged,
-    Paused { until_ms: u64, deadline: Instant },
+    Paused { until_ms: u64, deadline: Instant, fallback_configured: Option<bool> },
     Resumed,
 }
 
@@ -93,7 +99,7 @@ impl Event {
     /// were already gated. Anything they show (badge, card, underlines) is
     /// gated where it is drawn, so an idle pointer never asks the gate.
     fn needs_privacy_check(&self) -> bool {
-        !matches!(self, Event::MouseMoved { .. } | Event::Scrolled | Event::PanelDismiss)
+        !matches!(self, Event::MouseMoved { .. } | Event::CardPointerMoved { .. } | Event::Scrolled | Event::PanelDismiss)
     }
 }
 
@@ -213,10 +219,16 @@ static BADGE_DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// click back into its source app.
 static BADGE_RETURN_ARMED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-/// A confirmed source click after a badge interaction can produce one or
-/// more transient empty focus reads while the caret returns.
-static BADGE_FOCUS_RETURN_PENDING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+/// A confirmed source click after a badge interaction can produce transient
+/// empty focus reads. The time limit prevents retaining an abandoned field.
+static BADGE_FOCUS_RETURN_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether a native draw answer still describes the overlay: it answers the
+/// newest draw request, and the field that request drew is still the one
+/// in focus.
+fn draw_report_current(latest: u64, reported: u64, field_now: Option<u64>, reported_field: u64) -> bool {
+    latest == reported && field_now == Some(reported_field)
+}
 /// Probe results, per app and version, for this run of gloss.
 static LEVELS: LazyLock<Mutex<LevelStore>> = LazyLock::new(|| Mutex::new(LevelStore::default()));
 /// Field tokens whose parameterized attribute names have been logged after a
@@ -272,7 +284,7 @@ fn card_result_json(kind: &str, ok: bool) -> serde_json::Value {
 fn card_target(layout: &Layout, suggestions: &[Suggestion], token: u64) -> Option<(usize, Rect)> {
     let line = layout.lines.iter().find(|line| line.fix as u64 == token)?;
     let index = line.fix;
-    if index < suggestions.len() { Some((index, line.rect)) } else { None }
+    if index < suggestions.len() { Some((index, line.word)) } else { None }
 }
 
 /// The zone the compact window must not cover: the caret's visual line,
@@ -342,7 +354,7 @@ fn card_json(
     group: Option<&SentenceGroup>,
     checking: bool,
 ) -> String {
-    card_json_with_pause(suggestions, suggestion, token, group, checking, None)
+    card_json_with_pause(suggestions, suggestion, token, group, checking, None, None)
 }
 
 fn card_json_with_pause(
@@ -352,11 +364,13 @@ fn card_json_with_pause(
     group: Option<&SentenceGroup>,
     checking: bool,
     provider_pause_until_ms: Option<u64>,
+    provider_pause_fallback_configured: Option<bool>,
 ) -> String {
     serde_json::json!({
         "token": token,
         "suggestion": suggestion_json(suggestions, suggestion, group, checking),
         "providerPauseUntil": provider_pause_until_ms,
+        "providerPauseFallbackConfigured": provider_pause_fallback_configured,
     })
         .to_string()
 }
@@ -379,7 +393,7 @@ fn compact_json(
     failed: Option<&str>,
     model_pending: bool,
 ) -> String {
-    compact_json_with_pause(suggestions, groups, index, token, failed, model_pending, None)
+    compact_json_with_pause(suggestions, groups, index, token, failed, model_pending, None, None)
 }
 
 fn compact_json_with_pause(
@@ -390,6 +404,7 @@ fn compact_json_with_pause(
     failed: Option<&str>,
     model_pending: bool,
     provider_pause_until_ms: Option<u64>,
+    provider_pause_fallback_configured: Option<bool>,
 ) -> String {
     let items: Vec<serde_json::Value> = groups
         .iter()
@@ -422,6 +437,7 @@ fn compact_json_with_pause(
         "total": items.len(),
         "counts": { "checks": checks, "ai": ai, "learning": 0 },
         "providerPauseUntil": provider_pause_until_ms,
+        "providerPauseFallbackConfigured": provider_pause_fallback_configured,
     });
     if let Some(failed) = failed {
         model["failed"] = serde_json::Value::String(failed.to_owned());
@@ -555,14 +571,16 @@ fn run_model_queue(app: &AppHandle, token: u64, generation: u64, raw: &str, queu
     let (result, request_text, request_sentences) = request_model_batch(queued, |text, normalized| {
         tauri::async_runtime::block_on(crate::check::proofread_sentences_with_recovery(&state, text, normalized))
     });
-    let provider_pause = if let Err(crate::api::ApiError::ProviderPaused { retry_at_ms }) = &result {
+    let provider_pause = if let Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured }) = &result {
         let (_, suggested_deadline) = clamp_provider_deadline(*retry_at_ms, Instant::now());
         let deadline = {
             let mut model = lock(&MODEL);
             model.park_after_provider_pause(&slices, suggested_deadline);
             model.provider_pause_until().unwrap_or(suggested_deadline)
         };
-        Some(ProviderStatus::Paused { until_ms: unix_deadline_for_monotonic(deadline), deadline })
+        Some(ProviderStatus::Paused {
+            until_ms: unix_deadline_for_monotonic(deadline), deadline, fallback_configured: *fallback_configured,
+        })
     } else {
         None
     };
@@ -595,12 +613,14 @@ fn run_model_queue(app: &AppHandle, token: u64, generation: u64, raw: &str, queu
             }
             provider_status_after_success(&mut model, pause_revision, Instant::now())
         }
-        Err(crate::api::ApiError::ProviderPaused { retry_at_ms }) => {
+        Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured }) => {
             provider_pause.unwrap_or_else(|| {
                 let (_, deadline) = clamp_provider_deadline(retry_at_ms, Instant::now());
                 model.park_after_provider_pause(&slices, deadline);
                 let deadline = model.provider_pause_until().unwrap_or(deadline);
-                ProviderStatus::Paused { until_ms: unix_deadline_for_monotonic(deadline), deadline }
+                ProviderStatus::Paused {
+                    until_ms: unix_deadline_for_monotonic(deadline), deadline, fallback_configured,
+                }
             })
         }
         Err(_) => {
@@ -670,6 +690,7 @@ fn provider_status_after_success(
         return ProviderStatus::Paused {
             until_ms: unix_deadline_for_monotonic(deadline),
             deadline,
+            fallback_configured: None,
         };
     }
     model.clear_provider_pause();
@@ -944,6 +965,9 @@ struct Reader {
     /// The layer on screen: the underlines or a sentence highlight. Every
     /// draw sets it through `show_overlay`, so `hide_lines` always takes it down.
     overlay_shown: bool,
+    /// Counts every draw request and every takedown. A draw answer carries
+    /// the revision it was asked under and only the newest one counts.
+    overlay_revision: u64,
     /// Pid of the app that owns the retained field. Only that app's front
     /// keeps the field; another app or no app clears what is drawn.
     field_pid: Option<i32>,
@@ -953,6 +977,11 @@ struct Reader {
     /// Next recheck of the source window while something is drawn for it.
     source_watch_at: Option<Instant>,
     hover: Hover,
+    /// The exact visible word under the pointer when the card was armed.
+    /// The open card keeps this anchor through content refreshes.
+    hover_word: Option<Rect>,
+    /// A new hover can start at this point once the open card's grace ends.
+    hover_exit_point: Option<(f64, f64)>,
     cards: CardView,
     layout: Layout,
     suggestions: Vec<Suggestion>,
@@ -970,6 +999,8 @@ struct Reader {
     /// press. Bounded by `BADGE_PRESS_WINDOW`: an aborted press must not
     /// retain the session.
     badge_press_at: Option<Instant>,
+    /// One re-read if the source gave us an empty focus during the return.
+    badge_return_recheck_at: Option<Instant>,
     /// The last Accept or Dismiss, kept so the Undo link can take it back.
     last_decision: Option<Decision>,
     /// Metadata-only recheck armed while a security surface is frontmost.
@@ -982,6 +1013,8 @@ struct Reader {
     /// The safe provider retry deadline displayed in the card and compact
     /// window. Provider details never cross the Rust boundary.
     provider_pause_until_ms: Option<u64>,
+    /// Whether the task already has a configured fallback, from safe server metadata.
+    provider_pause_fallback_configured: Option<bool>,
     /// Monotonic wake-up for the deadline above, including while no field is
     /// active so the notice clears when the provider pause ends.
     provider_pause_deadline: Option<Instant>,
@@ -999,6 +1032,14 @@ struct Reader {
     /// Some(false) hidden, minimized, moved or gone, None without a snapshot.
     #[cfg(test)]
     test_source_window_valid: Option<bool>,
+    /// Headless stand-in for the recorded suggestion-surface window number.
+    #[cfg(test)]
+    test_suggestion_window: Option<i64>,
+    /// Scripted native measurement output; headless tests never query the Mac.
+    #[cfg(test)]
+    test_measurement: Option<(Rect, Vec<overlay::Line>)>,
+    #[cfg(test)]
+    test_card_frame: Option<Rect>,
 }
 
 /// Native placement inputs for the compact window: the badge anchor, the
@@ -1044,10 +1085,13 @@ impl Reader {
             lines: Lines::default(),
             frame_key: None,
             overlay_shown: false,
+            overlay_revision: 0,
             field_pid: None,
             source_window: None,
             source_watch_at: None,
             hover: Hover::default(),
+            hover_word: None,
+            hover_exit_point: None,
             cards: CardView::default(),
             layout: Layout::default(),
             suggestions: Vec::new(),
@@ -1056,11 +1100,13 @@ impl Reader {
             compact_source_pid: None,
             compact_source_token: None,
             badge_press_at: None,
+            badge_return_recheck_at: None,
             last_decision: None,
             privacy_retry: PrivacyRetry::default(),
             ownership_retry: PrivacyRetry::default(),
             verdict: EventVerdict::default(),
             provider_pause_until_ms,
+            provider_pause_fallback_configured: None,
             provider_pause_deadline,
             #[cfg(test)]
             test_badge_fixes: None,
@@ -1070,6 +1116,12 @@ impl Reader {
             test_sentence_frame: None,
             #[cfg(test)]
             test_source_window_valid: None,
+            #[cfg(test)]
+            test_suggestion_window: None,
+            #[cfg(test)]
+            test_measurement: None,
+            #[cfg(test)]
+            test_card_frame: None,
         }
     }
 
@@ -1119,7 +1171,7 @@ impl Reader {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at(), self.privacy_retry.due_at(), self.ownership_retry.due_at(), self.provider_pause_deadline, lock(&MODEL).due_at(), self.source_watch_at]
+        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at(), self.privacy_retry.due_at(), self.ownership_retry.due_at(), self.provider_pause_deadline, lock(&MODEL).due_at(), self.source_watch_at, self.badge_return_recheck_at]
             .into_iter()
             .flatten()
             .min()
@@ -1265,7 +1317,8 @@ impl Reader {
                         // The badge press that brought gloss forward posts
                         // this for the source app: a validated press keeps
                         // the lines, anything else steps them down.
-                        let keep = self.validated_badge_press(now) || self.preserve_missing_focus();
+                        let keep = self.validated_badge_press(now) || self.preserve_missing_focus()
+                            || self.badge_return_deadline(now).is_some();
                         if !keep {
                             let fx = self.hover.app_deactivated();
                             self.apply_hover_with_reason(&fx, "app-deactivated");
@@ -1288,6 +1341,7 @@ impl Reader {
                 }
             }
             Event::SourcePressed { pid, at } => self.source_pressed(pid, at),
+            Event::OverlayDrawn { token, revision, shown } => self.overlay_drawn(token, revision, shown, now),
             Event::PanelDismiss => self.close_compact(CompactHideReason::PanelDismiss),
             Event::Scrolled => {
                 if self.lines.wants_scroll() {
@@ -1299,8 +1353,18 @@ impl Reader {
             Event::ModelAnswer { token, generation, provider_status } => {
                 self.model_answered(token, generation, provider_status)
             }
-            Event::ProviderPauseChanged => self.refresh_pause_notices(),
+            Event::ProviderPauseChanged { fallback_configured } => {
+                if fallback_configured.is_some() {
+                    self.provider_pause_fallback_configured = fallback_configured;
+                }
+                self.refresh_pause_notices();
+            }
             Event::MouseMoved { x, y } => self.pointer_moved(x, y),
+            Event::CardPointerMoved { x, y } => {
+                if self.hover.open_token().is_some() {
+                    self.pointer_moved(x, y);
+                }
+            }
             Event::CardIntent(intent) => self.card_intent(intent),
             #[cfg(debug_assertions)]
             Event::Simulate(text) => self.simulate(&text),
@@ -1345,12 +1409,14 @@ impl Reader {
         if self.source_watch_at.is_some_and(|at| now >= at) {
             self.check_source_window(now);
         }
-        if self.hover.due(now)
-            && let Some(effect) = self.hover.poll(now)
-        {
-            let effects = vec![effect];
-            self.apply_hover(&effects);
+        if self.badge_return_recheck_at.is_some_and(|at| now >= at) {
+            self.badge_return_recheck_at = None;
+            if badge_focus_return_until().is_some_and(|at| now >= at) {
+                set_badge_focus_return(None);
+            }
+            self.refresh();
         }
+        self.poll_hover(now);
         if with_watcher(|watcher| watcher.due(now))
             && let Some(action) = with_watcher(|watcher| watcher.take_due(now))
         {
@@ -1539,19 +1605,37 @@ impl Reader {
             self.badge_press_at = Some(now);
             return true;
         }
+        // The native record is read before the cached press is trusted: a
+        // newer suggestion-surface press supersedes an older cached one.
+        self.adopt_native_badge_press(now);
         if self.badge_press_at.is_some_and(|at| now.saturating_duration_since(at) <= BADGE_PRESS_WINDOW) {
             return true;
         }
         self.badge_press_at = None;
-        let Some((at, _, _, number)) = events::take_local_press() else { return false };
-        if now.saturating_duration_since(at) > BADGE_PRESS_WINDOW || number == 0 {
-            return false;
-        }
-        if windows::is_suggestion_window_number(number) {
-            self.badge_press_at = Some(at);
-            return true;
-        }
         false
+    }
+
+    /// Adopts a fresh native press only on a recorded suggestion surface.
+    /// Discard through its capture time so a newer local press can still
+    /// arrive between the snapshot and the window identity check.
+    fn adopt_native_badge_press(&mut self, now: Instant) {
+        let Some((at, _, _, number)) = events::local_press() else { return };
+        let fresh = now.saturating_duration_since(at) <= BADGE_PRESS_WINDOW;
+        let newer = self.badge_press_at.is_none_or(|cached| at > cached);
+        if fresh && number != 0 && newer && self.is_suggestion_press(number) {
+            self.badge_press_at = Some(at);
+            events::discard_local_press_through(at);
+        }
+    }
+
+    /// Whether a native window number belongs to a recorded suggestion
+    /// surface. Headless tests answer for their own scripted number only.
+    fn is_suggestion_press(&self, number: i64) -> bool {
+        #[cfg(test)]
+        if let Some(known) = self.test_suggestion_window {
+            return number != 0 && known == number;
+        }
+        windows::is_suggestion_window_number(number)
     }
 
     /// Whether the own activation carries a validated badge press: the press
@@ -1678,18 +1762,19 @@ impl Reader {
     /// interaction. This is deliberately narrower than the general session
     /// preservation path: it never keeps a known unreadable target, an
     /// unverified source, or a different frontmost app.
-    fn preserve_badge_return_focus(&self) -> bool {
-        if !BADGE_FOCUS_RETURN_PENDING.load(std::sync::atomic::Ordering::SeqCst)
-            || self.field.is_none()
+    fn badge_return_deadline(&self, now: Instant) -> Option<Instant> {
+        let until = badge_focus_return_until().filter(|until| now < *until)?;
+        if self.field.is_none()
             || self.source_check() != Some(true)
             || self.non_suggestion_focused()
         {
-            return false;
+            return None;
         }
         self.with_state(|state| {
-            let Some(frontmost) = state.platform.focused_app() else { return false };
-            state.platform.is_own_app(frontmost) || self.field_pid == Some(frontmost.pid)
-        }).unwrap_or(false)
+            let frontmost = state.platform.focused_app()?;
+            (!state.platform.is_own_app(frontmost) && self.field_pid == Some(frontmost.pid))
+                .then_some(until)
+        }).flatten()
     }
 
     fn take_focus(&mut self, focus: Focus, app_name: &str) {
@@ -1727,9 +1812,13 @@ impl Reader {
         if self.validated_badge_press(Instant::now()) {
             return;
         }
-        if self.preserve_missing_focus()
-            || (unreadable.is_none() && self.preserve_badge_return_focus())
+        if self.preserve_missing_focus() {
+            return;
+        }
+        if unreadable.is_none()
+            && let Some(until) = self.badge_return_deadline(Instant::now())
         {
+            self.badge_return_recheck_at = Some(until);
             return;
         }
         // The fresh metadata gate allowed this ordinary focus loss. Detach
@@ -1916,16 +2005,27 @@ impl Reader {
             self.security_clear();
             return;
         }
-        let Some(app) = self.app() else { return };
-        let Some(state) = app.try_state::<AppState>() else { return };
+        // Settings come through the reader's state seam, so headless tests run
+        // this same body instead of returning before the return latch logic.
+        let Some(settings) = self.with_state(|state| state.settings()) else { return };
         let now = Instant::now();
-        BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
-        BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.badge_return_recheck_at = None;
         let same_field = self.field.as_ref().is_some_and(|current| current.token == field.token);
+        // The watcher holds the text it last checked; before any record exists
+        // the retained field is the text the learner left, so an edit is still
+        // seen on the first read after a return.
         let previous = with_watcher(|watcher| {
             watcher.field.as_ref().filter(|current| current.token == field.token).map(|current| current.value.clone())
-        });
+        })
+        .or_else(|| self.field.as_ref().filter(|current| current.token == field.token).map(|current| current.value.clone()));
         let text_changed = previous.as_ref().is_some_and(|previous| previous != &field.value);
+        // A read of the same, unchanged field is not a change: the badge
+        // return must survive it, because the source's own activation read
+        // can land before or after the confirmed source press.
+        if !same_field || text_changed {
+            BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
+            set_badge_focus_return(None);
+        }
         if !same_field {
             log::info!(
                 "[gloss] as-you-type: focus on a text field ({} chars, editable {}, part of a long text {})",
@@ -1946,7 +2046,7 @@ impl Reader {
         if let Some(previous) = previous.filter(|previous| previous != &field.value)
             && field.slice.is_none()
         {
-            crate::writing::observe_text_change(field.token, &previous, &field.value, app_name, &state.settings());
+            crate::writing::observe_text_change(field.token, &previous, &field.value, app_name, &settings);
         }
         keep_field(&field);
         self.field = Some(field);
@@ -1977,7 +2077,9 @@ impl Reader {
         } else if !self.lines.is_front() {
             self.lines.back()
         } else {
-            Vec::new()
+            // The same, unchanged text: nothing is taken down. Marks that are
+            // not on screen (a refused draw) are measured again right away.
+            self.lines.refocused()
         };
         self.apply(line_actions, if text_changed { "source-edited" } else { "source-field-changed" });
         for action in actions {
@@ -1985,20 +2087,58 @@ impl Reader {
         }
     }
 
-    /// The pointer moved: hit-test the underline layout and feed the hover machine.
+    /// Global pointer motion and local webview boundary events enter here.
     fn pointer_moved(&mut self, x: f64, y: f64) {
-        // A badge dragged across the text never opens a card on the way.
-        if self.suggestions.is_empty() || self.layout.lines.is_empty() || badge_dragging() {
+        self.pointer_moved_at(x, y, Instant::now());
+    }
+
+    fn pointer_moved_at(&mut self, x: f64, y: f64, now: Instant) {
+        if badge_dragging() {
             return;
         }
-        let now = Instant::now();
-        let word = underlines::hit_test(&self.layout, x, y).map(|index| index as u64);
-        let effects = self.hover.pointer_moved(word, now);
+        let effects = if self.hover.open_token().is_some() {
+            let inside = self.hover_word.is_some_and(|word| {
+                underlines::word_contains(word, x, y)
+                    || self.visible_card_frame(word).is_some_and(|card| {
+                        super::hover::over_card_or_gap(word, card, x, y)
+                    })
+            });
+            if inside {
+                self.hover_exit_point = None;
+                self.hover.pointer_entered_card()
+            } else {
+                self.hover_exit_point = Some((x, y));
+                self.hover.pointer_moved(None, now)
+            }
+        } else {
+            let target = underlines::hit_test(&self.layout, x, y)
+                .filter(|line| line.fix < self.suggestions.len());
+            self.hover_word = target.map(|line| line.word);
+            self.hover.pointer_moved(target.map(|line| line.fix as u64), now)
+        };
         self.apply_hover(&effects);
+    }
+
+    fn visible_card_frame(&self, word: Rect) -> Option<Rect> {
+        #[cfg(test)]
+        if self.app.is_none() {
+            return self.test_card_frame;
+        }
+        windows::card_pointer_frame(word)
     }
 
     fn apply_hover(&mut self, effects: &[HoverEffect]) {
         self.apply_hover_with_reason(effects, "hover-exit");
+    }
+
+    fn poll_hover(&mut self, now: Instant) {
+        if let Some(effect) = self.hover.poll(now) {
+            let next = self.hover_exit_point;
+            self.apply_hover(&[effect]);
+            if effect == HoverEffect::CloseCard && let Some((x, y)) = next {
+                self.pointer_moved_at(x, y, now);
+            }
+        }
     }
 
     fn apply_hover_with_reason(&mut self, effects: &[HoverEffect], reason: &'static str) {
@@ -2016,9 +2156,14 @@ impl Reader {
     fn open_card(&mut self, token: u64) {
         // The card points at a word of a window that is not verified: no card.
         if self.source_check() != Some(true) {
+            self.close_card("unverified-source");
             return;
         }
-        let Some((index, word)) = card_target(&self.layout, &self.suggestions, token) else { return };
+        let Some((index, measured_word)) = card_target(&self.layout, &self.suggestions, token) else {
+            self.close_card("missing-anchor");
+            return;
+        };
+        let word = self.hover_word.unwrap_or(measured_word);
         let suggestion = self.suggestions[index].clone();
         for effect in self.cards.opened(token) {
             let _ = effect;
@@ -2035,10 +2180,18 @@ impl Reader {
             group,
             checking,
             self.provider_pause_until_ms,
+            self.provider_pause_fallback_configured,
         );
         let highlight = group.and_then(|group| self.sentence_overlay(group));
         if let Some(app) = self.app() {
-            let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
+            let screens = geometry::screens();
+            let screen = screens.iter().copied().find(|screen| {
+                let x = word.x + word.width / 2.0;
+                let y = word.y + word.height / 2.0;
+                x >= screen.x && x < screen.x + screen.width
+                    && y >= screen.y && y < screen.y + screen.height
+            }).or_else(|| screens.first().copied())
+                .unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
             self.run_on_main(move || {
                 windows::show_card(&app, &view, (word.x, word.y, word.width, word.height), (screen.x, screen.y, screen.width, screen.height));
             });
@@ -2096,6 +2249,9 @@ impl Reader {
     /// Hides the hover card with a cause-specific static code. The native
     /// helper logs the actual hide once, so this path logs nothing itself.
     fn close_card(&mut self, reason: &'static str) {
+        self.hover = Hover::default();
+        self.hover_word = None;
+        self.hover_exit_point = None;
         #[cfg(test)]
         { self.last_card_hide = Some(reason); }
         for effect in self.cards.closed() {
@@ -2352,10 +2508,6 @@ impl Reader {
             self.close_card_state(CompactHideReason::SourceEdited);
         } else if self.own_front_now() {
             return;
-        } else {
-            // Hover card still follows the caret; the compact stays.
-            let fx = self.hover.caret_moved();
-            self.apply_hover_with_reason(&fx, "source-selection");
         }
         if !self.lines.wants_scroll() {
             return;
@@ -2377,6 +2529,8 @@ impl Reader {
     /// surface. Own-window presses never close; no field or key content is
     /// read.
     fn source_pressed(&mut self, origin_pid: Option<i32>, at: Instant) {
+        // A newer native press can still be waiting behind this source event.
+        self.adopt_native_badge_press(Instant::now());
         // Global monitors only report foreign-window events. A stale own
         // key flag cannot turn a captured source press into a panel press.
         let Some((current_pid, current_is_own)) = self.with_state(|state| {
@@ -2399,11 +2553,16 @@ impl Reader {
             && self.field_pid.is_some()
             && origin_pid == self.field_pid
             && self.field_pid == current_pid;
+        // A press captured before the newest validated badge press belongs to
+        // the interaction before it. Queued late, it must neither close the
+        // compact that the badge press just opened nor count as a return.
+        if self.badge_press_at.is_some_and(|press| at < press) {
+            return;
+        }
         if confirmed_source_input {
             let drag_return_armed = BADGE_RETURN_ARMED.swap(false, std::sync::atomic::Ordering::SeqCst);
-            let returning_after_badge = self.compact_open || drag_return_armed;
-            if returning_after_badge {
-                BADGE_FOCUS_RETURN_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
+            if drag_return_armed {
+                set_badge_focus_return(Some(at));
             }
             if self.badge_press_at.is_some_and(|pending_at| pending_at <= at) {
                 self.badge_press_at = None;
@@ -2432,7 +2591,7 @@ impl Reader {
         let effects = if self.hover.open_token().is_some() || self.cards.open_token().is_some() {
             vec![HoverEffect::CloseCard]
         } else {
-            Vec::new()
+            self.hover.escaped()
         };
         self.apply_hover_with_reason(&effects, reason.as_str());
         let _ = self.cards.text_changed();
@@ -2447,6 +2606,12 @@ impl Reader {
         self.compact_open = false;
         self.compact_source_pid = None;
         self.compact_source_token = None;
+        // Closing because the person went back into the source arms the
+        // return window here too: the source's activation can close the
+        // suggestions before the confirmed source press is handled.
+        if reason == CompactHideReason::SourceClickedOrTyped {
+            set_badge_focus_return(Some(Instant::now()));
+        }
         COMPACT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
         for effect in self.cards.compact_closed() {
             let _ = effect;
@@ -2465,17 +2630,24 @@ impl Reader {
     }
 
     fn card_intent(&mut self, intent: CardIntent) {
-        let now = Instant::now();
         match intent {
-            CardIntent::HoverEnter => {
-                { let fx = self.hover.pointer_entered_card(); self.apply_hover(&fx); }
-            }
-            CardIntent::HoverLeave => {
-                { let fx = self.hover.pointer_left_card(now); self.apply_hover(&fx); }
+            CardIntent::HoverEnter | CardIntent::HoverLeave => {
+                if self.hover.open_token().is_some() {
+                    // Global motion skips our webview. Its boundary events ask
+                    // for a fresh native sample so delayed DOM events cannot
+                    // override the actual pointer position.
+                    let sender = self.sender.clone();
+                    self.run_on_main(move || {
+                        let (x, y) = events::mouse_position();
+                        let y = geometry::main_screen_height() - y;
+                        let _ = sender.send(Event::CardPointerMoved { x, y });
+                    });
+                }
             }
             CardIntent::Escape => {
-                { let fx = self.hover.escaped(); self.apply_hover_with_reason(&fx, "escape"); }
-                self.close_card("escape");
+                if self.hover.due_at().is_some() || self.hover.open_token().is_some() || self.cards.open_token().is_some() {
+                    self.close_card("escape");
+                }
                 // Explicit Escape in the compact closes it too.
                 self.close_compact(CompactHideReason::Escape);
             }
@@ -2623,7 +2795,6 @@ impl Reader {
             }
             log::info!("[gloss] as-you-type: card dismissed {} fixes in group {index}", dismissed.len());
         }
-        { let fx = self.hover.escaped(); self.apply_hover(&fx); }
         self.refresh_after_edit();
         did
     }
@@ -2780,6 +2951,7 @@ impl Reader {
             failed.as_deref(),
             model_pending,
             self.provider_pause_until_ms,
+            self.provider_pause_fallback_configured,
         );
         if let Some(app) = self.app() {
             let _ = app.emit_to("panel", "compact-view", view);
@@ -2810,6 +2982,10 @@ impl Reader {
         };
         // The compact window opens over the round badge itself, not over the
         // whole field, and keeps off the line the caret is on.
+        // The press that opened the compact may still be the newest native
+        // record: it becomes the pending badge press before any queued source
+        // press is compared with it.
+        self.adopt_native_badge_press(Instant::now());
         let placed = self.compact_placement(field_frame);
         let (badge, caret, screen) = (placed.badge, placed.caret, placed.screen);
         let groups = self.sentence_groups();
@@ -2827,11 +3003,13 @@ impl Reader {
             None,
             model_pending,
             self.provider_pause_until_ms,
+            self.provider_pause_fallback_configured,
         );
         self.compact_open = true;
         COMPACT_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
         BADGE_RETURN_ARMED.store(true, std::sync::atomic::Ordering::SeqCst);
-        BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+        set_badge_focus_return(None);
+        self.badge_return_recheck_at = None;
         // The press stays pending through the post-open focus reads: the
         // source posts FocusChanged with an empty focus after our own click,
         // and that late notice must still recognise the click provenance.
@@ -2915,11 +3093,46 @@ impl Reader {
     /// removes the layer whichever path drew it.
     fn show_overlay(&mut self, frame: Rect, highlights: Vec<overlay::Highlight>, lines: Vec<overlay::Line>) {
         self.overlay_shown = true;
+        self.overlay_revision = self.overlay_revision.wrapping_add(1);
+        let revision = self.overlay_revision;
+        let token = self.field.as_ref().map(|field| field.token).unwrap_or_default();
         #[cfg(test)]
         {
             self.overlay_log.push("show");
         }
-        self.run_on_main(move || overlay::show_with_highlights(frame, &highlights, &lines));
+        // The native gate runs again on the main thread; its answer comes
+        // back as an event, so a refused draw can never be taken for shown.
+        let sender = self.sender.clone();
+        self.run_on_main(move || {
+            let shown = overlay::show_with_highlights(frame, &highlights, &lines);
+            let _ = sender.send(Event::OverlayDrawn { token, revision, shown });
+        });
+    }
+
+    /// The main-thread draw answered. A report for an older request, or for
+    /// a field that is no longer the one drawn, changes nothing. A refused
+    /// draw left the window off screen: the reader stops believing the
+    /// lines are shown and forgets the measured frame, so the next safety
+    /// check measures again. That check is a timer, and timers pass the
+    /// fresh privacy gate before they run.
+    fn overlay_drawn(&mut self, token: u64, revision: u64, shown: bool, now: Instant) {
+        let field_now = self.field.as_ref().map(|field| field.token);
+        if !draw_report_current(self.overlay_revision, revision, field_now, token) {
+            return;
+        }
+        if shown {
+            self.lines.accepted();
+            return;
+        }
+        self.overlay_shown = false;
+        // The measured frame goes too, so a later safety check measures again
+        // even when the text and the window are unchanged.
+        self.frame_key = None;
+        self.lines.refused(now);
+        #[cfg(test)]
+        {
+            self.overlay_log.push("refused");
+        }
     }
 
     /// Takes the underlines down, logging one static reason code and no
@@ -2927,6 +3140,9 @@ impl Reader {
     fn hide_lines(&mut self, reason: &'static str) {
         if self.overlay_shown {
             self.overlay_shown = false;
+            // A draw answer still on its way describes a window this hide
+            // takes down, so it is stale from here on.
+            self.overlay_revision = self.overlay_revision.wrapping_add(1);
             #[cfg(test)]
             {
                 self.overlay_log.push("hide");
@@ -2952,6 +3168,18 @@ impl Reader {
         if self.source_check() != Some(true) {
             self.hide_lines("unverified-source");
             self.lines.drawn(0, now);
+            return;
+        }
+        #[cfg(test)]
+        if self.app.is_none() {
+            if let Some((frame, lines)) = self.test_measurement.clone() {
+                let count = lines.len();
+                self.show_overlay(frame, Vec::new(), lines);
+                self.lines.drawn(count, now);
+            } else {
+                self.hide_lines("no-geometry");
+                self.lines.drawn(0, now);
+            }
             return;
         }
         let Some(current) = geometry::geometry(&field) else {
@@ -3108,7 +3336,8 @@ impl Reader {
         if fixes.is_none() {
             *lock(&BADGE_FRAME) = None;
             BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
-            BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+            set_badge_focus_return(None);
+            self.badge_return_recheck_at = None;
         }
         let Some(app) = self.app() else { return };
         match fixes {
@@ -3157,13 +3386,17 @@ impl Reader {
     /// text matches reach the marks.
     fn model_answered(&mut self, _token: u64, generation: u64, provider_status: ProviderStatus) {
         match provider_status {
-            ProviderStatus::Paused { until_ms, deadline } => {
+            ProviderStatus::Paused { until_ms, deadline, fallback_configured } => {
                 self.provider_pause_until_ms = Some(until_ms);
                 self.provider_pause_deadline = Some(deadline);
+                if let Some(fallback_configured) = fallback_configured {
+                    self.provider_pause_fallback_configured = Some(fallback_configured);
+                }
             }
             ProviderStatus::Resumed => {
                 self.provider_pause_until_ms = None;
                 self.provider_pause_deadline = None;
+                self.provider_pause_fallback_configured = None;
             }
             ProviderStatus::Unchanged => {}
         }
@@ -3257,6 +3490,9 @@ impl Reader {
         let changed = self.provider_pause_deadline != deadline || self.provider_pause_until_ms != until_ms;
         self.provider_pause_deadline = deadline;
         self.provider_pause_until_ms = until_ms;
+        if deadline.is_none() {
+            self.provider_pause_fallback_configured = None;
+        }
         changed
     }
 
@@ -3390,7 +3626,8 @@ impl Reader {
         self.field = None;
         self.badge_press_at = None;
         BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
-        BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+        set_badge_focus_return(None);
+        self.badge_return_recheck_at = None;
         self.field_pid = None;
         self.source_window = None;
         self.source_watch_at = None;
@@ -3792,7 +4029,7 @@ pub fn badge_drag_changed(running: bool) {
     let was_running = BADGE_DRAGGING.swap(running, std::sync::atomic::Ordering::SeqCst);
     if running {
         BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
-        BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+        set_badge_focus_return(None);
     } else if was_running {
         BADGE_RETURN_ARMED.store(true, std::sync::atomic::Ordering::SeqCst);
     }
@@ -3800,6 +4037,14 @@ pub fn badge_drag_changed(running: bool) {
 
 fn badge_dragging() -> bool {
     BADGE_DRAGGING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn set_badge_focus_return(at: Option<Instant>) {
+    *lock(&BADGE_FOCUS_RETURN_UNTIL) = at.map(|at| at + BADGE_PRESS_WINDOW);
+}
+
+fn badge_focus_return_until() -> Option<Instant> {
+    *lock(&BADGE_FOCUS_RETURN_UNTIL)
 }
 
 /// The visible part of the field the badge belongs to, in Accessibility points.
@@ -3832,7 +4077,7 @@ pub fn provider_pause_retry_at_ms() -> Option<u64> {
 /// Record a provider pause learned by any proofread path and refresh an open
 /// card or compact window. The server-provided timestamp is safe; no provider
 /// response body crosses this boundary.
-pub fn note_provider_pause(retry_at_ms: u64) -> u64 {
+pub fn note_provider_pause(retry_at_ms: u64, fallback_configured: Option<bool>) -> u64 {
     let (_, suggested_deadline) = clamp_provider_deadline(retry_at_ms, Instant::now());
     let deadline = {
         let mut model = lock(&MODEL);
@@ -3840,7 +4085,7 @@ pub fn note_provider_pause(retry_at_ms: u64) -> u64 {
         model.provider_pause_until().unwrap_or(suggested_deadline)
     };
     let until_ms = unix_deadline_for_monotonic(deadline);
-    send(Event::ProviderPauseChanged);
+    send(Event::ProviderPauseChanged { fallback_configured });
     until_ms
 }
 
@@ -4061,6 +4306,7 @@ mod tests {
             groups.first(),
             false,
             Some(until),
+            Some(false),
         ))
         .unwrap();
         let cleared_card: serde_json::Value = serde_json::from_str(&card_json_with_pause(
@@ -4069,6 +4315,7 @@ mod tests {
             0,
             groups.first(),
             false,
+            None,
             None,
         ))
         .unwrap();
@@ -4080,6 +4327,7 @@ mod tests {
             None,
             false,
             Some(until),
+            Some(false),
         ))
         .unwrap();
         let cleared_compact: serde_json::Value = serde_json::from_str(&compact_json_with_pause(
@@ -4090,12 +4338,17 @@ mod tests {
             None,
             false,
             None,
+            None,
         ))
         .unwrap();
         assert_eq!(card["providerPauseUntil"], until);
+        assert_eq!(card["providerPauseFallbackConfigured"], false);
         assert_eq!(compact["providerPauseUntil"], until);
+        assert_eq!(compact["providerPauseFallbackConfigured"], false);
         assert!(cleared_card["providerPauseUntil"].is_null());
+        assert!(cleared_card["providerPauseFallbackConfigured"].is_null());
         assert!(cleared_compact["providerPauseUntil"].is_null());
+        assert!(cleared_compact["providerPauseFallbackConfigured"].is_null());
     }
 
     /// The real focus mutation, not the pause helper alone: uncheckable text
@@ -4346,8 +4599,8 @@ mod tests {
     fn card_target_resolves_a_fix_index_to_its_word_rect() {
         let layout = underlines::Layout {
             lines: vec![
-                crate::auto_check::underlines::Line { fix: 0, tone: Tone::Error, rect: Rect { x: 10.0, y: 20.0, width: 30.0, height: 2.0 } },
-                crate::auto_check::underlines::Line { fix: 1, tone: Tone::Style, rect: Rect { x: 50.0, y: 20.0, width: 30.0, height: 2.0 } },
+                crate::auto_check::underlines::Line { fix: 0, tone: Tone::Error, rect: Rect { x: 10.0, y: 20.0, width: 30.0, height: 2.0 }, word: Rect { x: 10.0, y: 4.0, width: 30.0, height: 18.0 } },
+                crate::auto_check::underlines::Line { fix: 1, tone: Tone::Style, rect: Rect { x: 50.0, y: 20.0, width: 30.0, height: 2.0 }, word: Rect { x: 50.0, y: 4.0, width: 30.0, height: 18.0 } },
             ],
             bounds: None,
             rejected: 0,
@@ -4376,7 +4629,7 @@ mod tests {
 
     /// The card view models the Rust code really produces, for the desktop
     /// card harness: `card_json_with_pause` over the real `sentence_groups`.
-    /// The schema is asserted on every run; the five JSON files are written
+    /// The schema is asserted on every run; the card JSON files are written
     /// only when GLOSS_CARD_FIXTURE_DIR is set. No model call, no window.
     #[test]
     fn card_fixtures_export_the_real_card_json_when_requested() {
@@ -4397,13 +4650,14 @@ mod tests {
                 assert!(suggestion[key].is_boolean(), "{key} is a boolean");
             }
             assert!(view["providerPauseUntil"].is_null() || view["providerPauseUntil"].is_u64());
+            assert!(view["providerPauseFallbackConfigured"].is_null() || view["providerPauseFallbackConfigured"].is_boolean());
         }
 
-        let export = |name: &str, text: &str, suggestions: &[Suggestion], checking: bool, pause: Option<u64>| {
+        let export = |name: &str, text: &str, suggestions: &[Suggestion], checking: bool, pause: Option<u64>, fallback_configured: Option<bool>| {
             let text = crate::text::normalize(text);
             let groups = sentence_groups(&text, suggestions, |_| false);
             let group = groups.iter().find(|group| group.fixes.contains(&0));
-            let json = card_json_with_pause(suggestions, &suggestions[0], 0, group, checking, pause);
+            let json = card_json_with_pause(suggestions, &suggestions[0], 0, group, checking, pause, fallback_configured);
             let view: serde_json::Value = serde_json::from_str(&json).expect("card model is JSON");
             assert_card_schema(&view);
             if let Some(dir) = &dir {
@@ -4414,22 +4668,30 @@ mod tests {
 
         let ready_text = "She go to work yesterday.";
         let local = vec![fix_source(ready_text, "go", "went", "local")];
-        let ready = export("ready.json", ready_text, &local, false, None);
+        let ready = export("ready.json", ready_text, &local, false, None, None);
         assert_eq!(ready["suggestion"]["checking"], false);
         assert_eq!(ready["providerPauseUntil"], serde_json::Value::Null);
 
-        let checking = export("checking.json", ready_text, &local, true, None);
+        let checking = export("checking.json", ready_text, &local, true, None, None);
         assert_eq!(checking["suggestion"]["checking"], true, "a local-only sentence waits for the model");
 
         let rewrite_text = "Their is many reasons.";
         let mut rewrite = fix_source(rewrite_text, "Their is", "There are", "ai");
         rewrite.category = SuggestionCategory::Style;
-        let model = export("model-rewrite.json", rewrite_text, &[rewrite], false, None);
+        let model = export("model-rewrite.json", rewrite_text, &[rewrite], false, None, None);
         assert_eq!(model["suggestion"]["includesModelRewrite"], true);
         assert_eq!(model["suggestion"]["checking"], false, "a sentence with a model fix is not checking");
 
-        let paused = export("paused.json", ready_text, &local, false, Some(PAUSE_UNTIL_MS));
+        let fallback_text = "She go to school today.";
+        let fallback_fix = fix_source(fallback_text, "go", "went", "ai");
+        let fallback_served = export("fallback-served.json", fallback_text, &[fallback_fix], false, None, None);
+        assert_eq!(fallback_served["suggestion"]["source"], "ai");
+        assert_eq!(fallback_served["providerPauseUntil"], serde_json::Value::Null);
+        assert_eq!(fallback_served["providerPauseFallbackConfigured"], serde_json::Value::Null);
+
+        let paused = export("paused.json", ready_text, &local, false, Some(PAUSE_UNTIL_MS), Some(false));
         assert_eq!(paused["providerPauseUntil"], PAUSE_UNTIL_MS);
+        assert_eq!(paused["providerPauseFallbackConfigured"], false);
 
         // One sentence of about 600 characters, so the card's scroll region is
         // really exercised by the harness.
@@ -4444,7 +4706,7 @@ mod tests {
             fix_source(long_text, "buyed a", "bought an", "local"),
             fix_source(long_text, "should of", "should have", "local"),
         ];
-        let long_view = export("long.json", long_text, &long, false, None);
+        let long_view = export("long.json", long_text, &long, false, None, None);
         assert_eq!(long_view["suggestion"]["sentenceGroup"]["fixes"], serde_json::json!([0, 1, 2]));
         assert!(long_view["suggestion"]["sentenceParts"].as_array().is_some_and(|parts| !parts.is_empty()));
     }
@@ -4872,6 +5134,12 @@ mod reader_key_window_tests {
         secure: AtomicBool,
         permission: AtomicBool,
         names: Mutex<HashMap<i32, String>>,
+        /// Opt-in fake field store for the Accept/Dismiss regressions: until
+        /// a test seeds text the stub refuses every selection read and
+        /// write, exactly as before.
+        fake_text: Mutex<Option<String>>,
+        fake_selection: Mutex<Option<(usize, usize)>>,
+        fake_writes: Mutex<Vec<String>>,
     }
 
     impl StubPlatform {
@@ -4886,7 +5154,23 @@ mod reader_key_window_tests {
                     (100, "Dia".to_owned()),
                     (300, "Other".to_owned()),
                 ])),
+                fake_text: Mutex::new(None),
+                fake_selection: Mutex::new(None),
+                fake_writes: Mutex::new(Vec::new()),
             }
+        }
+
+        /// Seeds the fake field store for one test. Until this is called the
+        /// stub refuses every selection read and write, as before.
+        fn seed_fake_text(&self, text: &str) {
+            *self.fake_text.lock().unwrap() = Some(text.to_owned());
+            *self.fake_selection.lock().unwrap() = None;
+            self.fake_writes.lock().unwrap().clear();
+        }
+
+        /// Every verified mock write since the seed, in order.
+        fn fake_writes(&self) -> Vec<String> {
+            self.fake_writes.lock().unwrap().clone()
         }
     }
 
@@ -4934,6 +5218,48 @@ mod reader_key_window_tests {
         fn open_privacy_settings(&self, _: PrivacyPane) -> bool {
             panic!("must not open settings")
         }
+        /// Opt-in fake selection write: only a seeded stub selects, so no
+        /// other fixture observes a new behaviour.
+        fn select_field_range(&self, _field: &TextField, start: usize, length: usize) -> bool {
+            if self.fake_text.lock().unwrap().is_none() {
+                return false;
+            }
+            *self.fake_selection.lock().unwrap() = Some((start, length));
+            true
+        }
+        /// Opt-in fake write: splices the seeded text at the current fake
+        /// selection (UTF-16 units) and records the verified mock write.
+        fn replace_field_selection(&self, _field: &TextField, text: &str) -> bool {
+            let current = self.fake_text.lock().unwrap().clone();
+            let Some(current) = current else {
+                return false;
+            };
+            let Some((start, length)) = *self.fake_selection.lock().unwrap() else {
+                return false;
+            };
+            let mut units: Vec<u16> = current.encode_utf16().collect();
+            if start > units.len() || start + length > units.len() {
+                return false;
+            }
+            units.splice(start..start + length, text.encode_utf16());
+            let next = String::from_utf16_lossy(&units);
+            *self.fake_text.lock().unwrap() = Some(next.clone());
+            *self.fake_selection.lock().unwrap() = Some((start, text.encode_utf16().count()));
+            self.fake_writes.lock().unwrap().push(next);
+            true
+        }
+        /// Opt-in fake re-read: only a seeded stub reports text, otherwise
+        /// the previous answer (nothing readable) is kept.
+        fn reread_text_field(&self, field: &TextField) -> Option<(String, Option<(usize, usize)>)> {
+            let text = self.fake_text.lock().unwrap().clone();
+            match text {
+                Some(text) => {
+                    let selection = *self.fake_selection.lock().unwrap();
+                    Some((text, selection))
+                }
+                None => self.read_text_field(field).map(|read| (read.value, read.selection)),
+            }
+        }
     }
 
     struct Fixture {
@@ -4959,7 +5285,7 @@ mod reader_key_window_tests {
             COMPACT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
             BADGE_DRAGGING.store(false, std::sync::atomic::Ordering::SeqCst);
             BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
-            BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+            set_badge_focus_return(None);
             *lock(&LAST_FIELD) = None;
             *lock(&BADGE_FRAME) = None;
             *lock(&LEVELS) = LevelStore::default();
@@ -5000,10 +5326,13 @@ mod reader_key_window_tests {
                 lines: Lines::default(),
                 frame_key: None,
                 overlay_shown: false,
+                overlay_revision: 0,
                 field_pid: Some(100),
                 source_window: None,
                 source_watch_at: None,
                 hover: Hover::default(),
+                hover_word: None,
+                hover_exit_point: None,
                 cards: CardView::default(),
                 layout: Layout::default(),
                 suggestions: Vec::new(),
@@ -5012,16 +5341,21 @@ mod reader_key_window_tests {
                 compact_source_pid: None,
                 compact_source_token: None,
                 badge_press_at: None,
+                badge_return_recheck_at: None,
                 last_decision: None,
                 privacy_retry: PrivacyRetry::default(),
                 ownership_retry: PrivacyRetry::default(),
                 verdict: EventVerdict::default(),
                 provider_pause_until_ms: None,
+                provider_pause_fallback_configured: None,
                 provider_pause_deadline: None,
                 test_badge_fixes: None,
                 overlay_log: Vec::new(),
                 test_sentence_frame: None,
                 test_source_window_valid: Some(true),
+                test_suggestion_window: None,
+                test_measurement: None,
+                test_card_frame: None,
             };
             let field = TextField {
                 value: "She go to school.".into(),
@@ -5081,6 +5415,16 @@ mod reader_key_window_tests {
             Self::session(true)
         }
 
+        fn checked_watcher(&self) {
+            let field = self.reader.field.as_ref().expect("the session has a field");
+            let now = Instant::now();
+            with_watcher(|watcher| {
+                watcher.focus(Some((field.value.clone(), field.token)), now);
+                watcher.take_due(now + Duration::from_secs(1));
+                watcher.answered(&field.value, self.reader.suggestions.len());
+            });
+        }
+
         fn nothing(&mut self) {
             self.reader.take_focus(Focus::Nothing, "Dia");
         }
@@ -5093,12 +5437,181 @@ mod reader_key_window_tests {
             COMPACT_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
             BADGE_DRAGGING.store(false, std::sync::atomic::Ordering::SeqCst);
             BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
-            BADGE_FOCUS_RETURN_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+            set_badge_focus_return(None);
             *lock(&LAST_FIELD) = None;
             *lock(&BADGE_FRAME) = None;
             *lock(&LEVELS) = LevelStore::default();
             let _ = std::fs::remove_dir_all(&self._dir);
         }
+    }
+
+    fn open_replayed_hover(fix: &mut Fixture, start: Instant) -> Rect {
+        let word = Rect { x: 120.0, y: 200.0, width: 36.0, height: 18.0 };
+        let screen = Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 };
+        fix.reader.cards = CardView::default();
+        fix.reader.layout = underlines::layout(
+            &[Fix::new(4, 6).unwrap()],
+            16,
+            Some(screen),
+            |_| vec![word],
+        );
+        fix.reader.test_sentence_frame = Some(screen);
+        fix.reader.test_card_frame = Some(super::super::place::card_frame_on_side(
+            word,
+            (320.0, 146.0),
+            super::super::place::CardSide::Below,
+            screen,
+        ));
+        fix.reader.pointer_moved_at(136.0, 208.0, start);
+        fix.reader.poll_hover(start + Duration::from_millis(299));
+        assert_eq!(fix.reader.cards.open_token(), None);
+        fix.reader.poll_hover(start + Duration::from_millis(300));
+        assert_eq!(fix.reader.cards.open_token(), Some(0));
+        word
+    }
+
+    #[test]
+    fn hover_replay_keeps_one_card_on_slow_diagonal_crossing_and_closes_after_exit() {
+        let mut fix = Fixture::session(false);
+        let start = Instant::now();
+        open_replayed_hover(&mut fix, start);
+        // From the word to the right side of the card, pausing in the gap
+        // longer than the close deadline and then moving over its controls.
+        for (ms, x, y) in [(340, 150.0, 220.0), (550, 220.0, 222.0), (620, 285.0, 240.0), (880, 340.0, 312.0)] {
+            let now = start + Duration::from_millis(ms);
+            fix.reader.pointer_moved_at(x, y, now);
+            fix.reader.poll_hover(now);
+            assert_eq!(fix.reader.cards.open_token(), Some(0), "card at {ms} ms");
+        }
+        assert_eq!(fix.reader.overlay_log, ["show"], "pointer travel draws one highlight");
+        let outside = start + Duration::from_millis(910);
+        fix.reader.pointer_moved_at(490.0, 318.0, outside);
+        fix.reader.poll_hover(outside + Duration::from_millis(199));
+        assert_eq!(fix.reader.cards.open_token(), Some(0));
+        fix.reader.poll_hover(outside + Duration::from_millis(200));
+        assert_eq!(fix.reader.cards.open_token(), None);
+        assert_eq!(fix.reader.last_card_hide, Some("hover-exit"));
+    }
+
+    #[test]
+    fn hover_replay_keeps_card_for_selection_and_closes_on_escape_or_edit() {
+        let mut fix = Fixture::session(false);
+        let start = Instant::now();
+        open_replayed_hover(&mut fix, start);
+        fix.reader.handle(Event::CardPointerMoved { x: 310.0, y: 255.0 });
+        fix.reader.notice_selection(100, start + Duration::from_millis(400));
+        assert_eq!(fix.reader.cards.open_token(), Some(0), "a selection notice is not an edit");
+        fix.reader.handle(Event::CardIntent(CardIntent::Escape));
+        assert_eq!(fix.reader.last_card_hide, Some("escape"));
+        fix.reader.handle(Event::CardPointerMoved { x: 136.0, y: 208.0 });
+        assert!(fix.reader.hover.due_at().is_none(), "a late webview sample cannot rearm the card");
+
+        open_replayed_hover(&mut fix, start + Duration::from_secs(1));
+        let mut edited = fix.reader.field.clone().unwrap();
+        edited.value.push('!');
+        fix.reader.handle(Event::CardPointerMoved { x: 310.0, y: 255.0 });
+        fix.reader.take_field(edited, "Dia");
+        assert_eq!(fix.reader.last_card_hide, Some("source-edited"));
+        assert!(fix.reader.cards.open_token().is_none());
+        assert!(fix.reader.hover.due_at().is_none());
+    }
+
+    /// Opens the first of two corrections by replaying the pointer path.
+    fn two_sentence_session() -> Fixture {
+        const TEXT: &str = "She go to school. I seen it.";
+        let mut fix = Fixture::session(false);
+        fix.reader.field.as_mut().expect("the session has a field").value = TEXT.to_owned();
+        fix.reader.suggestions = vec![
+            Suggestion {
+                id: "go-local".into(),
+                source: "local".into(),
+                category: SuggestionCategory::Error,
+                start: 4,
+                end: 6,
+                original: "go".into(),
+                replacement: "went".into(),
+                reason: "Past simple.".into(),
+                meaning_change: false,
+                meaning: None,
+                ipa: None,
+            },
+            Suggestion {
+                id: "seen-local".into(),
+                source: "local".into(),
+                category: SuggestionCategory::Error,
+                start: 20,
+                end: 24,
+                original: "seen".into(),
+                replacement: "saw".into(),
+                reason: "Past simple.".into(),
+                meaning_change: false,
+                meaning: None,
+                ipa: None,
+            },
+        ];
+        fix.stub.seed_fake_text(TEXT);
+        fix.checked_watcher();
+        let start = Instant::now();
+        open_replayed_hover(&mut fix, start);
+        fix.reader.pointer_moved_at(250.0, 236.0, start + Duration::from_millis(540));
+        fix.reader.poll_hover(start + Duration::from_millis(760));
+        assert_eq!(fix.reader.cards.open_token(), Some(0));
+        fix
+    }
+
+    /// Accept on the hover card routes through `Event::CardIntent`, writes only
+    /// the mock field, clears the accepted sentence and leaves the other
+    /// sentence's semantic red underline and the badge count intact.
+    #[test]
+    fn hover_card_accept_writes_mock_text_and_keeps_remaining_red_underline() {
+        let mut fix = two_sentence_session();
+        fix.reader.handle(Event::CardIntent(CardIntent::Accept {
+            token: 0,
+            replacement: Some("went".into()),
+        }));
+        assert_eq!(
+            fix.stub.fake_writes(),
+            vec!["She went to school. I seen it.".to_owned()],
+            "only one verified mock write happens for the accepted sentence"
+        );
+        assert_eq!(
+            fix.reader.field.as_ref().expect("the session has a field").value,
+            "She went to school. I seen it."
+        );
+        assert_eq!(fix.reader.marks.len(), 1, "the accepted sentence loses its underline");
+        assert_eq!(
+            (fix.reader.marks[0].start, fix.reader.marks[0].end),
+            (22, 26),
+            "the other sentence's underline moves with the accepted edit"
+        );
+        assert_eq!(fix.reader.marks[0].tone, Tone::Error, "an error keeps its semantic red");
+        assert_eq!(fix.reader.test_badge_fixes, Some(1), "the badge counts the remaining sentence");
+        assert_eq!(fix.reader.cards.open_token(), None, "the card closed cleanly");
+        assert_eq!(fix.reader.last_card_hide, Some("accept-dismiss-applied"), "the applied reason is recorded");
+    }
+
+    /// Dismiss on the hover card routes through `Event::CardIntent`, never
+    /// writes the field, still clears the dismissed sentence and leaves the
+    /// other sentence's semantic red underline and the badge count intact.
+    #[test]
+    fn hover_card_dismiss_keeps_text_and_remaining_red_underline() {
+        let mut fix = two_sentence_session();
+        fix.reader.handle(Event::CardIntent(CardIntent::Dismiss { token: 0 }));
+        assert!(fix.stub.fake_writes().is_empty(), "a dismiss never writes the field");
+        assert_eq!(
+            fix.reader.field.as_ref().expect("the session has a field").value,
+            "She go to school. I seen it."
+        );
+        assert_eq!(fix.reader.marks.len(), 1, "the dismissed sentence loses its underline");
+        assert_eq!(
+            (fix.reader.marks[0].start, fix.reader.marks[0].end),
+            (20, 24),
+            "the other sentence's underline stays"
+        );
+        assert_eq!(fix.reader.marks[0].tone, Tone::Error, "an error keeps its semantic red");
+        assert_eq!(fix.reader.test_badge_fixes, Some(1), "the badge counts the remaining sentence");
+        assert_eq!(fix.reader.cards.open_token(), None, "the card closed cleanly");
+        assert_eq!(fix.reader.last_card_hide, Some("accept-dismiss-applied"), "the applied reason is recorded");
     }
 
     #[test]
@@ -5214,7 +5727,7 @@ mod reader_key_window_tests {
 
         assert_eq!(fix.reader.test_badge_fixes, Some(0), "the zero-fix badge makes the notice reachable");
         let paused: serde_json::Value = serde_json::from_str(&compact_json_with_pause(
-            &[], &[], 0, 7, None, false, Some(unix_deadline_for_monotonic(until)),
+            &[], &[], 0, 7, None, false, Some(unix_deadline_for_monotonic(until)), Some(false),
         )).unwrap();
         assert_eq!(paused["total"], 0, "the notice does not fabricate a correction");
         assert!(paused["providerPauseUntil"].as_u64().is_some());
@@ -5230,7 +5743,7 @@ mod reader_key_window_tests {
         assert!(fix.reader.sync_provider_pause(until + Duration::from_millis(1)));
         fix.reader.refresh_pause_notices();
         assert_eq!(fix.reader.test_badge_fixes, None, "the pause badge disappears when checks resume");
-        let cleared: serde_json::Value = serde_json::from_str(&compact_json_with_pause(&[], &[], 0, 7, None, false, None)).unwrap();
+        let cleared: serde_json::Value = serde_json::from_str(&compact_json_with_pause(&[], &[], 0, 7, None, false, None, None)).unwrap();
         assert!(cleared["providerPauseUntil"].is_null());
     }
 
@@ -5952,6 +6465,296 @@ mod reader_key_window_tests {
         assert!(lock(&BADGE_FRAME).is_none(), "another app clears the badge");
         assert!(fix.reader.test_badge_fixes.is_none(), "another app clears the badge count");
         assert!(!fix.reader.overlay_shown, "another app hides the overlay");
+    }
+
+    /// Returns from the suggestions through the production events, in the
+    /// order the source's own activation may come first: the activation
+    /// closes the compact and reads the same, unchanged field; the confirmed
+    /// press then arrives; the transient empty read keeps the field and the
+    /// underlines, and logs no hide.
+    #[test]
+    fn same_field_read_after_activation_keeps_the_badge_return() {
+        let mut fix = Fixture::open_compact_session();
+        fix.checked_watcher();
+        fix.reader.test_own_key = Some(false);
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.lines.drawn(3, Instant::now());
+        let same = fix.reader.field.clone().expect("the field is retained");
+        fix.reader.test_focus_queue.push_back(Focus::Field(same));
+        fix.reader.handle(Event::Activated);
+        assert!(!fix.reader.compact_open, "the source's activation closes the suggestions");
+        fix.reader.source_pressed(Some(100), Instant::now());
+        fix.reader.take_missing_focus("Dia", None);
+        assert!(fix.reader.field.as_ref().is_some_and(|field| field.token == 7), "the same field is kept");
+        assert!(fix.reader.lines.has_marks() && fix.reader.lines.shown(), "the underlines stay");
+        assert_eq!(fix.reader.overlay_log, ["show"], "no hide for an unchanged text");
+    }
+
+    /// The other order: the confirmed press is handled first, then the
+    /// source's activation reads the same field, then the empty read.
+    #[test]
+    fn same_field_read_after_the_press_keeps_the_badge_return() {
+        let mut fix = Fixture::open_compact_session();
+        fix.checked_watcher();
+        fix.reader.test_own_key = Some(false);
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.lines.drawn(3, Instant::now());
+        fix.reader.source_pressed(Some(100), Instant::now());
+        assert!(!fix.reader.compact_open);
+        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated));
+        let same = fix.reader.field.clone().expect("the field is retained");
+        fix.reader.test_focus_queue.push_back(Focus::Field(same));
+        fix.reader.handle(Event::Activated);
+        fix.reader.take_missing_focus("Dia", None);
+        assert!(fix.reader.field.is_some(), "the same unchanged field survives the empty read");
+        assert!(fix.reader.lines.has_marks() && fix.reader.lines.shown());
+        assert_eq!(fix.reader.overlay_log, ["show"], "no hide for an unchanged text");
+    }
+
+    #[test]
+    fn an_empty_focus_after_return_expiry_clears_without_another_notice() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(false);
+        fix.reader.overlay_shown = true;
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.lines.drawn(2, Instant::now());
+        fix.reader.source_pressed(Some(100), Instant::now());
+        fix.reader.take_missing_focus("Dia", None);
+        assert!(fix.reader.lines.shown());
+        let recheck = fix.reader.badge_return_recheck_at.expect("an empty return needs a recheck");
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.verdict.reset();
+        fix.reader.run_due(recheck);
+        assert!(fix.reader.field.is_none());
+        assert!(!fix.reader.overlay_shown);
+    }
+
+    /// A changed text ends the return. The first read after the source press
+    /// has no watcher record yet, so the retained field's text is the one the
+    /// edit is compared with; the edit then hides the marks and the empty read
+    /// that follows clears the field.
+    #[test]
+    fn changed_text_on_return_ends_the_badge_return() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(false);
+        fix.reader.source_pressed(Some(100), Instant::now());
+        assert!(badge_focus_return_until().is_some(), "the press arms the return");
+        let mut changed = fix.reader.field.clone().expect("the field is retained");
+        changed.value.push_str(" Edited.");
+        fix.reader.take_focus(Focus::Field(changed), "Dia");
+        assert!(badge_focus_return_until().is_none(), "the changed text ends the return");
+        fix.reader.take_missing_focus("Dia", None);
+        assert!(fix.reader.field.is_none(), "the empty read after the edit clears");
+    }
+
+    /// A refused native draw is not counted as shown, and a stale or foreign
+    /// refusal changes nothing. The first refusal schedules one short retry
+    /// through the timer (no typing needed); the measured frame is forgotten.
+    #[test]
+    fn a_refused_draw_is_not_counted_as_shown_and_stale_reports_change_nothing() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.show_overlay(sentence_frame(), Vec::new(), Vec::new());
+        let revision = fix.reader.overlay_revision;
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.lines.drawn(2, Instant::now());
+        fix.reader.handle(Event::OverlayDrawn { token: 7, revision: revision - 1, shown: false });
+        fix.reader.handle(Event::OverlayDrawn { token: 99, revision, shown: false });
+        assert!(fix.reader.overlay_shown && fix.reader.lines.shown(), "stale or foreign refusals are ignored");
+        let before = Instant::now();
+        fix.reader.handle(Event::OverlayDrawn { token: 7, revision, shown: false });
+        let after = Instant::now();
+        assert!(!fix.reader.overlay_shown && !fix.reader.lines.shown());
+        assert!(fix.reader.frame_key.is_none(), "the measured frame is forgotten");
+        let deadline = fix.reader.lines.next_deadline().expect("the refusal schedules a retry");
+        assert!(
+            deadline >= before + crate::auto_check::lines::DRAW_RETRY
+                && deadline <= after + crate::auto_check::lines::DRAW_RETRY,
+            "the first refusal retries within one frame"
+        );
+        assert_eq!(fix.reader.lines.tick(deadline), vec![LineAction::Measure], "the timer asks for the draw again");
+    }
+
+    /// A refusal that repeats does not spin: the second one waits for the
+    /// safety check, not for another short retry.
+    #[test]
+    fn a_repeated_refusal_waits_for_the_safety_check() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.show_overlay(sentence_frame(), Vec::new(), Vec::new());
+        let first = fix.reader.overlay_revision;
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.lines.drawn(2, Instant::now());
+        fix.reader.handle(Event::OverlayDrawn { token: 7, revision: first, shown: false });
+        let retry = fix.reader.lines.next_deadline().expect("the first refusal retries");
+        assert_eq!(fix.reader.lines.tick(retry), vec![LineAction::Measure]);
+        fix.reader.show_overlay(sentence_frame(), Vec::new(), Vec::new());
+        let second = fix.reader.overlay_revision;
+        let before = Instant::now();
+        fix.reader.handle(Event::OverlayDrawn { token: 7, revision: second, shown: false });
+        let deadline = fix.reader.lines.next_deadline().expect("the safety check stays armed");
+        assert!(
+            deadline.saturating_duration_since(before) >= crate::auto_check::lines::SAFETY_TICK,
+            "a repeated refusal does not retry within a frame"
+        );
+    }
+
+    /// An accepted draw ends the refusal streak, so the next refusal retries
+    /// within one frame again.
+    #[test]
+    fn an_accepted_draw_ends_the_refusal_streak() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.show_overlay(sentence_frame(), Vec::new(), Vec::new());
+        let first = fix.reader.overlay_revision;
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.lines.drawn(2, Instant::now());
+        fix.reader.handle(Event::OverlayDrawn { token: 7, revision: first, shown: false });
+        let retry = fix.reader.lines.next_deadline().expect("the first refusal retries");
+        assert_eq!(fix.reader.lines.tick(retry), vec![LineAction::Measure]);
+        fix.reader.show_overlay(sentence_frame(), Vec::new(), Vec::new());
+        let accepted = fix.reader.overlay_revision;
+        fix.reader.handle(Event::OverlayDrawn { token: 7, revision: accepted, shown: true });
+        fix.reader.show_overlay(sentence_frame(), Vec::new(), Vec::new());
+        let again = fix.reader.overlay_revision;
+        let before = Instant::now();
+        fix.reader.handle(Event::OverlayDrawn { token: 7, revision: again, shown: false });
+        let after = Instant::now();
+        let deadline = fix.reader.lines.next_deadline().expect("the new refusal retries");
+        assert!(
+            deadline >= before + crate::auto_check::lines::DRAW_RETRY
+                && deadline <= after + crate::auto_check::lines::DRAW_RETRY,
+            "after an accepted draw the next refusal starts a fresh streak"
+        );
+    }
+
+    /// A draw that the main thread reports as shown keeps the lines as they are.
+    #[test]
+    fn an_accepted_draw_keeps_the_lines_shown() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.show_overlay(sentence_frame(), Vec::new(), Vec::new());
+        let revision = fix.reader.overlay_revision;
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.lines.drawn(2, Instant::now());
+        fix.reader.handle(Event::OverlayDrawn { token: 7, revision, shown: true });
+        assert!(fix.reader.overlay_shown && fix.reader.lines.shown());
+    }
+
+    /// The real timer dispatch reaches the draw again without a focus or text
+    /// event. Only the native geometry result is scripted; privacy, the timer,
+    /// action dispatch, revision and show path remain the production ones.
+    #[test]
+    fn a_refused_draw_recovers_through_the_reader_timer_without_typing() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(false);
+        let frame = sentence_frame();
+        let lines = vec![overlay::Line { rect: frame, tone: Tone::Error }];
+        fix.reader.test_measurement = Some((frame, lines.clone()));
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.show_overlay(frame, Vec::new(), lines);
+        fix.reader.lines.drawn(1, Instant::now());
+        let revision = fix.reader.overlay_revision;
+        fix.reader.handle(Event::OverlayDrawn { token: 7, revision, shown: false });
+        let retry = fix.reader.lines.next_deadline().expect("the draw retry is armed");
+        fix.reader.verdict.reset();
+        fix.reader.run_due(retry);
+        assert_eq!(fix.reader.overlay_log, ["show", "refused", "show"]);
+        assert!(fix.reader.overlay_shown && fix.reader.lines.shown());
+        assert!(fix.reader.overlay_revision > revision);
+        assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7));
+        assert_eq!(lock(&MODEL).generation(), fix.generation, "redrawing does not invalidate or resend checks");
+        let current = fix.reader.overlay_revision;
+        fix.reader.handle(Event::OverlayDrawn { token: 7, revision: current, shown: true });
+        fix.reader.handle(Event::OverlayDrawn { token: 7, revision, shown: false });
+        assert!(fix.reader.overlay_shown && fix.reader.lines.shown(), "a late refusal cannot hide the recovered draw");
+    }
+
+    #[test]
+    fn a_draw_retry_rechecks_privacy_before_any_measurement() {
+        let mut fix = Fixture::open_compact_session();
+        let frame = sentence_frame();
+        let lines = vec![overlay::Line { rect: frame, tone: Tone::Error }];
+        fix.reader.test_measurement = Some((frame, lines.clone()));
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.show_overlay(frame, Vec::new(), lines);
+        fix.reader.lines.drawn(1, Instant::now());
+        let revision = fix.reader.overlay_revision;
+        fix.reader.handle(Event::OverlayDrawn { token: 7, revision, shown: false });
+        let retry = fix.reader.lines.next_deadline().expect("the draw retry is armed");
+        fix.stub.secure.store(true, Ordering::SeqCst);
+        fix.reader.verdict.reset();
+        fix.reader.run_due(retry);
+        assert_eq!(fix.reader.overlay_log, ["show", "refused"], "the retry never draws on a secure surface");
+        assert!(fix.reader.field.is_none());
+        assert!(!fix.reader.lines.has_marks() && !fix.reader.overlay_shown);
+    }
+
+    /// A queued source press captured before the badge press that opened the
+    /// compact can neither close it nor arm a return; a press at or after
+    /// that badge press closes it as before.
+    #[test]
+    fn a_press_older_than_the_badge_that_opened_the_compact_never_closes_it() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(false);
+        let newer = Instant::now();
+        fix.reader.badge_press_at = Some(newer);
+        fix.reader.source_pressed(Some(100), newer - Duration::from_millis(40));
+        assert!(fix.reader.compact_open, "a queued older press keeps the new compact open");
+        assert_eq!(fix.reader.badge_press_at, Some(newer), "and keeps the newer badge press");
+        assert!(badge_focus_return_until().is_none(), "and arms no return");
+        assert!(fix.reader.field.is_some(), "and keeps the field");
+        fix.reader.source_pressed(Some(100), newer + Duration::from_millis(5));
+        assert!(!fix.reader.compact_open, "a real press after the badge closes it");
+    }
+
+    /// The native press that opens the compact is adopted at open, so a source
+    /// press captured before it cannot close the new compact, even though no
+    /// focus read ever validated that press. Capture time decides precedence.
+    #[test]
+    fn a_native_press_that_opens_the_compact_outranks_an_older_source_press() {
+        let mut fix = Fixture::session(false);
+        fix.reader.test_suggestion_window = Some(555);
+        fix.reader.test_placement = Some(CompactPlacement {
+            badge: (10.0, 10.0, 64.0, 40.0),
+            caret: (10.0, 60.0, 400.0, 15.0),
+            screen: (0.0, 0.0, 1440.0, 900.0),
+        });
+        let _ = events::take_local_press();
+        let source_at = Instant::now() - Duration::from_millis(5);
+        events::note_local_press(1.0, 2.0, 555);
+        fix.reader.card_intent(CardIntent::SeeMore { token: 7 });
+        assert!(fix.reader.compact_open, "the badge press opens the compact");
+        assert!(events::take_local_press().is_none(), "the open takes the native record");
+        fix.reader.source_pressed(Some(100), source_at);
+        assert!(fix.reader.compact_open, "a source press captured before the badge press never closes it");
+        fix.reader.source_pressed(Some(100), Instant::now() + Duration::from_millis(1));
+        assert!(!fix.reader.compact_open, "a later press closes it");
+    }
+
+    #[test]
+    fn a_new_native_press_outranks_a_cached_press_before_source_dispatch() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(false);
+        fix.reader.test_suggestion_window = Some(555);
+        fix.reader.badge_press_at = Some(Instant::now() - Duration::from_millis(100));
+        let source_at = Instant::now() - Duration::from_millis(5);
+        events::note_local_press(1.0, 2.0, 555);
+        fix.reader.source_pressed(Some(100), source_at);
+        assert!(fix.reader.compact_open, "the newest native press is adopted before comparing the queued event");
+        assert!(fix.reader.badge_press_at.is_some_and(|at| at > source_at));
+        assert!(events::take_local_press().is_none());
+        fix.reader.source_pressed(Some(100), Instant::now());
+        assert!(!fix.reader.compact_open, "a fresh source press still closes it");
     }
 
     /// Compact already open, source still front, no key window: a captured

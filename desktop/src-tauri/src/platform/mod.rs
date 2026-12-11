@@ -134,6 +134,28 @@ pub struct TextField {
     pub(crate) lease: Option<Arc<macos::FieldLease>>,
 }
 
+/// The platform's verdict on whether dictation may paste into the focused
+/// surface. Narrower than `text_access_allowed`: reading text stays
+/// fail-closed, but a paste is blocked only when the surface is positively
+/// known to be secure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DictationAccess {
+    Allowed,
+    /// The accessibility scan of a large focus root could not finish. Not
+    /// evidence of a password field, so delivery goes ahead.
+    AllowedScanUnfinished,
+    /// The lock screen, a system security prompt or an unconfirmed surface.
+    Denied(&'static str),
+    /// A password field was positively identified.
+    SecureField,
+}
+
+impl DictationAccess {
+    pub fn blocks_delivery(self) -> bool {
+        matches!(self, Self::Denied(_) | Self::SecureField)
+    }
+}
+
 pub trait Platform: Send + Sync {
     fn focused_app(&self) -> Option<FocusedApp>;
     fn app_name(&self, _app: FocusedApp) -> Option<String> {
@@ -188,6 +210,18 @@ pub trait Platform: Send + Sync {
     fn text_access_allowed(&self) -> bool {
         true
     }
+    /// Whether dictation may paste into the focused surface. Only a positive
+    /// secure-field verdict or a privacy denial blocks it; reading and checks
+    /// keep using the stricter `text_access_allowed`.
+    fn dictation_access(&self) -> DictationAccess {
+        if !self.text_access_allowed() {
+            DictationAccess::Denied("text access denied")
+        } else if self.focused_field_is_secure() {
+            DictationAccess::SecureField
+        } else {
+            DictationAccess::Allowed
+        }
+    }
     /// Whether writing assistance (as-you-type checks, badges, underlines and
     /// explicit checks) may touch the frontmost surface right now. A browser
     /// field owned by the gloss extension is excluded even though dictation
@@ -215,6 +249,13 @@ pub trait Platform: Send + Sync {
     /// synthesized Copy or Paste is not combined with them.
     fn wait_for_modifier_release(&self);
     fn send_edit_key(&self, key: EditKey) -> Result<(), PlatformError>;
+    /// The paste keystroke of a dictation delivery. Gated by
+    /// `dictation_access`, not the strict reading gate, so an unfinished
+    /// accessibility scan of a large editor does not turn the paste into a
+    /// copy-only result.
+    fn send_dictation_paste(&self) -> Result<(), PlatformError> {
+        self.send_edit_key(EditKey::Paste)
+    }
     fn clipboard(&self) -> Result<Box<dyn Clipboard>, PlatformError>;
     /// Reading other apps' selections and sending keystrokes.
     fn accessibility(&self) -> Permission;

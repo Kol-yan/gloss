@@ -25,6 +25,7 @@ export type MacCompactModel = {
   failed?: string | null;
   /** While the AI provider pauses checks: when they resume (ms since epoch). */
   providerPauseUntil?: number | null;
+  providerPauseFallbackConfigured?: boolean | null;
   providerPauseTask?: unknown;
 };
 

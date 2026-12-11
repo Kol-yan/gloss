@@ -134,6 +134,7 @@ button.gs-fix:disabled { cursor: default; opacity: .65; }
 .gs-flash { position: fixed; pointer-events: none; border-radius: 3px; background: rgb(68 188 128 / .15);
   animation: gs-flash 1.6s ease-out forwards; }
 @keyframes gs-flash { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }
-.sl-pause-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; box-sizing: border-box; width: 100%; padding: 8px 10px; border-radius: 8px; background: #fbefd9; color: #78350f; font-size: 12px; line-height: 1.4; }
-.sl-pause-link { border: 0; padding: 0; background: none; color: #0a665f; font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.sl-pause-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; box-sizing: border-box; width: 100%; padding: 6px 8px; border-radius: 8px; background: #fbefd9; color: #78350f; font-size: 12px; line-height: 1.4; }
+.sl-pause-link { display: inline-flex; align-items: center; flex: none; min-height: 24px; box-sizing: border-box; border: 0; padding: 2px 0; background: transparent; color: #0a665f; font: inherit; font-size: 12px; font-weight: 600; line-height: 1.4; text-align: start; white-space: nowrap; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.sl-pause-link:hover:not(:disabled) { background: transparent; border-color: transparent; }
 .sl-pause-link:focus-visible { outline: 2px solid #0d7a72; outline-offset: 2px; }

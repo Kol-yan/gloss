@@ -13,6 +13,7 @@ function arg(name: string, required = true): string {
 
 const OUT = arg("--out");
 const PREFIX = arg("--prefix", false) || "K-";
+const PAUSE_ONLY = process.argv.includes("--pause-only");
 
 const STUB = `window.__invokes=[];window.__listeners={};window.__TAURI__={core:{invoke:(c,a)=>{window.__invokes.push({command:c,args:a||null});if((c==="compact_fit"||c==="panel_fit"||c==="card_fit")&&a&&typeof a.height==="number"){try{parent.postMessage({type:"fit",frame:location.pathname,height:Math.ceil(a.height)}, "*");}catch(e){}}if(c==="badge_click"){try{parent.postMessage({type:"badge-clicked"}, "*");}catch(e){}}return Promise.resolve(0);}},event:{listen:(e,h)=>{(window.__listeners[e]=window.__listeners[e]||[]).push(h);return Promise.resolve(()=>{});}}};window.__emit=(e,p)=>{(window.__listeners[e]||[]).forEach((h)=>h({payload:p}));};`;
 
@@ -44,6 +45,22 @@ function entry(id: string, token: number, over: Record<string, unknown> = {}) {
 
 function model(items: unknown[], index = 0, extra: Record<string, unknown> = {}) {
   return JSON.stringify({ token: 7, items, rows: items, index, total: items.length, counts: { checks: 1, ai: 0, learning: 0 }, ...extra });
+}
+
+function relativeLuminance(color: string): number {
+  const channels = color.match(/[\d.]+/g)?.slice(0, 3).map(Number) ?? [];
+  const weights = [0.2126, 0.7152, 0.0722];
+  return channels.reduce((total, channel, index) => {
+    const value = channel / 255;
+    const linear = value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    return total + linear * weights[index];
+  }, 0);
+}
+
+function contrastRatio(foreground: string, background: string): number {
+  const light = Math.max(relativeLuminance(foreground), relativeLuminance(background));
+  const dark = Math.min(relativeLuminance(foreground), relativeLuminance(background));
+  return (light + 0.05) / (dark + 0.05);
 }
 
 function fieldScene(single: boolean): string {
@@ -139,6 +156,55 @@ async function main(): Promise<void> {
           await target.evaluate(() => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("badge", 1));
         }
         await panel.waitForFunction(() => ((window as unknown as { __listeners?: Record<string, unknown[]> }).__listeners?.["compact-view"]?.length ?? 0) > 0);
+        const exercisePauseHover = async () => {
+          const paused = model([entry("sentence-0", 0)], 0, {
+            providerPauseUntil: Date.now() + 5 * 60 * 1000,
+            providerPauseFallbackConfigured: false,
+            providerPauseTask: "writing",
+          });
+          await page.evaluate(() => {
+            (document.getElementById("panel") as HTMLIFrameElement).style.display = "";
+            (document.getElementById("card") as HTMLIFrameElement).style.display = "none";
+          });
+          await panel.evaluate((payload) => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("compact-view", payload), JSON.parse(paused));
+          const fallbackLink = panel.locator(".sl-pause-link");
+          check(await fallbackLink.isVisible(), "the paused compact window shows Set a fallback when none is configured");
+          await fallbackLink.hover();
+          const visual = await panel.evaluate(() => {
+            const link = document.querySelector<HTMLElement>(".sl-pause-link");
+            const notice = document.querySelector<HTMLElement>(".sl-pause-notice");
+            if (!link || !notice) throw new Error("compact provider pause notice is missing");
+            return {
+              text: link.textContent?.trim() ?? "",
+              color: getComputedStyle(link).color,
+              linkBackground: getComputedStyle(link).backgroundColor,
+              noticeBackground: getComputedStyle(notice).backgroundColor,
+            };
+          });
+          const visualBackground = visual.linkBackground === "rgba(0, 0, 0, 0)" ? visual.noticeBackground : visual.linkBackground;
+          const visualContrast = contrastRatio(visual.color, visualBackground);
+          console.log(`${suffix} hovered fallback link: ${visual.color} on ${visualBackground}, ${visualContrast.toFixed(2)}:1`);
+          check(visual.text === "Set a fallback", `hovered link label is visible (${visual.text})`);
+          check(visualContrast >= 4.5, `hovered link contrast is ${visualContrast.toFixed(2)}:1 (${visual.color} on ${visualBackground})`);
+          await page.screenshot({ path: join(OUT, `${PREFIX}compact-pause-hover-${suffix}.png`) });
+          shots++;
+          await page.locator("#panel").screenshot({ path: join(OUT, `${PREFIX}compact-pause-hover-window-${suffix}.png`) });
+          shots++;
+          await fallbackLink.click();
+          await panel.waitForFunction(() => {
+            const invokes = (window as unknown as { __invokes: Array<{ command: string; args?: { page?: string } }> }).__invokes;
+            for (let index = 0; index < invokes.length; index++) {
+              const call = invokes[index];
+              if (call.command === "open_settings_page" && call.args?.page === "models-writing-fallback") return true;
+            }
+            return false;
+          });
+          check(true, "the compact fallback link opens the Writing fallback setting");
+        };
+        if (PAUSE_ONLY) {
+          await exercisePauseHover();
+          continue;
+        }
         for (const scene of ["single", "multi"]) {
           await page.locator(`#scene-${scene} #mockfield u[data-syn="u"]`).first().waitFor();
           await page.locator(`#scene-${scene}`).screenshot({ path: join(OUT, `${PREFIX}badge-${scene}-${suffix}.png`) });
@@ -193,6 +259,8 @@ async function main(): Promise<void> {
           await page.screenshot({ path: join(OUT, `${PREFIX}card-${suffix}.png`) });
           shots++;
         }
+
+        await exercisePauseHover();
       } finally {
         await page.close();
       }

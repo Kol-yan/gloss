@@ -6,8 +6,8 @@ import { renderProviderPauseNotice } from "../src/shared/suggestions/ui/card";
 import { El, installCardDom, toHtml } from "./desktop-card-dom-shim";
 
 // The `card-view` payloads must be Rust-generated: the runtime helper writes
-// the exact `card_json` outputs into GLOSS_CARD_FIXTURE_DIR as ready.json,
-// checking.json, model-rewrite.json, paused.json and long.json. This test
+// the exact `card_json` outputs into GLOSS_CARD_FIXTURE_DIR, including a
+// successful fallback response and a pause without a fallback. This test
 // never hand-builds the JSON.
 function fixtureDir(): string | null {
   const dir = process.env.GLOSS_CARD_FIXTURE_DIR;
@@ -40,12 +40,20 @@ if (!hasFixtures) {
 describe("the Mac card renders the exact Rust card-view JSON", () => {
   it("shows a Set a fallback link on the provider pause notice", () => {
     let opened = "";
-    const notice = renderProviderPauseNotice(Date.now() + 60_000, (page) => { opened = page; });
+    const notice = renderProviderPauseNotice(Date.now() + 60_000, (page) => { opened = page; }, undefined, false);
     expect(notice).not.toBeNull();
     const link = (notice as unknown as El).queryAll(".sl-pause-link")[0];
     expect(link?.textContent).toBe("Set a fallback");
     link?.listeners.get("click")?.();
     expect(opened).toBe("models-writing-fallback");
+  });
+
+  it("keeps the pause notice but hides fallback setup when a fallback is configured", () => {
+    const withFallback = renderProviderPauseNotice(Date.now() + 60_000, () => undefined, undefined, true);
+    expect(withFallback).not.toBeNull();
+    expect((withFallback as unknown as El).queryAll(".sl-pause-link").length).toBe(0);
+    expect(renderProviderPauseNotice(Date.now() - 1, () => undefined, undefined, false)).toBeNull();
+    expect(renderProviderPauseNotice(undefined, () => undefined, undefined, false)).toBeNull();
   });
 
   it.skipIf(!hasFixtures)("lists the fixture files the runtime export provides", () => {
@@ -71,6 +79,16 @@ describe("the Mac card renders the exact Rust card-view JSON", () => {
     const { host } = draw(load("model-rewrite.json"));
     expect(host.childElementCount).toBeGreaterThan(0);
     expect(toHtml(host)).toContain("Dismiss");
+  });
+
+  it.skipIf(!hasFixtures)("shows the successful fallback card without a pause notice", () => {
+    const view = load("fallback-served.json");
+    const { host } = draw(view);
+    const html = toHtml(host);
+    expect(view.providerPauseUntil).toBeNull();
+    expect(html).not.toContain("sl-pause-notice");
+    expect(html).not.toContain("Set a fallback");
+    expect(html).toContain("Click to accept");
   });
 
   it.skipIf(!hasFixtures)("caps a long sentence card without clipping", () => {

@@ -32,6 +32,12 @@ export type HarnessOptions = {
   hasTouch?: boolean;
   clockTime?: string;
   onApiRequest?: (request: ApiRequest) => ApiResponse | undefined | Promise<ApiResponse | undefined>;
+  // Defaults keep the bundled Chromium and the --load-extension flags.
+  browserChannel?: "chromium" | "chrome";
+  browserArgs?: string[];
+  // Branded Chrome no longer accepts --load-extension: load the unpacked
+  // extension through the browser protocol (needs --enable-unsafe-extension-debugging).
+  loadExtensionWithCdp?: boolean;
 };
 
 const FIXTURE_HTML = `<!doctype html>
@@ -265,15 +271,21 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     packagePath = options.extensionPath ?? path.resolve(process.cwd(), "extension");
 
     const profilePath = options.userDataDir ?? path.join(tempRoot, "profile");
+    const cdpLoad = options.loadExtensionWithCdp === true;
     context = await chromium.launchPersistentContext(profilePath, {
-      channel: "chromium",
+      channel: options.browserChannel ?? "chromium",
       headless: true,
+      // Playwright passes --disable-extensions by default, which keeps a
+      // CDP-loaded unpacked extension disabled; drop it for that path only.
+      ...(cdpLoad ? { ignoreDefaultArgs: ["--disable-extensions"] } : {}),
       ...(options.viewport ? { viewport: options.viewport } : {}),
       ...(options.deviceScaleFactor ? { deviceScaleFactor: options.deviceScaleFactor } : {}),
       ...(options.hasTouch ? { hasTouch: true } : {}),
       args: [
-        `--disable-extensions-except=${packagePath}`,
-        `--load-extension=${packagePath}`,
+        ...(cdpLoad
+          ? ["--enable-unsafe-extension-debugging"]
+          : [`--disable-extensions-except=${packagePath}`, `--load-extension=${packagePath}`]),
+        ...(options.browserArgs ?? []),
       ],
     });
     const allowedOrigins = new Set([fixtureOrigin, fixtureOrigin.replace("127.0.0.1", "localhost"), apiOrigin]);
@@ -303,8 +315,26 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       }
     });
 
-    let worker = context.serviceWorkers()[0];
-    if (!worker) worker = await context.waitForEvent("serviceworker", { timeout: 15_000 });
+    if (cdpLoad) {
+      // The closed-network allowlist above is already in place before the
+      // extension's service worker starts fetching.
+      const browser = context.browser();
+      if (!browser) throw new Error("The persistent context exposes no browser to load the extension through");
+      const session = await browser.newBrowserCDPSession();
+      try {
+        await session.send("Extensions.loadUnpacked", { path: packagePath });
+      } finally {
+        await session.detach().catch(() => undefined);
+      }
+    }
+
+    // CDP-loaded extensions may start their worker only after a matching page
+    // opens. Close that page so the fixture starts afresh with seeded storage.
+    if (cdpLoad && !context.serviceWorkers().length) {
+      const bootstrap = await context.newPage();
+      await bootstrap.goto(fixtureOrigin, { waitUntil: "domcontentloaded" });
+    }
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker", { timeout: 15_000 });
     const extensionId = new URL(worker.url()).host;
     extensionOrigin = `chrome-extension://${extensionId}`;
     await worker.evaluate(async (origin) => {
@@ -330,6 +360,11 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     }
 
     const page = await context.newPage();
+    if (cdpLoad) {
+      for (const previous of context.pages()) {
+        if (previous !== page) await previous.close();
+      }
+    }
     if (options.clockTime) {
       const time = new Date(options.clockTime);
       await page.clock.install({ time });

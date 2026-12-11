@@ -812,6 +812,7 @@ describe("active writing controller", () => {
     await h.advance(16);
 
     expect(h.panel.model?.status).toContain("AI checks paused until");
+    expect(h.panel.model?.status).toMatch(/no fallback is set/i);
     expect(h.panel.model?.statusAction).toBe("Set a fallback");
     h.panel.handlers.onStatusAction();
     expect(h.messages.some((message) => message.type === "open" && message.target === "fallback")).toBe(true);
@@ -833,7 +834,31 @@ describe("active writing controller", () => {
     await h.advance(16);
 
     expect(h.panel.model?.status).toContain("AI checks paused until");
+    expect(h.panel.model?.status).not.toMatch(/no fallback is set/i);
     expect(h.panel.model?.statusAction).toBe("");
+  });
+
+  it("does not show a pause notice when a fallback returns an AI check", async () => {
+    const text = "A typed sentence changed.";
+    const start = text.indexOf("changed");
+    const h = harness({ handler: (message) => message.type === "analyze" ? {
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "text-hash", contextToken: "context-token",
+      suggestions: [{ id: "fallback-result", category: "error", start, end: start + "changed".length,
+        original: "changed", replacement: "updated", reason: "A clearer word.", meaningChange: false }],
+    } : undefined });
+    const input = h.field("A typed sentence.");
+    await h.flush();
+    h.change(input, text);
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+
+    expect(h.panel.model?.status).not.toContain("AI checks paused");
+    expect(h.panel.model?.statusAction).toBe("");
+    expect(h.panel.model?.suggestions?.some((suggestion: Message) => suggestion.id === "fallback-result")).toBe(true);
   });
 
   it("shows the pause when automatic sentence detection hits the provider limit", async () => {

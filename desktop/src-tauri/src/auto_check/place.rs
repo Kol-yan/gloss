@@ -123,6 +123,61 @@ pub fn card_frame(word: Rect, card_size: (f64, f64), screen: Rect) -> Rect {
     Rect { x: left, y: top, width, height }
 }
 
+/// Largest difference, in points, between two anchor rectangles that still
+/// counts as the same anchor: measurement noise must not move a live card.
+pub const SAME_ANCHOR_TOLERANCE: f64 = 0.5;
+
+/// The side of its word a hover card sits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardSide {
+    Below,
+    Above,
+}
+
+/// Chooses the side of `word` for a hover card of `max_height`: below when
+/// the full-height card fits there, above when it fits there, otherwise the
+/// side with more room inside `screen`. Meant to run once per anchor, at its
+/// first show, with the card's largest height, so a fitted card keeps its side.
+pub fn card_side(word: Rect, max_height: f64, screen: Rect) -> CardSide {
+    let room_below = screen.y + screen.height - MARGIN - (word.y + word.height + GAP);
+    let room_above = word.y - GAP - (screen.y + MARGIN);
+    if room_below >= max_height {
+        CardSide::Below
+    } else if room_above >= max_height {
+        CardSide::Above
+    } else if room_below >= room_above {
+        CardSide::Below
+    } else {
+        CardSide::Above
+    }
+}
+
+/// Places a `card_size` panel on `side` of `word`, keeping the edge that
+/// touches the word fixed: the top edge below it, the bottom edge above it.
+/// A fitted card therefore grows or shrinks away from its word. Only a side
+/// without room for the card is clamped into `screen`.
+pub fn card_frame_on_side(word: Rect, card_size: (f64, f64), side: CardSide, screen: Rect) -> Rect {
+    let (width, height) = card_size;
+    let top = match side {
+        CardSide::Below => word.y + word.height + GAP,
+        CardSide::Above => word.y - height - GAP,
+    };
+    let top = clamp(top, screen.y + MARGIN, screen.y + screen.height - height - MARGIN);
+    let left = clamp(word.x, screen.x + MARGIN, screen.x + screen.width - width - MARGIN);
+    Rect { x: left, y: top, width, height }
+}
+
+/// Whether a word and its screen are the same anchor as another word and
+/// screen: every edge agrees within `SAME_ANCHOR_TOLERANCE`.
+pub fn same_anchor(word: Rect, screen: Rect, other_word: Rect, other_screen: Rect) -> bool {
+    same_rect(word, other_word) && same_rect(screen, other_screen)
+}
+
+fn same_rect(a: Rect, b: Rect) -> bool {
+    let close = |a: f64, b: f64| (a - b).abs() <= SAME_ANCHOR_TOLERANCE;
+    close(a.x, b.x) && close(a.y, b.y) && close(a.width, b.width) && close(a.height, b.height)
+}
+
 /// Place a compact `window_size` window next to `badge`: below it when
 /// there is room, above it otherwise, clamped inside `screen`, and never
 /// covering the caret line `caret`. When the first choice overlaps the
@@ -267,5 +322,51 @@ mod tests {
         assert_eq!(right_dot.x + right_dot.width, screen.x + screen.width - 18.0);
         assert!(right_dot.y >= screen.y);
         assert!(right_dot.y + right_dot.height <= screen.y + screen.height);
+    }
+
+    #[test]
+    fn card_side_is_below_when_the_full_height_card_fits_there() {
+        let word = Rect { x: 200.0, y: 300.0, width: 40.0, height: 16.0 };
+        assert_eq!(card_side(word, 320.0, screen()), CardSide::Below);
+    }
+
+    #[test]
+    fn card_side_turns_above_near_the_bottom_or_takes_the_side_with_more_room() {
+        let word = Rect { x: 200.0, y: 800.0, width: 40.0, height: 16.0 };
+        assert_eq!(card_side(word, 320.0, screen()), CardSide::Above);
+        // Neither side holds 320 points on this short screen: more room wins.
+        let short = Rect { x: 0.0, y: 0.0, width: 1440.0, height: 300.0 };
+        let middle = Rect { x: 200.0, y: 150.0, width: 40.0, height: 16.0 };
+        assert_eq!(card_side(middle, 320.0, short), CardSide::Above);
+    }
+
+    #[test]
+    fn fitted_card_keeps_the_edge_that_touches_its_word() {
+        let word = Rect { x: 200.0, y: 300.0, width: 40.0, height: 16.0 };
+        let small = card_frame_on_side(word, (260.0, 96.0), CardSide::Below, screen());
+        let fitted = card_frame_on_side(word, (260.0, 240.0), CardSide::Below, screen());
+        assert_eq!(small.y, 322.0);
+        assert_eq!(fitted.y, 322.0);
+        let small = card_frame_on_side(word, (260.0, 96.0), CardSide::Above, screen());
+        let fitted = card_frame_on_side(word, (260.0, 240.0), CardSide::Above, screen());
+        assert_eq!(small.y + small.height, 300.0 - GAP);
+        assert_eq!(fitted.y + fitted.height, 300.0 - GAP);
+    }
+
+    #[test]
+    fn card_on_a_side_without_room_is_clamped_into_the_screen() {
+        let word = Rect { x: 200.0, y: 850.0, width: 40.0, height: 16.0 };
+        let frame = card_frame_on_side(word, (260.0, 320.0), CardSide::Below, screen());
+        assert_eq!(frame.y + frame.height, 900.0 - MARGIN);
+    }
+
+    #[test]
+    fn same_anchor_ignores_sub_point_noise_only() {
+        let word = Rect { x: 200.0, y: 300.0, width: 40.0, height: 16.0 };
+        let noisy = Rect { x: 200.2, y: 299.8, width: 40.0, height: 16.0 };
+        let moved = Rect { x: 200.0, y: 306.0, width: 40.0, height: 16.0 };
+        assert!(same_anchor(word, screen(), noisy, screen()));
+        assert!(!same_anchor(word, screen(), moved, screen()));
+        assert!(!same_anchor(word, screen(), word, Rect { x: 1440.0, ..screen() }));
     }
 }
