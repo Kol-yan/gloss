@@ -316,15 +316,17 @@ export function renderSuggestionWindow(root: Element, model: WindowModel, handle
   root.append(slot);
   root.append(...failedNotice(item, model, handlers));
   const actions = el("div", "gs-actions");
-  const many = items.length > 1;
-  if (many) {
-    actions.append(iconButton("gs-arrow", "chevronLeft", "Previous suggestion",
-      () => select((index + items.length - 1) % items.length), "prev"));
-  }
   actions.append(...decisionButtons(item, handlers, position));
-  if (many) {
-    actions.append(iconButton("gs-arrow", "chevronRight", "Next suggestion",
-      () => select((index + 1) % items.length), "next"));
+  if (items.length > 1) {
+    // Accept and Dismiss stay small at the left; the arrows sit apart at the right.
+    const arrows = el("div", "gs-arrows");
+    arrows.append(
+      iconButton("gs-arrow", "chevronLeft", "Previous suggestion",
+        () => select((index + items.length - 1) % items.length), "prev"),
+      iconButton("gs-arrow", "chevronRight", "Next suggestion",
+        () => select((index + 1) % items.length), "next"),
+    );
+    actions.append(arrows);
   }
   root.append(actions);
   const counters = renderKindCounters(items, index, select);
