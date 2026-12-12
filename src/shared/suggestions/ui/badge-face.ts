@@ -13,6 +13,8 @@ export type BadgeFace = {
   total: number;
   checking: boolean;
   unavailable?: boolean;
+  /** A problem lasts (a pause, a key, no connection): a small dot on the ring. */
+  problem?: boolean;
 };
 
 /** The ring state as one class name, for hosts and tests. */
@@ -38,13 +40,22 @@ function arc(): Element {
 }
 
 /** Draws the badge face into `widget`, keeping the host's own classes. */
+function problemDot(): Element {
+  const dot = globalThis.document.createElement("i");
+  dot.setAttribute("class", "gs-badge-problem");
+  dot.setAttribute("aria-hidden", "true");
+  return dot;
+}
+
 export function renderBadgeFace(widget: Element, face: BadgeFace): void {
   const state = badgeFaceClass(face);
   const kept = (widget.getAttribute("class") ?? "").split(/\s+/u)
     .filter((name) => name && name !== "gs-badge" && !/^is-(?:count|calm|checking|unavailable)$/u.test(name));
   widget.setAttribute("class", [...kept, "gs-badge", state].join(" "));
   widget.setAttribute("data-state", state.slice(3));
+  widget.setAttribute("data-problem", String(face.problem === true));
   widget.replaceChildren();
+  if (face.problem === true) widget.append(problemDot());
   if (face.checking && !face.unavailable) widget.append(arc());
   if (face.total > 0 && !face.unavailable) {
     const count = globalThis.document.createElement("span");
