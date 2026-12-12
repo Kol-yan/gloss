@@ -115,7 +115,7 @@ async function createIslandHarness() {
   const ids = [
     "island", "app-icon", "app-icon-fallback", "island-status", "island-bottom", "island-recording-meta", "island-elapsed",
     "island-limit", "island-today", "island-wave", "island-own-uses", "island-transcript", "island-actions", "island-stop",
-    "island-cancel", "island-settings", "island-measure",
+    "island-cancel", "island-status-action", "island-status-why", "island-measure",
   ];
   const elements = new Map(ids.map((id) => [id, mockElement()]));
   const measure = elements.get("island-measure")!;
@@ -283,39 +283,48 @@ describe("dictation island states", () => {
   it("D.4 reports clipboard fallback as Copied and dismisses without a Copy button", async () => {
     const island = await createIslandHarness();
     island.receive(islandState(4, "copied", { text: "finished transcript" }));
-    expect(island.elements.get("island-status")?.textContent).toBe("Copied. Press ⌘V to paste.");
+    expect(island.elements.get("island-status")?.textContent).toBe("Copied");
+    expect(island.elements.get("island-status-why")?.getAttribute("title")).toContain("⌘V");
+    expect(island.elements.get("island-status-action")?.hidden).toBe(true);
     expect(island.elements.get("island-actions")?.getAttribute("aria-hidden")).toBe("true");
-    expect(island.timers.at(-1)?.delay).toBe(2500);
+    expect(island.timers.at(-1)?.delay).toBe(4000);
     island.timers.at(-1)?.callback();
     await flushMicrotasks();
     expect(island.calls).toContainEqual({ command: "dismiss_dictation_island", args: { recordingId: 4 } });
     expect(island.calls).not.toContainEqual(expect.objectContaining({ command: "copy_dictation_text" }));
   });
 
-  it("D.5 replaces raw errors with one safe line and opens only a relevant setting", async () => {
+  it("D.5 replaces raw errors with one status line and opens only a relevant setting", async () => {
     const island = await createIslandHarness();
+    const action = island.elements.get("island-status-action")!;
     island.receive(islandState(5, "error", { text: "Microphone permission is denied" }));
-    expect(island.elements.get("island-status")?.textContent).toBe("Allow microphone access.");
-    expect(island.elements.get("island-settings")?.hidden).toBe(false);
-    expect(island.elements.get("island-settings")?.textContent).toBe("Open settings");
-    island.elements.get("island-settings")?.dispatch("click");
+    expect(island.elements.get("island-status")?.textContent).toBe("Microphone off");
+    expect(island.elements.get("island-status")?.dataset.severity).toBe("error");
+    expect(action.hidden).toBe(false);
+    expect(action.textContent).toBe("Allow");
+    action.dispatch("click");
     expect(island.calls).toContainEqual({ command: "open_microphone_settings", args: undefined });
     expect(island.timers.at(-1)?.delay).toBe(8000);
 
     island.receive(islandState(6, "error", { text: "Add the provider key in gloss Settings, Providers." }));
-    expect(island.elements.get("island-status")?.textContent).toBe("Check your dictation settings.");
-    island.elements.get("island-settings")?.dispatch("click");
+    expect(island.elements.get("island-status")?.textContent).toBe("Key not working");
+    expect(action.textContent).toBe("Update key");
+    action.dispatch("click");
     expect(island.calls).toContainEqual({ command: "open_settings_page", args: { page: "providers" } });
     island.receive(islandState(7, "error", { text: "Choose a model in gloss Settings, Models." }));
-    expect(island.elements.get("island-status")?.textContent).toBe("Choose a dictation model.");
-    island.elements.get("island-settings")?.dispatch("click");
+    expect(island.elements.get("island-status")?.textContent).toBe("No model chosen");
+    action.dispatch("click");
     expect(island.calls).toContainEqual({ command: "open_settings_page", args: { page: "models" } });
     island.receive(islandState(8, "error", { text: "Can't reach the gloss server. Check your connection and try again." }));
-    expect(island.elements.get("island-status")?.textContent).toBe("Check your connection and try again.");
-    expect(island.elements.get("island-settings")?.hidden).toBe(true);
+    expect(island.elements.get("island-status")?.textContent).toBe("Offline");
+    expect(action.textContent).toBe("Try again");
+    expect(island.elements.get("island-status-why")?.hidden).toBe(false);
+    expect(island.elements.get("island-status-why")?.getAttribute("title")).toMatch(/could not reach/u);
+    action.dispatch("click");
+    expect(island.calls).toContainEqual({ command: "retry_dictation", args: { recordingId: 8 } });
     island.receive(islandState(9, "error", { text: "The clipboard is not available." }));
-    expect(island.elements.get("island-status")?.textContent).toBe("Couldn't copy dictation.");
-    expect(island.elements.get("island-settings")?.hidden).toBe(true);
+    expect(island.elements.get("island-status")?.textContent).toBe("Not copied");
+    expect(action.hidden).toBe(true);
   });
 
   it("D.5b keeps the spoken words on error with one plain line underneath", async () => {
@@ -327,7 +336,7 @@ describe("dictation island states", () => {
     expect(island.elements.get("island-transcript")?.hidden).toBe(false);
     expect(island.elements.get("island-transcript")?.textContent).toBe("Hello, this is a live dictation test for");
     expect(island.elements.get("island-status")?.hidden).toBe(false);
-    expect(island.elements.get("island-status")?.textContent).toBe("Check your connection and try again.");
+    expect(island.elements.get("island-status")?.textContent).toBe("Offline");
   });
 
   it("D.5c never asks the app to resize or move the window while the words come in", async () => {
@@ -634,7 +643,8 @@ describe("dictation pill sizes", () => {
     // icon, timer, meter, gaps and 2 px of rounding room: 284.
     expect(island.size()).toEqual({ width: 284, height: 40 });
     island.receive(islandState(38, "copied", { text: "done" }));
-    expect(island.size()).toEqual({ width: 218, height: 40 });
+    // "Copied" with its dot and "?" is shorter than the old paste sentence.
+    expect(island.size()).toEqual({ width: PILL.minWidth, height: 40 });
     island.receive(islandState(39, "inserted", { countedWords: [{ word: "vivid", useCount: 1 }] }));
     expect(island.elements.get("island-own-uses")?.hidden).toBe(false);
     expect(island.size().height).toBe(40);

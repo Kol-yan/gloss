@@ -5,13 +5,15 @@
 // While the model answer for a sentence is still on its way nothing can be
 // accepted: the card says so and offers no unconfirmed fix.
 
-import { kindOf, shorten } from "./card";
+import { appendDiffParts, kindOf, sentenceOriginalText, sentencePreviewParts, shorten } from "./card";
 import { uiIcon, type IconName } from "./icons";
 import { KIND_SOURCE_LABELS, suggestionKind, type SuggestionKind } from "../kinds";
 import {
-  changedWordsNeedSeparator,
+  diffPhraseWhitespace,
   diffSentenceWords,
   sameWordsIgnoringPunctuation,
+  whitespaceActionLabel,
+  type WordPart,
 } from "../sentence-groups";
 
 export type SuggestionView = {
@@ -105,6 +107,8 @@ export function viewKind(view: SuggestionView): SuggestionKind {
 export function suggestionActionLabel(view: SuggestionView): string {
   const kind = viewKind(view);
   if (kind === "learning") return "A word you are learning";
+  const spacing = spacingLabel(view);
+  if (spacing) return spacing;
   if (view.sentenceGroup) return "Correct the sentence";
   if (kind === "ai") return view.category === "expression" ? "Use a more natural phrase" : "Improve the wording";
   return FIX_ACTIONS[kindOf(view)] ?? FIX_ACTIONS.correction;
@@ -154,60 +158,54 @@ function checkingRow(label: string): Element {
 // exactly them.
 function fragment(tag: string, value: string, short = true): Element {
   const node = el(tag);
-  if (value && !value.trim()) {
-    node.append(el("span", "gs-space", value.length === 1 ? "space" : "spaces"));
-  } else {
-    node.textContent = short ? shorten(value) : value;
-  }
+  node.textContent = short ? shorten(value) : value;
   if (short && [...value].length > 40) node.setAttribute("title", value);
   return node;
 }
 
-export type RewritePart = { kind: "same" | "removed" | "inserted"; text: string };
-
-type WordRun = { same: string[] } | { removed: string[]; inserted: string[] };
+type WordRun = { same: number } | { removed: number; inserted: number };
 
 /** Word diff of an AI rewrite of several words: unchanged words stay plain
  * and each run of changed words becomes one struck phrase followed by one
- * bold phrase, with single spaces between all of them. Words are matched
+ * bold phrase, preserving the spaces in both versions. Words are matched
  * from the end, so a repeated word ("the") keeps its place next to the words
  * it belongs to, and a single unchanged word between two changes joins them,
  * so the rewrite reads as whole phrases rather than a word-by-word strike. */
-export function rewriteParts(original: string, replacement: string): RewritePart[] {
-  const a = original.trim().split(/\s+/u).filter(Boolean).reverse();
-  const b = replacement.trim().split(/\s+/u).filter(Boolean).reverse();
+export function rewriteParts(original: string, replacement: string): WordPart[] {
+  const a = [...original.matchAll(/\S+/gu)].reverse();
+  const b = [...replacement.matchAll(/\S+/gu)].reverse();
   const table = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
   for (let i = a.length - 1; i >= 0; i -= 1) {
     for (let j = b.length - 1; j >= 0; j -= 1) {
-      table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
+      table[i][j] = a[i][0] === b[j][0] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
     }
   }
   // Runs in reading order: the walk goes over the reversed words, so each
   // word is put in front of what is already there.
   const runs: WordRun[] = [];
-  const front = (kind: "same" | "removed" | "inserted", word: string) => {
+  const front = (kind: WordPart["kind"]) => {
     const first = runs[0];
     if (kind === "same") {
-      if (first && "same" in first) first.same.unshift(word);
-      else runs.unshift({ same: [word] });
+      if (first && "same" in first) first.same += 1;
+      else runs.unshift({ same: 1 });
       return;
     }
-    const change = first && !("same" in first) ? first : { removed: [], inserted: [] };
+    const change = first && !("same" in first) ? first : { removed: 0, inserted: 0 };
     if (change !== first) runs.unshift(change);
-    change[kind].unshift(word);
+    change[kind] += 1;
   };
   let i = 0;
   let j = 0;
   while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i] === b[j]) {
-      front("same", a[i]);
+    if (i < a.length && j < b.length && a[i][0] === b[j][0]) {
+      front("same");
       i += 1;
       j += 1;
     } else if (j >= b.length || (i < a.length && table[i + 1][j] >= table[i][j + 1])) {
-      front("removed", a[i]);
+      front("removed");
       i += 1;
     } else {
-      front("inserted", b[j]);
+      front("inserted");
       j += 1;
     }
   }
@@ -215,32 +213,42 @@ export function rewriteParts(original: string, replacement: string): RewritePart
     const before = runs[at - 1];
     const run = runs[at];
     const after = runs[at + 1];
-    if (!("same" in run) || run.same.length !== 1 || "same" in before || "same" in after) continue;
-    const word = run.same[0];
+    if (!("same" in run) || run.same !== 1 || "same" in before || "same" in after) continue;
     runs.splice(at - 1, 3, {
-      removed: [...before.removed, word, ...after.removed],
-      inserted: [...before.inserted, word, ...after.inserted],
+      removed: before.removed + 1 + after.removed,
+      inserted: before.inserted + 1 + after.inserted,
     });
     at -= 1;
   }
-  const segments: RewritePart[] = runs.flatMap((run): RewritePart[] => {
-    if ("same" in run) return run.same.map((word) => ({ kind: "same", text: word }));
-    return [
-      ...(run.removed.length ? [{ kind: "removed" as const, text: run.removed.join(" ") }] : []),
-      ...(run.inserted.length ? [{ kind: "inserted" as const, text: run.inserted.join(" ") }] : []),
-    ];
-  });
-  const parts: RewritePart[] = [];
-  for (const segment of segments) {
+  const parts: WordPart[] = [];
+  const append = (part: WordPart) => {
     const last = parts[parts.length - 1];
-    if (!last) parts.push({ ...segment });
-    else if (last.kind === "same" && segment.kind === "same") last.text += ` ${segment.text}`;
-    else if (last.kind === "same") {
-      last.text += " ";
-      parts.push({ ...segment });
-    } else if (segment.kind === "same") parts.push({ kind: "same", text: ` ${segment.text}` });
-    else parts.push({ kind: "same", text: " " }, { ...segment });
+    if (last?.kind === part.kind) last.text += part.text;
+    else parts.push(part);
+  };
+  let originalWord = a.length - 1;
+  let replacementWord = b.length - 1;
+  let originalOffset = 0;
+  let replacementOffset = 0;
+  for (const run of runs) {
+    if (!("same" in run)) {
+      originalWord -= run.removed;
+      replacementWord -= run.inserted;
+      continue;
+    }
+    for (let count = 0; count < run.same; count += 1) {
+      const oldMatch = a[originalWord--];
+      const newMatch = b[replacementWord--];
+      diffPhraseWhitespace(
+        original.slice(originalOffset, oldMatch.index),
+        replacement.slice(replacementOffset, newMatch.index),
+      ).forEach(append);
+      append({ kind: "same", text: oldMatch[0] });
+      originalOffset = oldMatch.index + oldMatch[0].length;
+      replacementOffset = newMatch.index + newMatch[0].length;
+    }
   }
+  diffPhraseWhitespace(original.slice(originalOffset), replacement.slice(replacementOffset)).forEach(append);
   return parts;
 }
 
@@ -248,22 +256,17 @@ function bare(value: string | null | undefined): string {
   return String(value ?? "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
 }
 
-function fillSentence(block: Element, parts: Array<{ kind: string; text: string }>): void {
-  const isWhitespaceChange = (part: { kind: string; text: string } | undefined) => part !== undefined
-    && part.kind !== "same" && /^\s+$/u.test(part.text);
-  let previous: { kind: string; text: string } | null = null;
-  for (let index = 0; index < parts.length; index += 1) {
-    const part = parts[index];
-    // Separate changed words for readability without detaching punctuation.
-    if (previous && changedWordsNeedSeparator(previous, part)) block.append(text(" "));
-    previous = part;
-    const whitespaceChange = isWhitespaceChange(part);
-    if (whitespaceChange && index > 0) block.append(text(" "));
-    if (part.kind === "removed") block.append(fragment("del", part.text, false));
-    else if (part.kind === "inserted") block.append(fragment("ins", part.text, false));
-    else block.append(text(part.text));
-    if (whitespaceChange && index < parts.length - 1 && !isWhitespaceChange(parts[index + 1])) block.append(text(" "));
+function spacingLabel(view: SuggestionView): string | null {
+  if (!hasFix(view)) return null;
+  if (view.sentenceGroup) {
+    return whitespaceActionLabel(sentenceOriginalText(view), String(view.sentenceCorrected ?? view.replacement ?? ""));
   }
+  return whitespaceActionLabel(String(view.original ?? ""), String(view.replacement ?? ""));
+}
+
+function fragmentUsesDiff(view: SuggestionView, original: string, replacement: string): boolean {
+  return viewKind(view) !== "learning" && original !== replacement
+    && (Boolean(spacingLabel(view)) || sameWordsIgnoringPunctuation(original, replacement));
 }
 
 // Around an AI suggestion at most this much of its sentence is shown on each
@@ -271,7 +274,7 @@ function fillSentence(block: Element, parts: Array<{ kind: string; text: string 
 const CONTEXT_CHARS = 60;
 
 function contextText(value: string | null | undefined, side: "before" | "after"): string {
-  const raw = String(value ?? "").replace(/\s+/gu, " ");
+  const raw = String(value ?? "");
   if (raw.length <= CONTEXT_CHARS) return raw;
   if (side === "before") {
     const tail = raw.slice(-CONTEXT_CHARS);
@@ -284,7 +287,10 @@ function contextText(value: string | null | undefined, side: "before" | "after")
 }
 
 function sentenceContext(view: SuggestionView): { before: string; after: string } {
-  if (viewKind(view) !== "ai" || view.sentenceGroup) return { before: "", after: "" };
+  if (view.sentenceGroup || (viewKind(view) !== "ai"
+    && !fragmentUsesDiff(view, String(view.original ?? ""), String(view.replacement ?? "")))) {
+    return { before: "", after: "" };
+  }
   return { before: contextText(view.contextBefore, "before"), after: contextText(view.contextAfter, "after") };
 }
 
@@ -299,11 +305,10 @@ function fillFragment(block: Element, view: SuggestionView): void {
   if (before) block.append(text(before));
   // An AI rewrite of several words reads as one phrase with the changed
   // words struck and bold, like the sentence of a correction.
-  if (view.source === "ai" && view.origin !== "learning" && original && replacement
-    && sameWordsIgnoringPunctuation(original, replacement)) {
-    fillSentence(block, diffSentenceWords(original, replacement));
+  if (fragmentUsesDiff(view, original, replacement)) {
+    appendDiffParts(block, diffSentenceWords(original, replacement));
   } else if (viewKind(view) === "ai" && /\s/u.test(original.trim()) && replacement.trim()) {
-    fillSentence(block, rewriteParts(original, replacement));
+    appendDiffParts(block, rewriteParts(original, replacement));
   } else {
     if (original) block.append(fragment("del", original, !before && !after));
     if (original && replacement) block.append(text(" "));
@@ -314,6 +319,8 @@ function fillFragment(block: Element, view: SuggestionView): void {
 
 /** The plain-words description of the fix, for screen readers. */
 export function fixedText(view: SuggestionView): string {
+  const spacing = spacingLabel(view);
+  if (spacing) return spacing;
   if (view.sentenceGroup) return String(view.sentenceCorrected ?? view.replacement ?? "");
   const original = String(view.original ?? "");
   const replacement = String(view.replacement ?? "");
@@ -329,12 +336,12 @@ export function fixedText(view: SuggestionView): string {
 export function renderFixBlock(view: SuggestionView, actions: SuggestionActions = {}): Element {
   const wrap = el("div", "gs-fixwrap");
   const kind = viewKind(view);
-  const parts = view.sentenceGroup && Array.isArray(view.sentenceParts) ? view.sentenceParts : null;
+  const parts = view.sentenceGroup ? sentencePreviewParts(view) : null;
   const context = sentenceContext(view);
   const inline = !view.sentenceGroup && !context.before && !context.after;
   const canAccept = kind !== "learning" && typeof actions.accept === "function";
   const block = el(canAccept ? "button" : "div", inline ? "gs-fix gs-fix-inline" : "gs-fix");
-  if (parts) fillSentence(block, parts);
+  if (parts) appendDiffParts(block, parts);
   else if (view.sentenceGroup) block.append(text(String(view.sentenceCorrected ?? view.replacement ?? "")));
   else fillFragment(block, view);
   wrap.append(block);

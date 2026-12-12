@@ -232,6 +232,12 @@ async function openSelection(info) {
   }
 }
 
+const DEFAULT_ICONS = { 16: "icons/icon-16.png", 32: "icons/icon-32.png", 48: "icons/icon-48.png", 128: "icons/icon-128.png" };
+const PROBLEM_ICONS = {
+  16: "icons/icon-problem-16.png", 32: "icons/icon-problem-32.png",
+  48: "icons/icon-problem-48.png", 128: "icons/icon-problem-128.png",
+};
+
 // The toast appears in the page through the content script. Pages without
 // it (browser pages, stores, PDF viewers, tabs open since before install) get
 // a short badge on the toolbar button instead.
@@ -314,6 +320,17 @@ async function respond(message, sender) {
   }
 
   if (message?.type === "settings.write") return writeSettings(message, sender);
+
+  // The writing panel reports a lasting problem: the dot on the toolbar icon
+  // stays for that tab while it lasts and goes when it is gone.
+  if (message?.type === "problem-dot" && sender?.id === ext.runtime.id && sender.tab?.id !== undefined) {
+    try {
+      await ext.action.setIcon({ tabId: sender.tab.id, path: message.on === true ? PROBLEM_ICONS : DEFAULT_ICONS });
+    } catch {
+      // The tab closed in the meantime.
+    }
+    return { ok: true };
+  }
 
   // Opening a tab is the only action here that is not about the server.
   if (message?.type === "open" && sender?.id === ext.runtime.id) {

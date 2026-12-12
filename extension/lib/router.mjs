@@ -355,7 +355,9 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     if (error === "quota") pause = { error, until: nextUtcMidnight(now()), identityKey: pauseIdentity };
     else if (providerPause) pause = { error, until: providerPause.retryAt, identityKey: pauseIdentity, providerPause };
     else if (PAUSE_MS[error]) pause = { error, until: now() + PAUSE_MS[error], identityKey: pauseIdentity };
-    return { ok: false, error, notice: notice(error), ...(providerPause ?? {}) };
+    const provider = error === "provider_key_rejected" && typeof result?.provider === "string" && result.provider.length <= 40
+      ? { provider: result.provider } : {};
+    return { ok: false, error, notice: notice(error), ...(providerPause ?? {}), ...provider };
   }
 
   function takeCloudSlot() {

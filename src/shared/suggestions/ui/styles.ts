@@ -6,6 +6,9 @@
 // variables never leak in. The look is light only, near-white, like the
 // approved frames: the same card and window on every page and in every app.
 
+import { DIFF_MARK_CSS } from "./card";
+import { STATUS_LINE_CSS } from "./status-line";
+
 export const SUGGESTION_TOKENS = {
   surface: "#ffffff",
   border: "#e3e0da",
@@ -65,10 +68,10 @@ export const SUGGESTION_UI_CSS = [
   // The green sentence: clicking it accepts the fix.
   ".gs-fixwrap { position: relative; min-width: 0; }",
   ".gs-fix { display: block; width: 100%; margin: 0; border: 0; border-radius: var(--gs-radius-fix); padding: 6px 10px;",
-  "  background: var(--gs-fix-bg); color: var(--gs-ins); font: 500 15px/1.45 var(--gs-font); text-align: left; overflow-wrap: anywhere; }",
+  "  background: var(--gs-fix-bg); color: var(--gs-ins); font: 500 15px/1.45 var(--gs-font); text-align: left; overflow-wrap: anywhere; white-space: break-spaces; }",
   ".gs-fix del { color: var(--gs-del); text-decoration: line-through; }",
   ".gs-fix ins { color: var(--gs-ins); font-weight: 700; text-decoration: none; }",
-  ".gs-fix .gs-space { font-style: italic; }",
+  DIFF_MARK_CSS,
   "button.gs-fix:not(:disabled):hover, button.gs-fix:not(:disabled):focus-visible {",
   "  background: var(--gs-fix-bg-hover); outline: 2px solid rgb(10 102 95 / .25); outline-offset: 0; }",
   "button.gs-fix:disabled { cursor: default; opacity: .65; }",
@@ -163,6 +166,7 @@ export const SUGGESTION_UI_CSS = [
   ".gs-badge.is-count { border-color: var(--gs-err); }",
   ".gs-badge.is-checking { border-color: #dfe3e4; }",
   ".gs-badge.is-unavailable { border-color: var(--gs-faint); cursor: default; }",
+  ".gs-badge-problem { position: absolute; right: -3px; top: -3px; width: 9px; height: 9px; border-radius: 50%; background: #b7791f; box-shadow: 0 0 0 2px #fffdf9; pointer-events: none; }",
   ".gs-badge-num { color: var(--gs-err); font-size: 13px; font-weight: 700; line-height: 1; }",
   ".gs-badge-mark { display: block; width: 14px; height: 20px; }",
   ".gs-badge-arc { position: absolute; left: -2px; top: -2px; width: 28px; height: 28px; pointer-events: none; animation: gs-spin 1.2s linear infinite; }",
@@ -177,8 +181,5 @@ export const SUGGESTION_UI_CSS = [
   ".gs-flash { position: fixed; pointer-events: none; border-radius: 3px; background: rgb(68 188 128 / .15);",
   "  animation: gs-flash 1.6s ease-out forwards; }",
   "@keyframes gs-flash { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }",
-  ".sl-pause-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; box-sizing: border-box; width: 100%; padding: 6px 8px; border-radius: 8px; background: #fbefd9; color: #78350f; font-size: 12px; line-height: 1.4; }",
-  ".sl-pause-link { display: inline-flex; align-items: center; flex: none; min-height: 24px; box-sizing: border-box; border: 0; padding: 2px 0; background: transparent; color: #0a665f; font: inherit; font-size: 12px; font-weight: 600; line-height: 1.4; text-align: start; white-space: nowrap; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }",
-  ".sl-pause-link:hover:not(:disabled) { background: transparent; border-color: transparent; }",
-  ".sl-pause-link:focus-visible { outline: 2px solid #0d7a72; outline-offset: 2px; }",
+  STATUS_LINE_CSS,
 ].join("\n");

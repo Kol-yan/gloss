@@ -1,5 +1,5 @@
 import { byId } from "./bridge";
-import { PILL, formatDuration, pillRect, pillSize, reduceIslandState, todayWordsLine, withHoverRoom, type IslandState, type PillSize } from "./island-state";
+import { PILL, formatDuration, pillActionKind, pillCopiedStatus, pillRect, pillSize, pillStatus, reduceIslandState, todayWordsLine, withHoverRoom, type IslandState, type PillActionKind, type PillSize, type StatusLineModel } from "./island-state";
 
 interface TauriWindowEvent<T> {
   payload: T;
@@ -43,12 +43,14 @@ const bars = Array.from(document.querySelectorAll<HTMLElement>(".wave-bar"));
 const actions = byId<HTMLElement>("island-actions");
 const stop = byId<HTMLButtonElement>("island-stop");
 const cancel = byId<HTMLButtonElement>("island-cancel");
-const settings = byId<HTMLButtonElement>("island-settings");
+const statusAction = byId<HTMLButtonElement>("island-status-action");
+const statusWhy = byId<HTMLButtonElement>("island-status-why");
 
 let current: IslandState | null = null;
 let receivedEvent = false;
 let dismissTimer: ReturnType<typeof setTimeout> | undefined;
-let settingsPage: "providers" | "models" | null = null;
+let statusPage: "providers" | "models" | null = null;
+let statusActionKind: PillActionKind = null;
 let pointerInsideIsland = false;
 let liveTextRecordingId = -1;
 // The size already shown in this take; the pill never shrinks while the
@@ -77,28 +79,23 @@ function setOwnUses(state: IslandState) {
   ownUses.hidden = lines.length === 0;
 }
 
-function errorPresentation(text: string): { message: string; page: "providers" | "models" | null; microphone: boolean } {
-  const normalized = text.toLowerCase();
-  if (/microphone|mic permission/u.test(normalized)) {
-    return { message: "Allow microphone access.", page: null, microphone: true };
-  }
-  if (/clipboard/u.test(normalized)) {
-    return { message: "Couldn't copy dictation.", page: null, microphone: false };
-  }
-  if (/model/u.test(normalized)) {
-    return { message: "Choose a dictation model.", page: "models", microphone: false };
-  }
-  if (/provider key|api key|providers/u.test(normalized)) {
-    return { message: "Check your dictation settings.", page: "providers", microphone: false };
-  }
-  if (/connection|server|network|offline/u.test(normalized)) {
-    return { message: "Check your connection and try again.", page: null, microphone: false };
-  }
-  return { message: "Dictation couldn't finish. Try again.", page: null, microphone: false };
+/** Draws one status line in the pill: dot colour, text, one action, "?". */
+function showStatus(line: StatusLineModel, page: "providers" | "models" | null) {
+  status.textContent = line.text;
+  status.dataset.severity = line.severity;
+  status.hidden = false;
+  statusPage = page;
+  statusActionKind = pillActionKind(line.action?.id, page);
+  statusAction.hidden = line.action === null;
+  statusAction.textContent = line.action?.label ?? "";
+  statusWhy.hidden = line.reason === "";
+  statusWhy.textContent = line.reason === "" ? "" : "?";
+  statusWhy.setAttribute("title", line.reason);
+  statusWhy.setAttribute("aria-label", `Why: ${line.reason}`);
 }
 
 function actionsShown(): boolean {
-  const hasAction = !stop.hidden || !cancel.hidden || !settings.hidden;
+  const hasAction = !stop.hidden || !cancel.hidden;
   return pointerInsideIsland && hasAction;
 }
 
@@ -131,7 +128,11 @@ function timerWidth(): number {
 /** Natural width of the bottom row: icon, then a note or the recording meta. */
 function rowWidth(): number {
   if (!ownUses.hidden) return PILL.rowLead + ownUses.scrollWidth + PILL.noteSlack + PILL.rowTrail;
-  if (!status.hidden) return PILL.rowLead + status.scrollWidth + PILL.noteSlack + PILL.rowTrail;
+  if (!status.hidden) {
+    const action = statusAction.hidden ? 0 : statusAction.scrollWidth + PILL.rowGap;
+    const why = statusWhy.hidden ? 0 : statusWhy.scrollWidth + PILL.rowGap;
+    return PILL.rowLead + PILL.statusDot + status.scrollWidth + action + why + PILL.noteSlack + PILL.rowTrail;
+  }
   if (recordingMeta.hidden) return PILL.minWidth;
   let width = PILL.rowLead + timerWidth() + PILL.rowGap + PILL.meter + PILL.rowTrail;
   if (!limit.hidden) width += limit.scrollWidth + PILL.rowGap;
@@ -225,8 +226,11 @@ function render(state: IslandState) {
   }
 
   let delay: number | undefined;
-  settingsPage = null;
-  settings.hidden = true;
+  statusPage = null;
+  statusActionKind = null;
+  statusAction.hidden = true;
+  statusWhy.hidden = true;
+  delete status.dataset.severity;
   // The microphone is already open while the stream connects, so the pill
   // looks the same from the key press on. After the key is released the row
   // stays as it is until the words land; no status text in between.
@@ -292,25 +296,20 @@ function render(state: IslandState) {
     case "copied":
       // Only when gloss could not paste (a password field, another app in
       // front): the words wait on the clipboard.
-      status.textContent = "Copied. Press ⌘V to paste.";
-      delay = 2500;
+      showStatus(pillCopiedStatus(), null);
+      delay = 4000;
       break;
     case "error": {
       // Nothing dictated is ever lost: the words stay visible, the plain
       // reason goes underneath, in the row next to the app icon.
       const detail = (state.errorDetail ?? "").trim();
       const reason = detail.length > 0 ? detail : state.text;
-      const presentation = errorPresentation(reason);
+      const presentation = pillStatus(reason);
       if (state.text.trim().length > 0 && detail.length > 0) {
         transcript.textContent = state.text;
         transcript.hidden = false;
       }
-      status.textContent = presentation.message;
-      status.hidden = false;
-      settings.hidden = !(presentation.page || presentation.microphone);
-      settings.textContent = "Open settings";
-      settingsPage = presentation.page;
-      settings.dataset.microphone = String(presentation.microphone);
+      showStatus(presentation.line, presentation.page);
       delay = 8000;
       break;
     }
@@ -369,11 +368,14 @@ cancel.addEventListener("click", () => {
   void tauri().core.invoke("dismiss_dictation_island", { recordingId: current.recordingId });
 });
 
-settings.addEventListener("click", () => {
-  if (settings.dataset.microphone === "true") {
+statusAction.addEventListener("click", () => {
+  if (statusActionKind === "microphone") {
     void tauri().core.invoke("open_microphone_settings");
-  } else if (settingsPage) {
-    void tauri().core.invoke("open_settings_page", { page: settingsPage });
+  } else if (statusActionKind === "settings-page" && statusPage) {
+    void tauri().core.invoke("open_settings_page", { page: statusPage });
+  } else if (statusActionKind === "retry" && current) {
+    // Closes the pill and starts a new take.
+    void tauri().core.invoke("retry_dictation", { recordingId: current.recordingId });
   }
 });
 

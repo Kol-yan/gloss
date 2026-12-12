@@ -379,6 +379,82 @@ const SAMPLE_MARKS = [
 
 type Frame = { name: string; frame: string | null; phone?: boolean; draw: (page: Page, cdp: CDPSession) => Promise<void> };
 
+const SPACING_DIFFS = [
+  { name: "extra-space-inside", original: "Hello  world.", replacement: "Hello world.", anchor: "world.", marker: "DEL" },
+  { name: "extra-space-at-end", original: "We are done.  ", replacement: "We are done. ", anchor: "done.", marker: "DEL" },
+  { name: "space-after-comma", original: "Hello,world.", replacement: "Hello, world.", anchor: "world.", marker: "INS" },
+];
+
+const spacingFrames: Frame[] = SPACING_DIFFS.flatMap((example) => ["card", "panel"].map((surface) => ({
+  name: `${example.name}-${surface}`, frame: null, phone: true,
+  draw: async (page, cdp) => {
+    await run(page, (arg) => {
+      const { original, replacement, anchor, surface } = arg as typeof example & { surface: string };
+      const start = original.indexOf("  ");
+      const usesContext = start >= 0;
+      const suggestion = {
+        id: "spacing-fix", source: "local", category: "error",
+        original: usesContext ? "  " : original,
+        replacement: usesContext ? " " : replacement,
+        contextBefore: usesContext ? original.slice(0, start) : "",
+        contextAfter: usesContext ? original.slice(start + 2) : "",
+      };
+      shots.setText(original);
+      shots.underline([{ text: usesContext ? "  " : original, kind: "correction" }]);
+      if (surface === "card") shots.card(anchor, suggestion);
+      else shots.panel({ compactItems: [{ id: suggestion.id, tab: "checks", group: false, suggestion }] });
+    }, { ...example, surface });
+    if (surface === "panel") await openWindow(page);
+    await settle(page);
+    const { root } = (await cdp.send("DOM.getDocument", { depth: -1, pierce: true })) as { root: CdpNode };
+    const markers = descendants(root).filter((node) => attr(node, "data-diff-space") !== undefined);
+    expect(markers.map((node) => node.nodeName)).toEqual([example.marker]);
+    const box = await boxOf(cdp, markers[0].backendNodeId!);
+    expect(box?.width).toBeGreaterThan(0);
+  },
+})));
+
+const multiFixFrames: Frame[] = ["card", "panel"].map((surface) => ({
+  name: `separate-highlights-after-accept-${surface}`, frame: null, phone: true,
+  draw: async (page) => {
+    await run(page, (arg) => {
+      const text = "First. Look, an owl is watching the garden. Thnks!";
+      shots.setText(text);
+      shots.underline([{ text: "Thnks", kind: "correction" }]);
+      if (arg === "panel") {
+        const suggestion = { id: "next-fix", original: "Thnks", replacement: "Thanks", source: "local", category: "error" };
+        shots.panel({
+          compactItems: [{ id: suggestion.id, tab: "checks", group: false, suggestion }],
+          lastAction: { kind: "fixed", count: 1 },
+        });
+      }
+    }, surface);
+    if (surface === "panel") await openWindow(page);
+    await run(page, () => shots.flash(["an", "garden"]), null);
+  },
+}));
+
+const rewriteFrames: Frame[] = ["card", "panel"].map((surface) => ({
+  name: `whole-sentence-rewrite-${surface}`, frame: null, phone: true,
+  draw: async (page) => {
+    await run(page, (arg) => {
+      const original = "The sky is interesting.";
+      const replacement = "A story was fascinating!";
+      const writing = Reflect.get(globalThis, "GlossWriting") as { diffSentenceWords: (a: string, b: string) => Part[] };
+      const suggestion = {
+        id: "whole-sentence-rewrite", sentenceGroup: true, source: "ai", category: "correction",
+        original, sentenceOriginal: original, replacement, sentenceCorrected: replacement,
+        sentenceParts: writing.diffSentenceWords(original, replacement),
+      };
+      shots.setText(original);
+      shots.underline([{ text: original, kind: "correction" }]);
+      if (arg === "card") shots.card("interesting", suggestion);
+      else shots.panel({ compactItems: [{ id: suggestion.id, tab: "checks", group: true, suggestion }] });
+    }, surface);
+    if (surface === "panel") await openWindow(page);
+  },
+}));
+
 const COUNTER_TEXT = `${SAMPLE} ${AI_SENTENCE} ${LEARN_SENTENCE}`;
 const counterItems = () => [
   item(sentenceOne(COUNTER_TEXT)), item(sentenceTwo(COUNTER_TEXT)), item(sentenceThree(COUNTER_TEXT)),
@@ -411,6 +487,9 @@ async function preparePendingIdentity(page: Page): Promise<void> {
 }
 
 const FRAMES: Frame[] = [
+  ...spacingFrames,
+  ...multiFixFrames,
+  ...rewriteFrames,
   {
     name: "01-card-three-suggestions", frame: "M-01-card-three-suggestions", phone: true,
     draw: async (page) => {
@@ -433,6 +512,7 @@ const FRAMES: Frame[] = [
         const suggestion = {
           id: "punctuation-fragment", source: "ai", category: "error",
           start: 5, end: text.length, original: "interesting", replacement: "interesting.",
+          contextBefore: "Very ",
         };
         shots.setText(text);
         shots.underline([{ text: "interesting", kind: "correction" }]);
@@ -448,6 +528,7 @@ const FRAMES: Frame[] = [
         const suggestion = {
           id: "punctuation-fragment", source: "ai", category: "error",
           start: 5, end: text.length, original: "interesting", replacement: "interesting.",
+          contextBefore: "Very ",
         };
         shots.setText(text);
         shots.underline([{ text: "interesting", kind: "correction" }]);

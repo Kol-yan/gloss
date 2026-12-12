@@ -21,6 +21,7 @@ mod island;
 mod learning_journal;
 mod logging;
 mod platform;
+mod problem;
 mod provider_keys;
 mod push_to_talk;
 mod selection;
@@ -568,6 +569,7 @@ pub fn run() {
             commands::dictation_island_state,
             commands::copy_dictation_text,
             commands::dismiss_dictation_island,
+            commands::retry_dictation,
             commands::suspend_shortcuts,
             commands::shortcut_pressed,
             commands::set_check_as_you_type,
@@ -606,6 +608,7 @@ pub fn run() {
             commands::open_accessibility_settings,
             commands::open_microphone_settings,
             commands::open_settings_page,
+            commands::status_retry,
             commands::open_editor,
             commands::ai_settings_request,
             commands::open_key_page,

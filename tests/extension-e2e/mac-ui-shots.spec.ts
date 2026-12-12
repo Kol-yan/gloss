@@ -14,12 +14,14 @@ import path from "node:path";
 // Run from a clean copy of the repository:
 //   GLOSS_MAC_SHOTS_DIR=<dir> [GLOSS_MAC_SHOTS_FRAMES_DIR=<approved frames>]
 //   [GLOSS_MAC_SHOTS_EXTENSION_DIR=<extension shots>] [GLOSS_MAC_SHOTS_PREFIX=M-]
+//   [GLOSS_MAC_SHOTS_DIFF_ONLY=1]
 //   npx playwright test --config tests/extension-e2e/playwright.config.ts mac-ui-shots
 
 const SHOT_DIR = process.env.GLOSS_MAC_SHOTS_DIR?.trim() ?? "";
 const FRAMES_DIR = process.env.GLOSS_MAC_SHOTS_FRAMES_DIR?.trim() ?? "";
 const EXT_DIR = process.env.GLOSS_MAC_SHOTS_EXTENSION_DIR?.trim() ?? "";
 const PREFIX = process.env.GLOSS_MAC_SHOTS_PREFIX?.trim() || "M-";
+const DIFF_ONLY = process.env.GLOSS_MAC_SHOTS_DIFF_ONLY === "1";
 const ROOT = process.cwd();
 
 type Sent = Array<[string, unknown]>;
@@ -82,6 +84,40 @@ const AI = sentence("sentence-3", 3, "The meeting was moved to a later time beca
   "The meeting was postponed because the manager couldn't come.",
   [["same", "The meeting was "], ["removed", "moved to a later time because of the fact that the manager was not able to come"], ["inserted", "postponed because the manager couldn't come"], ["same", "."]],
   { source: "ai", category: "style", tab: "ai", includesModelRewrite: true, reason: "Shorter and clearer." });
+
+const DIFF_CARDS = [
+  { name: "extra-space-inside", preview: "Hello  world.", removed: " ", inserted: null,
+    suggestion: sentence("spacing", 0, "Hello  world.", "Hello world.",
+      [["same", "Hello"], ["removed", "  "], ["inserted", " "], ["same", "world."]],
+      { sentenceOriginal: undefined, original: "  ", replacement: " " }),
+  },
+  { name: "extra-space-at-end", preview: "We are done.  ", removed: " ", inserted: null,
+    suggestion: sentence("spacing-end", 0, "We are done.  ", "We are done. ",
+      [["same", "We are done."], ["removed", "  "], ["inserted", " "]],
+      { sentenceOriginal: undefined, original: "  ", replacement: " " }),
+  },
+  { name: "space-after-comma", preview: "Hello, world.", removed: null, inserted: " ",
+    suggestion: sentence("spacing-comma", 0, "Hello,world.", "Hello, world.",
+      [["removed", "Hello,world."], ["inserted", "Hello, world."]],
+      { sentenceOriginal: undefined }),
+  },
+  { name: "period-at-end", preview: "Very interesting.", removed: null, inserted: ".",
+    suggestion: sentence("last-period", 0, "Very interesting", "Very interesting.",
+      [["same", "Very "], ["removed", "interesting"], ["inserted", "interesting."]],
+      { sentenceOriginal: undefined, original: "interesting", replacement: "interesting." }),
+  },
+  { name: "word-and-punctuation", preview: "Very interesting. compelling!", removed: "interesting.", inserted: "compelling!",
+    suggestion: sentence("last-word", 0, "Very interesting.", "Very compelling!",
+      [["same", "Very "], ["removed", "interesting."], ["inserted", "compelling!"]],
+      { sentenceOriginal: undefined, original: "interesting.", replacement: "compelling!" }),
+  },
+  { name: "whole-sentence-rewrite", preview: "The sky is interesting. A story was fascinating!",
+    removed: "The sky is interesting.", inserted: "A story was fascinating!",
+    suggestion: sentence("rewrite", 0, "The sky is interesting.", "A story was fascinating!",
+      [["removed", "The sky is interesting."], ["inserted", "A story was fascinating!"]],
+      { source: "ai", sentenceOriginal: undefined }),
+  },
+];
 
 const model = (items: Entry[], over: Entry = {}) => ({ token: 1, items, rows: items, index: 0, total: items.length, ...over });
 
@@ -218,13 +254,41 @@ test.describe("suggestion UI shots from the Mac view modules", () => {
         await page.screenshot({ path: file, clip: { x: Math.max(0, box.x - 20), y: Math.max(0, box.y - 20), width: box.width + 40, height: box.height + 40 } });
         return file;
       };
-      for (const frame of FRAMES) {
+      for (const frame of DIFF_ONLY ? [] : FRAMES) {
         const isCard = frame.name.startsWith("01") || frame.name.startsWith("B1");
         await prepare(isCard ? 320 : 300);
         await frame.draw(page);
         const file = await shoot(frame.name, isCard ? ".gs-card" : ".gs-window");
         pairs.push({ product: file, frame: frame.frame, ext: frame.ext });
       }
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const state of DIFF_CARDS) {
+          await prepare(320);
+          await withCard(state.suggestion)(page);
+          const fix = page.locator(".gs-card .gs-fix");
+          expect(await fix.textContent()).toBe(state.preview);
+          expect(await fix.locator("del").allTextContents()).toEqual(state.removed ? [state.removed] : []);
+          expect(await fix.locator("ins").allTextContents()).toEqual(state.inserted ? [state.inserted] : []);
+          if (state.removed === " " || state.inserted === " ") {
+            const marker = await fix.locator("[data-diff-space]").boundingBox();
+            expect(marker?.width).toBeGreaterThan(0);
+          }
+          if (state.inserted === ".") {
+            expect(await fix.locator("ins[data-diff-punctuation]").textContent()).toBe(".");
+          }
+          const product = await shoot(`${state.name}-card${width === 390 ? "-phone" : ""}`, ".gs-card");
+          pairs.push({ product, frame: null, ext: null });
+          await fix.click();
+          expect(await page.evaluate(() => window.mac.sent[0])).toEqual(["card_accept", { token: 0, replacement: null }]);
+        }
+      }
+      if (DIFF_ONLY) {
+        expect(errors, "page errors").toEqual([]);
+        expect(requests, "network requests").toEqual([]);
+        return;
+      }
+      await page.setViewportSize({ width: 480, height: 900 });
       const badgeFiles: Array<{ label: string; file: string }> = [];
       for (const badge of BADGES) {
         await prepare(300);

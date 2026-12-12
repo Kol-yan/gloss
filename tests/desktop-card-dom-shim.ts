@@ -54,8 +54,18 @@ export class El {
     this.listeners.set(type, listener);
   }
 
+  parent: El | null = null;
+
   append(...nodes: Array<El | string>): void {
+    for (const node of nodes) if (node instanceof El) node.parent = this;
     this.children.push(...nodes);
+  }
+
+  remove(): void {
+    const siblings = this.parent?.children;
+    const index = siblings ? siblings.indexOf(this) : -1;
+    if (siblings && index >= 0) siblings.splice(index, 1);
+    this.parent = null;
   }
 
   prepend(...nodes: Array<El | string>): void {

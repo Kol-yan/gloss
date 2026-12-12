@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   remove: vi.fn(),
   openOptions: vi.fn(),
+  setIcon: vi.fn(),
   set: vi.fn(),
   listener: undefined as undefined | ((message: unknown, sender: unknown, sendResponse: (value: unknown) => void) => boolean),
   storage: {} as Record<string, unknown>,
@@ -38,6 +39,7 @@ describe("extension background guarded operations", () => {
     mocks.create.mockReset();
     mocks.remove.mockReset().mockResolvedValue(undefined);
     mocks.openOptions.mockReset();
+    mocks.setIcon.mockReset().mockResolvedValue(undefined);
     vi.stubGlobal("fetch", mocks.fetch);
     vi.stubGlobal("chrome", {
       runtime: {
@@ -54,7 +56,7 @@ describe("extension background guarded operations", () => {
       },
       permissions: { contains: vi.fn().mockResolvedValue(true) },
       tabs: { create: mocks.create, remove: mocks.remove, sendMessage: vi.fn() },
-      action: { setBadgeBackgroundColor: vi.fn(), setBadgeText: vi.fn(), setTitle: vi.fn() },
+      action: { setBadgeBackgroundColor: vi.fn(), setBadgeText: vi.fn(), setTitle: vi.fn(), setIcon: mocks.setIcon },
     });
     await import("../extension/background.js");
   });
@@ -96,6 +98,19 @@ describe("extension background guarded operations", () => {
     expect(await send({ type: "open", target: "settings" }, own)).toEqual({ ok: true });
     expect(mocks.remove).not.toHaveBeenCalled();
     expect(mocks.openOptions).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a dot on the toolbar icon of one tab while a problem lasts and takes it off after", async () => {
+    const page = { id: "gloss-extension", tab: { id: 7 }, url: "https://example.com/" };
+    expect(await send({ type: "problem-dot", on: true }, page)).toEqual({ ok: true });
+    expect(mocks.setIcon).toHaveBeenLastCalledWith({ tabId: 7, path: expect.objectContaining({ 16: "icons/icon-problem-16.png" }) });
+    expect(await send({ type: "problem-dot", on: false }, page)).toEqual({ ok: true });
+    expect(mocks.setIcon).toHaveBeenLastCalledWith({ tabId: 7, path: expect.objectContaining({ 16: "icons/icon-16.png" }) });
+    // A message from another extension or without a tab changes nothing.
+    mocks.setIcon.mockClear();
+    await send({ type: "problem-dot", on: true }, { id: "other", tab: { id: 7 } });
+    await send({ type: "problem-dot", on: true }, { id: "gloss-extension" });
+    expect(mocks.setIcon).not.toHaveBeenCalled();
   });
 
   it("Set a fallback opens the Writing Fallback field while generic Settings keeps Providers", async () => {

@@ -657,13 +657,12 @@ describe("shared suggestion card", () => {
     expect(box.queryAll(".gs-cat-text")[0].textContent).toBe("Learning · A word you are learning");
   });
 
-  it("shows an AI rewrite of several words as struck and bold phrases with single spaces", () => {
+  it("shows an AI rewrite as struck and bold phrases with the original spacing", () => {
     const original = "moved to a later time because of the fact that the manager was not able to come";
     const replacement = "postponed because the manager couldn't come";
     const parts = rewriteParts(original, replacement);
     // Reading the plain and bold parts gives the new text; plain and struck parts give the old one.
-    const read = (skip: string) => parts.filter((part) => part.kind !== skip).map((part) => part.text).join("")
-      .replace(/\s+/gu, " ").trim();
+    const read = (skip: string) => parts.filter((part) => part.kind !== skip).map((part) => part.text).join("");
     expect(read("removed")).toBe(replacement);
     expect(read("inserted")).toBe(original);
     expect(parts.every((part) => part.kind === "same" || part.text === part.text.trim())).toBe(true);
@@ -685,11 +684,9 @@ describe("shared suggestion card", () => {
       "postponed because the manager couldn't come",
     )).toEqual([
       { kind: "removed", text: "moved to a later time because of the fact that" },
-      { kind: "same", text: " " },
       { kind: "inserted", text: "postponed because" },
       { kind: "same", text: " the manager " },
       { kind: "removed", text: "was not able to" },
-      { kind: "same", text: " " },
       { kind: "inserted", text: "couldn't" },
       { kind: "same", text: " come" },
     ]);
@@ -697,10 +694,17 @@ describe("shared suggestion card", () => {
     expect(rewriteParts("we should of left", "we should have left")).toEqual([
       { kind: "same", text: "we should " },
       { kind: "removed", text: "of" },
-      { kind: "same", text: " " },
       { kind: "inserted", text: "have" },
       { kind: "same", text: " left" },
     ]);
+  });
+
+  it("preserves extra spaces and punctuation on both sides of an AI rewrite", () => {
+    const original = "  The sky is  interesting. ";
+    const replacement = "A story was fascinating!  ";
+    const parts = rewriteParts(original, replacement);
+    expect(parts.filter((part) => part.kind !== "inserted").map((part) => part.text).join("")).toBe(original);
+    expect(parts.filter((part) => part.kind !== "removed").map((part) => part.text).join("")).toBe(replacement);
   });
 
   it("shows an AI suggestion inside its sentence, cutting a long side at a word", () => {

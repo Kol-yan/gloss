@@ -3,6 +3,7 @@ import { renderCardLine } from "@/shared/suggestions/ui/card";
 import { renderSuggestionCard } from "@/shared/suggestions/ui/suggestion-card";
 import { renderSuggestionWindow, type WindowItem } from "@/shared/suggestions/ui/suggestion-window";
 import { diffSentenceWords } from "@/shared/suggestions/sentence-groups";
+import { renderMacCard } from "../desktop/src/card-view";
 
 type TestNode = TestElement | string;
 
@@ -42,6 +43,10 @@ class TestElement {
 
   append(...nodes: TestNode[]): void {
     this.children.push(...nodes);
+  }
+
+  prepend(...nodes: TestNode[]): void {
+    this.children.unshift(...nodes);
   }
 
   replaceChildren(...nodes: TestNode[]): void {
@@ -141,6 +146,8 @@ afterEach(() => {
 describe("sentence diff projection", () => {
   it.each(cases)("$name in the suggestion card and panel row", ({ original, corrected, removed, inserted }) => {
     const parts = diffSentenceWords(original, corrected);
+    expect.soft(parts.filter((part) => part.kind !== "inserted").map((part) => part.text).join("")).toBe(original);
+    expect.soft(parts.filter((part) => part.kind !== "removed").map((part) => part.text).join("")).toBe(corrected);
     expect(parts.filter((part) => part.kind === "removed").map((part) => part.text)).toEqual(removed);
     expect(parts.filter((part) => part.kind === "inserted").map((part) => part.text)).toEqual(inserted);
 
@@ -162,6 +169,9 @@ describe("sentence diff projection", () => {
 
     const panelRow = renderCardLine(suggestion) as unknown as TestElement;
     expect(renderedChanges(panelRow, "sl-sentfix")).toEqual({ removed, inserted });
+    const panel = new TestElement("section");
+    renderSuggestionWindow(panel as unknown as Element, { items: [{ id: "sentence", ...suggestion }], index: 0, view: "list" });
+    expect(renderedChanges(panel, "gs-fix")).toEqual({ removed, inserted });
     if (original === "Very interesting.") expect(panelRow.textContent).toContain("Very interesting.!");
   });
 
@@ -177,17 +187,19 @@ describe("sentence diff projection", () => {
     const card = new TestElement("section");
     renderSuggestionCard(card as unknown as Element, suggestion);
     expect(renderedChanges(card, "gs-fix")).toEqual({ removed: [], inserted: ["."] });
+    expect(card.textContent).toContain("Very interesting.");
 
     const panelRow = renderCardLine(suggestion) as unknown as TestElement;
     expect(renderedChanges(panelRow, "sl-main")).toEqual({ removed: [], inserted: ["."] });
+    expect(panelRow.textContent).toContain("Very interesting.");
   });
 
   it("shows whitespace-only corrections in the card and expanded suggestion window", () => {
     const original = "Hello  world.";
     const corrected = "Hello world.";
     const parts = diffSentenceWords(original, corrected);
-    expect.soft(parts.filter((part) => part.kind === "removed").map((part) => part.text)).toEqual(["  "]);
-    expect.soft(parts.filter((part) => part.kind === "inserted").map((part) => part.text)).toEqual([" "]);
+    expect.soft(parts.filter((part) => part.kind === "removed").map((part) => part.text)).toEqual([" "]);
+    expect.soft(parts.filter((part) => part.kind === "inserted").map((part) => part.text)).toEqual([]);
 
     const suggestion = {
       id: "whitespace-change",
@@ -202,8 +214,9 @@ describe("sentence diff projection", () => {
     };
     const card = new TestElement("section");
     renderSuggestionCard(card as unknown as Element, suggestion);
-    expect.soft(renderedChanges(card, "gs-fix")).toEqual({ removed: ["spaces"], inserted: ["space"] });
-    expect.soft(card.textContent).toContain("Hello spaces space world.");
+    expect.soft(renderedChanges(card, "gs-fix")).toEqual({ removed: [" "], inserted: [] });
+    expect.soft(card.textContent).toContain("Hello  world.");
+    expect.soft(card.textContent).toContain("Remove the extra space");
 
     const window = new TestElement("section");
     renderSuggestionWindow(window as unknown as Element, {
@@ -211,8 +224,75 @@ describe("sentence diff projection", () => {
       index: 0,
       view: "list",
     });
-    expect.soft(renderedChanges(window, "gs-fix")).toEqual({ removed: ["spaces"], inserted: ["space"] });
-    expect.soft(window.textContent).toContain("Hello spaces space world.");
+    expect.soft(renderedChanges(window, "gs-fix")).toEqual({ removed: [" "], inserted: [] });
+    expect.soft(window.textContent).toContain("Hello  world.");
+    expect.soft(window.textContent).toContain("Remove the extra space");
+  });
+
+  it("marks one trailing space in the Mac card from the native sentence parts", () => {
+    const card = new TestElement("section");
+    renderMacCard(card as unknown as Element, {
+      token: 1,
+      suggestion: {
+        id: "trailing-space",
+        source: "local",
+        category: "error",
+        original: "  ",
+        replacement: " ",
+        sentenceGroup: true,
+        sentenceCorrected: "We are done. ",
+        sentenceParts: [
+          { kind: "same", text: "We are done." },
+          { kind: "removed", text: "  " },
+          { kind: "inserted", text: " " },
+        ],
+      },
+    }, () => undefined);
+    expect.soft(renderedChanges(card, "gs-fix")).toEqual({ removed: [" "], inserted: [] });
+    expect.soft(card.textContent).toContain("We are done.  ");
+    expect.soft(card.textContent).toContain("Remove the extra space");
+  });
+
+  it("reveals a new period in a broad Mac finding without striking the preceding word", () => {
+    const card = new TestElement("section");
+    renderMacCard(card as unknown as Element, {
+      token: 1,
+      suggestion: {
+        source: "local",
+        category: "error",
+        original: "interesting",
+        replacement: "interesting.",
+        sentenceGroup: true,
+        sentenceCorrected: "Very interesting.",
+        sentenceParts: [
+          { kind: "same", text: "Very " },
+          { kind: "removed", text: "interesting" },
+          { kind: "inserted", text: "interesting." },
+        ],
+      },
+    }, () => undefined);
+    expect(renderedChanges(card, "gs-fix")).toEqual({ removed: [], inserted: ["."] });
+    expect(card.textContent).toContain("Very interesting.");
+  });
+
+  it("marks an inserted space next to the comma without detaching punctuation", () => {
+    const parts = diffSentenceWords("Hello,world.", "Hello, world.");
+    const suggestion = {
+      source: "local",
+      category: "error",
+      original: "Hello,world.",
+      replacement: "Hello, world.",
+    };
+    const card = new TestElement("section");
+    renderSuggestionCard(card as unknown as Element, suggestion);
+    expect.soft(parts).toEqual([
+      { kind: "same", text: "Hello," },
+      { kind: "inserted", text: " " },
+      { kind: "same", text: "world." },
+    ]);
+    expect.soft(renderedChanges(card, "gs-fix")).toEqual({ removed: [], inserted: [" "] });
+    expect.soft(card.textContent).toContain("Hello, world.");
+    expect.soft(card.textContent).toContain("Add a space");
   });
 
   it("separates a replaced word from punctuation changes in both sentence views", () => {

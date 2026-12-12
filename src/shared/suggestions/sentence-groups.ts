@@ -69,16 +69,26 @@ export function sameWordsIgnoringPunctuation(original: string, corrected: string
   return a.length === b.length && a.every((word, index) => word === b[index]);
 }
 
+export function whitespaceActionLabel(original: string, corrected: string): string | null {
+  if (original === corrected || original.replace(/\s/gu, "") !== corrected.replace(/\s/gu, "")) return null;
+  const difference = corrected.length - original.length;
+  if (difference < 0) return difference === -1 ? "Remove the extra space" : "Remove the extra spaces";
+  if (difference > 0) return difference === 1 ? "Add a space" : "Add spaces";
+  return "Fix the spacing";
+}
+
 export function changedWordsNeedSeparator(
   previous: { kind: string; text: string },
   current: { kind: string; text: string },
 ): boolean {
   const oppositeChanges = (previous.kind === "removed" && current.kind === "inserted")
     || (previous.kind === "inserted" && current.kind === "removed");
-  return oppositeChanges && containsWordCharacter(previous.text) && containsWordCharacter(current.text);
+  return oppositeChanges && /\S$/u.test(previous.text) && /^\S/u.test(current.text)
+    && containsWordCharacter(previous.text) && containsWordCharacter(current.text);
 }
 
 export function diffSentenceWords(original: string, corrected: string): WordPart[] {
+  if (original === corrected) return original ? [{ kind: "same", text: original }] : [];
   const a = sentenceTokens(original);
   const b = sentenceTokens(corrected);
   const n = a.length;
@@ -105,59 +115,78 @@ export function diffSentenceWords(original: string, corrected: string): WordPart
   }
   while (i < n) { push(a[i], "removed"); i++; }
   while (j < m) { push(b[j], "inserted"); j++; }
-  return joinAdjacentChanges(parts);
+  return joinAdjacentChanges(refineWhitespace(parts));
 }
 
-// Adjacent word changes read as one phrase: runs of removed/inserted parts
-// separated only by whitespace collapse into one removed phrase and one
-// inserted phrase. Whitespace-only and punctuation-only changes stay intact
-// so the renderers can show those edits instead of dropping them.
-function joinAdjacentChanges(parts: WordPart[]): WordPart[] {
-  const out: WordPart[] = [];
-  const isBlank = (part: WordPart) => part.kind === "same" && /^\s*$/u.test(part.text);
-  const wordsOf = (text: string) => text.split(/\s+/u).filter(Boolean);
-  let cursor = 0;
-  const flush = (removed: string[], inserted: string[]) => {
-    if (!removed.length && !inserted.length) return;
-    if (removed.length) out.push({ text: removed.join(" "), kind: "removed" });
-    if (removed.some(containsWordCharacter) && inserted.some(containsWordCharacter)) {
-      out.push({ text: " ", kind: "same" });
-    }
-    if (inserted.length) out.push({ text: inserted.join(" "), kind: "inserted" });
-  };
-  while (cursor < parts.length) {
-    const part = parts[cursor];
-    if (part.kind === "same" && !isBlank(part)) {
-      out.push(part);
-      cursor += 1;
-      continue;
-    }
-    if (part.kind !== "removed" && part.kind !== "inserted" && !isBlank(part)) {
-      out.push(part);
-      cursor += 1;
-      continue;
-    }
-    const removed: string[] = [];
-    const inserted: string[] = [];
-    const changes: WordPart[] = [];
-    let changed = false;
-    while (cursor < parts.length) {
-      const current = parts[cursor];
-      if (current.kind === "removed") { changes.push(current); removed.push(...wordsOf(current.text)); changed = true; cursor += 1; }
-      else if (current.kind === "inserted") { changes.push(current); inserted.push(...wordsOf(current.text)); changed = true; cursor += 1; }
-      else if (isBlank(current)) { cursor += 1; }
-      else break;
-    }
-    if (!changed) {
-      if (isBlank(part)) out.push({ text: " ", kind: "same" });
-      else out.push(part);
-      continue;
-    }
-    if (!changes.some((change) => containsWordCharacter(change.text))) {
-      out.push(...changes);
-      continue;
-    }
-    flush(removed, inserted);
+// Keep identical edge whitespace outside the two alternatives.
+export function diffPhraseWhitespace(original: string, corrected: string): WordPart[] {
+  let start = 0;
+  let originalEnd = original.length;
+  let correctedEnd = corrected.length;
+  while (start < originalEnd && start < correctedEnd
+    && original[start] === corrected[start] && /\s/u.test(original[start])) start += 1;
+  while (originalEnd > start && correctedEnd > start
+    && original[originalEnd - 1] === corrected[correctedEnd - 1] && /\s/u.test(original[originalEnd - 1])) {
+    originalEnd -= 1;
+    correctedEnd -= 1;
   }
-  return out;
+  const parts: WordPart[] = [
+    { kind: "same", text: original.slice(0, start) },
+    { kind: "removed", text: original.slice(start, originalEnd) },
+    { kind: "inserted", text: corrected.slice(start, correctedEnd) },
+    { kind: "same", text: original.slice(originalEnd) },
+  ];
+  return parts.filter((part) => part.text);
+}
+
+// A space run is one token for word alignment. Within a changed run, show
+// only the characters that changed.
+function refineWhitespace(parts: WordPart[]): WordPart[] {
+  const refined: WordPart[] = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const first = parts[index];
+    const next = parts[index + 1];
+    if (first.kind !== "removed" || next?.kind !== "inserted"
+      || !/^\s+$/u.test(first.text) || !/^\s+$/u.test(next.text)) {
+      refined.push(first);
+      continue;
+    }
+    refined.push(...diffPhraseWhitespace(first.text, next.text));
+    index += 1;
+  }
+  return refined;
+}
+
+// Neighboring word replacements read as two phrases. Both sides retain the
+// actual spaces between them. Any visual space between alternatives belongs
+// to the renderer, so each side of the diff still reconstructs its input.
+function joinAdjacentChanges(parts: WordPart[]): WordPart[] {
+  const result: WordPart[] = [];
+  let start = 0;
+  while (start < parts.length) {
+    if (parts[start].kind === "same") {
+      result.push(parts[start]);
+      start += 1;
+      continue;
+    }
+    let end = start + 1;
+    while (end < parts.length) {
+      const part = parts[end];
+      if (part.kind === "same" && (!/^ +$/u.test(part.text) || parts[end + 1]?.kind === "same" || end + 1 === parts.length)) break;
+      end += 1;
+    }
+    const run = parts.slice(start, end);
+    if (run.some((part) => part.kind === "removed" && containsWordCharacter(part.text))
+      && run.some((part) => part.kind === "inserted" && containsWordCharacter(part.text))
+      && !run.some((part) => part.kind !== "same" && /^\s+$/u.test(part.text))) {
+      result.push(
+        { kind: "removed", text: run.filter((part) => part.kind !== "inserted").map((part) => part.text).join("") },
+        { kind: "inserted", text: run.filter((part) => part.kind !== "removed").map((part) => part.text).join("") },
+      );
+    } else {
+      result.push(...run);
+    }
+    start = end;
+  }
+  return result;
 }

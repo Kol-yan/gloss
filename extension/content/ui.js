@@ -207,7 +207,8 @@
     }
     if (!actions.childElementCount) actions.remove();
     root().append(toast);
-    scheduleHide(5000);
+    // Good news goes away by itself after 4 seconds.
+    scheduleHide(tone === "success" ? 4000 : 5000);
   }
 
   function showMeaningForm(word, message, actions, handlers, toast) {

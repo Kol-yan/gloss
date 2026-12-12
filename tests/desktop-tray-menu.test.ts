@@ -18,7 +18,9 @@ function productionSource(): string {
   return source
     .slice(0, marker)
     .replace('include_bytes!("../icons/tray.png")', "&[0u8; 1]")
-    .replace('include_bytes!("../icons/tray-active.png")', "&[0u8; 1]");
+    .replace('include_bytes!("../icons/tray-active.png")', "&[0u8; 1]")
+    .replace('include_bytes!("../icons/tray-problem.png")', "&[0u8; 2]")
+    .replace('include_bytes!("../icons/tray-active-problem.png")', "&[0u8; 2]");
 }
 
 function facts(binary: string, scenario: string): Record<string, string> {

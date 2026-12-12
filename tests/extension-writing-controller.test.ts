@@ -523,7 +523,7 @@ describe("active writing controller", () => {
     h.panel.openRail();
     await h.flush();
     await h.advance(16);
-    expect(h.panel.model?.status).toContain("Device-local checks are unavailable");
+    expect(h.panel.model?.statusLine?.text).toBe("Device checks off");
     expect(h.messages.some((message) => ["detect", "analyze", "learning"].includes(message.type))).toBe(false);
   });
 
@@ -792,8 +792,8 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
     expect(h.panel.model?.suggestions).toEqual([]);
-    expect(h.panel.model?.status).toBe("This AI check could not finish; try again or review your gloss server settings.");
-    expect(h.panel.model?.statusAction).toBe("Try AI check again");
+    expect(h.panel.model?.statusLine?.text).toBe("Check didn't finish");
+    expect(h.panel.model?.statusLine?.action?.label).toBe("Try again");
     expect(h.panel.model?.flags).toEqual([]);
   });
 
@@ -811,12 +811,39 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
 
-    expect(h.panel.model?.status).toContain("AI checks paused until");
-    expect(h.panel.model?.status).toMatch(/no fallback is set/i);
-    expect(h.panel.model?.statusAction).toBe("Set a fallback");
+    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
+    expect(h.panel.model?.statusLine?.reason).toMatch(/no fallback is set/i);
+    expect(h.panel.model?.statusLine?.action?.label).toBe("Set a fallback");
+    expect(h.panel.model?.problem).toBe(true);
     h.panel.handlers.onStatusAction();
     expect(h.messages.some((message) => message.type === "open" && message.target === "fallback")).toBe(true);
     expect(h.messages.some((message) => message.type === "open" && message.target === "settings")).toBe(false);
+  });
+
+  it("tells the toolbar icon about a lasting problem and takes the dot off when it is gone", async () => {
+    const retryAt = 1_800_000_060_000;
+    let paused = true;
+    const h = harness({ handler: (message) => message.type === "analyze" && paused ? {
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    } : undefined });
+    const input = h.field("A typed sentence.");
+    await h.flush();
+    h.change(input, "A typed sentence changed.");
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    const dots = () => h.messages.filter((message) => message.type === "problem-dot").map((message) => message.on);
+    expect(dots()).toEqual([true]);
+    expect(h.panel.model?.problem).toBe(true);
+    paused = false;
+    h.panel.tab("checks");
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.statusLine ?? null).toBeNull();
+    // The pause itself outlives the tab: the dot stays until it ends.
+    expect(dots().at(-1)).toBe(true);
   });
 
   it("does not show a fallback link when one is already configured", async () => {
@@ -833,9 +860,9 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
 
-    expect(h.panel.model?.status).toContain("AI checks paused until");
-    expect(h.panel.model?.status).not.toMatch(/no fallback is set/i);
-    expect(h.panel.model?.statusAction).toBe("");
+    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
+    expect(h.panel.model?.statusLine?.reason).not.toMatch(/no fallback is set/i);
+    expect(h.panel.model?.statusLine?.action).toBeNull();
   });
 
   it("does not show a pause notice when a fallback returns an AI check", async () => {
@@ -856,8 +883,8 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
 
-    expect(h.panel.model?.status).not.toContain("AI checks paused");
-    expect(h.panel.model?.statusAction).toBe("");
+    expect(h.panel.model?.statusLine ?? null).toBeNull();
+    expect(h.panel.model?.problem).toBe(false);
     expect(h.panel.model?.suggestions?.some((suggestion: Message) => suggestion.id === "fallback-result")).toBe(true);
   });
 
@@ -876,15 +903,15 @@ describe("active writing controller", () => {
     await h.advance(16);
 
     expect(h.messages.some((message) => message.type === "detect")).toBe(true);
-    expect(h.panel.model?.status).toContain("AI checks paused until");
-    expect(h.panel.model?.statusAction).toBe("Set a fallback");
+    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
+    expect(h.panel.model?.statusLine?.action?.label).toBe("Set a fallback");
   });
 
   it("shows the same actionable setup sentence in the AI tab and drops provider text", async () => {
     const cases = [
-      ["provider_key_missing", "Add the provider key in gloss Settings, Providers."],
-      ["model_not_selected", "Choose a model in gloss Settings, Models."],
-      ["provider_key_rejected", "Check the provider key in gloss Settings, Providers."],
+      ["provider_key_missing", "Key missing"],
+      ["model_not_selected", "No model chosen"],
+      ["provider_key_rejected", "Key not working"],
     ];
     for (const [error, message] of cases) {
       const h = harness({ handler: (request) => request.type === "analyze"
@@ -899,18 +926,17 @@ describe("active writing controller", () => {
       await h.flush();
       await h.advance(16);
 
-      expect(h.panel.model?.status).toBe(message);
-      expect(h.panel.model?.status).not.toContain("Cloud checking is switched off");
-      expect(h.panel.model?.status).not.toContain("raw provider error");
-      expect(h.panel.model?.status).not.toContain("sk-secret");
+      expect(h.panel.model?.statusLine?.text).toBe(message);
+      expect(JSON.stringify(h.panel.model?.statusLine)).not.toContain("raw provider error");
+      expect(JSON.stringify(h.panel.model?.statusLine)).not.toContain("sk-secret");
     }
   });
 
   it("keeps setup causes from detection in the AI tab without displaying provider text", async () => {
     for (const [error, message] of [
-      ["provider_key_missing", "Add the provider key in gloss Settings, Providers."],
-      ["model_not_selected", "Choose a model in gloss Settings, Models."],
-      ["provider_key_rejected", "Check the provider key in gloss Settings, Providers."],
+      ["provider_key_missing", "Key missing"],
+      ["model_not_selected", "No model chosen"],
+      ["provider_key_rejected", "Key not working"],
     ]) {
       const h = harness({ handler: (request) => request.type === "detect"
         ? { ok: false, error, providerMessage: "provider raw error sk-secret" }
@@ -924,9 +950,9 @@ describe("active writing controller", () => {
       await h.flush();
       await h.advance(16);
 
-      expect(h.panel.model?.status).toBe(message);
-      expect(h.panel.model?.status).not.toContain("provider raw error");
-      expect(h.panel.model?.status).not.toContain("sk-secret");
+      expect(h.panel.model?.statusLine?.text).toBe(message);
+      expect(JSON.stringify(h.panel.model?.statusLine)).not.toContain("provider raw error");
+      expect(JSON.stringify(h.panel.model?.statusLine)).not.toContain("sk-secret");
     }
   });
 
@@ -976,10 +1002,10 @@ describe("active writing controller", () => {
     failed.panel.tab("learning");
     await failed.flush();
     await failed.advance(16);
-    expect(failed.panel.model?.status).toBe("Your gloss server could not load Learning suggestions; check its address in extension settings.");
-    expect(failed.panel.model?.statusAction).toBe("Open extension settings");
+    expect(failed.panel.model?.statusLine?.text).toBe("Offline");
+    expect(failed.panel.model?.statusLine?.action?.label).toBe("Try again");
     failed.panel.handlers.onStatusAction();
-    expect(failed.messages.some((message) => message.type === "open" && message.target === "options")).toBe(true);
+    expect(failed.messages.some((message) => message.type === "open")).toBe(false);
     expect(failed.messages.some((message) => message.type === "analyze")).toBe(false);
   });
 
@@ -995,9 +1021,8 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
 
-    expect(h.panel.model?.status).toBe("Today's AI checks are used up; open gloss to review your account.");
-    expect(h.panel.model?.statusAction).toBe("Open gloss");
-    expect(h.panel.model?.status).not.toContain("address");
+    expect(h.panel.model?.statusLine?.text).toBe("Checks used up");
+    expect(h.panel.model?.statusLine?.action?.label).toBe("Open gloss");
     h.panel.handlers.onStatusAction();
     expect(h.messages.some((message) => message.type === "open" && message.target === "app")).toBe(true);
     expect(h.messages.some((message) => message.type === "open" && message.target === "options")).toBe(false);
@@ -1015,8 +1040,8 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
 
-    const quota = "Today's AI checks are used up; open gloss to review your account.";
-    expect(h.panel.model?.status).toBe(quota);
+    const quota = "Checks used up";
+    expect(h.panel.model?.statusLine?.text).toBe(quota);
     expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(1);
 
     h.panel.tab("checks");
@@ -1025,18 +1050,16 @@ describe("active writing controller", () => {
     h.panel.tab("learning");
     await h.flush();
     await h.advance(16);
-    expect(h.panel.model?.status).toBe(quota);
-    expect(h.panel.model?.status).not.toContain("address");
-    expect(h.panel.model?.statusAction).toBe("Open gloss");
+    expect(h.panel.model?.statusLine?.text).toBe(quota);
+    expect(h.panel.model?.statusLine?.action?.label).toBe("Open gloss");
     expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(1);
 
     h.panel.close();
     h.panel.openRail();
     await h.flush();
     await h.advance(16);
-    expect(h.panel.model?.status).toBe(quota);
-    expect(h.panel.model?.status).not.toContain("address");
-    expect(h.panel.model?.statusAction).toBe("Open gloss");
+    expect(h.panel.model?.statusLine?.text).toBe(quota);
+    expect(h.panel.model?.statusLine?.action?.label).toBe("Open gloss");
     expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(1);
   });
 
@@ -1062,17 +1085,16 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
 
-    const quota = "Today's AI checks are used up; open gloss to review your account.";
-    expect(h.panel.model?.status).toBe(quota);
+    const quota = "Checks used up";
+    expect(h.panel.model?.statusLine?.text).toBe(quota);
 
     exhausted = false;
     h.change(input, "A different sentence typed after the allowance refresh.");
     await h.flush();
     await h.advance(16);
     expect(h.messages.filter((message) => message.type === "learning")).toHaveLength(2);
-    expect(h.panel.model?.status).not.toBe(quota);
-    expect(h.panel.model?.status).not.toContain("address");
-    expect(h.panel.model?.statusAction).not.toBe("Open gloss");
+    expect(h.panel.model?.statusLine?.text).not.toBe(quota);
+    expect(h.panel.model?.statusLine?.action?.label).not.toBe("Open gloss");
   });
 
   it("gives one next step for signed-out, unreachable, and failed AI states", async () => {
@@ -1083,8 +1105,8 @@ describe("active writing controller", () => {
     signedOut.panel.tab("ai");
     await signedOut.flush();
     await signedOut.advance(16);
-    expect(signedOut.panel.model?.status).toBe("Open gloss in this browser to sign in and use AI checks.");
-    expect(signedOut.panel.model?.statusAction).toBe("Open gloss");
+    expect(signedOut.panel.model?.statusLine?.text).toBe("Signed out");
+    expect(signedOut.panel.model?.statusLine?.action?.label).toBe("Open gloss");
     expect(signedOut.panel.model?.empty).toBe("");
     signedOut.panel.handlers.onStatusAction();
     expect(signedOut.messages.some((message) => message.type === "open" && message.target === "sign-in")).toBe(true);
@@ -1098,11 +1120,14 @@ describe("active writing controller", () => {
     unreachable.panel.tab("ai");
     await unreachable.flush();
     await unreachable.advance(16);
-    expect(unreachable.panel.model?.status).toBe("Check the gloss server address and connection in extension settings.");
-    expect(unreachable.panel.model?.statusAction).toBe("Open extension settings");
+    expect(unreachable.panel.model?.statusLine?.text).toBe("Offline");
+    expect(unreachable.panel.model?.statusLine?.action?.label).toBe("Try again");
+    expect(unreachable.panel.model?.statusLine?.reason).toMatch(/extension settings/u);
     expect(unreachable.panel.model?.empty).toBe("");
+    const statusRequests = unreachable.messages.filter((message) => message.type === "status").length;
     unreachable.panel.handlers.onStatusAction();
-    expect(unreachable.messages.some((message) => message.type === "open" && message.target === "options")).toBe(true);
+    await unreachable.flush();
+    expect(unreachable.messages.filter((message) => message.type === "status").length).toBeGreaterThan(statusRequests);
 
     const refused = harness({ handler: (message) => message.type === "analyze"
       ? { ok: false, error: "unavailable" }
@@ -1115,8 +1140,8 @@ describe("active writing controller", () => {
     refused.panel.tab("ai");
     await refused.flush();
     await refused.advance(16);
-    expect(refused.panel.model?.status).toBe("This AI check could not finish; try again or review your gloss server settings.");
-    expect(refused.panel.model?.statusAction).toBe("Try AI check again");
+    expect(refused.panel.model?.statusLine?.text).toBe("Check didn't finish");
+    expect(refused.panel.model?.statusLine?.action?.label).toBe("Try again");
     expect(refused.panel.model?.flags).toEqual([]);
     expect(refused.panel.model?.empty).toBe("");
     refused.panel.handlers.onStatusAction();
@@ -1771,6 +1796,110 @@ describe("active writing controller", () => {
     }]]);
     expect(postApplyMeasurements).toContainEqual({
       snapshotText: correctedText, start: changedStart, end: changedEnd,
+    });
+  });
+
+  describe.each(["card", "panel"] as const)("accepting from the %s", (surface) => {
+    it.each([
+      {
+        original: "Look,owl is watching the gardn.",
+        corrected: "Look, an owl is watching the garden.",
+        hunks: [[5, "", " an "], [25, "gardn", "garden"]] as const,
+        highlighted: ["an", "garden"],
+      },
+      {
+        original: "We goed  buyed food near the libary.",
+        corrected: "We went  bought food near the library.",
+        hunks: [[3, "goed", "went"], [9, "buyed", "bought"], [29, "libary", "library"]] as const,
+        highlighted: ["went  bought", "library"],
+      },
+      {
+        original: "This is vary interesting",
+        corrected: "This is very interesting.",
+        hunks: [[8, "vary", "very"], [24, "", "."]] as const,
+        highlighted: ["very", "."],
+      },
+    ])("flashes only the separate changed phrases in $corrected", async ({ original, corrected, hunks, highlighted }) => {
+      const prefix = "First. ";
+      const h = harness({
+        geometryRects: true,
+        handler: (message) => message.type === "analyze" ? {
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "hash", contextToken: "token",
+          suggestions: message.text === original ? hunks.map(([start, text, replacement]) => ({
+            id: `fix-${start}`, category: "error", start, end: start + text.length,
+            original: text, replacement, reason: "Grammar.", meaningChange: false,
+          })) : [],
+        } : undefined,
+      });
+      const flashes: Message[][] = [];
+      h.context.glossUi.flashRanges = (rects: Message[]) => { flashes.push(rects); };
+      const input = h.field("");
+      await h.flush();
+      h.change(input, prefix + original);
+      await h.advance(800);
+      h.panel.openRail();
+      h.panel.tab("ai");
+      await h.flush();
+      await h.advance(16);
+      const group = (h.panel.model?.compactItems as Message[]).find((item) => item.group);
+      expect(group?.suggestion.replacement).toBe(corrected);
+
+      if (surface === "panel") {
+        h.panel.handlers.onApply(group?.id);
+      } else {
+        h.panel.close();
+        let apply: (() => void) | undefined;
+        h.context.glossUi.showCard = (_anchor: unknown, suggestion: Message, handlers: Message) => {
+          if (suggestion.sentenceGroup) apply = handlers.apply;
+        };
+        const [start] = hunks.find(([, text]) => text)!;
+        h.fire("pointermove", input, { clientX: (prefix.length + start) * 8 + 4, clientY: 50 });
+        await h.advance(16);
+        expect(apply).toBeTypeOf("function");
+        apply?.();
+      }
+      await h.flush();
+      expect(input.value).toBe(prefix + corrected);
+      expect(flashes.map((rects) => rects.map((r) => input.value.slice(r.left / 8, r.right / 8)))).toEqual([highlighted]);
+    });
+
+    it.each([
+      { original: "Hello  world.", corrected: "Hello world.", before: "Hello", after: "world." },
+      { original: "We are done.  ", corrected: "We are done. ", before: "We are done.", after: "" },
+    ])("shows and applies a single extra space in $original", async ({ original, corrected, before, after }) => {
+      const start = original.indexOf("  ");
+      const h = harness({
+        identity: null,
+        geometryRects: true,
+        localSuggestions: (value) => value === original ? [{
+          id: "extra-space", category: "error", start, end: start + 2,
+          original: "  ", replacement: " ", reason: "Remove the extra space.", meaningChange: false,
+        }] : [],
+      });
+      const input = h.field(original);
+      await h.advance(300);
+      if (surface === "panel") {
+        h.panel.openRail();
+        await h.advance(16);
+        const item = (h.panel.model?.compactItems as Message[]).find((row) => row.id === "extra-space");
+        expect.soft(item?.suggestion).toMatchObject({ contextBefore: before, contextAfter: after });
+        h.panel.handlers.onApply("extra-space");
+      } else {
+        let card: Message | undefined;
+        let apply: (() => void) | undefined;
+        h.context.glossUi.showCard = (_anchor: unknown, suggestion: Message, handlers: Message) => {
+          card = suggestion;
+          apply = handlers.apply;
+        };
+        h.fire("pointermove", input, { clientX: start * 8 + 4, clientY: 50 });
+        await h.advance(16);
+        expect.soft(card).toMatchObject({ contextBefore: before, contextAfter: after });
+        expect(apply).toBeTypeOf("function");
+        apply?.();
+      }
+      await h.flush();
+      expect(input.value).toBe(corrected);
     });
   });
 

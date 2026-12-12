@@ -153,6 +153,13 @@ pub fn dismiss_dictation_island(app: AppHandle, recording_id: u64) -> bool {
     crate::dictation::dismiss_island(&app, recording_id)
 }
 
+/// "Try again" on the pill: close it and start a new take.
+#[tauri::command]
+pub fn retry_dictation(app: AppHandle, recording_id: u64) {
+    crate::dictation::dismiss_island(&app, recording_id);
+    crate::dictation::toggle(&app);
+}
+
 fn save_shortcut_settings(app: &AppHandle, state: &AppState, next: Settings) -> CommandResult<()> {
     if !settings::valid_dictation_max_duration(next.dictation_max_duration_minutes) {
         return Err("Choose a dictation limit of 5, 15, or 30 minutes.".into());
@@ -292,6 +299,12 @@ pub fn card_dismiss(token: u64) {
 #[tauri::command]
 pub fn card_undo() {
     crate::auto_check::runtime::card_undo();
+}
+
+/// "Try again" on a status line: forget the lasting problem, check again.
+#[tauri::command]
+pub fn status_retry() {
+    crate::auto_check::runtime::retry_after_problem();
 }
 
 /// The learner asked for the full suggestion list behind the card.

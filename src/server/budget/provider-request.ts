@@ -238,7 +238,7 @@ export async function sendProviderRequest(
       }
       throw new ModelUnavailableError(context.deps.providerCall.provider, unavailable, status, latencyMs);
     }
-    throw new ModelHttpError(status, latencyMs);
+    throw new ModelHttpError(status, latencyMs, context.deps.providerCall.provider);
   }
   return { bodyText, latencyMs };
 }

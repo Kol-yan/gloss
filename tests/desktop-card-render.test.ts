@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { renderMacCard, type CardViewModel } from "../desktop/src/card-view";
-import { renderProviderPauseNotice } from "../src/shared/suggestions/ui/card";
+import { appendWindowStatus } from "../desktop/src/status-view";
 import { El, installCardDom, toHtml } from "./desktop-card-dom-shim";
 
 // The `card-view` payloads must be Rust-generated: the runtime helper writes
@@ -32,28 +32,43 @@ function draw(view: CardViewModel): { host: El; sent: Array<{ command: string; a
   return { host, sent };
 }
 
+function sampleCard(): CardViewModel {
+  return {
+    token: 1,
+    suggestion: {
+      id: "s1", token: 1, original: "go", replacement: "went", category: "grammar",
+      reason: "Fix the verb", start: 4, end: 6, source: "local",
+    } as unknown as CardViewModel["suggestion"],
+  };
+}
+
 const hasFixtures = fixtureDir() !== null;
 if (!hasFixtures) {
   console.log("skipping Rust-fixture card render tests: GLOSS_CARD_FIXTURE_DIR is not set");
 }
 
 describe("the Mac card renders the exact Rust card-view JSON", () => {
-  it("shows a Set a fallback link on the provider pause notice", () => {
-    let opened = "";
-    const notice = renderProviderPauseNotice(Date.now() + 60_000, (page) => { opened = page; }, undefined, false);
-    expect(notice).not.toBeNull();
-    const link = (notice as unknown as El).queryAll(".sl-pause-link")[0];
-    expect(link?.textContent).toBe("Set a fallback");
-    link?.listeners.get("click")?.();
-    expect(opened).toBe("models-writing-fallback");
+  it("keeps the AI pause out of the small card and offers Set a fallback in the window", () => {
+    const view = { ...sampleCard(), providerPauseUntil: Date.now() + 60_000, providerPauseFallbackConfigured: false } as CardViewModel;
+    const card = draw(view);
+    expect(card.host.queryAll(".st-line").length).toBe(0);
+    const window = new El("div");
+    const sent: string[] = [];
+    appendWindowStatus(window as unknown as Element, view, true, (command, args) => { sent.push(`${command}:${String(args?.page)}`); });
+    const action = window.queryAll(".st-action")[0];
+    expect(action?.textContent).toBe("Set a fallback");
+    action?.listeners.get("click")?.();
+    expect(sent).toEqual(["open_settings_page:models-writing-fallback"]);
   });
 
-  it("keeps the pause notice but hides fallback setup when a fallback is configured", () => {
-    const withFallback = renderProviderPauseNotice(Date.now() + 60_000, () => undefined, undefined, true);
-    expect(withFallback).not.toBeNull();
-    expect((withFallback as unknown as El).queryAll(".sl-pause-link").length).toBe(0);
-    expect(renderProviderPauseNotice(Date.now() - 1, () => undefined, undefined, false)).toBeNull();
-    expect(renderProviderPauseNotice(undefined, () => undefined, undefined, false)).toBeNull();
+  it("shows a lasting problem at the bottom of the card, never before the suggestion", () => {
+    const view = { ...sampleCard(), problem: { kind: "key_rejected", provider: "Groq" } } as CardViewModel;
+    const { host, sent } = draw(view);
+    const line = host.queryAll(".st-line")[0];
+    expect(line?.textContent).toContain("Groq key not working");
+    expect(host.children.at(-1)).toBe(line);
+    host.queryAll(".st-action")[0]?.listeners.get("click")?.();
+    expect(sent.at(-1)).toEqual({ command: "open_settings_page", args: { page: "providers" } });
   });
 
   it.skipIf(!hasFixtures)("lists the fixture files the runtime export provides", () => {

@@ -35,9 +35,8 @@ describe("desktop native readiness regressions", () => {
   it("offers Microphone settings from microphone errors in the dictation island", () => {
     const html = source("desktop/dictation.html");
     const island = source("desktop/src/island.ts");
-    expect(html).toMatch(/id="island-settings"[^>]*hidden/);
-    expect(island).toMatch(/settings\.hidden\s*=\s*!\(presentation\.page \|\| presentation\.microphone\)/);
-    expect(island).toContain('settings.dataset.microphone = String(presentation.microphone)');
+    expect(html).toMatch(/id="island-status-action"[^>]*hidden/);
+    expect(island).toContain('statusActionKind === "microphone"');
     expect(island).toMatch(/open_microphone_settings/);
   });
 

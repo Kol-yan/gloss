@@ -27,6 +27,9 @@ export class ModelHttpError extends Error {
   constructor(
     readonly status: number,
     readonly latencyMs: number,
+    // The provider id when the transport knows it; used only to name the
+    // provider in the "key not working" line, never shown raw.
+    readonly providerId?: string,
   ) {
     super(`Model provider answered HTTP ${status}`);
     this.name = "ModelHttpError";

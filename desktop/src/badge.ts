@@ -12,6 +12,7 @@ const badge = byId<HTMLButtonElement>("badge");
 let unavailable = false;
 let fixes = 0;
 let checking = false;
+let problem = false;
 
 // The system tooltip does not show while another app is frontmost, so the
 // gray badge draws its own "No text available" hover label inside the panel.
@@ -148,7 +149,7 @@ badge.addEventListener("pointercancel", () => drag.cancel());
 function render(count?: number) {
   unavailable = false;
   if (count !== undefined) fixes = count;
-  renderMacBadge(badge, { fixes, checking }, tip);
+  renderMacBadge(badge, { fixes, checking, problem }, tip);
 }
 
 // The app gives no text to read: a gray badge whose only text is the label
@@ -171,6 +172,11 @@ void listen<number>("badge", (count) => render(count));
 // Rust says whether a model check is still on its way: the ring shows it.
 void listen<boolean>("badge-checking", (value) => {
   checking = value === true;
+  if (!unavailable) render();
+});
+// A pause or a lasting problem: the dot stays on the ring until it is gone.
+void listen<boolean>("badge-problem", (value) => {
+  problem = value === true;
   if (!unavailable) render();
 });
 void listen<null>("badge-unavailable", renderUnavailable);

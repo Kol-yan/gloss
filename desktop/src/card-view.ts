@@ -2,18 +2,13 @@
 // (card.ts) owns the Tauri events and window fitting; this file only maps the
 // Rust view model to the card and its buttons, so tests can run it on the
 // exact JSON Rust sends.
-import { renderProviderPauseNotice } from "../../src/shared/suggestions/ui/card";
 import { renderSuggestionCard, type SuggestionView } from "../../src/shared/suggestions/ui/suggestion-card";
+import { appendWindowStatus, type ProblemView } from "./status-view";
 import { macKind, mayAccept, type MacEntry } from "./window-model";
 
-export type CardViewModel = {
+export type CardViewModel = ProblemView & {
   suggestion: SuggestionView & Partial<MacEntry>;
   token: number;
-  /** While the AI provider pauses checks: when they resume (ms since epoch). */
-  providerPauseUntil?: number | null;
-  /** Whether the server has a task fallback configured for this pause. */
-  providerPauseFallbackConfigured?: boolean | null;
-  providerPauseTask?: unknown;
 };
 
 export type Send = (command: string, args?: Record<string, unknown>) => unknown;
@@ -34,8 +29,7 @@ export function renderMacCard(host: Element, view: CardViewModel, send: Send): v
       void send("card_see_more", { token: view.token });
     },
   });
-  const notice = renderProviderPauseNotice(view.providerPauseUntil, (page) => {
-    void send("open_settings_page", { page });
-  }, view.providerPauseTask, view.providerPauseFallbackConfigured);
-  if (notice) host.prepend(notice);
+  // The pause is not written inside the small card: the dot on the badge
+  // says it. Only a lasting problem shows, as the line at the bottom.
+  appendWindowStatus(host, view, false, send);
 }

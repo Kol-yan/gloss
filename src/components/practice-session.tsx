@@ -7,6 +7,7 @@ import { DemoSpentNotice, GuestSessionRecovery } from "@/components/invite-requi
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { WordReason } from "@/components/word-reason";
 import { PracticeSummary } from "@/components/practice-summary";
+import { StatusLine } from "@/components/status-line";
 import { Button } from "@/components/ui/button";
 import {
   getMe,
@@ -1287,6 +1288,11 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
     });
   };
 
+  // "Try again" sends the answer again while its text or choice is still there;
+  // otherwise it goes back to the question.
+  const canTryAnswerAgain = Boolean(exercise)
+    && (exercise?.answerMode !== "choice" ? typedAnswer.trim().length > 0 : selected !== null)
+    && !busy && !sessionLost;
   const retry = () => {
     if (screen.name !== "error") return;
     if (screen.retry === "prepare") void startSession();
@@ -1631,7 +1637,9 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         {screen.name === "answer" && answer ? (
           <div className={styles.answerScreen}>
             <div className={styles.answerBody}>
-              <p className={styles.resultLabel} role="status">{answer.aiVerdict === "unavailable" ? "Not checked" : answer.correct ? "Correct" : "Review"}</p>
+              {answer.aiVerdict === "unavailable" ? null : (
+                <p className={styles.resultLabel} role="status">{answer.correct ? "Correct" : "Review"}</p>
+              )}
               <div className={styles.wordRow}>
                 <h1 className={styles.word}>{answer.word}</h1>
                 <WordReason reason={answer.reason} className={styles.wordReason} />
@@ -1640,8 +1648,14 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                   <span className={styles.wordStatus}>{wordStatusLabel(answer.wordStatus)}</span>
                 ) : null}
               </div>
-              {isOutputAnswerTask(answer.taskType) && answer.aiVerdict === "unavailable" ? (
-                <p className={styles.fallbackNote}>AI checking wasn&apos;t available, so this answer wasn&apos;t graded.</p>
+              {answer.aiVerdict === "unavailable" ? (
+                <StatusLine
+                  problem={{ kind: "not_checked" }}
+                  onAction={() => {
+                    if (canTryAnswerAgain) void submitAnswer();
+                    else if (exercise) setScreen({ name: "exercise" });
+                  }}
+                />
               ) : null}
               <PracticeAnswerDetails answer={answer} />
               <p className={styles.returns}>

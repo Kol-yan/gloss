@@ -348,6 +348,8 @@
       analysisErrors: new Map(),
       providerPause: null,
       aiSetupFailure: null,
+      aiSetupProvider: null,
+      problemDot: false,
       analysisQueueGeneration: 0,
       analysisQueueRunning: false,
       analysisQueueRequested: false,
@@ -486,6 +488,7 @@
         }
         if (!answer?.ok) {
           state.aiSetupFailure = setupFailureMessage(answer?.error) ? answer.error : null;
+          state.aiSetupProvider = typeof answer?.provider === "string" ? answer.provider : null;
           state.providerPause = providerPauseFromAnswer(answer);
           return { ok: false, reason: reasonOf(answer?.error) };
         }
@@ -512,6 +515,15 @@
     if (error === "busy" || error === "rate_limited") return "busy";
     if (error === "stale" || error === "signed_out" || error === "settings" || error === "identity") return "cancelled";
     return "failed";
+  }
+
+  // The dot on the toolbar icon follows the problem: told to the background
+  // page only when it changes.
+  let reportedDot = false;
+  function reportProblemDot(on) {
+    if (on === reportedDot) return;
+    reportedDot = on;
+    try { Promise.resolve(sender({ type: "problem-dot", on })).catch(() => undefined); } catch { /* the page is going away */ }
   }
 
   function setupFailureMessage(error) {
@@ -1185,6 +1197,7 @@
       || !answer.contextToken || typeof answer.textHash !== "string" || !Array.isArray(answer.suggestions)) {
       state.analysisStatus.set(key, "failed");
       state.analysisErrors.set(key, setupFailureMessage(answer?.error) ? answer.error : null);
+      if (typeof answer?.provider === "string") state.aiSetupProvider = answer.provider;
       state.providerPause = providerPauseFromAnswer(answer);
       requestRender();
       return false;
@@ -1443,65 +1456,64 @@
     if (!dismissedSuggestions.length && !state.dismissedSuggestions.size) state.showDismissed = false;
     const failedFlag = tab === "ai" ? flags.find((flag) => flag.failed) : null;
     const setup = identityFresh && tab === "ai" && state.personalStatus === "ready" && state.aiSetup === "needed" ? SETUP_PROMPT : null;
+    // Progress is plain text; every problem is one shared status line: a dot,
+    // at most five words, one action and a "?" with the reason.
     let status = "";
-    let statusAction = "";
+    let statusLine = null;
     let statusActionTarget = "";
     let retryFlag = null;
+    let retryIdentity = false;
+    const problemLine = (problem, action = null, target = "") => {
+      const line = G.statusLineFor?.(problem) ?? null;
+      if (!line) return;
+      statusLine = action ? { ...line, action } : line;
+      statusActionTarget = target;
+    };
+    const offline = () => {
+      problemLine({ kind: "offline", reason: "gloss could not reach its server. Check its address in extension settings." });
+      retryIdentity = true;
+    };
+    const setupProblem = (code) => {
+      if (code === "provider_key_rejected") problemLine({ kind: "key_rejected", provider: state.aiSetupProvider }, null, "settings");
+      else if (code === "provider_key_missing") problemLine({ kind: "key_missing" }, null, "settings");
+      else if (code === "model_not_selected") problemLine({ kind: "no_model" }, null, "settings");
+    };
     if (tab === "checks" && state.localStatus === "pending") status = "Checking this field on your device…";
-    else if (tab === "checks" && state.localStatus === "unavailable") status = "Device-local checks are unavailable right now.";
-    else if (!identityFresh && state.personalStatus === "unavailable") {
-      status = "Check the gloss server address and connection in extension settings.";
-      statusAction = "Open extension settings";
-      statusActionTarget = "options";
-    } else if (!identityFresh) status = "Checking your account…";
-    else if (tab !== "checks" && state.personalStatus === "signed_out") {
-      status = "Open gloss in this browser to sign in and use AI checks.";
-      statusAction = "Open gloss";
-      statusActionTarget = "sign-in";
-    } else if (tab !== "checks" && state.personalStatus === "unavailable") {
-      status = "Check the gloss server address and connection in extension settings.";
-      statusAction = "Open extension settings";
-      statusActionTarget = "options";
-    } else if (tab === "ai" && state.detector.getStatus() === "scanning") status = "Checking changed sentences…";
+    else if (tab === "checks" && state.localStatus === "unavailable") problemLine({ kind: "device_unavailable" });
+    else if (!identityFresh && state.personalStatus === "unavailable") offline();
+    else if (!identityFresh) status = "Checking your account…";
+    else if (tab !== "checks" && state.personalStatus === "signed_out") problemLine({ kind: "signed_out" }, null, "sign-in");
+    else if (tab !== "checks" && state.personalStatus === "unavailable") offline();
+    else if (tab === "ai" && state.detector.getStatus() === "scanning") status = "Checking changed sentences…";
     else if (tab === "ai" && state.detector.getStatus() === "quota") {
-      status = "Today's AI checks are used up; open gloss to review your account.";
-      statusAction = "Open gloss";
-      statusActionTarget = "app";
+      problemLine({ kind: "quota" }, { id: "open-gloss", label: "Open gloss" }, "app");
     } else if (tab === "ai" && state.aiSetupFailure) {
-      status = setupFailureMessage(state.aiSetupFailure) ?? "";
-    } else if (tab === "ai" && state.detector.getStatus() === "unavailable") {
-      status = "Your gloss server could not run AI checks; check its address in extension settings.";
-      statusAction = "Open extension settings";
-      statusActionTarget = "options";
-    } else if (tab === "ai" && state.providerPause && state.providerPause.retryAt > Date.now()) {
-      status = G.providerPauseNoticeMessage?.(state.providerPause.retryAt, Date.now(), state.providerPause.fallbackConfigured) ?? "";
-      if (!state.providerPause.fallbackConfigured) {
-        statusAction = "Set a fallback";
-        statusActionTarget = "fallback";
-      }
+      setupProblem(state.aiSetupFailure);
+    } else if (tab === "ai" && state.detector.getStatus() === "unavailable") offline();
+    else if (tab === "ai" && state.providerPause && state.providerPause.retryAt > Date.now()) {
+      problemLine({
+        kind: "paused",
+        retryAtMs: state.providerPause.retryAt,
+        fallbackConfigured: state.providerPause.fallbackConfigured,
+        task: state.providerPause.task,
+      }, null, "fallback");
     } else if (tab === "ai" && failedFlag) {
-      const setupFailure = setupFailureMessage(state.analysisErrors.get(analysisKey(failedFlag)));
-      if (setupFailure) status = setupFailure;
+      const setupFailure = state.analysisErrors.get(analysisKey(failedFlag));
+      if (setupFailureMessage(setupFailure)) setupProblem(setupFailure);
       else {
-        status = "This AI check could not finish; try again or review your gloss server settings.";
-        statusAction = "Try AI check again";
+        problemLine({ kind: "check_failed" });
         retryFlag = failedFlag;
       }
     } else if (tab === "learning" && state.learningStatus === "pending") {
       status = "Looking for matches in changed sentences…";
     } else if (tab === "learning" && state.learningStatus === "quota") {
-      status = "Today's AI checks are used up; open gloss to review your account.";
-      statusAction = "Open gloss";
-      statusActionTarget = "app";
-    } else if (tab === "learning" && state.learningStatus === "failed") {
-      status = "Your gloss server could not load Learning suggestions; check its address in extension settings.";
-      statusAction = "Open extension settings";
-      statusActionTarget = "options";
-    } else if (tab === "learning" && state.learningStatus === "unavailable") {
-      status = "Check the gloss server address and connection in extension settings.";
-      statusAction = "Open extension settings";
-      statusActionTarget = "options";
-    }
+      problemLine({ kind: "quota" }, { id: "open-gloss", label: "Open gloss" }, "app");
+    } else if (tab === "learning" && (state.learningStatus === "failed" || state.learningStatus === "unavailable")) offline();
+    // The pause shows as the dot on the toolbar icon, never as a line of
+    // its own while there is no AI tab to put it on.
+    state.problemDot = Boolean(statusLine && statusLine.severity !== "good")
+      || Boolean(state.providerPause && state.providerPause.retryAt > Date.now());
+    reportProblemDot(state.problemDot);
     const empty = tab === "checks"
       ? "No local suggestions on this field."
       : tab === "ai"
@@ -1517,7 +1529,7 @@
       .sort((left, right) => left.start - right.start || left.end - right.end);
     const lastAction = !identityFresh ? null : state.fixAllUndo ? { kind: "fixed", count: state.fixAllUndo.count }
       : state.dismissUndo ? { kind: "dismissed", count: state.dismissUndo.count } : null;
-    const checksNotice = state.localStatus === "unavailable" ? "Device-local checks are unavailable right now." : "";
+    const checksNotice = "";
     panel.render({
       tab,
       counts,
@@ -1537,15 +1549,17 @@
       todayWords: identityFresh ? todayFor(identity)?.words ?? [] : [],
       todayStatus: identityFresh && todayFor(identity) ? "ready" : "unavailable",
       status,
-      statusAction,
+      statusLine,
+      problem: state.problemDot === true,
       setup,
-      empty: !identityFresh || statusAction || suggestions.length || dismissedSuggestions.length || (tab === "ai" && flags.length) ? "" : empty,
+      empty: !identityFresh || statusLine || suggestions.length || dismissedSuggestions.length || (tab === "ai" && flags.length) ? "" : empty,
       canUndo: identityFresh && G.canUndo?.(state.doc) === true,
       undoFixAll: identityFresh && state.fixAllUndo ? { count: state.fixAllUndo.count } : null,
       applying: Boolean(state.applying || state.fixingAll),
     }, {
       onStatusAction: () => {
         if (retryFlag) void analyze(state, retryFlag, { retry: true });
+        else if (retryIdentity) void refreshIdentity(state);
         else if (statusActionTarget) void sender({ type: "open", target: statusActionTarget });
       },
       onSetup: () => void sender({ type: "open", target: "settings" }),
@@ -1789,35 +1803,28 @@
     return true;
   }
 
-  // Where the new words of a fix stand in the text after it, for the short
-  // green flash: the inserted parts of a sentence fix, or the changed span.
+  // A sentence preview's retained and inserted parts reconstruct the written
+  // sentence. Advance over both, but only flash the visible inserted text.
   function fixedRanges(before, after, grouped) {
-    if (grouped?.sentenceGroup && Array.isArray(grouped.sentenceParts) && Number.isInteger(grouped.sentenceStart)) {
-      const corrected = String(grouped.replacement ?? "");
+    if (grouped) {
+      const parts = grouped.sentenceParts;
       const start = grouped.sentenceStart;
-      if (after.slice(start, start + corrected.length) === corrected) {
-        const ranges = [];
-        let offset = 0;
-        let valid = true;
-        for (const part of grouped.sentenceParts) {
-          if (part.kind === "removed") continue;
-          const text = String(part.text ?? "");
-          const length = text.length;
-          // The shared diff inserts a same-space between changed words for
-          // display. Count a same part only when it exists in the corrected
-          // sentence, so display-only separators cannot shift applied ranges.
-          if (part.kind === "same" && corrected.slice(offset, offset + length) !== text) continue;
-          if (part.kind === "inserted") {
-            if (corrected.slice(offset, offset + length) !== text) {
-              valid = false;
-              break;
-            }
-            if (text.trim()) ranges.push({ start: start + offset, end: start + offset + length });
-          }
-          offset += length;
+      if (!Array.isArray(parts)) return [];
+      const ranges = [];
+      let offset = start;
+      for (const { kind, text } of parts) {
+        if (kind === "removed") continue;
+        const end = offset + text.length;
+        if (after.slice(offset, end) !== text) return [];
+        if (kind === "inserted" && text.trim()) {
+          ranges.push({
+            start: end - text.trimStart().length,
+            end: offset + text.trimEnd().length,
+          });
         }
-        if (valid && offset === corrected.length && ranges.length) return ranges;
+        offset = end;
       }
+      return offset === start + grouped.replacement.length ? ranges : [];
     }
     const change = diff(before, after);
     return change && change.newEnd > change.start ? [{ start: change.start, end: change.newEnd }] : [];
@@ -1923,15 +1930,25 @@
     return aiFixChecking(state, view) ? { ...view, checking: true } : view;
   }
 
-  // An AI wording suggestion is shown inside its sentence, like a sentence
-  // fix: the words around it stay plain. Only the view gets the context;
-  // Accept still writes the suggestion's own span.
+  // Wording, spacing and punctuation suggestions show the sentence around their edit.
+  // Accept still writes only the suggestion's own span.
   function withSentenceContext(state, suggestion) {
-    if (!suggestion || suggestion.sentenceGroup || G.suggestionKind?.(suggestion) !== "ai"
-      || typeof G.splitSentences !== "function") return suggestion;
-    const sentence = G.splitSentences(state.text)
-      .find((item) => item.start <= suggestion.start && suggestion.end <= item.end);
-    if (!sentence || state.text.slice(suggestion.start, suggestion.end) !== suggestion.original) return suggestion;
+    if (!suggestion || suggestion.sentenceGroup || suggestion.origin === "learning"
+      || typeof G.splitSentences !== "function"
+      || state.text.slice(suggestion.start, suggestion.end) !== suggestion.original) return suggestion;
+    const hasReplacement = typeof suggestion.replacement === "string";
+    const spacing = hasReplacement && G.whitespaceActionLabel?.(suggestion.original, suggestion.replacement);
+    const punctuation = hasReplacement && suggestion.original !== suggestion.replacement
+      && G.sameWordsIgnoringPunctuation?.(suggestion.original, suggestion.replacement);
+    if (!spacing && !punctuation && G.suggestionKind?.(suggestion) !== "ai") return suggestion;
+    const sentences = G.splitSentences(state.text);
+    let sentence = sentences.find((item) => item.start <= suggestion.start && suggestion.end <= item.end);
+    if (!sentence && spacing) {
+      // Sentence ranges omit the trailing spaces a local check can fix.
+      sentence = sentences.findLast((item) => item.end <= suggestion.start
+        && !state.text.slice(item.end, suggestion.start).trim());
+    }
+    if (!sentence) return suggestion;
     return {
       ...suggestion,
       contextBefore: state.text.slice(sentence.start, suggestion.start),

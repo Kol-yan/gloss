@@ -61,6 +61,12 @@ function providerPauseFromResponse(body) {
   };
 }
 
+// The provider's display name, sent only with a rejected key.
+function providerNameFromResponse(body) {
+  const name = body?.error?.provider;
+  return typeof name === "string" && name.length > 0 && name.length <= 40 ? name : null;
+}
+
 const isText = (value) => typeof value === "string";
 const isIndex = (value) => Number.isInteger(value) && value >= 0;
 const normalizeText = (text) => text.normalize("NFC").replace(/\r\n?/g, "\n");
@@ -208,7 +214,8 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
     if (!response.ok) {
       const error = errorFromResponse(response.status, json);
       const providerPause = error === "rate_limited" ? providerPauseFromResponse(json) : null;
-      return { ok: false, error, ...(providerPause ?? {}) };
+      const provider = error === "provider_key_rejected" ? providerNameFromResponse(json) : null;
+      return { ok: false, error, ...(providerPause ?? {}), ...(provider ? { provider } : {}) };
     }
     if (json === null || typeof json !== "object") return { ok: false, error: "unavailable" };
     return { ok: true, data: json, origin: target.origin };
