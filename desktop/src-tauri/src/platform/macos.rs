@@ -110,6 +110,35 @@ pub(super) fn is_foreign_pid(pid: i32) -> bool {
     pid != std::process::id() as i32
 }
 
+/// Whether the extension owns the browser with this pid right now: a fast
+/// local-registry read, never Accessibility. Unknown or absent pids are
+/// never owned.
+fn extension_owns_pid(pid: Option<i32>) -> bool {
+    pid.is_some_and(crate::browser_ownership::owns_process)
+}
+
+fn browser_blocks_writing(app: &NSRunningApplication) -> Option<&'static str> {
+    let pid = app.processIdentifier();
+    if crate::browser_ownership::owns_process(pid) {
+        return Some("extension-owned");
+    }
+    let name = app.localizedName()?.to_string();
+    crate::browser_ownership::awaiting_startup_report(pid, &name).then_some("browser-starting")
+}
+
+/// The source pid recorded with a retained field, so the retained-target
+/// guard denies a stale source owned by the extension even after focus
+/// moved elsewhere. The pid lives on the existing registry entry, next to
+/// the native handle; dropping the last lease releases both together.
+fn field_pid_for(token: u64) -> Option<i32> {
+    ELEMENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .elements
+        .get(&token)
+        .and_then(|registered| registered.pid)
+}
+
 /// The frontmost process as AppKit sees it, without Accessibility. `None`
 /// when no app can be confirmed, which also fails closed.
 fn frontmost_process_identity() -> Option<ProcessIdentity> {
@@ -410,14 +439,14 @@ static SCAN_MEMO_LEASE: std::sync::Mutex<Option<std::sync::Arc<FieldLease>>> = s
 /// may be read. A positive password verdict always denies; an unfinished
 /// scan denies only an element that has not scanned clear before. Metadata
 /// only; the root is identified by element equality, never by content.
-unsafe fn focus_root_denial(root: &CFRetained<AXUIElement>) -> Option<&'static str> {
+unsafe fn focus_root_denial(root: &CFRetained<AXUIElement>, pid: Option<i32>) -> Option<&'static str> {
     // SAFETY: the classifier reads role, subrole and children only.
     let outcome = match unsafe { classify_element(root.clone()) } {
         FocusVerdict::Clear => ScanOutcome::Clear,
         FocusVerdict::Secure(reason) => ScanOutcome::Secure(reason),
         FocusVerdict::Unverified => ScanOutcome::Unfinished,
     };
-    let lease = (!matches!(outcome, ScanOutcome::Secure(_))).then(|| register(root.clone()));
+    let lease = (!matches!(outcome, ScanOutcome::Secure(_))).then(|| register(root.clone(), pid));
     let token = lease.as_ref().map_or(0, |lease| lease.token);
     let verdict = {
         let mut memo = SCAN_MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -436,16 +465,17 @@ unsafe fn focus_denial_after_precheck() -> Option<&'static str> {
     // children are requested, never a value.
     unsafe {
         let focused = foreign_frontmost_application().and_then(|frontmost| {
-            let application = AXUIElement::new_application(frontmost.processIdentifier());
+            let pid = frontmost.processIdentifier();
+            let application = AXUIElement::new_application(pid);
             let _ = application.set_messaging_timeout(0.4);
-            ax_focus_root(&application)
+            ax_focus_root(&application).map(|root| (root, pid))
         });
-        let Some(focused) = focused else {
+        let Some((focused, pid)) = focused else {
             SCAN_MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).forget();
             *SCAN_MEMO_LEASE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             return None;
         };
-        focus_root_denial(&focused)
+        focus_root_denial(&focused, Some(pid))
     }
 }
 
@@ -664,6 +694,11 @@ unsafe fn writing_fallback(element: CFRetained<AXUIElement>) -> Option<CFRetaine
 /// element's own ownership marker. A stale target is denied when the target
 /// itself is marked, even if whatever currently has focus would allow.
 pub(super) fn writing_target_allowed_now(field: &TextField) -> bool {
+    // A stale retained source stays denied when its own browser is owned,
+    // even if whatever currently has focus would allow.
+    if extension_owns_pid(field_pid_for(field.token)) {
+        return false;
+    }
     if privacy_denial().is_some() {
         return false;
     }
@@ -682,6 +717,13 @@ pub(super) fn writing_target_allowed_now(field: &TextField) -> bool {
 /// a secure field always wins over a marker. No value, selection or text is
 /// requested at any step.
 pub(super) fn writing_access_allowed_now() -> bool {
+    // The pid guard runs before any Accessibility: while the extension owns
+    // the frontmost browser, the Mac app stays out of that browser. Site
+    // off and pause do not clear ownership, so they stay denied here too.
+    if let Some(reason) = foreign_frontmost_application().as_deref().and_then(browser_blocks_writing) {
+        note_denial(Some(reason));
+        return false;
+    }
     let reason = std::cell::Cell::new(None::<&'static str>);
     let allowed = writing_guard::writing_allowed(
         || {
@@ -837,6 +879,10 @@ impl Platform for MacPlatform {
     }
 
     fn selected_text(&self) -> Option<String> {
+        let frontmost = foreign_frontmost_application()?;
+        if browser_blocks_writing(&frontmost).is_some() {
+            return None;
+        }
         // The lock screen, the system password prompts and any secure focus
         // are never read.
         if !text_access_allowed_now() {
@@ -851,8 +897,13 @@ impl Platform for MacPlatform {
             let system = AXUIElement::new_system_wide();
             // An app that hangs must not hang the shortcut.
             let _ = system.set_messaging_timeout(0.4);
-            let frontmost = foreign_frontmost_application()?;
-            let application = AXUIElement::new_application(frontmost.processIdentifier());
+            let pid = frontmost.processIdentifier();
+            // Writing-only read: an extension-owned browser is never
+            // observed here. Dictation pastes without reading selections.
+            if crate::browser_ownership::owns_process(pid) {
+                return None;
+            }
+            let application = AXUIElement::new_application(pid);
             let focused = ["AXFocusedUIElement", "AXFocusedWindow"]
                 .iter()
                 .find_map(|name| copy_attribute(&application, name))
@@ -871,6 +922,21 @@ impl Platform for MacPlatform {
         }
         // SAFETY: the AX helpers check every status.
         unsafe { read_focused_field() }
+    }
+
+    fn focused_writing_field(&self) -> Option<TextField> {
+        // SAFETY: the AX helpers check every status.
+        unsafe { read_focused_writing_field() }
+    }
+
+    fn writing_app_owned(&self, app: FocusedApp) -> bool {
+        // Registry only, never Accessibility: safe from any thread, even
+        // while gloss's own window holds the key.
+        crate::browser_ownership::owns_process(app.pid)
+    }
+
+    fn writing_field_app_owned(&self, field: &TextField) -> bool {
+        extension_owns_pid(field_pid_for(field.token))
     }
 
     fn focused_field_is_secure(&self) -> bool {
@@ -897,12 +963,14 @@ impl Platform for MacPlatform {
     }
 
     fn read_text_field(&self, field: &TextField) -> Option<TextField> {
-        if !text_access_allowed_now() {
+        if extension_owns_pid(field_pid_for(field.token)) || !text_access_allowed_now() {
             return None;
         }
         let element = element_for(field.token)?;
         // SAFETY: the retained element belongs to this field, not current focus.
-        unsafe { read_field(element) }
+        // The recorded source pid travels with the new lease; unknown when
+        // the field predates the pid record.
+        unsafe { read_field(element, field_pid_for(field.token)) }
     }
 
     /// Range write for one accepted sentence fix (design 3.5): the card
@@ -910,28 +978,28 @@ impl Platform for MacPlatform {
     /// stays and undo reverts exactly this fix. Refuses sliced long-text
     /// reads, like the whole-field path.
     fn select_field_range(&self, field: &TextField, start: usize, length: usize) -> bool {
-        if field.slice.is_some() || !text_access_allowed_now() {
+        if field.slice.is_some() || extension_owns_pid(field_pid_for(field.token)) || !text_access_allowed_now() {
             return false;
         }
         select_range(field.token, start, length)
     }
 
     fn replace_field_selection(&self, field: &TextField, text: &str) -> bool {
-        if field.slice.is_some() || !text_access_allowed_now() {
+        if field.slice.is_some() || extension_owns_pid(field_pid_for(field.token)) || !text_access_allowed_now() {
             return false;
         }
         replace_selection(field.token, text)
     }
 
     fn reread_text_field(&self, field: &TextField) -> Option<(String, Option<(usize, usize)>)> {
-        if !text_access_allowed_now() {
+        if extension_owns_pid(field_pid_for(field.token)) || !text_access_allowed_now() {
             return None;
         }
         reread_field(field.token)
     }
 
     fn write_field_text(&self, field: &TextField, text: &str) -> bool {
-        if !field.editable || !text_access_allowed_now() {
+        if !field.editable || extension_owns_pid(field_pid_for(field.token)) || !text_access_allowed_now() {
             return false;
         }
         crate::writing::suppress_program_write(field.token);
@@ -966,6 +1034,12 @@ impl Platform for MacPlatform {
     fn send_edit_key(&self, key: EditKey) -> Result<(), PlatformError> {
         // The final keystroke never bypasses the gate: focus or the session
         // may have switched to a security surface after the earlier checks.
+        // Writing-only path (dictation pastes through `send_dictation_paste`
+        // with its own gate): an extension-owned browser denies first, from
+        // the local registry without Accessibility.
+        if foreign_frontmost_application().as_deref().and_then(browser_blocks_writing).is_some() {
+            return Err(PlatformError::Keystroke);
+        }
         if !text_access_allowed_now() {
             return Err(PlatformError::Keystroke);
         }
@@ -1044,6 +1118,9 @@ struct Registry {
 struct RegisteredElement {
     raw: *mut AXUIElement,
     lease: std::sync::Weak<FieldLease>,
+    /// The source app pid the field was read from, when known. A classifier
+    /// memo lease that never read a field carries `None`.
+    pid: Option<i32>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1125,9 +1202,9 @@ unsafe fn text_subtree(element: CFRetained<AXUIElement>) -> CFRetained<AXUIEleme
     }
 }
 
-fn register(element: CFRetained<AXUIElement>) -> std::sync::Arc<FieldLease> {
+fn register(element: CFRetained<AXUIElement>, pid: Option<i32>) -> std::sync::Arc<FieldLease> {
     let mut registry = ELEMENTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    for registered in registry.elements.values() {
+    for registered in registry.elements.values_mut() {
         // SAFETY: the locked registry owns a retained reference. AX equality
         // uses CFEqual, so separately returned proxies for one field match.
         // Upgrade only the matching lease and return it without dropping a
@@ -1135,6 +1212,12 @@ fn register(element: CFRetained<AXUIElement>) -> std::sync::Arc<FieldLease> {
         if unsafe { &*registered.raw } == element.as_ref()
             && let Some(lease) = registered.lease.upgrade()
         {
+            // The exact pid comes from the reader that just saw the source;
+            // a later read refreshes it, a memo-only lease never overwrites
+            // a known source.
+            if pid.is_some() {
+                registered.pid = pid;
+            }
             return lease;
         }
     }
@@ -1145,6 +1228,7 @@ fn register(element: CFRetained<AXUIElement>) -> std::sync::Arc<FieldLease> {
         RegisteredElement {
             raw: CFRetained::into_raw(element).as_ptr() as *mut AXUIElement,
             lease: std::sync::Arc::downgrade(&lease),
+            pid,
         },
     );
     lease
@@ -1177,26 +1261,58 @@ unsafe fn focused_element_is_secure() -> bool {
 }
 
 /// The text field at the frontmost app's focus, when it holds text.
+/// Shared by dictation and writing: no ownership check here, so dictation
+/// keeps its recorded point and spacing. Writing uses
+/// `read_focused_writing_field`, which denies owned browsers first.
 unsafe fn read_focused_field() -> Option<TextField> {
-    if !text_access_allowed_now() {
+    // SAFETY: every AX call below uses valid elements and attribute names and
+    // checks its status; the frontmost app answers for its own focus.
+    unsafe {
+        let frontmost = foreign_frontmost_application()?;
+        read_focused_field_from(frontmost.processIdentifier())
+    }
+}
+
+/// The drafting-only focus read: the same frontmost pid is guarded against
+/// the extension registry and then reused for the AX application proxy and
+/// the lease record, so the guard and the read can never see different
+/// sources. Dictation never calls this path.
+unsafe fn read_focused_writing_field() -> Option<TextField> {
+    // SAFETY: one AppKit query, no Accessibility; the AX reader below
+    // reuses the same pid.
+    unsafe {
+        let frontmost = foreign_frontmost_application()?;
+        let pid = frontmost.processIdentifier();
+        // The pid guard denies before any AX probe: an owned browser field
+        // is never read, measured or shown by the Mac app.
+        if browser_blocks_writing(&frontmost).is_some() {
+            return None;
+        }
+        read_focused_field_from(pid)
+    }
+}
+
+/// The shared focus read for one already-selected source pid: no ownership
+/// check, which the writing caller runs on the same pid beforehand.
+unsafe fn read_focused_field_from(pid: i32) -> Option<TextField> {
+    if !is_foreign_pid(pid) || !text_access_allowed_now() {
         return None;
     }
     // SAFETY: every AX call below uses valid elements and attribute names and
     // checks its status; the frontmost app answers for its own focus.
     unsafe {
-        let frontmost = foreign_frontmost_application()?;
-        let application = AXUIElement::new_application(frontmost.processIdentifier());
+        let application = AXUIElement::new_application(pid);
         let _ = application.set_messaging_timeout(0.4);
         let focused =
             ["AXFocusedUIElement", "AXFocusedWindow"].iter().find_map(|name| copy_attribute(&application, name))?;
         // Safari, Mail and other rich text views put the text on a child
         // element; the number is registered on the element that holds it.
         let element = text_subtree(focused.downcast::<AXUIElement>().ok()?);
-        read_field(element)
+        read_field(element, Some(pid))
     }
 }
 
-unsafe fn read_field(element: CFRetained<AXUIElement>) -> Option<TextField> {
+unsafe fn read_field(element: CFRetained<AXUIElement>, pid: Option<i32>) -> Option<TextField> {
     // A retained field of a previous app must not be read once a security
     // surface is frontmost, the session is locked or the focus is secure.
     if !text_access_allowed_now() {
@@ -1231,7 +1347,7 @@ unsafe fn read_field(element: CFRetained<AXUIElement>) -> Option<TextField> {
             .map(|((x, y), (width, height))| (x, y, width, height));
         let editable = is_true(&element, "AXEditable") || value_is_settable(&element);
         let dom_backed = dom_class_list(&element).is_some();
-        let lease = register(element);
+        let lease = register(element, pid);
         Some(TextField {
             value,
             selection,
@@ -1301,7 +1417,8 @@ unsafe fn write_field(field: &TextField, text: &str) -> bool {
     }
     let Some(element) = element_for(field.token) else { return false };
     // Refuse a stale replacement before selecting or modifying any text.
-    let current = unsafe { read_field(element.clone()) };
+    // The recorded source pid travels with the new lease.
+    let current = unsafe { read_field(element.clone(), field_pid_for(field.token)) };
     if current.as_ref().is_none_or(|current| current.value != field.value) {
         return false;
     }
@@ -1637,7 +1754,12 @@ pub(crate) mod text_geometry {
             let Some(frontmost) = foreign_frontmost_application() else {
                 return Focus::Nothing;
             };
-            let application = AXUIElement::new_application(frontmost.processIdentifier());
+            let pid = frontmost.processIdentifier();
+            // The pid guard denies before any AX probe or window lookup.
+            if super::browser_blocks_writing(&frontmost).is_some() {
+                return Focus::Nothing;
+            }
+            let application = AXUIElement::new_application(pid);
             let _ = application.set_messaging_timeout(MESSAGING_TIMEOUT);
             // Select once: the same saved root is classified and read. The
             // full metadata walk runs before any value probe, so a secure
@@ -1646,19 +1768,24 @@ pub(crate) mod text_geometry {
             let selected = ax_focus_root(&application);
             read_selected_focus(
                 selected,
-                |element| focus_root_denial(element).is_some(),
+                // The memo lease takes no pid here; the field read below
+                // records the exact pid `read_focus` already selected.
+                |element| focus_root_denial(element, None).is_some(),
                 |element| extension_owns_focus_element(element),
                 Focus::Nothing,
                 || Focus::Unreadable { frame: None, text_role: false },
                 |element| live_meta(element),
-                |element| read_element(element),
+                |element| read_element(element, pid),
                 |element| writing_fallback(element),
                 |verdict| matches!(verdict, Focus::Unreadable { .. }),
             )
         }
     }
 
-    unsafe fn read_element(element: CFRetained<AXUIElement>) -> Focus {
+    unsafe fn read_element(element: CFRetained<AXUIElement>, pid: i32) -> Focus {
+        if crate::browser_ownership::owns_process(pid) {
+            return Focus::Nothing;
+        }
         // SAFETY: the caller passes a retained element; attributes are checked.
         unsafe {
             // One metadata read decides security and terminality with the
@@ -1688,7 +1815,9 @@ pub(crate) mod text_geometry {
                     .map(|range| (range.location.max(0) as usize, range.length.max(0) as usize));
                 let editable = editable_now || settable_now;
                 let dom_backed = dom_class_list(&element).is_some();
-                let lease = register(element);
+                // The exact pid `read_focus` selected, never a fresh
+                // frontmost query that could have moved on meanwhile.
+                let lease = register(element, Some(pid));
                 Focus::Field(TextField {
                     value,
                     selection,
@@ -2179,22 +2308,25 @@ mod tests {
     fn every_frontmost_accessibility_read_leaves_gloss_itself_out() {
         let source = include_str!("macos.rs");
         let production = &source[..source.find("#[cfg(test)]\nmod tests {").unwrap()];
-        let lines: Vec<&str> = production.lines().collect();
-        let mut reads = 0;
-        for (index, line) in lines.iter().enumerate() {
-            if line.contains("AXUIElement::new_application(frontmost.processIdentifier())") {
-                reads += 1;
-                let before = lines[index.saturating_sub(3)..index].join("\n");
-                assert!(before.contains("foreign_frontmost_application()"), "unguarded read at line {}", index + 1);
-            }
+        let guards = [
+            ("fn focus_denial_after_precheck()", "foreign_frontmost_application()"),
+            ("fn secure_focus_verdict_after_precheck()", "foreign_frontmost_application()"),
+            ("fn extension_owns_focus()", "foreign_frontmost_application()"),
+            ("fn selected_text(", "foreign_frontmost_application()"),
+            ("fn read_focused_field_from(", "is_foreign_pid(pid)"),
+            ("pub fn read_focus()", "foreign_frontmost_application()"),
+            ("pub fn enable_manual_accessibility(", "is_foreign_pid(pid)"),
+        ];
+        for (function, guard) in guards {
+            let body = fn_body(production, function);
+            let (before, _) = body.split_once("AXUIElement::new_application(").expect("AX call exists");
+            assert!(before.contains(guard), "unguarded AX read in {function}");
         }
-        assert!(reads >= 5);
+        assert_eq!(production.matches("AXUIElement::new_application(").count(), guards.len());
         let raw_frontmost = production.matches("NSWorkspace::sharedWorkspace().frontmostApplication()").count();
         // Only the guard itself, the AppKit-only identity and `focused_app`
         // may ask AppKit for the frontmost app directly.
         assert_eq!(raw_frontmost, 3);
-        let manual = fn_source(source, "pub fn enable_manual_accessibility");
-        assert!(manual.contains("is_foreign_pid(pid)"));
     }
 
     #[test]
@@ -2478,9 +2610,9 @@ mod tests {
 
     #[test]
     fn repeated_proxies_share_a_token_until_the_last_lease_is_dropped() {
-        let first = register(application(2_000_001));
+        let first = register(application(2_000_001), Some(2_000_001));
         let token = first.token;
-        let second = register(application(2_000_001));
+        let second = register(application(2_000_001), Some(2_000_001));
         assert_eq!(token, second.token, "CFEqual identifies independently returned AX proxies");
         drop(first);
         assert!(element_for(token).is_some(), "another field clone still owns the target");
@@ -3297,11 +3429,29 @@ mod tests {
     }
 
     #[test]
+    fn the_registry_records_the_exact_source_pid_of_each_field() {
+        // The reader passes the pid it already selected; the record keeps
+        // it next to the native handle, so a stale retained target denies
+        // even after focus moved elsewhere.
+        let field = register(application(2_000_003), Some(2_000_003));
+        assert_eq!(field_pid_for(field.token), Some(2_000_003));
+        // A classifier memo lease carries no pid and never overwrites the
+        // known source of the same element.
+        assert_eq!(register(application(2_000_003), None).token, field.token);
+        assert_eq!(field_pid_for(field.token), Some(2_000_003));
+        // A later read from another source refreshes the record.
+        assert_eq!(register(application(2_000_003), Some(2_000_004)).token, field.token);
+        assert_eq!(field_pid_for(field.token), Some(2_000_004));
+        assert_eq!(field_pid_for(u64::MAX), None, "unknown tokens have no source");
+        drop(field);
+    }
+
+    #[test]
     fn registering_more_than_32_fields_never_invalidates_a_pinned_target() {
-        let pinned = register(application(2_000_002));
-        let others: Vec<_> = (2_000_100..2_000_140).map(|pid| register(application(pid))).collect();
+        let pinned = register(application(2_000_002), Some(2_000_002));
+        let others: Vec<_> = (2_000_100..2_000_140).map(|pid| register(application(pid), Some(pid))).collect();
         assert!(element_for(pinned.token).is_some());
-        assert_eq!(register(application(2_000_002)).token, pinned.token);
+        assert_eq!(register(application(2_000_002), Some(2_000_002)).token, pinned.token);
         let tokens: Vec<_> = others.iter().map(|lease| lease.token).collect();
         drop(others);
         assert!(tokens.into_iter().all(|token| element_for(token).is_none()));

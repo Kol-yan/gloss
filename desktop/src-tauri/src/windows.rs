@@ -79,7 +79,7 @@ pub fn open_settings_link(app: &AppHandle, link: &str) {
 
 /// The port the extension asks on this Mac to find out the app is installed.
 pub const PRESENCE_PORT: u16 = 47931;
-const PRESENCE_HOST: &str = "127.0.0.1:47931";
+pub(crate) const PRESENCE_HOST: &str = "127.0.0.1:47931";
 const PRESENCE_HEADER_LIMIT: usize = 8_192;
 
 /// Answers the extension's local presence check and hands it the running
@@ -89,11 +89,29 @@ const PRESENCE_HEADER_LIMIT: usize = 8_192;
 pub fn start_presence_listener(app: AppHandle) {
     use std::io::Write;
     let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", PRESENCE_PORT)) else { return };
+    // Ownership transitions reach the checker on the main owner path:
+    // first registered session hides an owned explicit panel, last dropped
+    // hands the browser back. Heartbeats never signal. macOS only, like
+    // the checker entry point itself.
+    #[cfg(target_os = "macos")]
+    {
+        crate::browser_ownership::listener_started();
+        let changed_app = app.clone();
+        crate::browser_ownership::set_change_callback(Some(std::sync::Arc::new(move |pid| {
+            crate::check::browser_ownership_changed(&changed_app, pid);
+        })));
+    }
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
             let request = read_presence_request(&mut stream);
+            // The ownership upgrade owns its socket for the whole session, so
+            // it runs on its own thread and never blocks this loop.
+            #[cfg(target_os = "macos")]
+            if request.as_deref().is_some_and(is_ownership_upgrade) {
+                crate::browser_ownership::start_connection(stream, request.expect("upgrade has request bytes"));
+                continue;
+            }
             let connection = app_connection(&app);
             let response = presence_response(
                 request.as_deref(),
@@ -106,16 +124,36 @@ pub fn start_presence_listener(app: AppHandle) {
 
 fn read_presence_request(stream: &mut std::net::TcpStream) -> Option<Vec<u8>> {
     use std::io::Read;
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_millis(500);
     let mut raw = Vec::new();
     let mut buffer = [0u8; 512];
-    while raw.len() < PRESENCE_HEADER_LIMIT && !raw.windows(4).any(|part| part == b"\r\n\r\n") {
-        let read = stream.read(&mut buffer).ok()?;
+    while raw.len() < PRESENCE_HEADER_LIMIT {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        stream.set_read_timeout(Some(remaining)).ok()?;
+        let capacity = buffer.len().min(PRESENCE_HEADER_LIMIT - raw.len());
+        let read = stream.read(&mut buffer[..capacity]).ok()?;
         if read == 0 {
-            return None;
+            break;
         }
         raw.extend_from_slice(&buffer[..read]);
+        if raw.windows(4).any(|part| part == b"\r\n\r\n") {
+            return Some(raw);
+        }
     }
-    raw.windows(4).any(|part| part == b"\r\n\r\n").then_some(raw)
+    None
+}
+
+/// True for the exact ownership upgrade target only. The full handshake
+/// validation lives in `crate::browser_ownership`; `/` and `/connection`
+/// never reach it.
+#[cfg(target_os = "macos")]
+fn is_ownership_upgrade(raw: &[u8]) -> bool {
+    parse_presence_request(raw)
+        .is_some_and(|request| request.method == "GET" && request.target == crate::browser_ownership::OWNERSHIP_TARGET)
 }
 
 fn app_connection(app: &AppHandle) -> Option<(String, String)> {
@@ -207,7 +245,7 @@ fn parse_presence_request(raw: &[u8]) -> Option<PresenceRequest> {
     })
 }
 
-fn is_extension_origin(origin: &str) -> bool {
+pub(crate) fn is_extension_origin(origin: &str) -> bool {
     let Ok(url) = url::Url::parse(origin) else { return false };
     matches!(url.scheme(), "chrome-extension" | "moz-extension")
         && url.host_str().is_some_and(|host| !host.is_empty())
@@ -303,17 +341,8 @@ fn show_panel_with_focus(app: &AppHandle) {
     {
         use objc2::MainThreadMarker;
         if MainThreadMarker::new().is_some() {
-            let _ = window.show();
-            make_non_activating_for_focused_panel(&window);
-            let _ = window.set_focus();
-        } else if app
-            .run_on_main_thread(move || {
-                let _ = window.show();
-                make_non_activating_for_focused_panel(&window);
-                let _ = window.set_focus();
-            })
-            .is_err()
-        {
+            order_panel_with_focus(&window);
+        } else if app.run_on_main_thread(move || order_panel_with_focus(&window)).is_err() {
             return;
         }
     }
@@ -322,6 +351,16 @@ fn show_panel_with_focus(app: &AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+#[cfg(target_os = "macos")]
+fn order_panel_with_focus(window: &tauri::WebviewWindow) {
+    if !browser_allows_window_order(window, PANEL) {
+        return;
+    }
+    let _ = window.show();
+    make_non_activating_for_focused_panel(window);
+    let _ = window.set_focus();
 }
 
 /// Resizes the panel to the height its content needs (in logical pixels) and
@@ -1100,11 +1139,10 @@ fn order_badge_floating(set_level: impl FnOnce(), configure: impl FnOnce(), orde
 /// front without making it key. Main thread only: the caller owns dispatch.
 /// The native window number is recorded for exact press identity.
 #[cfg(target_os = "macos")]
-fn order_front_non_activating(
-    label: &'static str,
-    window: &tauri::WebviewWindow,
-    mtm: objc2::MainThreadMarker,
-) {
+fn order_front_non_activating(label: &'static str, window: &tauri::WebviewWindow, mtm: objc2::MainThreadMarker) {
+    if !browser_allows_window_order(window, label) {
+        return;
+    }
     record_window_number(label, window);
     if label == BADGE {
         order_badge_floating(
@@ -1119,6 +1157,24 @@ fn order_front_non_activating(
     } else {
         order_floating(|| make_non_activating(window), || order_ns_window_front(window));
     }
+}
+
+/// A queued AppKit show may run after the extension claimed the browser.
+/// Check the process again on the main thread without reading AX attributes.
+#[cfg(target_os = "macos")]
+fn browser_allows_window_order(window: &tauri::WebviewWindow, label: &str) -> bool {
+    if !matches!(label, BADGE | CARD | PANEL) {
+        return true;
+    }
+    let Some(state) = window.try_state::<crate::state::AppState>() else { return false };
+    if label == PANEL && crate::check::panel_source_owned(&state) {
+        return false;
+    }
+    let automatic = label != PANEL || crate::state::lock(&COMPACT_ANCHOR).is_some();
+    !automatic || (
+        !state.platform.focused_app().is_some_and(|app| state.platform.writing_app_owned(app))
+            && !crate::auto_check::runtime::last_field_app_owned(state.platform.as_ref())
+    )
 }
 
 /// Orders one Tauri window's native window front without making it key.

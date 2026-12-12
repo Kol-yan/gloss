@@ -18,6 +18,7 @@ import {
   resolveSettingsTarget,
   waitForMacApp,
 } from "./lib/open-settings.mjs";
+import { createBrowserOwnership } from "./lib/browser-ownership.mjs";
 import { createRouter, saveToast, selectionToast } from "./lib/router.mjs";
 import {
   DEFAULT_SETTINGS,
@@ -146,6 +147,15 @@ const api = createApi({
   randomId: () => crypto.randomUUID(),
 });
 const router = createRouter({ api, extensionId: ext.runtime.id, getSettings, randomToken: () => crypto.randomUUID() });
+
+// The Mac app learns that this browser belongs to the extension from one local
+// socket, open only while the browser switch is on (see lib/browser-ownership.mjs).
+const browserOwnership = createBrowserOwnership({
+  runtime: ext.runtime,
+  storage: ext.storage.local,
+  createSocket: (url, protocol) => new WebSocket(url, protocol),
+});
+void browserOwnership.loadSwitch();
 
 async function createMenus() {
   try {
@@ -420,6 +430,10 @@ ext.storage.onChanged.addListener((changes, area) => {
   if (Object.hasOwn(changes ?? {}, "appOrigin")) {
     // A new server choice must not keep a token or address from the old one.
     forgetEngine();
+  }
+  // Only the browser switch moves the Mac app's socket; site and pause changes do not.
+  if (Object.hasOwn(changes ?? {}, "checksEnabled")) {
+    browserOwnership.setSwitch(changes.checksEnabled?.newValue);
   }
   if (["appOrigin", "checksEnabled", "checksOffSites", "checksPausedSites"].some((key) => Object.hasOwn(changes ?? {}, key))) {
     router.reset();
