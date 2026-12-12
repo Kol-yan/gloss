@@ -74,6 +74,6 @@ export function checksLine(checks, editor = null) {
 // text fields in this browser: the extension while on, the Mac app while off.
 export function extensionSwitchLine(enabled) {
   return enabled
-    ? "The extension checks supported text fields. The Mac app steps aside there."
+    ? "The extension handles writing checks in this browser."
     : "Extension checks are off in this browser. gloss for Mac can check text if it is running.";
 }

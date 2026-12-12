@@ -6,7 +6,7 @@ import {
   displaySite,
   readSettings,
 } from "../extension/lib/settings.mjs";
-import { accountLines, checksLine, highlightLine } from "../extension/lib/status.mjs";
+import { accountLines, checksLine, extensionSwitchLine, highlightLine } from "../extension/lib/status.mjs";
 import { describe, expect, it } from "vitest";
 
 type Listener = (event?: { preventDefault?: () => void }) => unknown;
@@ -135,9 +135,7 @@ async function createPopupHarness(options: {
     accountLines,
     checksLine,
     highlightLine,
-    extensionSwitchLine: (enabled: boolean) => enabled
-      ? "The extension checks supported text fields. The Mac app steps aside there."
-      : "Extension checks are off in this browser. gloss for Mac can check text if it is running.",
+    extensionSwitchLine,
     brandFragment: (value: unknown) => value,
   };
   runInNewContext(source, realm);
@@ -185,12 +183,11 @@ describe("extension browser switch", () => {
     expect(popup.browserChecks.checked).toBe(true);
   });
 
-  it("shows the browser switch on and explains that gloss for Mac steps aside", async () => {
+  it("shows the browser switch on and says the extension handles writing checks in this browser", async () => {
     const popup = await createPopupHarness({ initiallyEnabled: true });
 
     expect(popup.browserChecks.checked).toBe(true);
-    expect(popup.browserStatus.textContent)
-      .toBe("The extension checks supported text fields. The Mac app steps aside there.");
+    expect(popup.browserStatus.textContent).toBe("The extension handles writing checks in this browser.");
   });
 
   it("turns browser checks off and explains that gloss for Mac can take over", async () => {
@@ -245,7 +242,6 @@ describe("extension browser switch", () => {
     await popup.toggle(true);
 
     expect(popup.saved).toEqual([{ type: "settings.write", patch: { checksEnabled: true } }]);
-    expect(popup.browserStatus.textContent)
-      .toBe("The extension checks supported text fields. The Mac app steps aside there.");
+    expect(popup.browserStatus.textContent).toBe("The extension handles writing checks in this browser.");
   });
 });
