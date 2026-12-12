@@ -10,6 +10,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type {
   Familiarity,
   LearningWord,
+  NextUpList,
   LearningWordSource,
   WordStatus,
   WordsQuery,
@@ -23,8 +24,10 @@ import { nextPracticeLabel } from "../practice/labels";
 import { readIndependentUseEvents } from "./journal";
 import { estimateBand, normalizeWord } from "./priority/intake";
 import { applyRealUse } from "./priority/rules";
-import { reasonFor } from "./priority/scheduler";
-import { REAL_USES_TO_ACTIVE } from "./priority/settings";
+import { contentWords, rankNextUp, type NextUpCandidate } from "./priority/next-up";
+import { readOwnStems } from "./priority/own-text";
+import { BRAND_NEW_PER_DAY, REAL_USES_TO_ACTIVE } from "./priority/settings";
+import { isBrandNew, reasonFor } from "./priority/scheduler";
 import type { StoredWord, WordSource } from "./priority/types";
 import { starterSet } from "./starter";
 import { getCachedPracticeTranslation } from "../practice/translations";
@@ -307,7 +310,7 @@ function learningWordProgress(acceptedUses: number) {
   };
 }
 
-function wordReason(input: {
+interface StoredWordInput {
   learnerId: string;
   text: string;
   normalized: string;
@@ -317,9 +320,11 @@ function wordReason(input: {
   savedFamiliarity?: Familiarity;
   acceptedUses: number;
   progress?: ProgressRow;
-}): string {
+}
+
+function storedWordFor(input: StoredWordInput): StoredWord {
   const row = input.progress;
-  return reasonFor({
+  return {
     expressionId: row?.expression_id ?? "",
     learnerId: input.learnerId,
     text: input.text,
@@ -345,7 +350,90 @@ function wordReason(input: {
     nextAt: row?.next_at ?? null,
     introducedOn: row?.introduced_on ?? null,
     createdAt: row?.created_at ?? "",
+  };
+}
+
+function wordReason(input: StoredWordInput): string {
+  return reasonFor(storedWordFor(input));
+}
+
+// The facts the Next up ranking reads for one listed word. The text of the
+// definition, example and phrases is only compared with the person's own texts
+// on this device.
+function nextUpCandidate(input: StoredWordInput & {
+  id: string;
+  meaning: string;
+  example: string | null;
+  collocations: readonly string[];
+  due: boolean;
+  ipa: string | null;
+  createdAt: string;
+}): NextUpCandidate & { id: string; ipa: string | null } {
+  const word = storedWordFor(input);
+  return {
+    id: input.id,
+    ipa: input.ipa,
+    word: { ...word, expressionId: word.expressionId || input.id, createdAt: word.createdAt || input.createdAt },
+    facts: {
+      profileWords: contentWords([input.meaning, input.example ?? "", ...input.collocations].join(" ")),
+      acceptedUses: input.acceptedUses,
+      due: input.due,
+    },
+  };
+}
+
+// Next up from the listed words. Runs only for the plain list, with no search
+// or state filter, because the section sits above that list.
+function buildNextUp(
+  db: DatabaseSync,
+  learnerId: string,
+  now: Date,
+  listed: readonly LearningWord[],
+  progressByText: ReadonlyMap<string, ProgressRow>,
+): NextUpList {
+  const candidates = listed.map((word) => {
+    const normalized = normalizeWord(word.expression.text);
+    const row = progressByText.get(normalized);
+    return nextUpCandidate({
+      id: word.expression.id,
+      learnerId,
+      text: word.expression.text,
+      normalized,
+      source: word.source,
+      status: word.status,
+      band: row?.band ?? starterSet().byText.get(normalized)?.band ?? null,
+      savedFamiliarity: word.expressionId !== null ? word.expression.familiarity : undefined,
+      acceptedUses: word.activeProgress.acceptedUses,
+      progress: row,
+      meaning: word.expression.meaning,
+      example: word.example ?? null,
+      collocations: word.details?.collocations ?? [],
+      due: word.due,
+      ipa: word.expression.ipa ?? null,
+      createdAt: row?.created_at ?? "",
+    });
   });
+  const picks = rankNextUp(candidates, readOwnStems(db, learnerId, now));
+  const byId = new Map(candidates.map((candidate) => [candidate.word.normalized, candidate]));
+  const day = now.toISOString().slice(0, 10);
+  // Same rule as the daily limit in the engine: still brand new and introduced today.
+  const newToday = [...progressByText.values()].filter((row) => row.introduced_on === day &&
+    isBrandNew(storedWordFor({ learnerId, text: row.text, normalized: row.normalized, source: row.source,
+      status: row.status as WordStatus, band: row.band, acceptedUses: row.real_use_count, progress: row }))).length;
+  return {
+    words: picks.map((pick) => {
+      const candidate = byId.get(pick.word.normalized);
+      return {
+        id: candidate?.id ?? pick.word.expressionId,
+        text: pick.word.text,
+        ipa: candidate?.ipa ?? null,
+        label: pick.label,
+        reason: pick.reason,
+        activeProgress: learningWordProgress(pick.word.realUseCount),
+      };
+    }),
+    newLeft: Math.max(0, BRAND_NEW_PER_DAY - newToday),
+  };
 }
 
 // One row per saved expression plus every practice word that is not already
@@ -457,6 +545,10 @@ export function listWords(
   }
 
   const search = options.search.trim().toLocaleLowerCase("en");
+  const unfiltered = !search && !options.status;
+  const nextUp = unfiltered
+    ? buildNextUp(db, learner.id, now, words.map(({ word }) => word), progressByText)
+    : undefined;
   const matches = words.filter(({ word }) => {
     if (!search) return true;
     return [word.expression.text, word.expression.meaning, word.translation ?? "", word.example ?? ""]
@@ -474,5 +566,5 @@ export function listWords(
     const recent = Date.parse(b.addedAt) - Date.parse(a.addedAt);
     return (Number.isFinite(recent) ? recent : 0) || alphaCompare(a.word, b.word);
   });
-  return { words: matches.map(({ word }) => word) };
+  return { words: matches.map(({ word }) => word), ...(nextUp ? { nextUp } : {}) };
 }

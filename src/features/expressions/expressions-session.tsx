@@ -98,6 +98,7 @@ export function ExpressionsSession() {
   return (
     <ExpressionsScreen
       items={result.data.words}
+      nextUp={result.data.nextUp}
       isLoading={currentResult === null}
       search={search}
       status={status}

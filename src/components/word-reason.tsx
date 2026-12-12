@@ -51,9 +51,11 @@ export function WordReasonBubble({
 export function WordReason({
   reason,
   className = "",
+  label = WORD_REASON_LABEL,
 }: {
   reason?: string | null;
   className?: string;
+  label?: string;
 }) {
   const text = wordReasonText(reason);
   const [open, setOpen] = useState(false);
@@ -144,7 +146,7 @@ export function WordReason({
       <button
         ref={buttonRef}
         type="button"
-        aria-label={WORD_REASON_LABEL}
+        aria-label={label}
         aria-expanded={open}
         aria-controls={popoverId}
         aria-describedby={open ? popoverId : undefined}

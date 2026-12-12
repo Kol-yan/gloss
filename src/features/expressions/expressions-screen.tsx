@@ -6,7 +6,8 @@ import { buttonClasses } from "@/components/ui/button";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { WordReason } from "@/components/word-reason";
 import { VerdictBadge } from "@/features/practice/feedback-panel";
-import type { HistoryEntry, HistoryEntryKind, LearningWord, WordStatus, WordsQuery } from "@/shared/contracts";
+import type { HistoryEntry, HistoryEntryKind, LearningWord, NextUpList, WordStatus, WordsQuery } from "@/shared/contracts";
+import { NextUp } from "./next-up";
 
 export const STAGE_LABEL: Record<WordStatus, string> = {
   learning: "Learning",
@@ -102,6 +103,7 @@ function entryNotes(entry: HistoryEntry): string[] {
 
 export function ExpressionsScreen({
   items,
+  nextUp,
   search = "",
   status = "all",
   sort = "recent",
@@ -114,6 +116,7 @@ export function ExpressionsScreen({
   onDismissNotice,
 }: {
   items: LearningWord[];
+  nextUp?: NextUpList;
   search?: string;
   status?: StateFilter;
   sort?: SortOrder;
@@ -132,6 +135,7 @@ export function ExpressionsScreen({
   const metaId = useId();
   const searchId = "my-words-search";
   const sortId = "my-words-sort";
+  const listId = "my-words-list";
 
   return (
     <main aria-busy={isLoading} className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6 sm:py-9">
@@ -143,6 +147,8 @@ export function ExpressionsScreen({
         </p>
         <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-muted">{ACTIVE_RULE}</p>
       </header>
+
+      {nextUp && !isFiltered ? <NextUp nextUp={nextUp} totalWords={items.length} listId={listId} /> : null}
 
       <section aria-label="Find and sort words" className="mt-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
         <div className="flex min-w-0 flex-col gap-1.5">
@@ -213,7 +219,7 @@ export function ExpressionsScreen({
           )}
         </section>
       ) : (
-        <ul aria-label="Your words" className="mt-3 divide-y divide-line border-y border-line">
+        <ul id={listId} aria-label="Your words" className="mt-3 divide-y divide-line border-y border-line">
           {items.map((item, index) => {
             const { expression } = item;
             const rowExpanded = expanded?.id === expression.id && expanded.queryKey === queryKey;
