@@ -1793,15 +1793,31 @@
   // green flash: the inserted parts of a sentence fix, or the changed span.
   function fixedRanges(before, after, grouped) {
     if (grouped?.sentenceGroup && Array.isArray(grouped.sentenceParts) && Number.isInteger(grouped.sentenceStart)) {
-      const ranges = [];
-      let at = grouped.sentenceStart;
-      for (const part of grouped.sentenceParts) {
-        if (part.kind === "removed") continue;
-        const length = String(part.text ?? "").length;
-        if (part.kind === "inserted" && part.text.trim()) ranges.push({ start: at, end: at + length });
-        at += length;
+      const corrected = String(grouped.replacement ?? "");
+      const start = grouped.sentenceStart;
+      if (after.slice(start, start + corrected.length) === corrected) {
+        const ranges = [];
+        let offset = 0;
+        let valid = true;
+        for (const part of grouped.sentenceParts) {
+          if (part.kind === "removed") continue;
+          const text = String(part.text ?? "");
+          const length = text.length;
+          // The shared diff inserts a same-space between changed words for
+          // display. Count a same part only when it exists in the corrected
+          // sentence, so display-only separators cannot shift applied ranges.
+          if (part.kind === "same" && corrected.slice(offset, offset + length) !== text) continue;
+          if (part.kind === "inserted") {
+            if (corrected.slice(offset, offset + length) !== text) {
+              valid = false;
+              break;
+            }
+            if (text.trim()) ranges.push({ start: start + offset, end: start + offset + length });
+          }
+          offset += length;
+        }
+        if (valid && offset === corrected.length && ranges.length) return ranges;
       }
-      if (ranges.length) return ranges;
     }
     const change = diff(before, after);
     return change && change.newEnd > change.start ? [{ start: change.start, end: change.newEnd }] : [];

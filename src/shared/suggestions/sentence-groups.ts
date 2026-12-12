@@ -52,9 +52,35 @@ export type WordPart = { text: string; kind: "same" | "removed" | "inserted" };
 
 // Word-level diff of original vs corrected for the sentence card: removed
 // words render struck through, inserted words render bold.
+const SENTENCE_TOKEN = /\p{N}+(?:[.,]\p{N}+)+|[\p{L}\p{M}\p{N}]+(?:['’‐‑-][\p{L}\p{M}\p{N}]+)*|\s+|[\s\S]/gu;
+
+function sentenceTokens(text: string): string[] {
+  return text.match(SENTENCE_TOKEN) ?? [];
+}
+
+function containsWordCharacter(text: string): boolean {
+  return /[\p{L}\p{M}\p{N}]/u.test(text);
+}
+
+export function sameWordsIgnoringPunctuation(original: string, corrected: string): boolean {
+  const words = (text: string) => sentenceTokens(text).filter((token) => /^[\p{L}\p{M}\p{N}]/u.test(token));
+  const a = words(original);
+  const b = words(corrected);
+  return a.length === b.length && a.every((word, index) => word === b[index]);
+}
+
+export function changedWordsNeedSeparator(
+  previous: { kind: string; text: string },
+  current: { kind: string; text: string },
+): boolean {
+  const oppositeChanges = (previous.kind === "removed" && current.kind === "inserted")
+    || (previous.kind === "inserted" && current.kind === "removed");
+  return oppositeChanges && containsWordCharacter(previous.text) && containsWordCharacter(current.text);
+}
+
 export function diffSentenceWords(original: string, corrected: string): WordPart[] {
-  const a = original.split(/(\s+)/u);
-  const b = corrected.split(/(\s+)/u);
+  const a = sentenceTokens(original);
+  const b = sentenceTokens(corrected);
   const n = a.length;
   const m = b.length;
   const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
@@ -83,10 +109,9 @@ export function diffSentenceWords(original: string, corrected: string): WordPart
 }
 
 // Adjacent word changes read as one phrase: runs of removed/inserted parts
-// separated only by whitespace collapse into a single removed phrase and a
-// single inserted phrase with one space between the words, and one space
-// between the phrases. Without this the shared space sticks to the next
-// unchanged word and the fix reads as one glued word ("gowent").
+// separated only by whitespace collapse into one removed phrase and one
+// inserted phrase. Whitespace-only and punctuation-only changes stay intact
+// so the renderers can show those edits instead of dropping them.
 function joinAdjacentChanges(parts: WordPart[]): WordPart[] {
   const out: WordPart[] = [];
   const isBlank = (part: WordPart) => part.kind === "same" && /^\s*$/u.test(part.text);
@@ -95,7 +120,9 @@ function joinAdjacentChanges(parts: WordPart[]): WordPart[] {
   const flush = (removed: string[], inserted: string[]) => {
     if (!removed.length && !inserted.length) return;
     if (removed.length) out.push({ text: removed.join(" "), kind: "removed" });
-    if (removed.length && inserted.length) out.push({ text: " ", kind: "same" });
+    if (removed.some(containsWordCharacter) && inserted.some(containsWordCharacter)) {
+      out.push({ text: " ", kind: "same" });
+    }
     if (inserted.length) out.push({ text: inserted.join(" "), kind: "inserted" });
   };
   while (cursor < parts.length) {
@@ -112,17 +139,22 @@ function joinAdjacentChanges(parts: WordPart[]): WordPart[] {
     }
     const removed: string[] = [];
     const inserted: string[] = [];
+    const changes: WordPart[] = [];
     let changed = false;
     while (cursor < parts.length) {
       const current = parts[cursor];
-      if (current.kind === "removed") { removed.push(...wordsOf(current.text)); changed = true; cursor += 1; }
-      else if (current.kind === "inserted") { inserted.push(...wordsOf(current.text)); changed = true; cursor += 1; }
+      if (current.kind === "removed") { changes.push(current); removed.push(...wordsOf(current.text)); changed = true; cursor += 1; }
+      else if (current.kind === "inserted") { changes.push(current); inserted.push(...wordsOf(current.text)); changed = true; cursor += 1; }
       else if (isBlank(current)) { cursor += 1; }
       else break;
     }
     if (!changed) {
       if (isBlank(part)) out.push({ text: " ", kind: "same" });
       else out.push(part);
+      continue;
+    }
+    if (!changes.some((change) => containsWordCharacter(change.text))) {
+      out.push(...changes);
       continue;
     }
     flush(removed, inserted);

@@ -6,6 +6,11 @@
 // muted reason, then the meaning-change warning.
 
 import { fallbackSettingsTarget } from "./fallback-link";
+import {
+  changedWordsNeedSeparator,
+  diffSentenceWords,
+  sameWordsIgnoringPunctuation,
+} from "../sentence-groups";
 
 export const CARD_CSS = [
   ".sl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }",
@@ -260,8 +265,27 @@ export function renderSuggestionLine(suggestion: CardSuggestion, handlers: CardH
     return line;
   }
   const main = el("div", { className: "sl-main" });
-  if (original) main.append(fragment("del", original));
-  if (typeof handlers.apply === "function") {
+  const punctuationParts = suggestion.source === "ai" && original && replacement
+    && sameWordsIgnoringPunctuation(original, replacement)
+    ? diffSentenceWords(original, replacement)
+    : null;
+  if (punctuationParts) {
+    const host = typeof handlers.apply === "function"
+      ? el("button", {
+        className: "sl-fix", type: "button",
+        "aria-label": replaceLabel(original, replacement), "data-focus": "fix",
+      })
+      : main;
+    if (host !== main) wire(host, () => handlers.apply?.());
+    for (const part of punctuationParts) {
+      if (part.kind === "same") host.append(ownerDoc().createTextNode(part.text));
+      else if (part.kind === "removed") host.append(fragment("del", part.text));
+      else host.append(fragment(typeof handlers.apply === "function" ? "ins" : "span", part.text,
+        typeof handlers.apply === "function" ? "" : "sl-to"));
+    }
+    if (host !== main) main.append(host);
+  } else if (original) main.append(fragment("del", original));
+  if (!punctuationParts && typeof handlers.apply === "function") {
     const fix = el("button", {
       className: "sl-fix", type: "button",
       "aria-label": replaceLabel(original, replacement), "data-focus": "fix",
@@ -269,7 +293,7 @@ export function renderSuggestionLine(suggestion: CardSuggestion, handlers: CardH
     wire(fix, () => handlers.apply?.());
     fix.append(replacement ? fragment("span", replacement) : el("span", { text: "Remove" }));
     main.append(fix);
-  } else {
+  } else if (!punctuationParts) {
     main.append(fragment("span", replacement, "sl-to"));
   }
   const line = el("div", { className: "sl", "data-kind": kind });
@@ -331,8 +355,8 @@ export function sentenceOriginalText(suggestion: CardSuggestion): string {
   return "";
 }
 
-function changeMeetsChange(previous: string, kind: string): boolean {
-  return (previous === "removed" && kind === "inserted") || (previous === "inserted" && kind === "removed");
+function changeMeetsChange(previous: { kind: string; text: string } | null, current: { kind: string; text: string }): boolean {
+  return previous !== null && changedWordsNeedSeparator(previous, current);
 }
 
 /** One sentence suggestion: category line, the sentence with the fix
@@ -376,12 +400,11 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
       // inserted words. Ready without parts: the corrected sentence text.
       body.append(ownerDoc().createTextNode(plainOriginal ? originalText : fixedText));
     } else {
-      let previous = "";
+      let previous: { kind: string; text: string } | null = null;
       for (const part of parts) {
-        // A struck word and its replacement read as two words ("go went"),
-        // never glued together ("gowent").
-        if (changeMeetsChange(previous, part.kind)) body.append(ownerDoc().createTextNode(" "));
-        previous = part.kind;
+        // Separate changed words without detaching punctuation.
+        if (changeMeetsChange(previous, part)) body.append(ownerDoc().createTextNode(" "));
+        previous = part;
         if (part.kind === "removed") body.append(fragment("del", part.text));
         else if (part.kind === "inserted") body.append(el("ins", { text: part.text }));
         else body.append(ownerDoc().createTextNode(part.text));
@@ -404,12 +427,11 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
     }
     const parts = Array.isArray(suggestion.sentenceParts) ? suggestion.sentenceParts : null;
     if (parts) {
-      let previous = "";
+      let previous: { kind: string; text: string } | null = null;
       for (const part of parts) {
-        // A struck word and its replacement read as two words ("go went"),
-        // never glued together ("gowent").
-        if (changeMeetsChange(previous, part.kind)) fix.append(ownerDoc().createTextNode(" "));
-        previous = part.kind;
+        // Separate changed words without detaching punctuation.
+        if (changeMeetsChange(previous, part)) fix.append(ownerDoc().createTextNode(" "));
+        previous = part;
         if (part.kind === "removed") fix.append(fragment("del", part.text));
         else if (part.kind === "inserted") {
           const ins = el("ins", { text: part.text });
