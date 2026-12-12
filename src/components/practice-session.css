@@ -831,6 +831,16 @@
   margin: auto;
 }
 
+.practice-session-voice-task {
+  padding-top: 26px;
+}
+
+.practice-session-round-note {
+  margin: -4px 0 10px;
+  color: var(--color-ink-muted);
+  font-size: 13px;
+}
+
 .practice-session-progress-header {
   display: flex;
   height: 5px;

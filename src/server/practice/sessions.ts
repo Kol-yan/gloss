@@ -31,7 +31,9 @@ import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 import { newId } from "../ids";
 import { starterEntry } from "../learning/starter";
 import type { StarterEntry } from "../learning/starter/entries";
-import { SESSION_SIZE } from "../learning/priority/settings";
+import { SESSION_MAX_SIZE, SESSION_SIZE } from "../learning/priority/settings";
+import { pickSavedWordForOpenRound } from "../learning/priority/engine";
+import { roundSizeNote } from "./round-size";
 import type { ProviderAccess } from "../models/access";
 import { ModelHttpError, ModelNotConfiguredError, ModelOutputError, ModelTimeoutError, UnknownModelError } from "../models/errors";
 import { checkPracticeAnswer, normalizePracticeAnswer } from "./checking";
@@ -365,7 +367,13 @@ export function practiceSessionReadiness(
     status: session.status,
     canStart,
     answered,
+    ...roundNoteField(db, learnerId, Number(session.total), deps.now ?? new Date()),
   });
+}
+
+function roundNoteField(db: DatabaseSync, learnerId: string, total: number, now: Date): { note?: string } {
+  const note = roundSizeNote(db, learnerId, total, now);
+  return note ? { note } : {};
 }
 
 // The most recent unfinished session for this learner, if any. Reloading the
@@ -729,6 +737,8 @@ export function claimPracticeOutputEvaluation(
   return immediate((tx) => {
     const item = getItem(tx, learnerId, sessionId, input.exerciseId);
     if (item.status !== "issued") return { kind: "not_required" };
+    // A skipped task never reaches a model.
+    if (input.skipped) return { kind: "not_required" };
     const exercise = parseStoredExercise(item, tx);
     if (exercise.answerMode !== "output" ||
       (exercise.taskType !== "define_in_own_words" && exercise.taskType !== "use_in_sentence")) {
@@ -866,6 +876,7 @@ export function submitPracticeAnswer(
       return { answer: answerForCurrentTranslation(tx, learnerId, item, JSON.parse(String(item.answer_json))) };
     }
     if (item.status !== "issued") throw new ConflictError();
+    if (input.skipped) return { answer: skipIssuedItem(tx, learnerId, sessionId, item, exercise, deps.now ?? new Date()) };
     const digest = practiceAnswerDigest(answer, usedHint, dontKnow);
     if (!dontKnow && exercise.answerMode === "choice" && (!exercise.options || !exercise.options.some((option) =>
       normalizePracticeAnswer(option) === answer))) {
@@ -959,6 +970,118 @@ export function submitPracticeAnswer(
   }, db);
 }
 
+// A skipped task is closed without a verdict: no attempt, no schedule change,
+// no reaction. `answer_correct` stays NULL, which is how the summary and the
+// counters tell a skip from a miss (a miss stores 0). The word stays due, so
+// it can come back in the next round.
+function skipIssuedItem(
+  tx: DatabaseSync,
+  learnerId: string,
+  sessionId: string,
+  item: ItemRow,
+  exercise: StoredExercise,
+  now: Date,
+) {
+  const answerView = PracticeSessionAnswerView.parse({
+    exerciseId: String(item.id),
+    reason: String(item.why),
+    taskType: exercise.taskType,
+    correct: false,
+    aiVerdict: null,
+    feedback: null,
+    checklist: [],
+    word: String(item.word_text),
+    isNew: false,
+    wordStatus: String(item.word_status),
+    frequency: String(item.frequency),
+    ipa: sanitizeIpa(item.ipa, String(item.word_text)),
+    meaning: String(item.meaning),
+    translation: null,
+    example: "",
+    comesBackText: "No schedule change",
+    allowedReactions: [],
+    reaction: null,
+    availableFeedbackActions: [],
+    skipped: true,
+  });
+  tx.prepare(
+    `UPDATE practice_session_items SET status = 'answered', submitted_answer = '', answer_correct = NULL,
+       dont_know = 0, answer_json = ?, answered_at = ?
+     WHERE id = ? AND learner_id = ? AND session_id = ? AND status = 'issued'`,
+  ).run(JSON.stringify(answerView), now.toISOString(), String(item.id), learnerId, sessionId);
+  return answerView;
+}
+
+export type OpenRoundJoin = "added" | "no_open_round" | "full" | "not_eligible";
+
+// A word the learner has just saved from their own text joins the round that
+// is already open, at its end, when the round has room. Without an open round
+// nothing happens: the word is first in the next round's order anyway. The new
+// item waits like the others; the learner meets it as the last task.
+export function addSavedWordToOpenRound(
+  learnerId: string,
+  expressionId: string,
+  deps: ServerDeps = {},
+): OpenRoundJoin {
+  const db = deps.db ?? getDb();
+  const nowDate = deps.now ?? new Date();
+  const now = nowDate.toISOString();
+  return immediate((tx) => {
+    const session = tx.prepare(
+      `SELECT * FROM practice_sessions
+       WHERE learner_id = ? AND status IN ('preparing', 'ready')
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    ).get(learnerId) as SessionRow | undefined;
+    if (!session) return "no_open_round";
+    const total = Number(session.total);
+    if (total >= SESSION_MAX_SIZE) return "full";
+    // A round where every task is already answered or closed is over for the
+    // learner; a word added now would only start a second round by surprise.
+    const unfinished = countItems(tx, learnerId, String(session.id), "status IN ('pending', 'generating', 'ready', 'issued')");
+    if (unfinished === 0) return "no_open_round";
+    const already = tx.prepare(
+      "SELECT 1 FROM practice_session_items WHERE learner_id = ? AND session_id = ? AND expression_id = ?",
+    ).get(learnerId, String(session.id), expressionId);
+    if (already) return "not_eligible";
+
+    const expression = tx.prepare(
+      "SELECT id, meaning, ipa FROM expressions WHERE id = ? AND learner_id = ?",
+    ).get(expressionId, learnerId) as Row | undefined;
+    // The round keeps a copy of the meaning; a word still waiting for its
+    // meaning would make the round look stale when the meaning arrives.
+    if (!expression || !String(expression.meaning ?? "").trim()) return "not_eligible";
+    const word = pickSavedWordForOpenRound(tx, learnerId, expressionId, nowDate);
+    if (!word) return "not_eligible";
+
+    const curated = starterEntry(word.text) ?? null;
+    ensurePracticeWordData(tx, learnerId, word.expressionId, curated, now);
+    const choice = readTaskChoice(tx, learnerId, word.expressionId);
+    const task = choosePracticeTask({
+      ...choice,
+      initialRung: choice.repetitions === 0 && choice.firstPracticeRung === null ? (1 + total % 3) as 1 | 2 | 3 : undefined,
+      variationIndex: total,
+    });
+    const plannedExercise = isVariantTaskType(task.taskType)
+      ? JSON.stringify({ plannedTaskType: task.taskType })
+      : null;
+    tx.prepare(
+      `INSERT INTO practice_session_items
+         (id, learner_id, session_id, ordinal, expression_id, word_text, meaning, ipa,
+          slot, word_status, start_rung, frequency, why, status, task_type, exercise_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+    ).run(
+      newId(), learnerId, String(session.id), total, word.expressionId, word.text,
+      String(expression.meaning).trim(), sanitizeIpa(expression.ipa, word.text),
+      word.slot, word.status, word.startRung, word.frequency, word.reason,
+      taskTypeForStorage(task.taskType), plannedExercise,
+    );
+    tx.prepare("UPDATE practice_sessions SET total = ? WHERE id = ? AND learner_id = ?")
+      .run(total + 1, String(session.id), learnerId);
+    refreshSessionStatus(tx, learnerId, String(session.id));
+    return "added";
+  }, db);
+}
+
 export function recordPracticeReaction(
   learnerId: string,
   sessionId: string,
@@ -1035,6 +1158,7 @@ export function finishPracticeSession(
       `SELECT COUNT(*) AS count, COALESCE(SUM(answer_correct), 0) AS correct
        FROM practice_session_items AS item
        WHERE item.learner_id = ? AND item.session_id = ? AND item.status = 'answered'
+         AND item.answer_correct IS NOT NULL
          AND CASE WHEN json_valid(item.output_evaluation_json)
            THEN json_extract(item.output_evaluation_json, '$.verdict')
          END IS NOT 'unavailable'
@@ -1051,6 +1175,10 @@ export function finishPracticeSession(
     const durationSeconds = startedAt ? Math.max(0, Math.floor((now.getTime() - startedAt.getTime()) / 1000)) : 0;
     const durationMinutes = startedAt ? Math.ceil(durationSeconds / 60) : 0;
     const count = Number(answered.count);
+    const skippedCount = Number(tx.prepare(
+      `SELECT COUNT(*) AS count FROM practice_session_items
+       WHERE learner_id = ? AND session_id = ? AND status = 'answered' AND answer_correct IS NULL`,
+    ).get(learnerId, sessionId)?.count ?? 0);
     const earlierCompleted = tx.prepare(
       `SELECT COUNT(*) AS count
        FROM practice_sessions AS previous
@@ -1061,6 +1189,7 @@ export function finishPracticeSession(
            WHERE answered_item.learner_id = previous.learner_id
              AND answered_item.session_id = previous.id
              AND answered_item.status = 'answered'
+             AND answered_item.answer_correct IS NOT NULL
          )`,
     ).get(learnerId, sessionId) as Row;
     const showToolsInvitation = Number(earlierCompleted.count) === 0 && count > 0;
@@ -1082,11 +1211,15 @@ export function finishPracticeSession(
       summary: `${count} ${count === 1 ? "word" : "words"} in ${durationMinutes} ${durationMinutes === 1 ? "minute" : "minutes"}.`,
       correct: Number(answered.correct),
       answered: count,
+      ...(skippedCount > 0 ? { skipped: skippedCount } : {}),
       total: Number(session.total),
       durationSeconds,
       durationMinutes,
       nextRoundAvailable,
       nextRoundText: nextRoundAvailable ? null : nextRoundReturnText(preview.nextAt, now),
+      ...(nextRoundAvailable
+        ? { nextRoundSize: preview.size, nextRoundNote: roundSizeNote(tx, learnerId, preview.size, now, preview.newWordsHeldBack) }
+        : {}),
       showToolsInvitation,
       words,
     };
@@ -1641,6 +1774,9 @@ function hasRecentReveal(db: DatabaseSync, learnerId: string, expressionId: stri
 }
 
 function relativeReturnText(value: string, now: Date): string {
+  // A miss comes back within the hour: say so instead of rounding up to a day.
+  const at = new Date(value);
+  if (at.getTime() > now.getTime() && at.toISOString().slice(0, 10) === now.toISOString().slice(0, 10)) return "later today";
   const days = Math.max(1, Math.ceil((new Date(value).getTime() - now.getTime()) / (24 * 60 * 60 * 1000)));
   return days === 1 ? "tomorrow" : `in ${days} days`;
 }
@@ -1656,16 +1792,30 @@ function buildFinishWords(
   now: Date,
 ): NonNullable<FinishResponse["words"]> {
   const items = tx.prepare(
-    `SELECT id, ordinal, expression_id, word_text, word_status, answer_json, output_evaluation_json
+    `SELECT id, ordinal, expression_id, word_text, word_status, answer_json, output_evaluation_json,
+       answer_correct, hint_used, dont_know
      FROM practice_session_items
      WHERE learner_id = ? AND session_id = ? AND status = 'answered'
      ORDER BY ordinal`,
   ).all(learnerId, sessionId) as Array<{
     id: string; ordinal: number; expression_id: string; word_text: string;
     word_status: string; answer_json: string | null; output_evaluation_json: string | null;
+    answer_correct: number | null; hint_used: number; dont_know: number;
   }>;
   return items.slice(0, 8).map((item) => {
     const beforeStatus = String(item.word_status) as "learning" | "ready" | "active" | "hidden";
+    // A skipped task changed nothing: the word keeps its state and stays due.
+    if (item.answer_correct === null) {
+      return {
+        word: String(item.word_text),
+        beforeStatus,
+        status: beforeStatus,
+        comesBackText: "Comes back next round",
+        checked: false,
+        outcome: "skipped" as const,
+        note: "Skipped",
+      };
+    }
     if (isUnavailableFinishAnswer(tx, learnerId, String(item.id), item.answer_json, item.output_evaluation_json)) {
       return {
         word: String(item.word_text),
@@ -1673,6 +1823,8 @@ function buildFinishWords(
         status: beforeStatus,
         comesBackText: "No schedule change",
         checked: false,
+        outcome: "unchecked" as const,
+        note: "Not checked",
       };
     }
     const progress = tx.prepare(
@@ -1693,8 +1845,21 @@ function buildFinishWords(
       status,
       comesBackText,
       checked: true,
+      ...finishOutcome(item),
     };
   });
+}
+
+// What the learner sees as the result of one answered word, from the stored
+// answer alone. Plain words: this line is read, not studied.
+function finishOutcome(item: {
+  answer_correct: number | null; hint_used: number; dont_know: number; answer_json: string | null;
+}): { outcome: "correct" | "hinted" | "almost" | "missed"; note: string } {
+  if (Number(item.dont_know) === 1) return { outcome: "missed", note: "Marked as not known" };
+  if (Number(item.answer_correct) !== 1) return { outcome: "missed", note: "Missed" };
+  if (finishAnswerVerdict(item.answer_json, "aiVerdict") === "almost") return { outcome: "almost", note: "Almost right" };
+  if (Number(item.hint_used) === 1) return { outcome: "hinted", note: "Right, with a hint" };
+  return { outcome: "correct", note: "Correct" };
 }
 
 function finishAnswerVerdict(value: string | null, key: string): string | null {

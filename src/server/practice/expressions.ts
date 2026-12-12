@@ -13,6 +13,7 @@ import type { ServerDeps } from "../deps";
 import { ConflictError, InvalidRequestError, NotFoundError } from "../errors";
 import { newId } from "../ids";
 import { dayLabel, nextPracticeLabel } from "./labels";
+import { addSavedWordToOpenRound } from "./sessions";
 
 // Latest events kept per expression in the list; older ones stay in the database.
 const MAX_ENTRIES_PER_EXPRESSION = 30;
@@ -36,8 +37,9 @@ export function createExpression(
   deps: ServerDeps = {},
 ): CreateExpressionResponse {
   const now = deps.now ?? new Date();
+  let created = false;
 
-  return immediate((db) => {
+  const result = immediate((db) => {
     const scope = learnerScope(learner.id, db);
     const suggestion = scope.selectOne("suggestions", {
       where: "id = :id",
@@ -69,6 +71,7 @@ export function createExpression(
           transcript_edited, created_at)
        VALUES (?, ?, ?, NULL, 'assisted_use', NULL, NULL, 0, 0, ?)`,
     ).run(newId(), learner.id, id, createdAt);
+    created = true;
 
     return {
       expression: {
@@ -80,6 +83,16 @@ export function createExpression(
       },
     };
   }, deps.db ?? getDb());
+  // A word saved from the learner's own text joins the round that is already
+  // open. Saving never fails because of it.
+  if (created) {
+    try {
+      addSavedWordToOpenRound(learner.id, result.expression.id, deps);
+    } catch {
+      // The word still comes first in the next round.
+    }
+  }
+  return result;
 }
 
 // The learner's expressions, newest first, each with its evidence history

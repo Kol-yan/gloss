@@ -31,6 +31,13 @@ export const practiceFixtureSummaryWords: NonNullable<PracticeSessionFinishRespo
   { word: "thorough", beforeStatus: "ready", status: "ready", comesBackText: "in 2 days", checked: true },
 ];
 
+// A round with one right answer, one miss and one skip, to prove each word says how it went.
+export const practiceFixtureMixedWords: NonNullable<PracticeSessionFinishResponse["words"]> = [
+  { word: "resolve", beforeStatus: "learning", status: "ready", comesBackText: "in 3 days", checked: true, outcome: "correct", note: "Correct" },
+  { word: "bring up", beforeStatus: "learning", status: "learning", comesBackText: "later today", checked: true, outcome: "missed", note: "Missed" },
+  { word: "carry out", beforeStatus: "learning", status: "learning", comesBackText: "Comes back next round", checked: false, outcome: "skipped", note: "Skipped" },
+];
+
 // A longer round than the engine makes today, with one word asked twice, so the
 // end screen is proven to keep every row and every key.
 export const practiceFixtureLongSummaryWords: NonNullable<PracticeSessionFinishResponse["words"]> = [
@@ -53,6 +60,8 @@ export type PracticeFixtureName =
   | "end"
   | "end-long"
   | "end-wait"
+  | "end-mixed"
+  | "short-round"
   | "waiting"
   | "error"
   | "cloze"
@@ -79,6 +88,7 @@ export type PracticeFixtureName =
   | "first-ready"
   | "review"
   | "new-word"
+  | "phrase-answer"
   | "reactions-open"
   | "familiarity"
   | "model-feedback"
@@ -427,6 +437,10 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
     },
     async answer(_sessionId: string, input: PracticeSessionAnswerRequest) {
       if (!lastExercise || input.exerciseId !== lastExercise.exerciseId) return failure("That answer is no longer available.");
+      if (input.skipped) {
+        lastAnswer = answerView(lastExercise, false, null, false, { skipped: true, allowedReactions: [], availableFeedbackActions: [] });
+        return ok(lastAnswer);
+      }
       const correct = !input.dontKnow && input.answer.trim().toLocaleLowerCase() === lastExercise.answer.toLocaleLowerCase();
       lastAnswer = answerView(lastExercise, correct);
       answered += 1;

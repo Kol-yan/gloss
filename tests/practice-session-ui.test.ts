@@ -9,6 +9,7 @@ import {
   PracticeHintList,
   PracticeSession,
   friendlyFailure,
+  shouldKeepPollingReadiness,
   noticeForAnswerFailure,
 } from "@/components/practice-session";
 import type { PracticeSessionAnswerView } from "@/shared/contracts";
@@ -147,6 +148,14 @@ describe("practice session UI", () => {
     expect(html).not.toContain("Used in phrases");
     expect(html).not.toContain("resolve");
     expect(html.indexOf(">Word structure</span>")).toBeLessThan(html.indexOf(">Common phrases</span>"));
+  });
+
+  it("keeps polling on the waiting screen after every planned item is ready", () => {
+    const allReady = { status: "ready", ready: 9, total: 9 };
+    expect(shouldKeepPollingReadiness(allReady, "waiting")).toBe(true);
+    expect(shouldKeepPollingReadiness(allReady, "exercise")).toBe(false);
+    expect(shouldKeepPollingReadiness({ ...allReady, status: "failed" }, "waiting")).toBe(false);
+    expect(shouldKeepPollingReadiness({ status: "preparing", ready: 1, total: 9 }, "exercise")).toBe(true);
   });
 
   it("keeps a labeled exit link in every active practice state", () => {
@@ -324,22 +333,27 @@ describe("practice session UI", () => {
     expect(notice).not.toContain("try again in a moment");
   });
 
-  it("uses the same setup sentence when practice answers cannot reach their model", () => {
+  it("names the missing setup step in plain words with one action to fix it", () => {
     const cases = [
-      ["setup-key-missing", "provider_key_missing", "Add the provider key in gloss Settings, Providers."],
-      ["setup-model-unselected", "model_not_selected", "Choose a model in gloss Settings, Models."],
-      ["setup-key-rejected", "provider_key_rejected", "Check the provider key in gloss Settings, Providers."],
+      ["setup-key-missing", "provider_key_missing", "Practice needs your AI key.", "Add your AI key in Settings.", "Add key"],
+      ["setup-model-unselected", "model_not_selected", "Choose a model for practice.", "Choose a model in Settings.", "Choose model"],
+      ["setup-key-rejected", "provider_key_rejected", "Your AI key isn't working.", "Update your AI key in Settings.", "Update key"],
     ] as const;
-    for (const [fixture, code, message] of cases) {
-      const notice = noticeForAnswerFailure({ ok: false, code, message: "raw provider error: key rejected" });
-      expect(notice).toBe(message);
-      expect(notice).not.toContain("Cloud checking is switched off");
-      expect(notice).not.toContain("raw provider error");
-      const pageFailure = friendlyFailure({ ok: false, code, message: "raw provider error: key rejected" }, "prepare");
-      expect(pageFailure.title).toBe(message);
+    for (const [fixture, code, title, notice, action] of cases) {
+      const raw = { ok: false as const, code, message: "raw provider error: key rejected" };
+      expect(noticeForAnswerFailure(raw)).toBe(`${notice} Your answer wasn't checked.`);
+      const pageFailure = friendlyFailure(raw, "prepare");
+      expect(pageFailure.title).toBe(title);
       expect(pageFailure.detail).toBeNull();
+      expect(pageFailure.action).toEqual({ label: action, href: "/settings" });
       const page = renderFixture(fixture);
-      expect(page).toContain(message);
+      expect(page).toContain(title.replace("'", "&#x27;"));
+      expect(page).toContain('href="/settings"');
+      expect(page).toContain(action);
+      // The retry button cannot help here, and no engine wording shows.
+      expect(page).not.toContain("Try again");
+      expect(page).not.toContain("Providers");
+      expect(page).not.toContain("gloss Settings");
       expect(page).not.toContain("Raw provider text");
       expect(page).not.toContain("Cloud checking is switched off");
     }
@@ -442,5 +456,33 @@ describe("practice session UI", () => {
     // Desktop keeps the line: the base rule never hides it.
     const base = css.match(/\n\.practice-session-keyboard-help \{[^}]*\}/)?.[0] ?? "";
     expect(base).not.toMatch(/display:\s*none/);
+  });
+});
+
+describe("round summary and round size on screen", () => {
+  it("says how each word went, counts skips apart from answers and names the next round", () => {
+    const html = renderFixture("end-mixed");
+    expect(html).toContain("1 of 2 answers correct, 1 skipped");
+    expect(html).toContain("Correct · Learning → Ready to use");
+    expect(html).toContain("back in 3 days");
+    expect(html).toContain("Missed · Learning");
+    expect(html).toContain("back later today");
+    expect(html).toContain(">Skipped<");
+    expect(html).toContain("Next round: 3 words. New words come 3 a day.");
+  });
+
+  it("gives a phrase on the answer card its transcription and audio like a single word", () => {
+    const html = renderFixture("phrase-answer");
+    expect(html).toContain("align with");
+    expect(html).toContain("Pronounce align with");
+    expect(html).toContain("/\u0259\u02c8la\u026an w\u026a\u00f0/");
+    // A word without a stored transcription still shows its audio.
+    expect(renderFixture("sparse-answer")).toContain("Pronounce ");
+  });
+
+  it("explains a short round on its first task", () => {
+    const html = renderFixture("short-round");
+    expect(html).toContain("3 words. The rest are not due yet.");
+    expect(renderFixture("gap")).not.toContain("are not due yet");
   });
 });

@@ -226,6 +226,7 @@ function PracticeForLearner({ expressionId }: { expressionId: string }) {
       transcribe={transcribeAudio}
       submit={submit}
       onContinue={(evaluation) => finish("voice", evaluation)}
+      onSkip={() => finish("voice", null)}
     />
   );
 }

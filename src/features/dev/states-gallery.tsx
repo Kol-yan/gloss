@@ -233,6 +233,7 @@ function SpeechDemo({ phone }: { phone: boolean }) {
             transcribe={sampleTranscribe}
             submit={sampleSubmit}
             onContinue={() => setId("idle")}
+            onSkip={() => setId("idle")}
           />
         )}
       </Stage>

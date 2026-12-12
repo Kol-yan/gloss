@@ -7,6 +7,9 @@ import type { CefrLevel, SessionSlot } from "@/shared/contracts";
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const SUCCESS_INTERVAL_DAYS = [1, 3, 7, 14] as const;
 export const ERROR_INTERVAL_DAYS = SUCCESS_INTERVAL_DAYS[0];
+// A miss returns soon (still today) instead of waiting a day, so the next
+// round can try the word again. A product choice, easy to change here.
+export const MISS_RETURN_MINUTES = 10;
 export const ACTIVE_SUCCESS_INTERVAL_DAYS = SUCCESS_INTERVAL_DAYS[3];
 
 // A word becomes Active only through independent, spaced real use. The

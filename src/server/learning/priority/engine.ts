@@ -18,7 +18,7 @@ import { entryRung, estimateBand, normalizeWord, wordCheckOutcome, type WordChec
 import { readIndependentUseEvents, readPracticeAnswerHistory } from "../journal";
 import { appendLearningEvent, appendWordProgressSeed } from "../events";
 import { recordAnswer, applyRealUse, productiveAfterAnswer, applyReaction, comebackAfter } from "./rules";
-import { dailyLearnAllowance, isBrandNew, pickWords } from "./scheduler";
+import { dailyLearnAllowance, isBrandNew, pickWords, slotFor, toSessionWord } from "./scheduler";
 import {
   ACCURACY_WINDOW,
   DAY_MS,
@@ -613,6 +613,10 @@ let previewSavepointId = 0;
 export interface NextRoundPreview {
   available: boolean;
   nextAt: string | null;
+  // How many words the next round would take (0 when none is due).
+  size: number;
+  // True when a brand-new word waits only because new words come a few a day.
+  newWordsHeldBack: boolean;
 }
 
 function finishPreview(db: DatabaseSync, name: string, result: NextRoundPreview): NextRoundPreview {
@@ -633,7 +637,10 @@ export function previewNextRound(
   db.exec(`SAVEPOINT ${name}`);
   try {
     const picked = selectSessionWords(db, learnerId, now, SESSION_MAX_SIZE);
-    if (picked.length > 0) return finishPreview(db, name, { available: true, nextAt: null });
+    if (picked.length > 0) {
+      const heldBack = newWordsHeldBack(db, learnerId, now, new Set(picked.map((word) => word.expressionId)));
+      return finishPreview(db, name, { available: true, nextAt: null, size: picked.length, newWordsHeldBack: heldBack });
+    }
 
     // The savepoint above already materialised saved words, so word_progress
     // carries every honest return date. Hidden and reserved words never return
@@ -683,12 +690,29 @@ export function previewNextRound(
     return finishPreview(db, name, {
       available: false,
       nextAt: candidates.length ? new Date(Math.min(...candidates)).toISOString() : null,
+      size: 0,
+      newWordsHeldBack: false,
     });
   } catch (error) {
     db.exec(`ROLLBACK TO ${name}`);
     db.exec(`RELEASE ${name}`);
     throw error;
   }
+}
+
+// A brand-new word that is not in a round (nor in the given picked set) and
+// not hidden waits only because new words come a few a day: the daily pace is
+// what keeps a round short. Read-only.
+export function newWordsHeldBack(
+  db: DatabaseSync,
+  learnerId: string,
+  now: Date,
+  pickedIds: ReadonlySet<string> = new Set(),
+): boolean {
+  const reserved = reservedExpressions(db, learnerId);
+  return readWords(db, learnerId, now).some((word) =>
+    isBrandNew(word) && word.status !== "hidden" && !pickedIds.has(word.expressionId) && !reserved.has(word.normalized),
+  );
 }
 
 function reservedExpressions(db: DatabaseSync, learnerId: string): Set<string> {
@@ -752,6 +776,50 @@ function selectSessionWords(tx: DatabaseSync, learnerId: string, now: Date, limi
       }
     }
     return picked;
+}
+
+// One freshly saved word as a session item, for a round that is already open.
+// It follows the same rules as a round's own selection (due, not hidden, not
+// already in a round, daily shows and the new-word allowance) and, like it,
+// takes one of today's new-word places. Returns null when the word cannot join.
+// Call inside a write transaction.
+export function pickSavedWordForOpenRound(
+  tx: DatabaseSync,
+  learnerId: string,
+  expressionId: string,
+  now: Date,
+): SessionWord | null {
+  if (!learnerId) throw new TypeError("A learner id is required");
+  materializeSavedWords(tx, learnerId, now);
+  const words = syncRealUse(tx, learnerId, readWords(tx, learnerId, now), now);
+  const word = words.find((candidate) => candidate.expressionId === expressionId);
+  if (!word || word.status === "hidden") return null;
+  const nowMs = now.getTime();
+  const due = word.nextAt === null || (Number.isFinite(Date.parse(word.nextAt)) && Date.parse(word.nextAt) <= nowMs);
+  if (!due) return null;
+  if ((word.dailyShows ?? 0) >= MAX_DAILY_SHOWS || (word.consecutiveSessions ?? 0) >= MAX_CONSECUTIVE_SESSIONS) return null;
+  if (reservedExpressions(tx, learnerId).has(word.normalized)) return null;
+  const today = now.toISOString().slice(0, 10);
+  if (isBrandNew(word)) {
+    const allowance = dailyLearnAllowance({
+      brandNewToday: words.filter((candidate) => candidate.introducedOn === today).length,
+      reviewBacklog: 0,
+      accuracy: readAccuracy(tx, learnerId),
+    });
+    if (allowance <= 0) return null;
+    tx.prepare(
+      `UPDATE word_progress SET introduced_on = ?
+       WHERE learner_id = ? AND expression_id = ? AND introduced_on IS NULL`,
+    ).run(today, learnerId, word.expressionId);
+    appendLearningEvent(tx, learnerId, {
+      kind: "word_introduced",
+      occurredAt: now.toISOString(),
+      wordId: word.expressionId,
+      replayable: true,
+      payload: { introducedOn: today },
+    });
+  }
+  return toSessionWord(word, slotFor(word));
 }
 
 // The words the daily choice ranks, as a session would see them: saved

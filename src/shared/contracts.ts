@@ -406,6 +406,9 @@ export const PracticeSessionReadiness = z.object({
   // Additive: how many answers this session already recorded, so a reload can
   // keep the progress bar. Older clients may omit it.
   answered: z.number().int().nonnegative().optional(),
+  // Additive: one short sentence saying why this round holds fewer words than
+  // the most a round can hold. Absent for a full round.
+  note: z.string().max(120).optional(),
 }).strict();
 export type PracticeSessionReadiness = z.infer<typeof PracticeSessionReadiness>;
 
@@ -481,7 +484,12 @@ export const PracticeSessionAnswerRequest = z.object({
   answer: z.string().max(500),
   usedHint: z.boolean(),
   dontKnow: z.boolean().optional(),
-}).strict();
+  // The learner moved on without answering. Nothing is scored and the word's
+  // schedule stays as it was; unlike dontKnow this never counts as a miss.
+  skipped: z.boolean().optional(),
+}).strict().refine((value) => !(value.skipped && value.dontKnow), {
+  message: "A task is either skipped or marked as not known.",
+});
 export type PracticeSessionAnswerRequest = z.infer<typeof PracticeSessionAnswerRequest>;
 
 export const PracticeReaction = z.enum(["already_know", "too_easy", "not_relevant", "too_hard"]);
@@ -529,6 +537,8 @@ export const PracticeSessionAnswerView = z.object({
   allowedReactions: z.array(PracticeReaction),
   reaction: PracticeReaction.nullable(),
   availableFeedbackActions: z.array(PracticeFeedbackAction),
+  // Additive: set when the learner skipped this task instead of answering it.
+  skipped: z.boolean().optional(),
 }).strict();
 export type PracticeSessionAnswerView = z.infer<typeof PracticeSessionAnswerView>;
 
@@ -581,6 +591,9 @@ export const PracticeSessionFinishWord = z.object({
   status: z.enum(["learning", "ready", "active", "hidden"]),
   comesBackText: z.string(),
   checked: z.boolean(),
+  // Additive: how the answer went, in plain words ("Correct", "Skipped").
+  outcome: z.enum(["correct", "hinted", "almost", "missed", "skipped", "unchecked"]).optional(),
+  note: z.string().max(60).optional(),
 }).strict();
 export type PracticeSessionFinishWord = z.infer<typeof PracticeSessionFinishWord>;
 
@@ -589,6 +602,8 @@ export const PracticeSessionFinishResponse = z.object({
   summary: z.string(),
   correct: z.number().int().nonnegative(),
   answered: z.number().int().nonnegative(),
+  // Additive: tasks the learner skipped. They are not part of `answered`.
+  skipped: z.number().int().nonnegative().optional(),
   total: z.number().int().nonnegative(),
   durationSeconds: z.number().int().nonnegative(),
   durationMinutes: z.number().int().nonnegative(),
@@ -597,6 +612,10 @@ export const PracticeSessionFinishResponse = z.object({
   nextRoundAvailable: z.boolean().optional(),
   nextRoundText: z.string().nullable().optional(),
   showToolsInvitation: z.boolean().optional(),
+  // Additive: how many words the next round holds and, when that is fewer than
+  // a full round, why.
+  nextRoundSize: z.number().int().nonnegative().optional(),
+  nextRoundNote: z.string().max(120).nullable().optional(),
   // Additive: answered words in session order. Unavailable answers are listed
   // unchecked with "No schedule change" and never moved schedule or status.
   words: z.array(PracticeSessionFinishWord).max(8).optional(),

@@ -25,7 +25,6 @@ import { setupVoiceReason, type Transcribe } from "@/features/speech/types";
 import { useAccess } from "@/features/api/use-access";
 import { useLoad } from "@/features/api/use-load";
 import {
-  modelSetupErrorMessage,
   type PracticeSessionAnswerView,
   type PracticeFamiliarityRating,
   type PracticeFeedbackAction,
@@ -43,6 +42,7 @@ import {
   practiceFixtureHintSteps,
   practiceFixtureExercises,
   practiceFixtureLongSummaryWords,
+  practiceFixtureMixedWords,
   practiceFixtureSummaryWords,
   rungFourVariantFixture,
   type PracticeFixtureName,
@@ -104,6 +104,8 @@ const styles = {
   quietButton: "practice-session-quiet-button",
   quietLink: "practice-session-quiet-link",
   reaction: "practice-session-reaction",
+  roundNote: "practice-session-round-note",
+  voiceTask: "practice-session-voice-task",
   reactionSelected: "practice-session-reaction-selected",
   reactions: "practice-session-reactions",
   recallField: "practice-session-recall-field",
@@ -155,7 +157,10 @@ type Screen =
   | { name: "familiarity" }
   | { name: "end" }
   | { name: "invite" }
-  | { name: "error"; title: ReactNode; detail: ReactNode; retry: "prepare" | "next" | "answer" | "finish" };
+  | { name: "error"; title: ReactNode; detail: ReactNode; retry: "prepare" | "next" | "answer" | "finish"; action?: FailureAction };
+
+// The one useful step when retrying cannot help, such as a missing key.
+type FailureAction = { label: string; href: string };
 
 type RetryAction = "prepare" | "next" | "answer" | "finish";
 type ActiveRun = { controller: AbortController; generation: number };
@@ -294,7 +299,9 @@ function blankReadiness(): PracticeSessionReadiness {
 }
 
 function answerForFixture(correct: boolean, fixture: PracticeFixtureName): PracticeSessionAnswerView {
-  const item = fixture === "model-feedback" || fixture === "quota-answer" ? practiceFixtureExercises[5] : practiceFixtureExercises[3];
+  const item = fixture === "model-feedback" || fixture === "quota-answer"
+    ? practiceFixtureExercises[5]
+    : fixture === "phrase-answer" ? practiceFixtureExercises[4] : practiceFixtureExercises[3];
   const answer: PracticeSessionAnswerView = {
     exerciseId: item.exerciseId,
     reason: item.reason,
@@ -468,9 +475,9 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
   }
 
   if (fixture === "correct" || fixture === "wrong" || fixture === "review" || fixture === "new-word" || fixture === "hidden-word" || fixture === "quota-answer"
-      || fixture === "sparse-answer" || fixture === "reactions-open" || fixture === "familiarity" || fixture === "model-feedback") {
+      || fixture === "phrase-answer" || fixture === "sparse-answer" || fixture === "reactions-open" || fixture === "familiarity" || fixture === "model-feedback") {
     const familiarity = fixture === "familiarity";
-    const exercise = { ...practiceFixtureExercises[fixture === "model-feedback" || fixture === "quota-answer" ? 5 : 3], familiarityQuestion: familiarity };
+    const exercise = { ...practiceFixtureExercises[fixture === "model-feedback" || fixture === "quota-answer" ? 5 : fixture === "phrase-answer" ? 4 : 3], familiarityQuestion: familiarity };
     return {
       screen: { name: familiarity ? "familiarity" : "answer" },
       readiness: ready,
@@ -519,6 +526,45 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
         ...(waiting ? { nextRoundAvailable: false as const, nextRoundText: "tomorrow" } : {}),
       },
       completed: waiting ? 2 : long ? 12 : 8,
+      selected: null,
+    };
+  }
+
+  if (fixture === "end-mixed") {
+    return {
+      screen: { name: "end" },
+      readiness: { sessionId: fixtureSessionId, ready: 3, total: 3, status: "ready", canStart: true },
+      sessionId: fixtureSessionId,
+      exercise: null,
+      answer: null,
+      summary: {
+        sessionId: fixtureSessionId,
+        summary: "2 words in 3 minutes.",
+        correct: 1,
+        answered: 2,
+        skipped: 1,
+        total: 3,
+        durationSeconds: 180,
+        durationMinutes: 3,
+        words: practiceFixtureMixedWords,
+        nextRoundAvailable: true,
+        nextRoundSize: 3,
+        nextRoundNote: "New words come 3 a day.",
+      },
+      completed: 3,
+      selected: null,
+    };
+  }
+
+  if (fixture === "short-round") {
+    return {
+      screen: { name: "exercise" },
+      readiness: { sessionId: fixtureSessionId, ready: 3, total: 3, status: "ready", canStart: true, note: "The rest are not due yet." },
+      sessionId: fixtureSessionId,
+      exercise: practiceFixtureExercises[2],
+      answer: null,
+      summary: null,
+      completed: 0,
       selected: null,
     };
   }
@@ -575,9 +621,27 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
   };
 }
 
-export function friendlyFailure(failure: ApiFailure, action: RetryAction): { title: ReactNode; detail: ReactNode } {
-  const setupMessage = modelSetupErrorMessage(failure.code);
-  if (setupMessage) return { title: setupMessage, detail: null };
+// Practice names the missing step in the learner's words and offers the one
+// action that fixes it; the engine's own sentence (which names Settings tabs)
+// stays for the Mac app and the extension.
+const SETUP_COPY: Record<string, { title: string; notice: string; action: string }> = {
+  provider_key_missing: { title: "Practice needs your AI key.", notice: "Add your AI key in Settings.", action: "Add key" },
+  model_not_selected: { title: "Choose a model for practice.", notice: "Choose a model in Settings.", action: "Choose model" },
+  provider_key_rejected: { title: "Your AI key isn't working.", notice: "Update your AI key in Settings.", action: "Update key" },
+};
+
+/** The waiting screen must keep asking for the next exercise even when every planned item is ready. */
+export function shouldKeepPollingReadiness(
+  latest: { status: string; ready: number; total: number },
+  stage: string,
+): boolean {
+  if (latest.status === "failed" || latest.status === "empty" || latest.status === "finished") return false;
+  return latest.status === "preparing" || latest.ready < latest.total || stage === "waiting";
+}
+
+export function friendlyFailure(failure: ApiFailure, action: RetryAction): { title: ReactNode; detail: ReactNode; action?: FailureAction } {
+  const setup = SETUP_COPY[failure.code];
+  if (setup) return { title: setup.title, detail: null, action: { label: setup.action, href: "/settings" } };
   if (isQuota(failure)) {
     return {
       title: TODAY_FREE_CHECKS_USED_UP,
@@ -599,9 +663,15 @@ export function friendlyFailure(failure: ApiFailure, action: RetryAction): { tit
   return { title: "We couldn't prepare practice.", detail: "Try again in a moment." };
 }
 
+// "3 words. The rest are not due yet." One line that says how big the round
+// is and why it is not bigger.
+export function roundSizeLine(words: number, note: string): string {
+  return `${words} ${words === 1 ? "word" : "words"}. ${note}`;
+}
+
 export function noticeForAnswerFailure(failure: ApiFailure): string {
-  const setupMessage = modelSetupErrorMessage(failure.code);
-  if (setupMessage) return setupMessage;
+  const setup = SETUP_COPY[failure.code];
+  if (setup) return `${setup.notice} Your answer wasn't checked.`;
   if (isQuota(failure)) return `${TODAY_FREE_CHECKS_USED_UP} Your answer wasn't checked.`;
   if (isAiOff(failure)) return "Checking isn't available today. Your answer wasn't checked.";
   if (failure.code === "not_found") return "This practice has ended.";
@@ -667,7 +737,8 @@ function voiceEvaluationFromSessionAnswer(answer: PracticeSessionAnswerView, att
 }
 
 function unavailableVoiceEvaluation(attemptId: string, target: string, failure: ApiFailure | null): Evaluation {
-  const setupMessage = failure ? modelSetupErrorMessage(failure.code) : undefined;
+  const setup = failure ? SETUP_COPY[failure.code] : undefined;
+  const setupMessage = setup ? `${setup.notice} Your answer wasn't checked.` : undefined;
   const retryable = !failure || (!isQuota(failure) && !isAiOff(failure) && !setupMessage);
   return {
     attemptId,
@@ -769,7 +840,8 @@ export function PracticeHintButton({
 }
 
 export function PracticeAnswerDetails({ answer }: { answer: PracticeSessionAnswerView }) {
-  const showPronunciation = hasText(answer.word) && hasText(answer.ipa);
+  // Phrases get their audio too, with or without a stored transcription.
+  const showPronunciation = hasText(answer.word);
   const showTranslation = hasText(answer.translation) && !isDuplicateTranslation(answer.translation, answer.meaning);
   const showExample = isShowableExample(answer.example);
   return (
@@ -1152,6 +1224,35 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
     });
   };
 
+  // Moving on without answering: the server stores a skip (never a miss), and
+  // the next task opens at once because there is no answer card to read.
+  const skipExercise = async () => {
+    if (!sessionId || !exercise) return;
+    const run = activeRunRef.current;
+    await withLock(async () => {
+      setNotice(null);
+      const result = await sessionClient.answer(sessionId, {
+        exerciseId: exercise.exerciseId,
+        answer: "",
+        usedHint: false,
+        skipped: true,
+      }, run ? { signal: run.controller.signal } : undefined);
+      if (!isCurrentRun(run)) return;
+      if (isApiFailure(result)) {
+        if (isUnauthorized(result)) { markSessionLost(); return; }
+        // The task may already be closed on the server (a stored answer);
+        // moving on is still right. Any other failure keeps the task open.
+        if (result.code !== "conflict") {
+          setNotice("We couldn't skip that. Try again in a moment.");
+          return;
+        }
+      }
+      if (!initialFixture) clearPendingPracticeAnswer(sessionId);
+      setCompleted((value) => Math.min(value + 1, readinessRef.current.total));
+      await loadNext(sessionId, run);
+    });
+  };
+
   const transcribeVoice: Transcribe = async (wav, attemptId, signal) => {
     const result = await transcribe(attemptId, wav, signal);
     if (result.ok) return { ok: true, text: result.data.text };
@@ -1329,6 +1430,8 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Entering the waiting screen restarts the bounded poller, which may have stopped at ready >= total.
+  const isWaitingScreen = screen.name === "waiting";
   useEffect(() => {
     if (fixedFixture || !sessionId) return;
     const controller = new AbortController();
@@ -1336,11 +1439,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const run = activeRunRef.current;
-    const shouldKeepPolling = () => {
-      const latest = readinessRef.current;
-      return latest.status !== "failed" && latest.status !== "empty" && latest.status !== "finished"
-        && (latest.status === "preparing" || latest.ready < latest.total);
-    };
+    const shouldKeepPolling = () => shouldKeepPollingReadiness(readinessRef.current, stageRef.current.name);
 
     const poll = async () => {
       if (!mountedRef.current || controller.signal.aborted || !shouldKeepPolling()) return;
@@ -1394,7 +1493,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
     };
   // Keep one bounded poller for this session; callbacks use its stable client and session id.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fixedFixture, sessionId, sessionClient]);
+  }, [fixedFixture, sessionId, sessionClient, isWaitingScreen]);
 
   useEffect(() => {
     const onDocumentKeyDown = (event: KeyboardEvent) => {
@@ -1495,6 +1594,9 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
             ))}
           </div>
         ) : null}
+        {screen.name === "exercise" && completed === 0 && readiness.note ? (
+          <p className={styles.roundNote}>{roundSizeLine(readiness.total, readiness.note)}</p>
+        ) : null}
         <section className={styles.window} aria-label="Practice session">
         {sessionLost ? <GuestSessionRecovery /> : null}
         {screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity" ? (
@@ -1522,20 +1624,26 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                 : screen.name === "loading-next" ? "Opening your next exercise."
                   : "Preparing your practice."}
             </p>
+            {readiness.note ? <p className={styles.roundNote}>{roundSizeLine(readiness.total, readiness.note)}</p> : null}
           </div>
         ) : null}
 
         {screen.name === "exercise" && exercise ? (
           voiceTask ? (
-            <VoicePractice
-              task={voiceTask}
-              transcribe={transcribeVoice}
-              submit={submitVoiceAnswer}
-              onContinue={(evaluation) => {
-                if (voiceAnswerRef.current) setScreen({ name: "answer" });
-                else if (evaluation === null && !voiceSubmissionStartedRef.current) void submitAnswer(true);
-              }}
-            />
+            // The floating "Exit practice" link sits in the top corner; the task
+            // starts below it so it never covers the "Speaking" label.
+            <div className={styles.voiceTask}>
+              <VoicePractice
+                task={voiceTask}
+                transcribe={transcribeVoice}
+                submit={submitVoiceAnswer}
+                onContinue={() => {
+                  if (voiceAnswerRef.current) setScreen({ name: "answer" });
+                  else void skipExercise();
+                }}
+                onSkip={() => void skipExercise()}
+              />
+            </div>
           ) : (
           <form className={`${styles.sessionForm} ${denseExercise ? styles.denseContent : ""}`} onSubmit={checkForm}>
             <div className={styles.sessionBody}>
@@ -1762,7 +1870,12 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         {screen.name === "end" && summary ? (
           <div className={styles.endScreen} aria-label="Practice complete">
             <p className={styles.endEyebrow}>Practice complete</p>
-            <h1 className={styles.endTitle}>{summary.correct} of {summary.answered} answers correct</h1>
+            <h1 className={styles.endTitle}>
+              {summary.answered === 0 && (summary.skipped ?? 0) > 0
+                ? "You skipped this round"
+                : `${summary.correct} of ${summary.answered} answers correct`}
+              {summary.answered > 0 && (summary.skipped ?? 0) > 0 ? `, ${summary.skipped} skipped` : ""}
+            </h1>
             <p className={styles.endLine}>
               You spent {summary.durationSeconds < 60
                 ? "less than a minute"
@@ -1776,7 +1889,12 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                   : "There is nothing due right now. New words will arrive soon."}
               </p>
             ) : (
-              <p className={styles.endLine}>We’ll bring these words back when they’re due.</p>
+              <p className={styles.endLine}>
+                We’ll bring these words back when they’re due.
+                {summary.nextRoundNote && summary.nextRoundSize !== undefined
+                  ? ` Next round: ${roundSizeLine(summary.nextRoundSize, summary.nextRoundNote)}`
+                  : ""}
+              </p>
             )}
             <footer className={styles.endActions}>
               <Link className={styles.quietLink} href="/editor">Back to writing</Link>
@@ -1805,9 +1923,13 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
             <p className={styles.endLine}>{screen.detail}</p>
             <footer className={styles.errorActions}>
               <Link className={styles.quietLink} href="/editor">Back to writing</Link>
-              <button className={styles.primaryButton} type="button" onClick={retry} disabled={busy}>
-                {busy ? "Trying…" : "Try again"}
-              </button>
+              {screen.action ? (
+                <Link className={styles.primaryButton} href={screen.action.href}>{screen.action.label}</Link>
+              ) : (
+                <button className={styles.primaryButton} type="button" onClick={retry} disabled={busy}>
+                  {busy ? "Trying…" : "Try again"}
+                </button>
+              )}
             </footer>
           </div>
         ) : null}

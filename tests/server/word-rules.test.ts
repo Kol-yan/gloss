@@ -7,6 +7,7 @@ import {
 } from "@/server/learning/priority/rules";
 import type { AnswerInput } from "@/server/learning/priority/rules";
 import type { StoredWord } from "@/server/learning/priority/types";
+import { MISS_RETURN_MINUTES } from "@/server/learning/priority/settings";
 
 const NOW = new Date("2026-11-04T09:00:00.000Z");
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -74,11 +75,11 @@ describe("practice ladder", () => {
     expect(result.status).toBe("ready");
   });
 
-  it("keeps a wrong answer in Learning and schedules it for tomorrow", () => {
+  it("keeps a wrong answer in Learning and brings it back within the hour", () => {
     const result = recordAnswer(answer({ correct: false }), word(), NOW);
     expect(result.status).toBe("learning");
     expect(result.nextRung).toBe(1);
-    expect(result.comesBackAt).toBe("2026-11-05T09:00:00.000Z");
+    expect(result.comesBackAt).toBe(new Date(NOW.getTime() + MISS_RETURN_MINUTES * 60_000).toISOString());
   });
 });
 
@@ -96,11 +97,16 @@ describe("spaced practice intervals", () => {
     }
   });
 
-  it("resets to one day after an error or hinted answer", () => {
-    for (const input of [answer({ correct: false }), answer({ usedHint: true })]) {
-      const result = recordAnswer(input, word({ status: "ready", successStreak: 4 }), NOW, input.correct ? 0 : 1);
-      expect(result.comesBackAt).toBe(daysLater(1).toISOString());
-    }
+  it("resets to one day after a hinted answer and to minutes after an error", () => {
+    const hinted = recordAnswer(answer({ usedHint: true }), word({ status: "ready", successStreak: 4 }), NOW, 0);
+    expect(hinted.comesBackAt).toBe(daysLater(1).toISOString());
+    const missed = recordAnswer(answer({ correct: false }), word({ status: "ready", successStreak: 4 }), NOW, 1);
+    expect(missed.comesBackAt).toBe(new Date(NOW.getTime() + MISS_RETURN_MINUTES * 60_000).toISOString());
+  });
+
+  it("a miss with a reaction keeps the one-day wait", () => {
+    const result = recordAnswer(answer({ correct: false, reaction: "too_hard" }), word({ status: "ready" }), NOW, 1);
+    expect(result.comesBackAt).toBe(daysLater(1).toISOString());
   });
 
   it("keeps successful Active checks on a fixed 14-day interval", () => {
@@ -114,8 +120,11 @@ describe("spaced practice intervals", () => {
     expect(result.comesBackAt).toBe(daysLater(14).toISOString());
   });
 
-  it("schedules wrong or hinted Active checks one day later", () => {
-    for (const input of [answer({ correct: false }), answer({ usedHint: true })]) {
+  it("schedules hinted Active checks one day later and wrong ones within the hour", () => {
+    for (const [input, expected] of [
+      [answer({ correct: false }), new Date(NOW.getTime() + MISS_RETURN_MINUTES * 60_000).toISOString()],
+      [answer({ usedHint: true }), daysLater(1).toISOString()],
+    ] as const) {
       const result = recordAnswer(
         input,
         word({ status: "active", rung: 4, successStreak: 4 }),
@@ -123,7 +132,7 @@ describe("spaced practice intervals", () => {
         input.correct ? 0 : 1,
       );
       expect(result.status).toBe("active");
-      expect(result.comesBackAt).toBe(daysLater(1).toISOString());
+      expect(result.comesBackAt).toBe(expected);
     }
   });
 
