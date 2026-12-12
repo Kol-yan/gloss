@@ -329,6 +329,20 @@ export function fixedText(view: SuggestionView): string {
   return `${original} to ${replacement}`;
 }
 
+/** The change a sentence suggestion shows. A host that sends the parts gets
+ * them (with the spacing and punctuation rules of the card); a host that
+ * sends only the two texts, or only the word and its fix, still gets the true
+ * change computed here, never the bare fixed text. */
+function sentenceChangeParts(view: SuggestionView): WordPart[] | null {
+  if (!view.sentenceGroup) return null;
+  const parts = sentencePreviewParts(view);
+  if (parts) return parts;
+  const original = sentenceOriginalText(view) || String(view.original ?? "");
+  const corrected = String(view.sentenceCorrected ?? view.replacement ?? "");
+  if (!original || !corrected || original === corrected) return null;
+  return diffSentenceWords(original, corrected);
+}
+
 /** The green block. A correction or AI fix is a button that accepts on
  * click with a "Click to accept" hint; a word to learn is never applied from
  * here and reads as plain text. While the model answer is on its way the
@@ -336,7 +350,7 @@ export function fixedText(view: SuggestionView): string {
 export function renderFixBlock(view: SuggestionView, actions: SuggestionActions = {}): Element {
   const wrap = el("div", "gs-fixwrap");
   const kind = viewKind(view);
-  const parts = view.sentenceGroup ? sentencePreviewParts(view) : null;
+  const parts = sentenceChangeParts(view);
   const context = sentenceContext(view);
   const inline = !view.sentenceGroup && !context.before && !context.after;
   const canAccept = kind !== "learning" && typeof actions.accept === "function";

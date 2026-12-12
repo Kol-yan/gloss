@@ -611,6 +611,36 @@ describe("shared suggestion card", () => {
     expect(box.queryAll(".gs-cat-text")[0].textContent).toBe("Correctness · Correct the sentence");
   });
 
+  it("shows the true change when a sentence item carries no parts", () => {
+    const box = root();
+    drawCard(box, {
+      source: "local",
+      category: "error",
+      original: "go",
+      replacement: "went",
+      sentenceGroup: { start: 0, end: 25 },
+    });
+    const block = box.queryAll(".gs-fix")[0];
+    expect(block.queryAll("del").map((node) => node.textContent)).toEqual(["go"]);
+    expect(block.queryAll("ins").map((node) => node.textContent)).toEqual(["went"]);
+  });
+
+  it("derives the sentence change from the two texts when parts are missing", () => {
+    const box = root();
+    drawCard(box, {
+      source: "ai",
+      category: "correction",
+      original: "She go home.",
+      sentenceGroup: true,
+      sentenceOriginal: "She go home.",
+      sentenceCorrected: "She went home.",
+    });
+    const block = box.queryAll(".gs-fix")[0];
+    expect(block.queryAll("del").map((node) => node.textContent)).toEqual(["go"]);
+    expect(block.queryAll("ins").map((node) => node.textContent)).toEqual(["went"]);
+    expect(block.textContent).toContain("She ");
+  });
+
   it("keeps a fix with a replacement visible but disabled while checking", () => {
     let accepted = 0;
     const box = root();
