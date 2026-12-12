@@ -1689,6 +1689,91 @@ describe("active writing controller", () => {
     expect(input.value).toBe(corrected);
   });
 
+  it.each(["card", "panel"] as const)("flashes the accepted sentence correction at its exact range from the %s", async (surface) => {
+    const firstSentence = "First.";
+    const targetSentence = "Very interesting.";
+    const nextSentence = "Thnks!";
+    const originalText = `${firstSentence} ${targetSentence} ${nextSentence}`;
+    const correctedText = `${firstSentence} Very compelling. ${nextSentence}`;
+    const targetStart = originalText.indexOf(targetSentence);
+    const changedStart = targetStart + "Very ".length;
+    const changedEnd = changedStart + "compelling".length;
+    const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+    const finding = (sentence: string, original: string, replacement: string, id: string) => {
+      const start = sentence.indexOf(original);
+      return {
+        id, category: "error", start, end: start + original.length,
+        original, replacement, reason: "Grammar.", meaningChange: false,
+      };
+    };
+    const h = harness({
+      geometryRects: true,
+      handler: (message) => {
+        if (message.type !== "analyze") return undefined;
+        const suggestions = message.text === targetSentence
+          ? [finding(targetSentence, "interesting", "compelling", "ai-interesting")]
+          : message.text === nextSentence
+            ? [finding(nextSentence, "Thnks", "Thanks", "ai-thnks")]
+            : [];
+        return { ok: true, identity, textHash: "hash", contextToken: "token", suggestions };
+      },
+    });
+    const flashes: Message[][] = [];
+    const postApplyMeasurements: Array<{ snapshotText: string; start: number; end: number }> = [];
+    h.context.glossUi.flashRanges = (rects: Message[]) => { flashes.push(rects); };
+    const measure = h.context.glossGeometry.measure;
+    const input = h.field("");
+    h.context.glossGeometry.measure = (field: unknown, snapshot: Message, range: Message) => {
+      if (input.value === correctedText) {
+        postApplyMeasurements.push({
+          snapshotText: String(snapshot.text), start: Number(range.start), end: Number(range.end),
+        });
+      }
+      return measure(field, snapshot, range);
+    };
+    await h.flush();
+    h.change(input, originalText);
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+
+    const compactItems = h.panel.model?.compactItems as Message[];
+    const grouped = compactItems.find((item) => item.group === true && item.suggestion.original === targetSentence);
+    expect(grouped).toBeDefined();
+    expect(grouped?.suggestion.sentenceStart).toBe(targetStart);
+
+    if (surface === "panel") {
+      h.panel.handlers.onApply(String(grouped?.id));
+    } else {
+      h.panel.close();
+      const cards: Array<{ suggestion: Message; handlers: Message }> = [];
+      h.context.glossUi.showCard = (_anchor: unknown, suggestion: Message, handlers: Message) => {
+        cards.push({ suggestion, handlers });
+      };
+      h.fire("pointermove", input, { clientX: changedStart * 8 + 4, clientY: 50 });
+      await h.advance(16);
+      const card = cards.find((item) => item.suggestion.sentenceGroup === true);
+      expect(card).toBeDefined();
+      await (card?.handlers.apply as () => Promise<unknown>)();
+    }
+
+    await h.flush();
+    expect(input.value).toBe(correctedText);
+    expect(flashes).toEqual([[{
+      left: changedStart * 8,
+      top: 42,
+      right: changedEnd * 8,
+      bottom: 58,
+      width: (changedEnd - changedStart) * 8,
+      height: 16,
+    }]]);
+    expect(postApplyMeasurements).toContainEqual({
+      snapshotText: correctedText, start: changedStart, end: changedEnd,
+    });
+  });
+
   it("keeps an AI wording suggestion as its own AI item inside its sentence next to a sentence fix", async () => {
     const S1 = "She go to work yesterday and buyed a apple.";
     const S2 = "The meeting was moved to a later time because of the fact that the manager was not able to come.";

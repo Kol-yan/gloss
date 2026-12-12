@@ -8,6 +8,11 @@
 import { kindOf, shorten } from "./card";
 import { uiIcon, type IconName } from "./icons";
 import { KIND_SOURCE_LABELS, suggestionKind, type SuggestionKind } from "../kinds";
+import {
+  changedWordsNeedSeparator,
+  diffSentenceWords,
+  sameWordsIgnoringPunctuation,
+} from "../sentence-groups";
 
 export type SuggestionView = {
   id?: string;
@@ -244,15 +249,20 @@ function bare(value: string | null | undefined): string {
 }
 
 function fillSentence(block: Element, parts: Array<{ kind: string; text: string }>): void {
-  let previous = "";
-  for (const part of parts) {
-    // A struck word and its replacement read as two words ("go went").
-    const meets = (previous === "removed" && part.kind === "inserted") || (previous === "inserted" && part.kind === "removed");
-    if (meets) block.append(text(" "));
-    previous = part.kind;
+  const isWhitespaceChange = (part: { kind: string; text: string } | undefined) => part !== undefined
+    && part.kind !== "same" && /^\s+$/u.test(part.text);
+  let previous: { kind: string; text: string } | null = null;
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index];
+    // Separate changed words for readability without detaching punctuation.
+    if (previous && changedWordsNeedSeparator(previous, part)) block.append(text(" "));
+    previous = part;
+    const whitespaceChange = isWhitespaceChange(part);
+    if (whitespaceChange && index > 0) block.append(text(" "));
     if (part.kind === "removed") block.append(fragment("del", part.text, false));
     else if (part.kind === "inserted") block.append(fragment("ins", part.text, false));
     else block.append(text(part.text));
+    if (whitespaceChange && index < parts.length - 1 && !isWhitespaceChange(parts[index + 1])) block.append(text(" "));
   }
 }
 
@@ -289,7 +299,10 @@ function fillFragment(block: Element, view: SuggestionView): void {
   if (before) block.append(text(before));
   // An AI rewrite of several words reads as one phrase with the changed
   // words struck and bold, like the sentence of a correction.
-  if (viewKind(view) === "ai" && /\s/u.test(original.trim()) && replacement.trim()) {
+  if (view.source === "ai" && view.origin !== "learning" && original && replacement
+    && sameWordsIgnoringPunctuation(original, replacement)) {
+    fillSentence(block, diffSentenceWords(original, replacement));
+  } else if (viewKind(view) === "ai" && /\s/u.test(original.trim()) && replacement.trim()) {
     fillSentence(block, rewriteParts(original, replacement));
   } else {
     if (original) block.append(fragment("del", original, !before && !after));
