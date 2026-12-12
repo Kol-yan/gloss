@@ -16,6 +16,7 @@ import * as suggestionIcons from "@/shared/suggestions/ui/icons";
 import * as suggestionCardView from "@/shared/suggestions/ui/suggestion-card";
 import * as suggestionWindow from "@/shared/suggestions/ui/suggestion-window";
 import * as suggestionBadgeFace from "@/shared/suggestions/ui/badge-face";
+import * as suggestionStatusLine from "@/shared/suggestions/ui/status-line";
 import * as expressions from "@/shared/suggestions/expression-matches";
 import * as voices from "@/shared/writing/voice-selection";
 
@@ -37,6 +38,7 @@ const api = Object.freeze({
   ...suggestionCardView,
   ...suggestionWindow,
   ...suggestionBadgeFace,
+  ...suggestionStatusLine,
   ...expressions,
   ...voices,
 });

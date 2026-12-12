@@ -300,7 +300,7 @@
     const accessibleName = typeof shared?.badgeAccessibleName === "function"
       ? shared.badgeAccessibleName(total)
       : (total > 0 ? `Open gloss writing suggestions, ${total} open` : "Open gloss writing suggestions");
-    shared?.renderBadgeFace?.(widget, { total, checking });
+    shared?.renderBadgeFace?.(widget, { total, checking, problem: model?.problem === true });
     widget.setAttribute("aria-label", checking ? `${accessibleName}, checking` : accessibleName);
   }
 
@@ -495,7 +495,7 @@
   }
 
   function aiTabNotice() {
-    return model?.tab === "ai" && (model.setup || model.status || model.statusAction);
+    return model?.tab === "ai" && (model.setup || model.status);
   }
 
   // List-only sections exist: Show more stays reachable for them even with
@@ -516,13 +516,19 @@
     return box;
   }
 
+  // Progress is a plain line; a problem is the shared status line, drawn at
+  // the bottom of the panel so it never pushes suggestions down.
   function statusBlock(box) {
     if (model.status) box.append(element("p", { role: "status" }, model.status));
-    if (model.statusAction) {
-      const action = element("button", { class: "gs-pill", type: "button", "data-focus": "status-action" }, model.statusAction);
-      action.addEventListener("click", () => handlers.onStatusAction?.());
-      box.append(action);
-    }
+  }
+
+  function statusLineBlock(target) {
+    const shared = globalThis.GlossWriting;
+    if (!model.statusLine || typeof shared?.renderStatusLine !== "function") return;
+    const line = shared.renderStatusLine(model.statusLine, { onAction: () => handlers.onStatusAction?.() });
+    const action = line.querySelector?.(".st-action");
+    action?.setAttribute("data-focus", "status-action");
+    target.append(line);
   }
 
   // Sentences the AI detector flagged and nobody analyzed yet. Each one is
@@ -720,6 +726,8 @@
       onPreview: (id) => handlers.onCompactPreview?.(id),
       renderExtras,
     });
+    // At the bottom of the one-suggestion window and of the list alike.
+    statusLineBlock(rail);
     if (focused) {
       pendingFocus = null;
       refocus(focused);

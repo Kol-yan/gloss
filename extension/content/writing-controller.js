@@ -348,6 +348,8 @@
       analysisErrors: new Map(),
       providerPause: null,
       aiSetupFailure: null,
+      aiSetupProvider: null,
+      problemDot: false,
       analysisQueueGeneration: 0,
       analysisQueueRunning: false,
       analysisQueueRequested: false,
@@ -486,6 +488,7 @@
         }
         if (!answer?.ok) {
           state.aiSetupFailure = setupFailureMessage(answer?.error) ? answer.error : null;
+          state.aiSetupProvider = typeof answer?.provider === "string" ? answer.provider : null;
           state.providerPause = providerPauseFromAnswer(answer);
           return { ok: false, reason: reasonOf(answer?.error) };
         }
@@ -512,6 +515,15 @@
     if (error === "busy" || error === "rate_limited") return "busy";
     if (error === "stale" || error === "signed_out" || error === "settings" || error === "identity") return "cancelled";
     return "failed";
+  }
+
+  // The dot on the toolbar icon follows the problem: told to the background
+  // page only when it changes.
+  let reportedDot = false;
+  function reportProblemDot(on) {
+    if (on === reportedDot) return;
+    reportedDot = on;
+    try { Promise.resolve(sender({ type: "problem-dot", on })).catch(() => undefined); } catch { /* the page is going away */ }
   }
 
   function setupFailureMessage(error) {
@@ -1185,6 +1197,7 @@
       || !answer.contextToken || typeof answer.textHash !== "string" || !Array.isArray(answer.suggestions)) {
       state.analysisStatus.set(key, "failed");
       state.analysisErrors.set(key, setupFailureMessage(answer?.error) ? answer.error : null);
+      if (typeof answer?.provider === "string") state.aiSetupProvider = answer.provider;
       state.providerPause = providerPauseFromAnswer(answer);
       requestRender();
       return false;
@@ -1443,65 +1456,64 @@
     if (!dismissedSuggestions.length && !state.dismissedSuggestions.size) state.showDismissed = false;
     const failedFlag = tab === "ai" ? flags.find((flag) => flag.failed) : null;
     const setup = identityFresh && tab === "ai" && state.personalStatus === "ready" && state.aiSetup === "needed" ? SETUP_PROMPT : null;
+    // Progress is plain text; every problem is one shared status line: a dot,
+    // at most five words, one action and a "?" with the reason.
     let status = "";
-    let statusAction = "";
+    let statusLine = null;
     let statusActionTarget = "";
     let retryFlag = null;
+    let retryIdentity = false;
+    const problemLine = (problem, action = null, target = "") => {
+      const line = G.statusLineFor?.(problem) ?? null;
+      if (!line) return;
+      statusLine = action ? { ...line, action } : line;
+      statusActionTarget = target;
+    };
+    const offline = () => {
+      problemLine({ kind: "offline", reason: "gloss could not reach its server. Check its address in extension settings." });
+      retryIdentity = true;
+    };
+    const setupProblem = (code) => {
+      if (code === "provider_key_rejected") problemLine({ kind: "key_rejected", provider: state.aiSetupProvider }, null, "settings");
+      else if (code === "provider_key_missing") problemLine({ kind: "key_missing" }, null, "settings");
+      else if (code === "model_not_selected") problemLine({ kind: "no_model" }, null, "settings");
+    };
     if (tab === "checks" && state.localStatus === "pending") status = "Checking this field on your device…";
-    else if (tab === "checks" && state.localStatus === "unavailable") status = "Device-local checks are unavailable right now.";
-    else if (!identityFresh && state.personalStatus === "unavailable") {
-      status = "Check the gloss server address and connection in extension settings.";
-      statusAction = "Open extension settings";
-      statusActionTarget = "options";
-    } else if (!identityFresh) status = "Checking your account…";
-    else if (tab !== "checks" && state.personalStatus === "signed_out") {
-      status = "Open gloss in this browser to sign in and use AI checks.";
-      statusAction = "Open gloss";
-      statusActionTarget = "sign-in";
-    } else if (tab !== "checks" && state.personalStatus === "unavailable") {
-      status = "Check the gloss server address and connection in extension settings.";
-      statusAction = "Open extension settings";
-      statusActionTarget = "options";
-    } else if (tab === "ai" && state.detector.getStatus() === "scanning") status = "Checking changed sentences…";
+    else if (tab === "checks" && state.localStatus === "unavailable") problemLine({ kind: "device_unavailable" });
+    else if (!identityFresh && state.personalStatus === "unavailable") offline();
+    else if (!identityFresh) status = "Checking your account…";
+    else if (tab !== "checks" && state.personalStatus === "signed_out") problemLine({ kind: "signed_out" }, null, "sign-in");
+    else if (tab !== "checks" && state.personalStatus === "unavailable") offline();
+    else if (tab === "ai" && state.detector.getStatus() === "scanning") status = "Checking changed sentences…";
     else if (tab === "ai" && state.detector.getStatus() === "quota") {
-      status = "Today's AI checks are used up; open gloss to review your account.";
-      statusAction = "Open gloss";
-      statusActionTarget = "app";
+      problemLine({ kind: "quota" }, { id: "open-gloss", label: "Open gloss" }, "app");
     } else if (tab === "ai" && state.aiSetupFailure) {
-      status = setupFailureMessage(state.aiSetupFailure) ?? "";
-    } else if (tab === "ai" && state.detector.getStatus() === "unavailable") {
-      status = "Your gloss server could not run AI checks; check its address in extension settings.";
-      statusAction = "Open extension settings";
-      statusActionTarget = "options";
-    } else if (tab === "ai" && state.providerPause && state.providerPause.retryAt > Date.now()) {
-      status = G.providerPauseNoticeMessage?.(state.providerPause.retryAt, Date.now(), state.providerPause.fallbackConfigured) ?? "";
-      if (!state.providerPause.fallbackConfigured) {
-        statusAction = "Set a fallback";
-        statusActionTarget = "fallback";
-      }
+      setupProblem(state.aiSetupFailure);
+    } else if (tab === "ai" && state.detector.getStatus() === "unavailable") offline();
+    else if (tab === "ai" && state.providerPause && state.providerPause.retryAt > Date.now()) {
+      problemLine({
+        kind: "paused",
+        retryAtMs: state.providerPause.retryAt,
+        fallbackConfigured: state.providerPause.fallbackConfigured,
+        task: state.providerPause.task,
+      }, null, "fallback");
     } else if (tab === "ai" && failedFlag) {
-      const setupFailure = setupFailureMessage(state.analysisErrors.get(analysisKey(failedFlag)));
-      if (setupFailure) status = setupFailure;
+      const setupFailure = state.analysisErrors.get(analysisKey(failedFlag));
+      if (setupFailureMessage(setupFailure)) setupProblem(setupFailure);
       else {
-        status = "This AI check could not finish; try again or review your gloss server settings.";
-        statusAction = "Try AI check again";
+        problemLine({ kind: "check_failed" });
         retryFlag = failedFlag;
       }
     } else if (tab === "learning" && state.learningStatus === "pending") {
       status = "Looking for matches in changed sentences…";
     } else if (tab === "learning" && state.learningStatus === "quota") {
-      status = "Today's AI checks are used up; open gloss to review your account.";
-      statusAction = "Open gloss";
-      statusActionTarget = "app";
-    } else if (tab === "learning" && state.learningStatus === "failed") {
-      status = "Your gloss server could not load Learning suggestions; check its address in extension settings.";
-      statusAction = "Open extension settings";
-      statusActionTarget = "options";
-    } else if (tab === "learning" && state.learningStatus === "unavailable") {
-      status = "Check the gloss server address and connection in extension settings.";
-      statusAction = "Open extension settings";
-      statusActionTarget = "options";
-    }
+      problemLine({ kind: "quota" }, { id: "open-gloss", label: "Open gloss" }, "app");
+    } else if (tab === "learning" && (state.learningStatus === "failed" || state.learningStatus === "unavailable")) offline();
+    // The pause shows as the dot on the toolbar icon, never as a line of
+    // its own while there is no AI tab to put it on.
+    state.problemDot = Boolean(statusLine && statusLine.severity !== "good")
+      || Boolean(state.providerPause && state.providerPause.retryAt > Date.now());
+    reportProblemDot(state.problemDot);
     const empty = tab === "checks"
       ? "No local suggestions on this field."
       : tab === "ai"
@@ -1517,7 +1529,7 @@
       .sort((left, right) => left.start - right.start || left.end - right.end);
     const lastAction = !identityFresh ? null : state.fixAllUndo ? { kind: "fixed", count: state.fixAllUndo.count }
       : state.dismissUndo ? { kind: "dismissed", count: state.dismissUndo.count } : null;
-    const checksNotice = state.localStatus === "unavailable" ? "Device-local checks are unavailable right now." : "";
+    const checksNotice = "";
     panel.render({
       tab,
       counts,
@@ -1537,15 +1549,17 @@
       todayWords: identityFresh ? todayFor(identity)?.words ?? [] : [],
       todayStatus: identityFresh && todayFor(identity) ? "ready" : "unavailable",
       status,
-      statusAction,
+      statusLine,
+      problem: state.problemDot === true,
       setup,
-      empty: !identityFresh || statusAction || suggestions.length || dismissedSuggestions.length || (tab === "ai" && flags.length) ? "" : empty,
+      empty: !identityFresh || statusLine || suggestions.length || dismissedSuggestions.length || (tab === "ai" && flags.length) ? "" : empty,
       canUndo: identityFresh && G.canUndo?.(state.doc) === true,
       undoFixAll: identityFresh && state.fixAllUndo ? { count: state.fixAllUndo.count } : null,
       applying: Boolean(state.applying || state.fixingAll),
     }, {
       onStatusAction: () => {
         if (retryFlag) void analyze(state, retryFlag, { retry: true });
+        else if (retryIdentity) void refreshIdentity(state);
         else if (statusActionTarget) void sender({ type: "open", target: statusActionTarget });
       },
       onSetup: () => void sender({ type: "open", target: "settings" }),

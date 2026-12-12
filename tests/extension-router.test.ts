@@ -56,6 +56,15 @@ describe("extension API client", () => {
     }
   });
 
+  it("keeps only a short provider name with a rejected key, never any other text", async () => {
+    const named = setup(json({ error: { code: "provider_key_rejected", message: "Server text never shown.", provider: "Groq" } }, 503));
+    expect(await named.api.check("A sentence to check.")).toEqual({ ok: false, error: "provider_key_rejected", provider: "Groq" });
+    const long = setup(json({ error: { code: "provider_key_rejected", message: "x", provider: "p".repeat(41) } }, 503));
+    expect(await long.api.check("A sentence to check.")).toEqual({ ok: false, error: "provider_key_rejected" });
+    const other = setup(json({ error: { code: "provider_key_missing", message: "x", provider: "Groq" } }, 503));
+    expect(await other.api.check("A sentence to check.")).toEqual({ ok: false, error: "provider_key_missing" });
+  });
+
   it("keeps validated pause details from a task rate limit", async () => {
     const retryAt = Date.UTC(2026, 10, 4, 12, 1);
     const { api } = setup(json({ error: {
