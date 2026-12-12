@@ -15,6 +15,7 @@ import { POST as taskRoute } from "@/app/api/practice/tasks/route";
 import { POST as attemptRoute } from "@/app/api/practice/attempts/[attemptId]/route";
 import { openDatabase } from "@/server/db";
 import { defaultMigrationsDir, migrate } from "@/server/db/migrate";
+import { preparePracticeSession } from "@/server/practice/sessions";
 import { resolveEdits } from "@/server/proofread/edits";
 import { parseProofreadOutput, PROOFREAD_JSON_SCHEMA } from "@/server/proofread/schema";
 import { splitSentences } from "@/lib/text";
@@ -70,6 +71,23 @@ describe("single-word pronunciation validation", () => {
     expect(sanitizeIpa(IPA, "very meticulous")).toBeNull();
   });
 
+  it("accepts one transcription per word for a short phrase and nothing else", () => {
+    const ipa = "/\u02c8\u00e6k\u0283\u0259n \u02c8a\u026at\u0259m/";
+    expect(sanitizeIpa(ipa, "action item")).toBe(ipa);
+    expect(sanitizeIpa("[\u02c8\u00e6k\u0283\u0259n \u02c8a\u026at\u0259m]", "action item")).toBe(ipa);
+    // The count of transcriptions must match the count of words.
+    expect(sanitizeIpa("/\u02c8\u00e6k\u0283\u0259n/", "action item")).toBeNull();
+    expect(sanitizeIpa("/\u02c8\u00e6k\u0283\u0259n \u02c8a\u026at\u0259m \u0259/", "action item")).toBeNull();
+    // Prose, spelling and a single word's transcription stay out.
+    expect(sanitizeIpa("action item", "action item")).toBeNull();
+    expect(sanitizeIpa("Say this phrase", "action item")).toBeNull();
+    expect(sanitizeIpa(ipa, "action")).toBeNull();
+    // Long phrases and phrases with a non-word part are not transcribed.
+    expect(sanitizeIpa(ipa, "a b c d e f g")).toBeNull();
+    expect(sanitizeIpa(ipa, "action 12")).toBeNull();
+    expect(sanitizeIpa(ipa, "action  item")).toBeNull();
+  });
+
   it("requests IPA in the existing model schema and keeps it only on single-word expression edits", () => {
     expect(PROOFREAD_JSON_SCHEMA.schema.properties.improvements.items.required).toContain("ipa");
     const raw = { sentence_index: 0, original: "careful", replacement: WORD, category: "expression",
@@ -81,6 +99,19 @@ describe("single-word pronunciation validation", () => {
     expect(resolveEdits(sentences, [{ ...parsed[0], category: "style" }])[0].ipa).toBeNull();
     expect(resolveEdits(sentences, [{ ...parsed[0], ipa: "Arbitrary prose" }])[0].ipa).toBeNull();
     expect(resolveEdits(sentences, [{ ...parsed[0], ipa: "" }])).toHaveLength(1);
+  });
+});
+
+describe("phrases in practice", () => {
+  it("gives a saved phrase the curated transcription when the learner's copy has none", () => {
+    const { learner } = login();
+    const { expressionId } = seedExpression(learner.id, { text: "action item", meaning: "a task that someone must do" });
+    db().prepare("UPDATE expressions SET familiarity = 'known_unused' WHERE id = ?").run(expressionId);
+    const readiness = preparePracticeSession(learner, { requestId: crypto.randomUUID(), size: 1 });
+    const row = db().prepare("SELECT word_text, ipa FROM practice_session_items WHERE learner_id = ? AND session_id = ?")
+      .get(learner.id, readiness.sessionId) as { word_text: string; ipa: string | null };
+    expect(row.word_text).toBe("action item");
+    expect(row.ipa).toBe("/\u02c8\u00e6k\u0283\u0259n \u02c8a\u026at\u0259m/");
   });
 });
 
