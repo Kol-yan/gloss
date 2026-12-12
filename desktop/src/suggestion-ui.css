@@ -29,10 +29,13 @@
 .gs-cat .gs-spin { width: 12px; height: 12px; color: var(--gs-brand); }
 .gs-fixwrap { position: relative; min-width: 0; }
 .gs-fix { display: block; width: 100%; margin: 0; border: 0; border-radius: var(--gs-radius-fix); padding: 6px 10px;
-  background: var(--gs-fix-bg); color: var(--gs-ins); font: 500 15px/1.45 var(--gs-font); text-align: left; overflow-wrap: anywhere; }
+  background: var(--gs-fix-bg); color: var(--gs-ins); font: 500 15px/1.45 var(--gs-font); text-align: left; overflow-wrap: anywhere; white-space: break-spaces; }
 .gs-fix del { color: var(--gs-del); text-decoration: line-through; }
 .gs-fix ins { color: var(--gs-ins); font-weight: 700; text-decoration: none; }
-.gs-fix .gs-space { font-style: italic; }
+[data-diff-space] { white-space: break-spaces; border-radius: 1px; }
+del[data-diff-space] { background: linear-gradient(currentColor, currentColor) center / 100% 1px no-repeat, #f9ded7; }
+ins[data-diff-space] { background: linear-gradient(currentColor, currentColor) bottom / 100% 2px no-repeat, #cdeae0; }
+ins[data-diff-punctuation] { box-shadow: inset 0 -2px currentColor; }
 button.gs-fix:not(:disabled):hover, button.gs-fix:not(:disabled):focus-visible {
   background: var(--gs-fix-bg-hover); outline: 2px solid rgb(10 102 95 / .25); outline-offset: 0; }
 button.gs-fix:disabled { cursor: default; opacity: .65; }
