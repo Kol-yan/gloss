@@ -140,6 +140,102 @@ pub(crate) fn writing_allowed(
     !extension_owned()
 }
 
+/// What one metadata scan of the focused element found. `Unfinished` means
+/// the scan ran out of nodes, depth or children before it could rule a
+/// password field out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScanOutcome {
+    Clear,
+    /// A positively identified password field; the label names how.
+    Secure(&'static str),
+    Unfinished,
+}
+
+/// Label for a field whose role says it is a secure text field.
+pub(crate) const REASON_SECURE_ROLE: &str = "secure-text-role";
+/// Label for a field whose subrole says it is a password field.
+pub(crate) const REASON_PASSWORD_SUBROLE: &str = "password-subrole";
+/// Label for a focus whose scan could not be finished and is not yet known.
+pub(crate) const REASON_SCAN_UNFINISHED: &str = "scan-unfinished";
+
+/// Remembers the focus element that last scanned clear. A click or a caret
+/// move inside a rich editor keeps the same focus element, and its scan can
+/// run out of budget on a bigger tree without the field becoming a password
+/// field; that case stays allowed. Only a positive secure verdict, a focus on
+/// a different element or a never-verified element is denied. Pure: the
+/// native adapter and the tests share this one decision.
+#[derive(Debug)]
+pub(crate) struct ScanMemo<T> {
+    clear: Option<T>,
+}
+
+impl<T> Default for ScanMemo<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> ScanMemo<T> {
+    pub(crate) const fn new() -> Self {
+        Self { clear: None }
+    }
+
+    /// `Ok(())` when the focus may be read or drawn, otherwise the reason
+    /// code of the denial (a static label, never field text).
+    pub(crate) fn decide(
+        &mut self,
+        root: T,
+        outcome: ScanOutcome,
+        same: impl FnOnce(&T, &T) -> bool,
+    ) -> Result<(), &'static str> {
+        match outcome {
+            ScanOutcome::Clear => {
+                self.clear = Some(root);
+                Ok(())
+            }
+            ScanOutcome::Secure(reason) => {
+                self.clear = None;
+                Err(reason)
+            }
+            ScanOutcome::Unfinished => {
+                if self.clear.as_ref().is_some_and(|known| same(known, &root)) {
+                    return Ok(());
+                }
+                self.clear = None;
+                Err(REASON_SCAN_UNFINISHED)
+            }
+        }
+    }
+
+    /// Forgets the remembered element (focus left the app or a hard boundary).
+    pub(crate) fn forget(&mut self) {
+        self.clear = None;
+    }
+}
+
+/// Logs a denial reason once per change, so a draw guard asked many times per
+/// second prints one line for one denial. `None` (allowed) re-arms it.
+#[derive(Debug, Default)]
+pub(crate) struct ReasonLog {
+    last: Option<&'static str>,
+}
+
+impl ReasonLog {
+    pub(crate) const fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// The reason to log now, or `None` when it repeats the last one or the
+    /// surface is allowed.
+    pub(crate) fn changed(&mut self, reason: Option<&'static str>) -> Option<&'static str> {
+        if self.last == reason {
+            return None;
+        }
+        self.last = reason;
+        reason
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,5 +450,44 @@ mod tests {
         assert!(ownership_blocks(0usize, Some(2usize), &mut parent, &mut metadata));
         let mut metadata = |index: &usize| nodes[*index].clone();
         assert!(!ownership_blocks(0usize, None, &mut parent, &mut metadata));
+    }
+
+    #[test]
+    fn a_known_clear_element_stays_allowed_when_a_rescan_is_unfinished() {
+        let mut memo = ScanMemo::<u32>::default();
+        let same = |a: &u32, b: &u32| a == b;
+        assert_eq!(memo.decide(7, ScanOutcome::Clear, same), Ok(()));
+        assert_eq!(memo.decide(7, ScanOutcome::Unfinished, same), Ok(()), "a click in the same field");
+        assert_eq!(memo.decide(7, ScanOutcome::Unfinished, same), Ok(()), "and again");
+    }
+
+    #[test]
+    fn an_unfinished_scan_of_a_new_element_is_denied() {
+        let mut memo = ScanMemo::<u32>::default();
+        let same = |a: &u32, b: &u32| a == b;
+        assert_eq!(memo.decide(1, ScanOutcome::Unfinished, same), Err(REASON_SCAN_UNFINISHED));
+        assert_eq!(memo.decide(7, ScanOutcome::Clear, same), Ok(()));
+        assert_eq!(memo.decide(8, ScanOutcome::Unfinished, same), Err(REASON_SCAN_UNFINISHED));
+        assert_eq!(memo.decide(7, ScanOutcome::Unfinished, same), Err(REASON_SCAN_UNFINISHED), "the memo was dropped");
+    }
+
+    #[test]
+    fn a_positive_secure_verdict_always_denies_and_forgets() {
+        let mut memo = ScanMemo::<u32>::default();
+        let same = |a: &u32, b: &u32| a == b;
+        assert_eq!(memo.decide(7, ScanOutcome::Clear, same), Ok(()));
+        assert_eq!(memo.decide(7, ScanOutcome::Secure(REASON_PASSWORD_SUBROLE), same), Err(REASON_PASSWORD_SUBROLE));
+        assert_eq!(memo.decide(7, ScanOutcome::Unfinished, same), Err(REASON_SCAN_UNFINISHED));
+    }
+
+    #[test]
+    fn the_reason_log_prints_a_denial_once_until_the_surface_is_allowed() {
+        let mut log = ReasonLog::default();
+        assert_eq!(log.changed(None), None);
+        assert_eq!(log.changed(Some("scan-unfinished")), Some("scan-unfinished"));
+        assert_eq!(log.changed(Some("scan-unfinished")), None);
+        assert_eq!(log.changed(Some("password-subrole")), Some("password-subrole"));
+        assert_eq!(log.changed(None), None);
+        assert_eq!(log.changed(Some("password-subrole")), Some("password-subrole"));
     }
 }
