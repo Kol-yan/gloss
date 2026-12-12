@@ -29,6 +29,20 @@ Google identifies this compilation as licensed under the Creative Commons
 Attribution 3.0 Unported License (CC BY 3.0,
 <https://creativecommons.org/licenses/by/3.0/>).
 
+Authors of the data (suggested citation on the Ngram Viewer page,
+<https://books.google.com/ngrams/info>): Jean-Baptiste Michel, Yuan Kui Shen,
+Aviva Presser Aiden, Adrian Veres, Matthew K. Gray, William Brockman, The Google
+Books Team, Joseph P. Pickett, Dale Hoiberg, Dan Clancy, Peter Norvig, Jon
+Orwant, Steven Pinker, Martin A. Nowak and Erez Lieberman Aiden, "Quantitative
+Analysis of Culture Using Millions of Digitized Books", Science (published online
+December 16, 2010). Google states on the dataset page: "This compilation is
+licensed under a Creative Commons Attribution 3.0 Unported License."
+
+Use in the app: the table orders words for the Next up list and sets the
+frequency label in My words. The CC BY 3.0 licence covers the data only and
+allows use in an AGPL-3.0 application with attribution; the application code
+stays AGPL-3.0-only.
+
 The generator sums counts across all years for untagged, lowercase ASCII words;
 it excludes part-of-speech-tagged, capitalized and non-letter forms. It assigns
 the remaining words to `core`, `common`, `uncommon` and `rare` using thresholds
