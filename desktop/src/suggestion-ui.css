@@ -83,15 +83,18 @@ button.gs-fix:disabled { cursor: default; opacity: .65; }
 .gs-status .gs-done { color: var(--gs-brand); }
 .gs-status .gs-link { margin-left: 4px; }
 .gs-item { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.gs-actions { display: flex; align-items: center; gap: 8px; }
-.gs-arrow { display: grid; place-items: center; width: 28px; height: 28px; flex: none; padding: 0; border: 0; background: none; color: var(--gs-accent); }
+.gs-actions { display: flex; align-items: center; gap: 12px; }
+.gs-arrows { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.gs-arrow { display: grid; place-items: center; width: 24px; height: 24px; flex: none; padding: 0; border: 0; background: none; color: var(--gs-muted); }
+.gs-arrow:hover { color: var(--gs-ink); }
 .gs-arrow:disabled { color: var(--gs-faint); cursor: default; }
-.gs-arrow .gs-ic { width: 16px; height: 16px; }
-.gs-accept, .gs-dismiss { flex: 1; min-width: 0; border: 1px solid var(--gs-accent); border-radius: 999px; padding: 7px 12px;
-  font-size: 13px; font-weight: 600; line-height: 1.3; text-align: center; }
-.gs-accept { background: var(--gs-accent); color: #fff; }
+.gs-arrow .gs-ic { width: 14px; height: 14px; }
+.gs-accept { flex: none; border: 1px solid var(--gs-accent); border-radius: 999px; padding: 3px 12px; background: var(--gs-accent);
+  color: #fff; font-size: 12px; font-weight: 600; line-height: 1.4; white-space: nowrap; }
+.gs-accept:hover:not(:disabled) { background: #08554f; }
 .gs-accept:disabled { background: var(--gs-faint); border-color: var(--gs-faint); cursor: default; }
-.gs-dismiss { background: transparent; color: var(--gs-accent); }
+.gs-dismiss { flex: none; padding: 0; border: 0; background: none; color: var(--gs-accent); font-size: 12px; font-weight: 600;
+  line-height: 1.4; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
 .gs-kinds { display: flex; justify-content: center; gap: 6px; margin-top: -2px; }
 .gs-kind { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 0; border-radius: 999px;
   background: none; color: var(--gs-muted); font-size: 12px; font-weight: 600; }

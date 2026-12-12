@@ -362,6 +362,17 @@ describe("suggestion window one at a time", () => {
     expect(seen).toEqual([2, 0]);
   });
 
+  it("keeps Accept and Dismiss small and first, with the arrows apart at the end", () => {
+    const box = root();
+    drawWindow(box, { items: streamItems().slice(0, 3), index: 1 });
+    const actions = box.queryAll(".gs-actions")[0];
+    const labels = actions.children
+      .filter((child): child is El => child instanceof El)
+      .map((child) => child.classNames()[0]);
+    expect(labels).toEqual(["gs-accept", "gs-dismiss", "gs-arrows"]);
+    expect(actions.queryAll(".gs-arrows")[0].queryAll("button")).toHaveLength(2);
+  });
+
   it("shows no arrows with a single item", () => {
     const box = root();
     drawWindow(box, { items: [{ id: "c0", kind: "correction", original: "hte", replacement: "the" }], index: 0 });
