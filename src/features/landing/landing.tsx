@@ -33,8 +33,16 @@ const TOOLS = [
   },
 ] as const;
 
+export type TodayPlanLine = { words: number; minutes: number; note: string | null };
+
+// "Today: 6 words, about 5 min" next to the practice button.
+export function todayLineText(today: TodayPlanLine): string {
+  const words = `${today.words} ${today.words === 1 ? "word" : "words"}`;
+  return `Today: ${words}, about ${today.minutes} min`;
+}
+
 // The landing page is one quiet column of type; the living word line carries the brand.
-export function Landing({ startPracticeHref }: { startPracticeHref: string }) {
+export function Landing({ startPracticeHref, today = null }: { startPracticeHref: string; today?: TodayPlanLine | null }) {
   return (
     <div className="landing">
       <CaptureHandoff />
@@ -51,6 +59,12 @@ export function Landing({ startPracticeHref }: { startPracticeHref: string }) {
             <Link href={startPracticeHref} className={buttonClasses("primary", "md")}>Start practising</Link>
             <a href="#tools" className={buttonClasses("quiet", "md", "landing-scroll")}>Get the tools</a>
           </div>
+          {today ? (
+            <p className="landing-today">
+              {todayLineText(today)}
+              {today.note ? <span className="landing-today-note"> · {today.note}</span> : null}
+            </p>
+          ) : null}
         </div>
         <div className="landing-river">
           <WordLine mode="welcome" />
