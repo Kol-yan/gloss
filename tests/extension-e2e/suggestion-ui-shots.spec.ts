@@ -379,6 +379,82 @@ const SAMPLE_MARKS = [
 
 type Frame = { name: string; frame: string | null; phone?: boolean; draw: (page: Page, cdp: CDPSession) => Promise<void> };
 
+const SPACING_DIFFS = [
+  { name: "extra-space-inside", original: "Hello  world.", replacement: "Hello world.", anchor: "world.", marker: "DEL" },
+  { name: "extra-space-at-end", original: "We are done.  ", replacement: "We are done. ", anchor: "done.", marker: "DEL" },
+  { name: "space-after-comma", original: "Hello,world.", replacement: "Hello, world.", anchor: "world.", marker: "INS" },
+];
+
+const spacingFrames: Frame[] = SPACING_DIFFS.flatMap((example) => ["card", "panel"].map((surface) => ({
+  name: `${example.name}-${surface}`, frame: null, phone: true,
+  draw: async (page, cdp) => {
+    await run(page, (arg) => {
+      const { original, replacement, anchor, surface } = arg as typeof example & { surface: string };
+      const start = original.indexOf("  ");
+      const usesContext = start >= 0;
+      const suggestion = {
+        id: "spacing-fix", source: "local", category: "error",
+        original: usesContext ? "  " : original,
+        replacement: usesContext ? " " : replacement,
+        contextBefore: usesContext ? original.slice(0, start) : "",
+        contextAfter: usesContext ? original.slice(start + 2) : "",
+      };
+      shots.setText(original);
+      shots.underline([{ text: usesContext ? "  " : original, kind: "correction" }]);
+      if (surface === "card") shots.card(anchor, suggestion);
+      else shots.panel({ compactItems: [{ id: suggestion.id, tab: "checks", group: false, suggestion }] });
+    }, { ...example, surface });
+    if (surface === "panel") await openWindow(page);
+    await settle(page);
+    const { root } = (await cdp.send("DOM.getDocument", { depth: -1, pierce: true })) as { root: CdpNode };
+    const markers = descendants(root).filter((node) => attr(node, "data-diff-space") !== undefined);
+    expect(markers.map((node) => node.nodeName)).toEqual([example.marker]);
+    const box = await boxOf(cdp, markers[0].backendNodeId!);
+    expect(box?.width).toBeGreaterThan(0);
+  },
+})));
+
+const multiFixFrames: Frame[] = ["card", "panel"].map((surface) => ({
+  name: `separate-highlights-after-accept-${surface}`, frame: null, phone: true,
+  draw: async (page) => {
+    await run(page, (arg) => {
+      const text = "First. Look, an owl is watching the garden. Thnks!";
+      shots.setText(text);
+      shots.underline([{ text: "Thnks", kind: "correction" }]);
+      if (arg === "panel") {
+        const suggestion = { id: "next-fix", original: "Thnks", replacement: "Thanks", source: "local", category: "error" };
+        shots.panel({
+          compactItems: [{ id: suggestion.id, tab: "checks", group: false, suggestion }],
+          lastAction: { kind: "fixed", count: 1 },
+        });
+      }
+    }, surface);
+    if (surface === "panel") await openWindow(page);
+    await run(page, () => shots.flash(["an", "garden"]), null);
+  },
+}));
+
+const rewriteFrames: Frame[] = ["card", "panel"].map((surface) => ({
+  name: `whole-sentence-rewrite-${surface}`, frame: null, phone: true,
+  draw: async (page) => {
+    await run(page, (arg) => {
+      const original = "The sky is interesting.";
+      const replacement = "A story was fascinating!";
+      const writing = Reflect.get(globalThis, "GlossWriting") as { diffSentenceWords: (a: string, b: string) => Part[] };
+      const suggestion = {
+        id: "whole-sentence-rewrite", sentenceGroup: true, source: "ai", category: "correction",
+        original, sentenceOriginal: original, replacement, sentenceCorrected: replacement,
+        sentenceParts: writing.diffSentenceWords(original, replacement),
+      };
+      shots.setText(original);
+      shots.underline([{ text: original, kind: "correction" }]);
+      if (arg === "card") shots.card("interesting", suggestion);
+      else shots.panel({ compactItems: [{ id: suggestion.id, tab: "checks", group: true, suggestion }] });
+    }, surface);
+    if (surface === "panel") await openWindow(page);
+  },
+}));
+
 const COUNTER_TEXT = `${SAMPLE} ${AI_SENTENCE} ${LEARN_SENTENCE}`;
 const counterItems = () => [
   item(sentenceOne(COUNTER_TEXT)), item(sentenceTwo(COUNTER_TEXT)), item(sentenceThree(COUNTER_TEXT)),
@@ -411,6 +487,9 @@ async function preparePendingIdentity(page: Page): Promise<void> {
 }
 
 const FRAMES: Frame[] = [
+  ...spacingFrames,
+  ...multiFixFrames,
+  ...rewriteFrames,
   {
     name: "01-card-three-suggestions", frame: "M-01-card-three-suggestions", phone: true,
     draw: async (page) => {
@@ -423,6 +502,195 @@ const FRAMES: Frame[] = [
         shots.highlight(s1.original as string);
       }, { text: SAMPLE, marks: SAMPLE_MARKS, s1: sentenceOne(SAMPLE),
         items: [item(sentenceOne(SAMPLE)), item(sentenceTwo(SAMPLE)), item(sentenceThree(SAMPLE))] });
+    },
+  },
+  {
+    name: "punctuation-fragment-card", frame: null, phone: true,
+    draw: async (page) => {
+      await run(page, () => {
+        const text = "Very interesting";
+        const suggestion = {
+          id: "punctuation-fragment", source: "ai", category: "error",
+          start: 5, end: text.length, original: "interesting", replacement: "interesting.",
+          contextBefore: "Very ",
+        };
+        shots.setText(text);
+        shots.underline([{ text: "interesting", kind: "correction" }]);
+        shots.card("interesting", suggestion);
+      }, null);
+    },
+  },
+  {
+    name: "punctuation-fragment-panel", frame: null, phone: true,
+    draw: async (page) => {
+      await run(page, () => {
+        const text = "Very interesting";
+        const suggestion = {
+          id: "punctuation-fragment", source: "ai", category: "error",
+          start: 5, end: text.length, original: "interesting", replacement: "interesting.",
+          contextBefore: "Very ",
+        };
+        shots.setText(text);
+        shots.underline([{ text: "interesting", kind: "correction" }]);
+        shots.panel({ tab: "checks", compactItems: [{ id: suggestion.id, tab: "checks", group: false, suggestion }] });
+      }, null);
+      await openWindow(page);
+    },
+  },
+  {
+    name: "sentence-diff-card", frame: null, phone: true,
+    draw: async (page) => {
+      await run(page, () => {
+        const text = "She go to work. Very interesting";
+        const original = "Very interesting";
+        const corrected = "Very interesting.";
+        const start = text.indexOf(original);
+        const end = start + original.length;
+        const writing = Reflect.get(globalThis, "GlossWriting") as { diffSentenceWords: (a: string, b: string) => Part[] };
+        const suggestion = {
+          id: `sentence:${start}:${end}`, sentenceGroup: true, source: "ai", category: "correction",
+          start, end, sentenceStart: start, sentenceEnd: end,
+          original, sentenceOriginal: original, replacement: corrected, sentenceCorrected: corrected,
+          sentenceParts: writing.diffSentenceWords(original, corrected),
+        };
+        shots.setText(text);
+        shots.underline([{ text: "interesting", kind: "correction" }]);
+        shots.card("interesting", suggestion);
+      }, null);
+    },
+  },
+  {
+    name: "sentence-diff-panel", frame: null, phone: true,
+    draw: async (page) => {
+      await run(page, () => {
+        const text = "She go to work. Very interesting";
+        const original = "Very interesting";
+        const corrected = "Very interesting.";
+        const start = text.indexOf(original);
+        const end = start + original.length;
+        const writing = Reflect.get(globalThis, "GlossWriting") as { diffSentenceWords: (a: string, b: string) => Part[] };
+        const suggestion = {
+          id: `sentence:${start}:${end}`, sentenceGroup: true, source: "ai", category: "correction",
+          start, end, sentenceStart: start, sentenceEnd: end,
+          original, sentenceOriginal: original, replacement: corrected, sentenceCorrected: corrected,
+          sentenceParts: writing.diffSentenceWords(original, corrected),
+        };
+        shots.setText(text);
+        shots.underline([{ text: "interesting", kind: "correction" }]);
+        shots.panel({ tab: "checks", compactItems: [{ id: suggestion.id, tab: "checks", group: true, suggestion }] });
+      }, null);
+      await openWindow(page);
+    },
+  },
+  {
+    name: "rework1-whitespace-card", frame: null, phone: true,
+    draw: async (page) => {
+      await run(page, () => {
+        const text = "Hello  world.";
+        const original = text;
+        const corrected = "Hello world.";
+        const writing = Reflect.get(globalThis, "GlossWriting") as { diffSentenceWords: (a: string, b: string) => Part[] };
+        const suggestion = {
+          id: "rework1-whitespace", sentenceGroup: true, source: "ai", category: "correction",
+          start: 0, end: original.length, sentenceStart: 0, sentenceEnd: original.length,
+          original, sentenceOriginal: original, replacement: corrected, sentenceCorrected: corrected,
+          sentenceParts: writing.diffSentenceWords(original, corrected),
+        };
+        shots.setText(text);
+        shots.underline([{ text: "Hello  world.", kind: "correction" }]);
+        shots.card("world.", suggestion);
+      }, null);
+    },
+  },
+  {
+    name: "rework1-whitespace-panel", frame: null, phone: true,
+    draw: async (page) => {
+      await run(page, () => {
+        const text = "Hello  world.";
+        const original = text;
+        const corrected = "Hello world.";
+        const writing = Reflect.get(globalThis, "GlossWriting") as { diffSentenceWords: (a: string, b: string) => Part[] };
+        const suggestion = {
+          id: "rework1-whitespace", sentenceGroup: true, source: "ai", category: "correction",
+          start: 0, end: original.length, sentenceStart: 0, sentenceEnd: original.length,
+          original, sentenceOriginal: original, replacement: corrected, sentenceCorrected: corrected,
+          sentenceParts: writing.diffSentenceWords(original, corrected),
+        };
+        shots.setText(text);
+        shots.underline([{ text: "Hello  world.", kind: "correction" }]);
+        shots.panel({ tab: "checks", compactItems: [{ id: suggestion.id, tab: "checks", group: true, suggestion }] });
+      }, null);
+      await openWindow(page);
+    },
+  },
+  {
+    name: "rework1-word-punctuation-card", frame: null, phone: true,
+    draw: async (page) => {
+      await run(page, () => {
+        const text = "Very interesting.";
+        const original = text;
+        const corrected = "Very compelling!";
+        const writing = Reflect.get(globalThis, "GlossWriting") as { diffSentenceWords: (a: string, b: string) => Part[] };
+        const suggestion = {
+          id: "rework1-word-punctuation", sentenceGroup: true, source: "ai", category: "correction",
+          start: 0, end: original.length, sentenceStart: 0, sentenceEnd: original.length,
+          original, sentenceOriginal: original, replacement: corrected, sentenceCorrected: corrected,
+          sentenceParts: writing.diffSentenceWords(original, corrected),
+        };
+        shots.setText(text);
+        shots.underline([{ text: "interesting", kind: "correction" }]);
+        shots.card("interesting", suggestion);
+      }, null);
+    },
+  },
+  {
+    name: "rework1-word-punctuation-panel", frame: null, phone: true,
+    draw: async (page) => {
+      await run(page, () => {
+        const text = "Very interesting.";
+        const original = text;
+        const corrected = "Very compelling!";
+        const writing = Reflect.get(globalThis, "GlossWriting") as { diffSentenceWords: (a: string, b: string) => Part[] };
+        const suggestion = {
+          id: "rework1-word-punctuation", sentenceGroup: true, source: "ai", category: "correction",
+          start: 0, end: original.length, sentenceStart: 0, sentenceEnd: original.length,
+          original, sentenceOriginal: original, replacement: corrected, sentenceCorrected: corrected,
+          sentenceParts: writing.diffSentenceWords(original, corrected),
+        };
+        shots.setText(text);
+        shots.underline([{ text: "interesting", kind: "correction" }]);
+        shots.panel({ tab: "checks", compactItems: [{ id: suggestion.id, tab: "checks", group: true, suggestion }] });
+      }, null);
+      await openWindow(page);
+    },
+  },
+  {
+    name: "rework2-after-accept-card", frame: null, phone: true,
+    draw: async (page) => {
+      await run(page, () => {
+        shots.setText("First. Very compelling. Thnks!");
+        shots.underline([{ text: "Thnks", kind: "correction" }]);
+        shots.flash(["compelling"]);
+      }, null);
+    },
+  },
+  {
+    name: "rework2-after-accept-panel", frame: null, phone: true,
+    draw: async (page) => {
+      await run(page, () => {
+        const text = "First. Very compelling. Thnks!";
+        const start = text.indexOf("Thnks");
+        const suggestion = {
+          id: "ai-thnks", source: "ai", category: "error", start, end: start + "Thnks".length,
+          original: "Thnks", replacement: "Thanks", contextBefore: "First. Very compelling. ", contextAfter: "!",
+        };
+        shots.setText(text);
+        shots.underline([{ text: "Thnks", kind: "correction" }]);
+        shots.panel({ tab: "ai", compactItems: [{ id: suggestion.id, tab: "ai", group: false, suggestion }],
+          lastAction: { kind: "fixed", count: 1 } });
+      }, null);
+      await openWindow(page);
+      await run(page, (texts) => shots.flash(texts as string[]), ["compelling"]);
     },
   },
   {

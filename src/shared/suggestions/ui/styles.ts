@@ -6,6 +6,8 @@
 // variables never leak in. The look is light only, near-white, like the
 // approved frames: the same card and window on every page and in every app.
 
+import { DIFF_MARK_CSS } from "./card";
+
 export const SUGGESTION_TOKENS = {
   surface: "#ffffff",
   border: "#e3e0da",
@@ -65,10 +67,10 @@ export const SUGGESTION_UI_CSS = [
   // The green sentence: clicking it accepts the fix.
   ".gs-fixwrap { position: relative; min-width: 0; }",
   ".gs-fix { display: block; width: 100%; margin: 0; border: 0; border-radius: var(--gs-radius-fix); padding: 6px 10px;",
-  "  background: var(--gs-fix-bg); color: var(--gs-ins); font: 500 15px/1.45 var(--gs-font); text-align: left; overflow-wrap: anywhere; }",
+  "  background: var(--gs-fix-bg); color: var(--gs-ins); font: 500 15px/1.45 var(--gs-font); text-align: left; overflow-wrap: anywhere; white-space: break-spaces; }",
   ".gs-fix del { color: var(--gs-del); text-decoration: line-through; }",
   ".gs-fix ins { color: var(--gs-ins); font-weight: 700; text-decoration: none; }",
-  ".gs-fix .gs-space { font-style: italic; }",
+  DIFF_MARK_CSS,
   "button.gs-fix:not(:disabled):hover, button.gs-fix:not(:disabled):focus-visible {",
   "  background: var(--gs-fix-bg-hover); outline: 2px solid rgb(10 102 95 / .25); outline-offset: 0; }",
   "button.gs-fix:disabled { cursor: default; opacity: .65; }",

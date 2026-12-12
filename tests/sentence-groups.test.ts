@@ -47,24 +47,23 @@ describe("sentence groups", () => {
     expect(groupSentenceHunks(S1, [])).toEqual([]);
   });
 
-  it("joins adjacent removed and inserted words into phrases with single spaces", () => {
+  it("joins adjacent replacements into phrases without adding spaces to either version", () => {
+    const original = "She go to work yesterday and buyed a apple.";
+    const corrected = "She went to work yesterday and bought an apple.";
     const parts = diffSentenceWords(
-      "She go to work yesterday and buyed a apple.",
-      "She went to work yesterday and bought an apple.",
+      original, corrected,
     );
     expect(parts).toEqual([
       { text: "She ", kind: "same" },
       { text: "go", kind: "removed" },
-      { text: " ", kind: "same" },
       { text: "went", kind: "inserted" },
       { text: " to work yesterday and ", kind: "same" },
       { text: "buyed a", kind: "removed" },
-      { text: " ", kind: "same" },
       { text: "bought an", kind: "inserted" },
       { text: " apple.", kind: "same" },
     ]);
-    expect(parts.map((part) => part.text).join(""))
-      .toBe("She go went to work yesterday and buyed a bought an apple.");
+    expect(parts.filter((part) => part.kind !== "inserted").map((part) => part.text).join("")).toBe(original);
+    expect(parts.filter((part) => part.kind !== "removed").map((part) => part.text).join("")).toBe(corrected);
   });
 
   it("keeps single spaces for a pure insertion and a pure removal", () => {
@@ -78,9 +77,9 @@ describe("sentence groups", () => {
     const removed = diffSentenceWords("She reads books and notes ", "She reads books ");
     expect(removed).toEqual([
       { text: "She reads books ", kind: "same" },
-      { text: "and notes", kind: "removed" },
+      { text: "and notes ", kind: "removed" },
     ]);
-    expect(removed.map((part) => part.text).join("")).toBe("She reads books and notes");
+    expect(removed.map((part) => part.text).join("")).toBe("She reads books and notes ");
   });
 
   it("marks removed words as removed and inserted words as inserted", () => {

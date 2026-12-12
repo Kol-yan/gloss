@@ -1789,19 +1789,28 @@
     return true;
   }
 
-  // Where the new words of a fix stand in the text after it, for the short
-  // green flash: the inserted parts of a sentence fix, or the changed span.
+  // A sentence preview's retained and inserted parts reconstruct the written
+  // sentence. Advance over both, but only flash the visible inserted text.
   function fixedRanges(before, after, grouped) {
-    if (grouped?.sentenceGroup && Array.isArray(grouped.sentenceParts) && Number.isInteger(grouped.sentenceStart)) {
+    if (grouped) {
+      const parts = grouped.sentenceParts;
+      const start = grouped.sentenceStart;
+      if (!Array.isArray(parts)) return [];
       const ranges = [];
-      let at = grouped.sentenceStart;
-      for (const part of grouped.sentenceParts) {
-        if (part.kind === "removed") continue;
-        const length = String(part.text ?? "").length;
-        if (part.kind === "inserted" && part.text.trim()) ranges.push({ start: at, end: at + length });
-        at += length;
+      let offset = start;
+      for (const { kind, text } of parts) {
+        if (kind === "removed") continue;
+        const end = offset + text.length;
+        if (after.slice(offset, end) !== text) return [];
+        if (kind === "inserted" && text.trim()) {
+          ranges.push({
+            start: end - text.trimStart().length,
+            end: offset + text.trimEnd().length,
+          });
+        }
+        offset = end;
       }
-      if (ranges.length) return ranges;
+      return offset === start + grouped.replacement.length ? ranges : [];
     }
     const change = diff(before, after);
     return change && change.newEnd > change.start ? [{ start: change.start, end: change.newEnd }] : [];
@@ -1907,15 +1916,25 @@
     return aiFixChecking(state, view) ? { ...view, checking: true } : view;
   }
 
-  // An AI wording suggestion is shown inside its sentence, like a sentence
-  // fix: the words around it stay plain. Only the view gets the context;
-  // Accept still writes the suggestion's own span.
+  // Wording, spacing and punctuation suggestions show the sentence around their edit.
+  // Accept still writes only the suggestion's own span.
   function withSentenceContext(state, suggestion) {
-    if (!suggestion || suggestion.sentenceGroup || G.suggestionKind?.(suggestion) !== "ai"
-      || typeof G.splitSentences !== "function") return suggestion;
-    const sentence = G.splitSentences(state.text)
-      .find((item) => item.start <= suggestion.start && suggestion.end <= item.end);
-    if (!sentence || state.text.slice(suggestion.start, suggestion.end) !== suggestion.original) return suggestion;
+    if (!suggestion || suggestion.sentenceGroup || suggestion.origin === "learning"
+      || typeof G.splitSentences !== "function"
+      || state.text.slice(suggestion.start, suggestion.end) !== suggestion.original) return suggestion;
+    const hasReplacement = typeof suggestion.replacement === "string";
+    const spacing = hasReplacement && G.whitespaceActionLabel?.(suggestion.original, suggestion.replacement);
+    const punctuation = hasReplacement && suggestion.original !== suggestion.replacement
+      && G.sameWordsIgnoringPunctuation?.(suggestion.original, suggestion.replacement);
+    if (!spacing && !punctuation && G.suggestionKind?.(suggestion) !== "ai") return suggestion;
+    const sentences = G.splitSentences(state.text);
+    let sentence = sentences.find((item) => item.start <= suggestion.start && suggestion.end <= item.end);
+    if (!sentence && spacing) {
+      // Sentence ranges omit the trailing spaces a local check can fix.
+      sentence = sentences.findLast((item) => item.end <= suggestion.start
+        && !state.text.slice(item.end, suggestion.start).trim());
+    }
+    if (!sentence) return suggestion;
     return {
       ...suggestion,
       contextBefore: state.text.slice(sentence.start, suggestion.start),

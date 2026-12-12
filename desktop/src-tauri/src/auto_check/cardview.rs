@@ -139,10 +139,14 @@ pub fn group_dismissal_indices(
 /// and a fix that runs past the end of its sentence keeps its whole range.
 pub fn sentence_groups(text: &str, suggestions: &[Suggestion], skip: impl Fn(&Suggestion) -> bool) -> Vec<SentenceGroup> {
     let units: Vec<u16> = text.encode_utf16().collect();
-    let bounds: Vec<(usize, usize)> = split_sentences(text)
+    let sentences = split_sentences(text);
+    let bounds: Vec<(usize, usize)> = sentences
         .iter()
         .map(|sentence| (utf16_at(text, sentence.start), utf16_at(text, sentence.end)))
         .collect();
+    let trailing_context = sentences.last()
+        .filter(|sentence| text[sentence.end..].chars().all(char::is_whitespace))
+        .and_then(|_| bounds.last().copied());
     let mut order: Vec<usize> = (0..suggestions.len())
         .filter(|&index| {
             let suggestion = &suggestions[index];
@@ -157,6 +161,13 @@ pub fn sentence_groups(text: &str, suggestions: &[Suggestion], skip: impl Fn(&Su
             .iter()
             .copied()
             .find(|&(_, end)| suggestion.start < end)
+            // Sentence boundaries omit trailing spaces. Give a spacing
+            // fix there the last sentence as context for its preview.
+            .or_else(|| trailing_context.filter(|&(_, end)| {
+                end <= suggestion.start
+                    && suggestion.original.chars().all(char::is_whitespace)
+                    && suggestion.replacement.chars().all(char::is_whitespace)
+            }))
             .map(|(start, end)| (start.min(suggestion.start), end.max(suggestion.end)))
             .unwrap_or((suggestion.start, suggestion.end));
         match groups.last_mut() {
@@ -388,6 +399,23 @@ mod tests {
 
     fn fix(text: &str, original: &str, nth: usize, replacement: &str) -> Suggestion {
         fix_source(text, original, nth, replacement, "local")
+    }
+
+    #[test]
+    fn trailing_space_fix_shows_the_last_sentence_without_reaching_the_previous_one() {
+        let text = "First. We are done.  ";
+        let suggestions = [fix(text, "  ", 0, " ")];
+        let groups = sentence_groups(text, &suggestions, |_| false);
+        assert_eq!(groups.len(), 1);
+        let group = &groups[0];
+        assert_eq!((group.start, group.end), ("First. ".len(), text.len()));
+        assert_eq!(group.fixes, vec![0]);
+        assert_eq!(group.corrected, "We are done. ");
+        let original: String = group.parts.iter()
+            .filter(|part| part.kind != PartKind::Inserted)
+            .map(|part| part.text.as_str())
+            .collect();
+        assert_eq!(original, "We are done.  ");
     }
 
     fn fix_source(text: &str, original: &str, nth: usize, replacement: &str, source: &str) -> Suggestion {

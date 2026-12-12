@@ -6,13 +6,27 @@
 // muted reason, then the meaning-change warning.
 
 import { fallbackSettingsTarget } from "./fallback-link";
+import {
+  changedWordsNeedSeparator,
+  diffSentenceWords,
+  sameWordsIgnoringPunctuation,
+  whitespaceActionLabel,
+  type WordPart,
+} from "../sentence-groups";
+
+export const DIFF_MARK_CSS = [
+  "[data-diff-space] { white-space: break-spaces; border-radius: 1px; }",
+  "del[data-diff-space] { background: linear-gradient(currentColor, currentColor) center / 100% 1px no-repeat, #f9ded7; }",
+  "ins[data-diff-space] { background: linear-gradient(currentColor, currentColor) bottom / 100% 2px no-repeat, #cdeae0; }",
+  "ins[data-diff-punctuation] { box-shadow: inset 0 -2px currentColor; }",
+].join("\n");
 
 export const CARD_CSS = [
   ".sl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }",
   ".sl p { margin: 0; }",
   ".sl-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1 1 0; min-width: 0; }",
   ".sl del { color: #a03a26; text-decoration: line-through; }",
-  ".sl .space { font-style: italic; }",
+  DIFF_MARK_CSS,
   ".sl-fix { max-width: 100%; font: inherit; font-weight: 600; line-height: inherit; text-align: start; overflow-wrap: anywhere;",
   "  color: #0b5a43; background: #e3f5ec; border: 0; border-radius: 6px; padding: 2px 8px; cursor: pointer; }",
   ".sl-fix:hover { background: #d6efe8; }",
@@ -40,9 +54,10 @@ export const CARD_CSS = [
   ".sl-cat-info { color: #8a9aa0; font-weight: 400; }",
   ".sl-rewrite { flex-basis: 100%; margin: 0; font-size: 12px; font-weight: 400; color: #2b5a8a; }",
   ".sl-checking { flex-basis: 100%; margin: 0; font-size: 12px; color: #51656e; }",
+  ".sl-diff, .sl-sentfix, .sl-senttext { white-space: break-spaces; }",
+  ".sl-diff ins, .sl-sentfix ins { color: #0b5a43; font-weight: 700; text-decoration: none; }",
   ".sl-sentfix { display: inline; }",
   ".sl-sentfix del { color: #a03a26; text-decoration: line-through; }",
-  ".sl-sentfix ins { color: #0b5a43; font-weight: 700; text-decoration: none; }",
   ".sl-row { display: flex; gap: 8px; flex-basis: 100%; }",
   ".sl-dismiss-text { background: none; border: 0; color: #0a665f; font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; padding: 2px 4px; }",
   ".sl-seemore { background: none; border: 0; color: #0a665f; font-size: 12px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; padding: 2px 4px; }",
@@ -57,6 +72,8 @@ export type CardSuggestion = {
   category?: string | null;
   origin?: string | null;
   candidates?: string[] | null;
+  contextBefore?: string | null;
+  contextAfter?: string | null;
   meaningChange?: boolean | null;
   sentenceParts?: Array<{ kind: string; text: string }> | null;
   sentenceCorrected?: string | null;
@@ -216,14 +233,29 @@ export function providerPauseNoticeMessage(
 function fragment(tag: string, text: string | null | undefined, className = ""): Element {
   const node = el(tag, className ? { className } : {});
   const value = String(text ?? "");
-  if (value && !value.trim()) {
-    const marker = el("span", { className: "space", text: value.length === 1 ? "space" : "spaces" });
-    node.append(marker);
-  } else {
-    node.textContent = shorten(value);
-  }
+  node.textContent = shorten(value);
   if ([...value].length > MAX_FRAGMENT) node.setAttribute("title", value);
   return node;
+}
+
+export function appendDiffParts(host: Element, parts: readonly WordPart[]): void {
+  let previous: WordPart | undefined;
+  for (const part of parts) {
+    if (previous && changedWordsNeedSeparator(previous, part)) {
+      host.append(el("span", { "aria-hidden": "true", "data-diff-separator": "", text: " " }));
+    }
+    if (part.kind === "same") {
+      host.append(ownerDoc().createTextNode(part.text));
+    } else if (part.text) {
+      const change = el(part.kind === "removed" ? "del" : "ins", { text: part.text });
+      if (/^\s+$/u.test(part.text)) change.setAttribute("data-diff-space", "");
+      if (part.kind === "inserted" && /^\p{P}+$/u.test(part.text)) {
+        change.setAttribute("data-diff-punctuation", "");
+      }
+      host.append(change);
+    }
+    previous = part;
+  }
 }
 
 function mutedReason(text: string | null | undefined): Element {
@@ -260,8 +292,25 @@ export function renderSuggestionLine(suggestion: CardSuggestion, handlers: CardH
     return line;
   }
   const main = el("div", { className: "sl-main" });
-  if (original) main.append(fragment("del", original));
-  if (typeof handlers.apply === "function") {
+  const spacing = whitespaceActionLabel(original, replacement);
+  const punctuationParts = kind !== "learning" && original !== replacement
+    && (spacing || sameWordsIgnoringPunctuation(original, replacement))
+    ? diffSentenceWords(original, replacement)
+    : null;
+  if (punctuationParts) {
+    const host = typeof handlers.apply === "function"
+      ? el("button", {
+        className: "sl-fix sl-diff", type: "button",
+        "aria-label": spacing ?? replaceLabel(original, replacement), "data-focus": "fix",
+      })
+      : el("span", { className: "sl-diff" });
+    if (typeof handlers.apply === "function") wire(host, () => handlers.apply?.());
+    if (suggestion.contextBefore) host.append(suggestion.contextBefore);
+    appendDiffParts(host, punctuationParts);
+    if (suggestion.contextAfter) host.append(suggestion.contextAfter);
+    main.append(host);
+  } else if (original) main.append(fragment("del", original));
+  if (!punctuationParts && typeof handlers.apply === "function") {
     const fix = el("button", {
       className: "sl-fix", type: "button",
       "aria-label": replaceLabel(original, replacement), "data-focus": "fix",
@@ -269,7 +318,7 @@ export function renderSuggestionLine(suggestion: CardSuggestion, handlers: CardH
     wire(fix, () => handlers.apply?.());
     fix.append(replacement ? fragment("span", replacement) : el("span", { text: "Remove" }));
     main.append(fix);
-  } else {
+  } else if (!punctuationParts) {
     main.append(fragment("span", replacement, "sl-to"));
   }
   const line = el("div", { className: "sl", "data-kind": kind });
@@ -331,8 +380,15 @@ export function sentenceOriginalText(suggestion: CardSuggestion): string {
   return "";
 }
 
-function changeMeetsChange(previous: string, kind: string): boolean {
-  return (previous === "removed" && kind === "inserted") || (previous === "inserted" && kind === "removed");
+export function sentencePreviewParts(suggestion: CardSuggestion): WordPart[] | null {
+  if (!Array.isArray(suggestion.sentenceParts)) return null;
+  const original = sentenceOriginalText(suggestion);
+  const corrected = String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "");
+  if (whitespaceActionLabel(original, corrected) || sameWordsIgnoringPunctuation(original, corrected)) {
+    return diffSentenceWords(original, corrected);
+  }
+  return suggestion.sentenceParts.filter((part): part is WordPart =>
+    part.kind === "same" || part.kind === "removed" || part.kind === "inserted");
 }
 
 /** One sentence suggestion: category line, the sentence with the fix
@@ -350,7 +406,10 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
   const checking = suggestion.checking === true;
   const line = el("div", { className: "sl", "data-kind": "correction" });
   const cat = el("p", { className: "sl-cat" });
-  cat.append("Correctness · Correct the sentence ");
+  const originalText = sentenceOriginalText(suggestion);
+  const fixedText = String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "");
+  const spacing = whitespaceActionLabel(originalText, fixedText);
+  cat.append(`Correctness · ${spacing ?? "Correct the sentence"} `);
   const info = el("span", { className: "sl-cat-info", title: "One suggestion per sentence", text: "ⓘ" });
   info.setAttribute("aria-hidden", "true");
   cat.append(info);
@@ -362,36 +421,25 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
     rewrite.setAttribute("title", "Part of this fix was rewritten by the model");
     line.append(rewrite);
   }
-  const originalText = sentenceOriginalText(suggestion);
-  const fixedText = String(suggestion.sentenceCorrected ?? suggestion.replacement ?? "");
+  const parts = sentencePreviewParts(suggestion);
   const desktopBody = handlers.explicitAccept === true;
   const plainOriginal = checking && handlers.plainCheckingOriginal === true;
   if (desktopBody) {
     // The sentence reads as text, never as a button: one deliberate Accept
     // below applies it, natively disabled while the model answer is away.
     const body = el("div", { className: "sl-text sl-senttext" });
-    const parts = Array.isArray(suggestion.sentenceParts) ? suggestion.sentenceParts : null;
     if (plainOriginal || !parts) {
       // While checking: the original sentence as written, no struck or
       // inserted words. Ready without parts: the corrected sentence text.
       body.append(ownerDoc().createTextNode(plainOriginal ? originalText : fixedText));
     } else {
-      let previous = "";
-      for (const part of parts) {
-        // A struck word and its replacement read as two words ("go went"),
-        // never glued together ("gowent").
-        if (changeMeetsChange(previous, part.kind)) body.append(ownerDoc().createTextNode(" "));
-        previous = part.kind;
-        if (part.kind === "removed") body.append(fragment("del", part.text));
-        else if (part.kind === "inserted") body.append(el("ins", { text: part.text }));
-        else body.append(ownerDoc().createTextNode(part.text));
-      }
+      appendDiffParts(body, parts);
     }
     line.append(body);
   } else {
     const fix = el("button", {
       className: "sl-fix sl-sentfix", type: "button",
-      "aria-label": `Apply fix for sentence: ${fixedText}`,
+      "aria-label": spacing ?? `Apply fix for sentence: ${fixedText}`,
       "data-focus": "fix",
     });
     (fix as HTMLButtonElement).disabled = checking;
@@ -402,20 +450,8 @@ export function renderSentenceLine(suggestion: CardSuggestion, handlers: CardHan
     } else {
       wire(fix, () => handlers.apply?.());
     }
-    const parts = Array.isArray(suggestion.sentenceParts) ? suggestion.sentenceParts : null;
     if (parts) {
-      let previous = "";
-      for (const part of parts) {
-        // A struck word and its replacement read as two words ("go went"),
-        // never glued together ("gowent").
-        if (changeMeetsChange(previous, part.kind)) fix.append(ownerDoc().createTextNode(" "));
-        previous = part.kind;
-        if (part.kind === "removed") fix.append(fragment("del", part.text));
-        else if (part.kind === "inserted") {
-          const ins = el("ins", { text: part.text });
-          fix.append(ins);
-        } else fix.append(ownerDoc().createTextNode(part.text));
-      }
+      appendDiffParts(fix, parts);
     } else {
       fix.append(fragment("span", fixedText));
     }
