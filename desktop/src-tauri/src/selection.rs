@@ -399,7 +399,7 @@ pub fn capture(platform: &dyn Platform, field: Option<&TextField>) -> Result<Str
     if platform.accessibility() == Permission::Missing {
         return Err(CaptureError::PermissionNeeded);
     }
-    if !platform.text_access_allowed() || platform.focused_field_is_secure() {
+    if !platform.writing_access_allowed() || platform.focused_field_is_secure() {
         return Err(CaptureError::NothingSelected);
     }
     if let Some(field) = field
@@ -420,7 +420,7 @@ pub fn capture(platform: &dyn Platform, field: Option<&TextField>) -> Result<Str
 }
 
 fn copy_through_clipboard(platform: &dyn Platform, timeout: Duration) -> Result<String, CaptureError> {
-    if !platform.text_access_allowed() || platform.focused_field_is_secure() {
+    if !platform.writing_access_allowed() || platform.focused_field_is_secure() {
         return Err(CaptureError::NothingSelected);
     }
     let mut clipboard = platform.clipboard().map_err(|_| CaptureError::Failed)?;
@@ -442,9 +442,14 @@ fn copy_through_clipboard(platform: &dyn Platform, timeout: Duration) -> Result<
             (Some(before), Some(now)) => before != now,
             _ => true,
         };
-        if changed && let Some(text) = clipboard.read_text().filter(|text| !text.is_empty()) {
-            copied = Some(text);
-            break;
+        if changed {
+            if !platform.writing_access_allowed() {
+                break;
+            }
+            if let Some(text) = clipboard.read_text().filter(|text| !text.is_empty()) {
+                copied = Some(text);
+                break;
+            }
         }
     }
     clipboard.restore(saved);
@@ -464,6 +469,9 @@ pub fn insert(platform: &dyn Platform, text: &str) -> Result<(), PlatformError> 
 
 fn insert_with(platform: &dyn Platform, text: &str, settle: Duration) -> Result<(), PlatformError> {
     platform.wait_for_modifier_release();
+    if !platform.writing_access_allowed() {
+        return Err(PlatformError::Keystroke);
+    }
     let mut clipboard = platform.clipboard()?;
     let saved = clipboard.snapshot();
     if !clipboard.write_text(text, true) {
@@ -471,7 +479,11 @@ fn insert_with(platform: &dyn Platform, text: &str, settle: Duration) -> Result<
         return Err(PlatformError::Clipboard);
     }
     let written = clipboard.change_count();
-    let result = platform.send_edit_key(EditKey::Paste);
+    let result = if platform.writing_access_allowed() {
+        platform.send_edit_key(EditKey::Paste)
+    } else {
+        Err(PlatformError::Keystroke)
+    };
     sleep(settle);
     let untouched = match written {
         Some(count) => clipboard.change_count() == Some(count),
@@ -568,6 +580,7 @@ mod tests {
         secure: Arc<Mutex<bool>>,
         text_access: bool,
         scan_unfinished: bool,
+        writing_owned_pid: Option<i32>,
         field_reads: std::sync::atomic::AtomicUsize,
         selection_reads: std::sync::atomic::AtomicUsize,
     }
@@ -591,6 +604,7 @@ mod tests {
                 secure: Arc::new(Mutex::new(false)),
                 text_access: true,
                 scan_unfinished: false,
+                writing_owned_pid: None,
                 field_reads: std::sync::atomic::AtomicUsize::new(0),
                 selection_reads: std::sync::atomic::AtomicUsize::new(0),
             }
@@ -629,6 +643,10 @@ mod tests {
         }
         fn text_access_allowed(&self) -> bool {
             self.text_access && !self.scan_unfinished
+        }
+        fn writing_access_allowed(&self) -> bool {
+            self.text_access_allowed()
+                && self.writing_owned_pid.is_none_or(|pid| self.focused_app() != Some(FocusedApp { pid }))
         }
         fn dictation_access(&self) -> DictationAccess {
             if !self.text_access {
@@ -1039,6 +1057,38 @@ mod tests {
         platform.permission = Permission::Granted;
         assert_eq!(capture(&platform, None).unwrap(), "selected text");
         assert_eq!(platform.board.lock().unwrap().count, 0);
+    }
+
+    #[test]
+    fn browser_ownership_blocks_writing_capture_on_entry_and_after_the_modifier_wait() {
+        let mut platform = FakePlatform::new("kept", Some("selected in the browser"));
+        let browser = FocusedApp { pid: 20 };
+        let other_app = FocusedApp { pid: 21 };
+        let field = target_field("test.", Some((5, 0)), true, 1);
+        platform.writing_owned_pid = Some(browser.pid);
+        platform.set_target(browser, field.clone());
+        assert_eq!(capture(&platform, None), Err(CaptureError::NothingSelected));
+        assert_eq!(platform.selection_reads.load(Ordering::SeqCst), 0);
+
+        platform.set_target(other_app, field.clone());
+        platform.change_target_after_wait(browser, field);
+        assert_eq!(capture(&platform, None), Err(CaptureError::NothingSelected));
+        assert_eq!(platform.board.lock().unwrap().count, 0, "no clipboard capture");
+    }
+
+    #[test]
+    fn browser_ownership_blocks_writing_paste_and_allows_dictation_at_the_same_caret() {
+        let mut platform = FakePlatform::new("kept", None);
+        let browser = FocusedApp { pid: 20 };
+        platform.writing_owned_pid = Some(browser.pid);
+        platform.set_target(browser, target_field("test.", Some((5, 0)), true, 1));
+
+        assert!(insert_with(&platform, "Writing correction", Duration::ZERO).is_err());
+        assert!(platform.board.lock().unwrap().pasted.is_empty());
+        let target = capture_delivery_target(&platform).unwrap();
+        assert_eq!(deliver_to_target(&platform, Some(&target), "Dictated words"), DeliveryOutcome::Inserted);
+        assert_eq!(platform.board.lock().unwrap().pasted, vec![" Dictated words"]);
+        assert_eq!(clipboard_text(&platform).as_deref(), Some("kept"));
     }
 
     #[test]

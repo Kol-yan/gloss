@@ -76,6 +76,10 @@ enum Event {
     OverlayDrawn { token: u64, revision: u64, shown: bool },
     /// The panel asked to dismiss (parent wires the native hide).
     PanelDismiss,
+    /// The extension claimed or released one browser pid. Handled even on
+    /// a denied surface: an affected pid resets drawn state before any
+    /// further read, a released one resumes with a refresh.
+    BrowserOwnershipChanged { pid: i32 },
     /// The login screen locked or unlocked, or a system security prompt
     /// appeared. Locked clears everything drawn and every pending check.
     SecurityTransition { locked: bool },
@@ -99,7 +103,7 @@ impl Event {
     /// were already gated. Anything they show (badge, card, underlines) is
     /// gated where it is drawn, so an idle pointer never asks the gate.
     fn needs_privacy_check(&self) -> bool {
-        !matches!(self, Event::MouseMoved { .. } | Event::CardPointerMoved { .. } | Event::Scrolled | Event::PanelDismiss)
+        !matches!(self, Event::MouseMoved { .. } | Event::CardPointerMoved { .. } | Event::Scrolled | Event::PanelDismiss | Event::BrowserOwnershipChanged { .. })
     }
 }
 
@@ -200,6 +204,13 @@ const BADGE_PRESS_WINDOW: Duration = Duration::from_millis(1000);
 /// early then and the source/activation policy owns the closure.
 pub fn compact_is_open() -> bool {
     COMPACT_OPEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Fast handoff for the transport lane (`check.rs` calls this after the
+/// ownership registry changed for `pid`). Only wakes the reader loop; the
+/// registry itself is updated by the transport. No-op without a reader.
+pub(crate) fn browser_ownership_changed(pid: i32) {
+    send(Event::BrowserOwnershipChanged { pid });
 }
 static WATCHER: Mutex<Option<Watcher>> = Mutex::new(None);
 /// Keeps the field's element so the panel can apply its fixes later.
@@ -551,25 +562,30 @@ pub fn start(app: &AppHandle) {
 /// Builds one bounded request for the changed sentences and caches each
 /// sentence's part of the answer. Runs on its own thread, wrapped in
 /// `guarded` by the caller.
-fn run_model_queue(app: &AppHandle, token: u64, generation: u64, raw: &str, queued: &[ai_schedule::Sentence]) {
+fn run_model_queue(app: &AppHandle, field: &TextField, generation: u64, raw: &str, queued: &[ai_schedule::Sentence]) {
+    let token = field.token;
     let slices: Vec<String> = queued.iter().map(|sentence| sentence.text.clone()).collect();
     let Some(state) = app.try_state::<AppState>() else { return };
-    // Recheck the live writing guard immediately before dispatch: the
-    // extension marker can appear after this queue was built.
     let current = lock(&MODEL).generation() == generation
         && state.settings().check_as_you_type
         && state.platform.writing_access_allowed()
+        && state.platform.writing_target_allowed(field)
         && with_watcher(|watcher| {
-            watcher.field.as_ref().is_some_and(|field| field.token == token && field.value == raw)
+            watcher.field.as_ref().is_some_and(|current| current.token == token && current.value == raw)
         });
     if !current {
         lock(&MODEL).mark_landed(&slices);
         return;
-    }
+    };
 
     let pause_revision = lock(&MODEL).provider_pause_revision();
     let (result, request_text, request_sentences) = request_model_batch(queued, |text, normalized| {
-        tauri::async_runtime::block_on(crate::check::proofread_sentences_with_recovery(&state, text, normalized))
+        tauri::async_runtime::block_on(crate::check::proofread_sentences_with_recovery(
+            &state,
+            text,
+            normalized,
+            || state.platform.writing_target_allowed(field),
+        ))
     });
     let provider_pause = if let Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured }) = &result {
         let (_, suggested_deadline) = clamp_provider_deadline(*retry_at_ms, Instant::now());
@@ -584,7 +600,10 @@ fn run_model_queue(app: &AppHandle, token: u64, generation: u64, raw: &str, queu
     } else {
         None
     };
-    if !state.platform.writing_access_allowed() {
+    // Recheck the exact retained source after the answer: ownership can
+    // appear while the request was in flight. A released field denies here
+    // too, so a stale answer never lands.
+    if !state.platform.writing_target_allowed(field) || !state.platform.writing_access_allowed() {
         lock(&MODEL).mark_landed(&slices);
         if let Some(provider_status) = provider_pause {
             send(Event::ModelAnswer { token, generation, provider_status });
@@ -1183,10 +1202,11 @@ impl Reader {
     /// Resolves the app state without borrowing the reader: the event verdict
     /// below takes `&mut`, so the gate inputs are snapshotted as owned data
     /// first and the state is read through them, never through `&self`.
-    fn gate_inputs(&self) -> (Option<AppHandle>, Option<String>) {
+    fn gate_inputs(&self) -> (Option<AppHandle>, Option<String>, Option<i32>) {
         (
             self.app(),
             self.front.as_ref().map(|front| front.identity.name.clone()),
+            self.field_pid,
         )
     }
 
@@ -1197,31 +1217,39 @@ impl Reader {
         // back to the current front elsewhere. A source switched off
         // meanwhile clears on the next event instead of waiting for a focus
         // read. An unconfirmed frontmost app fails closed.
-        let (app, retained_name) = self.gate_inputs();
+        let (app, retained_name, retained_pid) = self.gate_inputs();
         #[cfg(test)]
         let test_state = self.test_state.clone();
         self.verdict.allowed(move || {
             #[cfg(test)]
             if let Some(state) = test_state.as_ref() {
-                return Self::event_gate(state, &retained_name);
+                return Self::event_gate(state, &retained_name, retained_pid);
             }
             let Some(app) = app.as_ref() else { return false };
             let Some(state) = app.try_state::<AppState>() else { return false };
-            Self::event_gate(&state, &retained_name)
+            Self::event_gate(&state, &retained_name, retained_pid)
         })
     }
 
     /// The per-event surface gate: the retained source name while gloss owns
     /// the front, otherwise the current frontmost app name. Metadata only.
-    fn event_gate(state: &AppState, retained_name: &Option<String>) -> bool {
+    /// While gloss's own window holds the key, an extension-owned retained
+    /// browser denies even though the frontmost pid is gloss itself.
+    fn event_gate(state: &AppState, retained_name: &Option<String>, retained_pid: Option<i32>) -> bool {
         let Some(frontmost) = state.platform.focused_app() else {
             return false;
         };
-        let name = if state.platform.is_own_app(frontmost) {
-            retained_name.clone().unwrap_or_default()
-        } else {
-            state.platform.app_name(frontmost).unwrap_or_default()
-        };
+        if state.platform.is_own_app(frontmost) {
+            if retained_pid.is_some_and(|pid| state.platform.writing_app_owned(platform::FocusedApp { pid })) {
+                return false;
+            }
+            let name = retained_name.clone().unwrap_or_default();
+            if name.is_empty() {
+                return false;
+            }
+            return Self::surface_allowed(state, &name);
+        }
+        let name = state.platform.app_name(frontmost).unwrap_or_default();
         if name.is_empty() {
             return false;
         }
@@ -1259,6 +1287,30 @@ impl Reader {
     fn security_transition(&mut self, locked: bool) {
         self.security_clear();
         if !locked {
+            self.refresh();
+        }
+    }
+
+    /// React to an ownership change for one browser pid. When the pid is the
+    /// observed, frontmost, retained or compact source, drawn state is reset
+    /// before any further read; when the surface is allowed again (ownership
+    /// released) the reader refreshes at once, otherwise the recheck timer
+    /// armed by the clear resumes it. An unrelated pid is a no-op.
+    fn on_browser_ownership_changed(&mut self, pid: i32) {
+        let app = platform::FocusedApp { pid };
+        let (frontmost, owned) = self.with_state(|state| {
+            (state.platform.focused_app(), state.platform.writing_app_owned(app))
+        }).unwrap_or_default();
+        let affected = frontmost == Some(app) || self.observed_pid() == Some(pid)
+            || self.front.as_ref().is_some_and(|front| front.pid == pid)
+            || self.field_pid == Some(pid)
+            || self.compact_source_pid == Some(pid);
+        if !affected {
+            return;
+        }
+        if owned {
+            self.security_clear();
+        } else {
             self.refresh();
         }
     }
@@ -1341,6 +1393,7 @@ impl Reader {
                 }
             }
             Event::SourcePressed { pid, at } => self.source_pressed(pid, at),
+            Event::BrowserOwnershipChanged { pid } => self.on_browser_ownership_changed(pid),
             Event::OverlayDrawn { token, revision, shown } => self.overlay_drawn(token, revision, shown, now),
             Event::PanelDismiss => self.close_compact(CompactHideReason::PanelDismiss),
             Event::Scrolled => {
@@ -1400,11 +1453,17 @@ impl Reader {
         if self.privacy_retry.take_due(now) {
             self.refresh();
         }
-        // A DOM-backed field in front stays on a quiet metadata recheck so a
-        // marker added at idle is noticed; when the marker is absent it only
-        // re-arms and reads nothing.
-        if self.ownership_retry.take_due(now) && self.field.as_ref().is_some_and(|field| field.dom_backed) {
-            self.ownership_retry.after(now, OWNERSHIP_RECHECK);
+        // A DOM-backed field in front stays on a quiet metadata recheck so
+        // ownership gained at idle is noticed; when the guard now denies,
+        // everything drawn and pending is cleared at once instead of
+        // waiting for the next focus event. Reads nothing by itself.
+        if self.ownership_retry.take_due(now) {
+            if self.field.as_ref().is_some_and(|field| field.dom_backed) {
+                self.ownership_retry.after(now, OWNERSHIP_RECHECK);
+            }
+            if self.field.is_some() && self.reading_is_blocked() {
+                self.security_clear();
+            }
         }
         if self.source_watch_at.is_some_and(|at| now >= at) {
             self.check_source_window(now);
@@ -3358,6 +3417,7 @@ impl Reader {
     /// result through the scheduler cache. Skipped whenever the text moved
     /// on meanwhile.
     fn dispatch_model_check(&self, token: u64, sentences: &[ai_schedule::Sentence]) {
+        let Some(field) = self.field.as_ref().filter(|field| field.token == token).cloned() else { return };
         let Some(raw) = with_watcher(|watcher| {
             watcher.field.as_ref().filter(|field| field.token == token).map(|field| field.value.clone())
         }) else {
@@ -3369,7 +3429,7 @@ impl Reader {
         let spawned = std::thread::Builder::new().name("gloss-model-check".into()).spawn(move || {
             // A panic ends this run only; the in-flight sentences are released
             // by dropping the generation, so the next pause sends them again.
-            if guarded("as-you-type: model check", move || run_model_queue(&app, token, generation, &raw, &sentences)).is_none() {
+            if guarded("as-you-type: model check", move || run_model_queue(&app, &field, generation, &raw, &sentences)).is_none() {
                 lock(&MODEL).invalidate();
             }
         });
@@ -3992,6 +4052,11 @@ pub fn dismiss_compact() {
 
 pub fn last_field() -> Option<TextField> {
     lock(&LAST_FIELD).clone()
+}
+
+/// Checks only the retained field's process, from the native window order.
+pub(crate) fn last_field_app_owned(platform: &dyn platform::Platform) -> bool {
+    lock(&LAST_FIELD).as_ref().is_some_and(|field| platform.writing_field_app_owned(field))
 }
 
 /// What surrounds the field the badge belongs to: the window that holds it,
@@ -5138,6 +5203,10 @@ mod reader_key_window_tests {
         scan_memo: Mutex<crate::platform::writing_guard::ScanMemo<u64>>,
         permission: AtomicBool,
         names: Mutex<HashMap<i32, String>>,
+        /// Browser pids the extension currently owns. The writing gate and
+        /// the ownership event read this instead of a native registry, so
+        /// headless tests drive the production paths without Accessibility.
+        owned: Mutex<HashSet<i32>>,
         /// Opt-in fake field store for the Accept/Dismiss regressions: until
         /// a test seeds text the stub refuses every selection read and
         /// write, exactly as before.
@@ -5160,6 +5229,7 @@ mod reader_key_window_tests {
                     (100, "Dia".to_owned()),
                     (300, "Other".to_owned()),
                 ])),
+                owned: Mutex::new(HashSet::new()),
                 fake_text: Mutex::new(None),
                 fake_selection: Mutex::new(None),
                 fake_writes: Mutex::new(Vec::new()),
@@ -5200,6 +5270,9 @@ mod reader_key_window_tests {
                 Some(&identity),
                 self.secure.load(Ordering::SeqCst),
             ) == Gate::Allowed
+        }
+        fn writing_app_owned(&self, app: FocusedApp) -> bool {
+            self.owned.lock().unwrap().contains(&app.pid)
         }
         fn activate(&self, app: FocusedApp) -> bool {
             let _ = app;
@@ -5890,6 +5963,70 @@ mod reader_key_window_tests {
         fix.nothing();
         assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::Privacy));
         assert!(fix.reader.field.is_none());
+    }
+
+    /// A reported owned browser holds without any DOM field marker: the
+    /// event resets the session before any capture or render, so nothing
+    /// is read, measured or drawn for the owned source.
+    #[test]
+    fn reported_owned_browser_holds_without_capture_or_render() {
+        let mut fix = Fixture::session(false);
+        fix.stub.owned.lock().unwrap().insert(100);
+        fix.reader.field.as_mut().unwrap().dom_backed = false;
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        fix.reader.verdict.reset();
+        fix.reader.handle(Event::BrowserOwnershipChanged { pid: 100 });
+        assert!(fix.reader.field.is_none(), "the retained field is dropped");
+        assert!(fix.reader.suggestions.is_empty());
+        assert!(!fix.reader.overlay_shown);
+        assert_eq!(fix.reader.overlay_log, vec!["show", "hide"], "taken down, never drawn again");
+        assert!(fix.reader.source_window.is_none(), "no source captured");
+        assert!(fix.reader.source_watch_at.is_none());
+        assert_ne!(lock(&MODEL).generation(), fix.generation, "pending answers are fenced");
+    }
+
+    /// A retained owned browser with gloss's own UI in front resets
+    /// visibility at once, while a second pid stays allowed.
+    #[test]
+    fn retained_owned_source_under_own_ui_resets_visibility() {
+        {
+            let mut fix = Fixture::session(false);
+            *lock(&fix.stub.front) = Some(999);
+            fix.stub.owned.lock().unwrap().insert(100);
+            fix.reader.overlay_shown = true;
+            fix.reader.overlay_log.push("show");
+            fix.reader.verdict.reset();
+            fix.reader.handle(Event::BrowserOwnershipChanged { pid: 100 });
+            assert!(fix.reader.field.is_none());
+            assert!(!fix.reader.overlay_shown);
+            assert_eq!(fix.reader.overlay_log, vec!["show", "hide"]);
+        }
+        // An unrelated pid is a no-op and stays allowed.
+        let mut fix = Fixture::session(false);
+        assert!(!fix.stub.writing_app_owned(FocusedApp { pid: 300 }));
+        fix.reader.verdict.reset();
+        fix.reader.handle(Event::BrowserOwnershipChanged { pid: 300 });
+        assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7));
+        assert!(fix.reader.overlay_log.is_empty(), "nothing drawn or taken down");
+    }
+
+    /// Releasing ownership resumes with a refresh instead of waiting for
+    /// the recheck timer.
+    #[test]
+    fn ownership_release_resumes_with_refresh() {
+        let mut fix = Fixture::session(false);
+        fix.stub.owned.lock().unwrap().insert(100);
+        fix.stub.allowed.store(false, Ordering::SeqCst);
+        fix.reader.verdict.reset();
+        fix.reader.handle(Event::BrowserOwnershipChanged { pid: 100 });
+        assert!(fix.reader.privacy_retry.due_at().is_some(), "the clear arms the recheck");
+        fix.stub.owned.lock().unwrap().remove(&100);
+        fix.stub.allowed.store(true, Ordering::SeqCst);
+        fix.reader.test_focus_queue.push_back(Focus::Nothing);
+        fix.reader.verdict.reset();
+        fix.reader.handle(Event::BrowserOwnershipChanged { pid: 100 });
+        assert!(fix.reader.privacy_retry.due_at().is_none(), "release refreshes at once");
     }
 
     /// A click or caret move in a rich editor re-runs the privacy gate; the
