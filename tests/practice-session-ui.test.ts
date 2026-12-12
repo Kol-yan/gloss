@@ -360,9 +360,11 @@ describe("practice session UI", () => {
     const quotaAnswer = renderFixture("quota-answer");
     expect(quotaAnswer).toContain("Today&#x27;s free checks are used up. Your answer wasn&#x27;t checked.");
     expect(quotaAnswer).toContain("Not checked");
+    expect(quotaAnswer).toContain("Try again");
+    expect(quotaAnswer).toContain('data-severity="warn"');
     expect(quotaAnswer).not.toContain(">Review</p>");
     expect(quotaAnswer).not.toContain("___");
-    expect(quotaAnswer).toContain("wasn&#x27;t graded");
+    expect(quotaAnswer).not.toContain("wasn&#x27;t graded");
     expect(renderFixture("sparse-answer")).not.toContain("Example");
   });
 
