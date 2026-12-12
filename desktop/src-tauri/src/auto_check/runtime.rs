@@ -5132,6 +5132,10 @@ mod reader_key_window_tests {
         own_pid: i32,
         allowed: AtomicBool,
         secure: AtomicBool,
+        /// The scripted metadata scan of the focused element: its identity and
+        /// what the walk found. The memo is the production one.
+        scan: Mutex<(u64, crate::platform::writing_guard::ScanOutcome)>,
+        scan_memo: Mutex<crate::platform::writing_guard::ScanMemo<u64>>,
         permission: AtomicBool,
         names: Mutex<HashMap<i32, String>>,
         /// Opt-in fake field store for the Accept/Dismiss regressions: until
@@ -5149,6 +5153,8 @@ mod reader_key_window_tests {
                 own_pid,
                 allowed: AtomicBool::new(true),
                 secure: AtomicBool::new(false),
+                scan: Mutex::new((7, crate::platform::writing_guard::ScanOutcome::Clear)),
+                scan_memo: Mutex::new(crate::platform::writing_guard::ScanMemo::new()),
                 permission: AtomicBool::new(true),
                 names: Mutex::new(HashMap::from([
                     (100, "Dia".to_owned()),
@@ -5187,7 +5193,9 @@ mod reader_key_window_tests {
         fn writing_access_allowed(&self) -> bool {
             use crate::platform::privacy_gate::{self, Gate, ProcessIdentity, SessionState};
             let identity = ProcessIdentity { process_name: "Dia".into(), bundle_id: None };
-            self.allowed.load(Ordering::SeqCst) && privacy_gate::decide(
+            let (root, outcome) = *self.scan.lock().unwrap();
+            let scan_ok = self.scan_memo.lock().unwrap().decide(root, outcome, |known, now| known == now).is_ok();
+            self.allowed.load(Ordering::SeqCst) && scan_ok && privacy_gate::decide(
                 Some(SessionState { locked: false, on_console: true, login_done: true }),
                 Some(&identity),
                 self.secure.load(Ordering::SeqCst),
@@ -5882,6 +5890,72 @@ mod reader_key_window_tests {
         fix.nothing();
         assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::Privacy));
         assert!(fix.reader.field.is_none());
+    }
+
+    /// A click or caret move in a rich editor re-runs the privacy gate; the
+    /// metadata scan of the same focus element now runs out of budget. The
+    /// field, the lines and the badge stay (the owner's "click hides the
+    /// underlines" report).
+    #[test]
+    fn a_click_in_a_rich_editor_with_an_unfinished_scan_keeps_the_overlay() {
+        use crate::platform::writing_guard::ScanOutcome;
+        let mut fix = Fixture::session(false);
+        assert!(fix.reader.writing_access_allowed(), "the first scan finished clear");
+        *fix.stub.scan.lock().unwrap() = (7, ScanOutcome::Unfinished);
+        for _ in 0..3 {
+            fix.reader.verdict.reset();
+            fix.reader.handle(Event::Notice(100, Notice::SelectionChanged));
+            fix.reader.verdict.reset();
+            fix.reader.handle(Event::SourcePressed { pid: Some(100), at: Instant::now() });
+            fix.reader.verdict.reset();
+            fix.reader.run_due(Instant::now());
+        }
+        assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7), "the field stays");
+        assert_eq!(fix.reader.suggestions.len(), 1, "the underlines stay");
+        assert_eq!(fix.reader.last_card_hide, None);
+        assert_eq!(fix.reader.last_compact_hide, None);
+        assert_eq!(lock(&MODEL).generation(), fix.generation, "no hard clear happened");
+        assert!(fix.reader.privacy_retry.due_at().is_none(), "no recheck was armed");
+    }
+
+    /// A password field is clear only when it is positively not one: a
+    /// positive verdict still wipes the overlay after a click.
+    #[test]
+    fn a_click_in_a_real_password_field_clears_with_privacy() {
+        use crate::platform::writing_guard::{REASON_PASSWORD_SUBROLE, ScanOutcome};
+        let mut fix = Fixture::open_compact_session();
+        assert!(fix.reader.writing_access_allowed());
+        *fix.stub.scan.lock().unwrap() = (7, ScanOutcome::Secure(REASON_PASSWORD_SUBROLE));
+        fix.reader.verdict.reset();
+        fix.reader.handle(Event::Notice(100, Notice::SelectionChanged));
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::Privacy));
+        assert!(fix.reader.field.is_none());
+        assert!(fix.reader.suggestions.is_empty());
+        assert_ne!(lock(&MODEL).generation(), fix.generation);
+    }
+
+    /// Focus moving to another element whose scan cannot be finished is not
+    /// known as clear, so it still clears (fail closed); focus moving to a
+    /// password field clears too.
+    #[test]
+    fn focus_moving_to_a_new_or_password_element_clears() {
+        use crate::platform::writing_guard::{REASON_SECURE_ROLE, ScanOutcome};
+        {
+            let mut fix = Fixture::session(false);
+            assert!(fix.reader.writing_access_allowed());
+            *fix.stub.scan.lock().unwrap() = (8, ScanOutcome::Unfinished);
+            fix.reader.verdict.reset();
+            fix.reader.handle(Event::Notice(100, Notice::FocusChanged));
+            assert!(fix.reader.field.is_none(), "a never-verified element fails closed");
+            assert!(fix.reader.privacy_retry.due_at().is_some(), "a second look is armed");
+        }
+        let mut fix = Fixture::session(false);
+        assert!(fix.reader.writing_access_allowed());
+        *fix.stub.scan.lock().unwrap() = (9, ScanOutcome::Secure(REASON_SECURE_ROLE));
+        fix.reader.verdict.reset();
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged));
+        assert!(fix.reader.field.is_none());
+        assert_eq!(fix.reader.last_card_hide, Some("privacy"));
     }
 
     #[test]
