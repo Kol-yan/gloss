@@ -812,7 +812,33 @@ export const LearningWord = z.object({
 });
 export type LearningWord = z.infer<typeof LearningWord>;
 
-export const WordsResponse = z.object({ words: z.array(LearningWord) });
+// The label on a Next up word: the signal that put it on the list.
+export const NextUpLabel = z.enum(["not_used_yet", "your_writing", "in_progress", "common", "useful"]);
+export type NextUpLabel = z.infer<typeof NextUpLabel>;
+
+// One word of Next up with its one reason. No score is exposed.
+export const NextUpWord = z.object({
+  id: z.string(),
+  text: z.string().max(120),
+  ipa: z.string().nullable(),
+  label: NextUpLabel,
+  reason: z.string().min(1).max(120),
+  activeProgress: LearningWordProgress,
+}).strict();
+export type NextUpWord = z.infer<typeof NextUpWord>;
+
+// Additive: the short list of words to work on next. `newLeft` is how many
+// brand-new words the daily limit still allows today.
+export const NextUpList = z.object({
+  words: z.array(NextUpWord).max(10),
+  newLeft: z.number().int().min(0).max(10),
+}).strict();
+export type NextUpList = z.infer<typeof NextUpList>;
+
+export const WordsResponse = z.object({
+  words: z.array(LearningWord),
+  nextUp: NextUpList.optional(),
+});
 export type WordsResponse = z.infer<typeof WordsResponse>;
 
 // POST /api/words/{id}: move one word by hand. Active is earned through
