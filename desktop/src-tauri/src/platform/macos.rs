@@ -30,7 +30,9 @@ use super::{
     PlatformError, PrivacyPane, TextField,
 };
 use super::privacy_gate::is_secure_field;
-use super::writing_guard::{self, SurfaceMeta};
+use super::writing_guard::{
+    self, REASON_PASSWORD_SUBROLE, REASON_SECURE_ROLE, ReasonLog, ScanMemo, ScanOutcome, SurfaceMeta,
+};
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -219,6 +221,12 @@ fn node_is_secure(meta: &NodeMeta) -> bool {
     is_secure_field(&meta.role, meta.subrole.as_deref())
 }
 
+/// How a secure node identified itself, for the log: the password subrole or
+/// a secure role. Role and subrole only, never text.
+fn secure_reason(meta: &NodeMeta) -> &'static str {
+    if meta.subrole.as_deref() == Some("AXSecureTextField") { REASON_PASSWORD_SUBROLE } else { REASON_SECURE_ROLE }
+}
+
 /// Whether one node is a typing place on its own: secure nodes and explicit
 /// controls never are; an ordinary text role, or any role with a positive
 /// editable or value-settable signal, is. Rich editors with unusual roles
@@ -260,7 +268,8 @@ fn classify_metadata<T>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FocusVerdict {
     Clear,
-    Secure,
+    /// A positively identified password field; the label says how.
+    Secure(&'static str),
     Unverified,
 }
 
@@ -272,7 +281,7 @@ fn classify_metadata_verdict<T>(
     // Secure always wins, even when the node also claims editable/settable.
     let root_meta = metadata(&root);
     if node_is_secure(&root_meta) {
-        return FocusVerdict::Secure;
+        return FocusVerdict::Secure(secure_reason(&root_meta));
     }
     // An editable root is terminal: read it, never look below it, and never
     // apply the wrapper traversal limits to its subtree.
@@ -293,7 +302,7 @@ fn classify_metadata_verdict<T>(
             budget -= 1;
             let meta = metadata(&node);
             if node_is_secure(&meta) {
-                return FocusVerdict::Secure;
+                return FocusVerdict::Secure(secure_reason(&meta));
             }
             // An encountered editable node does NOT terminate its branch:
             // a password field nested inside an editable descendant must
@@ -388,7 +397,56 @@ unsafe fn classify_element(focused: CFRetained<AXUIElement>) -> FocusVerdict {
 /// node budget fails closed.
 unsafe fn secure_focus_metadata_after_precheck() -> bool {
     // SAFETY: the verdict body reads metadata only.
-    unsafe { secure_focus_verdict_after_precheck() != FocusVerdict::Clear }
+    unsafe { focus_denial_after_precheck().is_some() }
+}
+
+/// The element that last scanned clear, so a click or caret move inside the
+/// same field never turns an unfinished rescan into a denial.
+static SCAN_MEMO: std::sync::Mutex<ScanMemo<u64>> = std::sync::Mutex::new(ScanMemo::new());
+/// Keeps the remembered element registered while the memo points at it.
+static SCAN_MEMO_LEASE: std::sync::Mutex<Option<std::sync::Arc<FieldLease>>> = std::sync::Mutex::new(None);
+
+/// The denial reason of one already-selected focus root, or `None` when it
+/// may be read. A positive password verdict always denies; an unfinished
+/// scan denies only an element that has not scanned clear before. Metadata
+/// only; the root is identified by element equality, never by content.
+unsafe fn focus_root_denial(root: &CFRetained<AXUIElement>) -> Option<&'static str> {
+    // SAFETY: the classifier reads role, subrole and children only.
+    let outcome = match unsafe { classify_element(root.clone()) } {
+        FocusVerdict::Clear => ScanOutcome::Clear,
+        FocusVerdict::Secure(reason) => ScanOutcome::Secure(reason),
+        FocusVerdict::Unverified => ScanOutcome::Unfinished,
+    };
+    let lease = (!matches!(outcome, ScanOutcome::Secure(_))).then(|| register(root.clone()));
+    let token = lease.as_ref().map_or(0, |lease| lease.token);
+    let verdict = {
+        let mut memo = SCAN_MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        memo.decide(token, outcome, |known, now| known == now)
+    };
+    let mut held = SCAN_MEMO_LEASE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *held = if verdict.is_ok() { lease } else { None };
+    verdict.err()
+}
+
+/// The denial reason of the frontmost app's focus, after the caller ran the
+/// session and process pre-check. No frontmost app or no focus root is clear,
+/// as before.
+unsafe fn focus_denial_after_precheck() -> Option<&'static str> {
+    // SAFETY: only role, subrole, editability, the settable probe and
+    // children are requested, never a value.
+    unsafe {
+        let focused = foreign_frontmost_application().and_then(|frontmost| {
+            let application = AXUIElement::new_application(frontmost.processIdentifier());
+            let _ = application.set_messaging_timeout(0.4);
+            ax_focus_root(&application)
+        });
+        let Some(focused) = focused else {
+            SCAN_MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).forget();
+            *SCAN_MEMO_LEASE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            return None;
+        };
+        focus_root_denial(&focused)
+    }
 }
 
 /// The three-way form of the classifier body, for the dictation delivery
@@ -477,7 +535,7 @@ pub(super) fn dictation_access_now() -> DictationAccess {
     // SAFETY: the classifier reads role, subrole and children only.
     match unsafe { secure_focus_verdict_after_precheck() } {
         FocusVerdict::Clear => DictationAccess::Allowed,
-        FocusVerdict::Secure => DictationAccess::SecureField,
+        FocusVerdict::Secure(_) => DictationAccess::SecureField,
         FocusVerdict::Unverified => DictationAccess::AllowedScanUnfinished,
     }
 }
@@ -624,17 +682,40 @@ pub(super) fn writing_target_allowed_now(field: &TextField) -> bool {
 /// a secure field always wins over a marker. No value, selection or text is
 /// requested at any step.
 pub(super) fn writing_access_allowed_now() -> bool {
-    writing_guard::writing_allowed(
-        || privacy_denial().is_some(),
+    let reason = std::cell::Cell::new(None::<&'static str>);
+    let allowed = writing_guard::writing_allowed(
+        || {
+            let denial = privacy_denial();
+            reason.set(denial.map(denial_label));
+            denial.is_some()
+        },
         || {
             // SAFETY: the classifier reads role, subrole and children only.
-            unsafe { secure_focus_metadata_after_precheck() }
+            let denial = unsafe { focus_denial_after_precheck() };
+            reason.set(denial);
+            denial.is_some()
         },
         || {
             // SAFETY: the ownership walk reads role, class tokens and parents.
-            unsafe { extension_owns_focus() }
+            let owned = unsafe { extension_owns_focus() };
+            reason.set(owned.then_some("extension-owned"));
+            owned
         },
-    )
+    );
+    note_denial(reason.get().filter(|_| !allowed));
+    allowed
+}
+
+static DENIAL_LOG: std::sync::Mutex<ReasonLog> = std::sync::Mutex::new(ReasonLog::new());
+
+/// Logs the exact reason of a privacy denial once per change: a static code
+/// (password subrole, secure role, unfinished scan, system prompt, locked
+/// session, extension ownership), never field text.
+fn note_denial(reason: Option<&'static str>) {
+    let fresh = DENIAL_LOG.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).changed(reason);
+    if let Some(reason) = fresh {
+        log::info!("[gloss] privacy-deny reason={reason}");
+    }
 }
 
 const MAX_APP_ICON_PNG_BYTES: usize = 160 * 1024;
@@ -1326,7 +1407,7 @@ pub(crate) mod text_geometry {
     use std::ptr::NonNull;
 
     use super::{
-        FocusVerdict, NodeMeta, ax_focus_root, ax_range, ax_range_value, classify_element, copy_attribute, dom_class_list,
+        NodeMeta, ax_focus_root, ax_range, ax_range_value, copy_attribute, focus_root_denial, dom_class_list,
         element_for, extension_owns_focus_element, is_control_role, is_plain_text_role, is_true, live_meta,
         foreign_frontmost_application, is_foreign_pid, node_is_secure, node_is_terminal, privacy_denial,
         read_if_text, register, root_is_self,
@@ -1565,7 +1646,7 @@ pub(crate) mod text_geometry {
             let selected = ax_focus_root(&application);
             read_selected_focus(
                 selected,
-                |element| classify_element(element.clone()) != FocusVerdict::Clear,
+                |element| focus_root_denial(element).is_some(),
                 |element| extension_owns_focus_element(element),
                 Focus::Nothing,
                 || Focus::Unreadable { frame: None, text_role: false },
@@ -2258,7 +2339,7 @@ mod tests {
         assert_eq!(select_focus(|| None::<&str>, || Some("window")), Some("window"));
         assert_eq!(select_focus(|| None::<&str>, || None), None);
         let source = include_str!("macos.rs");
-        let guard = fn_source(source, "unsafe fn secure_focus_verdict_after_precheck");
+        let guard = fn_source(source, "unsafe fn focus_denial_after_precheck");
         assert!(guard.contains("ax_focus_root"), "the classifier selects focus through the shared adapter");
         let focus = fn_source(source, "pub fn read_focus()");
         assert!(focus.contains("ax_focus_root"), "the reader selects focus through the same adapter");
@@ -2269,7 +2350,7 @@ mod tests {
         let selected = focus.find("let selected = ax_focus_root").expect("the reader saves the selected root");
         let gate = focus.find("read_selected_focus").expect("the gate runs before reading");
         assert!(selected < gate, "selection comes before the saved-element gate");
-        assert!(focus.contains("classify_element"), "the saved root is classified");
+        assert!(focus.contains("focus_root_denial"), "the saved root is classified");
         let saved = fn_body(source, "pub fn read_selected_focus<T: Clone, R>");
         let secure = saved.find("secure(&selected)").expect("secure check");
         let owned = saved.find("owned(&selected)").expect("ownership check");
@@ -2621,7 +2702,7 @@ mod tests {
         assert!(classify_fixture(&rich).0);
 
         let password = FixtureNode { meta: meta("AXTextField", Some("AXSecureTextField"), true, true), children: vec![] };
-        assert_eq!(verdict(&password), FocusVerdict::Secure);
+        assert_eq!(verdict(&password), FocusVerdict::Secure(REASON_PASSWORD_SUBROLE));
     }
 
     #[test]
