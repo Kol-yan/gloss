@@ -1774,6 +1774,110 @@ describe("active writing controller", () => {
     });
   });
 
+  describe.each(["card", "panel"] as const)("accepting from the %s", (surface) => {
+    it.each([
+      {
+        original: "Look,owl is watching the gardn.",
+        corrected: "Look, an owl is watching the garden.",
+        hunks: [[5, "", " an "], [25, "gardn", "garden"]] as const,
+        highlighted: ["an", "garden"],
+      },
+      {
+        original: "We goed  buyed food near the libary.",
+        corrected: "We went  bought food near the library.",
+        hunks: [[3, "goed", "went"], [9, "buyed", "bought"], [29, "libary", "library"]] as const,
+        highlighted: ["went  bought", "library"],
+      },
+      {
+        original: "This is vary interesting",
+        corrected: "This is very interesting.",
+        hunks: [[8, "vary", "very"], [24, "", "."]] as const,
+        highlighted: ["very", "."],
+      },
+    ])("flashes only the separate changed phrases in $corrected", async ({ original, corrected, hunks, highlighted }) => {
+      const prefix = "First. ";
+      const h = harness({
+        geometryRects: true,
+        handler: (message) => message.type === "analyze" ? {
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "hash", contextToken: "token",
+          suggestions: message.text === original ? hunks.map(([start, text, replacement]) => ({
+            id: `fix-${start}`, category: "error", start, end: start + text.length,
+            original: text, replacement, reason: "Grammar.", meaningChange: false,
+          })) : [],
+        } : undefined,
+      });
+      const flashes: Message[][] = [];
+      h.context.glossUi.flashRanges = (rects: Message[]) => { flashes.push(rects); };
+      const input = h.field("");
+      await h.flush();
+      h.change(input, prefix + original);
+      await h.advance(800);
+      h.panel.openRail();
+      h.panel.tab("ai");
+      await h.flush();
+      await h.advance(16);
+      const group = (h.panel.model?.compactItems as Message[]).find((item) => item.group);
+      expect(group?.suggestion.replacement).toBe(corrected);
+
+      if (surface === "panel") {
+        h.panel.handlers.onApply(group?.id);
+      } else {
+        h.panel.close();
+        let apply: (() => void) | undefined;
+        h.context.glossUi.showCard = (_anchor: unknown, suggestion: Message, handlers: Message) => {
+          if (suggestion.sentenceGroup) apply = handlers.apply;
+        };
+        const [start] = hunks.find(([, text]) => text)!;
+        h.fire("pointermove", input, { clientX: (prefix.length + start) * 8 + 4, clientY: 50 });
+        await h.advance(16);
+        expect(apply).toBeTypeOf("function");
+        apply?.();
+      }
+      await h.flush();
+      expect(input.value).toBe(prefix + corrected);
+      expect(flashes.map((rects) => rects.map((r) => input.value.slice(r.left / 8, r.right / 8)))).toEqual([highlighted]);
+    });
+
+    it.each([
+      { original: "Hello  world.", corrected: "Hello world.", before: "Hello", after: "world." },
+      { original: "We are done.  ", corrected: "We are done. ", before: "We are done.", after: "" },
+    ])("shows and applies a single extra space in $original", async ({ original, corrected, before, after }) => {
+      const start = original.indexOf("  ");
+      const h = harness({
+        identity: null,
+        geometryRects: true,
+        localSuggestions: (value) => value === original ? [{
+          id: "extra-space", category: "error", start, end: start + 2,
+          original: "  ", replacement: " ", reason: "Remove the extra space.", meaningChange: false,
+        }] : [],
+      });
+      const input = h.field(original);
+      await h.advance(300);
+      if (surface === "panel") {
+        h.panel.openRail();
+        await h.advance(16);
+        const item = (h.panel.model?.compactItems as Message[]).find((row) => row.id === "extra-space");
+        expect.soft(item?.suggestion).toMatchObject({ contextBefore: before, contextAfter: after });
+        h.panel.handlers.onApply("extra-space");
+      } else {
+        let card: Message | undefined;
+        let apply: (() => void) | undefined;
+        h.context.glossUi.showCard = (_anchor: unknown, suggestion: Message, handlers: Message) => {
+          card = suggestion;
+          apply = handlers.apply;
+        };
+        h.fire("pointermove", input, { clientX: start * 8 + 4, clientY: 50 });
+        await h.advance(16);
+        expect.soft(card).toMatchObject({ contextBefore: before, contextAfter: after });
+        expect(apply).toBeTypeOf("function");
+        apply?.();
+      }
+      await h.flush();
+      expect(input.value).toBe(corrected);
+    });
+  });
+
   it("keeps an AI wording suggestion as its own AI item inside its sentence next to a sentence fix", async () => {
     const S1 = "She go to work yesterday and buyed a apple.";
     const S2 = "The meeting was moved to a later time because of the fact that the manager was not able to come.";
