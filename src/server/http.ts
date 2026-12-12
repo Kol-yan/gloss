@@ -4,6 +4,7 @@ import { unstable_rethrow } from "next/navigation";
 import { modelSetupErrorMessage, type ApiError, type ApiErrorCode } from "@/shared/contracts";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { BodyTooLargeError } from "./bounded-body";
+import { getProviderDescriptor } from "./models/catalog";
 import {
   AiDisabledError,
   BudgetExhaustedError,
@@ -70,12 +71,14 @@ export function jsonError(
   message: string = MESSAGES[code],
   retryAt?: number,
   providerPause?: { task: "dictation" | "writing" | "practice"; fallbackConfigured: boolean },
+  provider?: string,
 ): Response {
   const body: ApiError = { error: {
     code,
     message,
     ...(retryAt === undefined ? {} : { retryAt }),
     ...(providerPause ?? {}),
+    ...(provider === undefined ? {} : { provider }),
   } };
   return Response.json(body, { status, headers: NO_STORE });
 }
@@ -150,8 +153,10 @@ export function errorResponse(error: unknown): Response {
     console.warn("[gloss] model provider status:", error.status);
     const code = modelSetupErrorCode(error);
     if (code) {
+      const name = code === "provider_key_rejected" && error.providerId
+        ? getProviderDescriptor(error.providerId)?.name : undefined;
       return jsonError(code, DEFAULT_STATUS[code],
-        modelSetupErrorMessage(code) ?? MESSAGES[code]);
+        modelSetupErrorMessage(code) ?? MESSAGES[code], undefined, undefined, name);
     }
     return jsonError("model_unavailable", 503);
   }

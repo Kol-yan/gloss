@@ -1030,6 +1030,9 @@ export const ApiError = z.object({
     retryAt: z.number().int().positive().optional(),
     task: z.enum(["dictation", "writing", "practice"]).optional(),
     fallbackConfigured: z.boolean().optional(),
+    // The provider's display name, only on provider_key_rejected, so the
+    // app can say "Groq key not working". Never a provider message.
+    provider: z.string().min(1).max(40).optional(),
   }),
 });
 export type ApiError = z.infer<typeof ApiError>;
