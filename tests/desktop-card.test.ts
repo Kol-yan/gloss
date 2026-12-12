@@ -132,14 +132,14 @@ it("renders the compact window from the compact-view event with the shared windo
   expect(panel).not.toContain("DEBUG HOOK");
 });
 
-it("the Mac card and compact window send the paused task's Fallback page", () => {
+it("the Mac card and compact window draw the shared status line", () => {
   for (const file of ["desktop/src/card-view.ts", "desktop/src/compact-window.ts"]) {
-    const source = readFileSync(file, "utf8");
-    expect(source).toContain("renderProviderPauseNotice");
-    expect(source).toContain("providerPauseUntil");
-    expect(source).toContain("providerPauseTask");
-    expect(source).toContain('page })');
+    expect(readFileSync(file, "utf8")).toContain("appendWindowStatus(");
   }
-  expect(readFileSync("src/shared/suggestions/ui/card.ts", "utf8")).toContain('text: "Set a fallback"');
-  expect(readFileSync("desktop/src/suggestion-ui.css", "utf8")).toContain(".sl-pause-notice");
+  const view = readFileSync("desktop/src/status-view.ts", "utf8");
+  expect(view).toContain("providerPauseTask");
+  expect(view).toContain("fallbackSettingsTarget(");
+  expect(readFileSync("src/shared/suggestions/ui/status-line.ts", "utf8")).toContain('label: "Set a fallback"');
+  expect(readFileSync("desktop/src/suggestion-ui.css", "utf8")).toContain(".st-line");
+  expect(readFileSync("desktop/src/suggestion-ui.css", "utf8")).not.toContain(".sl-pause-notice");
 });

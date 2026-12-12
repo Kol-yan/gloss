@@ -5,7 +5,6 @@
 // correction as the prominent control, then quiet icons, alternatives or the
 // muted reason, then the meaning-change warning.
 
-import { fallbackSettingsTarget } from "./fallback-link";
 import {
   changedWordsNeedSeparator,
   diffSentenceWords,
@@ -46,9 +45,6 @@ export const CARD_CSS = [
   ".sl-link { flex: none; color: #0a665f; font-size: 12px; font-weight: 600; text-underline-offset: 3px; }",
   ".sl-link:disabled { cursor: default; color: #51656e; text-decoration: none; }",
   ".sl-warn { color: #7a4708; background: #fbefd9; border-radius: 6px; padding: 2px 8px; }",
-  ".sl-pause-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; box-sizing: border-box; width: 100%; padding: 6px 8px; border-radius: 8px; background: #fbefd9; color: #78350f; font-size: 12px; line-height: 1.4; }",
-  ".sl-pause-link { display: inline-flex; align-items: center; flex: none; min-height: 24px; box-sizing: border-box; border: 0; padding: 2px 0; background: transparent; color: #0a665f; font: inherit; font-size: 12px; font-weight: 600; line-height: 1.4; text-align: start; white-space: nowrap; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }",
-  ".sl-pause-link:focus-visible { outline: 2px solid #0d7a72; outline-offset: 2px; }",
   ".sl-cat { flex-basis: 100%; font-size: 12px; font-weight: 600; color: #51656e; display: flex; align-items: center; gap: 4px; }",
   ".sl-cat-ic { width: 14px; height: 14px; flex: none; }",
   ".sl-cat-info { color: #8a9aa0; font-weight: 400; }",
@@ -182,33 +178,6 @@ function el(tag: string, attrs: Record<string, string> = {}, children: Array<Ele
 function wire(node: Element, onClick: () => void): void {
   node.addEventListener("mousedown", (event: unknown) => (event as { preventDefault(): void }).preventDefault());
   node.addEventListener("click", onClick);
-}
-
-/** A provider pause keeps the deterministic local checker available. The
- * deadline is formatted in the learner's local time; provider errors stay
- * on the server. */
-export function renderProviderPauseNotice(
-  retryAtMs: number | null | undefined,
-  onSetFallback: (page: string) => void,
-  task?: unknown,
-  fallbackConfigured?: boolean | null,
-): Element | null {
-  const message = providerPauseNoticeMessage(retryAtMs, Date.now(), fallbackConfigured);
-  if (!message) return null;
-  const notice = el("div", { className: "sl-pause-notice", role: "status" });
-  notice.append(el("span", { text: message }));
-  if (fallbackConfigured === false) {
-    const target = fallbackSettingsTarget(task);
-    const link = el("button", {
-      className: "sl-pause-link",
-      type: "button",
-      "aria-label": target.ariaLabel,
-      text: "Set a fallback",
-    });
-    wire(link, () => onSetFallback(target.page));
-    notice.append(link);
-  }
-  return notice;
 }
 
 export function providerPauseNoticeMessage(

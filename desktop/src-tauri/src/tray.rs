@@ -18,6 +18,9 @@ use crate::{check, dictation, shortcuts, windows};
 
 const ICON: &[u8] = include_bytes!("../icons/tray.png");
 const ICON_ACTIVE: &[u8] = include_bytes!("../icons/tray-active.png");
+// The same two icons with a dot in the corner, while a problem lasts.
+const ICON_PROBLEM: &[u8] = include_bytes!("../icons/tray-problem.png");
+const ICON_ACTIVE_PROBLEM: &[u8] = include_bytes!("../icons/tray-active-problem.png");
 
 // Menu item ids; every rebuild uses the same ids, so positional removal (not
 // id lookup) decides which rows leave the persistent root.
@@ -548,14 +551,51 @@ fn save_program_settings(app: &AppHandle, state: &AppState, stored: settings::Se
     crate::state::publish(app);
 }
 
+static CURRENT_ACTIVITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static PROBLEM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The icon bytes and the title for an activity, with or without the
+/// problem dot. The dot stays for as long as the problem does.
+fn look(activity: Activity, problem: bool) -> (Option<&'static str>, &'static [u8]) {
+    match (activity, problem) {
+        (Activity::Idle, false) => (None, ICON),
+        (Activity::Idle, true) => (None, ICON_PROBLEM),
+        (Activity::Listening, false) => (Some("Listening…"), ICON_ACTIVE),
+        (Activity::Listening, true) => (Some("Listening…"), ICON_ACTIVE_PROBLEM),
+        (Activity::Transcribing, false) => (Some("Transcribing…"), ICON_ACTIVE),
+        (Activity::Transcribing, true) => (Some("Transcribing…"), ICON_ACTIVE_PROBLEM),
+    }
+}
+
+fn activity_code(activity: Activity) -> u8 {
+    match activity {
+        Activity::Idle => 0,
+        Activity::Listening => 1,
+        Activity::Transcribing => 2,
+    }
+}
+
+fn activity_from_code(code: u8) -> Activity {
+    match code {
+        1 => Activity::Listening,
+        2 => Activity::Transcribing,
+        _ => Activity::Idle,
+    }
+}
+
 pub fn set_activity(app: &AppHandle, activity: Activity) {
-    let (title, icon) = match activity {
-        Activity::Idle => (None, ICON),
-        Activity::Listening => (Some("Listening…"), ICON_ACTIVE),
-        Activity::Transcribing => (Some("Transcribing…"), ICON_ACTIVE),
-    };
+    CURRENT_ACTIVITY.store(activity_code(activity), std::sync::atomic::Ordering::SeqCst);
+    let (title, icon) = look(activity, PROBLEM.load(std::sync::atomic::Ordering::SeqCst));
     show(app, title, icon);
     refresh(app);
+}
+
+/// Puts the problem dot on the menu bar icon, or takes it off.
+pub fn set_problem(app: &AppHandle, on: bool) {
+    PROBLEM.store(on, std::sync::atomic::Ordering::SeqCst);
+    let activity = activity_from_code(CURRENT_ACTIVITY.load(std::sync::atomic::Ordering::SeqCst));
+    let (title, icon) = look(activity, on);
+    show(app, title, icon);
 }
 
 fn handles(app: &AppHandle) -> Option<TrayHandles> {
@@ -604,6 +644,17 @@ mod tests {
             reset_badge: false,
             check_shortcut: "Cmd+Shift+K".into(),
         }
+    }
+
+    #[test]
+    fn the_problem_dot_changes_only_the_icon_not_the_title() {
+        for activity in [Activity::Idle, Activity::Listening, Activity::Transcribing] {
+            let (plain_title, plain_icon) = look(activity, false);
+            let (dot_title, dot_icon) = look(activity, true);
+            assert_eq!(plain_title, dot_title);
+            assert_ne!(plain_icon, dot_icon, "{activity:?} has a separate icon with the dot");
+        }
+        assert_eq!(activity_from_code(activity_code(Activity::Transcribing)), Activity::Transcribing);
     }
 
     #[test]

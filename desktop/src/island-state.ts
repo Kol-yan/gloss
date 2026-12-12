@@ -1,3 +1,5 @@
+import { statusLineFor, type StatusActionId, type StatusLineModel, type StatusProblem } from "../../src/shared/suggestions/ui/status-line";
+
 export type IslandPhase = "starting" | "recording" | "processing" | "copied" | "error" | "cancelled" | "inserted";
 export type IslandMode = "stream" | "afterStop";
 export interface DictationWordUse {
@@ -100,6 +102,8 @@ export const PILL = {
   rowGap: 10,
   /** Room for a note's measured width, which the page rounds to whole pixels. */
   noteSlack: 2,
+  /** The status dot and its gap. */
+  statusDot: 16,
 } as const;
 
 /** What the page measured for the current content. */
@@ -180,4 +184,50 @@ export function todayWordsLine(todayWords: TodayWord[] | undefined): string | nu
     .filter((word, index) => word.length > 0 && todayWords[index]?.usedToday === false);
   if (words.length === 0) return null;
   return `Today: ${words.join(" · ")}`;
+}
+
+// ---- Status line of the pill (shared notification system) ----
+
+export type { StatusLineModel };
+
+export type PillStatus = {
+  line: StatusLineModel;
+  /** The settings page the action opens, when it opens one. */
+  page: "providers" | "models" | null;
+};
+
+/** Raw failure text from the app becomes one safe line; nothing raw is shown. */
+export function pillProblem(text: string): { problem: StatusProblem; page: "providers" | "models" | null } {
+  const normalized = text.toLowerCase();
+  if (/microphone|mic permission/u.test(normalized)) return { problem: { kind: "microphone" }, page: null };
+  if (/clipboard/u.test(normalized)) return { problem: { kind: "copy_failed" }, page: null };
+  if (/model/u.test(normalized)) return { problem: { kind: "no_model" }, page: "models" };
+  if (/provider key|api key|providers/u.test(normalized)) {
+    return { problem: { kind: "key_rejected" }, page: "providers" };
+  }
+  if (/connection|server|network|offline/u.test(normalized)) return { problem: { kind: "offline" }, page: null };
+  return { problem: { kind: "failed" }, page: null };
+}
+
+export function pillStatus(text: string): PillStatus {
+  const { problem, page } = pillProblem(text);
+  const line = statusLineFor(problem);
+  if (!line) throw new Error("A pill problem always has a line.");
+  return { line, page };
+}
+
+export function pillCopiedStatus(): StatusLineModel {
+  const line = statusLineFor({ kind: "copied", reason: "The words are on your clipboard. Press ⌘V to paste." });
+  if (!line) throw new Error("Copied always has a line.");
+  return line;
+}
+
+/** What the action button does in the pill, from the line's action id. */
+export type PillActionKind = "microphone" | "settings-page" | "retry" | null;
+
+export function pillActionKind(action: StatusActionId | undefined, page: PillStatus["page"]): PillActionKind {
+  if (action === "open-microphone") return "microphone";
+  if (action === "retry") return "retry";
+  if ((action === "update-key" || action === "open-models") && page) return "settings-page";
+  return null;
 }

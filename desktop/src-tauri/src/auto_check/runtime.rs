@@ -371,6 +371,7 @@ fn card_json_with_pause(
         "suggestion": suggestion_json(suggestions, suggestion, group, checking),
         "providerPauseUntil": provider_pause_until_ms,
         "providerPauseFallbackConfigured": provider_pause_fallback_configured,
+        "problem": crate::problem::json(),
     })
         .to_string()
 }
@@ -438,6 +439,7 @@ fn compact_json_with_pause(
         "counts": { "checks": checks, "ai": ai, "learning": 0 },
         "providerPauseUntil": provider_pause_until_ms,
         "providerPauseFallbackConfigured": provider_pause_fallback_configured,
+        "problem": crate::problem::json(),
     });
     if let Some(failed) = failed {
         model["failed"] = serde_json::Value::String(failed.to_owned());
@@ -602,6 +604,7 @@ fn run_model_queue(app: &AppHandle, token: u64, generation: u64, raw: &str, queu
     }
     let provider_status = match result {
         Ok(response) => {
+            crate::problem::clear();
             if cache_model_batch_response(
                 &mut model,
                 generation,
@@ -623,8 +626,9 @@ fn run_model_queue(app: &AppHandle, token: u64, generation: u64, raw: &str, queu
                 }
             })
         }
-        Err(_) => {
+        Err(error) => {
             log::info!("[gloss] as-you-type: model proofread unavailable");
+            crate::problem::note(&error);
             for sentence in &slices {
                 if !model.finish(generation, sentence, ai_schedule::CachedAnswer::Unavailable) {
                     return;
@@ -3315,7 +3319,19 @@ impl Reader {
     }
 
     fn pause_notice_badge_should_show(&self) -> bool {
-        self.field.is_some() && self.provider_pause_deadline.is_some()
+        self.field.is_some() && (self.provider_pause_deadline.is_some() || crate::problem::active())
+    }
+
+    /// Shows or hides the problem dot on the badge and the menu bar icon.
+    /// It stays while a pause or a lasting problem lasts and goes with it.
+    fn sync_problem_dot(&self) {
+        let on = crate::problem::active() || self.provider_pause_deadline.is_some();
+        if crate::problem::set_dot(on)
+            && let Some(app) = self.app()
+        {
+            let _ = app.emit_to("badge", "badge-problem", on);
+            crate::tray::set_problem(&app, on);
+        }
     }
 
     /// Shows or hides the field badge, logging one static reason code on
@@ -3345,6 +3361,7 @@ impl Reader {
                 self.place_badge();
                 windows::show_badge(&app, fixes);
                 let _ = app.emit_to("badge", "badge", fixes);
+                let _ = app.emit_to("badge", "badge-problem", crate::problem::dot());
             }
             None => windows::hide_badge_with(&app, reason),
         }
@@ -3459,6 +3476,7 @@ impl Reader {
     }
 
     fn refresh_pause_notices(&mut self) {
+        self.sync_problem_dot();
         if self.pause_notice_badge_should_show() {
             self.set_badge(Some(self.sentence_groups().len()), "pause-notice");
         } else if self.suggestions.is_empty() {
@@ -4087,6 +4105,13 @@ pub fn note_provider_pause(retry_at_ms: u64, fallback_configured: Option<bool>) 
     let until_ms = unix_deadline_for_monotonic(deadline);
     send(Event::ProviderPauseChanged { fallback_configured });
     until_ms
+}
+
+/// "Try again" on a lasting problem: forget it and check the field again.
+pub fn retry_after_problem() {
+    crate::problem::clear();
+    lock(&MODEL).invalidate();
+    send(Event::ProviderPauseChanged { fallback_configured: None });
 }
 
 /// Re-reads the setting after it changed in the settings window.

@@ -8,7 +8,7 @@ import { renderBadgeFace } from "../../src/shared/suggestions/ui/badge-face";
 
 export const OPEN_TITLE = "Open gloss writing suggestions";
 
-export type BadgeShown = { fixes: number; checking?: boolean } | { unavailable: true };
+export type BadgeShown = { fixes: number; checking?: boolean; problem?: boolean } | { unavailable: true };
 
 /** Every redraw replaces the glyphs. Chromium sends no click when the element
  * that received the press has been removed by the release, and pointer
@@ -28,12 +28,14 @@ export function renderMacBadge(badge: HTMLElement, shown: BadgeShown, tip?: Elem
   const unavailable = "unavailable" in shown;
   const fixes = unavailable ? 0 : shown.fixes;
   const checking = !unavailable && "checking" in shown && shown.checking === true;
-  renderBadgeFace(badge, { total: fixes, checking, unavailable });
+  const problem = !unavailable && "problem" in shown && shown.problem === true;
+  renderBadgeFace(badge, { total: fixes, checking, unavailable, problem });
   keepPressOnButton(badge);
   const name = unavailable ? NO_TEXT_LABEL : badgeAccessibleName(fixes);
   badge.setAttribute("aria-label", name);
   badge.title = unavailable ? NO_TEXT_LABEL : OPEN_TITLE;
   badge.dataset.fixes = String(fixes);
   badge.dataset.checking = String(checking);
+  badge.dataset.problem = String(problem);
   if (tip) badge.append(tip);
 }

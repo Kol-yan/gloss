@@ -167,12 +167,12 @@ async function main(): Promise<void> {
             (document.getElementById("card") as HTMLIFrameElement).style.display = "none";
           });
           await panel.evaluate((payload) => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("compact-view", payload), JSON.parse(paused));
-          const fallbackLink = panel.locator(".sl-pause-link");
+          const fallbackLink = panel.locator(".st-action");
           check(await fallbackLink.isVisible(), "the paused compact window shows Set a fallback when none is configured");
           await fallbackLink.hover();
           const visual = await panel.evaluate(() => {
-            const link = document.querySelector<HTMLElement>(".sl-pause-link");
-            const notice = document.querySelector<HTMLElement>(".sl-pause-notice");
+            const link = document.querySelector<HTMLElement>(".st-action");
+            const notice = document.querySelector<HTMLElement>(".st-line");
             if (!link || !notice) throw new Error("compact provider pause notice is missing");
             return {
               text: link.textContent?.trim() ?? "",
@@ -181,7 +181,10 @@ async function main(): Promise<void> {
               noticeBackground: getComputedStyle(notice).backgroundColor,
             };
           });
-          const visualBackground = visual.linkBackground === "rgba(0, 0, 0, 0)" ? visual.noticeBackground : visual.linkBackground;
+          const clear = "rgba(0, 0, 0, 0)";
+          // The status line has no fill of its own: it sits on the white window.
+          const visualBackground = visual.linkBackground !== clear ? visual.linkBackground
+            : visual.noticeBackground !== clear ? visual.noticeBackground : "rgb(255, 255, 255)";
           const visualContrast = contrastRatio(visual.color, visualBackground);
           console.log(`${suffix} hovered fallback link: ${visual.color} on ${visualBackground}, ${visualContrast.toFixed(2)}:1`);
           check(visual.text === "Set a fallback", `hovered link label is visible (${visual.text})`);
@@ -190,6 +193,17 @@ async function main(): Promise<void> {
           shots++;
           await page.locator("#panel").screenshot({ path: join(OUT, `${PREFIX}compact-pause-hover-window-${suffix}.png`) });
           shots++;
+          // The same window with the other two lasting problems.
+          for (const [name, problem] of [["key", { kind: "key_rejected", provider: "Groq" }], ["offline", { kind: "offline" }]] as const) {
+            const view = model([entry("sentence-0", 0)], 0, { problem });
+            await panel.evaluate((payload) => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("compact-view", payload), JSON.parse(view));
+            check(await panel.locator(".st-line").isVisible(), `the ${name} problem shows one status line`);
+            const words = ((await panel.locator(".st-line .st-text").textContent()) ?? "").trim().split(/\s+/u).length;
+            check(words <= 5, `the ${name} line has at most five words`);
+            await page.locator("#panel").screenshot({ path: join(OUT, `${PREFIX}compact-${name}-window-${suffix}.png`) });
+            shots++;
+          }
+          await panel.evaluate((payload) => (window as unknown as { __emit: (e: string, p: unknown) => void }).__emit("compact-view", payload), JSON.parse(paused));
           await fallbackLink.click();
           await panel.waitForFunction(() => {
             const invokes = (window as unknown as { __invokes: Array<{ command: string; args?: { page?: string } }> }).__invokes;

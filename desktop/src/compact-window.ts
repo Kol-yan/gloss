@@ -3,7 +3,7 @@
 // list), fed by the Rust "compact-view" model. It owns only the selected
 // row, the view and the quiet Fixed / Dismissed line; whether and when the
 // window opens or closes stays with the Rust side.
-import { renderProviderPauseNotice } from "../../src/shared/suggestions/ui/card";
+import { appendWindowStatus } from "./status-view";
 import {
   renderSuggestionWindow,
   type WindowHandlers,
@@ -147,10 +147,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       checking: items.some((item) => item.checking === true),
       failedId: model.failed ?? undefined,
     }, undoable ? handlers : { ...handlers, onUndo: undefined });
-    const notice = renderProviderPauseNotice(model.providerPauseUntil, (page) => {
-      void env.send("open_settings_page", { page });
-    }, model.providerPauseTask, model.providerPauseFallbackConfigured);
-    if (notice) env.host.prepend(notice);
+    appendWindowStatus(env.host, model, true, env.send);
     env.fit();
   }
 

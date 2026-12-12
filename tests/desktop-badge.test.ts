@@ -44,6 +44,7 @@ it("draws the shared round badge with the count from the shared view model", asy
     "badge-checking",
     "badge-drag-cancel",
     "badge-drag-reset",
+    "badge-problem",
     "badge-unavailable",
   ]);
   const receive = handlers.get("badge")!;
@@ -67,6 +68,19 @@ it("shows the checking ring while Rust says a model check is on its way, with th
   expect(badge.queryAll(".gs-badge-num")[0].textContent).toBe("2");
   handlers.get("badge-checking")!(false);
   expect(badge.getAttribute("data-state")).toBe("count");
+});
+
+it("keeps a small dot on the badge while a problem lasts and drops it when the problem is gone", async () => {
+  const { badge, handlers } = await loadBadge();
+  handlers.get("badge")!(1);
+  expect(badge.queryAll(".gs-badge-problem")).toHaveLength(0);
+  handlers.get("badge-problem")!(true);
+  expect(badge.queryAll(".gs-badge-problem")).toHaveLength(1);
+  expect(badge.dataset.problem).toBe("true");
+  expect(badge.queryAll(".gs-badge-num")[0].textContent).toBe("1");
+  handlers.get("badge-problem")!(false);
+  expect(badge.queryAll(".gs-badge-problem")).toHaveLength(0);
+  expect(badge.dataset.problem).toBe("false");
 });
 
 it("shows a gray badge that only says No text available where text cannot be read", async () => {

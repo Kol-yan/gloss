@@ -2,6 +2,7 @@
 // (src-tauri/src/auto_check/runtime.rs), turned into the shared window's
 // input. Pure functions: no DOM, no Tauri, so tests can run them on the
 // exact JSON shape Rust sends.
+import type { ProblemView } from "./status-view";
 import type { SuggestionKind } from "../../src/shared/suggestions/kinds";
 import type { SuggestionView } from "../../src/shared/suggestions/ui/suggestion-card";
 import type { WindowItem, WindowStatus } from "../../src/shared/suggestions/ui/suggestion-window";
@@ -15,7 +16,7 @@ export type MacEntry = SuggestionView & {
   includesModelRewrite?: boolean;
 };
 
-export type MacCompactModel = {
+export type MacCompactModel = ProblemView & {
   token: number;
   items: MacEntry[];
   rows?: MacEntry[];
@@ -23,10 +24,6 @@ export type MacCompactModel = {
   total: number;
   counts?: { checks: number; ai: number; learning: number };
   failed?: string | null;
-  /** While the AI provider pauses checks: when they resume (ms since epoch). */
-  providerPauseUntil?: number | null;
-  providerPauseFallbackConfigured?: boolean | null;
-  providerPauseTask?: unknown;
 };
 
 /** The Mac has no saved-word source yet, so only corrections and AI

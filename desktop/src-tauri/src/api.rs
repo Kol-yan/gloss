@@ -390,6 +390,9 @@ struct ApiErrorDetail {
     retry_at: Option<u64>,
     #[serde(default)]
     fallback_configured: Option<bool>,
+    /// The provider's display name, sent only with a rejected key.
+    #[serde(default)]
+    provider: Option<String>,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -1244,7 +1247,15 @@ fn error_from_body(status: StatusCode, body: Option<&[u8]>) -> ApiError {
                 fallback_configured: parsed.error.fallback_configured,
             }
         }
-        Some(parsed) => ApiError::Server { code: parsed.error.code, message: parsed.error.message },
+        Some(parsed) => {
+            // A rejected key also names its provider. The learner sentence
+            // for this code is fixed, so the short name travels in `message`.
+            let message = match parsed.error.provider {
+                Some(name) if parsed.error.code == "provider_key_rejected" && !name.trim().is_empty() => name,
+                _ => parsed.error.message,
+            };
+            ApiError::Server { code: parsed.error.code, message }
+        }
         None if status == StatusCode::UNAUTHORIZED => {
             ApiError::Server { code: "unauthorized".into(), message: String::new() }
         }
