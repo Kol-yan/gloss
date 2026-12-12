@@ -13,6 +13,7 @@ mod dictation;
 mod dictation_state;
 mod engine;
 mod engine_cleanup;
+mod engine_orphans;
 mod island;
 mod learning_journal;
 mod logging;
@@ -86,6 +87,7 @@ fn engine_paths(app: &AppHandle, app_data_dir: &Path) -> Result<EnginePaths, Str
             .map_err(|_| "The local server could not be prepared in app data.".to_owned())?;
     }
     if let Some(engine_dir) = server_dir.parent() {
+        engine_orphans::stop_orphans_and_log(engine_dir);
         engine_cleanup::prune_and_log(engine_dir, &format!("server-{build_id}"));
     }
 
