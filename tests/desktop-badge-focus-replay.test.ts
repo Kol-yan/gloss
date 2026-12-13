@@ -472,7 +472,13 @@ impl HoverShell {
     }
 }
 
+#[derive(Default)]
+struct HideContext {
+    same_element: Option<bool>,
+}
+
 struct Reader {
+    hide_context: HideContext,
     field: Option<TextField>,
     compact_open: bool,
     hover: HoverShell,
@@ -496,6 +502,7 @@ impl Reader {
         *lock(&BADGE_FRAME) = Some((10.0, 10.0, 400.0, 40.0));
         *lock(&BADGE_COUNT) = Some(3);
         Self {
+            hide_context: HideContext::default(),
             field: Some(TextField { token: 7, value: "She go to school.".to_owned() }),
             compact_open,
             hover: HoverShell { token: None },

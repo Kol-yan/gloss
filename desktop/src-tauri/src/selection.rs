@@ -135,7 +135,7 @@ impl NoTarget {
 
 /// Like `capture_delivery_target`, with the reason when there is no target.
 /// Delivery is blocked only by a privacy denial or a positively identified
-/// secure field; an unfinished accessibility scan of a large editor is not
+/// secure field; an unknown focus or a large ordinary editor is not
 /// evidence of a password field.
 pub fn capture_delivery_decision(platform: &dyn Platform) -> Result<DeliveryTarget, NoTarget> {
     if platform.accessibility() == Permission::Missing {
@@ -144,7 +144,7 @@ pub fn capture_delivery_decision(platform: &dyn Platform) -> Result<DeliveryTarg
     match platform.dictation_access() {
         DictationAccess::Denied(kind) => return Err(NoTarget::PrivacyDenied(kind)),
         DictationAccess::SecureField => return Err(NoTarget::SecureField),
-        DictationAccess::Allowed | DictationAccess::AllowedScanUnfinished => {}
+        DictationAccess::Allowed => {}
     }
     let app = platform.focused_app().ok_or(NoTarget::NoFocusedApp)?;
     if platform.is_own_app(app) {
@@ -579,7 +579,6 @@ mod tests {
         fail_writes: Arc<Mutex<bool>>,
         secure: Arc<Mutex<bool>>,
         text_access: bool,
-        scan_unfinished: bool,
         writing_owned_pid: Option<i32>,
         field_reads: std::sync::atomic::AtomicUsize,
         selection_reads: std::sync::atomic::AtomicUsize,
@@ -603,7 +602,6 @@ mod tests {
                 fail_writes: Arc::new(Mutex::new(false)),
                 secure: Arc::new(Mutex::new(false)),
                 text_access: true,
-                scan_unfinished: false,
                 writing_owned_pid: None,
                 field_reads: std::sync::atomic::AtomicUsize::new(0),
                 selection_reads: std::sync::atomic::AtomicUsize::new(0),
@@ -642,7 +640,7 @@ mod tests {
             self.focus.lock().unwrap().app
         }
         fn text_access_allowed(&self) -> bool {
-            self.text_access && !self.scan_unfinished
+            self.text_access
         }
         fn writing_access_allowed(&self) -> bool {
             self.text_access_allowed()
@@ -650,11 +648,9 @@ mod tests {
         }
         fn dictation_access(&self) -> DictationAccess {
             if !self.text_access {
-                DictationAccess::Denied("locked session")
+                DictationAccess::Denied("secure input")
             } else if *self.secure.lock().unwrap() {
                 DictationAccess::SecureField
-            } else if self.scan_unfinished {
-                DictationAccess::AllowedScanUnfinished
             } else {
                 DictationAccess::Allowed
             }
@@ -811,23 +807,31 @@ mod tests {
     }
 
     #[test]
-    fn a_rich_editor_with_an_unfinished_scan_still_gets_the_paste() {
-        let mut platform = FakePlatform::new("kept", None);
-        platform.scan_unfinished = true;
+    fn an_unknown_focus_is_not_a_password_field() {
+        // An unclassified focus and an ordinary editor both get the paste:
+        // only a system security surface, secure input or a secure focused
+        // element denies.
+        let platform = FakePlatform::new("kept", None);
         platform.set_target(FocusedApp { pid: 40 }, target_field("", None, false, 1));
-        let target = capture_delivery_decision(&platform).expect("an unfinished scan is not a password field");
+        let target = capture_delivery_decision(&platform).expect("an unknown focus is not a secure field");
         assert_eq!(deliver_to_target(&platform, Some(&target), "spoken words"), DeliveryOutcome::Inserted);
         assert_eq!(platform.board.lock().unwrap().pasted, vec!["spoken words"]);
-        // Reads and checks stay closed on the same surface.
-        assert!(!platform.text_access_allowed());
+
+        let mut secure_input = FakePlatform::new("kept", None);
+        secure_input.text_access = false;
+        secure_input.set_target(FocusedApp { pid: 40 }, target_field("", None, false, 1));
+        assert_eq!(
+            capture_delivery_decision(&secure_input).err(),
+            Some(NoTarget::PrivacyDenied("secure input"))
+        );
     }
 
     #[test]
     fn no_target_reasons_are_reported_without_field_text() {
-        let mut locked = FakePlatform::new("kept", None);
-        locked.text_access = false;
-        locked.set_target(FocusedApp { pid: 20 }, target_field("secret words", Some((0, 0)), true, 1));
-        assert_eq!(capture_delivery_decision(&locked).err(), Some(NoTarget::PrivacyDenied("locked session")));
+        let mut protected = FakePlatform::new("kept", None);
+        protected.text_access = false;
+        protected.set_target(FocusedApp { pid: 20 }, target_field("secret words", Some((0, 0)), true, 1));
+        assert_eq!(capture_delivery_decision(&protected).err(), Some(NoTarget::PrivacyDenied("secure input")));
 
         let secure = FakePlatform::new("kept", None);
         secure.set_target(FocusedApp { pid: 20 }, target_field("secret words", Some((0, 0)), true, 1));
