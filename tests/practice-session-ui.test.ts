@@ -67,12 +67,26 @@ function renderHintButton(hintLevel: number, hintStepCount: number): string {
 }
 
 describe("practice session UI", () => {
-  it("uses the existing voice task for the final own-sentence exercise", () => {
+  it("puts a microphone in the corner of the answer field of an own-sentence task", () => {
     const html = renderFixture("voice-final");
-    expect(html).toContain("Use this expression");
+    expect(html).toContain("Use the expression");
     expect(html).toContain("bottleneck");
-    expect(html).toContain("Tap to record");
-    expect(html).not.toContain('placeholder="Write your sentence in English"');
+    expect(html).toContain('aria-label="Record your answer"');
+    expect(html).toContain('placeholder="Write your sentence in English"');
+    expect(html).not.toContain("Tap to record");
+    expect(html).not.toContain("Use this");
+  });
+
+  it("shows the recording time and the spoken text inside the field while recording", () => {
+    const html = renderFixture("voice-recording");
+    expect(html).toContain('aria-label="Stop recording"');
+    expect(html).toContain("0:07");
+    expect(html).toContain("I was reluctant to go there alone");
+  });
+
+  it("says plainly what went wrong with the microphone, in one line", () => {
+    const html = renderFixture("voice-error");
+    expect(html).toContain("We didn&#x27;t catch that. Try again, or type.");
   });
 
   it("gives every task type its own caption and clear instruction", () => {

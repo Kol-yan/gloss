@@ -690,7 +690,12 @@
     padding: 10px 18px 14px;
   }
 
+  .practice-session-footer {
+    flex-wrap: wrap;
+  }
+
   .practice-session-secondary-actions {
+    flex-wrap: wrap;
     gap: 8px;
   }
 

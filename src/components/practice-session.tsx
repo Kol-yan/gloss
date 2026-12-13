@@ -10,7 +10,10 @@ import { PracticeSummary } from "@/components/practice-summary";
 import { StatusLine } from "@/components/status-line";
 import { Button } from "@/components/ui/button";
 import {
+  answerGrammarRewrite,
+  getGrammarRewrite,
   getMe,
+  skipGrammarRewrite,
   isAiOff,
   isQuota,
   isUnauthorized,
@@ -19,8 +22,10 @@ import {
   type ApiFailure,
   type ApiResult,
 } from "@/features/api/client";
-import type { Evaluation, PracticeTask } from "@/features/practice/types";
-import { VoicePractice } from "@/features/speech/voice-practice";
+import { VoiceAnswerField } from "./voice-answer-field";
+import { GrammarRewrite } from "./grammar-rewrite";
+import type { GrammarRewriteAnswerResponse, GrammarRewriteTask } from "@/shared/contracts";
+import type { VoiceFieldState } from "@/features/speech/voice-answer-state";
 import { setupVoiceReason, type Transcribe } from "@/features/speech/types";
 import { useAccess } from "@/features/api/use-access";
 import { useLoad } from "@/features/api/use-load";
@@ -105,7 +110,6 @@ const styles = {
   quietLink: "practice-session-quiet-link",
   reaction: "practice-session-reaction",
   roundNote: "practice-session-round-note",
-  voiceTask: "practice-session-voice-task",
   reactionSelected: "practice-session-reaction-selected",
   reactions: "practice-session-reactions",
   recallField: "practice-session-recall-field",
@@ -153,6 +157,7 @@ type Screen =
   | { name: "loading-next" }
   | { name: "waiting" }
   | { name: "exercise" }
+  | { name: "grammar" }
   | { name: "answer" }
   | { name: "familiarity" }
   | { name: "end" }
@@ -423,7 +428,20 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
-  if (fixture === "voice-final") {
+  if (fixture === "grammar-rewrite" || fixture === "grammar-answer") {
+    return {
+      screen: { name: "grammar" },
+      readiness: ready,
+      sessionId: fixtureSessionId,
+      exercise: null,
+      answer: null,
+      summary: null,
+      completed: 2,
+      selected: null,
+    };
+  }
+
+  if (fixture === "voice-final" || fixture === "voice-recording" || fixture === "voice-text" || fixture === "voice-error") {
     const exercise = {
       ...practiceFixtureExercises[6],
       prompt: "Write a sentence using “bottleneck”.",
@@ -685,10 +703,6 @@ function wordStatusLabel(status: PracticeSessionAnswerView["wordStatus"]): strin
   return "Hidden from practice";
 }
 
-function isOutputAnswerTask(taskType: PracticeSessionAnswerView["taskType"]): boolean {
-  return taskType === "define_in_own_words" || taskType === "use_in_sentence";
-}
-
 function showWordOfDay(exercise: PracticeSessionExercise): boolean {
   return exercise.taskType === "use_in_sentence"
     && exercise.isWordOfDay === true
@@ -718,59 +732,32 @@ export function isDuplicateTranslation(translation: string | null | undefined, m
 
 const BLANK_EXAMPLE = /_{2,}/;
 
-function voiceEvaluationFromSessionAnswer(answer: PracticeSessionAnswerView, attemptId: string): Evaluation {
-  const verdict = answer.aiVerdict === "pass" ? "used_well"
-    : answer.aiVerdict === "almost" ? "almost"
-      : answer.aiVerdict === "fail" ? "not_yet" : "unavailable";
+// The rewrite task is offered after this many requests for the next exercise
+// (the first opens the round, so two exercises are done by the third).
+const GRAMMAR_AFTER_CALLS = 3;
+
+function fixtureGrammarTask(fixture: PracticeFixtureName | undefined): GrammarRewriteTask | null {
+  if (fixture !== "grammar-rewrite" && fixture !== "grammar-answer") return null;
+  const sentence = "Unless you will call me, I will leave.";
+  return { id: "fixture-grammar", sentence, wrongStart: 11, wrongEnd: 20, title: "will call \u2192 call" };
+}
+
+function fixtureGrammarResult(fixture: PracticeFixtureName | undefined): GrammarRewriteAnswerResponse | null {
+  if (fixture !== "grammar-answer") return null;
   return {
-    attemptId,
-    target: answer.word,
-    ipa: answer.ipa,
-    verdict,
-    message: answer.feedback ?? "We could not check this response just now.",
-    correction: answer.aiVerdict === "pass" ? null : answer.example,
-    targetUsed: answer.aiVerdict === "pass" || answer.aiVerdict === "almost",
-    transcriptEdited: false,
-    nextPracticeLabel: answer.comesBackText,
-    retryAttemptId: null,
+    correct: true,
+    fixed: "Unless you call me, I will leave.",
+    fixedStart: 11,
+    fixedEnd: 15,
+    ruleLine: "After unless, use the present: not will.",
   };
 }
 
-function unavailableVoiceEvaluation(attemptId: string, target: string, failure: ApiFailure | null): Evaluation {
-  const setup = failure ? SETUP_COPY[failure.code] : undefined;
-  const setupMessage = setup ? `${setup.notice} Your answer wasn't checked.` : undefined;
-  const retryable = !failure || (!isQuota(failure) && !isAiOff(failure) && !setupMessage);
-  return {
-    attemptId,
-    target,
-    verdict: "unavailable",
-    message: setupMessage ?? (failure && isQuota(failure)
-      ? "Today's practice allowance is used up. Your answer wasn't checked."
-      : failure && isAiOff(failure)
-        ? "Checking isn't available today. Your answer wasn't checked."
-        : "We couldn't check this answer. It wasn't counted either way."),
-    correction: null,
-    targetUsed: false,
-    transcriptEdited: false,
-    nextPracticeLabel: null,
-    retryAttemptId: retryable ? attemptId : null,
-  };
-}
-
-function voiceTaskForExercise(exercise: PracticeSessionExercise): PracticeTask {
-  const expression = exercise.prompt.match(/[“\"]([^”\"]+)[”\"]/)?.[1] ?? exercise.prompt;
-  return {
-    id: exercise.exerciseId,
-    expressionId: exercise.exerciseId,
-    kind: "voice",
-    cue: "shown",
-    expression,
-    ipa: null,
-    meaning: "Use the expression in your own sentence.",
-    situation: exercise.prompt,
-    hint: exercise.instruction,
-    attemptId: exercise.exerciseId,
-  };
+// Screenshots and the fixture page show the voice field in its states without a microphone.
+function voiceFixtureState(fixture: PracticeFixtureName | undefined): VoiceFieldState {
+  if (fixture === "voice-recording") return { kind: "recording", elapsedMs: 7000 };
+  if (fixture === "voice-error") return { kind: "error", reason: "nothing_recorded" };
+  return { kind: "idle" };
 }
 
 export function isShowableExample(example: string | null | undefined): example is string {
@@ -942,7 +929,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
   const [summary, setSummary] = useState<PracticeSessionFinishResponse | null>(start.summary);
   const [completed, setCompleted] = useState(start.completed);
   const [selected, setSelected] = useState<number | null>(start.selected);
-  const [typedAnswer, setTypedAnswer] = useState("");
+  const [typedAnswer, setTypedAnswer] = useState(initialFixture === "voice-recording" || initialFixture === "voice-text" ? "I was reluctant to go there alone" : "");
   const [hintBlocks, setHintBlocks] = useState(start.hintBlocks ?? []);
   const [hintLevel, setHintLevel] = useState(start.exercise?.hintLevel ?? start.hintBlocks?.length ?? 0);
   const [usedHint, setUsedHint] = useState((start.exercise?.hintLevel ?? 0) > 0);
@@ -951,14 +938,17 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
   const [savedFeedback, setSavedFeedback] = useState<PracticeFeedbackAction[]>([]);
   const [notice, setNotice] = useState<ReactNode | null>(null);
   const [sessionLost, setSessionLost] = useState(false);
+  const [grammarTask, setGrammarTask] = useState<GrammarRewriteTask | null>(fixtureGrammarTask(initialFixture));
+  const [grammarResult, setGrammarResult] = useState<GrammarRewriteAnswerResponse | null>(fixtureGrammarResult(initialFixture));
+  // The session's one rewrite task is asked for once, after the second exercise.
+  const grammarAskedRef = useRef(false);
+  const nextCallsRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const mountedRef = useRef(false);
   const stageRef = useRef<Screen>(start.screen);
   const readinessRef = useRef<PracticeSessionReadiness>(start.readiness);
   const activeRunRef = useRef<ActiveRun | null>(null);
-  const voiceAnswerRef = useRef<PracticeSessionAnswerView | null>(null);
-  const voiceSubmissionStartedRef = useRef(false);
   const generationRef = useRef(0);
   const firstStartRef = useRef(false);
   const pollTimedOutRef = useRef(false);
@@ -1025,9 +1015,9 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
 
   const loadNext = async (id: string, run = activeRunRef.current) => {
     setNotice(null);
-    voiceAnswerRef.current = null;
-    voiceSubmissionStartedRef.current = false;
     setScreen({ name: "loading-next" });
+    nextCallsRef.current += 1;
+    if (nextCallsRef.current >= GRAMMAR_AFTER_CALLS && (await offerGrammar(id, run))) return;
     const result = await sessionClient.next(id, run ? { signal: run.controller.signal } : undefined);
     if (!isCurrentRun(run)) return;
     if (isApiFailure(result)) {
@@ -1085,8 +1075,50 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       }
     } else {
       setExercise(null);
+      // A short round may end before the second exercise: ask once more here.
+      if (await offerGrammar(id, run)) return;
       await finishSession(id);
     }
+  };
+
+  // The rewrite task, if a grammar point is due. Returns true when it is shown.
+  const offerGrammar = async (id: string, run: ActiveRun | null): Promise<boolean> => {
+    if (initialFixture || grammarAskedRef.current) return false;
+    grammarAskedRef.current = true;
+    const found = await getGrammarRewrite(id);
+    if (!isCurrentRun(run)) return true;
+    if (!found.ok || !found.data.task) return false;
+    setGrammarTask(found.data.task);
+    setGrammarResult(null);
+    setScreen({ name: "grammar" });
+    return true;
+  };
+
+  const checkGrammar = async (text: string) => {
+    if (!grammarTask) return;
+    await withLock(async () => {
+      setNotice(null);
+      const result = await answerGrammarRewrite(grammarTask.id, text);
+      if (!result.ok) {
+        if (isUnauthorized(result)) markSessionLost();
+        else setNotice("We couldn't check that. Try again in a moment.");
+        return;
+      }
+      setGrammarResult(result.data);
+    });
+  };
+
+  const leaveGrammar = async (skip: boolean) => {
+    if (!sessionId || !grammarTask) return;
+    const task = grammarTask;
+    await withLock(async () => {
+      // A skip is stored as a skip and never counts against the point.
+      if (skip && !initialFixture) await skipGrammarRewrite(task.id);
+      setGrammarTask(null);
+      setGrammarResult(null);
+      setNotice(null);
+      await loadNext(sessionId);
+    });
   };
 
   const startSession = async (startAnotherRound = false) => {
@@ -1105,8 +1137,6 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       setExercise(null);
       setAnswer(null);
       setSummary(null);
-      voiceAnswerRef.current = null;
-      voiceSubmissionStartedRef.current = false;
       setCompleted(0);
       setSelected(null);
       setTypedAnswer("");
@@ -1260,42 +1290,6 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
     const setupReason = setupVoiceReason(result.code);
     if (setupReason) return { ok: false, reason: setupReason };
     return { ok: false, reason: isQuota(result) ? "limit_reached" : isAiOff(result) ? "service_off" : "failed" };
-  };
-
-  const submitVoiceAnswer = async ({ attemptId, answer: value, hintUsed }: {
-    attemptId: string; answer: string; hintUsed: boolean;
-  }): Promise<Evaluation> => {
-    const target = exercise?.prompt.match(/[“\"]([^”\"]+)[”\"]/)?.[1] ?? "the expression";
-    voiceSubmissionStartedRef.current = true;
-    if (!sessionId || !exercise || attemptId !== exercise.exerciseId) {
-      return unavailableVoiceEvaluation(attemptId, target, null);
-    }
-    const usedAnswerHint = usedHint || hintUsed;
-    if (!initialFixture) {
-      writePendingPracticeAnswer({
-        sessionId,
-        exerciseId: exercise.exerciseId,
-        answer: value,
-        usedHint: usedAnswerHint,
-        dontKnow: false,
-      });
-    }
-    const run = activeRunRef.current;
-    const result = await sessionClient.answer(sessionId, {
-      exerciseId: exercise.exerciseId,
-      answer: value,
-      usedHint: usedAnswerHint,
-    }, run ? { signal: run.controller.signal } : undefined);
-    if (!isCurrentRun(run)) return unavailableVoiceEvaluation(attemptId, target, null);
-    if (isApiFailure(result)) {
-      if (isUnauthorized(result)) markSessionLost();
-      return unavailableVoiceEvaluation(attemptId, target, result);
-    }
-    if (!initialFixture) clearPendingPracticeAnswer(sessionId);
-    setHintBlocks([]);
-    voiceAnswerRef.current = result.data.answer;
-    setAnswer(result.data.answer);
-    return voiceEvaluationFromSessionAnswer(result.data.answer, attemptId);
   };
 
   const requestHint = async () => {
@@ -1579,15 +1573,10 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
     || (exercise.options ?? []).some((option) => option.length > 80)
     || exerciseTextLength > 600
   );
-  const voiceTask = screen.name === "exercise" && exercise && (!initialFixture || initialFixture === "voice-final") &&
-    exercise.taskType === "use_in_sentence" && exercise.answerMode === "output" && completed >= readiness.total - 1
-    ? voiceTaskForExercise(exercise)
-    : null;
-
   return (
     <div className={styles.viewport}>
       <div className="practice-session-shell">
-        {screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity" ? (
+        {screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity" || screen.name === "grammar" ? (
           <div className={styles.progressHeader} role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={total} aria-valuenow={shownProgress}>
             {Array.from({ length: total }, (_, index) => (
               <span key={index} className={index < shownProgress ? styles.segmentDone : index === activeIndex ? styles.segmentCurrent : styles.segment} />
@@ -1599,7 +1588,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         ) : null}
         <section className={styles.window} aria-label="Practice session">
         {sessionLost ? <GuestSessionRecovery /> : null}
-        {screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity" ? (
+        {screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity" || screen.name === "grammar" ? (
           <nav className={styles.sessionNavigation} aria-label="Practice session actions">
             <Link className={styles.exitLink} href="/">Exit practice</Link>
           </nav>
@@ -1629,22 +1618,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         ) : null}
 
         {screen.name === "exercise" && exercise ? (
-          voiceTask ? (
-            // The floating "Exit practice" link sits in the top corner; the task
-            // starts below it so it never covers the "Speaking" label.
-            <div className={styles.voiceTask}>
-              <VoicePractice
-                task={voiceTask}
-                transcribe={transcribeVoice}
-                submit={submitVoiceAnswer}
-                onContinue={() => {
-                  if (voiceAnswerRef.current) setScreen({ name: "answer" });
-                  else void skipExercise();
-                }}
-                onSkip={() => void skipExercise()}
-              />
-            </div>
-          ) : (
+          <>
           <form className={`${styles.sessionForm} ${denseExercise ? styles.denseContent : ""}`} onSubmit={checkForm}>
             <div className={styles.sessionBody}>
               <p className={styles.eyebrow}>{TASK_CAPTIONS[exercise.taskType]}</p>
@@ -1676,14 +1650,15 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
               ) : exercise.answerMode === "output" ? (
                 <div className={styles.recallField}>
                   <label className={styles.srOnly} htmlFor={recallId}>Your answer</label>
-                  <textarea
+                  <VoiceAnswerField
                     id={recallId}
-                    rows={3}
-                    autoComplete="off"
                     value={typedAnswer}
-                    onChange={(event) => setTypedAnswer(event.target.value)}
+                    onChange={setTypedAnswer}
+                    attemptId={exercise.exerciseId}
+                    transcribe={transcribeVoice}
                     disabled={busy || sessionLost}
                     placeholder={exercise.taskType === "define_in_own_words" ? "Explain the expression in English" : "Write your sentence in English"}
+                    initialState={voiceFixtureState(initialFixture)}
                   />
                   <p className={styles.keyboardHelp}>Press Ctrl+Enter or Cmd+Enter to check.</p>
                 </div>
@@ -1724,6 +1699,11 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                 <button className={styles.secondaryButton} type="button" onClick={() => void submitAnswer(true)} disabled={busy || sessionLost}>
                   I don&apos;t know
                 </button>
+                {exercise.answerMode === "output" ? (
+                  <button className={styles.secondaryButton} type="button" onClick={() => void skipExercise()} disabled={busy || sessionLost}>
+                    Skip
+                  </button>
+                ) : null}
               </div>
               <button
                 className={styles.primaryButton}
@@ -1739,7 +1719,20 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                   : "Ctrl+Enter or Cmd+Enter checks"} · ? or H for a hint
             </p>
           </form>
-          )
+          </>
+        ) : null}
+
+        {screen.name === "grammar" && grammarTask ? (
+          <GrammarRewrite
+            key={grammarTask.id}
+            task={grammarTask}
+            result={grammarResult}
+            busy={busy}
+            notice={typeof notice === "string" ? notice : null}
+            onCheck={(text) => void checkGrammar(text)}
+            onSkip={() => void leaveGrammar(true)}
+            onContinue={() => void leaveGrammar(false)}
+          />
         ) : null}
 
         {screen.name === "answer" && answer ? (
