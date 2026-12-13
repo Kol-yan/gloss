@@ -6,7 +6,8 @@ import { buttonClasses } from "@/components/ui/button";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { WordReason } from "@/components/word-reason";
 import { VerdictBadge } from "@/features/practice/feedback-panel";
-import type { HistoryEntry, HistoryEntryKind, LearningWord, NextUpList, WordStatus, WordsQuery } from "@/shared/contracts";
+import type { GrammarPoint, HistoryEntry, HistoryEntryKind, LearningWord, NextUpList, WordStatus, WordsQuery } from "@/shared/contracts";
+import { GrammarPoints, WordsTabs, type WordsTab } from "./grammar-points";
 import { NextUp } from "./next-up";
 
 export const STAGE_LABEL: Record<WordStatus, string> = {
@@ -114,6 +115,10 @@ export function ExpressionsScreen({
   onMove,
   notice,
   onDismissNotice,
+  tab = "words",
+  onTabChange,
+  grammarPoints,
+  onGrammarNotForMe,
 }: {
   items: LearningWord[];
   nextUp?: NextUpList;
@@ -127,6 +132,11 @@ export function ExpressionsScreen({
   onMove?: (item: LearningWord, status: WordMove["status"]) => void;
   notice?: MoveNotice | null;
   onDismissNotice?: () => void;
+  // The Grammar tab shows up once the page can load grammar points.
+  tab?: WordsTab;
+  onTabChange?: (tab: WordsTab) => void;
+  grammarPoints?: GrammarPoint[];
+  onGrammarNotForMe?: (point: GrammarPoint) => void;
 }) {
   const [expanded, setExpanded] = useState<{ id: string; queryKey: string } | null>(null);
   const queryKey = JSON.stringify([search, status, sort]);
@@ -148,6 +158,14 @@ export function ExpressionsScreen({
         <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-muted">{ACTIVE_RULE}</p>
       </header>
 
+      {onTabChange ? <WordsTabs tab={tab} onTabChange={onTabChange} /> : null}
+
+      {onTabChange && tab === "grammar" ? (
+        <div id="my-words-panel" role="tabpanel" aria-labelledby="my-words-tab-grammar">
+          <GrammarPoints points={grammarPoints ?? []} onNotForMe={onGrammarNotForMe} />
+        </div>
+      ) : (
+      <div id="my-words-panel" role={onTabChange ? "tabpanel" : undefined} aria-labelledby={onTabChange ? "my-words-tab-words" : undefined}>
       {nextUp && !isFiltered ? <NextUp nextUp={nextUp} totalWords={items.length} listId={listId} /> : null}
 
       <section aria-label="Find and sort words" className="mt-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
@@ -288,6 +306,8 @@ export function ExpressionsScreen({
             );
           })}
         </ul>
+      )}
+      </div>
       )}
       {notice ? <MoveToast key={notice.id} notice={notice} onDismiss={() => onDismissNotice?.()} /> : null}
     </main>
