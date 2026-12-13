@@ -661,6 +661,26 @@ export const TodayWord = z.object({
 }).strict();
 export type TodayWord = z.infer<typeof TodayWord>;
 
+// GET /api/words/edge: the words for the quiet line under the writing field.
+// They are today's words (at most three a day, stable for the UTC day) that are
+// not active yet, each with its progress. Chosen by code from the word list.
+export const MAX_EDGE_WORDS = 3;
+export const EdgeWord = z.object({
+  id: WordId,
+  text: z.string().min(1).max(120),
+  reason: z.string().min(1).max(250),
+  usedToday: z.boolean(),
+  acceptedUses: z.number().int().min(0).max(10),
+  requiredUses: z.number().int().min(1).max(10),
+}).strict();
+export type EdgeWord = z.infer<typeof EdgeWord>;
+
+export const EdgeWordsResponse = z.object({
+  day: UtcDay,
+  words: z.array(EdgeWord).max(MAX_EDGE_WORDS),
+}).strict();
+export type EdgeWordsResponse = z.infer<typeof EdgeWordsResponse>;
+
 export const OwnWord = z.object({ id: WordId, text: z.string().min(1).max(120) }).strict();
 export type OwnWord = z.infer<typeof OwnWord>;
 
@@ -847,6 +867,84 @@ export const WordStatusRequest = z.object({ status: z.enum(["learning", "ready",
 export type WordStatusRequest = z.infer<typeof WordStatusRequest>;
 export const WordStatusResponse = z.object({ status: z.enum(["learning", "ready", "hidden"]) }).strict();
 export type WordStatusResponse = z.infer<typeof WordStatusResponse>;
+
+// ---------------------------------------------------------------------------
+// Grammar from the learner's own mistakes
+//
+// An accepted correction is a mistake event. The same edit accepted three
+// times in 14 days becomes a grammar point; practice gives each session at
+// most one rewrite task for a point. Everything is decided by code, no model.
+export const MISTAKE_REPEAT_COUNT = 3;
+export const MISTAKE_WINDOW_DAYS = 14;
+// Correct rewrites, on different days, that make a point Active.
+export const GRAMMAR_ACTIVE_CORRECT = 2;
+
+export const RecordMistakeRequest = z.object({
+  // The accepted suggestion; replaying it never counts twice.
+  suggestionId: z.string().min(1).max(100),
+  original: z.string().max(200),
+  replacement: z.string().max(200),
+  // The writer's own sentence around the edit and the edit's offset in it.
+  context: z.string().min(1).max(400),
+  spanStart: z.number().int().min(0).max(400),
+  reason: z.string().max(400),
+}).strict();
+export type RecordMistakeRequest = z.infer<typeof RecordMistakeRequest>;
+
+export const GrammarNotice = z.object({
+  pointId: z.string(),
+  title: z.string(),
+}).strict();
+export type GrammarNotice = z.infer<typeof GrammarNotice>;
+
+export const RecordMistakeResponse = z.object({
+  // Set only on the accept that adds a point to practice.
+  repeated: GrammarNotice.nullable(),
+}).strict();
+export type RecordMistakeResponse = z.infer<typeof RecordMistakeResponse>;
+
+export const GrammarPoint = z.object({
+  id: z.string(),
+  title: z.string(),
+  ruleLine: z.string(),
+  status: z.enum(["learning", "active"]),
+  correct: z.number().int().min(0),
+  required: z.number().int().min(1),
+}).strict();
+export type GrammarPoint = z.infer<typeof GrammarPoint>;
+
+export const GrammarPointsResponse = z.object({ points: z.array(GrammarPoint).max(200) }).strict();
+export type GrammarPointsResponse = z.infer<typeof GrammarPointsResponse>;
+
+export const GrammarHideResponse = z.object({ hidden: z.literal(true) }).strict();
+export type GrammarHideResponse = z.infer<typeof GrammarHideResponse>;
+
+export const GrammarRewriteTask = z.object({
+  id: z.string(),
+  // The sentence as the learner wrote it, with the phrase to fix marked by
+  // UTF-16 offsets.
+  sentence: z.string(),
+  wrongStart: z.number().int().min(0),
+  wrongEnd: z.number().int().min(0),
+  title: z.string(),
+}).strict();
+export type GrammarRewriteTask = z.infer<typeof GrammarRewriteTask>;
+
+export const GrammarRewriteNextResponse = z.object({ task: GrammarRewriteTask.nullable() }).strict();
+export type GrammarRewriteNextResponse = z.infer<typeof GrammarRewriteNextResponse>;
+
+export const GrammarRewriteAnswerRequest = z.object({ answer: z.string().min(1).max(600) }).strict();
+export type GrammarRewriteAnswerRequest = z.infer<typeof GrammarRewriteAnswerRequest>;
+
+export const GrammarRewriteAnswerResponse = z.object({
+  correct: z.boolean(),
+  // The fixed sentence and the rule, shown after every answer.
+  fixed: z.string(),
+  fixedStart: z.number().int().min(0),
+  fixedEnd: z.number().int().min(0),
+  ruleLine: z.string(),
+}).strict();
+export type GrammarRewriteAnswerResponse = z.infer<typeof GrammarRewriteAnswerResponse>;
 
 // ---------------------------------------------------------------------------
 // Onboarding

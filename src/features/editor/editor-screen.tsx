@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { canApply, normalizeText } from "@/lib/text";
-import { MAX_TEXT_LENGTH, type Expression, type Suggestion } from "@/shared/contracts";
+import { MAX_TEXT_LENGTH, type Expression, type GrammarNotice as GrammarNoticeState, type Suggestion } from "@/shared/contracts";
+import { GrammarNote } from "./grammar-note";
 import { unassistedMatches, type WritingRange } from "@/lib/expression-matches";
 import { TryYourselfCard } from "@/features/practice/try-yourself-card";
 import { offerFromSuggestion, type Familiarity, type PracticeOffer } from "@/features/practice/types";
@@ -63,6 +64,13 @@ export type EditorScreenProps = {
   // Called for every decision on a suggestion, with the text the learner was looking at.
   // "stale" means a cloud suggestion disappeared without the learner deciding.
   onDecision?: (suggestion: Suggestion, decision: "accepted" | "rejected" | "stale", text: string) => void;
+  // Called for each correction of a mistake the learner applies, with a fresh
+  // event id; Undo reports the ids it takes back. Both are optional.
+  onMistake?: (suggestion: Suggestion, text: string, eventId: string) => void;
+  onMistakesUndone?: (eventIds: string[]) => void;
+  // The quiet "added to practice" line, and what "Not for me" does.
+  grammarNote?: GrammarNoticeState | null;
+  onGrammarNotForMe?: () => void;
   // Called once after the learner applies a cloud suggestion, with the sentences
   // of the new text that changed (ranges into that text) and the text itself.
   recheckSentences?: RecheckSentences;
@@ -88,6 +96,10 @@ export function EditorScreen({
   localCheckStatus,
   onStartPractice,
   onDecision,
+  onMistake,
+  onMistakesUndone,
+  grammarNote = null,
+  onGrammarNotForMe,
   recheckSentences,
   detectSentences,
   detectPauseMs,
@@ -262,15 +274,35 @@ export function EditorScreen({
     };
   }, [checkLocal, dictionaryWords, doc.text]);
 
+  // Mistake events of each applied fix, newest last, so Undo can take back
+  // exactly what it undoes. Typing after a fix makes Undo impossible, and the
+  // list is cleared with it.
+  const mistakeBatches = useRef<string[][]>([]);
+  const reportMistakes = (suggestions: Suggestion[], text: string) => {
+    if (!onMistake) return;
+    const ids: string[] = [];
+    for (const suggestion of suggestions) {
+      if (suggestion.category !== "error") continue;
+      const eventId = `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      ids.push(eventId);
+      onMistake(suggestion, text, eventId);
+    }
+    mistakeBatches.current.push(ids);
+  };
   const undo = useCallback(() => {
     dispatch({ type: "undo" });
     setPopover(null);
     showNotice("Undone.");
-  }, [showNotice]);
+    const undone = mistakeBatches.current.pop();
+    if (undone?.length) onMistakesUndone?.(undone);
+  }, [showNotice, onMistakesUndone]);
 
   // Cmd/Ctrl+Z undoes the last applied suggestion while focus is outside a text field.
   // Inside the textarea the browser's own undo keeps handling typing.
   const undoAvailable = canUndo(doc);
+  useEffect(() => {
+    if (!undoAvailable) mistakeBatches.current = [];
+  }, [undoAvailable]);
   useEffect(() => {
     if (!undoAvailable) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -386,6 +418,7 @@ export function EditorScreen({
     if (!applicable) return;
     showNotice(suggestion.replacement ? `Applied: ${suggestion.replacement}` : "Applied: removed");
     onDecision?.(suggestion, "accepted", doc.text);
+    reportMistakes([suggestion], doc.text);
     const offer = suggestion.origin === "learning" ? null : offerFromSuggestion(suggestion);
     if (offer) setOfferState({ phase: "ask", offer });
     if (sheetOpen && doc.suggestions.length <= 1 && !offer && !offerState) closeSheet();
@@ -424,6 +457,7 @@ export function EditorScreen({
     setPopover(null);
     showNotice(`Fixed ${plan.length} ${plan.length === 1 ? "error" : "errors"}. Undo puts them back.`);
     for (const fix of plan) onDecision?.(fix, "accepted", doc.text);
+    reportMistakes(plan, doc.text);
   };
 
   const openPopoverFor = (ids: string[]) => {
@@ -796,6 +830,7 @@ export function EditorScreen({
             notice={notice}
             textIsEmpty={!hasContent}
             checkedClean={checkedClean}
+            grammarNote={grammarNote && onGrammarNotForMe ? <GrammarNote onNotForMe={onGrammarNotForMe} /> : null}
             slot={offerSlot}
             slotKey={offerState ? `${offerState.offer.suggestionId}:${offerState.phase}` : undefined}
             onActivate={setActiveId}
