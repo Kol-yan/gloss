@@ -362,6 +362,17 @@ describe("suggestion window one at a time", () => {
     expect(seen).toEqual([2, 0]);
   });
 
+  it("keeps Accept and Dismiss small and first, with the arrows apart at the end", () => {
+    const box = root();
+    drawWindow(box, { items: streamItems().slice(0, 3), index: 1 });
+    const actions = box.queryAll(".gs-actions")[0];
+    const labels = actions.children
+      .filter((child): child is El => child instanceof El)
+      .map((child) => child.classNames()[0]);
+    expect(labels).toEqual(["gs-accept", "gs-dismiss", "gs-arrows"]);
+    expect(actions.queryAll(".gs-arrows")[0].queryAll("button")).toHaveLength(2);
+  });
+
   it("shows no arrows with a single item", () => {
     const box = root();
     drawWindow(box, { items: [{ id: "c0", kind: "correction", original: "hte", replacement: "the" }], index: 0 });
@@ -609,6 +620,36 @@ describe("shared suggestion card", () => {
     expect(block.queryAll("del")).toHaveLength(1);
     expect(block.queryAll("ins")).toHaveLength(1);
     expect(box.queryAll(".gs-cat-text")[0].textContent).toBe("Correctness · Correct the sentence");
+  });
+
+  it("shows the true change when a sentence item carries no parts", () => {
+    const box = root();
+    drawCard(box, {
+      source: "local",
+      category: "error",
+      original: "go",
+      replacement: "went",
+      sentenceGroup: { start: 0, end: 25 },
+    });
+    const block = box.queryAll(".gs-fix")[0];
+    expect(block.queryAll("del").map((node) => node.textContent)).toEqual(["go"]);
+    expect(block.queryAll("ins").map((node) => node.textContent)).toEqual(["went"]);
+  });
+
+  it("derives the sentence change from the two texts when parts are missing", () => {
+    const box = root();
+    drawCard(box, {
+      source: "ai",
+      category: "correction",
+      original: "She go home.",
+      sentenceGroup: true,
+      sentenceOriginal: "She go home.",
+      sentenceCorrected: "She went home.",
+    });
+    const block = box.queryAll(".gs-fix")[0];
+    expect(block.queryAll("del").map((node) => node.textContent)).toEqual(["go"]);
+    expect(block.queryAll("ins").map((node) => node.textContent)).toEqual(["went"]);
+    expect(block.textContent).toContain("She ");
   });
 
   it("keeps a fix with a replacement visible but disabled while checking", () => {
