@@ -118,6 +118,7 @@ import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { ModelHttpError, ModelOutputError, ModelTimeoutError } from "@/server/models/errors";
 import { newId } from "@/server/ids";
 import {
+  addSavedWordToOpenRound,
   claimPracticeOutputEvaluation,
   continuePracticePreparation,
   findActivePracticeSession,
@@ -2021,5 +2022,181 @@ describe("lesson around the words of the day", () => {
     expect(secondRows).toHaveLength(8);
     expect(secondOwnSentence).toHaveLength(3);
     expect(new Set(secondOwnSentence.map((row) => row.id))).toEqual(new Set(daily));
+  });
+});
+
+describe("skipping a task and the per-word round summary", () => {
+  const finish = async (sessionId: string) => responseJson<{
+    answered: number; skipped?: number; correct: number;
+    words: Array<{ word: string; outcome?: string; note?: string; comesBackText: string; checked: boolean; status: string }>;
+  }>(await finishRoute(new Request("http://localhost", { method: "POST" }), params(sessionId)));
+
+  it("stores a skip as a skip: no attempt, no schedule change, not a miss", async () => {
+    const prepared = await prepareOutputExercise();
+    const learnerId = prepared.learner.learner.id;
+    const before = db().prepare("SELECT status, rung, answers, next_at, consecutive_errors FROM word_progress WHERE learner_id = ? AND expression_id = ?")
+      .get(learnerId, prepared.expressionId);
+
+    const response = await answerRoute(post({
+      exerciseId: prepared.exercise.exerciseId, answer: "", usedHint: false, skipped: true,
+    }), params(prepared.sessionId));
+    const body = await responseJson<{ answer: { skipped?: boolean; allowedReactions: string[] } }>(response);
+
+    expect(response.status).toBe(200);
+    expect(body.answer.skipped).toBe(true);
+    expect(body.answer.allowedReactions).toEqual([]);
+    expect(db().prepare("SELECT status, rung, answers, next_at, consecutive_errors FROM word_progress WHERE learner_id = ? AND expression_id = ?")
+      .get(learnerId, prepared.expressionId)).toEqual(before);
+    expect(db().prepare("SELECT COUNT(*) AS n FROM word_practice_events WHERE learner_id = ?").get(learnerId)).toEqual({ n: 0 });
+    expect(db().prepare("SELECT COUNT(*) AS n FROM practice_output_claims WHERE learner_id = ?").get(learnerId)).toEqual({ n: 0 });
+    // No model was asked to judge a skipped task.
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Repeating the request returns the stored skip.
+    const again = await answerRoute(post({
+      exerciseId: prepared.exercise.exerciseId, answer: "", usedHint: false, skipped: true,
+    }), params(prepared.sessionId));
+    expect((await responseJson<{ answer: { skipped?: boolean } }>(again)).answer.skipped).toBe(true);
+
+    const summary = await finish(prepared.sessionId);
+    expect(summary).toMatchObject({ answered: 0, correct: 0, skipped: 1 });
+    expect(summary.words).toEqual([expect.objectContaining({
+      word: "resolve", outcome: "skipped", note: "Skipped", checked: false, status: "ready",
+    })]);
+  });
+
+  it("rejects a request that is both skipped and not known", async () => {
+    const prepared = await prepareOutputExercise();
+    const response = await answerRoute(post({
+      exerciseId: prepared.exercise.exerciseId, answer: "", usedHint: false, skipped: true, dontKnow: true,
+    }), params(prepared.sessionId));
+    expect(response.status).toBe(400);
+  });
+
+  it("a skipped word is offered again in the next round, a miss too", async () => {
+    const prepared = await prepareOutputExercise();
+    const learnerId = prepared.learner.learner.id;
+    await answerRoute(post({ exerciseId: prepared.exercise.exerciseId, answer: "", usedHint: false, skipped: true }),
+      params(prepared.sessionId));
+    finishPracticeSession(learnerId, prepared.sessionId);
+    const next = preparePracticeSession(prepared.learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    const rows = db().prepare("SELECT word_text FROM practice_session_items WHERE learner_id = ? AND session_id = ?")
+      .all(learnerId, next.sessionId);
+    expect(rows).toEqual([{ word_text: "resolve" }]);
+  });
+
+  it("a miss comes back within the hour and the summary says so", async () => {
+    const prepared = await prepareOutputExercise();
+    const learnerId = prepared.learner.learner.id;
+    await answerRoute(post({ exerciseId: prepared.exercise.exerciseId, answer: "", usedHint: false, dontKnow: true }),
+      params(prepared.sessionId));
+    const row = db().prepare("SELECT next_at FROM word_progress WHERE learner_id = ? AND expression_id = ?")
+      .get(learnerId, prepared.expressionId) as { next_at: string };
+    expect(Date.parse(row.next_at) - Date.now()).toBeLessThanOrEqual(11 * 60_000);
+
+    const summary = await finish(prepared.sessionId);
+    expect(summary.skipped).toBeUndefined();
+    expect(summary.words).toEqual([expect.objectContaining({
+      word: "resolve", outcome: "missed", note: "Marked as not known", comesBackText: "later today", checked: true,
+    })]);
+  });
+});
+
+describe("a word saved from the learner's own text joins the open round", () => {
+  async function openRound(size = 1) {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, { text: "resolve", meaning: "find a solution to a problem" });
+    seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 3);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size });
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+    return { learner, session };
+  }
+  const items = (learnerId: string, sessionId: string) => db().prepare(
+    "SELECT word_text, ordinal, status FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal",
+  ).all(learnerId, sessionId);
+
+  it("adds a captured word with a meaning to the unfinished round", async () => {
+    const { learner, session } = await openRound();
+    const response = await captureRoute(post({ text: "carry out", meaning: "do or complete a task" }));
+    expect(response.status).toBe(200);
+
+    expect(items(learner.learner.id, session.sessionId)).toEqual([
+      { word_text: "resolve", ordinal: 0, status: "ready" },
+      { word_text: "carry out", ordinal: 1, status: "pending" },
+    ]);
+    const readiness = findActivePracticeSession(learner.learner.id);
+    expect(readiness).toMatchObject({ sessionId: session.sessionId, total: 2 });
+
+    // The round stays usable: the new word is prepared and offered after the first task.
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+    const first = nextPracticeExercise(learner.learner.id, session.sessionId).exercise!;
+    await answerRoute(post({ exerciseId: first.exerciseId, answer: "", usedHint: false, skipped: true }), params(session.sessionId));
+    const second = nextPracticeExercise(learner.learner.id, session.sessionId);
+    expect(second.status).toBe("ready");
+    expect(second.exercise?.exerciseId).not.toBe(first.exerciseId);
+  });
+
+  it("prepares a word added after the round was fully prepared, without any manual call", async () => {
+    const { learner, session } = await openRound();
+    await captureRoute(post({ text: "carry out", meaning: "do or complete a task" }));
+    harness.afterTasks = [];
+
+    const first = nextPracticeExercise(learner.learner.id, session.sessionId).exercise!;
+    await answerRoute(post({ exerciseId: first.exerciseId, answer: "", usedHint: false, skipped: true }), params(session.sessionId));
+
+    // The learner now waits for the new word: the next route itself must start its preparation.
+    const waiting = await (await nextRoute(new Request("http://localhost"), params(session.sessionId))).json();
+    expect(waiting.data?.status ?? waiting.status).toBe("waiting");
+    await Promise.all(harness.afterTasks.splice(0).map((task) => task()));
+
+    const ready = await (await nextRoute(new Request("http://localhost"), params(session.sessionId))).json();
+    expect(ready.data?.status ?? ready.status).toBe("ready");
+  });
+
+  it("adds an accepted editor word the same way", async () => {
+    const { learner, session } = await openRound();
+    const { expressionId } = seedExpression(learner.learner.id, { text: "bring up", meaning: "raise a subject" });
+    expect(addSavedWordToOpenRound(learner.learner.id, expressionId)).toBe("added");
+    expect(items(learner.learner.id, session.sessionId).map((row) => (row as { word_text: string }).word_text))
+      .toEqual(["resolve", "bring up"]);
+    // Asking twice never adds the word twice.
+    expect(addSavedWordToOpenRound(learner.learner.id, expressionId)).toBe("not_eligible");
+  });
+
+  it("leaves a full round alone", async () => {
+    const { learner, session } = await openRound();
+    db().prepare("UPDATE practice_sessions SET total = 8 WHERE id = ?").run(session.sessionId);
+    const { expressionId } = seedExpression(learner.learner.id, { text: "bring up", meaning: "raise a subject" });
+    expect(addSavedWordToOpenRound(learner.learner.id, expressionId)).toBe("full");
+  });
+
+  it("does nothing when no round is open, or the round is finished", async () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, { text: "bring up", meaning: "raise a subject" });
+    expect(addSavedWordToOpenRound(learner.learner.id, expressionId)).toBe("no_open_round");
+    const opened = await openRound();
+    finishPracticeSession(opened.learner.learner.id, opened.session.sessionId);
+    const other = seedExpression(opened.learner.learner.id, { text: "carry out", meaning: "do a task" });
+    expect(addSavedWordToOpenRound(opened.learner.learner.id, other.expressionId)).toBe("no_open_round");
+  });
+
+  it("does not add a word that has no meaning yet", async () => {
+    const { learner } = await openRound();
+    const { expressionId } = seedExpression(learner.learner.id, { text: "carry out", meaning: "" });
+    expect(addSavedWordToOpenRound(learner.learner.id, expressionId)).toBe("not_eligible");
+  });
+
+  it("respects the daily limit of new words", async () => {
+    const { learner } = await openRound();
+    const today = new Date().toISOString().slice(0, 10);
+    for (let index = 0; index < 3; index += 1) {
+      const text = `fresh-${index}`;
+      const { expressionId } = seedExpression(learner.learner.id, { text, meaning: `meaning of ${text}` });
+      seedEngineWord(learner.learner.id, expressionId, text, "learning", 1);
+      db().prepare("UPDATE word_progress SET introduced_on = ? WHERE learner_id = ? AND expression_id = ?")
+        .run(today, learner.learner.id, expressionId);
+    }
+    const { expressionId } = seedExpression(learner.learner.id, { text: "one more", meaning: "an extra item" });
+    expect(addSavedWordToOpenRound(learner.learner.id, expressionId)).toBe("not_eligible");
   });
 });

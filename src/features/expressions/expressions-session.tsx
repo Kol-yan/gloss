@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { AccessUnavailable } from "@/components/invite-required";
 import { LoadError, LoadingState } from "@/components/load-states";
-import { isUnauthorized, listWords, setWordStatus, undoWordMove, type ApiResult } from "@/features/api/client";
+import { hideGrammarPoint, isUnauthorized, listGrammarPoints, listWords, setWordStatus, undoWordMove, type ApiResult } from "@/features/api/client";
 import { useAccess } from "@/features/api/use-access";
-import type { LearningWord, WordStatus, WordsQuery, WordsResponse } from "@/shared/contracts";
+import type { GrammarPoint, GrammarPointsResponse, LearningWord, WordStatus, WordsQuery, WordsResponse } from "@/shared/contracts";
 import { ExpressionsScreen, type MoveNotice, type WordMove } from "./expressions-screen";
+import type { WordsTab } from "./grammar-points";
 
 const MOVE_NOTICE: Record<WordMove["status"], string> = {
   ready: "marked as known.",
@@ -26,6 +27,10 @@ export function ExpressionsSession() {
   const [sort, setSort] = useState<SortOrder>("recent");
   const [retry, setRetry] = useState(0);
   const [moveNotice, setMoveNotice] = useState<MoveNotice | null>(null);
+  const [tab, setTab] = useState<WordsTab>("words");
+  const [grammarRetry, setGrammarRetry] = useState(0);
+  const [grammar, setGrammar] = useState<{ key: string; result: ApiResult<GrammarPointsResponse> } | null>(null);
+  const grammarKey = JSON.stringify([sessionRevision, grammarRetry]);
   const noticeCount = useRef(0);
   const [loaded, setLoaded] = useState<{ key: string; result: ApiResult<WordsResponse> } | null>(null);
   const key = JSON.stringify([querySearch, status, sort, sessionRevision, retry]);
@@ -47,6 +52,16 @@ export function ExpressionsSession() {
     return () => { active = false; };
   }, [key, querySearch, status, sort]);
 
+  // Grammar points load when the tab is opened, and again after a change.
+  useEffect(() => {
+    if (tab !== "grammar") return;
+    let active = true;
+    void listGrammarPoints().then((result) => {
+      if (active) setGrammar({ key: grammarKey, result });
+    });
+    return () => { active = false; };
+  }, [tab, grammarKey]);
+
   const showNotice = (notice: Omit<MoveNotice, "id">) => {
     noticeCount.current += 1;
     setMoveNotice({ ...notice, id: noticeCount.current });
@@ -56,6 +71,20 @@ export function ExpressionsSession() {
   // A move that fails leaves the word where it was and says so, with a way to
   // try again. A move that works offers one undo; the server puts the word back
   // exactly as it was (rung and next review included).
+  function hideGrammar(point: GrammarPoint) {
+    void hideGrammarPoint(point.id).then((result) => {
+      if (!result.ok) {
+        showNotice({
+          text: `We couldn't hide “${point.title}”. Try again.`,
+          failed: true,
+          retry: () => hideGrammar(point),
+        });
+        return;
+      }
+      setGrammarRetry((value) => value + 1);
+    });
+  }
+
   function undoMove(item: LearningWord) {
     const text = item.expression.text;
     void undoWordMove(item.expression.id).then((result) => {
@@ -98,6 +127,7 @@ export function ExpressionsSession() {
   return (
     <ExpressionsScreen
       items={result.data.words}
+      nextUp={result.data.nextUp}
       isLoading={currentResult === null}
       search={search}
       status={status}
@@ -108,6 +138,10 @@ export function ExpressionsSession() {
       onMove={moveWord}
       notice={moveNotice}
       onDismissNotice={dismissNotice}
+      tab={tab}
+      onTabChange={setTab}
+      grammarPoints={grammar?.result.ok ? grammar.result.data.points : []}
+      onGrammarNotForMe={hideGrammar}
     />
   );
 }

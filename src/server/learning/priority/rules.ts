@@ -13,6 +13,7 @@ import {
   RUNG_MIN,
   SUCCESS_INTERVAL_DAYS,
   DAY_MS,
+  MISS_RETURN_MINUTES,
 } from "./settings";
 import type {
   PracticeResult,
@@ -23,6 +24,10 @@ import type {
 } from "./types";
 
 export type AnswerInput = Omit<PracticeResultInput, "learnerId">;
+
+function addMinutes(from: Date, minutes: number): string {
+  return new Date(from.getTime() + minutes * 60_000).toISOString();
+}
 
 function addDays(from: Date, days: number): string {
   return new Date(from.getTime() + days * DAY_MS).toISOString();
@@ -124,6 +129,9 @@ export function comebackAfter(
 ): string {
   if (outcome.status === "hidden") return addDays(now, 0);
 
+  // A miss comes back within the hour so the next round can try it again;
+  // a hinted right answer waits the usual first interval.
+  if (!input.correct && input.reaction == null) return addMinutes(now, MISS_RETURN_MINUTES);
   if (!successfulUnhintedAnswer(input)) return addDays(now, ERROR_INTERVAL_DAYS);
   if (outcome.status === "active") return addDays(now, ACTIVE_SUCCESS_INTERVAL_DAYS);
 

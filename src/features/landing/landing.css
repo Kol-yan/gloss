@@ -56,6 +56,12 @@
   margin-top: 28px;
 }
 
+.landing-today {
+  margin: 14px 0 0;
+  color: var(--color-ink-muted);
+  font-size: 14px;
+}
+
 .landing-scroll {
   text-decoration: underline;
   text-underline-offset: 5px;

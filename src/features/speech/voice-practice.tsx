@@ -11,11 +11,14 @@ export type VoicePracticeProps = {
   task: PracticeTask;
   transcribe: Transcribe;
   submit: SubmitAnswer;
-  // `null` when the learner skipped the task or the answer was never judged.
+  // `null` when the answer was never judged.
   onContinue: (evaluation: Evaluation | null) => void;
+  // The learner moved on without answering. The caller records a skip, which
+  // is never a miss.
+  onSkip: () => void;
 };
 
-export function VoicePractice({ task, transcribe, submit, onContinue }: VoicePracticeProps) {
+export function VoicePractice({ task, transcribe, submit, onContinue, onSkip }: VoicePracticeProps) {
   const [view, setView] = useState<VoiceView>({ kind: "idle" });
   const [hintShown, setHintShown] = useState(false);
   // Every try has its own attempt id; the server hands out the next one.
@@ -175,13 +178,22 @@ export function VoicePractice({ task, transcribe, submit, onContinue }: VoicePra
         }
         void start();
       }}
-      onTypeInstead={() => setView({ kind: "confirm", transcript: lastTranscriptRef.current })}
+      onTypeInstead={() => {
+        // From the start (nothing recorded yet) or after a failed try: open
+        // the answer box, with the last transcript if there is one.
+        runRef.current += 1;
+        sessionRef.current?.cancel();
+        sessionRef.current = null;
+        abortRef.current?.abort();
+        microphoneAbortRef.current?.abort();
+        setView({ kind: "confirm", transcript: lastTranscriptRef.current, typed: lastTranscriptRef.current === "" });
+      }}
       onCheckAgain={() => {
         if (view.kind === "feedback") void check(view.transcript, retryAttemptFor(view.evaluation) ?? attemptId);
       }}
       onContinue={() => onContinue(view.kind === "feedback" && view.evaluation.verdict !== "unavailable" ? view.evaluation : null)}
       onSkip={() => {
-        if (!isBusy) onContinue(null);
+        if (!isBusy) onSkip();
       }}
     />
   );

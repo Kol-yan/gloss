@@ -5,7 +5,7 @@ import { EditorScreen } from "@/features/editor/editor-screen";
 import { FLOW_TEXT, SAMPLE_SUGGESTIONS, SAMPLE_TEXT, sampleCheckFlow, sampleCheckWithAi, sampleDetectSentences } from "@/features/editor/fixtures";
 import type { CheckStatus } from "@/features/editor/types";
 import { ExpressionsScreen } from "@/features/expressions/expressions-screen";
-import { SAMPLE_HISTORY } from "@/features/expressions/fixtures";
+import { SAMPLE_HISTORY, SAMPLE_NEXT_UP } from "@/features/expressions/fixtures";
 import {
   SAMPLE_ANSWER,
   SAMPLE_EVALUATIONS,
@@ -233,6 +233,7 @@ function SpeechDemo({ phone }: { phone: boolean }) {
             transcribe={sampleTranscribe}
             submit={sampleSubmit}
             onContinue={() => setId("idle")}
+            onSkip={() => setId("idle")}
           />
         )}
       </Stage>
@@ -354,7 +355,7 @@ export function StatesGallery() {
           <SpeechDemo phone={phone} />
         ) : (
           <Stage phone={phone} scroll>
-            <ExpressionsScreen items={SAMPLE_HISTORY} />
+            <ExpressionsScreen items={SAMPLE_HISTORY} nextUp={SAMPLE_NEXT_UP} />
           </Stage>
         )}
       </div>

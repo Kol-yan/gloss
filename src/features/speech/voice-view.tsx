@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { BrandName } from "@/components/brand";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClasses } from "@/components/ui/button";
 import { AlertIcon, MicIcon, StopIcon } from "@/components/ui/icons";
 import { FeedbackPanel } from "@/features/practice/feedback-panel";
 import { PracticeShell, TaskCard } from "@/features/practice/practice-shell";
@@ -56,17 +56,24 @@ const ERROR_COPY: Record<VoiceErrorReason, { title: string; body: ReactNode }> =
     body: <>Speech is paused. Add your own OpenRouter key in <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going, or type your answer instead.</>,
   },
   provider_key_missing: {
-    title: "Add the provider key in gloss Settings, Providers.",
-    body: <>Nothing was counted. Add the key, then record again — or type your answer instead.</>,
+    title: "Speech needs your AI key",
+    body: "Add it in Settings, or type your answer instead. Nothing was counted.",
   },
   model_not_selected: {
-    title: "Choose a model in gloss Settings, Models.",
-    body: <>Nothing was counted. Choose the model, then record again — or type your answer instead.</>,
+    title: "Choose a model for speech",
+    body: "Pick one in Settings, or type your answer instead. Nothing was counted.",
   },
   provider_key_rejected: {
-    title: "Check the provider key in gloss Settings, Providers.",
-    body: <>Nothing was counted. Fix the key, then record again — or type your answer instead.</>,
+    title: "Your AI key isn't working",
+    body: "Update it in Settings, or type your answer instead. Nothing was counted.",
   },
+};
+
+// The one step that fixes a setup problem; the rail links to it.
+const SETUP_ACTION: Partial<Record<VoiceErrorReason, string>> = {
+  provider_key_missing: "Add key",
+  model_not_selected: "Choose model",
+  provider_key_rejected: "Update key",
 };
 
 function formatTime(ms: number): string {
@@ -181,7 +188,7 @@ function VoiceCard({
       return (
         <CardFrame align="start">
           <label htmlFor="voice-transcript" className="text-sm font-semibold">
-            We heard:
+            {view.typed ? "Your answer:" : "We heard:"}
           </label>
           <textarea
             id="voice-transcript"
@@ -194,7 +201,9 @@ function VoiceCard({
             placeholder="Type what you wanted to say."
             className="min-h-0 w-full flex-1 resize-none rounded-field border border-line-strong bg-surface px-3 py-2 text-base leading-6 text-ink outline-none placeholder:text-ink-muted focus:border-accent focus:ring-4 focus:ring-accent/15"
           />
-          <p className="text-xs leading-snug text-ink-muted">Fix anything we got wrong. Nothing counts until you confirm.</p>
+          <p className="text-xs leading-snug text-ink-muted">
+            {view.typed ? "Nothing counts until you confirm." : "Fix anything we got wrong. Nothing counts until you confirm."}
+          </p>
         </CardFrame>
       );
 
@@ -249,12 +258,15 @@ function VoiceTaskInner({
   let rail: ReactNode;
   switch (view.kind) {
     case "idle":
+      // Typing and skipping are offered from the start, not only after a failure.
       rail = (
         <>
           <Button variant="quiet" onClick={handlers.onSkip}>
             Skip
           </Button>
-          <span />
+          <Button variant="secondary" onClick={handlers.onTypeInstead}>
+            Type instead
+          </Button>
         </>
       );
       break;
@@ -274,7 +286,7 @@ function VoiceTaskInner({
       rail = (
         <>
           <Button variant="secondary" onClick={handlers.onRecordAgain}>
-            Record again
+            {view.typed ? "Record instead" : "Record again"}
           </Button>
           <Button variant="primary" onClick={() => handlers.onConfirm(draft.trim())} disabled={draft.trim() === ""}>
             Confirm
@@ -299,7 +311,17 @@ function VoiceTaskInner({
         view.reason === "provider_key_missing" ||
         view.reason === "model_not_selected" ||
         view.reason === "provider_key_rejected";
-      rail = typeOnly ? (
+      const setupAction = SETUP_ACTION[view.reason];
+      rail = setupAction ? (
+        <>
+          <Button variant="quiet" onClick={handlers.onTypeInstead}>
+            Type instead
+          </Button>
+          <Link href="/settings" className={buttonClasses("primary")}>
+            {setupAction}
+          </Link>
+        </>
+      ) : typeOnly ? (
         <>
           <span />
           <Button variant="primary" onClick={handlers.onTypeInstead}>

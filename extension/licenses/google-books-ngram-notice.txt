@@ -6,6 +6,15 @@ https://storage.googleapis.com/books/ngrams/books/datasetsv3.html
 Source license: Creative Commons Attribution 3.0 Unported (CC BY 3.0):
 https://creativecommons.org/licenses/by/3.0/
 
+Authors of the data (suggested citation on the Ngram Viewer page,
+https://books.google.com/ngrams/info): Jean-Baptiste Michel, Yuan Kui Shen,
+Aviva Presser Aiden, Adrian Veres, Matthew K. Gray, William Brockman, The Google
+Books Team, Joseph P. Pickett, Dale Hoiberg, Dan Clancy, Peter Norvig, Jon
+Orwant, Steven Pinker, Martin A. Nowak and Erez Lieberman Aiden, "Quantitative
+Analysis of Culture Using Millions of Digitized Books", Science (published online
+December 16, 2010). Google states on the dataset page: "This compilation is
+licensed under a Creative Commons Attribution 3.0 Unported License."
+
 Changes made: the source exports are not included. The repository's web and
 server frequency table sums counts across all years for untagged lowercase
 ASCII spellings and excludes part-of-speech-tagged, capitalized, and non-letter
