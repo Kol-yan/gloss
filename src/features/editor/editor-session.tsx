@@ -14,6 +14,7 @@ import {
   recordDecision,
   recordMistake,
   forgetMistake,
+  getEdgeWords,
   hideGrammarPoint,
   listExpressions,
   learnExpressions,
@@ -56,6 +57,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
   const localCheckStatus = useSyncExternalStore(subscribeLocalChecker, getLocalCheckerStatus, getServerLocalCheckerStatus);
   const { result: me } = useLoad(getMe);
   const { result: savedExpressions, reload: reloadExpressions } = useLoad(listExpressions);
+  const { result: edge } = useLoad(getEdgeWords);
   const documentIds = useRef(new Map<string, string>());
   // Decisions are fire-and-forget, but "start practice" must wait for the matching "accepted".
   const decisions = useRef(new Map<string, Promise<unknown>>());
@@ -236,6 +238,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           checkLocal={checkLocal}
           localCheckStatus={localCheckStatus}
           onDecision={onDecision}
+          edgeWords={edge?.ok ? edge.data.words : undefined}
           onMistake={onMistake}
           onMistakesUndone={onMistakesUndone}
           grammarNote={grammarNote}

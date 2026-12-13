@@ -258,7 +258,7 @@ function realUseSeed(): StoredWord {
 // the engine uses. One document counts once, even when speech and writing or
 // several expression ids share the same normalized word. This is a read-only
 // projection: it never schedules or changes a word.
-function acceptedUsesByWord(
+export function acceptedUsesByWord(
   db: DatabaseSync,
   learnerId: string,
   wanted: ReadonlySet<string>,

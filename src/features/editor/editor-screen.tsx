@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { canApply, normalizeText } from "@/lib/text";
-import { MAX_TEXT_LENGTH, type Expression, type GrammarNotice as GrammarNoticeState, type Suggestion } from "@/shared/contracts";
+import { MAX_TEXT_LENGTH, type EdgeWord, type Expression, type GrammarNotice as GrammarNoticeState, type Suggestion } from "@/shared/contracts";
 import { GrammarNote } from "./grammar-note";
+import { EdgeWordsLine } from "./edge-words-line";
 import { unassistedMatches, type WritingRange } from "@/lib/expression-matches";
 import { TryYourselfCard } from "@/features/practice/try-yourself-card";
 import { offerFromSuggestion, type Familiarity, type PracticeOffer } from "@/features/practice/types";
@@ -71,6 +72,8 @@ export type EditorScreenProps = {
   // The quiet "added to practice" line, and what "Not for me" does.
   grammarNote?: GrammarNoticeState | null;
   onGrammarNotForMe?: () => void;
+  // Words to try today, shown as one quiet line under the writing field.
+  edgeWords?: EdgeWord[];
   // Called once after the learner applies a cloud suggestion, with the sentences
   // of the new text that changed (ranges into that text) and the text itself.
   recheckSentences?: RecheckSentences;
@@ -100,6 +103,7 @@ export function EditorScreen({
   onMistakesUndone,
   grammarNote = null,
   onGrammarNotForMe,
+  edgeWords = [],
   recheckSentences,
   detectSentences,
   detectPauseMs,
@@ -747,6 +751,7 @@ export function EditorScreen({
             handleRef={surfaceRef}
             nearLimit={doc.text.length >= MAX_TEXT_LENGTH * 0.8}
           />
+          <EdgeWordsLine words={edgeWords} text={doc.text} assisted={doc.assisted} />
         </div>
 
         <div className="col-start-1 row-start-2">
