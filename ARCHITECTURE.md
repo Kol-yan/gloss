@@ -175,6 +175,10 @@ Money is stored in micro-dollars (integers). Dates are UTC ISO strings; "today" 
 | `GET /api/onboarding/word-check` | The Word check round with its served answers and the stored level |
 | `POST /api/onboarding/word-check` | Store Word check answers and the level estimate |
 | `POST /api/suggestions/{id}` | Record accepted, rejected or stale |
+| `POST /api/mistakes`, `DELETE /api/mistakes` | Count an accepted correction as a mistake; take it back on Undo |
+| `GET /api/grammar`, `POST /api/grammar/{id}/hide` | Grammar points and "Not for me" |
+| `GET /api/practice/sessions/{id}/grammar`, `POST /api/practice/grammar/{id}/answer`, `.../skip` | The session's one rewrite task |
+| `GET /api/words/edge` | Words to try today, for the line under the writing field |
 
 Request and response schemas are in `src/shared/contracts.ts`. Errors use `{ error: { code, message } }` with a short learner-safe message.
 
@@ -428,6 +432,58 @@ spans. Code verifies the expression, exact span and the existing meaning guard.
 The detector and proofreading prompt never receive the saved list. Opening an
 unchanged text reuses the in-memory Learning result, including an empty answer;
 editing while a request is pending cannot attach its answer to the wrong text.
+
+## Grammar from the learner's own mistakes
+
+An accepted correction of category `error` is one mistake event. The editor
+sends `POST /api/mistakes` for every local and cloud correction the person
+applies, with the correction's before and after text, its reason, and the
+sentence around the edit (at most 400 characters, with the edit's offset). The
+sentence is the person's own text and stays in their own database: it is never
+sent to a model, it is cleared from the event after 30 days, and an offset that
+does not point at the edit drops the example instead of guessing. Each apply
+gets a fresh event id, so replaying a request never counts twice; Undo calls
+`DELETE /api/mistakes?suggestionId=` for the events it takes back.
+
+`src/server/grammar/pattern.ts` names the mistake from the edit alone: the
+lower-cased changed words with punctuation trimmed (`will call>call`,
+`drop:the`, `add:the`, or `case` for capital letters). Edits longer than four
+words on either side are rewrites, not rules, and are not tracked. The same
+pattern accepted three times in 14 days (`MISTAKE_REPEAT_COUNT`,
+`MISTAKE_WINDOW_DAYS` in `src/shared/contracts.ts`) adds a grammar point in
+`grammar_points`, and only that request answers with `repeated`, which makes
+the editor show one quiet line. "Not for me" (`POST /api/grammar/{id}/hide`)
+hides the point; it returns only when the mistake comes back three more times
+after that moment. `GET /api/grammar` lists visible points for the Grammar tab
+of My words, with the same row as a word and "Correct on your own: n of 2".
+
+Practice offers at most one rewrite task per session
+(`GET /api/practice/sessions/{id}/grammar`, one row per learner and session in
+`grammar_rewrite_tasks`), after the second exercise or at the end of a short
+round. A point is not offered again within 12 hours, and an Active point only
+as a refresher after 14 days. The task shows the person's own sentence with the
+wrong part marked and an answer field; `POST /api/practice/grammar/{id}/answer`
+is checked by code: the answer must contain the corrected wording and no longer
+the wrong wording, and the rest of the sentence may be reworded. A right answer
+on a new UTC day counts once toward Active (two needed); a wrong answer changes
+nothing, and a skip (`.../skip`) is stored as a skip. No model call is made.
+
+`GET /api/words/edge` backs the quiet "Try today" line under the writing field.
+It is today's stored list of the word engine (at most three words, the same for
+the whole UTC day) without words that are already active, each with its own-use
+progress. The browser ticks a word when the person's own text contains it,
+matching locally; text is not sent anywhere for this.
+
+The voice answer is a microphone in the corner of the answer field of
+output tasks. Pressing it starts live dictation through the stream routes
+(`features/speech/live-stream.ts`): 16 kHz audio frames go to
+`/api/speech/stream` and partial text is written into the field while the
+person speaks; the next press ends it and the final text replaces the partial
+text. When the server answers `batch_transcription_required` (live dictation
+is not offered with the person's own key), the field records first and sends
+the recording to the same speech-to-text route as before when it stops. The
+text is then fixed and checked like any typed answer. There is no separate
+confirm step.
 
 ## Starter set and frequency bands
 
