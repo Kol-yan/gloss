@@ -19,10 +19,8 @@ export function PracticeSummary({ words }: { words: PracticeSessionFinishRespons
           return (
             <li key={`${index}-${entry.word}`} className="practice-summary-item">
               <span className="practice-summary-word">{entry.word}</span>
-              <span className="practice-summary-state">
-                {!entry.checked
-                  ? `${labelFor(entry.status)} · Not checked`
-                  : moved ? `${labelFor(entry.beforeStatus)} → ${labelFor(entry.status)}` : labelFor(entry.status)}
+              <span className="practice-summary-state" data-outcome={entry.outcome}>
+                {stateText(entry, moved)}
               </span>
               <span className="practice-summary-return">{returnText(entry.comesBackText)}</span>
             </li>
@@ -33,6 +31,15 @@ export function PracticeSummary({ words }: { words: PracticeSessionFinishRespons
       <Link className="practice-summary-link" href="/words">My words</Link>
     </section>
   );
+}
+
+// One plain line per word: how the answer went, then where the word stands.
+// Older summaries carry no outcome and keep the plain state text.
+function stateText(entry: NonNullable<PracticeSessionFinishResponse["words"]>[number], moved: boolean): string {
+  const place = moved ? `${labelFor(entry.beforeStatus)} → ${labelFor(entry.status)}` : labelFor(entry.status);
+  if (!entry.note) return entry.checked ? place : `${labelFor(entry.status)} · Not checked`;
+  // A skipped or unchecked task moved nothing, so only the note is shown.
+  return entry.checked ? `${entry.note} · ${place}` : entry.note;
 }
 
 function labelFor(status: string): string {
@@ -46,5 +53,8 @@ function labelFor(status: string): string {
 // the system text.
 export const SAME_SCHEDULE_TEXT = "same as before";
 function returnText(text: string): string {
-  return text === "No schedule change" ? SAME_SCHEDULE_TEXT : text;
+  if (text === "No schedule change") return SAME_SCHEDULE_TEXT;
+  // "tomorrow", "in 3 days" and "later today" read as a return date.
+  if (/^(tomorrow|later today|in \d+ days)$/.test(text)) return `back ${text}`;
+  return text;
 }

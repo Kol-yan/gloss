@@ -44,6 +44,22 @@ describe("practice summary", () => {
     expect(html).not.toContain("→");
   });
 
+  it("says for each word how it went and when it comes back", () => {
+    const html = render([
+      { word: "resolve", beforeStatus: "learning", status: "ready", comesBackText: "in 3 days", checked: true, outcome: "correct", note: "Correct" },
+      { word: "bring up", beforeStatus: "learning", status: "learning", comesBackText: "later today", checked: true, outcome: "missed", note: "Missed" },
+      { word: "carry out", beforeStatus: "learning", status: "learning", comesBackText: "Comes back next round", checked: false, outcome: "skipped", note: "Skipped" },
+    ]);
+    expect(html).toContain("Correct · Learning → Ready to use");
+    expect(html).toContain("back in 3 days");
+    expect(html).toContain("Missed · Learning");
+    expect(html).toContain("back later today");
+    // A skip moved nothing: only its note, never a status line or "Not checked".
+    expect(html).toContain(">Skipped<");
+    expect(html).toContain("Comes back next round");
+    expect(html).not.toContain("Not checked");
+  });
+
   it("keeps the round-end list as one block on a wide screen", () => {
     const css = readFileSync(path.join(process.cwd(), "src/components/practice-summary.css"), "utf8");
     const block = css.match(/\.practice-summary \{[^}]*\}/)?.[0] ?? "";

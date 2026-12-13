@@ -10,7 +10,13 @@ import {
   DetectResponse,
   DictationResponse,
   Evaluation,
+  EdgeWordsResponse,
   ExpressionsResponse,
+  GrammarHideResponse,
+  GrammarPointsResponse,
+  GrammarRewriteAnswerResponse,
+  GrammarRewriteNextResponse,
+  RecordMistakeResponse,
   LearningResponse,
   WritingEvidenceResponse,
   MeResponse,
@@ -24,6 +30,7 @@ import {
   type CreateExpressionRequest,
   type DetectSentenceRequest,
   type PracticeKind,
+  type RecordMistakeRequest,
   type SubmitAttemptRequest,
   type SuggestionDecision,
   type WritingEvidenceRequest,
@@ -259,6 +266,42 @@ export function detect(sentences: DetectSentenceRequest[], requestId: string = n
 
 export function recordDecision(suggestionId: string, decision: SuggestionDecision, textHash: string) {
   return call(`/api/suggestions/${encodeURIComponent(suggestionId)}`, postJson({ decision, textHash }), SuggestionDecisionResponse);
+}
+
+// An accepted correction counts as one mistake; the answer says whether it was
+// the third in 14 days and a grammar point was added to practice.
+export function recordMistake(request: RecordMistakeRequest) {
+  return call("/api/mistakes", postJson(request), RecordMistakeResponse);
+}
+
+// Undo took the correction back, so it no longer counts.
+export function forgetMistake(suggestionId: string) {
+  return call(`/api/mistakes?suggestionId=${encodeURIComponent(suggestionId)}`, { method: "DELETE" }, z.object({ forgotten: z.boolean() }));
+}
+
+export function getEdgeWords() {
+  return call("/api/words/edge", { method: "GET" }, EdgeWordsResponse);
+}
+
+export function listGrammarPoints() {
+  return call("/api/grammar", { method: "GET" }, GrammarPointsResponse);
+}
+
+// "Not for me".
+export function hideGrammarPoint(pointId: string) {
+  return call(`/api/grammar/${encodeURIComponent(pointId)}/hide`, postJson({}), GrammarHideResponse);
+}
+
+export function getGrammarRewrite(sessionId: string) {
+  return call(`/api/practice/sessions/${encodeURIComponent(sessionId)}/grammar`, { method: "GET" }, GrammarRewriteNextResponse);
+}
+
+export function answerGrammarRewrite(taskId: string, answer: string) {
+  return call(`/api/practice/grammar/${encodeURIComponent(taskId)}/answer`, postJson({ answer }), GrammarRewriteAnswerResponse);
+}
+
+export function skipGrammarRewrite(taskId: string) {
+  return call(`/api/practice/grammar/${encodeURIComponent(taskId)}/skip`, postJson({}), z.object({ skipped: z.literal(true) }));
 }
 
 export function createExpression(request: CreateExpressionRequest) {

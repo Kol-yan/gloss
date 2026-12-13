@@ -8,6 +8,7 @@ import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/se
 import { newId } from "@/server/ids";
 import { scheduleAfterResponse } from "@/server/after-response";
 import { fillSavedWordMeaning } from "@/server/learning/word-meaning";
+import { addSavedWordToOpenRound } from "@/server/practice/sessions";
 import { baseFormForSavedExpression } from "@/server/learning/priority/frequency-bands";
 import { hasDisplayedMeaning } from "@/server/learning/words";
 import { providerAccessForLearner } from "@/server/models/access";
@@ -127,14 +128,31 @@ export async function POST(request: Request) {
     if (result.shouldFillMeaning && !hasDisplayedMeaning(result.expression.text, result.expression.meaning)) {
       try {
         const providerAccess = providerAccessForLearner(learner);
-        scheduleAfterResponse(() => fillSavedWordMeaning(learner.id, result.expression.id, { providerAccess }));
+        scheduleAfterResponse(async () => {
+          await fillSavedWordMeaning(learner.id, result.expression.id, { providerAccess });
+          joinOpenRound(learner.id, result.expression.id);
+        });
       } catch {
         // A BYOK save remains available when no usable visitor key is supplied.
       }
     }
 
+    // A new word with a meaning joins the round that is already open; one
+    // still waiting for its meaning joins when the meaning arrives.
+    if (result.created && result.expression.meaning.trim()) joinOpenRound(learner.id, result.expression.id);
+
     return jsonOk(CaptureExpressionResponse.parse(result));
   } catch (error) {
     return errorResponse(error);
+  }
+}
+
+// Saving never fails because of the open round; the word still comes first in
+// the next one.
+function joinOpenRound(learnerId: string, expressionId: string): void {
+  try {
+    addSavedWordToOpenRound(learnerId, expressionId);
+  } catch {
+    // Ignored on purpose.
   }
 }

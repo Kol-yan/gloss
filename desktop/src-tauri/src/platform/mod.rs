@@ -171,6 +171,26 @@ pub trait Platform: Send + Sync {
     fn focused_text_field(&self) -> Option<TextField> {
         None
     }
+    /// The drafting-only focus read for writing assistance (as-you-type,
+    /// explicit checks, badges). Denies browsers owned by the gloss
+    /// extension before any Accessibility probe; dictation keeps using
+    /// `focused_text_field`, which never checks ownership. Defaults to the
+    /// shared read so only platforms with an ownership registry override it.
+    fn focused_writing_field(&self) -> Option<TextField> {
+        self.focused_text_field()
+    }
+    /// Whether the extension owns the browser with this app identity right
+    /// now. Read from the local ownership registry only, never through
+    /// Accessibility, so it is safe while gloss's own window holds the key
+    /// and for retained sources whose browser is no longer frontmost.
+    fn writing_app_owned(&self, _app: FocusedApp) -> bool {
+        false
+    }
+
+    /// The registry verdict for a retained field's source, without reading it.
+    fn writing_field_app_owned(&self, _field: &TextField) -> bool {
+        false
+    }
     /// Reads the same retained field even while the suggestion panel has focus.
     /// None means the target is gone or cannot be safely read.
     fn read_text_field(&self, _field: &TextField) -> Option<TextField> {

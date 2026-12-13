@@ -47,13 +47,14 @@ it("shows the explicit-check panel with focus, the badge-path panel without", ()
   expect(body).toContain("PanelFocus::Keep => show_floating_without_activation(app, PANEL)");
   expect(body).toContain("PanelFocus::Take => show_panel_with_focus(app)");
   const take = bodyOf(source, "show_panel_with_focus");
-  expect(take).toContain("window.show()");
-  expect(take).toContain("set_focus");
-  expect(take).toContain("make_non_activating_for_focused_panel");
-  expect(take).toContain("run_on_main_thread");
-  expect(take.match(/window\.show\(\);\s*make_non_activating_for_focused_panel\(&window\);\s*let _ = window\.set_focus\(\)/gu)).toHaveLength(2);
-  expect(take).not.toContain("ActivationPolicy");
-  expect(take).not.toContain("activate");
+  expect(take).toMatch(/if MainThreadMarker::new\(\).is_some\(\)\s*\{\s*order_panel_with_focus\(&window\)/u);
+  expect(take).toContain("run_on_main_thread(move || order_panel_with_focus(&window))");
+  const order = bodyOf(source, "order_panel_with_focus");
+  expect(order).toMatch(/if !browser_allows_window_order\(window, PANEL\)\s*\{\s*return;\s*\}/u);
+  expect(order.indexOf("browser_allows_window_order")).toBeLessThan(order.indexOf("window.show()"));
+  expect(order).toMatch(/window\.show\(\);\s*make_non_activating_for_focused_panel\(window\);\s*let _ = window\.set_focus\(\)/u);
+  expect(take + order).not.toContain("ActivationPolicy");
+  expect(take + order).not.toContain("activate");
 });
 
 function checkRs(): string {
@@ -107,9 +108,12 @@ it("handles the pill buttons with commands that never open a gloss window", () =
 
 it("orders front without making key on the main thread and re-dispatches off it", () => {
   const source = windowsRs();
+  const nativeOrder = bodyOf(source, "order_front_non_activating");
+  expect(nativeOrder).toMatch(/if !browser_allows_window_order\(window, label\)\s*\{\s*return;\s*\}/u);
+  expect(nativeOrder.indexOf("browser_allows_window_order")).toBeLessThan(nativeOrder.indexOf("order_floating"));
   const helper = bodyOf(source, "show_floating_without_activation")
     + bodyOf(source, "order_floating")
-    + bodyOf(source, "order_front_non_activating")
+    + nativeOrder
     + bodyOf(source, "order_ns_window_front");
   expect(helper).toContain("orderFrontRegardless");
   expect(helper).toContain("order_floating");

@@ -6,6 +6,10 @@ mod daily_words;
 mod accessibility;
 mod audio;
 mod auto_check;
+#[cfg(target_os = "macos")]
+mod browser_ownership;
+#[cfg(target_os = "macos")]
+mod browser_peer;
 mod check;
 mod commands;
 mod credentials;

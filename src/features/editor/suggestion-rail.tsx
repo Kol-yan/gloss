@@ -22,7 +22,7 @@ export function SuggestionRail({
   learningExpressions = [], learningStatus = "idle", learningListFailed = false,
   onRetryLearning, practiceHref = "/practice", onRetryAi,
   focusRequest = null, text, activeId, canUndo, safeCount = 0,
-  notice, textIsEmpty, checkedClean, slot, slotKey,
+  notice, textIsEmpty, checkedClean, slot, slotKey, grammarNote,
   onActivate, onDeactivate, onFocusCard, onApply, onDismiss, onAddToDictionary,
   onActivateFlag = () => {}, onDeactivateFlag = () => {}, onDismissFlag = () => {},
   onFixAll = () => {}, onUndo, onClose,
@@ -50,6 +50,8 @@ export function SuggestionRail({
   checkedClean: boolean;
   slot?: ReactNode;
   slotKey?: string;
+  // The quiet line shown under the status text after the third repeat of a mistake.
+  grammarNote?: ReactNode;
   onActivate: (id: string) => void;
   onDeactivate: (id: string) => void;
   onFocusCard: (id: string) => void;
@@ -131,6 +133,7 @@ export function SuggestionRail({
         </div>
       ) : null}
       <p role="status" aria-live="polite" className={notice ? "px-3 pb-2 text-sm font-semibold text-success" : "sr-only"}>{notice?.text ?? ""}</p>
+      {grammarNote}
       <div ref={scrollRef} id={`${panelId}-panel`} role="tabpanel" aria-labelledby={`${panelId}-${activeTab}`} tabIndex={0}
         className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
         {visible.length ? <p className="mb-2 hidden text-xs leading-snug text-ink-muted @3xl:block">Click an underline, or press Alt+Enter in the text, to review it where it is.</p> : null}

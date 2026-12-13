@@ -84,6 +84,27 @@ pub fn view(state: &AppState) -> PanelView {
     lock(&state.panel).view.clone()
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn panel_source_owned(state: &AppState) -> bool {
+    let source = lock(&state.panel).focus;
+    source.is_some_and(|app| state.platform.writing_app_owned(app))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn browser_ownership_changed(app: &AppHandle, pid: i32) {
+    crate::auto_check::runtime::browser_ownership_changed(pid);
+    let state = app.state::<AppState>();
+    let source = FocusedApp { pid };
+    let mut panel = lock(&state.panel);
+    if panel.focus != Some(source) || !state.platform.writing_app_owned(source) {
+        return;
+    }
+    panel.focus = None;
+    reset_panel(&state, &mut panel);
+    drop(panel);
+    windows::hide_panel(app, "extension-owned");
+}
+
 pub fn remember_local_field(field: &TextField, text: &str, suggestions: Vec<Suggestion>, state: &AppState) {
     *lock(&state.local_field_check) =
         Some(LocalFieldCheck { field: field.clone(), text: text::normalize(text), suggestions });
@@ -109,6 +130,9 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             return;
         }
         let Some(current) = state.platform.read_text_field(&field) else {
+            if !state.platform.writing_target_allowed(&field) {
+                return;
+            }
             notice_with_focus(
                 &app,
                 generation,
@@ -153,7 +177,9 @@ pub fn open_field(app: &AppHandle, field: TextField) {
         let (paragraph, range) = paragraph_at_caret(&normalized, Some((caret, 0)));
         let model_result = crate::auto_check::request_ai_if_panel_opened(
             windows::panel_visible(&app) && !paragraph.trim().is_empty(),
-            || tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None)),
+            || tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || {
+                state.platform.writing_target_allowed(&current)
+            })),
         );
         let (response, session) = match model_result {
             Some(Ok(result)) => result,
@@ -163,6 +189,9 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             }
             None => return,
         };
+        if !state.platform.writing_target_allowed(&current) {
+            return;
+        }
         let unchanged = state
             .platform
             .read_text_field(&current)
@@ -289,24 +318,16 @@ pub fn start(app: &AppHandle) {
 
     let generation = next_generation(&state, focus);
     let app = app.clone();
-    thread::spawn(move || run(app, generation));
-}
-
-/// `POST /api/proofread` with the current session; a refused session gets one
-/// fresh local session and one retry after a server restart.
-pub(crate) async fn proofread_with_recovery(
-    state: &AppState,
-    text: &str,
-) -> Result<ProofreadResponse, crate::api::ApiError> {
-    proofread_with_session(state, text, None).await.map(|(response, _)| response)
+    thread::spawn(move || run(app, generation, focus));
 }
 
 pub(crate) async fn proofread_sentences_with_recovery(
     state: &AppState,
     text: &str,
     sentences: &[String],
+    target_allowed: impl Fn() -> bool,
 ) -> Result<ProofreadResponse, crate::api::ApiError> {
-    proofread_with_session(state, text, Some(sentences)).await.map(|(response, _)| response)
+    proofread_with_session(state, text, Some(sentences), target_allowed).await.map(|(response, _)| response)
 }
 
 /// A local writing pause never reaches the network or revokes the session.
@@ -323,13 +344,14 @@ async fn proofread_with_session(
     state: &AppState,
     text: &str,
     sentences: Option<&[String]>,
+    target_allowed: impl Fn() -> bool,
 ) -> Result<(ProofreadResponse, Session), crate::api::ApiError> {
     let Some(session) = state::working_session(state).await else {
         return Err(crate::api::ApiError::Unauthorized);
     };
-    // Recheck the live writing guard after the await: the marker can appear
-    // while capture or the session was resolving.
-    if !state.platform.writing_access_allowed() {
+    // The extension may claim the source while the session resolves, even
+    // when a different app or the gloss panel now has keyboard focus.
+    if !target_allowed() || !state.platform.writing_access_allowed() {
         log::info!("[gloss] check: writing paused before dispatch");
         return Err(proofread_writing_paused());
     }
@@ -339,7 +361,7 @@ async fn proofread_with_session(
             state.credentials.delete(&state.origin());
             let Some(fresh) = state::working_session(state).await else { return Err(error) };
             // Recheck again before the retry dispatch, for the same reason.
-            if !state.platform.writing_access_allowed() {
+            if !target_allowed() || !state.platform.writing_access_allowed() {
                 log::info!("[gloss] check: writing paused before the retry dispatch");
                 return Err(proofread_writing_paused());
             }
@@ -375,9 +397,13 @@ fn next_generation(state: &AppState, focus: Option<FocusedApp>) -> u64 {
     panel.generation
 }
 
-fn run(app: AppHandle, generation: u64) {
+fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
     let state = app.state::<AppState>();
     let key = shortcuts::label(&state.settings().check_shortcut);
+    let source_allowed = || !source_app.is_some_and(|app| state.platform.writing_app_owned(app));
+    if !source_allowed() || !state.platform.writing_access_allowed() {
+        return;
+    }
 
     let Some(session) = state.session() else {
         log::info!("[gloss] check: no session for {}", state.origin());
@@ -393,15 +419,14 @@ fn run(app: AppHandle, generation: u64) {
 
     // An explicit check stands aside too when the browser extension owns the
     // focused field: no read, no send, no panel.
-    if !state.platform.writing_access_allowed() {
-        log::info!("[gloss] check: the focused surface is not writable by gloss");
-        return;
-    }
-
     // The field is read first: its selection is the checked text when the
     // app exposes it, and Apply writes back into the same element.
-    let field = state.platform.focused_text_field();
-    let captured = match selection::capture(state.platform.as_ref(), field.as_ref()) {
+    let field = state.platform.focused_writing_field();
+    let captured = selection::capture(state.platform.as_ref(), field.as_ref());
+    if !source_allowed() || !state.platform.writing_access_allowed() {
+        return;
+    }
+    let captured = match captured {
         Ok(text) => text,
         Err(CaptureError::PermissionNeeded) => {
             notice(
@@ -457,9 +482,12 @@ fn run(app: AppHandle, generation: u64) {
     windows::show_panel(&app, windows::PanelFocus::Take);
 
     log::info!("[gloss] check: sending {} characters to POST /api/proofread", text.chars().count());
-    let result = tauri::async_runtime::block_on(proofread_with_recovery(&state, &text));
+    let result = tauri::async_runtime::block_on(proofread_with_session(&state, &text, None, source_allowed));
+    if !source_allowed() {
+        return;
+    }
     match result {
-        Ok(response) => {
+        Ok((response, _)) => {
             log::info!(
                 "[gloss] check: the server answered with {} suggestion(s), showing the panel",
                 response.suggestions.len()
@@ -544,7 +572,7 @@ fn set_view(app: &AppHandle, generation: u64, view: PanelView) -> bool {
     let state = app.state::<AppState>();
     {
         let mut panel = lock(&state.panel);
-        if panel.generation != generation {
+        if panel.generation != generation || panel.focus.is_some_and(|app| state.platform.writing_app_owned(app)) {
             return false;
         }
         panel.view = view.clone();
@@ -737,6 +765,9 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
     thread::spawn(move || {
         let state = app.state::<AppState>();
         let platform = state.platform.clone();
+        if focus.is_some_and(|app| platform.writing_app_owned(app)) {
+            return;
+        }
         if let Some(focus) = focus
             && !platform.activate(focus)
         {
@@ -756,7 +787,10 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
         }
         // When the app exposes its whole value, make sure nothing changed in
         // the meantime before pasting over it; a selection copy cannot tell.
-        let field_now = platform.focused_text_field();
+        let field_now = platform.focused_writing_field();
+        if !platform.writing_access_allowed() {
+            return;
+        }
         if result.automatic
             && let Some(now) = field_now.as_ref()
             && let Source::Field { field, .. } = &result.source
@@ -845,7 +879,10 @@ async fn record_accepted(state: &AppState, session: &Session, chosen: &[String],
 }
 
 fn end_session(state: &AppState) {
-    let mut panel = lock(&state.panel);
+    reset_panel(state, &mut lock(&state.panel));
+}
+
+fn reset_panel(state: &AppState, panel: &mut PanelSession) {
     panel.generation += 1;
     panel.view = PanelView::Idle;
     if let Some(result) = panel.result.take()

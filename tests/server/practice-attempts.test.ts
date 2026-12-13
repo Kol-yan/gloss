@@ -492,7 +492,7 @@ describe("POST /api/practice/attempts/[attemptId]", () => {
       const first = Evaluation.parse(await (await submit(attemptId, answer())).json());
       const again = Evaluation.parse(await (await submit(attemptId, answer())).json());
       expect(again.retryAttemptId).toBe(first.retryAttemptId);
-      expect(again.nextPracticeLabel).toBe("Tomorrow");
+      expect(again.nextPracticeLabel).toBe("Today");
     });
   });
 

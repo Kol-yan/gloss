@@ -25,7 +25,8 @@ export type VoiceView =
   // Audio is being converted and turned into text.
   | { kind: "processing" }
   // The learner reads and may edit the transcript before anything is scored.
-  | { kind: "confirm"; transcript: string }
+  // `typed` marks an answer the learner writes instead of recording it.
+  | { kind: "confirm"; transcript: string; typed?: boolean }
   | { kind: "checking"; transcript: string }
   | { kind: "feedback"; transcript: string; evaluation: Evaluation }
   | { kind: "error"; reason: VoiceErrorReason; lastTranscript?: string };

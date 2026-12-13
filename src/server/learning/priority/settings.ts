@@ -7,6 +7,9 @@ import type { CefrLevel, SessionSlot } from "@/shared/contracts";
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const SUCCESS_INTERVAL_DAYS = [1, 3, 7, 14] as const;
 export const ERROR_INTERVAL_DAYS = SUCCESS_INTERVAL_DAYS[0];
+// A miss returns soon (still today) instead of waiting a day, so the next
+// round can try the word again. A product choice, easy to change here.
+export const MISS_RETURN_MINUTES = 10;
 export const ACTIVE_SUCCESS_INTERVAL_DAYS = SUCCESS_INTERVAL_DAYS[3];
 
 // A word becomes Active only through independent, spaced real use. The
@@ -78,6 +81,27 @@ export const DAILY_WORD_SOURCE_ORDER = ["saved", "word_check", "starter"] as con
 // The same saved reason is explained after an answer and in word details.
 export const PRIORITY_REASON_DELIVERY = "answer_and_word_details" as const;
 export const PRIORITY_REASON_STYLE = "one_short_english_sentence" as const;
+
+// Next up: the short list of words to work on next. Four signals decide the
+// order: how common the word is, how well it fits what the person writes and
+// says, their progress, and whether they understand the word but do not use it
+// yet. The weights add up to 1 and are product defaults chosen during
+// development, not validated values; change them here.
+export const NEXT_UP_SIZE = 3;
+export const NEXT_UP_WEIGHTS = {
+  edge: 0.35,
+  fit: 0.25,
+  progress: 0.2,
+  common: 0.2,
+} as const;
+export const NEXT_UP_COMMON_SCORE = { core: 1, common: 0.75, uncommon: 0.35, rare: 0.1 } as const;
+// How far back the person's own texts count as "this week".
+export const NEXT_UP_TEXT_DAYS = 7;
+// How many texts and how many characters of each the fit signal reads.
+export const NEXT_UP_TEXT_LIMIT = 300;
+export const NEXT_UP_TEXT_CHARS = 500;
+// This many shared content words give the full fit signal.
+export const NEXT_UP_FIT_WORDS = 3;
 
 // Rung numbers are part of the learner-facing progression contract.
 export const RUNG_MIN = 1;

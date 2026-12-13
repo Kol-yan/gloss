@@ -690,7 +690,12 @@
     padding: 10px 18px 14px;
   }
 
+  .practice-session-footer {
+    flex-wrap: wrap;
+  }
+
   .practice-session-secondary-actions {
+    flex-wrap: wrap;
     gap: 8px;
   }
 
@@ -829,6 +834,16 @@
 .practice-session-shell {
   width: min(100%, 700px);
   margin: auto;
+}
+
+.practice-session-voice-task {
+  padding-top: 26px;
+}
+
+.practice-session-round-note {
+  margin: -4px 0 10px;
+  color: var(--color-ink-muted);
+  font-size: 13px;
 }
 
 .practice-session-progress-header {

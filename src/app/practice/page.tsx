@@ -15,12 +15,13 @@ export const metadata: Metadata = { title: "Practice" };
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 const FIXTURES: PracticeFixtureName[] = [
-  "flow", "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "end-long", "end-wait", "waiting", "error",
+  "flow", "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "end-long", "end-wait", "end-mixed", "short-round", "waiting", "error",
   "cloze", "meaning-recognition", "definition-match", "collocation-fill", "meaning-to-word", "meaning-to-word-hint", "context-recall", "example-completion",
   "define-in-own-words", "fallback-task", "use-in-sentence", "word-of-day", "round-wait",
-  "voice-final",
+  "voice-final", "voice-recording", "voice-text", "voice-error",
+  "grammar-rewrite", "grammar-answer",
   "hint-1", "hint-2", "hint-3", "no-hints", "one-hint", "two-hints", "sparse-answer", "first-ready",
-  "resume-hints", "review", "new-word", "hidden-word", "reactions-open", "familiarity", "model-feedback", "quota-answer", "quota-error", "loading",
+  "resume-hints", "review", "new-word", "phrase-answer", "hidden-word", "reactions-open", "familiarity", "model-feedback", "quota-answer", "quota-error", "loading",
   "setup-key-missing", "setup-model-unselected", "setup-key-rejected",
 ];
 

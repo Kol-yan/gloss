@@ -45,10 +45,10 @@ describe("practice voice transcription keeps setup guidance", () => {
     const js = ts.transpileModule(source.slice(begin, end), {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText;
-    for (const [code, message] of [
-      ["provider_key_missing", "Add the provider key in gloss Settings, Providers."],
-      ["model_not_selected", "Choose a model in gloss Settings, Models."],
-      ["provider_key_rejected", "Check the provider key in gloss Settings, Providers."],
+    for (const [code, message, action] of [
+      ["provider_key_missing", "Speech needs your AI key", "Add key"],
+      ["model_not_selected", "Choose a model for speech", "Choose model"],
+      ["provider_key_rejected", "Your AI key isn&#x27;t working", "Update key"],
     ] as const) {
       const rawMessage = `raw provider wording for ${code}`;
       const fn = new Function(
@@ -90,6 +90,12 @@ describe("practice voice transcription keeps setup guidance", () => {
         }),
       );
       expect(html).toContain(message);
+      // One useful action: a link to Settings, with "Type instead" still there.
+      expect(html).toContain(`href="/settings"`);
+      expect(html).toContain(action);
+      expect(html).toContain("Type instead");
+      expect(html).not.toContain("Providers");
+      expect(html).not.toContain("gloss Settings");
       expect(html).not.toContain(rawMessage);
       expect(html).not.toContain("That was on our side");
       expect(html).not.toContain("Try again, or type your answer instead.");

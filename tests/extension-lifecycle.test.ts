@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { accountLines, checksLine, extensionSwitchLine, highlightLine } from "../extension/lib/status.mjs";
 import { DEFAULT_SETTINGS, MAX_OFF_SITES, displaySite, pageChecks, readSettings } from "../extension/lib/settings.mjs";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -117,6 +117,10 @@ function createMainHarness() {
       setEnabled(value: boolean) { enabled.push(value); },
       unsupportedEditorOnPage: () => null,
     },
+    // The page's timers and clock are the test's own, so a pause end can be advanced.
+    setTimeout,
+    clearTimeout,
+    Date,
   });
   return {
     replies,
@@ -446,5 +450,97 @@ describe("extension lifecycle boundaries", () => {
     });
 
     expect(checksLine(checks, "CodeMirror")).toBe("This kind of editor is not supported yet");
+  });
+});
+
+const HOUR = 3_600_000;
+
+function pausedChecks(pausedUntil: number) {
+  return { on: false, offHere: false, pausedHere: true, pausedUntil, globalOff: false, isApp: false };
+}
+
+describe("page checks resume when a pause ends", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Advances the page's fake clock and lets the awaited page replies settle.
+  async function settle(ms = 0): Promise<void> {
+    await vi.advanceTimersByTimeAsync(ms);
+    for (let i = 0; i < 3; i += 1) await Promise.resolve();
+  }
+
+  it("asks the background again at the end of a pause, so an open tab resumes without a reload", async () => {
+    const main = createMainHarness();
+    main.replies[0].resolve({ ok: true, checks: pausedChecks(Date.now() + HOUR) });
+    await settle();
+    expect(main.enabled.at(-1)).toBe(false);
+
+    await settle(HOUR - 1);
+    expect(main.replies).toHaveLength(1);
+    await settle(1);
+    expect(main.replies).toHaveLength(2);
+    main.replies[1].resolve({ ok: true, checks: onChecks });
+    await settle();
+    expect(main.enabled.at(-1)).toBe(true);
+  });
+
+  it("asks again at once when a pause reply reaches the tab after the pause has ended", async () => {
+    const main = createMainHarness();
+    const pausedUntil = Date.now() + HOUR;
+    // The clock passes the end while the background's reply is still in flight.
+    await settle(HOUR + 1);
+    main.replies[0].resolve({ ok: true, checks: pausedChecks(pausedUntil) });
+    await settle();
+    expect(main.replies).toHaveLength(2);
+
+    main.replies[1].resolve({ ok: true, checks: onChecks });
+    await settle();
+    expect(main.enabled.at(-1)).toBe(true);
+  });
+
+  it("keeps a paused site off when the pause ends and the site is also off", async () => {
+    const main = createMainHarness();
+    main.replies[0].resolve({ ok: true, checks: pausedChecks(Date.now() + HOUR) });
+    await settle();
+
+    await settle(HOUR);
+    expect(main.replies).toHaveLength(2);
+    main.replies[1].resolve({ ok: true, checks: offChecks });
+    await settle();
+    expect(main.enabled.at(-1)).toBe(false);
+
+    await settle(24 * HOUR);
+    expect(main.replies).toHaveLength(2);
+  });
+
+  it("drops the older resume timer when a newer answer replaces the pause", async () => {
+    const main = createMainHarness();
+    main.replies[0].resolve({ ok: true, checks: pausedChecks(Date.now() + HOUR) });
+    await settle();
+
+    main.storageChanged({ checksPausedSites: { newValue: { "site.invalid": Date.now() + 2 * HOUR } } }, "local");
+    expect(main.replies).toHaveLength(2);
+
+    // The first pause's end passes while the replacing answer is still in
+    // flight: the older timer must not ask again.
+    await settle(HOUR);
+    expect(main.replies).toHaveLength(2);
+    main.replies[1].resolve({ ok: true, checks: pausedChecks(Date.now() + HOUR) });
+    await settle();
+
+    // The replacing pause ends: one ask, which resumes checks.
+    await settle(HOUR);
+    expect(main.replies).toHaveLength(3);
+    main.replies[2].resolve({ ok: true, checks: onChecks });
+    await settle();
+    expect(main.enabled.at(-1)).toBe(true);
+
+    await settle(5 * HOUR);
+    expect(main.replies).toHaveLength(3);
   });
 });

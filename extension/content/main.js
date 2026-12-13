@@ -16,6 +16,16 @@
   };
   let pageChecks = { on: false, offHere: false, globalOff: false, isApp: false };
   let checksGeneration = 0;
+  // One pending "ask again when the pause ends" timer; replaced on every refresh.
+  let resumeTimer = null;
+  // The longest delay setTimeout accepts; pauses are at most 24 hours.
+  const MAX_TIMER_MS = 2_147_483_647;
+
+  function cancelResume() {
+    if (resumeTimer === null) return;
+    clearTimeout(resumeTimer);
+    resumeTimer = null;
+  }
 
   async function send(message) {
     try {
@@ -23,6 +33,7 @@
     } catch {
       // The extension was reloaded or removed; this page's copy is orphaned.
       if (!ext.runtime?.id) {
+        cancelResume();
         checks.setEnabled(false);
         highlight.stop();
         globalThis.glossBrowserOwnership?.stop?.();
@@ -38,8 +49,23 @@
     saveMeaning: async (word, meaning) => (await send({ type: "save", text: word, meaning })).ok === true,
   };
 
+  // When a pause is still running, ask again at its end, so an open tab
+  // resumes without a reload. The background decides the answer each time,
+  // so a site that is also off stays off. A reply computed just before the
+  // end can arrive after it: that one asks again at once.
+  function scheduleResume(pausedUntil) {
+    cancelResume();
+    if (!Number.isFinite(pausedUntil)) return;
+    const delay = Math.min(Math.max(pausedUntil - Date.now(), 0), MAX_TIMER_MS);
+    resumeTimer = setTimeout(() => {
+      resumeTimer = null;
+      void refreshChecks();
+    }, delay);
+  }
+
   async function refreshChecks() {
     const generation = ++checksGeneration;
+    cancelResume();
     pageChecks = { ...pageChecks, on: false };
     checks.setEnabled(false, send, handlers);
     const answer = await send({ type: "page", host: location.hostname, origin: location.origin });
@@ -47,6 +73,7 @@
     pageChecks = answer.ok ? answer.checks : { ...pageChecks, on: false };
     if (!answer.ok) highlight.stop();
     checks.setEnabled(pageChecks.on, send, handlers);
+    scheduleResume(answer.ok ? answer.checks?.pausedUntil : null);
   }
 
   ext.runtime.onMessage.addListener((message, sender, sendResponse) => {

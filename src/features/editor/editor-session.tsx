@@ -12,6 +12,10 @@ import {
   isUnauthorized,
   proofread,
   recordDecision,
+  recordMistake,
+  forgetMistake,
+  getEdgeWords,
+  hideGrammarPoint,
   listExpressions,
   learnExpressions,
   recordWritingEvidence,
@@ -25,9 +29,10 @@ import { SELECTION_NOTICE } from "@/features/capture/selection";
 import { getSelectionSnapshot, getServerSelectionSnapshot, subscribeSelection } from "@/features/capture/selection-store";
 import type { Familiarity, PracticeOffer } from "@/features/practice/types";
 import { hashText } from "@/lib/text";
-import type { Suggestion } from "@/shared/contracts";
+import type { GrammarNotice, Suggestion } from "@/shared/contracts";
 import type { WritingRange } from "@/lib/expression-matches";
 import { EditorScreen } from "./editor-screen";
+import { mistakeContext } from "./mistake-context";
 import { checkLocal, getLocalCheckerStatus, getServerLocalCheckerStatus, subscribeLocalChecker } from "./local-checker";
 import { bindToLearner, type DetectOutcome, type DetectSentences } from "./sentence-detect";
 import { NO_RECHECK, type CheckWithAi, type Dictate, type DictationOutcome, type ProofreadOutcome, type ProviderPause, type RecheckSentences } from "./types";
@@ -52,6 +57,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
   const localCheckStatus = useSyncExternalStore(subscribeLocalChecker, getLocalCheckerStatus, getServerLocalCheckerStatus);
   const { result: me } = useLoad(getMe);
   const { result: savedExpressions, reload: reloadExpressions } = useLoad(listExpressions);
+  const { result: edge } = useLoad(getEdgeWords);
   const documentIds = useRef(new Map<string, string>());
   // Decisions are fire-and-forget, but "start practice" must wait for the matching "accepted".
   const decisions = useRef(new Map<string, Promise<unknown>>());
@@ -156,6 +162,38 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     decisions.current.set(suggestion.id, sent);
   }, []);
 
+  // The third accepted fix of the same mistake in 14 days adds a grammar
+  // point; the answer says so once, and the quiet line stays a few seconds.
+  const [noteState, setNoteState] = useState<{ note: GrammarNotice; learnerId: string | null } | null>(null);
+  const grammarTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A note belongs to the learner who earned it; another learner never sees it.
+  const grammarNote = noteState && noteState.learnerId === learnerId ? noteState.note : null;
+  const onMistake = useCallback((suggestion: Suggestion, text: string, eventId: string) => {
+    const around = mistakeContext(text, suggestion.start, suggestion.end);
+    if (!around || !getAccessSnapshot().session) return;
+    void recordMistake({
+      suggestionId: eventId,
+      original: suggestion.original,
+      replacement: suggestion.replacement,
+      context: around.context,
+      spanStart: around.spanStart,
+      reason: suggestion.reason.slice(0, 400),
+    }).then((result) => {
+      if (!result.ok || !result.data.repeated) return;
+      setNoteState({ note: result.data.repeated, learnerId: getAccessSnapshot().session?.learner.id ?? null });
+      if (grammarTimer.current) clearTimeout(grammarTimer.current);
+      grammarTimer.current = setTimeout(() => setNoteState(null), 20_000);
+    }).catch(() => undefined);
+  }, []);
+  const onMistakesUndone = useCallback((eventIds: string[]) => {
+    for (const eventId of eventIds) void forgetMistake(eventId).catch(() => undefined);
+  }, []);
+  const onGrammarNotForMe = useCallback(() => {
+    const note = grammarNote;
+    setNoteState(null);
+    if (note) void hideGrammarPoint(note.pointId).catch(() => undefined);
+  }, [grammarNote]);
+
   const onStartPractice = useCallback(
     async (offer: PracticeOffer, familiarity: Familiarity): Promise<boolean> => {
       await decisions.current.get(offer.suggestionId);
@@ -200,6 +238,11 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           checkLocal={checkLocal}
           localCheckStatus={localCheckStatus}
           onDecision={onDecision}
+          edgeWords={edge?.ok ? edge.data.words : undefined}
+          onMistake={onMistake}
+          onMistakesUndone={onMistakesUndone}
+          grammarNote={grammarNote}
+          onGrammarNotForMe={onGrammarNotForMe}
           onStartPractice={onStartPractice}
           recheckSentences={recheckSentences}
         />

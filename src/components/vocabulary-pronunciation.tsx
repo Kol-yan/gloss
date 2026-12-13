@@ -19,8 +19,9 @@ export function VocabularyPronunciation({ text, ipa, allowPhrase = false }: {
 }) {
   if (!text || (!isSingleLexicalWord(text) && (!allowPhrase || !/^[\p{L}\p{M}\p{N}'’ -]{1,120}$/u.test(text.trim())))) return null;
   const word = text.trim();
+  // A phrase shows its audio even without a stored transcription: the local
+  // voice reads it, and the IPA line appears when one is known.
   const pronunciation = sanitizeIpa(ipa, word);
-  if (!isSingleLexicalWord(word) && !pronunciation) return null;
   return <WordPronunciation key={word} word={word} ipa={pronunciation} allowPhrase={allowPhrase} />;
 }
 

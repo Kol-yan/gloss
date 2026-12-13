@@ -406,6 +406,9 @@ export const PracticeSessionReadiness = z.object({
   // Additive: how many answers this session already recorded, so a reload can
   // keep the progress bar. Older clients may omit it.
   answered: z.number().int().nonnegative().optional(),
+  // Additive: one short sentence saying why this round holds fewer words than
+  // the most a round can hold. Absent for a full round.
+  note: z.string().max(120).optional(),
 }).strict();
 export type PracticeSessionReadiness = z.infer<typeof PracticeSessionReadiness>;
 
@@ -481,7 +484,12 @@ export const PracticeSessionAnswerRequest = z.object({
   answer: z.string().max(500),
   usedHint: z.boolean(),
   dontKnow: z.boolean().optional(),
-}).strict();
+  // The learner moved on without answering. Nothing is scored and the word's
+  // schedule stays as it was; unlike dontKnow this never counts as a miss.
+  skipped: z.boolean().optional(),
+}).strict().refine((value) => !(value.skipped && value.dontKnow), {
+  message: "A task is either skipped or marked as not known.",
+});
 export type PracticeSessionAnswerRequest = z.infer<typeof PracticeSessionAnswerRequest>;
 
 export const PracticeReaction = z.enum(["already_know", "too_easy", "not_relevant", "too_hard"]);
@@ -529,6 +537,8 @@ export const PracticeSessionAnswerView = z.object({
   allowedReactions: z.array(PracticeReaction),
   reaction: PracticeReaction.nullable(),
   availableFeedbackActions: z.array(PracticeFeedbackAction),
+  // Additive: set when the learner skipped this task instead of answering it.
+  skipped: z.boolean().optional(),
 }).strict();
 export type PracticeSessionAnswerView = z.infer<typeof PracticeSessionAnswerView>;
 
@@ -581,6 +591,9 @@ export const PracticeSessionFinishWord = z.object({
   status: z.enum(["learning", "ready", "active", "hidden"]),
   comesBackText: z.string(),
   checked: z.boolean(),
+  // Additive: how the answer went, in plain words ("Correct", "Skipped").
+  outcome: z.enum(["correct", "hinted", "almost", "missed", "skipped", "unchecked"]).optional(),
+  note: z.string().max(60).optional(),
 }).strict();
 export type PracticeSessionFinishWord = z.infer<typeof PracticeSessionFinishWord>;
 
@@ -589,6 +602,8 @@ export const PracticeSessionFinishResponse = z.object({
   summary: z.string(),
   correct: z.number().int().nonnegative(),
   answered: z.number().int().nonnegative(),
+  // Additive: tasks the learner skipped. They are not part of `answered`.
+  skipped: z.number().int().nonnegative().optional(),
   total: z.number().int().nonnegative(),
   durationSeconds: z.number().int().nonnegative(),
   durationMinutes: z.number().int().nonnegative(),
@@ -597,6 +612,10 @@ export const PracticeSessionFinishResponse = z.object({
   nextRoundAvailable: z.boolean().optional(),
   nextRoundText: z.string().nullable().optional(),
   showToolsInvitation: z.boolean().optional(),
+  // Additive: how many words the next round holds and, when that is fewer than
+  // a full round, why.
+  nextRoundSize: z.number().int().nonnegative().optional(),
+  nextRoundNote: z.string().max(120).nullable().optional(),
   // Additive: answered words in session order. Unavailable answers are listed
   // unchecked with "No schedule change" and never moved schedule or status.
   words: z.array(PracticeSessionFinishWord).max(8).optional(),
@@ -641,6 +660,26 @@ export const TodayWord = z.object({
   usedToday: z.boolean(),
 }).strict();
 export type TodayWord = z.infer<typeof TodayWord>;
+
+// GET /api/words/edge: the words for the quiet line under the writing field.
+// They are today's words (at most three a day, stable for the UTC day) that are
+// not active yet, each with its progress. Chosen by code from the word list.
+export const MAX_EDGE_WORDS = 3;
+export const EdgeWord = z.object({
+  id: WordId,
+  text: z.string().min(1).max(120),
+  reason: z.string().min(1).max(250),
+  usedToday: z.boolean(),
+  acceptedUses: z.number().int().min(0).max(10),
+  requiredUses: z.number().int().min(1).max(10),
+}).strict();
+export type EdgeWord = z.infer<typeof EdgeWord>;
+
+export const EdgeWordsResponse = z.object({
+  day: UtcDay,
+  words: z.array(EdgeWord).max(MAX_EDGE_WORDS),
+}).strict();
+export type EdgeWordsResponse = z.infer<typeof EdgeWordsResponse>;
 
 export const OwnWord = z.object({ id: WordId, text: z.string().min(1).max(120) }).strict();
 export type OwnWord = z.infer<typeof OwnWord>;
@@ -793,7 +832,33 @@ export const LearningWord = z.object({
 });
 export type LearningWord = z.infer<typeof LearningWord>;
 
-export const WordsResponse = z.object({ words: z.array(LearningWord) });
+// The label on a Next up word: the signal that put it on the list.
+export const NextUpLabel = z.enum(["not_used_yet", "your_writing", "in_progress", "common", "useful"]);
+export type NextUpLabel = z.infer<typeof NextUpLabel>;
+
+// One word of Next up with its one reason. No score is exposed.
+export const NextUpWord = z.object({
+  id: z.string(),
+  text: z.string().max(120),
+  ipa: z.string().nullable(),
+  label: NextUpLabel,
+  reason: z.string().min(1).max(120),
+  activeProgress: LearningWordProgress,
+}).strict();
+export type NextUpWord = z.infer<typeof NextUpWord>;
+
+// Additive: the short list of words to work on next. `newLeft` is how many
+// brand-new words the daily limit still allows today.
+export const NextUpList = z.object({
+  words: z.array(NextUpWord).max(10),
+  newLeft: z.number().int().min(0).max(10),
+}).strict();
+export type NextUpList = z.infer<typeof NextUpList>;
+
+export const WordsResponse = z.object({
+  words: z.array(LearningWord),
+  nextUp: NextUpList.optional(),
+});
 export type WordsResponse = z.infer<typeof WordsResponse>;
 
 // POST /api/words/{id}: move one word by hand. Active is earned through
@@ -802,6 +867,84 @@ export const WordStatusRequest = z.object({ status: z.enum(["learning", "ready",
 export type WordStatusRequest = z.infer<typeof WordStatusRequest>;
 export const WordStatusResponse = z.object({ status: z.enum(["learning", "ready", "hidden"]) }).strict();
 export type WordStatusResponse = z.infer<typeof WordStatusResponse>;
+
+// ---------------------------------------------------------------------------
+// Grammar from the learner's own mistakes
+//
+// An accepted correction is a mistake event. The same edit accepted three
+// times in 14 days becomes a grammar point; practice gives each session at
+// most one rewrite task for a point. Everything is decided by code, no model.
+export const MISTAKE_REPEAT_COUNT = 3;
+export const MISTAKE_WINDOW_DAYS = 14;
+// Correct rewrites, on different days, that make a point Active.
+export const GRAMMAR_ACTIVE_CORRECT = 2;
+
+export const RecordMistakeRequest = z.object({
+  // The accepted suggestion; replaying it never counts twice.
+  suggestionId: z.string().min(1).max(100),
+  original: z.string().max(200),
+  replacement: z.string().max(200),
+  // The writer's own sentence around the edit and the edit's offset in it.
+  context: z.string().min(1).max(400),
+  spanStart: z.number().int().min(0).max(400),
+  reason: z.string().max(400),
+}).strict();
+export type RecordMistakeRequest = z.infer<typeof RecordMistakeRequest>;
+
+export const GrammarNotice = z.object({
+  pointId: z.string(),
+  title: z.string(),
+}).strict();
+export type GrammarNotice = z.infer<typeof GrammarNotice>;
+
+export const RecordMistakeResponse = z.object({
+  // Set only on the accept that adds a point to practice.
+  repeated: GrammarNotice.nullable(),
+}).strict();
+export type RecordMistakeResponse = z.infer<typeof RecordMistakeResponse>;
+
+export const GrammarPoint = z.object({
+  id: z.string(),
+  title: z.string(),
+  ruleLine: z.string(),
+  status: z.enum(["learning", "active"]),
+  correct: z.number().int().min(0),
+  required: z.number().int().min(1),
+}).strict();
+export type GrammarPoint = z.infer<typeof GrammarPoint>;
+
+export const GrammarPointsResponse = z.object({ points: z.array(GrammarPoint).max(200) }).strict();
+export type GrammarPointsResponse = z.infer<typeof GrammarPointsResponse>;
+
+export const GrammarHideResponse = z.object({ hidden: z.literal(true) }).strict();
+export type GrammarHideResponse = z.infer<typeof GrammarHideResponse>;
+
+export const GrammarRewriteTask = z.object({
+  id: z.string(),
+  // The sentence as the learner wrote it, with the phrase to fix marked by
+  // UTF-16 offsets.
+  sentence: z.string(),
+  wrongStart: z.number().int().min(0),
+  wrongEnd: z.number().int().min(0),
+  title: z.string(),
+}).strict();
+export type GrammarRewriteTask = z.infer<typeof GrammarRewriteTask>;
+
+export const GrammarRewriteNextResponse = z.object({ task: GrammarRewriteTask.nullable() }).strict();
+export type GrammarRewriteNextResponse = z.infer<typeof GrammarRewriteNextResponse>;
+
+export const GrammarRewriteAnswerRequest = z.object({ answer: z.string().min(1).max(600) }).strict();
+export type GrammarRewriteAnswerRequest = z.infer<typeof GrammarRewriteAnswerRequest>;
+
+export const GrammarRewriteAnswerResponse = z.object({
+  correct: z.boolean(),
+  // The fixed sentence and the rule, shown after every answer.
+  fixed: z.string(),
+  fixedStart: z.number().int().min(0),
+  fixedEnd: z.number().int().min(0),
+  ruleLine: z.string(),
+}).strict();
+export type GrammarRewriteAnswerResponse = z.infer<typeof GrammarRewriteAnswerResponse>;
 
 // ---------------------------------------------------------------------------
 // Onboarding

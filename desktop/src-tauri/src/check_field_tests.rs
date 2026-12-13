@@ -212,13 +212,13 @@ fn the_proofread_stub_is_not_called_until_the_panel_opens_and_receives_only_its_
     let (paragraph, _) = paragraph_at_caret(&normalized, Some((normalized_caret(raw, Some((caret, 0))), 0)));
 
     let automatic = crate::auto_check::request_ai_if_panel_opened(false, || {
-        tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None))
+        tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || true))
     });
     assert!(automatic.is_none());
     assert_eq!(api.calls.load(Ordering::SeqCst), 0, "automatic local checking must not reach proofread");
 
     let opened = crate::auto_check::request_ai_if_panel_opened(true, || {
-        tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None))
+        tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || true))
     });
     let opened = opened.unwrap();
     assert!(opened.is_ok(), "proofread request failed: {:?}", opened.err());
@@ -230,7 +230,7 @@ fn denied_writing_sends_zero_proofread_calls() {
     let api = MockApi::new();
     let state = api.state(Arc::new(TestPlatform::writing_denied()));
     let paragraph = "She go to school.";
-    let result = tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None));
+    let result = tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || true));
     let error = match result {
         Err(error) => error,
         Ok(_) => panic!("denied writing must not dispatch"),
@@ -242,6 +242,16 @@ fn denied_writing_sends_zero_proofread_calls() {
     assert!(!error.is_unauthorized(), "an ownership denial must not revoke the session");
     assert_eq!(api.calls.load(Ordering::SeqCst), 0, "denied writing must not reach proofread");
     assert!(api.proofread_texts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn extension_owned_source_sends_zero_proofread_calls_while_another_app_allows_writing() {
+    let api = MockApi::new();
+    let state = api.state(Arc::new(TestPlatform::allowed()));
+    state.engine_ready.store(true, Ordering::Release);
+    let result = tauri::async_runtime::block_on(proofread_with_session(&state, "She go home.", None, || false));
+    assert!(matches!(result, Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused"));
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]

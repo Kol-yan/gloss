@@ -1,0 +1,34 @@
+.grammar-rewrite-del {
+  color: var(--color-error);
+  text-decoration: line-through;
+}
+
+.grammar-rewrite-ins {
+  color: var(--color-success);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.grammar-rewrite-fixbox {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--color-success-soft);
+  font-size: 18px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.grammar-rewrite-rule {
+  margin: 12px 0 0;
+  font-size: 14px;
+}
+
+.grammar-rewrite-source {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 8px 0 0;
+  color: var(--color-ink-muted);
+  font-size: 12.5px;
+}
