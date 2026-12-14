@@ -134,3 +134,24 @@ describe("progress", () => {
     expect((await call()).status).toBe(409);
   });
 });
+
+describe("the rule line reads as a rule", () => {
+  it("replaces a question-shaped reason with an instruction, for new and stored points", () => {
+    const user = login("pilot").learner;
+    const context = "I will recieve the parcel soon.";
+    for (const n of [0, 1, 2]) {
+      recordMistake(user, {
+        suggestionId: `q${n}`, original: "recieve", replacement: "receive",
+        context, spanStart: context.indexOf("recieve"), reason: "Did you mean to spell \u201crecieve\u201d this way?",
+      }, { now: new Date(T0.getTime() + n * 1000) });
+    }
+    const [point] = listGrammarPoints(user);
+    expect(point.ruleLine).toBe('Write "receive", not "recieve".');
+    expect(point.ruleLine).not.toMatch(/\?$/);
+
+    // A point stored before this fix still reads as a rule on the way out.
+    db().prepare("UPDATE grammar_points SET rule_line = ? WHERE learner_id = ?")
+      .run("Did you mean to spell recieve this way?", user.id);
+    expect(listGrammarPoints(user)[0].ruleLine).toBe('Write "receive", not "recieve".');
+  });
+});
