@@ -170,6 +170,7 @@ function harness(proofread: (args: Record<string, unknown>) => unknown = () => (
       .filter((call) => call.command === "complete_auto_check")
       .map((call) => call.args as unknown as Publish),
     proofreads: () => calls.filter((call) => call.command === "proofread_auto_check"),
+    cacheHitNotes: () => calls.filter((call) => call.command === "note_auto_cache_hit"),
   };
 }
 
@@ -227,6 +228,56 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
     const last = h.publishes().at(-1);
     expect(last?.suggestions.some((s) => s.id.startsWith("ai-"))).toBe(true);
     expect(last?.pending).toBe(false);
+    h.stop.dispose();
+  });
+
+  it("a refocus on answered text sends nothing and reports one full hit", async () => {
+    const h: Harness = harness();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT));
+    h.runTimers();
+    await h.flush();
+    expect(h.proofreads()).toHaveLength(1);
+    expect(h.proofreads()[0].args.reason).toBe("focus");
+    expect(h.cacheHitNotes()).toHaveLength(0);
+
+    // The same capture in another field: every sentence is already
+    // answered, so no HTTP attempt goes out and one bounded numeric call
+    // reports the full hit.
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { token: 6 }));
+    h.runTimers();
+    await h.flush();
+
+    expect(h.proofreads()).toHaveLength(1);
+    expect(h.cacheHitNotes()).toHaveLength(1);
+    expect(h.cacheHitNotes()[0].args).toMatchObject({ token: 6, generation: 1 });
+    expect(h.cacheHitNotes()[0].args.hits).toBeGreaterThan(0);
+
+    // Draining again for the same capture duplicates nothing.
+    h.runTimers();
+    await h.flush();
+    expect(h.proofreads()).toHaveLength(1);
+    expect(h.cacheHitNotes()).toHaveLength(1);
+    h.stop.dispose();
+  });
+
+  it("a changed capture sends only the new sentence and counts the cached ones", async () => {
+    const h: Harness = harness();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT));
+    h.runTimers();
+    await h.flush();
+
+    const unchanged = "She go to work yesterday and buyed a apple.";
+    const added = "This is a brand new sentence.";
+    h.emit(LOCAL_CHECK_EVENT, localRequest(`${unchanged} ${added}`, { elapsedMs: 220 }));
+    h.runTimers();
+    await h.flush();
+
+    expect(h.proofreads()).toHaveLength(2);
+    const fresh = h.proofreads()[1];
+    expect(fresh.args.sentences).toEqual([added]);
+    expect(fresh.args.reason).toBe("typing");
+    expect(fresh.args.cacheHits).toBeGreaterThan(0);
+    expect(fresh.args).not.toHaveProperty("unfinished");
     h.stop.dispose();
   });
 

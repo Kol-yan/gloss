@@ -250,7 +250,96 @@ fn macos_engine_log_directory(app_data_dir: &Path) -> PathBuf {
         .unwrap_or_else(|| app_data_dir.join("logs"))
 }
 
+/// Strict full form of a counted model request, the only accepted shape:
+/// `[gloss] model request role=<role> client=<client> sentences=<n>
+/// provider=<provider> model=<model> fallback=<0|1> input_tokens=<n>
+/// cached_tokens=<n> output_tokens=<n> status=<status> retry_after_s=<n|->`.
+/// Roles are bounded lowercase/digits/underscore, clients are a fixed set,
+/// providers are bounded ASCII with `-`, models are `[A-Za-z0-9@._:/-]{1,160}`,
+/// counts are exact digits (no `+`, no spaces) and retry is a count or `-`.
+/// Parsed by sequential field prefixes: separated junk, doubled spaces,
+/// newlines and trailing tails all fail. No prefixes, no text.
+fn safe_model_request_line(raw: &str) -> Option<String> {
+    // Sequential field prefixes: any doubled space, missing field,
+    // reordered field, newline or trailing tail fails the parse.
+    if raw.bytes().any(|byte| byte == b'\n' || byte == b'\r') {
+        return None;
+    }
+    let (role, rest) = take_request_field(raw, "role=")?;
+    if role.is_empty()
+        || role.len() > 32
+        || !role.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    {
+        return None;
+    }
+    let (client, rest) = take_request_field(rest, " client=")?;
+    if !matches!(client, "desktop" | "extension" | "web" | "unknown") {
+        return None;
+    }
+    let (sentences, rest) = take_request_field(rest, " sentences=")?;
+    exact_request_digits(sentences)?;
+    let (provider, rest) = take_request_field(rest, " provider=")?;
+    if provider.is_empty()
+        || provider.len() > 32
+        || !provider.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return None;
+    }
+    let (model, rest) = take_request_field(rest, " model=")?;
+    if model.is_empty()
+        || model.len() > 160
+        || !model.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'@' | b'.' | b'_' | b':' | b'/' | b'-')
+        })
+    {
+        return None;
+    }
+    let (fallback, rest) = take_request_field(rest, " fallback=")?;
+    if !matches!(fallback, "0" | "1") {
+        return None;
+    }
+    let (input_tokens, rest) = take_request_field(rest, " input_tokens=")?;
+    exact_request_digits(input_tokens)?;
+    let (cached_tokens, rest) = take_request_field(rest, " cached_tokens=")?;
+    exact_request_digits(cached_tokens)?;
+    let (output_tokens, rest) = take_request_field(rest, " output_tokens=")?;
+    exact_request_digits(output_tokens)?;
+    let (status, rest) = take_request_field(rest, " status=")?;
+    if !matches!(status, "ok" | "provider_limit" | "local_limit" | "error") {
+        return None;
+    }
+    let retry = rest.strip_prefix(" retry_after_s=")?;
+    if retry != "-" {
+        exact_request_digits(retry)?;
+    }
+    Some(format!(
+        "[gloss] model request role={role} client={client} sentences={sentences} provider={provider} model={model} fallback={fallback} input_tokens={input_tokens} cached_tokens={cached_tokens} output_tokens={output_tokens} status={status} retry_after_s={retry}"
+    ))
+}
+
+/// Splits one `prefix<value>` head off `rest`, returning the value and the
+/// remainder starting at its terminating space. A value must be non-empty
+/// and single-spaced: doubled spaces, missing fields and trailing tails
+/// fail here.
+fn take_request_field<'a>(rest: &'a str, prefix: &str) -> Option<(&'a str, &'a str)> {
+    let after = rest.strip_prefix(prefix)?;
+    let end = after.find(' ')?;
+    let (value, tail) = after.split_at(end);
+    if value.is_empty() {
+        return None;
+    }
+    Some((value, tail))
+}
+
+/// Exact unsigned digits: no sign, no spaces, at least one digit.
+fn exact_request_digits(value: &str) -> Option<()> {
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) { Some(()) } else { None }
+}
+
 fn safe_engine_line(line: &str) -> Option<String> {
+    if let Some(raw) = line.strip_prefix("[gloss] model request ") {
+        return safe_model_request_line(raw);
+    }
     if line == "[gloss] unexpected server error" {
         return Some(line.to_owned());
     }
@@ -605,6 +694,46 @@ mod tests {
     fn test_log_directory(label: &str) -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock after epoch").as_nanos();
         std::env::temp_dir().join(format!("gloss-engine-log-{label}-{}-{nanos}", std::process::id()))
+    }
+
+    #[test]
+    fn model_request_line_accepts_only_the_strict_full_form() {
+        let good = "[gloss] model request role=proofread client=desktop sentences=1 provider=groq model=openai/gpt-oss-120b fallback=0 input_tokens=0 cached_tokens=0 output_tokens=0 status=provider_limit retry_after_s=20";
+        assert_eq!(safe_engine_line(good), Some(good.to_owned()));
+        // Negative markers: trailing junk, missing fields, bad enums, text.
+        for bad in [
+            format!("{good} extra"),
+            "[gloss] model request role=proofread client=desktop sentences=1".to_owned(),
+            good.replace("client=desktop", "client=evil-app"),
+            good.replace("role=proofread", "role=Proofread!"),
+            good.replace("provider=groq", "provider=groq inc"),
+            good.replace("model=openai/gpt-oss-120b", "model="),
+            good.replace("status=provider_limit", "status=paused"),
+            good.replace("retry_after_s=20", "retry_after_s=soon"),
+            good.replace("sentences=1", "sentences=-1"),
+            good.replace("fallback=0", "fallback=2"),
+            "[gloss] model request role=proofread client=desktop sentences=1 provider=groq model=m fallback=0 input_tokens=0 cached_tokens=0 output_tokens=0 status=ok retry_after_s=- private words here".to_owned(),
+        ] {
+            assert_eq!(safe_engine_line(&bad), None, "must reject: {bad}");
+        }
+        // Model names with spaces or quotes never pass; keys and text stay out.
+        assert_eq!(
+            safe_engine_line("[gloss] model request role=proofread client=desktop sentences=1 provider=groq model=\"evil model\" fallback=0 input_tokens=0 cached_tokens=0 output_tokens=0 status=ok retry_after_s=-"),
+            None
+        );
+        // Separated junk between fields, plus signs, newlines and a
+        // fabricated marker that mimics the prefix with learner text.
+        for bad in [
+            good.replace("role=proofread client=", "role=proofread  client="),
+            good.replace("sentences=1", "sentences=+1"),
+            good.replace("sentences=1", "sentences= 1"),
+            good.replace("input_tokens=0", "input_tokens=0\ncached_tokens=0"),
+            "[gloss] model request role=proofread client=desktop sentences=1 provider=groq model=m fallback=0 input_tokens=0 cached_tokens=0 output_tokens=0 status=ok retry_after_s=- [gloss] model request role=proofread client=desktop".to_owned(),
+            "[gloss] model request role=proofread client=desktop sentences=1 provider=groq model=m fallback=0 input_tokens=0 cached_tokens=0 output_tokens=0 status=ok retry_after_s=- leaked sentence text".to_owned(),
+            " [gloss] model request role=proofread client=desktop sentences=1 provider=groq model=m fallback=0 input_tokens=0 cached_tokens=0 output_tokens=0 status=ok retry_after_s=-".to_owned(),
+        ] {
+            assert_eq!(safe_engine_line(&bad), None, "must reject: {bad:?}");
+        }
     }
 
     #[test]

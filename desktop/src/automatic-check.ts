@@ -272,6 +272,8 @@ const browserTimers: CheckTimers = {
   now: () => Date.now(),
 };
 
+type ModelRequestReason = "typing" | "focus" | "retry" | "resume";
+
 type Scope = {
   token: number;
   generation: number;
@@ -284,6 +286,8 @@ type Scope = {
   busy: boolean;
   dueAt: number;
   timer: unknown;
+  modelReason: ModelRequestReason;
+  cacheCounted: boolean;
 };
 
 /** Starts the Mac check in the settings webview. Returns a handle whose
@@ -325,6 +329,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
       busy: false,
       dueAt: 0,
       timer: null,
+      modelReason: "focus",
+      cacheCounted: false,
     };
     return scope;
   }
@@ -355,7 +361,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     void call("complete_auto_check", { ...args }).catch(() => undefined);
   }
 
-  async function askModel(target: Scope, text: string, batch: CheckBatch): Promise<ProofreadOutcome> {
+  async function askModel(target: Scope, text: string, batch: CheckBatch, cacheHits: number): Promise<ProofreadOutcome> {
     try {
       const answer = await call("proofread_auto_check", {
         token: target.token,
@@ -363,6 +369,11 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
         text,
         batchText: batch.text,
         sentences: batch.sentences,
+        // Numeric accounting only: the cause and how many of this text's
+        // sentences were already answered in memory. The unfinished mark
+        // under the cursor is computed by Rust from the captured field.
+        reason: target.modelReason,
+        cacheHits,
       });
       return parseProofreadOutcome(answer);
     } catch {
@@ -379,16 +390,32 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
       while (scope === target && target.attached && target.text !== null
         && timers.now() >= Math.max(target.dueAt, pausedUntil)) {
         const text = target.text;
+        // A batch that just answered must not inflate cache reuse in this capture.
+        const cache = target.cacheCounted ? null : session.cacheSummary(text);
         const batch = session.take(text);
-        if (!batch) return;
-        const outcome = await askModel(target, text, batch);
+        if (!batch) {
+          if (cache && cache.hits > 0 && cache.hits === cache.total) {
+            target.cacheCounted = true;
+            void call("note_auto_cache_hit", {
+              token: target.token, generation: target.generation, hits: cache.hits,
+            }).catch(() => undefined);
+          }
+          return;
+        }
+        target.cacheCounted = true;
+        const outcome = await askModel(target, text, batch, cache?.hits ?? 0);
         if (disposed || target.generation !== generation) return;
         if (outcome.status === "ready") {
           session.complete(batch, outcome.suggestions, outcome.textHash);
         } else if (outcome.status === "deferred") {
           session.defer(batch);
           if (outcome.retryAtMs !== undefined) pausedUntil = Math.max(pausedUntil, outcome.retryAtMs);
-          if (scope && (outcome.retryAtMs !== undefined || scope.text !== text)) scheduleModel(scope);
+          // The pause asked us to wait: the next attempt resumes, it does
+          // not repeat the typing that filled the batch.
+          if (scope && (outcome.retryAtMs !== undefined || scope.text !== text)) {
+            scope.modelReason = "resume";
+            scheduleModel(scope);
+          }
           return;
         } else {
           session.fail(batch);
@@ -425,7 +452,13 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     const request = parseLocalCheckRequest(payload);
     if (!request || !gate.admit(request.generation)) return;
     resetSession(request.generation);
+    const isNewScope = !scope || scope.token !== request.token || scope.generation !== request.generation;
     const target = open(request.token, request.generation);
+    const focused = isNewScope || !target.attached;
+    if (focused) {
+      target.modelReason = "focus";
+      target.cacheCounted = false;
+    }
     target.attached = true;
     target.ticket += 1;
     const ticket = target.ticket;
@@ -434,6 +467,9 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
       target.text = request.text;
       target.locals = null;
       target.verified.clear();
+      target.cacheCounted = false;
+      // Changed text in the same field is typing; a refocus keeps focus.
+      if (!focused) target.modelReason = "typing";
     }
     scheduleModel(target);
     if (target.locals === null) {
@@ -482,6 +518,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     listenSafely(CHECK_RETRY_EVENT, (token) => {
       if (scope?.attached && scope.token === token && scope.text !== null) {
         session.retryFailed(scope.text);
+        scope.modelReason = "retry";
         scheduleModel(scope);
       }
     }),

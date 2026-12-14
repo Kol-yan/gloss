@@ -1122,6 +1122,10 @@ struct Reader {
     provider_pause_until_ms: Option<u64>,
     /// Whether the task already has a configured fallback, from safe server metadata.
     provider_pause_fallback_configured: Option<bool>,
+    /// A privacy clear already wrote its one line for the current episode.
+    /// Per reader (not global): a real allowed surface resets it, so the
+    /// next denial logs again. Only the line is gated; clearing always runs.
+    privacy_clear_logged: bool,
     /// Monotonic wake-up for the deadline above, including while no field is
     /// active so the notice clears when the provider pause ends.
     provider_pause_deadline: Option<Instant>,
@@ -1224,6 +1228,7 @@ impl Reader {
             provider_pause_until_ms,
             provider_pause_fallback_configured: None,
             provider_pause_deadline,
+            privacy_clear_logged: false,
             #[cfg(test)]
             test_badge_fixes: None,
             #[cfg(test)]
@@ -2222,6 +2227,7 @@ impl Reader {
         // Settings come through the reader's state seam, so headless tests run
         // this same body instead of returning before the return latch logic.
         let Some(settings) = self.with_state(|state| state.settings()) else { return };
+        self.privacy_clear_logged = false;
         let now = Instant::now();
         self.badge_return_recheck_at = None;
         let same_element = self.field.as_ref().and_then(|current| same_field_element(current, &field));
@@ -4133,9 +4139,24 @@ impl Reader {
         // in-flight requests. Only the log line is gated: with nothing
         // drawn or open there is nothing to report, so a locked screen
         // ticking every few hundred milliseconds stays silent.
+        if reason != CompactHideReason::Privacy {
+            self.privacy_clear_logged = false;
+        }
         if self.has_drawn_state() {
-            let reason = self.hide_context.reason(reason.as_str());
-            log::info!("[gloss] overlay-clear reason={reason}");
+            // Privacy clears repeat while a secure surface stays frontmost;
+            // one line per episode keeps the log bounded. The flag lives on
+            // the reader and resets on an allowed field or non-privacy clear. Dispatch and
+            // privacy behaviour are unchanged: only the line is gated.
+            if reason == CompactHideReason::Privacy {
+                if !self.privacy_clear_logged {
+                    self.privacy_clear_logged = true;
+                    let reason = self.hide_context.reason(reason.as_str());
+                    log::info!("[gloss] overlay-clear reason={reason}");
+                }
+            } else {
+                let reason = self.hide_context.reason(reason.as_str());
+                log::info!("[gloss] overlay-clear reason={reason}");
+            }
         }
         { let fx = self.hover.escaped(); self.apply_hover_with_reason(&fx, reason.as_str()); }
         self.close_card_state(reason);
@@ -4423,8 +4444,23 @@ fn emit_check_reset(app: &AppHandle, generation: u64) {
     let _ = app.emit_to("settings", "automatic-check-reset", generation);
 }
 
-/// Transport only. The webview owns sentence selection and memory; the
-/// reader still decides whether this exact capture may reach the server.
+/// Sentence memory lives in the webview; the reader still decides whether
+/// this exact capture may reach the server, and reads the caret of the
+/// captured field itself to mark an unfinished sentence under the cursor.
+/// The webview never sends text for accounting, only counts; the sent text
+/// travels in this call's own arguments.
+/// The exact reason the webview asked for this batch: typing, focus,
+/// retry or resume. Anything else is untrusted input and counts as unknown.
+fn canonical_auto_reason(raw: Option<&str>) -> &'static str {
+    match raw {
+        Some("typing") => "typing",
+        Some("focus") => "focus",
+        Some("retry") => "retry",
+        Some("resume") => "resume",
+        _ => "unknown",
+    }
+}
+
 pub async fn proofread_auto_check(
     state: &AppState,
     token: u64,
@@ -4432,8 +4468,11 @@ pub async fn proofread_auto_check(
     text: &str,
     batch_text: &str,
     sentences: &[String],
+    reason: Option<&str>,
+    cache_hits: u32,
 ) -> serde_json::Value {
     let deferred = || serde_json::json!({ "status": "deferred" });
+    let reason = canonical_auto_reason(reason);
     if sentences.is_empty() || sentences.len() > 8 || batch_text.encode_utf16().count() > 6000
         || batch_text != sentences.join(" ")
         || sentences.iter().any(|sentence| sentence.is_empty() || sentence.trim() != sentence || !text.contains(sentence))
@@ -4449,7 +4488,13 @@ pub async fn proofread_auto_check(
     if !current() {
         return deferred();
     }
-    let result = crate::check::proofread_sentences_with_recovery(state, batch_text, sentences, current).await;
+    let caret = (crate::text::normalize(&field.value) == text)
+        .then(|| crate::check::normalized_insertion_point(&field))
+        .flatten();
+    let unfinished = crate::check::unfinished_in_batch_at_caret(text, sentences, caret);
+    let result =
+        crate::check::proofread_sentences_with_trigger(state, batch_text, sentences, current, reason, unfinished, cache_hits)
+            .await;
     if !allowed() {
         return deferred();
     }
@@ -4468,6 +4513,22 @@ pub async fn proofread_auto_check(
             serde_json::json!({ "status": "failed" })
         }
     }
+}
+
+/// A full cache hit serves a new capture without any HTTP attempt. The
+/// webview calls once per capture text; a stale call for another field or
+/// session stays silent. Counts only, never text.
+pub fn note_auto_cache_hit(token: u64, generation: u64, hits: u32) {
+    let hits = hits.min(1_000_000);
+    if hits == 0 {
+        return;
+    }
+    let current = lock(&MODEL).generation() == generation
+        && last_field().is_some_and(|field| field.token == token);
+    if !current {
+        return;
+    }
+    log::info!("[gloss] cache hits={hits} sent=0");
 }
 
 fn dispatch_local_check(app: &AppHandle, field: &TextField, elapsed: Duration) {
@@ -6042,6 +6103,7 @@ mod reader_key_window_tests {
                 verdict: EventVerdict::default(),
                 provider_pause_until_ms: None,
                 provider_pause_fallback_configured: None,
+                privacy_clear_logged: false,
                 provider_pause_deadline: None,
                 test_badge_fixes: None,
                 overlay_log: Vec::new(),
@@ -8140,6 +8202,39 @@ mod reader_key_window_tests {
         );
         assert!(fix.reader.field.is_none(), "the clearing still drops the field");
         assert!(!fix.reader.compact_open, "the clearing still drops the compact");
+    }
+
+    /// Deny, repeated deny, an allowed field, deny: the first and the
+    /// last denial write one line each, the repeat stays silent. The reset
+    /// comes from an allowed surface, never from another denial.
+    #[test]
+    fn privacy_episode_resets_only_on_a_real_allowed_surface() {
+        const NAME: &str = "auto_check::runtime::reader_key_window_tests::privacy_episode_resets_only_on_a_real_allowed_surface";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        let mut fix = Fixture::session(false);
+        let field = fix.reader.field.clone().expect("initial field");
+        log_capture::clear();
+        // Deny with something drawn: one line.
+        fix.reader.overlay_shown = true;
+        fix.reader.clear_current_field(CompactHideReason::Privacy);
+        // Repeated deny: silent, but the clearing still runs.
+        fix.reader.overlay_shown = true;
+        fix.reader.clear_current_field(CompactHideReason::Privacy);
+        let lines = log_capture::matching("[gloss] overlay-clear reason=privacy");
+        assert_eq!(lines.len(), 1, "a repeated denial stays silent: {lines:?}");
+        assert!(fix.reader.field.is_none(), "the repeat still drops the field");
+        // The real focus path opens a new episode once a field is allowed.
+        fix.reader.take_field(field, "Dia");
+        fix.reader.overlay_shown = true;
+        fix.reader.clear_current_field(CompactHideReason::Privacy);
+        let lines = log_capture::matching("[gloss] overlay-clear reason=privacy");
+        assert_eq!(lines.len(), 2, "an allowed surface re-arms the line: {lines:?}");
+        assert!(
+            lines.iter().all(|line| line.starts_with("[gloss] overlay-clear reason=privacy trigger=")),
+            "only the exact static line: {lines:?}"
+        );
     }
 
     /// With nothing drawn at all a privacy clear writes no line, but still

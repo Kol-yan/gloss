@@ -280,11 +280,44 @@ pub async fn proofread_auto_check(
     text: String,
     batch_text: String,
     sentences: Vec<String>,
+    reason: Option<String>,
+    cache_hits: Option<u32>,
 ) -> Result<serde_json::Value, ()> {
     if window.label() != "settings" {
         return Err(());
     }
-    Ok(crate::auto_check::runtime::proofread_auto_check(&state, token, generation, &text, &batch_text, &sentences).await)
+    // Numeric-only accounting from the webview: reason names why this batch
+    // was requested, cache_hits counts sentences already answered in
+    // session memory. The unfinished mark under the cursor is computed by
+    // Rust from the captured field, never trusted from the webview.
+    let clamp = |value: Option<u32>| value.unwrap_or(0).min(1_000_000);
+    Ok(crate::auto_check::runtime::proofread_auto_check(
+        &state,
+        token,
+        generation,
+        &text,
+        &batch_text,
+        &sentences,
+        reason.as_deref(),
+        clamp(cache_hits),
+    )
+    .await)
+}
+
+/// A full cache hit for one capture: no HTTP attempt went out. Bounded and
+/// numeric only; the reader still validates the field and session.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn note_auto_cache_hit(
+    window: tauri::WebviewWindow,
+    token: u64,
+    generation: u64,
+    hits: u32,
+) {
+    if window.label() != "settings" {
+        return;
+    }
+    crate::auto_check::runtime::note_auto_cache_hit(token, generation, hits);
 }
 
 /// Manual check of the automatic checking: uses `text` as the field's text.

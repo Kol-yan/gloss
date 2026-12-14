@@ -175,6 +175,18 @@ export class SentenceCheckSession {
     this.outstanding.clear();
   }
 
+  /** Counts distinct checkable sentences and the answers already in memory. */
+  cacheSummary(text: string): { hits: number; total: number } {
+    let hits = 0;
+    const seen = new Set<string>();
+    for (const { text: sentence } of splitSentences(text)) {
+      if (!isCheckable(sentence) || seen.has(sentence)) continue;
+      seen.add(sentence);
+      if (this.answers.has(sentence)) hits += 1;
+    }
+    return { hits, total: seen.size };
+  }
+
   /** Model fixes for the sentences of `text` that have an answer, in document coordinates. */
   results(text: string): CheckResult[] {
     const results: CheckResult[] = [];

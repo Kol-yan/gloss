@@ -459,6 +459,23 @@ impl ApiError {
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
+/// Numeric accounting for one proofread dispatch, logged in full in
+/// `proofread_request_with_pause` right before the HTTP send. The caller
+/// counts; this struct carries no text.
+#[derive(Debug, Clone, Copy)]
+pub struct ProofreadMeta {
+    /// Why this batch goes out: typing, focus, retry, resume, panel, manual.
+    pub reason: &'static str,
+    /// Sentences in this attempt.
+    pub sentences: usize,
+    /// Characters of the sent text.
+    pub chars: usize,
+    /// 1 when the caret sits in a sent sentence without its end mark.
+    pub unfinished: u32,
+    /// Sentences of the same text already answered in session memory.
+    pub cache_hits: u32,
+}
+
 /// Where requests go and who makes them.
 #[derive(Clone)]
 pub struct Session {
@@ -491,6 +508,9 @@ pub struct Client {
 }
 
 const USER_AGENT: &str = concat!("gloss-desktop/", env!("CARGO_PKG_VERSION"));
+/// Identifies this client to the server on model-backed routes (checks,
+/// batch and stream dictation) so spend can be attributed per client.
+pub const GLOSS_CLIENT: &str = "desktop";
 // Model calls can take a while; the server bounds them itself.
 const MODEL_TIMEOUT: Duration = Duration::from_secs(90);
 const QUICK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -780,8 +800,8 @@ impl Client {
         Ok(bytes.to_vec())
     }
 
-    pub async fn proofread(&self, session: &Session, text: &str) -> ApiResult<ProofreadResponse> {
-        self.proofread_request(session, text, None).await
+    pub async fn proofread(&self, session: &Session, text: &str, meta: ProofreadMeta) -> ApiResult<ProofreadResponse> {
+        self.proofread_request(session, text, None, meta).await
     }
 
     pub async fn proofread_sentences(
@@ -789,8 +809,9 @@ impl Client {
         session: &Session,
         text: &str,
         sentences: &[String],
+        meta: ProofreadMeta,
     ) -> ApiResult<ProofreadResponse> {
-        self.proofread_request(session, text, Some(sentences)).await
+        self.proofread_request(session, text, Some(sentences), meta).await
     }
 
     async fn proofread_request(
@@ -798,11 +819,13 @@ impl Client {
         session: &Session,
         text: &str,
         sentences: Option<&[String]>,
+        meta: ProofreadMeta,
     ) -> ApiResult<ProofreadResponse> {
         self.proofread_request_with_pause(
             session,
             text,
             sentences,
+            meta,
             crate::auto_check::runtime::provider_pause_retry_at_ms(),
         )
         .await
@@ -813,6 +836,7 @@ impl Client {
         session: &Session,
         text: &str,
         sentences: Option<&[String]>,
+        meta: ProofreadMeta,
         provider_pause_until_ms: Option<u64>,
     ) -> ApiResult<ProofreadResponse> {
         if let Some(retry_at_ms) = provider_pause_until_ms {
@@ -828,12 +852,25 @@ impl Client {
             None => serde_json::json!({ "requestId": uuid::Uuid::new_v4().to_string(), "text": text }),
         };
         let started = Instant::now();
-        let response = self
+        let request = self
             .http
             .post(session.url("api/proofread")?)
             .header(COOKIE, session.cookie()?)
+            .header("X-Gloss-Client", GLOSS_CLIENT)
             .json(&body)
-            .timeout(MODEL_TIMEOUT)
+            .timeout(MODEL_TIMEOUT);
+        // One numeric line per real HTTP attempt, after the pause, session,
+        // URL and cookie checks above and immediately before `.send()`.
+        // Retries get their own line. Counts only, never text.
+        log::info!(
+            "[gloss] model request reason={} sentences={} chars={} unfinished={}",
+            meta.reason,
+            meta.sentences,
+            meta.chars,
+            meta.unfinished
+        );
+        log::info!("[gloss] cache hits={} sent={}", meta.cache_hits, meta.sentences);
+        let response = request
             .send()
             .await
             .map_err(|_| {
@@ -883,6 +920,7 @@ impl Client {
             .http
             .post(session.url("api/speech/dictate")?)
             .header(COOKIE, session.cookie()?)
+            .header("X-Gloss-Client", GLOSS_CLIENT)
             .multipart(form)
             .timeout(MODEL_TIMEOUT)
             .send()
@@ -1116,7 +1154,10 @@ fn with_stream_headers(request: RequestBuilder, session: &Session) -> ApiResult<
     if !matches!(session.server.scheme(), "http" | "https") {
         return Err(ApiError::BadResponse);
     }
-    Ok(request.header(COOKIE, cookie).header("Origin", session.server.origin().ascii_serialization()))
+    Ok(request
+        .header(COOKIE, cookie)
+        .header("Origin", session.server.origin().ascii_serialization())
+        .header("X-Gloss-Client", GLOSS_CLIENT))
 }
 
 async fn parse_speech_response<T: for<'de> Deserialize<'de>>(
@@ -1628,6 +1669,7 @@ mod tests {
             &session,
             "private text",
             None,
+            test_meta(),
             Some(1_796_500_000_000),
         ));
         let error = match result {
@@ -1639,6 +1681,10 @@ mod tests {
             error.learner_message("http://127.0.0.1"),
             "AI checks are paused for now. Spelling and grammar checks still work."
         );
+    }
+
+    fn test_meta() -> ProofreadMeta {
+        ProofreadMeta { reason: "manual", sentences: 1, chars: 12, unfinished: 0, cache_hits: 0 }
     }
 
     #[test]
@@ -1721,9 +1767,9 @@ mod tests {
         let session = Session { server, token: TOKEN.into(), cookie_name: SESSION_COOKIE.into(), owned: true };
         tauri::async_runtime::block_on(async {
             let client = Client::new();
-            assert!(client.proofread_sentences(&session, "private-request-text", &["private-request-text".into()]).await.is_ok());
-            assert!(matches!(client.proofread(&session, "private-request-text").await, Err(ApiError::Server { .. })));
-            assert!(matches!(client.proofread(&session, "private-request-text").await, Err(ApiError::Network)));
+            assert!(client.proofread_sentences(&session, "private-request-text", &["private-request-text".into()], test_meta()).await.is_ok());
+            assert!(matches!(client.proofread(&session, "private-request-text", test_meta()).await, Err(ApiError::Server { .. })));
+            assert!(matches!(client.proofread(&session, "private-request-text", test_meta()).await, Err(ApiError::Network)));
         });
         worker.join().unwrap();
         let entries = LOG.0.lock().unwrap();
@@ -1771,7 +1817,7 @@ mod tests {
             let me = client.me(&session).await.expect("me");
             println!("signed in as {} ({}), AI enabled: {}", me.learner.display_name, me.access_mode, me.ai_enabled);
 
-            match client.proofread(&session, "He go to school yesterday.").await {
+            match client.proofread(&session, "He go to school yesterday.", test_meta()).await {
                 Ok(result) => {
                     println!("{} suggestion(s)", result.suggestions.len());
                     for s in &result.suggestions {
@@ -2198,6 +2244,36 @@ mod tests {
             assert!(matches!(result, Err(ApiError::BadResponse)));
         });
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn client_requests_identify_the_desktop_client() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_stub_request(&mut stream);
+            assert_eq!(
+                request.headers.get("x-gloss-client").map(String::as_str),
+                Some(GLOSS_CLIENT),
+                "proofread must carry X-Gloss-Client"
+            );
+            let body = r#"{"textHash":"h","suggestions":[],"quota":{"used":1,"limit":20}}"#;
+            use std::io::Write;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let session = test_session(server);
+        let client = Client::new();
+        tauri::async_runtime::block_on(async {
+            client.proofread(&session, "She go home.", test_meta()).await.expect("proofread");
+        });
+        worker.join().unwrap();
+        assert_eq!(GLOSS_CLIENT, "desktop");
     }
 
     #[test]

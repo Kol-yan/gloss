@@ -175,11 +175,17 @@ pub fn open_field(app: &AppHandle, field: TextField) {
 
         let caret = normalized_caret(&current.value, current.selection);
         let (paragraph, range) = paragraph_at_caret(&normalized, Some((caret, 0)));
+        let unfinished = u32::from(
+            normalized_insertion_point(&current)
+                .filter(|at| range.contains(at) || *at == range.end)
+                .and_then(|at| unfinished_sentence_at_caret(paragraph, at - range.start))
+                .is_some()
+        );
         let model_result = crate::auto_check::request_ai_if_panel_opened(
             windows::panel_visible(&app) && !paragraph.trim().is_empty(),
             || tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || {
                 state.platform.writing_target_allowed(&current)
-            })),
+            }, "panel", unfinished, 0)),
         );
         let (response, session) = match model_result {
             Some(Ok(result)) => result,
@@ -250,6 +256,40 @@ fn paragraph_at_caret(text: &str, selection: Option<(usize, usize)>) -> (&str, R
     let start = text::utf16_len(&text[..start_byte]);
     let end = start + text::utf16_len(paragraph);
     (paragraph, start..end)
+}
+
+fn sentence_tail_unfinished(sentence: &str) -> bool {
+    let tail = sentence.trim_end().trim_end_matches(['"', '\'', '”', '’', ')', ']']);
+    !tail.is_empty() && !tail.ends_with(['.', '!', '?', '…'])
+}
+
+fn unfinished_sentence_at_caret(text: &str, caret_utf16: usize) -> Option<crate::auto_check::ai_schedule::Sentence> {
+    let caret_byte = byte_at_utf16(text, caret_utf16)?;
+    crate::auto_check::ai_schedule::split_sentences(text).into_iter().find(|sentence| {
+        sentence.start <= caret_byte && caret_byte <= sentence.end && sentence_tail_unfinished(&sentence.text)
+    })
+}
+
+/// A batch can omit cached neighbors or join sentences separated by line breaks.
+/// Use the caret's occurrence in the field and match its text to the sent set.
+pub(crate) fn unfinished_in_batch_at_caret(
+    text: &str,
+    batch: &[String],
+    caret_utf16: Option<usize>,
+) -> u32 {
+    u32::from(caret_utf16
+        .and_then(|caret| unfinished_sentence_at_caret(text, caret))
+        .is_some_and(|sentence| batch.contains(&sentence.text)))
+}
+
+pub(crate) fn normalized_insertion_point(field: &TextField) -> Option<usize> {
+    let (location, length) = field.selection?;
+    if length != 0 {
+        return None;
+    }
+    let offset = location.checked_sub(field.slice.unwrap_or(0))?;
+    let end = byte_at_utf16(&field.value, offset)?;
+    Some(text::utf16_len(&text::normalize(&field.value[..end])))
 }
 
 fn byte_at_utf16(text: &str, units: usize) -> Option<usize> {
@@ -327,7 +367,21 @@ pub(crate) async fn proofread_sentences_with_recovery(
     sentences: &[String],
     target_allowed: impl Fn() -> bool,
 ) -> Result<ProofreadResponse, crate::api::ApiError> {
-    proofread_with_session(state, text, Some(sentences), target_allowed).await.map(|(response, _)| response)
+    proofread_sentences_with_trigger(state, text, sentences, target_allowed, "auto", 0, 0).await
+}
+
+pub(crate) async fn proofread_sentences_with_trigger(
+    state: &AppState,
+    text: &str,
+    sentences: &[String],
+    target_allowed: impl Fn() -> bool,
+    trigger: &'static str,
+    unfinished: u32,
+    cache_hits: u32,
+) -> Result<ProofreadResponse, crate::api::ApiError> {
+    proofread_with_session(state, text, Some(sentences), target_allowed, trigger, unfinished, cache_hits)
+        .await
+        .map(|response| response.0)
 }
 
 /// A local writing pause never reaches the network or revokes the session.
@@ -345,6 +399,9 @@ async fn proofread_with_session(
     text: &str,
     sentences: Option<&[String]>,
     target_allowed: impl Fn() -> bool,
+    trigger: &'static str,
+    unfinished: u32,
+    cache_hits: u32,
 ) -> Result<(ProofreadResponse, Session), crate::api::ApiError> {
     let Some(session) = state::working_session(state).await else {
         return Err(crate::api::ApiError::Unauthorized);
@@ -355,7 +412,7 @@ async fn proofread_with_session(
         log::info!("[gloss] check: writing paused before dispatch");
         return Err(proofread_writing_paused());
     }
-    match send_proofread_request(state, &session, text, sentences).await {
+    match send_proofread_request(state, &session, text, sentences, trigger, unfinished, cache_hits).await {
         Err(error) if error.is_unauthorized() => {
             log::info!("[gloss] proofread refused the session; starting a new local session and retrying once");
             state.credentials.delete(&state.origin());
@@ -365,7 +422,10 @@ async fn proofread_with_session(
                 log::info!("[gloss] check: writing paused before the retry dispatch");
                 return Err(proofread_writing_paused());
             }
-            send_proofread_request(state, &fresh, text, sentences).await.map(|response| (response, fresh))
+            // The retry is a second real attempt: it gets its own line.
+            send_proofread_request(state, &fresh, text, sentences, "retry", unfinished, cache_hits)
+                .await
+                .map(|response| (response, fresh))
         }
         other => other.map(|response| (response, session)),
     }
@@ -376,10 +436,26 @@ async fn send_proofread_request(
     session: &Session,
     text: &str,
     sentences: Option<&[String]>,
-) -> Result<ProofreadResponse, crate::api::ApiError> {
+    trigger: &'static str,
+    unfinished: u32,
+    cache_hits: u32,
+) -> crate::api::ApiResult<ProofreadResponse> {
+    // The numeric line itself is written in `api.rs` immediately before
+    // `.send()`, after every guard above and the session checks there, so
+    // each line is a real HTTP attempt. Manual and panel sends count
+    // sentences in the text, while automatic checks carry their own boundaries.
+    let meta = crate::api::ProofreadMeta {
+        reason: trigger,
+        sentences: sentences
+            .map(|list| list.len())
+            .unwrap_or_else(|| crate::auto_check::ai_schedule::split_sentences(text).len()),
+        chars: text.chars().count(),
+        unfinished,
+        cache_hits,
+    };
     match sentences {
-        Some(sentences) => state.client.proofread_sentences(session, text, sentences).await,
-        None => state.client.proofread(session, text).await,
+        Some(sentences) => state.client.proofread_sentences(session, text, sentences, meta).await,
+        None => state.client.proofread(session, text, meta).await,
     }
 }
 
@@ -482,7 +558,11 @@ fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
     windows::show_panel(&app, windows::PanelFocus::Take);
 
     log::info!("[gloss] check: sending {} characters to POST /api/proofread", text.chars().count());
-    let result = tauri::async_runtime::block_on(proofread_with_session(&state, &text, None, source_allowed));
+    // A manual check sends the whole selection: no caret sentence is
+    // singled out, so unfinished stays zero and the sentence count comes
+    // from the shared splitter.
+    let result =
+        tauri::async_runtime::block_on(proofread_with_session(&state, &text, None, source_allowed, "manual", 0, 0));
     if !source_allowed() {
         return;
     }
@@ -966,6 +1046,30 @@ mod tests {
 
     use super::*;
     use crate::api::SuggestionCategory;
+
+    #[test]
+    fn unfinished_flag_follows_the_sentence_under_the_caret() {
+        // One snapshot, one batch carrying the unfinished tail: a caret in
+        // the finished sentence is 0, a caret in the unfinished tail is 1,
+        // an unknown selection is 0, and so is a caret outside the batch.
+        let text = "She go to work. This is unfinished";
+        let batch = ["She go to work.".to_owned(), "This is unfinished".to_owned()];
+        let tail_start = text.find("This is unfinished").unwrap();
+        let tail_utf16 = crate::text::utf16_len(&text[..tail_start]);
+        assert_eq!(unfinished_in_batch_at_caret(text, &batch, Some(5)), 0);
+        assert_eq!(unfinished_in_batch_at_caret(text, &batch, Some(tail_utf16 + 3)), 1);
+        assert_eq!(unfinished_in_batch_at_caret(text, &batch, Some(crate::text::utf16_len(text))), 1);
+        assert_eq!(unfinished_in_batch_at_caret(text, &batch, None), 0);
+        assert_eq!(unfinished_in_batch_at_caret("Unrelated prefix. She go to work.", &batch, Some(2)), 0);
+        // A batch whose sentences all end is never unfinished, wherever the
+        // caret sits inside it.
+        let done = ["She go to work.".to_owned(), "He went home.".to_owned()];
+        assert_eq!(unfinished_in_batch_at_caret(&done.join(" "), &done, Some(20)), 0);
+        let with_cached_neighbor = "She go to work.\nAlready checked.\nThis is unfinished";
+        assert_eq!(unfinished_in_batch_at_caret(
+            with_cached_neighbor, &batch, Some(crate::text::utf16_len(with_cached_neighbor)),
+        ), 1);
+    }
 
     pub(super) fn suggestion(id: &str, start: usize, end: usize, original: &str, replacement: &str) -> Suggestion {
         Suggestion {
