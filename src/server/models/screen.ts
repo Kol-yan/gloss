@@ -6,8 +6,11 @@ import {
   type AiChoice, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
 } from "@/shared/ai-settings";
 import { getDb } from "../db";
-import { readDailyModelUsage } from "../usage/counter";
+import { readDailyModelUsage, readMonthlyRoleModelUsage } from "../usage/counter";
 import { getModelScreenInfo, MODEL_CATALOG, PROVIDER_CATALOG } from "./catalog";
+import {
+  KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE_NAME, MODEL_CHECK_ROLE_NAME, MODEL_CHECK_SPEECH_ROLE_NAME,
+} from "./roles";
 import { listStoredKeys, readProviderKey, type KeyStoreOptions, type StoredKeyInfo } from "./key-store";
 import { SCREEN_PROVIDERS } from "./screen-providers";
 import {
@@ -472,5 +475,47 @@ export function buildUsageView(learnerId: string, now: Date = new Date(), db: Da
       priceUnknown: entry.priceUnknown || entry.unpricedCountUnknown || entry.unpricedRequests > 0,
       unpricedRequests: entry.unpricedCountUnknown ? null : entry.unpricedRequests,
     })),
+    operations: readMonthlyRoleModelUsage(learnerId, month, { db }).map((row) => ({
+      role: row.role,
+      roleName: roleName(row.role),
+      provider: row.provider,
+      providerName: providerName(row.provider),
+      requests: row.requests,
+      answers: row.answers,
+      measuredResponses: row.measuredResponses,
+      fallbackSwitches: row.fallbackSwitches,
+      inputTokens: row.inputTokens,
+      cacheReadTokens: row.cacheReadTokens,
+      outputTokens: row.outputTokens,
+      reasoningTokens: row.reasoningTokens,
+      averageTokens: row.averageTokens,
+    })),
   };
+}
+
+// Plain names for the operations on the Usage page. Unknown roles read "Other"
+// rather than an internal identifier.
+const ROLE_NAMES: Readonly<Record<string, string>> = Object.freeze({
+  proofread: "Check text",
+  detect: "Spot issues",
+  learning: "Learning suggestions",
+  build_practice: "Practice tasks",
+  practice_pool: "Practice exercises",
+  practice_quality: "Exercise quality check",
+  practice_translation: "Translations",
+  word_meaning: "Word meanings",
+  evaluate_attempt: "Check answers",
+  practice_output: "Check writing",
+  practice_speech: "Speaking practice",
+  dictation_cleanup: "Dictation cleanup",
+  dictation_asr: "Dictation speech",
+  dictation_stream_asr: "Live dictation",
+  [KEY_CHECK_TEXT_ROLE_NAME]: "Key test",
+  [KEY_CHECK_SPEECH_ROLE_NAME]: "Speech key test",
+  [MODEL_CHECK_ROLE_NAME]: "Model test",
+  [MODEL_CHECK_SPEECH_ROLE_NAME]: "Speech model test",
+});
+
+export function roleName(role: string): string {
+  return ROLE_NAMES[role] ?? "Other";
 }

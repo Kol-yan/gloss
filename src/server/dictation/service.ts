@@ -17,6 +17,8 @@ import { speechDocumentId } from "./evidence";
 import type { ServerDeps } from "../deps";
 import { InvalidRequestError } from "../errors";
 import { newId } from "../ids";
+import { splitSentences } from "@/lib/text";
+import type { ModelRequestClient } from "../usage/request-telemetry";
 import { ModelHttpError, ModelOutputError, UnknownModelError } from "../models/errors";
 import { resolveProviderAccess, resolveTextRoute, speechModel, type ProviderAccess } from "../models/access";
 import { transcribeWithAccess } from "../models/dispatch";
@@ -29,6 +31,8 @@ import { InvalidWavError, parseWav } from "../practice/wav";
 
 export interface DictationDeps extends ServerDeps {
   config?: AppConfig;
+  // Originating client for the model request log; "unknown" when absent.
+  client?: ModelRequestClient;
 }
 
 // The public response plus the raw evidence the route may journal after the
@@ -234,11 +238,12 @@ export async function dictate(
   const units = Math.ceil(info.seconds);
   // Throws for a model without a price: no cost bound, no call.
   const maxCostMicros = asrCostMicros(model, units);
+  const telemetry = { client: deps.client ?? "unknown" as const, sentences: 0 };
   const reservation = immediate(
     (tx) =>
       reserve(
         { learnerId: learner.id, kind: "asrSeconds", role: "dictation_asr", requestId: `dictation:${newId()}`, units, maxCostMicros },
-        { db: tx, now, config },
+        { db: tx, now, config, telemetry },
       ),
     db,
   );
@@ -272,7 +277,10 @@ export async function dictate(
   const cleanupStarted = performance.now();
   // The host runs the demo guests on its own key, so their clean-up must not
   // use the slower smart model: they always get the fast tier.
-  const text = await cleanDictationFinal(learner.id, rawText, access, { config, db, now });
+  const text = await cleanDictationFinal(learner.id, rawText, access, {
+    config, db, now,
+    ...(deps.client ? { client: deps.client } : {}),
+  });
   const cleanupMs = Math.round(performance.now() - cleanupStarted);
   console.info(`[gloss] dictation timings transcribe=${transcribeMs}ms cleanup=${cleanupMs}ms cleaned=${text !== null}`);
   return text === null
@@ -286,10 +294,12 @@ export async function cleanDictationFinal(
   learnerId: string,
   transcript: string,
   access: ProviderAccess,
-  deps: { config: AppConfig; db: DatabaseSync; now: Date },
+  deps: { config: AppConfig; db: DatabaseSync; now: Date; client?: ModelRequestClient },
 ): Promise<string | null> {
   const { config, db, now } = deps;
   if (!transcript.trim()) return null;
+  const sentences = splitSentences(transcript).length;
+  const telemetry = { client: deps.client ?? "unknown" as const, sentences };
   try {
     const route = resolveTextRoute(access, config, DICTATION_CLEANUP_ROLE.tier);
     const messages = buildCleanupMessages(transcript);
@@ -301,7 +311,7 @@ export async function cleanDictationFinal(
       (tx) =>
         reserve(
           { learnerId, kind: "proofread", role: "dictation_cleanup", requestId: `dictation-cleanup:${newId()}`, units: 1, maxCostMicros },
-          { db: tx, now, config },
+          { db: tx, now, config, telemetry },
         ),
       db,
     );
@@ -319,6 +329,7 @@ export async function cleanDictationFinal(
         temperature: DICTATION_CLEANUP_ROLE.temperature,
       },
       parse: (content) => parseCleanup(content, transcript),
+      telemetry,
     });
     return value;
   } catch (error) {

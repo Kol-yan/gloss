@@ -52,6 +52,8 @@ export type ApiResult<T> = { ok: true; data: T } | ApiFailure;
 
 const GENERIC_MESSAGE = "Something went wrong. Please try again.";
 const PROVIDER_HEADER = "X-Gloss-Provider-Key";
+// Labels model-backed requests for the server's usage log.
+const CLIENT_HEADER = "X-Gloss-Client";
 const GuestAccessResponse = z.object({
   siteKey: z.string().nullable(),
   available: z.boolean(),
@@ -88,8 +90,10 @@ export function newRequestId(): string {
 
 async function call<S extends z.ZodType>(path: string, init: RequestInit, schema: S, privateKey = ""): Promise<ApiResult<z.infer<S>>> {
   let response: Response;
+  const headers = new Headers(init.headers);
+  headers.set(CLIENT_HEADER, "web");
   try {
-    response = await fetch(path, { ...init, cache: "no-store", credentials: "same-origin" });
+    response = await fetch(path, { ...init, headers, cache: "no-store", credentials: "same-origin" });
   } catch {
     return { ok: false, code: "network", message: "We couldn't reach gloss. Check your connection." };
   }

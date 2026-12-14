@@ -4,6 +4,7 @@ import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { learning } from "@/server/learning/service";
 import { providerAccessForLearner } from "@/server/models/access";
+import { modelRequestClient } from "@/server/usage/request-telemetry";
 
 const MAX_BODY_BYTES = MAX_TEXT_LENGTH * 8 + 1000;
 
@@ -17,6 +18,7 @@ export async function POST(request: Request) {
     } catch (error) { return requestBodyErrorResponse(error); }
     return jsonOk(LearningResponse.parse(await learning(learner, input, {
       providerAccess: providerAccessForLearner(learner),
+      client: modelRequestClient(request.headers.get("x-gloss-client")),
     })));
   } catch (error) { return errorResponse(error); }
 }

@@ -16,6 +16,7 @@ import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate, learnerScope, type Row } from "../db";
 import type { ServerDeps } from "../deps";
 import { ConflictError, InvalidRequestError, RateLimitedError } from "../errors";
+import { sanitizeModelRequestModel, type ModelRequestClient, type ModelRequestTelemetry } from "../usage/request-telemetry";
 import { newId } from "../ids";
 import { staleBefore } from "../stale";
 import { ModelHttpError, ModelNotConfiguredError, ModelOutputError, ModelTimeoutError } from "../models/errors";
@@ -34,6 +35,8 @@ export interface ProofreadDeps extends ServerDeps {
   // definite mistakes are reported, and an unchanged sentence has none.
   // The default checks fully and also offers optional improvements.
   mode?: ProofreadMode;
+  // The client that sent the request, from the X-Gloss-Client header.
+  client?: ModelRequestClient;
 }
 
 export async function proofread(
@@ -50,6 +53,9 @@ export async function proofread(
     role: PROOFREAD_ROLE,
     messages: buildProofreadMessages(sentences, mode),
     jsonSchema: PROOFREAD_JSON_SCHEMA,
+    // The explicit client boundaries are what the model checked, even when
+    // they differ from the split of the text.
+    sentenceCount: sentences.length,
     parse: (content) => {
       const output = parseProofreadOutput(content);
       return output ? resolveProofread(sentences, output, mode) : null;
@@ -79,6 +85,8 @@ export interface CheckJob {
   role: { tier: "fast"; maxTokens: number; temperature: number };
   messages: { role: "system" | "user" | "assistant"; content: string }[];
   jsonSchema: { name: string; schema: Record<string, unknown> };
+  // Sentences the model is asked to check. Defaults to the split of the text.
+  sentenceCount?: number;
   parse: (content: string) => Suggestion[] | null;
 }
 
@@ -145,6 +153,8 @@ export async function runCheckJob(
   // that already exists means another attempt with this request id is in
   // flight (or died halfway), so this one must not call the model.
   const runId = newId();
+  // The explicit client boundaries are the sentences the model was asked to check.
+  const telemetry: ModelRequestTelemetry = { client: deps.client ?? "unknown", sentences: job.sentenceCount ?? sentences.length };
   const reservation = immediate((tx) => {
     const reserved = reserve(
       {
@@ -155,13 +165,13 @@ export async function runCheckJob(
         units: 1,
         maxCostMicros,
       },
-      { db: tx, now, config },
+      { db: tx, now, config, telemetry },
     );
     if (reserved.replay) throw new ConflictError();
     tx.prepare(
       `INSERT INTO check_runs
-         (id, learner_id, request_id, text_hash, text_length, provider, model, status, created_at, purpose)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+         (id, learner_id, request_id, text_hash, text_length, provider, model, status, created_at, purpose, client)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
     ).run(
       runId,
       learner.id,
@@ -172,6 +182,8 @@ export async function runCheckJob(
       route.model,
       now.toISOString(),
       job.purpose,
+      // The check_runs.client check allows only the known clients; "unknown" is stored as NULL.
+      telemetry.client === "unknown" ? null : telemetry.client,
     );
     return reserved;
   }, db);
@@ -194,7 +206,7 @@ export async function runCheckJob(
       },
       route,
       config,
-      { reservation, db, now },
+      { reservation, db, now, telemetry },
     );
   } catch (error) {
     closeFailedRun(bookkeeping, error, Math.round(performance.now() - started));
@@ -234,14 +246,15 @@ export async function runCheckJob(
         s.ipa ?? null,
       );
     }
-    updateRun(tx, runId, learner.id, "ok", result.latencyMs, result.servingProvider, settledCostMicros);
+    updateRun(tx, runId, learner.id, "ok", result.latencyMs, result.servingProvider, settledCostMicros,
+      result.usage?.cacheReadTokens ?? null);
     settle(reservation.id, settledCostMicros, { db: tx, now });
   }, db);
 
   console.info("[gloss] check served", JSON.stringify({
     purpose: job.purpose,
     provider: result.servingProvider ?? "unknown",
-    model: route.model,
+    model: sanitizeModelRequestModel(result.answeredBy.provider, result.answeredBy.model),
     latencyMs: result.latencyMs,
     settledCostMicros,
   }));
@@ -277,7 +290,8 @@ function closeFailedRun(b: Bookkeeping, error: unknown, latencyMs: number): void
     } else if (error instanceof ModelOutputError) {
       const settledCostMicros = settledTextCostMicros(b.price, error.usage, b.maxCostMicros);
       settle(b.reservation.id, settledCostMicros, deps);
-      updateRun(tx, b.runId, b.learnerId, "failed", latencyMs, error.servingProvider, settledCostMicros);
+      updateRun(tx, b.runId, b.learnerId, "failed", latencyMs, error.servingProvider, settledCostMicros,
+        error.usage?.cacheReadTokens ?? null);
     } else {
       // ModelTimeoutError or anything unexpected: assume the provider may have
       // done the work.
@@ -296,11 +310,13 @@ function updateRun(
   latencyMs: number,
   servingProvider?: string,
   settledCostMicros?: number,
+  // Provider-reported cached input tokens; null when the provider reported no usage.
+  cachedTokens: number | null = null,
 ): void {
   db.prepare(
-    `UPDATE check_runs SET status = ?, latency_ms = ?, serving_provider = ?, settled_cost_micros = ?
+    `UPDATE check_runs SET status = ?, latency_ms = ?, serving_provider = ?, settled_cost_micros = ?, cached_tokens = ?
      WHERE id = ? AND learner_id = ?`,
-  ).run(status, latencyMs, servingProvider ?? null, settledCostMicros ?? null, runId, learnerId);
+  ).run(status, latencyMs, servingProvider ?? null, settledCostMicros ?? null, cachedTokens, runId, learnerId);
 }
 
 function storedSuggestions(db: DatabaseSync, learnerId: string, runId: string): Suggestion[] {

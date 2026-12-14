@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { ModelRequestTelemetry } from "../usage/request-telemetry";
 import type { Reservation } from "./index";
 import { withBudgetedCall, type ProviderCallPolicy } from "./provider-request";
 import type { AppConfig } from "../config";
@@ -26,6 +27,7 @@ export interface ModelCallReservationContext {
   reservation: Reservation;
   db: DatabaseSync;
   now: Date;
+  telemetry?: ModelRequestTelemetry;
 }
 
 interface RouteSelection {

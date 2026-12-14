@@ -17,19 +17,47 @@ export interface DailyModelUsage {
   cacheHitRate: number | null;
 }
 
-export function recordModelUsage(input: {
+// The operation of a call that names none (older callers).
+export const UNASSIGNED_ROLE = "unassigned";
+const ROLE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+export interface ModelUsageInput {
   learnerId: string;
   provider: string;
   task: DailyModelUsage["task"];
   model: string;
   usage: UsageRecord | null;
+  // The reservation role of the call, e.g. "proofread". Empty means UNASSIGNED_ROLE.
+  role?: string;
+  // The provider returned an answer. Defaults to true when usage was reported.
+  answered?: boolean;
+  // The attempt ran on the fallback route. Defaults to false.
+  fallback?: boolean;
+  // The answer reported token counts: needs usage and answered. Defaults to usage !== null.
+  // false keeps usage for the daily totals (price, audio duration) and adds no tokens here.
+  measured?: boolean;
   now?: Date;
   db?: DatabaseSync;
-}): void {
+}
+
+// One call is one provider attempt. Both aggregates are written in one
+// transaction. Tokens count only measured answers, so an attempt without token
+// counts adds nothing to the averages.
+export function recordModelUsage(input: ModelUsageInput): void {
   if (!input.learnerId || !/^[a-z][a-z0-9_-]{0,31}$/.test(input.provider) || !input.model) {
     throw new TypeError("Invalid model usage identity");
   }
   const usage = input.usage;
+  const role = input.role || UNASSIGNED_ROLE;
+  const measured = input.measured ?? (usage !== null);
+  const answered = input.answered ?? (usage !== null);
+  if (!ROLE_PATTERN.test(role) || (measured && (usage === null || !answered))) {
+    throw new TypeError("Invalid model usage flags");
+  }
+  // Only a measured answer adds tokens to the per-role table.
+  const measuredUsage = measured ? usage : null;
+  const fallback = input.fallback ?? false;
   const unknown = !usage || usage.costMicros === null;
   const estimated = usage?.costSource === "computed" && usage.priceStatus === "estimated";
   const cost = usage?.costMicros ?? 0;
@@ -56,6 +84,25 @@ export function recordModelUsage(input: {
       .run(input.learnerId, day, input.provider, input.task,
         usage?.inputTokens ?? 0, usage?.cacheReadTokens ?? 0, usage?.outputTokens ?? 0,
         usage?.audioSeconds ?? null, cost, unpricedRequests, unknown ? 1 : 0, estimated ? 1 : 0);
+    // output_tokens here is the full output (reasoning included), so the
+    // daily output_tokens plus reasoning_tokens of this table reconcile.
+    tx.prepare(`INSERT INTO model_usage_role_daily
+      (learner_id, day, provider, model, task, role, requests, answers, measured_responses,
+       fallback_switches, input_tokens, cache_read_tokens, output_tokens, reasoning_tokens)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (learner_id, day, provider, model, task, role) DO UPDATE SET
+        requests = requests + 1,
+        answers = answers + excluded.answers,
+        measured_responses = measured_responses + excluded.measured_responses,
+        fallback_switches = fallback_switches + excluded.fallback_switches,
+        input_tokens = input_tokens + excluded.input_tokens,
+        cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+        output_tokens = output_tokens + excluded.output_tokens,
+        reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens`)
+      .run(input.learnerId, day, input.provider, input.model, input.task, role,
+        answered ? 1 : 0, measured ? 1 : 0, fallback ? 1 : 0,
+        measuredUsage?.inputTokens ?? 0, measuredUsage?.cacheReadTokens ?? 0,
+        measuredUsage?.totalOutputTokens ?? 0, measuredUsage?.reasoningTokens ?? 0);
   }, input.db ?? getDb());
 }
 
@@ -90,6 +137,67 @@ export function readDailyModelUsage(
       unpricedRequests,
       priceStatus: incompleteLegacyTotal ? "price unknown" : priceEstimated ? "estimated" : "known",
       cacheHitRate: inputTokens > 0 ? cacheReadTokens / inputTokens : null,
+    };
+  });
+}
+
+export interface RoleModelUsageTotal {
+  role: string;
+  provider: string;
+  requests: number;
+  answers: number;
+  measuredResponses: number;
+  fallbackSwitches: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  // Full output, reasoning included.
+  outputTokens: number;
+  reasoningTokens: number;
+  // (input + full output) per measured answer; null when no answer reported counts.
+  averageTokens: number | null;
+}
+
+// One UTC month (YYYY-MM) of one learner, per operation and provider. Models
+// are summed into their provider, so a fallback model adds to its own provider.
+export function readMonthlyRoleModelUsage(
+  learnerId: string,
+  month: string,
+  options: { db?: DatabaseSync } = {},
+): RoleModelUsageTotal[] {
+  if (!learnerId) throw new TypeError("learnerId is required");
+  if (!MONTH_PATTERN.test(month)) throw new TypeError("month must be YYYY-MM");
+  const [year, monthNumber] = month.split("-").map(Number) as [number, number];
+  // Date.UTC takes a zero-based month, so monthNumber is the next month.
+  const nextMonth = new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10);
+  const rows = (options.db ?? getDb()).prepare(`SELECT role, provider,
+      SUM(requests) AS requests,
+      SUM(answers) AS answers,
+      SUM(measured_responses) AS measured_responses,
+      SUM(fallback_switches) AS fallback_switches,
+      SUM(input_tokens) AS input_tokens,
+      SUM(cache_read_tokens) AS cache_read_tokens,
+      SUM(output_tokens) AS output_tokens,
+      SUM(reasoning_tokens) AS reasoning_tokens
+    FROM model_usage_role_daily
+    WHERE learner_id = ? AND day >= ? AND day < ?
+    GROUP BY role, provider
+    ORDER BY SUM(requests) DESC, role, provider`).all(learnerId, `${month}-01`, nextMonth);
+  return rows.map((row) => {
+    const measuredResponses = Number(row.measured_responses);
+    const inputTokens = Number(row.input_tokens);
+    const outputTokens = Number(row.output_tokens);
+    return {
+      role: String(row.role),
+      provider: String(row.provider),
+      requests: Number(row.requests),
+      answers: Number(row.answers),
+      measuredResponses,
+      fallbackSwitches: Number(row.fallback_switches),
+      inputTokens,
+      cacheReadTokens: Number(row.cache_read_tokens),
+      outputTokens,
+      reasoningTokens: Number(row.reasoning_tokens),
+      averageTokens: measuredResponses > 0 ? (inputTokens + outputTokens) / measuredResponses : null,
     };
   });
 }

@@ -88,9 +88,33 @@ export interface AiUsageRow {
   unpricedRequests: number | null;
 }
 
+// One operation (the role of the call) on one provider, for the month.
+export interface AiUsageOperationRow {
+  role: string;
+  roleName: string;
+  provider: string;
+  providerName: string;
+  // Provider attempts, including refusals and fallback attempts.
+  requests: number;
+  // Attempts that returned an answer.
+  answers: number;
+  // Answers that reported token counts; the denominator of averageTokens.
+  measuredResponses: number;
+  // Attempts made by the fallback route.
+  fallbackSwitches: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  // Full output, reasoning included.
+  outputTokens: number;
+  reasoningTokens: number;
+  // (input + output) per measured answer; null when no answer reported counts.
+  averageTokens: number | null;
+}
+
 export interface AiUsageView {
   month: string;
   rows: AiUsageRow[];
+  operations?: AiUsageOperationRow[];
 }
 
 export interface AiStoredKeyInfo {

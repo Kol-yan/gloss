@@ -52,6 +52,7 @@ describe("openDatabase", () => {
         "learning_word_identity",
         "mistake_events",
         "model_usage_daily",
+        "model_usage_role_daily",
         "practice_task_requests",
         "practice_tasks",
         "practice_word_progress",
@@ -118,6 +119,7 @@ describe("openDatabase", () => {
       "0034_embedded_provider_keys.sql",
       "0035_word_move_undo.sql",
       "0036_grammar_points.sql",
+      "0037_model_usage_roles.sql",
     ]);
     const again = openDatabase(temp.path);
     expect(migrate(again)).toEqual([]);
@@ -155,6 +157,7 @@ describe("openDatabase", () => {
         "0034_embedded_provider_keys.sql",
         "0035_word_move_undo.sql",
         "0036_grammar_points.sql",
+        "0037_model_usage_roles.sql",
       ]);
       expect(migrate(db, source)).toEqual([]);
       expect(db.prepare("SELECT id, quota_profile FROM learners WHERE id = ?").get(learnerId))
@@ -236,6 +239,7 @@ describe("openDatabase", () => {
         "0034_embedded_provider_keys.sql",
         "0035_word_move_undo.sql",
         "0036_grammar_points.sql",
+        "0037_model_usage_roles.sql",
       ]);
       expect(db.prepare("SELECT * FROM guest_enrollments").get()).toEqual({
         id: "old-guest", ip_hash: "network-hash", created_at: "2026-11-04T12:00:00.000Z", source: "web",
@@ -309,6 +313,7 @@ describe("openDatabase", () => {
         "0034_embedded_provider_keys.sql",
         "0035_word_move_undo.sql",
         "0036_grammar_points.sql",
+        "0037_model_usage_roles.sql",
       ]);
       const preserved = db.prepare("SELECT * FROM evidence_events WHERE id = 'old'").get() as Record<string, unknown>;
       expect(preserved).toMatchObject({ ...before as object, document_id: null });
@@ -390,6 +395,7 @@ describe("openDatabase", () => {
         "0034_embedded_provider_keys.sql",
         "0035_word_move_undo.sql",
         "0036_grammar_points.sql",
+        "0037_model_usage_roles.sql",
       ]);
       const learnerColumnsAfter = db.prepare("PRAGMA table_info(learners)").all() as { name: string }[];
       expect(learnerColumnsAfter.slice(0, learnerColumnsBefore.length)).toEqual(learnerColumnsBefore);
@@ -523,6 +529,7 @@ describe("openDatabase", () => {
         "0034_embedded_provider_keys.sql",
         "0035_word_move_undo.sql",
         "0036_grammar_points.sql",
+        "0037_model_usage_roles.sql",
       ]);
 
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'run-old'").get() as Record<string, unknown>;
@@ -638,6 +645,7 @@ describe("openDatabase", () => {
         "0034_embedded_provider_keys.sql",
         "0035_word_move_undo.sql",
         "0036_grammar_points.sql",
+        "0037_model_usage_roles.sql",
       ]);
       const row = db.prepare("SELECT * FROM check_runs WHERE id = 'pre-routing-run'").get() as Record<string, unknown>;
       expect(row).toMatchObject({

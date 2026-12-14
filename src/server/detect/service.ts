@@ -24,12 +24,15 @@ import { chatWithRoute } from "../models/dispatch";
 import { settledTextCostMicros } from "../models/prices";
 import { DETECT_ROLE } from "../models/roles";
 import { staleBefore } from "../stale";
+import { sanitizeModelRequestModel, type ModelRequestClient, type ModelRequestTelemetry } from "../usage/request-telemetry";
 import { buildDetectMessages } from "./prompt";
 import { DETECT_JSON_SCHEMA, parseDetectOutput } from "./schema";
 
 export interface DetectDeps extends ServerDeps {
   config?: AppConfig;
   providerAccess?: ProviderAccess;
+  // The client that sent the request, from the X-Gloss-Client header.
+  client?: ModelRequestClient;
 }
 
 interface NormalizedSentence {
@@ -73,6 +76,7 @@ export async function detect(
     route.price,
   );
 
+  const telemetry: ModelRequestTelemetry = { client: deps.client ?? "unknown", sentences: sentences.length };
   const runId = crypto.randomUUID();
   const reservation = immediate((tx) => {
     // Serialize the run claim with reservation creation. A racing duplicate
@@ -91,7 +95,7 @@ export async function detect(
         units: 1,
         maxCostMicros,
       },
-      { db: tx, now, config },
+      { db: tx, now, config, telemetry },
     );
     if (reserved.replay) throw new ConflictError();
 
@@ -116,7 +120,7 @@ export async function detect(
       },
       route,
       config,
-      { reservation, db, now },
+      { reservation, db, now, telemetry },
     );
   } catch (error) {
     const latencyMs = error instanceof ModelHttpError || error instanceof ModelTimeoutError || error instanceof ModelOutputError
@@ -190,7 +194,7 @@ export async function detect(
 
   console.info("[gloss] detect served", JSON.stringify({
     provider: result.servingProvider ?? "unknown",
-    model: route.model,
+    model: sanitizeModelRequestModel(result.answeredBy.provider, result.answeredBy.model),
     latencyMs: result.latencyMs,
     settledCostMicros,
   }));
