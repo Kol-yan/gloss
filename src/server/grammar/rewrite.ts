@@ -1,5 +1,6 @@
 // The rewrite task: one per practice session, built from a grammar point and
 // the learner's own sentence, and checked by code.
+import { plainRuleLine } from "./pattern";
 import {
   GRAMMAR_ACTIVE_CORRECT,
   type GrammarRewriteAnswerResponse,
@@ -148,7 +149,7 @@ export function answerRewrite(
       fixed: task.expected,
       fixedStart: task.wrong_start,
       fixedEnd,
-      ruleLine: task.rule_line,
+      ruleLine: plainRuleLine(task.rule_line, task.wrong_phrase, task.right_phrase),
     };
   }, deps.db ?? getDb());
 }

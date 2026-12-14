@@ -127,7 +127,7 @@ describe("next up: four signals", () => {
 
 describe("next up: reason labels", () => {
   it("labels an understood-but-unused word 'not_used_yet'", () => {
-    const [pick] = ranked([candidate("kilo", { status: "ready" })]);
+    const [pick] = ranked([candidate("kilo", { status: "ready", band: "uncommon" })]);
     expect(pick).toMatchObject({ label: "not_used_yet", signal: "edge", reason: "You understand it. Time to use it." });
   });
 
@@ -197,5 +197,45 @@ describe("next up: own text helpers", () => {
     expect(stem("meetings")).toBe("meet");
     expect(stem("class")).toBe("class");
     expect(stem("plan")).toBe("plan");
+  });
+});
+
+describe("next up: a realistic learner sees different true reasons", () => {
+  const own = stemSet(
+    [
+      "The deadline slipped because of a bottleneck in testing.",
+      "I wrote a meticulous plan for the launch.",
+      "We reviewed the quarterly budget forecast together.",
+    ].flatMap(contentWords),
+  );
+  const mixed = () => [
+    candidate("meticulous", { status: "ready", band: "uncommon", correctAnswers: 1, answers: 1 }),
+    candidate("forecast", { status: "ready", band: "common", correctAnswers: 1, answers: 1 }, { profileWords: contentWords("A budget estimate.") }),
+    candidate("remain", { status: "ready", band: "core", correctAnswers: 1, answers: 1 }),
+    candidate("steady", { status: "ready", band: "uncommon", correctAnswers: 1, answers: 1 }),
+  ];
+
+  it("never shows the same label on every row when the facts differ", () => {
+    const picks = ranked(mixed(), own);
+    expect(picks).toHaveLength(3);
+    expect(new Set(picks.map((pick) => pick.label)).size).toBeGreaterThan(1);
+    expect(picks.map((pick) => pick.label)).toContain("your_writing");
+    expect(picks.map((pick) => pick.label)).toContain("common");
+  });
+
+  it("shows 'your_writing' on the word the person reached for, even when it ranks first", () => {
+    const picks = ranked(mixed(), own);
+    const meticulous = picks.find((pick) => pick.word.expressionId === "meticulous");
+    expect(meticulous?.label).toBe("your_writing");
+    if (picks[0]?.word.expressionId === "meticulous") expect(picks[0].label).toBe("your_writing");
+    expect(new Set(picks.map((pick) => pick.label)).size).toBeGreaterThan(1);
+  });
+
+  it("only claims a label whose own fact holds", () => {
+    for (const pick of ranked(mixed(), own)) {
+      if (pick.label === "your_writing") expect(["meticulous", "forecast"]).toContain(pick.word.expressionId);
+      if (pick.label === "common") expect(["core", "common"]).toContain(pick.word.band);
+      if (pick.label === "in_progress") expect(pick.word.expressionId).not.toBe("steady");
+    }
   });
 });

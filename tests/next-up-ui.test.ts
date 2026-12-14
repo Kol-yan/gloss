@@ -74,4 +74,18 @@ describe("Next up section", () => {
     const without = renderToStaticMarkup(createElement(ExpressionsScreen, { items }));
     expect(without).not.toContain('aria-label="Next up"');
   });
+
+  it("shows the transcription of an expression in Next up and in My words", () => {
+    const phrase: NextUpList = {
+      newLeft: 1,
+      words: [{ id: "p1", text: "bring in", ipa: "/br\u026a\u014b \u026an/", label: "common", reason: "Very common, so it pays to know it.", activeProgress: { acceptedUses: 0, requiredUses: 2 } }],
+    };
+    const html = renderToStaticMarkup(createElement(NextUp, { nextUp: phrase, totalWords: 1, listId: "x" }));
+    expect(html).toContain("US IPA: /br\u026a\u014b \u026an/");
+    expect(html).toContain("Pronounce bring in");
+    const row = item("p1", "bring in");
+    row.expression.ipa = "/br\u026a\u014b \u026an/";
+    const list = renderToStaticMarkup(createElement(ExpressionsScreen, { items: [row] }));
+    expect(list).toContain("US IPA: /br\u026a\u014b \u026an/");
+  });
 });

@@ -6,6 +6,8 @@ import type { GrammarRewriteAnswerResponse, GrammarRewriteTask } from "@/shared/
 import "./grammar-rewrite.css";
 
 export const GRAMMAR_EYEBROW = "Grammar · rewrite";
+export const GRAMMAR_RESULT_RIGHT = "Rewritten correctly";
+export const GRAMMAR_RESULT_WRONG = "Not yet";
 export const GRAMMAR_INSTRUCTION = "Rewrite the sentence so it is correct.";
 export const GRAMMAR_SOURCE_NOTE = "From your writing";
 export const GRAMMAR_SOURCE_HELP = "This is your own sentence. You accepted this kind of fix three times in 14 days.";
@@ -49,7 +51,7 @@ export function GrammarRewrite({
       <div className="practice-session-answer-screen">
         <div className="practice-session-answer-body">
           <p className="practice-session-eyebrow">{GRAMMAR_EYEBROW}</p>
-          <p className="practice-session-result-label" role="status">{result.correct ? "Correct" : "Review"}</p>
+          <p className="practice-session-result-label" role="status">{result.correct ? GRAMMAR_RESULT_RIGHT : GRAMMAR_RESULT_WRONG}</p>
           <p className="practice-session-hero"><MarkedWrong sentence={task.sentence} start={task.wrongStart} end={task.wrongEnd} /></p>
           <p className="grammar-rewrite-fixbox"><MarkedFixed sentence={result.fixed} start={result.fixedStart} end={result.fixedEnd} /></p>
           <p className="grammar-rewrite-rule">{result.ruleLine}</p>

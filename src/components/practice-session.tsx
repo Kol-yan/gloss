@@ -548,6 +548,54 @@ function initialState(fixture?: PracticeFixtureName): InitialState {
     };
   }
 
+  if (fixture === "end-unchecked") {
+    return {
+      screen: { name: "end" },
+      readiness: { sessionId: fixtureSessionId, ready: 2, total: 2, status: "ready", canStart: true },
+      sessionId: fixtureSessionId,
+      exercise: null,
+      answer: null,
+      summary: {
+        sessionId: fixtureSessionId,
+        summary: "0 words in 1 minute.",
+        correct: 0,
+        answered: 0,
+        unchecked: 2,
+        total: 2,
+        durationSeconds: 60,
+        durationMinutes: 1,
+        nextRoundAvailable: false,
+        words: [],
+      },
+      completed: 2,
+      selected: null,
+    };
+  }
+
+  if (fixture === "end-partly-unchecked") {
+    return {
+      screen: { name: "end" },
+      readiness: { sessionId: fixtureSessionId, ready: 2, total: 2, status: "ready", canStart: true },
+      sessionId: fixtureSessionId,
+      exercise: null,
+      answer: null,
+      summary: {
+        sessionId: fixtureSessionId,
+        summary: "0 words in 1 minute.",
+        correct: 1,
+        answered: 1,
+        unchecked: 1,
+        total: 2,
+        durationSeconds: 60,
+        durationMinutes: 1,
+        nextRoundAvailable: true,
+        words: practiceFixtureSummaryWords.slice(0, 1),
+      },
+      completed: 2,
+      selected: null,
+    };
+  }
+
   if (fixture === "end-mixed") {
     return {
       screen: { name: "end" },
@@ -1860,9 +1908,28 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
           </div>
         ) : null}
 
-        {screen.name === "end" && summary ? (
-          <div className={styles.endScreen} aria-label="Practice complete">
-            <p className={styles.endEyebrow}>Practice complete</p>
+        {screen.name === "end" && summary && summary.answered === 0 && (summary.unchecked ?? 0) > 0 ? (
+          // The model could not check anything: the round did not happen, so it
+          // is never called complete. One status line says what happened.
+          <div className={styles.endScreen} aria-label="Practice not checked">
+            <StatusLine
+              problem={{ kind: "not_checked" }}
+              onAction={() => void startSession(true)}
+            />
+            <p className={styles.endLine}>Your answers were not counted. These words come back next round.</p>
+            <footer className={styles.endActions}>
+              <Link className={styles.quietLink} href="/editor">Back to writing</Link>
+            </footer>
+          </div>
+        ) : null}
+
+        {screen.name === "end" && summary && !(summary.answered === 0 && (summary.unchecked ?? 0) > 0) ? (
+          <div className={styles.endScreen} aria-label={(summary.unchecked ?? 0) > 0 ? "Practice partly checked" : "Practice complete"}>
+            {(summary.unchecked ?? 0) > 0 ? (
+              <StatusLine problem={{ kind: "not_checked" }} onAction={() => void startSession(true)} />
+            ) : (
+              <p className={styles.endEyebrow}>Practice complete</p>
+            )}
             <h1 className={styles.endTitle}>
               {summary.answered === 0 && (summary.skipped ?? 0) > 0
                 ? "You skipped this round"

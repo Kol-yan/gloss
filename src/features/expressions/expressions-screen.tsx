@@ -297,7 +297,7 @@ export function ExpressionsScreen({
                     </div>
                   </div>
                   <div className="flex min-w-0 flex-col items-end gap-1">
-                    <VocabularyPronunciation text={expression.text} ipa={expression.ipa} />
+                    <VocabularyPronunciation text={expression.text} ipa={expression.ipa} allowPhrase />
                   </div>
                 </div>
 

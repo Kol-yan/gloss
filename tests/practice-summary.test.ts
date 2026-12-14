@@ -60,10 +60,14 @@ describe("practice summary", () => {
     expect(html).not.toContain("Not checked");
   });
 
-  it("keeps the round-end list as one block on a wide screen", () => {
+  it("lets the list reach the card edge and keeps the return text on one line", () => {
     const css = readFileSync(path.join(process.cwd(), "src/components/practice-summary.css"), "utf8");
     const block = css.match(/\.practice-summary \{[^}]*\}/)?.[0] ?? "";
-    expect(block).toMatch(/max-width:\s*3\d(\.\d+)?rem/);
+    expect(block).toMatch(/width:\s*100%/);
+    expect(block).not.toMatch(/max-width/);
+    const ret = (css.match(/^\.practice-summary-return \{[^}]*\}/gm) ?? []).join("");
+    expect(ret).toMatch(/white-space:\s*nowrap/);
+    expect(css).toMatch(/grid-template-columns:[^;]*max-content;/);
   });
 
   it("renders nothing without words", () => {

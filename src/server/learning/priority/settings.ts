@@ -37,6 +37,9 @@ export const MAX_CONSECUTIVE_SESSIONS = 3;
 // particular thresholds.
 export const BRAND_NEW_PER_DAY = 3;
 export const REDUCED_NEW_PER_DAY = 1;
+// A word the learner saves from their own text while a round is open joins that
+// round even when the day's new words are used up, up to this many per round.
+export const MAX_EXTRA_SAVED_WORDS_PER_ROUND = 1;
 export const REVIEW_BACKLOG = 6;
 export const WEAK_ACCURACY = 0.5;
 export const WEAK_MIN_ANSWERS = 4;
@@ -102,6 +105,8 @@ export const NEXT_UP_TEXT_LIMIT = 300;
 export const NEXT_UP_TEXT_CHARS = 500;
 // This many shared content words give the full fit signal.
 export const NEXT_UP_FIT_WORDS = 3;
+// "In progress" is claimed only from this progress signal, after an own use.
+export const NEXT_UP_PROGRESS_LEAD = 0.25;
 
 // Rung numbers are part of the learner-facing progression contract.
 export const RUNG_MIN = 1;
