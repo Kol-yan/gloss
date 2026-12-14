@@ -1,0 +1,548 @@
+// Shared check core for the browser extension and the Mac app's webview.
+//
+// Decides which sentences go to the cloud proofreader and when, keeps every
+// sentence's answer in a sentence-local cache, merges local and model fixes,
+// bundles model rewrites per sentence, builds the rows a checks panel lists and
+// computes Fix all. The surfaces only capture text, draw rows and send requests.
+// Ranges are UTF-16 indices into the text the editor holds (normalizeText output).
+// No React and no DOM in here.
+//
+// Runtime imports are relative on purpose: the desktop Vite build has no "@/"
+// alias. Type-only imports are erased and may use it.
+import type { Suggestion } from "../contracts";
+import { canApply, splitSentences, type Sentence } from "./text";
+import { effectiveEditKey, sortSuggestions } from "./editor-reducer";
+import { correctedText, diffSentenceWords, sameWordsIgnoringPunctuation, whitespaceActionLabel, type WordPart } from "../suggestions/sentence-groups";
+import type { SentenceRange } from "./types";
+import { suggestionKind, type SuggestionKind } from "../suggestions/kinds";
+
+/** The host waits this long after the last edit before it calls take(). */
+export const CHECK_MODEL_PAUSE_MS = 800;
+
+// Same limits as MAX_DETECT_SENTENCES and MAX_DETECT_TOTAL_TEXT_LENGTH in
+// src/shared/contracts.ts. Kept here because contracts imports through "@/";
+// tests/shared-check-pipeline.test.ts pins both pairs together.
+export const CHECK_BATCH_MAX_SENTENCES = 8;
+export const CHECK_BATCH_MAX_TEXT_LENGTH = 6000;
+
+// A model change that swaps at most this many words per side, in place, is a
+// word correction and keeps its own row. Longer swaps read as a rewrite.
+const WORD_REPLACEMENT_MAX_WORDS = 3;
+
+// A sentence without a letter or a digit ("...", "-") is never sent.
+const HAS_WORD = /[\p{L}\p{N}]/u;
+const WORD = /[\p{L}\p{M}\p{N}]+(?:['’‐‑-][\p{L}\p{M}\p{N}]+)*/gu;
+/** One request to the proofreader. `text` is `sentences` joined by single spaces. */
+export type CheckBatch = { text: string; sentences: string[] };
+
+/** A model fix in document coordinates. `remoteId` is the id the model gave it. */
+export type CheckResult = { suggestion: Suggestion; remoteId: string; textHash?: string };
+
+
+export type CheckRowTab = "checks" | "ai" | "learning";
+
+/**
+ * A suggestion as a row shows it. A sentence row carries its bundle fields too,
+ * so an action consumer can apply it from the suggestion alone: its original is
+ * the whole sentence, its replacement the corrected sentence, and its start and
+ * end cover the sentence. Word rows are the plain suggestion.
+ */
+export type CheckSuggestion = Suggestion & {
+  sentenceGroup?: boolean;
+  memberIds?: string[];
+  sentenceStart?: number;
+  sentenceEnd?: number;
+  sentenceCorrected?: string;
+  sentenceParts?: WordPart[];
+  contextBefore?: string;
+  contextAfter?: string;
+};
+
+export type CheckRow = {
+  id: string;
+  tab: CheckRowTab;
+  // True only for a sentence row that bundles model rewrites.
+  group: boolean;
+  suggestion: CheckSuggestion;
+  // The suggestions this row stands for: one id for a word row, the rewrites for a sentence row.
+  memberIds: string[];
+  sentenceStart: number;
+  sentenceEnd: number;
+  // The sentence with this row applied, and the parts to draw it with.
+  sentenceCorrected: string;
+  sentenceParts: WordPart[];
+};
+
+// A model fix relative to the start of its sentence.
+type CachedFix = { remoteId: string; suggestion: Suggestion };
+type SentenceAnswer = { fixes: CachedFix[]; textHash?: string };
+
+const TAB_BY_KIND: Record<SuggestionKind, CheckRowTab> = {
+  correction: "checks",
+  ai: "ai",
+  learning: "learning",
+};
+
+/**
+ * Tracks which sentences were sent, which answers arrived and which failed.
+ * A sentence is identified by its exact text: an unchanged sentence is never
+ * sent again, and two copies of one sentence share one answer.
+ */
+export class SentenceCheckSession {
+  private readonly answers = new Map<string, SentenceAnswer>();
+  private readonly inFlight = new Set<string>();
+  private readonly failed = new Set<string>();
+  // Batches handed out and not settled yet. Matched by identity: a copy is stale.
+  private readonly outstanding = new Map<CheckBatch, string[]>();
+
+  /** Reserves the next batch of unchecked sentences, or returns null when none is left. */
+  take(text: string): CheckBatch | null {
+    const picked: string[] = [];
+    const seen = new Set<string>();
+    let length = 0;
+    for (const { text: sentence } of splitSentences(text)) {
+      if (!isCheckable(sentence) || seen.has(sentence) || this.busyOrSettled(sentence)) continue;
+      if (picked.length >= CHECK_BATCH_MAX_SENTENCES) break;
+      const next = length + (picked.length > 0 ? 1 : 0) + sentence.length;
+      if (next > CHECK_BATCH_MAX_TEXT_LENGTH) continue;
+      seen.add(sentence);
+      picked.push(sentence);
+      length = next;
+    }
+    if (picked.length === 0) return null;
+    const batch: CheckBatch = { text: picked.join(" "), sentences: picked };
+    this.outstanding.set(batch, picked);
+    for (const sentence of picked) this.inFlight.add(sentence);
+    return batch;
+  }
+
+  /**
+   * Stores the answer for a batch. Suggestions must be ranges into `batch.text`;
+   * each one is kept only when it is valid and lies inside one sentence, and is
+   * rebased to that sentence. Returns false when the batch is stale.
+   */
+  complete(batch: CheckBatch, suggestions: readonly Suggestion[], textHash?: string): boolean {
+    const keys = this.outstanding.get(batch);
+    if (!keys) return false;
+    const joined = keys.join(" ");
+    const offsets = sentenceOffsets(keys);
+    const fixes: CachedFix[][] = keys.map(() => []);
+    for (const suggestion of suggestions) {
+      // Learning items come only from the separate Learning call.
+      if (suggestion.origin === "learning" || suggestion.original === suggestion.replacement) continue;
+      if (!isValidSuggestion(joined, suggestion)) continue;
+      const index = offsets.findIndex(
+        (offset, i) => suggestion.start >= offset && suggestion.end <= offset + keys[i].length,
+      );
+      if (index === -1) continue;
+      const offset = offsets[index];
+      fixes[index].push({
+        remoteId: suggestion.id,
+        suggestion: { ...suggestion, source: "ai", start: suggestion.start - offset, end: suggestion.end - offset },
+      });
+    }
+    keys.forEach((key, index) => {
+      // A sentence with no fix is still an answer: it is not sent again.
+      this.answers.set(key, { fixes: fixes[index], textHash });
+      this.inFlight.delete(key);
+      this.failed.delete(key);
+    });
+    this.outstanding.delete(batch);
+    return true;
+  }
+
+  /** The request was never sent, or the provider asked to pause: the sentences are unanswered again. */
+  defer(batch: CheckBatch): void {
+    this.release(batch, false);
+  }
+
+  /** The request failed: these sentences are not retried until reset() or until their text changes. */
+  fail(batch: CheckBatch): void {
+    this.release(batch, true);
+  }
+
+  /** A deliberate retry only releases failed answers. Successful and
+   * in-flight sentences are still shared by the whole session. */
+  retryFailed(text: string): void {
+    for (const sentence of splitSentences(text)) this.failed.delete(sentence.text);
+  }
+
+  /** Drops every answer and every outstanding batch, e.g. after an identity, configuration or security change. */
+  reset(): void {
+    this.answers.clear();
+    this.inFlight.clear();
+    this.failed.clear();
+    this.outstanding.clear();
+  }
+
+  /** Model fixes for the sentences of `text` that have an answer, in document coordinates. */
+  results(text: string): CheckResult[] {
+    const results: CheckResult[] = [];
+    const occurrences = new Map<string, number>();
+    for (const { text: sentence, start } of splitSentences(text)) {
+      if (!isCheckable(sentence)) continue;
+      const occurrence = occurrences.get(sentence) ?? 0;
+      occurrences.set(sentence, occurrence + 1);
+      const answer = this.answers.get(sentence);
+      if (!answer) continue;
+      for (const fix of answer.fixes) {
+        const suggestion: Suggestion = {
+          ...fix.suggestion,
+          id: occurrenceId(sentence, occurrence, fix.remoteId),
+          start: start + fix.suggestion.start,
+          end: start + fix.suggestion.end,
+        };
+        if (!isValidSuggestion(text, suggestion)) continue;
+        results.push({ suggestion, remoteId: fix.remoteId, textHash: answer.textHash });
+      }
+    }
+    return results;
+  }
+
+  /** Sentence ranges of `text` that still wait for an answer: not sent yet, or in flight. */
+  pending(text: string): SentenceRange[] {
+    return splitSentences(text)
+      .filter(({ text: sentence }) => isCheckable(sentence) && !this.answers.has(sentence) && !this.failed.has(sentence))
+      .map(({ start, end }) => ({ start, end }));
+  }
+
+  private busyOrSettled(sentence: string): boolean {
+    return this.answers.has(sentence) || this.inFlight.has(sentence) || this.failed.has(sentence);
+  }
+
+  private release(batch: CheckBatch, failed: boolean): void {
+    const keys = this.outstanding.get(batch);
+    if (!keys) return;
+    for (const key of keys) {
+      this.inFlight.delete(key);
+      if (failed) this.failed.add(key);
+    }
+    this.outstanding.delete(batch);
+  }
+}
+
+/**
+ * Merges the device's checks with the model's fixes into one list.
+ * - A local fix that is the same edit as a model fix is kept (it stays a local,
+ *   bulk-safe fix) and the model copy is dropped.
+ * - A local fix whose span disagrees with a model fix is dropped: the model wins.
+ * - Unrelated local fixes, spacing and Learning items pass through unchanged.
+ */
+export function mergeCheckSuggestions(
+  text: string,
+  locals: readonly Suggestion[],
+  model: readonly Suggestion[],
+): Suggestion[] {
+  const learning = uniqueById([...locals, ...model].filter((s) => s.origin === "learning" && isValidSuggestion(text, s)));
+  const localFixes = firstByEdit(fixesOnly(text, locals));
+  const modelFixes = firstByEdit(fixesOnly(text, model));
+  const keptModel = new Set(modelFixes);
+  const keptLocal: Suggestion[] = [];
+  for (const local of localFixes) {
+    if (modelFixes.some((fix) => !sameEdit(local, fix) && spansConflict(local, fix))) continue;
+    keptLocal.push(local);
+    for (const fix of modelFixes) {
+      if (sameEdit(local, fix)) keptModel.delete(fix);
+    }
+  }
+  return sortSuggestions([...keptLocal, ...keptModel, ...learning]);
+}
+
+/**
+ * The fixes "Fix all" applies: local, plain (no meaning change, not an expression),
+ * valid for the text, left to right without overlap. AI fixes and Learning items
+ * are never applied in bulk.
+ */
+export function fixAllCandidates(text: string, suggestions: readonly Suggestion[]): Suggestion[] {
+  const eligible = suggestions.filter(
+    (s) =>
+      s.source === "local"
+      && s.origin !== "learning"
+      && s.category !== "expression"
+      && !s.meaningChange
+      && s.original !== s.replacement
+      && isValidSuggestion(text, s),
+  );
+  const plan: Suggestion[] = [];
+  for (const suggestion of sortSuggestions(eligible)) {
+    const last = plan[plan.length - 1];
+    if (last && (suggestion.start < last.end || suggestion.start === last.start)) continue;
+    plan.push(suggestion);
+  }
+  return plan;
+}
+
+/**
+ * The rows a checks panel lists, in text order. Local fixes and model word
+ * corrections are word rows, one per fix, even when several sit in one sentence.
+ * A model rewrite (reordered words, two or more words added or removed, or a
+ * longer swap) is bundled with the other rewrites of its sentence into one
+ * sentence row. Spacing, punctuation and a single added or removed word stay word rows.
+ */
+export function buildCheckRows(text: string, suggestions: readonly Suggestion[]): CheckRow[] {
+  const valid = suggestions.filter((s) => isValidSuggestion(text, s));
+  const bundles = pickNonOverlapping(valid.filter(isRewriteFix).sort(byPosition));
+  const sentences = splitSentences(text);
+  const grouped = new Set<Suggestion>();
+  const rows: CheckRow[] = [];
+
+  for (const sentence of sentences) {
+    const members = bundles.filter((s) => s.start >= sentence.start && s.end <= sentence.end);
+    if (members.length === 0) continue;
+    for (const member of members) grouped.add(member);
+    rows.push(sentenceRow(sentence, members));
+  }
+  for (const suggestion of valid) {
+    if (!grouped.has(suggestion)) rows.push(wordRow(text, sentences, suggestion));
+  }
+  return rows.sort((a, b) => byPosition(a.suggestion, b.suggestion));
+}
+
+function isCheckable(sentence: string): boolean {
+  return HAS_WORD.test(sentence) && sentence.length <= CHECK_BATCH_MAX_TEXT_LENGTH;
+}
+
+function sentenceOffsets(sentences: readonly string[]): number[] {
+  const offsets: number[] = [];
+  let at = 0;
+  for (const sentence of sentences) {
+    offsets.push(at);
+    at += sentence.length + 1;
+  }
+  return offsets;
+}
+
+function isCodeUnitBoundary(text: string, index: number): boolean {
+  if (index <= 0 || index >= text.length) return true;
+  const before = text.charCodeAt(index - 1);
+  const after = text.charCodeAt(index);
+  return !(before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff);
+}
+
+// The original must be exactly the text at the range, and the range must not
+// split a surrogate pair.
+function isValidSuggestion(text: string, s: Suggestion): boolean {
+  return Number.isInteger(s.start)
+    && Number.isInteger(s.end)
+    && s.start >= 0
+    && s.start <= s.end
+    && canApply(text, s)
+    && isCodeUnitBoundary(text, s.start)
+    && isCodeUnitBoundary(text, s.end);
+}
+
+function sameEdit(a: Suggestion, b: Suggestion): boolean {
+  return effectiveEditKey(a) === effectiveEditKey(b);
+}
+
+// Two spans conflict when applying both would touch the same characters. An
+// insertion (empty span) conflicts with a span that contains its position, or
+// with another insertion at the same position.
+function spansConflict(a: Pick<Suggestion, "start" | "end">, b: Pick<Suggestion, "start" | "end">): boolean {
+  const aInsertion = a.start === a.end;
+  const bInsertion = b.start === b.end;
+  if (aInsertion && bInsertion) return a.start === b.start;
+  if (aInsertion) return a.start >= b.start && a.start < b.end;
+  if (bInsertion) return b.start >= a.start && b.start < a.end;
+  return a.start < b.end && b.start < a.end;
+}
+
+function fixesOnly(text: string, list: readonly Suggestion[]): Suggestion[] {
+  return list.filter(
+    (s) => s.origin !== "learning" && s.original !== s.replacement && isValidSuggestion(text, s),
+  );
+}
+
+function firstByEdit(list: readonly Suggestion[]): Suggestion[] {
+  const seen = new Set<string>();
+  const unique: Suggestion[] = [];
+  for (const s of list) {
+    const key = effectiveEditKey(s);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(s);
+  }
+  return unique;
+}
+
+function uniqueById(list: readonly Suggestion[]): Suggestion[] {
+  const seen = new Set<string>();
+  return list.filter((s) => {
+    if (seen.has(s.id)) return false;
+    seen.add(s.id);
+    return true;
+  });
+}
+
+// Greedy, in the order given: keeps a candidate only when it touches nothing kept before it.
+function pickNonOverlapping(candidates: readonly Suggestion[]): Suggestion[] {
+  const picked: Suggestion[] = [];
+  for (const s of candidates) {
+    if (!picked.some((other) => spansConflict(other, s))) picked.push(s);
+  }
+  return picked;
+}
+
+function byPosition(a: Suggestion, b: Suggestion): number {
+  return a.start - b.start || a.end - b.end || a.id.localeCompare(b.id);
+}
+
+function tabFor(s: Suggestion): CheckRowTab {
+  return TAB_BY_KIND[suggestionKind(s)];
+}
+
+function wordTokens(text: string): string[] {
+  return text.match(WORD) ?? [];
+}
+
+function sameTokens(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((token, index) => token === b[index]);
+}
+
+// Number of tokens of `a` that `b` contains as well, counting repeats.
+function sharedWordCount(a: readonly string[], b: readonly string[]): number {
+  const counts = new Map<string, number>();
+  for (const token of b) counts.set(token, (counts.get(token) ?? 0) + 1);
+  let shared = 0;
+  for (const token of a) {
+    const left = counts.get(token) ?? 0;
+    if (left > 0) {
+      counts.set(token, left - 1);
+      shared += 1;
+    }
+  }
+  return shared;
+}
+
+function longestCommonSubsequence(a: readonly string[], b: readonly string[]): number {
+  let previous = new Array<number>(b.length + 1).fill(0);
+  for (const token of a) {
+    const current = new Array<number>(b.length + 1).fill(0);
+    for (let j = 1; j <= b.length; j += 1) {
+      current[j] = token === b[j - 1] ? previous[j - 1] + 1 : Math.max(previous[j], current[j - 1]);
+    }
+    previous = current;
+  }
+  return previous[b.length];
+}
+
+// A change is a rewrite when shared words move (reordering), when two or more
+// distinct words are added or removed (phrasal expansion), or when a longer
+// multiword span is swapped. Spacing and punctuation alone, one added or removed
+// word (an article, a preposition, a verb) and a short in-place word swap stay
+// word-level.
+function isRewriteChange(original: string, replacement: string): boolean {
+  const before = wordTokens(original);
+  const after = wordTokens(replacement);
+  if (sameTokens(before, after)) return false;
+  const shared = sharedWordCount(before, after);
+  if (longestCommonSubsequence(before, after) < shared) return true;
+  const changed = before.length + after.length - 2 * shared;
+  if (changed <= 1) return false;
+  return !(before.length === after.length && before.length <= WORD_REPLACEMENT_MAX_WORDS);
+}
+
+function isModelFix(s: Suggestion): boolean {
+  return s.source === "ai" && s.origin !== "learning";
+}
+
+function isRewriteFix(s: Suggestion): boolean {
+  return isModelFix(s) && isRewriteChange(s.original, s.replacement);
+}
+
+function sentenceRow(sentence: Sentence, members: readonly Suggestion[]): CheckRow {
+  const corrected = correctedText(sentence.text, sentence.start, [...members]);
+  const parts = diffSentenceWords(sentence.text, corrected);
+  const first = members[0];
+  const memberIds = members.map((member) => member.id);
+  const id = `sentence-${sentence.start}-${sentence.end}`;
+  const suggestion: CheckSuggestion = {
+    id,
+    source: "ai",
+    category: members.every((member) => member.category === "error") ? "error" : first.category,
+    start: sentence.start,
+    end: sentence.end,
+    original: sentence.text,
+    replacement: corrected,
+    reason: first.reason,
+    meaningChange: members.some((member) => member.meaningChange),
+    meaning: null,
+    sentenceGroup: true,
+    memberIds,
+    sentenceStart: sentence.start,
+    sentenceEnd: sentence.end,
+    sentenceCorrected: corrected,
+    sentenceParts: parts,
+  };
+  return {
+    id,
+    tab: tabFor(suggestion),
+    group: true,
+    suggestion,
+    memberIds,
+    sentenceStart: sentence.start,
+    sentenceEnd: sentence.end,
+    sentenceCorrected: corrected,
+    sentenceParts: parts,
+  };
+}
+
+function wordRow(text: string, sentences: readonly Sentence[], s: Suggestion): CheckRow {
+  const sentence = sentences.find((c) => c.start <= s.start && s.end <= c.end);
+  const sentenceStart = sentence ? sentence.start : s.start;
+  const sentenceEnd = sentence ? sentence.end : s.end;
+  const before = text.slice(sentenceStart, s.start);
+  const after = text.slice(s.end, sentenceEnd);
+  const parts: WordPart[] = [
+    { kind: "same", text: before },
+    { kind: "removed", text: s.original },
+    { kind: "inserted", text: s.replacement },
+    { kind: "same", text: after },
+  ];
+  return {
+    id: s.id,
+    tab: tabFor(s),
+    group: false,
+    suggestion: checkRowContext(text, s, sentences),
+    memberIds: [s.id],
+    sentenceStart,
+    sentenceEnd,
+    sentenceCorrected: before + s.replacement + after,
+    sentenceParts: parts.filter((part) => part.text !== ""),
+  };
+}
+
+/** A short wording, punctuation or spacing edit reads in context. Its
+ * actionable span is still the original fragment, including trailing spaces. */
+export function checkRowContext(
+  text: string,
+  suggestion: CheckSuggestion,
+  sentences: readonly Sentence[] = splitSentences(text),
+): CheckSuggestion {
+  if (suggestion.sentenceGroup || suggestion.origin === "learning" || !canApply(text, suggestion)) return suggestion;
+  const { start, end, original, replacement } = suggestion;
+  const spacing = whitespaceActionLabel(original, replacement);
+  const punctuation = original !== replacement && sameWordsIgnoringPunctuation(original, replacement);
+  if (!spacing && !punctuation && suggestionKind(suggestion) !== "ai") return suggestion;
+  let sentence = sentences.find((part) => part.start <= start && end <= part.end);
+  if (!sentence && spacing) {
+    sentence = [...sentences].reverse().find((part) => part.end <= start && !text.slice(part.end, start).trim());
+  }
+  if (!sentence) return suggestion;
+  return { ...suggestion, contextBefore: text.slice(sentence.start, start), contextAfter: text.slice(end, sentence.end) };
+}
+
+function fnv1a(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+// Same sentence, same occurrence and same model id give the same id, so a
+// re-check of an unchanged document keeps the ids of its rows.
+function occurrenceId(sentence: string, occurrence: number, remoteId: string): string {
+  return `ai-${fnv1a(sentence)}-${sentence.length.toString(36)}-${occurrence}-${remoteId}`;
+}

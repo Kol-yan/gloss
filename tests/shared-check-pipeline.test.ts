@@ -1,0 +1,470 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Suggestion } from "@/shared/contracts";
+import {
+  buildCheckRows,
+  CHECK_BATCH_MAX_SENTENCES,
+  CHECK_BATCH_MAX_TEXT_LENGTH,
+  CHECK_MODEL_PAUSE_MS,
+  fixAllCandidates,
+  mergeCheckSuggestions,
+  SentenceCheckSession,
+  type CheckBatch,
+} from "@/shared/writing/check-pipeline";
+import { createDoc, editorReducer } from "@/shared/writing/editor-reducer";
+import { MAX_DETECT_SENTENCES, MAX_DETECT_TOTAL_TEXT_LENGTH } from "@/shared/contracts";
+import { whitespaceActionLabel } from "@/shared/suggestions/sentence-groups";
+import fixture from "./fixtures/sentence-proofread-response.json";
+
+type FixtureHunk = {
+  original: string;
+  replacement: string;
+  start: number;
+  end: number;
+  reason: string;
+  category: string;
+  meaningChange: boolean;
+};
+type FixtureData = {
+  text: string;
+  sentences: { sentence: string; start: number; end: number; local: FixtureHunk[]; model: FixtureHunk[] }[];
+};
+const sample = fixture as FixtureData;
+
+function fix(
+  id: string,
+  source: Suggestion["source"],
+  start: number,
+  original: string,
+  replacement: string,
+  extra: Partial<Suggestion> = {},
+): Suggestion {
+  return {
+    id,
+    source,
+    category: "error",
+    start,
+    end: start + original.length,
+    original,
+    replacement,
+    reason: "test",
+    meaningChange: false,
+    meaning: null,
+    ...extra,
+  };
+}
+
+function fromHunk(hunk: FixtureHunk, id: string, source: Suggestion["source"]): Suggestion {
+  return {
+    id,
+    source,
+    category: hunk.category as Suggestion["category"],
+    start: hunk.start,
+    end: hunk.end,
+    original: hunk.original,
+    replacement: hunk.replacement,
+    reason: hunk.reason,
+    meaningChange: hunk.meaningChange,
+    meaning: null,
+  };
+}
+
+function fixtureLocal(): Suggestion[] {
+  return sample.sentences.flatMap((s, i) => s.local.map((hunk, k) => fromHunk(hunk, `local-${i}-${k}`, "local")));
+}
+
+function fixtureModel(): Suggestion[] {
+  return sample.sentences.flatMap((s, i) => s.model.map((hunk, k) => fromHunk(hunk, `model-${i}-${k}`, "ai")));
+}
+
+function take(session: SentenceCheckSession, text: string): CheckBatch {
+  const batch = session.take(text);
+  if (!batch) throw new Error("expected a batch");
+  return batch;
+}
+
+describe("sentence check session", () => {
+  it("uses an 800 ms pause before the host asks for a batch", () => {
+    expect(CHECK_MODEL_PAUSE_MS).toBe(800);
+  });
+
+  it("keeps its batch limits equal to the contract limits", () => {
+    expect(CHECK_BATCH_MAX_SENTENCES).toBe(MAX_DETECT_SENTENCES);
+    expect(CHECK_BATCH_MAX_TEXT_LENGTH).toBe(MAX_DETECT_TOTAL_TEXT_LENGTH);
+  });
+
+  it("checks and rebases the owner sample in a webview without Intl.Segmenter", () => {
+    const olderIntl = Object.create(Intl);
+    Object.defineProperty(olderIntl, "Segmenter", { value: undefined });
+    vi.stubGlobal("Intl", olderIntl);
+    try {
+      const session = new SentenceCheckSession();
+      const text = sample.text + "    ";
+      const batch = take(session, text);
+      expect(batch.sentences).toEqual(sample.sentences.map((sentence) => sentence.sentence));
+      expect(session.complete(batch, fixtureModel())).toBe(true);
+      expect(session.results(text).map(({ suggestion }) => suggestion.replacement)).toContain("went");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("sends each sentence once and never sends an unchanged sentence again", () => {
+    const session = new SentenceCheckSession();
+    const batch = take(session, sample.text);
+    expect(batch.sentences).toEqual(sample.sentences.map((s) => s.sentence));
+    expect(batch.text).toBe(sample.text);
+    expect(session.complete(batch, fixtureModel(), "hash-1")).toBe(true);
+    expect(session.take(sample.text)).toBeNull();
+
+    const edited = sample.text.replace("yesterday", "today");
+    const next = take(session, edited);
+    expect(next.sentences).toEqual(["She go to work today and buyed a apple."]);
+  });
+
+  it("retries failed sentences without requesting a successful answer again", () => {
+    const session = new SentenceCheckSession();
+    const clean = "The first sentence is fine.";
+    const text = `${clean} The second needs review.`;
+    session.complete(take(session, clean), []);
+    session.fail(take(session, text));
+    expect(session.take(text)).toBeNull();
+    session.retryFailed(text);
+    expect(take(session, text).sentences).toEqual(["The second needs review."]);
+  });
+
+  it("keeps trailing spaces out of sentences, requests and pending ranges", () => {
+    const text = "She go to work yesterday.   I want to explain you the situation.  ";
+    const session = new SentenceCheckSession();
+    const batch = take(session, text);
+    expect(batch.sentences).toEqual(["She go to work yesterday.", "I want to explain you the situation."]);
+    expect(batch.text).toBe("She go to work yesterday. I want to explain you the situation.");
+    expect(session.pending(text).map((range) => text.slice(range.start, range.end))).toEqual(batch.sentences);
+  });
+
+  it("packs at most eight sentences and 6000 UTF-16 units into one request", () => {
+    const many = Array.from({ length: 10 }, (_, i) => `Sentence ${i + 1} is here.`).join(" ");
+    const session = new SentenceCheckSession();
+    const first = take(session, many);
+    expect(first.sentences).toHaveLength(8);
+    expect(session.complete(first, [], "h")).toBe(true);
+    expect(take(session, many).sentences).toEqual(["Sentence 9 is here.", "Sentence 10 is here."]);
+
+    // Capital letters after each period: a lowercase start would join the three into one sentence.
+    const long = [`${"A".repeat(2500)}.`, `${"B".repeat(2500)}.`, `${"C".repeat(2500)}.`].join(" ");
+    const longSession = new SentenceCheckSession();
+    const longFirst = take(longSession, long);
+    expect(longFirst.text.length).toBeLessThanOrEqual(6000);
+    expect(longFirst.sentences).toHaveLength(2);
+    expect(longSession.complete(longFirst, [], "h")).toBe(true);
+    expect(take(longSession, long).sentences).toHaveLength(1);
+  });
+
+  it("releases a deferred batch, and settles a failed one until reset", () => {
+    const session = new SentenceCheckSession();
+    const deferred = take(session, sample.text);
+    session.defer(deferred);
+    expect(session.pending(sample.text)).toHaveLength(3);
+    const again = take(session, sample.text);
+    expect(again.sentences).toEqual(deferred.sentences);
+
+    session.fail(again);
+    expect(session.take(sample.text)).toBeNull();
+    expect(session.pending(sample.text)).toHaveLength(0);
+
+    session.reset();
+    expect(take(session, sample.text).sentences).toHaveLength(3);
+  });
+
+  it("ignores the answer of a batch that was reset or copied", () => {
+    const session = new SentenceCheckSession();
+    const batch = take(session, sample.text);
+    session.reset();
+    expect(session.complete(batch, fixtureModel(), "h")).toBe(false);
+    expect(session.results(sample.text)).toEqual([]);
+
+    const fresh = take(session, sample.text);
+    expect(session.complete({ ...fresh }, [], "h")).toBe(false);
+    expect(session.complete(fresh, [], "h")).toBe(true);
+  });
+
+  it("drops invalid, cross-sentence, no-op and Learning answers", () => {
+    const session = new SentenceCheckSession();
+    const batch = take(session, sample.text);
+    const valid = fixtureModel()[0];
+    const answers = [
+      fix("wrong-text", "ai", 4, "gone", "went"),
+      fix("crosses", "ai", 40, sample.text.slice(40, 50), "changed"),
+      fix("no-op", "ai", 0, "She", "She"),
+      fix("learning", "ai", 4, "go", "went", { origin: "learning" }),
+      valid,
+    ];
+    session.complete(batch, answers, "h");
+    expect(session.results(sample.text).map((r) => r.remoteId)).toEqual([valid.id]);
+  });
+
+  it("marks sentences without fixes as checked", () => {
+    const session = new SentenceCheckSession();
+    session.complete(take(session, sample.text), [], "h");
+    expect(session.take(sample.text)).toBeNull();
+    expect(session.results(sample.text)).toEqual([]);
+    expect(session.pending(sample.text)).toEqual([]);
+  });
+
+  it("answers duplicated sentences once, with a distinct id for each occurrence", () => {
+    const text = "Their is here. Their is here.";
+    const session = new SentenceCheckSession();
+    const batch = take(session, text);
+    expect(batch.sentences).toEqual(["Their is here."]);
+    session.complete(batch, [fix("m", "ai", 0, "Their is", "There are")], "h");
+    const results = session.results(text);
+    expect(results.map((r) => [r.suggestion.start, r.suggestion.end, r.remoteId])).toEqual([
+      [0, 8, "m"],
+      [15, 23, "m"],
+    ]);
+    expect(results[0].suggestion.id).not.toBe(results[1].suggestion.id);
+    expect(results.every((r) => r.textHash === "h")).toBe(true);
+  });
+
+  it("keeps the text hash of a batch with its results", () => {
+    const session = new SentenceCheckSession();
+    const batch = take(session, sample.text);
+    session.complete(batch, fixtureModel(), "hash-42");
+    expect(session.results(sample.text)).toHaveLength(5);
+    expect(session.results(sample.text).every((r) => r.textHash === "hash-42")).toBe(true);
+  });
+
+  it("does not return results for a sentence whose text has changed", () => {
+    const session = new SentenceCheckSession();
+    session.complete(take(session, sample.text), fixtureModel(), "h");
+    const edited = sample.text.replace("yesterday", "today");
+    const kept = session.results(edited).map((r) => r.suggestion.original);
+    expect(kept).not.toContain("go");
+    expect(kept).toEqual(["you the situation", "Their is", "of"]);
+  });
+
+  it("runs the sample through take, complete and results with the fixture answers", () => {
+    const session = new SentenceCheckSession();
+    session.complete(take(session, sample.text), fixtureModel(), "h");
+    const results = session.results(sample.text);
+    expect(results).toHaveLength(5);
+    for (const result of results) {
+      expect(sample.text.slice(result.suggestion.start, result.suggestion.end)).toBe(result.suggestion.original);
+    }
+  });
+});
+
+describe("merge of local and model fixes", () => {
+  it("keeps a local fix that is the same edit as a model fix and drops the model copy", () => {
+    const text = "She go to work.";
+    const local = fix("local-go", "local", 4, "go", "goes");
+    const model = fix("ai-go", "ai", 4, "go", "goes");
+    const merged = mergeCheckSuggestions(text, [local], [model]);
+    expect(merged.map((s) => s.id)).toEqual(["local-go"]);
+    expect(merged[0].source).toBe("local");
+  });
+
+  it("drops a local fix that disagrees with a model fix on the same words", () => {
+    const text = "She go to work yesterday.";
+    const merged = mergeCheckSuggestions(
+      text,
+      [fix("local-go", "local", 4, "go", "goes")],
+      [fix("ai-went", "ai", 4, "go", "went")],
+    );
+    expect(merged.map((s) => s.replacement)).toEqual(["went"]);
+  });
+
+  it("drops a local insertion inside a model replacement and keeps one outside it", () => {
+    const text = "She buyed a apple.";
+    const model = fix("ai-buy", "ai", 4, "buyed a", "bought an");
+    const insideLocal = fix("local-comma-inside", "local", 8, "", ",");
+    const outsideLocal = fix("local-comma-end", "local", text.length, "", "!");
+    const merged = mergeCheckSuggestions(text, [insideLocal, outsideLocal], [model]);
+    expect(merged.map((s) => s.id).sort()).toEqual(["ai-buy", "local-comma-end"]);
+  });
+
+  it("keeps unrelated local fixes and spacing when a model fix sits elsewhere", () => {
+    const text = "She  go to work. I want to explain you the situation.";
+    const spacing = fix("local-space", "local", 3, "  ", " ", { category: "style" });
+    const model = fix("ai-explain", "ai", text.indexOf("you the situation"), "you the situation", "the situation to you");
+    const merged = mergeCheckSuggestions(text, [spacing], [model]);
+    expect(merged.map((s) => s.id)).toEqual(["local-space", "ai-explain"]);
+  });
+
+  it("keeps Learning items even when a model fix overlaps them", () => {
+    const text = "She go to work.";
+    const learning = fix("learn-go", "ai", 4, "go", "go", { origin: "learning", category: "expression", meaning: "to move" });
+    const model = fix("ai-went", "ai", 4, "go", "went");
+    const merged = mergeCheckSuggestions(text, [learning], [model]);
+    expect(merged.map((s) => s.id).sort()).toEqual(["ai-went", "learn-go"]);
+  });
+
+  it("matches the editor's duplicate rule: the local copy wins an identical edit", () => {
+    const text = "She go to work.";
+    const local = fix("local-go", "local", 4, "go", "goes");
+    const ai = fix("ai-goes", "ai", 4, "go", "goes");
+    let doc = createDoc(text);
+    doc = editorReducer(doc, { type: "receive", source: "local", forText: text, suggestions: [local] });
+    doc = editorReducer(doc, { type: "receive", source: "ai", forText: text, suggestions: [ai] });
+    expect(doc.suggestions.map((s) => s.id)).toEqual(mergeCheckSuggestions(text, [local], [ai]).map((s) => s.id));
+  });
+
+  it("keeps local copies of model fixes with the same edit, and drops the rest that disagree", () => {
+    const merged = mergeCheckSuggestions(sample.text, fixtureLocal(), fixtureModel());
+    // "should of" -> "should have" and the model's "of" -> "have" are one edit (the same effective
+    // change at the same place), so the local copy is kept, as the editor's duplicate rule does.
+    expect(merged.map((s) => `${s.source}:${s.original}->${s.replacement}`)).toEqual([
+      "ai:go->went",
+      "local:buyed a->bought an",
+      "ai:you the situation->the situation to you",
+      "ai:Their is->There are",
+      "local:should of->should have",
+    ]);
+  });
+
+  it("drops an answer whose surrogate pair is split", () => {
+    const text = "😀 go";
+    const split = fix("split", "local", 1, "\uDE00", "x");
+    expect(mergeCheckSuggestions(text, [split], [])).toEqual([]);
+  });
+});
+
+describe("check rows", () => {
+  it("keeps word corrections as word rows even when several sit in one sentence", () => {
+    const text = "Their is many reasons why we should of left earlier.";
+    const rows = buildCheckRows(text, [
+      fix("ai-their", "ai", 0, "Their is", "There are"),
+      fix("ai-of", "ai", text.indexOf("of left"), "of", "have"),
+    ]);
+    expect(rows.map((r) => [r.group, r.memberIds])).toEqual([
+      [false, ["ai-their"]],
+      [false, ["ai-of"]],
+    ]);
+    expect(rows[0].sentenceCorrected).toBe("There are many reasons why we should of left earlier.");
+  });
+
+  it("bundles a model rewrite into one sentence row that carries its bundle fields", () => {
+    const merged = mergeCheckSuggestions(sample.text, fixtureLocal(), fixtureModel());
+    const rows = buildCheckRows(sample.text, merged);
+    const groups = rows.filter((r) => r.group);
+    expect(groups).toHaveLength(1);
+    const [group] = groups;
+    const sentence = "I want to explain you the situation.";
+    expect(group.suggestion.sentenceGroup).toBe(true);
+    expect(group.suggestion.start).toBe(44);
+    expect(group.suggestion.end).toBe(80);
+    expect(group.suggestion.original).toBe(sentence);
+    expect(group.suggestion.replacement).toBe("I want to explain the situation to you.");
+    expect(group.sentenceCorrected).toBe(group.suggestion.replacement);
+    expect(group.memberIds).toHaveLength(1);
+    expect(group.suggestion.memberIds).toEqual(group.memberIds);
+    expect(group.sentenceParts.filter((p) => p.kind !== "inserted").map((p) => p.text).join("")).toBe(sentence);
+    expect(group.sentenceParts.filter((p) => p.kind !== "removed").map((p) => p.text).join("")).toBe(group.sentenceCorrected);
+    expect(rows.filter((r) => !r.group)).toHaveLength(4);
+  });
+
+  it("keeps a single added word, an added punctuation mark and a short word swap as word rows", () => {
+    const text = "We went store today. I explain you it. Thanks";
+    const rows = buildCheckRows(text, [
+      fix("ai-the", "ai", text.indexOf("store"), "store", "the store"),
+      fix("ai-to", "ai", text.indexOf("explain you"), "explain you", "explain to you"),
+      fix("ai-dot", "ai", text.length, "", "."),
+    ]);
+    expect(rows.map((r) => r.group)).toEqual([false, false, false]);
+  });
+
+  it("bundles two added words and a reordering into sentence rows", () => {
+    const text = "I go store today.";
+    const expansion = buildCheckRows(text, [fix("ai-phrase", "ai", 2, "go store", "go to the store")]);
+    expect(expansion).toHaveLength(1);
+    expect(expansion[0].group).toBe(true);
+    expect(expansion[0].suggestion.replacement).toBe("I go to the store today.");
+  });
+
+  it("keeps a word row beside the sentence row of a rewrite in the same sentence", () => {
+    const text = "She go to work yesterday.";
+    const word = fix("ai-goes", "ai", 4, "go", "goes");
+    const rewrite = fix("ai-office", "ai", text.indexOf("to work yesterday"), "to work yesterday", "to the office today", { category: "style" });
+    const rows = buildCheckRows(text, [word, rewrite]);
+    expect(rows.map((r) => [r.id, r.group, r.memberIds])).toEqual([
+      ["sentence-0-25", true, ["ai-office"]],
+      ["ai-goes", false, ["ai-goes"]],
+    ]);
+    expect(rows[0].sentenceCorrected).toBe("She go to the office today.");
+  });
+
+  it("puts a style rewrite on the AI tab", () => {
+    const text = "I want to explain you the situation.";
+    const rows = buildCheckRows(text, [
+      fix("ai-style", "ai", text.indexOf("you the situation"), "you the situation", "the situation to you", { category: "style" }),
+    ]);
+    expect(rows[0].group).toBe(true);
+    expect(rows[0].tab).toBe("ai");
+  });
+
+  it("keeps spacing as its own row, even inside a sentence with a model rewrite", () => {
+    const text = "She  go to work yesterday.";
+    const spacing = fix("local-space", "local", 3, "  ", " ", { category: "style" });
+    const rewrite = fix("ai-office", "ai", text.indexOf("to work yesterday"), "to work yesterday", "to the office today", { category: "style" });
+    const rows = buildCheckRows(text, [spacing, rewrite]);
+    expect(rows.map((r) => [r.id, r.group])).toEqual([
+      ["sentence-0-26", true],
+      ["local-space", false],
+    ]);
+    expect(whitespaceActionLabel(spacing.original, spacing.replacement)).toBe("Remove the extra space");
+  });
+
+  it("gives trailing spaces their own row outside any sentence", () => {
+    const text = "Hello there.  ";
+    const rows = buildCheckRows(text, [fix("trail", "local", 12, "  ", "", { category: "style" })]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].group).toBe(false);
+    expect(rows[0].sentenceStart).toBe(12);
+    expect(rows[0].sentenceEnd).toBe(14);
+    expect(whitespaceActionLabel("  ", "")).toBe("Remove the extra spaces");
+  });
+
+  it("puts Learning items on the learning tab, in text order", () => {
+    const text = "She go to work yesterday.";
+    const rows = buildCheckRows(text, [
+      fix("learn-work", "ai", 10, "work", "work", { origin: "learning", category: "expression", meaning: "job" }),
+      fix("local-go", "local", 4, "go", "goes"),
+    ]);
+    expect(rows.map((r) => [r.id, r.tab])).toEqual([
+      ["local-go", "checks"],
+      ["learn-work", "learning"],
+    ]);
+  });
+});
+
+describe("fix all candidates", () => {
+  it("applies local plain fixes left to right and skips AI, Learning, meaning and expression items", () => {
+    const text = "She go to work yesterday.";
+    const candidates = fixAllCandidates(text, [
+      fix("local-go", "local", 4, "go", "goes"),
+      fix("local-work", "local", 10, "work", "job", { meaningChange: true }),
+      fix("ai-go", "ai", 4, "go", "went"),
+      fix("learn", "ai", 4, "go", "go", { origin: "learning" }),
+      fix("expr", "local", 15, "yesterday", "today", { category: "expression" }),
+      fix("bad", "local", 0, "nope", "yes"),
+    ]);
+    expect(candidates.map((s) => s.id)).toEqual(["local-go"]);
+  });
+
+  it("never applies two fixes that overlap", () => {
+    const text = "buyed a apple";
+    const candidates = fixAllCandidates(text, [
+      fix("first", "local", 0, "buyed a", "bought an"),
+      fix("second", "local", 6, "a", "an"),
+    ]);
+    expect(candidates.map((s) => s.id)).toEqual(["first"]);
+  });
+
+  it("returns the five local fixes of the sample, which do not overlap", () => {
+    expect(fixAllCandidates(sample.text, fixtureLocal())).toHaveLength(5);
+  });
+
+  it("sees only the local fixes that survive the merge of the sample", () => {
+    const merged = mergeCheckSuggestions(sample.text, fixtureLocal(), fixtureModel());
+    expect(fixAllCandidates(sample.text, merged).map((s) => s.id)).toEqual(["local-0-1", "local-2-1"]);
+  });
+});

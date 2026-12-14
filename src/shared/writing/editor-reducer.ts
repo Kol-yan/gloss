@@ -107,7 +107,7 @@ export function planSafeFixes(text: string, suggestions: Suggestion[]): Suggesti
   const plan: Suggestion[] = [];
   for (const s of sortSuggestions(suggestions)) {
     if (!isSafeFix(s) || !canApply(text, s)) continue;
-    const last = plan.at(-1);
+    const last = plan[plan.length - 1];
     if (last && (s.start < last.end || s.start === last.start)) continue;
     plan.push(s);
   }
@@ -115,7 +115,7 @@ export function planSafeFixes(text: string, suggestions: Suggestion[]): Suggesti
 }
 
 export function canUndo(doc: EditorDoc): boolean {
-  const top = doc.undo.at(-1);
+  const top = doc.undo[doc.undo.length - 1];
   return top !== undefined && top.after === doc.text;
 }
 
@@ -169,7 +169,7 @@ function shiftAfterApply(applied: Suggestion, next: string, others: Suggestion[]
 }
 
 // The smallest edit a suggestion makes, so "a" -> "an" and "a orange" -> "an orange" count as the same fix.
-function effectiveEdit(s: Suggestion): string {
+export function effectiveEditKey(s: Pick<Suggestion, "start" | "end" | "original" | "replacement">): string {
   const max = Math.min(s.original.length, s.replacement.length);
   let prefix = 0;
   while (prefix < max && s.original[prefix] === s.replacement[prefix]) prefix++;
@@ -188,7 +188,7 @@ function effectiveEdit(s: Suggestion): string {
 function dedupe(all: Suggestion[]): Suggestion[] {
   const seen = new Map<string, Suggestion>();
   for (const s of all) {
-    const key = effectiveEdit(s);
+    const key = effectiveEditKey(s);
     const existing = seen.get(key);
     if (!existing || (existing.source === "ai" && s.source === "local")) seen.set(key, s);
   }
@@ -352,7 +352,7 @@ function step(doc: EditorDoc, action: EditorAction): EditorDoc {
     }
 
     case "undo": {
-      const top = doc.undo.at(-1);
+      const top = doc.undo[doc.undo.length - 1];
       if (!top || top.after !== doc.text) return doc;
       const dismissed = new Set(doc.dismissed);
       const restored = top.before.suggestions.filter((s) => !dismissed.has(suggestionKey(s)));
