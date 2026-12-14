@@ -182,6 +182,9 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
     if (learnerBound && isText(context?.learnerId) && context.learnerId.trim()) {
       headers["X-Gloss-Learner"] = context.learnerId;
     }
+    // Labels model-backed requests for the server's usage log. It is a header
+    // on the existing host access, not a new permission.
+    headers["X-Gloss-Client"] = "extension";
     // Only an engine on this computer gets the app's session token. A custom
     // non-loopback server, or a hosted request, must never see it.
     if (isLoopbackOrigin(target.origin) && isText(target.sessionToken) && target.sessionToken) {
