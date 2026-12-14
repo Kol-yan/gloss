@@ -119,6 +119,7 @@ import { ModelHttpError, ModelOutputError, ModelTimeoutError } from "@/server/mo
 import { newId } from "@/server/ids";
 import {
   addSavedWordToOpenRound,
+  softOpening,
   claimPracticeOutputEvaluation,
   continuePracticePreparation,
   findActivePracticeSession,
@@ -242,7 +243,7 @@ async function prepareOutputExercise() {
     meaning: "find a solution to a problem",
   });
   seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 3);
-  db().prepare("UPDATE word_progress SET answers = 5 WHERE learner_id = ? AND expression_id = ?")
+  db().prepare("UPDATE word_progress SET answers = 5, correct_answers = 3 WHERE learner_id = ? AND expression_id = ?")
     .run(learner.learner.id, expressionId);
   const now = new Date().toISOString();
   db().prepare(`INSERT INTO practice_word_familiarity (learner_id, expression_id, rating, first_seen_at, updated_at)
@@ -962,7 +963,7 @@ describe("practice session API", () => {
       meaning: "find a solution to a problem",
     });
     seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 3);
-    db().prepare("UPDATE word_progress SET answers = 5 WHERE learner_id = ? AND expression_id = ?")
+    db().prepare("UPDATE word_progress SET answers = 5, correct_answers = 3 WHERE learner_id = ? AND expression_id = ?")
       .run(learner.learner.id, expressionId);
     db().prepare(`INSERT INTO practice_word_familiarity (learner_id, expression_id, rating, first_seen_at, updated_at)
       VALUES (?, ?, 'know_not_using', ?, ?)`)
@@ -1237,7 +1238,7 @@ describe("practice session API", () => {
       .toEqual({ status: "unknown", actual_cost_micros: null });
     expect(db().prepare(`SELECT answers, correct_answers, consecutive_errors, next_at
       FROM word_progress WHERE learner_id = ? AND expression_id = ?`).get(learner.learner.id, expressionId))
-      .toMatchObject({ answers: 5, correct_answers: 0, consecutive_errors: 0, next_at: null });
+      .toMatchObject({ answers: 5, correct_answers: 3, consecutive_errors: 0, next_at: null });
   });
 
   it("uses the engine's 3 activate, 3 learn, 2 keep mix", () => {
@@ -2211,5 +2212,47 @@ describe("a word saved from the learner's own text joins the open round", () => 
     // Only one such extra word per round.
     const second = seedExpression(learner.learner.id, { text: "yet another", meaning: "one beyond that" });
     expect(addSavedWordToOpenRound(learner.learner.id, second.expressionId)).toBe("not_eligible");
+  });
+});
+
+describe("a round starts softly", () => {
+  const entry = (id: string, taskType: string, correctAnswers = 0) =>
+    ({ row: { word: { expressionId: id }, choice: { correctAnswers } }, taskType }) as never;
+  const types = (lesson: Array<{ taskType: string }>) => lesson.map((item) => item.taskType);
+
+  it("moves a free-answer task behind the first recognition task", () => {
+    const out = softOpening([entry("a", "define_in_own_words"), entry("b", "cloze"), entry("c", "use_in_sentence")]);
+    expect(types(out)).toEqual(["cloze", "define_in_own_words", "use_in_sentence"]);
+  });
+
+  it("leaves a lesson that already opens softly alone", () => {
+    const lesson = [entry("a", "meaning_recognition"), entry("b", "use_in_sentence")];
+    expect(softOpening(lesson)).toBe(lesson);
+  });
+
+  it("keeps a free answer first when the learner already knows that word", () => {
+    const lesson = [entry("a", "define_in_own_words", 3), entry("b", "cloze")];
+    expect(softOpening(lesson)).toBe(lesson);
+  });
+
+  it("opens a round made only of free answers with a recognition task", () => {
+    const out = softOpening([entry("a", "use_in_sentence"), entry("b", "define_in_own_words")]);
+    expect(types(out)).toEqual(["meaning_recognition", "define_in_own_words"]);
+  });
+
+  it("a real round with one just-missed word does not open with a free-text task", () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, { text: "resolve", meaning: "find a solution to a problem" });
+    seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 3);
+    // Answered five times, never correctly, and marked as known but unused.
+    db().prepare("UPDATE word_progress SET answers = 5, correct_answers = 0 WHERE learner_id = ? AND expression_id = ?")
+      .run(learner.learner.id, expressionId);
+    db().prepare(`INSERT INTO practice_word_familiarity (learner_id, expression_id, rating, first_seen_at, updated_at)
+      VALUES (?, ?, 'know_not_using', ?, ?)`)
+      .run(learner.learner.id, expressionId, new Date().toISOString(), new Date().toISOString());
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    const first = db().prepare("SELECT task_type FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal LIMIT 1")
+      .get(learner.learner.id, session.sessionId) as { task_type: string };
+    expect(["define_in_own_words", "use_in_sentence"]).not.toContain(first.task_type);
   });
 });
