@@ -482,6 +482,9 @@
   }
 
   function fixableIds() {
+    // The controller passes the shared core's bulk selection when it is
+    // available; the legacy local-only filter stays as the fallback.
+    if (Array.isArray(model?.fixAllIds)) return model.fixAllIds.filter((id) => typeof id === "string");
     return (Array.isArray(model?.compactItems) ? model.compactItems : [])
       .map((item) => item.suggestion)
       .filter((suggestion) => suggestion && suggestion.source === "local" && suggestion.origin !== "learning"
@@ -502,7 +505,7 @@
   // fewer than two suggestions.
   function hasExtras() {
     return Number(model?.flagCount ?? 0) > 0 || dismissedAll().length > 0 || Boolean(aiTabNotice())
-      || (model?.tab === "learning" && Boolean(model.status));
+      || (model?.todayWords?.length ?? 0) > 0 || (model?.tab === "learning" && Boolean(model.status));
   }
 
   function lastAction() {
@@ -559,14 +562,7 @@
   function renderExtras(target) {
     const fixable = fixableIds();
     if (fixable.length >= FIX_ALL_MIN) {
-      const box = section("");
-      const row = element("div", { class: "gs-section-row" });
-      row.append(element("span", { class: "gs-section-text" }, "Simple fixes found on this device"));
-      row.append(link(`Fix all ${fixable.length}`, () => handlers.onFixAll?.(fixable), {
-        "data-focus": "fixall", "aria-label": `Fix all ${fixable.length} device-local suggestions`,
-      }));
-      box.append(row);
-      target.append(box);
+      target.append(globalThis.GlossWriting.renderFixAllSection(fixable.length, () => handlers.onFixAll?.(fixable)));
     }
     if (model.checksNotice) {
       const box = section("");

@@ -15,6 +15,7 @@ import {
 } from "../extension/lib/open-settings.mjs";
 import { createRouter } from "../extension/lib/router.mjs";
 import { readSettings } from "../extension/lib/settings.mjs";
+import { statusLineFor } from "../src/shared/suggestions/ui/status-line";
 
 const provider = (over: Partial<AiSettingsView["providers"][number]>) => ({
   id: "x", name: "X", group: "Text" as const, recommended: false, phrase: "", tooltip: "Tip.",
@@ -136,16 +137,15 @@ describe("AI tab without a key", () => {
     expect(await router("byok", null, 500).router.handle({ type: "ai-setup" }, sender)).toEqual({ ok: true, needsKey: false });
   });
 
-  it("leaves instant checks and Learning without any key lookup", async () => {
+  it("checks sentences without a separate key lookup", async () => {
     const { router: r, fetch } = router("byok", [{ keyAdded: false }]);
-    await r.handle({ type: "ai-setup" }, sender);
+    await r.handle({
+      type: "check", fieldId: "writing-field", text: "The fixture text.", sentences: ["The fixture text."],
+      expectedIdentity: { origin, learnerId: "l1" },
+    }, sender);
     const paths = fetch.mock.calls.map(([input]) => new URL(String(input)).pathname);
-    expect(paths).toEqual(["/api/me", "/api/ai-settings"]);
-    const controller = readFileSync("extension/content/writing-controller.js", "utf8");
-    // Only the AI tab reads the setup state; Checks and Learning never do.
-    expect(controller).toMatch(/const setup = identityFresh && tab === "ai" && state\.personalStatus === "ready" && state\.aiSetup === "needed"/);
-    expect(controller.match(/const setup = identityFresh && tab === "ai"/g)).toHaveLength(1);
-    expect(controller).toMatch(/if \(state\.aiSetup !== "needed"\) requestAnalysisQueue\(state\)/);
+    expect(paths.filter((path) => path === "/api/proofread")).toHaveLength(1);
+    expect(paths).not.toContain("/api/ai-settings");
   });
 
   it("uses the registered Mac Providers URL for settings handoff", () => {
@@ -212,19 +212,11 @@ describe("AI tab without a key", () => {
     expect(text).not.toMatch(/provider key on website|connect your own provider key|cannot access or use that key|cloud checks here need hosted access|add an API key to get AI suggestions|it takes a minute in gloss settings/i);
   });
 
-  it("shows the one-line Mac setup note, a link and Open Settings", () => {
-    const panel = readFileSync("extension/content/panel.js", "utf8");
-    // The setup note sits in the AI checks section of the expanded window,
-    // shown only after the learner asked for AI checks.
-    expect(panel).toMatch(/if \(model\.tab === "ai"\) \{[\s\S]*?if \(model\.setup\) \{/u);
-    expect(panel).toContain("model.setup.line");
-    expect(panel).toContain('href: model.setup.url');
-    expect(panel).toContain("model.setup.action");
+  it("offers the same Settings action for a missing key on either surface", () => {
+    expect(statusLineFor({ kind: "key_missing" })).toMatchObject({
+      text: "Key missing", action: { id: "update-key", label: "Add key" },
+    });
     const controller = readFileSync("extension/content/writing-controller.js", "utf8");
-    expect(controller).toContain('line: "AI needs gloss for Mac."');
-    expect(controller).toContain('link: "Get it"');
-    expect(controller).toContain(`url: "${MAC_APP_DOWNLOAD_URL}"`);
-    expect(`${controller} ${panel}`).not.toMatch(/Add an API key to get AI suggestions|It takes a minute in gloss Settings/);
-    expect(controller).toContain('action: "Open Settings"');
+    expect(controller).toContain('problemLine({ kind: "key_missing" }, null, "settings")');
   });
 });

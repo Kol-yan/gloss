@@ -1,6 +1,8 @@
 import "./zod-jitless";
 import * as documentState from "@/shared/writing/editor-reducer";
+import * as checkPipeline from "@/shared/writing/check-pipeline";
 import * as localLint from "@/shared/writing/local-lint";
+import * as localFixes from "@/shared/writing/local-fixes";
 import * as sentenceDetection from "@/shared/writing/sentence-detect";
 import * as text from "@/shared/writing/text";
 import * as rail from "@/shared/suggestions/rail-state";
@@ -22,7 +24,9 @@ import * as voices from "@/shared/writing/voice-selection";
 
 const api = Object.freeze({
   ...documentState,
+  ...checkPipeline,
   ...localLint,
+  ...localFixes,
   ...sentenceDetection,
   ...text,
   ...rail,
