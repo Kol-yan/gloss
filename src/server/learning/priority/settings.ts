@@ -37,6 +37,9 @@ export const MAX_CONSECUTIVE_SESSIONS = 3;
 // particular thresholds.
 export const BRAND_NEW_PER_DAY = 3;
 export const REDUCED_NEW_PER_DAY = 1;
+// A word the learner saves from their own text while a round is open joins that
+// round even when the day's new words are used up, up to this many per round.
+export const MAX_EXTRA_SAVED_WORDS_PER_ROUND = 1;
 export const REVIEW_BACKLOG = 6;
 export const WEAK_ACCURACY = 0.5;
 export const WEAK_MIN_ANSWERS = 4;

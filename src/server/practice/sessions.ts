@@ -31,8 +31,8 @@ import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 import { newId } from "../ids";
 import { starterEntry } from "../learning/starter";
 import type { StarterEntry } from "../learning/starter/entries";
-import { SESSION_MAX_SIZE, SESSION_SIZE } from "../learning/priority/settings";
-import { pickSavedWordForOpenRound } from "../learning/priority/engine";
+import { MAX_EXTRA_SAVED_WORDS_PER_ROUND, SESSION_MAX_SIZE, SESSION_SIZE } from "../learning/priority/settings";
+import { OPEN_ROUND_EXTRA_REASON, pickSavedWordForOpenRound } from "../learning/priority/engine";
 import { roundSizeNote } from "./round-size";
 import type { ProviderAccess } from "../models/access";
 import { ModelHttpError, ModelNotConfiguredError, ModelOutputError, ModelTimeoutError, UnknownModelError } from "../models/errors";
@@ -1050,7 +1050,10 @@ export function addSavedWordToOpenRound(
     // The round keeps a copy of the meaning; a word still waiting for its
     // meaning would make the round look stale when the meaning arrives.
     if (!expression || !String(expression.meaning ?? "").trim()) return "not_eligible";
-    const word = pickSavedWordForOpenRound(tx, learnerId, expressionId, nowDate);
+    const extras = Number((tx.prepare(
+      "SELECT COUNT(*) AS n FROM practice_session_items WHERE learner_id = ? AND session_id = ? AND why = ?",
+    ).get(learnerId, String(session.id), OPEN_ROUND_EXTRA_REASON) as { n: number }).n);
+    const word = pickSavedWordForOpenRound(tx, learnerId, expressionId, nowDate, extras < MAX_EXTRA_SAVED_WORDS_PER_ROUND);
     if (!word) return "not_eligible";
 
     const curated = starterEntry(word.text) ?? null;

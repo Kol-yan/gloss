@@ -2186,8 +2186,8 @@ describe("a word saved from the learner's own text joins the open round", () => 
     expect(addSavedWordToOpenRound(learner.learner.id, expressionId)).toBe("not_eligible");
   });
 
-  it("respects the daily limit of new words", async () => {
-    const { learner } = await openRound();
+  it("lets one saved word join the open round when the day's new words are used up", async () => {
+    const { learner, session } = await openRound();
     const today = new Date().toISOString().slice(0, 10);
     for (let index = 0; index < 3; index += 1) {
       const text = `fresh-${index}`;
@@ -2196,7 +2196,20 @@ describe("a word saved from the learner's own text joins the open round", () => 
       db().prepare("UPDATE word_progress SET introduced_on = ? WHERE learner_id = ? AND expression_id = ?")
         .run(today, learner.learner.id, expressionId);
     }
-    const { expressionId } = seedExpression(learner.learner.id, { text: "one more", meaning: "an extra item" });
-    expect(addSavedWordToOpenRound(learner.learner.id, expressionId)).toBe("not_eligible");
+    const first = seedExpression(learner.learner.id, { text: "one more", meaning: "an extra item" });
+    expect(addSavedWordToOpenRound(learner.learner.id, first.expressionId)).toBe("added");
+    const joined = db().prepare(
+      "SELECT word_text, why FROM practice_session_items WHERE learner_id = ? AND session_id = ? ORDER BY ordinal DESC LIMIT 1",
+    ).get(learner.learner.id, session.sessionId) as { word_text: string; why: string };
+    expect(joined).toEqual({ word_text: "one more", why: "You saved this word just now." });
+    // It does not use up the day's new words.
+    const introduced = db().prepare(
+      "SELECT COUNT(*) AS n FROM word_progress WHERE learner_id = ? AND introduced_on = ?",
+    ).get(learner.learner.id, today) as { n: number };
+    expect(Number(introduced.n)).toBe(3);
+
+    // Only one such extra word per round.
+    const second = seedExpression(learner.learner.id, { text: "yet another", meaning: "one beyond that" });
+    expect(addSavedWordToOpenRound(learner.learner.id, second.expressionId)).toBe("not_eligible");
   });
 });
