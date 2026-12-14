@@ -1,39 +1,33 @@
-//! Which changed sentences go to the model after a typing pause.
-//!
-//! Mirrors the extension (`extension/content/writing-controller.js`):
-//! local checking runs after a short pause (`LOCAL_PAUSE_MS`), while the
-//! model only sees sentences after a longer pause (`DETECT_PAUSE_MS`) and
-//! never the whole document: at most `MAX_MODEL_SENTENCES` sentences and
-//! `MAX_MODEL_TOTAL_CHARS` characters in total. Only sentences that changed
-//! since the last model request are sent, keyed by the normalized sentence
-//! text so an unchanged sentence is never sent twice in one app session, no
-//! matter which field, offset or window it appears in, and a dismissed
-//! suggestion never comes back for identical text.
-//!
-//! Pure and side-effect free: no AppKit, no network, no timers. The caller
-//! feeds every typed value through [`ModelSchedule::typed`] and asks
-//! [`ModelSchedule::after_local_check`] once the local check for that text
-//! answered.
+//! Sentence positions for native dismissal bookkeeping.
+//! Automatic proofread scheduling and memory live in the shared webview core.
+//! The previous scheduler below is compiled only by legacy fake-reader fixtures.
 
+#[cfg(test)]
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 /// Typing pauses this long before changed sentences may go to the model.
 /// Same value as the extension's `DETECT_PAUSE_MS`.
+#[cfg(test)]
 pub const MODEL_PAUSE: Duration = Duration::from_millis(800);
 /// Never send more sentences than one model request carries.
 /// Same value as the extension's `MAX_REMOTE_SENTENCES` and the contracts'
 /// `MAX_DETECT_SENTENCES`.
+#[cfg(test)]
 pub const MAX_MODEL_SENTENCES: usize = 8;
 /// Never send more characters than one model request carries.
 /// Same value as the contracts' `MAX_DETECT_TOTAL_TEXT_LENGTH`.
+#[cfg(test)]
 pub const MAX_MODEL_TOTAL_CHARS: usize = 6000;
 /// A single sentence longer than this is never sent on its own.
 /// Same value as the contracts' per-sentence budget via `MAX_TEXT_LENGTH`.
+#[cfg(test)]
 pub const MAX_MODEL_SENTENCE_CHARS: usize = 6000;
 /// Monotonic backoff between model-outage retries of one sentence, saturating
 /// at the last step. Index is the consecutive failure count minus one, so the
 /// first retry waits 5s, then 15s, 60s, then 300s forever.
+#[cfg(test)]
 pub const MODEL_RETRY_BACKOFF: [Duration; 4] = [
     Duration::from_secs(5),
     Duration::from_secs(15),
@@ -43,6 +37,7 @@ pub const MODEL_RETRY_BACKOFF: [Duration; 4] = [
 
 /// Backoff delay after `failures` consecutive outages (1-based), saturating
 /// at the last step.
+#[cfg(test)]
 pub fn retry_delay(failures: u32) -> Duration {
     let index = failures.saturating_sub(1) as usize;
     MODEL_RETRY_BACKOFF[index.min(MODEL_RETRY_BACKOFF.len() - 1)]
@@ -52,10 +47,12 @@ pub fn retry_delay(failures: u32) -> Duration {
 /// the model, prompt or language bumps this version and with it the cache
 /// identity. Successful writing-model and provider-key writes invalidate the
 /// whole session cache directly.
+#[cfg(test)]
 pub const MODEL_CONTEXT_VERSION: u64 = 1;
 
 /// What a focus or typing observation means for the model pause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub enum FocusPause {
     /// Arm (or restart) the pause for the current field text.
     Arm,
@@ -71,6 +68,7 @@ pub enum FocusPause {
 /// cache, dismissals and in-flight requests decide separately whether an
 /// armed pause actually sends anything, so a restore never re-sends a
 /// sentence whose answer is already in session memory.
+#[cfg(test)]
 pub fn focus_pause(same_field: bool, text_changed: bool, value: &str, max_chars: usize) -> FocusPause {
     let checkable = !value.trim().is_empty() && value.chars().count() <= max_chars;
     if !checkable {
@@ -86,6 +84,7 @@ pub fn focus_pause(same_field: bool, text_changed: bool, value: &str, max_chars:
 /// always fires before the model pause (800ms) and marks the checked text at
 /// dispatch, so an expired pause with no current checked text and no local
 /// debounce armed can never send: disarm it instead of spinning the loop.
+#[cfg(test)]
 pub fn disarm_expired_model_wait(has_current: bool, local_due: bool) -> bool {
     !has_current && !local_due
 }
@@ -168,6 +167,7 @@ fn push_sentence(out: &mut Vec<Sentence>, text: &str, start: usize, end: usize) 
 /// sentence start, so the hunk rebases onto any text that still contains the
 /// same sentence (for example after an edit elsewhere in the field).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub struct CachedHunk {
     pub start: usize,
     pub end: usize,
@@ -178,6 +178,7 @@ pub struct CachedHunk {
     pub meaning_change: bool,
 }
 
+#[cfg(test)]
 impl CachedHunk {
     /// The hunk as a suggestion over the full text, rebased onto the
     /// sentence at `base` (UTF-16 units). `None` when the sentence no longer
@@ -224,6 +225,7 @@ impl CachedHunk {
 /// the fixed writing context, so the same sentence is reused across fields,
 /// offsets and windows and never sent twice in one app session.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub enum CachedAnswer {
     /// The model answered: per-sentence hunks, rebased onto any text that
     /// still holds the sentence (may be empty when the sentence is clean,
@@ -240,14 +242,17 @@ pub enum CachedAnswer {
 /// [`MAX_MODEL_SENTENCE_CHARS`], so the cache has no eviction: evicting an
 /// entry would silently re-enable the paid send the task forbids.
 #[derive(Debug, Default)]
+#[cfg(test)]
 pub struct ModelCache {
     entries: HashMap<(u64, String), CachedAnswer>,
 }
 
+#[cfg(test)]
 fn cache_key(sentence: &str) -> (u64, String) {
     (MODEL_CONTEXT_VERSION, crate::text::normalize(sentence.trim()))
 }
 
+#[cfg(test)]
 impl ModelCache {
     /// Look up a cached answer for this exact normalized sentence text.
     pub fn get(&self, sentence: &str) -> Option<&CachedAnswer> {
@@ -271,6 +276,7 @@ impl ModelCache {
 /// and what the learner dismissed, and yields only changed sentences after
 /// the pause has passed without a keystroke.
 #[derive(Debug, Default)]
+#[cfg(test)]
 pub struct ModelSchedule {
     /// The one field whose typing pause is currently armed. Focus changes and
     /// clears detach it without touching the content cache.
@@ -310,6 +316,7 @@ pub struct ModelSchedule {
     provider_pause_revision: u64,
 }
 
+#[cfg(test)]
 impl ModelSchedule {
     /// True while a model answer for this field's text may still arrive:
     /// one of its sentences is on the way, or its pause is armed and at

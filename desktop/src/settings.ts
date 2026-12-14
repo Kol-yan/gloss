@@ -1,4 +1,5 @@
 import { byId, errorMessage, invoke, listen } from "./bridge";
+import { startAutomaticCheck, type CheckWorker } from "./automatic-check";
 import { renderDisabledPrograms } from "./disabled-programs";
 import {
   learningJournalExportFailureMessage,
@@ -171,50 +172,14 @@ function render(overview: Overview) {
   version.textContent = `Version ${overview.version}`;
 }
 
-type AutomaticLocalCheck = { token: number; text: string };
-type LocalCheckWorkerRequest = AutomaticLocalCheck & { id: number };
-type LocalCheckWorkerResponse = LocalCheckWorkerRequest & { suggestions: import("./types").Suggestion[] };
-type LocalCheckWorker = Worker & {
-  onmessage: ((event: MessageEvent<LocalCheckWorkerResponse>) => void) | null;
-};
-
-let localCheckWorker: LocalCheckWorker | null = null;
-let localCheckRequestId = 0;
-const pendingLocalChecks = new Map<number, AutomaticLocalCheck>();
-
-function completeLocalCheck(request: AutomaticLocalCheck, suggestions: import("./types").Suggestion[]) {
-  void invoke("complete_auto_check", { ...request, suggestions }).catch(() => {});
-}
-
-function getLocalCheckWorker(): LocalCheckWorker {
-  if (!localCheckWorker) {
-    localCheckWorker = new Worker(new URL("./local-checker.worker.ts", import.meta.url), { type: "module" }) as LocalCheckWorker;
-    localCheckWorker.onmessage = (event) => {
-      const request = pendingLocalChecks.get(event.data.id);
-      pendingLocalChecks.delete(event.data.id);
-      if (request) completeLocalCheck(request, event.data.suggestions);
-    };
-    localCheckWorker.onerror = () => {
-      localCheckWorker?.terminate();
-      localCheckWorker = null;
-      for (const request of pendingLocalChecks.values()) completeLocalCheck(request, []);
-      pendingLocalChecks.clear();
-    };
-  }
-  return localCheckWorker;
-}
-
-void listen<AutomaticLocalCheck>("automatic-local-check", (request) => {
-  try {
-    const id = ++localCheckRequestId;
-    pendingLocalChecks.set(id, request);
-    getLocalCheckWorker().postMessage({ ...request, id });
-  } catch {
-    const id = localCheckRequestId;
-    pendingLocalChecks.delete(id);
-    completeLocalCheck(request, []);
-  }
-}).catch(() => {});
+// The Mac checks: Harper runs in a worker of this webview, the shared check
+// pipeline decides what is published, and Rust keeps capture, positions and drawing.
+startAutomaticCheck({
+  invoke,
+  listen,
+  createWorker: () =>
+    new Worker(new URL("./local-checker.worker.ts", import.meta.url), { type: "module" }) as unknown as CheckWorker,
+});
 
 function selectedDictationShortcut(): string | null {
   if (dictationShortcut.value === "custom") {

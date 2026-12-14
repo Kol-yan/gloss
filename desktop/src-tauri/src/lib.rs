@@ -579,6 +579,10 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             commands::complete_auto_check,
             #[cfg(target_os = "macos")]
+            commands::proofread_auto_check,
+            #[cfg(target_os = "macos")]
+            commands::card_fix_all,
+            #[cfg(target_os = "macos")]
             commands::export_learning_journal,
             #[cfg(target_os = "macos")]
             commands::choose_learning_journal,

@@ -742,6 +742,7 @@ describe("dictation settings", () => {
     const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
     const source = readFileSync("desktop/src/settings.ts", "utf8")
       .replace(/^import .* from "\.\/bridge";\n/m, "")
+      .replace(/^import .* from "\.\/automatic-check";\n/m, "")
       .replace(/^import \{ renderDisabledPrograms \} from "\.\/disabled-programs";\n/m, "")
       .replace(/^import \{\n[\s\S]*?\} from "\.\/learning-journal";\n/m, "")
       .replace(/^import \{ generalStatus, permissionView, tipShift \} from "\.\/general-view";\n/m, "")
@@ -749,6 +750,7 @@ describe("dictation settings", () => {
       .replaceAll("import.meta.url", '"http://localhost"');
     runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
       byId: (id: string) => elements.get(id),
+      startAutomaticCheck: () => undefined,
       generalStatus,
       permissionView,
       tipShift,

@@ -3,7 +3,7 @@
 // input. Pure functions: no DOM, no Tauri, so tests can run them on the
 // exact JSON shape Rust sends.
 import type { ProblemView } from "./status-view";
-import type { SuggestionKind } from "../../src/shared/suggestions/kinds";
+import { suggestionKind, type SuggestionKind } from "../../src/shared/suggestions/kinds";
 import type { SuggestionView } from "../../src/shared/suggestions/ui/suggestion-card";
 import type { WindowItem, WindowStatus } from "../../src/shared/suggestions/ui/suggestion-window";
 
@@ -20,20 +20,39 @@ export type MacCompactModel = ProblemView & {
   token: number;
   items: MacEntry[];
   rows?: MacEntry[];
+  checking?: boolean;
   index: number;
   total: number;
   counts?: { checks: number; ai: number; learning: number };
   failed?: string | null;
+  /** Row ids of the device-local single fixes Rust still finds valid. Fix all
+   * sends them back; Rust revalidates them against its own list. */
+  fixAll?: string[];
 };
 
-/** The Mac has no saved-word source yet, so only corrections and AI
- * suggestions occur. A sentence with a model rewrite (style or a more
- * natural phrase) is an AI suggestion, like in the browser extension; every
- * other sentence, on-device or a model fix of a mistake, is a correction.
- * Each row has exactly one kind, so the counters add up to the header count
- * and the badge. */
-export function macKind(entry: Pick<MacEntry, "includesModelRewrite">): SuggestionKind {
-  return entry.includesModelRewrite === true ? "ai" : "correction";
+/** The Mac counts and labels rows with the shared suggestion rules
+ * (kinds.ts), the same as the extension. A row without source, category or
+ * origin (older fixtures) keeps the legacy rule: a model rewrite is an AI
+ * suggestion, anything else a correction. Each row has exactly one kind, so
+ * the counters add up to the header count and the badge. */
+export function macKind(entry: Pick<MacEntry, "source" | "category" | "origin" | "includesModelRewrite">): SuggestionKind {
+  const hasShape = [entry.source, entry.category, entry.origin].some((value) => typeof value === "string");
+  if (!hasShape) return entry.includesModelRewrite === true ? "ai" : "correction";
+  return suggestionKind(entry);
+}
+
+/** Fix all is offered from this many device-local fixes on, as in the
+ * extension (`FIX_ALL_MIN` in its panel). */
+export const FIX_ALL_MIN = 2;
+
+/** The ids Fix all sends to Rust, or none while fewer than FIX_ALL_MIN
+ * remain. Duplicates and empty ids are dropped; Rust still revalidates. */
+export function fixAllIds(model: Pick<MacCompactModel, "fixAll">): string[] {
+  const ids = Array.isArray(model.fixAll)
+    ? model.fixAll.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
+  const unique = [...new Set(ids)];
+  return unique.length >= FIX_ALL_MIN ? unique : [];
 }
 
 export function toWindowItems(entries: readonly MacEntry[] | null | undefined): WindowItem[] {

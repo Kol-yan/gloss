@@ -7,7 +7,7 @@
 //! whether it reports usable text positions (level A, B or C). On level A the
 //! marks are underlined in a click-through overlay window; on every readable
 //! level a small badge near the field shows how many fixes are waiting, and
-//! opening it requests AI proofreading for only the current paragraph.
+//! the settings webview prepares the local and model check results.
 //!
 //! The state machines below are free of AppKit so they can be tested: the
 //! macOS module feeds them notifications and timers and performs the side
@@ -28,6 +28,8 @@ pub mod probe;
 pub mod write_back;
 #[cfg(target_os = "macos")]
 pub mod runtime;
+#[cfg(target_os = "macos")]
+pub mod check_projection;
 pub mod ai_schedule;
 pub mod underlines;
 #[cfg(test)]
@@ -75,6 +77,7 @@ pub enum Action {
     /// Show the badge with this many fixes and this field token.
     ShowBadge { fixes: usize, token: u64 },
     /// Proofread these changed sentences with the model (panel path).
+    #[cfg(test)]
     CheckModel { token: u64, sentences: Vec<ai_schedule::Sentence> },
 }
 

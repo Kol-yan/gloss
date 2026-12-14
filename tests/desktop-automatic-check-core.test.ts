@@ -1,0 +1,334 @@
+import { describe, expect, it } from "vitest";
+import fixture from "./fixtures/sentence-proofread-response.json";
+import { MAX_TEXT_LENGTH, type Suggestion } from "../src/shared/contracts";
+import {
+  CHECK_DETACH_EVENT,
+  CHECK_RESET_EVENT,
+  LOCAL_CHECK_EVENT,
+  projectCheck,
+  startAutomaticCheck,
+  type AutomaticCheckDeps,
+  type CheckWorker,
+} from "../desktop/src/automatic-check";
+
+// The real entry of the Mac settings webview (startAutomaticCheck) with the
+// shared check pipeline underneath, on the sample of the repository fixture
+// plus four trailing spaces. The worker answers with the fixture's local
+// findings and the proofreader is a fake that answers with the fixture's model
+// fixes. No network, no model, no Tauri.
+
+type FixtureHunk = {
+  original: string;
+  replacement: string;
+  start: number;
+  end: number;
+  reason: string;
+  category: string;
+  meaningChange: boolean;
+};
+type FixtureData = {
+  text: string;
+  sentences: { local: FixtureHunk[]; model: FixtureHunk[] }[];
+};
+const sample = fixture as unknown as FixtureData;
+const TEXT = `${sample.text}    `;
+const TRAILING_START = sample.text.length;
+
+type Publish = {
+  token: number;
+  generation: number;
+  text: string;
+  sequence: number;
+  localSuggestions: Suggestion[];
+  suggestions: Array<Suggestion & { checking: boolean }>;
+  rows: Array<{
+    id: string;
+    tab: string;
+    group: boolean;
+    memberIds: string[];
+    sentenceStart: number;
+    sentenceEnd: number;
+    suggestion: Suggestion & { checking: boolean };
+  }>;
+  fixableIds: string[];
+  pending: boolean;
+};
+
+function fromHunk(hunk: FixtureHunk, id: string, source: Suggestion["source"]): Suggestion {
+  return {
+    id,
+    source,
+    category: hunk.category as Suggestion["category"],
+    start: hunk.start,
+    end: hunk.end,
+    original: hunk.original,
+    replacement: hunk.replacement,
+    reason: hunk.reason,
+    meaningChange: hunk.meaningChange,
+    meaning: null,
+  };
+}
+
+function localFindings(text: string): Suggestion[] {
+  const findings = sample.sentences.flatMap((s, i) => s.local.map((hunk, k) => fromHunk(hunk, `local-${i}-${k}`, "local")));
+  if (text.endsWith("    ")) {
+    findings.push({
+      id: "local-trailing",
+      source: "local",
+      category: "error",
+      start: text.length - 4,
+      end: text.length,
+      original: "    ",
+      replacement: "",
+      reason: "Remove the extra spaces",
+      meaningChange: false,
+      meaning: null,
+    } as Suggestion);
+  }
+  return findings;
+}
+
+function modelAnswers(): Suggestion[] {
+  return sample.sentences.flatMap((s, i) => s.model.map((hunk, k) => fromHunk(hunk, `model-${i}-${k}`, "ai")));
+}
+
+function fakeWorker(): CheckWorker {
+  const worker: CheckWorker = {
+    postMessage(message) {
+      queueMicrotask(() => worker.onmessage?.({ data: { id: message.id, suggestions: localFindings(message.text) } }));
+    },
+    terminate() {},
+    onmessage: null,
+    onerror: null,
+  };
+  return worker;
+}
+
+type Harness = ReturnType<typeof harness>;
+
+function harness(proofread: (args: Record<string, unknown>) => unknown = () => ({
+  status: "ready",
+  suggestions: modelAnswers(),
+  textHash: "fixture-hash",
+})) {
+  const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
+  const handlers = new Map<string, (payload: unknown) => void>();
+  const queue = new Map<number, { run: () => void; at: number }>();
+  let clock = 1_000_000;
+  let nextTimer = 0;
+
+  const fakeInvoke = (command: string, args?: Record<string, unknown>): Promise<unknown> => {
+    const recorded = args ?? {};
+    calls.push({ command, args: recorded });
+    if (command === "proofread_auto_check") return Promise.resolve().then(() => proofread(recorded));
+    return Promise.resolve(undefined);
+  };
+  const fakeListen = (event: string, handler: (payload: unknown) => void): Promise<() => void> => {
+    handlers.set(event, handler);
+    return Promise.resolve(() => handlers.delete(event));
+  };
+
+  const deps: AutomaticCheckDeps = {
+    invoke: fakeInvoke as AutomaticCheckDeps["invoke"],
+    listen: fakeListen as AutomaticCheckDeps["listen"],
+    createWorker: fakeWorker,
+    timers: {
+      setTimer: (run, ms) => {
+        nextTimer += 1;
+        queue.set(nextTimer, { run, at: clock + ms });
+        return nextTimer;
+      },
+      clearTimer: (handle) => {
+        queue.delete(handle as number);
+      },
+      now: () => clock,
+    },
+  };
+  const stop = startAutomaticCheck(deps);
+
+  const emit = (event: string, payload: unknown) => handlers.get(event)?.(payload);
+  const flush = async () => {
+    for (let round = 0; round < 25; round += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const runTimers = () => {
+    for (let guard = 0; guard < 20 && queue.size > 0; guard += 1) {
+      const [id, next] = [...queue.entries()].sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+      queue.delete(id);
+      clock = Math.max(clock, next.at);
+      next.run();
+    }
+  };
+  return {
+    calls,
+    emit,
+    flush,
+    runTimers,
+    pendingTimers: () => queue.size,
+    now: () => clock,
+    stop,
+    publishes: (): Publish[] => calls
+      .filter((call) => call.command === "complete_auto_check")
+      .map((call) => call.args as unknown as Publish),
+    proofreads: () => calls.filter((call) => call.command === "proofread_auto_check"),
+  };
+}
+
+function localRequest(text: string, over: Partial<{ token: number; generation: number; elapsedMs: number }> = {}) {
+  return { token: 5, generation: 1, text, elapsedMs: 900, ...over };
+}
+
+describe("the Mac check on the owner sample with four trailing spaces", () => {
+  it("publishes the local answer first, then the model fixes, and sends each sentence once", async () => {
+    const h: Harness = harness();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT));
+    await h.flush();
+
+    const [first] = h.publishes();
+    expect(first.pending).toBe(true);
+    expect(first.localSuggestions.map((s) => s.id)).toContain("local-trailing");
+    const trailing = first.rows.find((row) => row.id === "local-trailing");
+    expect(trailing).toMatchObject({ tab: "checks", group: false, sentenceStart: TRAILING_START, sentenceEnd: TEXT.length });
+    expect(trailing?.suggestion.checking).toBe(false);
+
+    h.runTimers();
+    await h.flush();
+
+    const proofreads = h.proofreads();
+    expect(proofreads).toHaveLength(1);
+    expect(proofreads[0].args).toMatchObject({ token: 5, generation: 1, text: TEXT, batchText: sample.text });
+    expect(proofreads[0].args.sentences).toEqual(sample.text.split(/(?<=\.) /u));
+
+    const publishes = h.publishes();
+    const final = publishes.at(-1)!;
+    expect(final.pending).toBe(false);
+    expect(final.sequence).toBeGreaterThan(first.sequence);
+    expect(final.suggestions.every((s) => s.checking === false)).toBe(true);
+    const ids = new Set(final.suggestions.map((s) => s.id));
+    for (const row of final.rows) {
+      expect(row.memberIds.every((id) => ids.has(id))).toBe(true);
+      expect(typeof row.sentenceStart).toBe("number");
+      expect(typeof row.sentenceEnd).toBe("number");
+    }
+    expect(final.fixableIds).toContain("local-trailing");
+    expect(final.fixableIds.every((id) => id.startsWith("local-"))).toBe(true);
+    h.stop.dispose();
+  });
+
+  it("never sends an unchanged sentence again", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT));
+    h.runTimers();
+    await h.flush();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT));
+    h.runTimers();
+    await h.flush();
+
+    expect(h.proofreads()).toHaveLength(1);
+    const last = h.publishes().at(-1);
+    expect(last?.suggestions.some((s) => s.id.startsWith("ai-"))).toBe(true);
+    expect(last?.pending).toBe(false);
+    h.stop.dispose();
+  });
+
+  it("ignores requests and resets from an older generation and drops the cache on a newer one", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT));
+    h.runTimers();
+    await h.flush();
+    const published = h.publishes().length;
+
+    h.emit(CHECK_RESET_EVENT, 3);
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { generation: 2 }));
+    h.runTimers();
+    await h.flush();
+    expect(h.publishes()).toHaveLength(published);
+
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { generation: 3 }));
+    h.runTimers();
+    await h.flush();
+    expect(h.proofreads()).toHaveLength(2);
+    h.stop.dispose();
+  });
+
+  it("stops publishing on a soft detach and reuses the answer in another field", async () => {
+    let release: ((value: unknown) => void) | undefined;
+    const h = harness(() => new Promise((resolve) => {
+      release = resolve;
+    }));
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT));
+    h.runTimers();
+    await h.flush();
+    const before = h.publishes().length;
+
+    h.emit(CHECK_DETACH_EVENT, 5);
+    expect(h.pendingTimers()).toBe(0);
+    release?.({ status: "ready", suggestions: modelAnswers(), textHash: "fixture-hash" });
+    await h.flush();
+    expect(h.publishes()).toHaveLength(before);
+
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { token: 6 }));
+    await h.flush();
+    const again = h.publishes().at(-1);
+    expect(again?.token).toBe(6);
+    expect(again?.pending).toBe(false);
+    expect(again?.suggestions.some((s) => s.id.startsWith("ai-"))).toBe(true);
+    expect(h.proofreads()).toHaveLength(1);
+    h.stop.dispose();
+  });
+
+  it("waits for a deferred batch's retry time and never sends a failed sentence again until reset", async () => {
+    let calls = 0;
+    const h = harness(() => {
+      calls += 1;
+      return calls === 1 ? { status: "deferred", retryAtMs: 0 } : { status: "failed" };
+    });
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT));
+    h.runTimers();
+    await h.flush();
+    expect(h.proofreads()).toHaveLength(1);
+    expect(h.pendingTimers()).toBe(1);
+
+    h.runTimers();
+    await h.flush();
+    expect(h.proofreads()).toHaveLength(2);
+
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT));
+    h.runTimers();
+    await h.flush();
+    expect(h.proofreads()).toHaveLength(2);
+
+    h.emit(CHECK_RESET_EVENT, 2);
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { generation: 2 }));
+    h.runTimers();
+    await h.flush();
+    expect(h.proofreads()).toHaveLength(3);
+    h.stop.dispose();
+  });
+
+  it("ignores malformed events and checks oversized sentences only on the device", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, { token: "5", generation: 1, text: TEXT, elapsedMs: 0 });
+    h.emit(LOCAL_CHECK_EVENT, localRequest("x".repeat(MAX_TEXT_LENGTH + 1)));
+    h.runTimers();
+    await h.flush();
+    expect(h.proofreads()).toEqual([]);
+    expect(h.publishes()).not.toHaveLength(0);
+    h.stop.dispose();
+  });
+});
+
+describe("projectCheck on the owner sample", () => {
+  it("marks a waiting model fix as checking and keeps local fixes actionable", () => {
+    const locals = localFindings(TEXT);
+    const pending = [{ start: 0, end: sample.text.indexOf(". ") + 1 }];
+    const projection = projectCheck(TEXT, locals, modelAnswers().slice(0, 1), pending);
+    const firstSentence = projection.rows.filter((row) => row.sentenceStart < pending[0].end);
+    expect(firstSentence.length).toBeGreaterThan(0);
+    expect(firstSentence.find((row) => row.suggestion.replacement === "went")?.suggestion.checking).toBe(true);
+    expect(firstSentence.filter((row) => row.suggestion.source === "local").every((row) => !row.suggestion.checking)).toBe(true);
+    const trailing = projection.rows.find((row) => row.id === "local-trailing");
+    expect(trailing?.suggestion.checking).toBe(false);
+    expect(projection.fixableIds).toContain("local-trailing");
+    expect(projection.fixableIds.some((id) => firstSentence.some((row) => row.id === id))).toBe(true);
+  });
+});
