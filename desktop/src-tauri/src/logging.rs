@@ -12,6 +12,7 @@
 //! only the event being handled.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
@@ -39,6 +40,48 @@ pub const LOG_LINES_PER_HOUR: u128 = 600;
 const ENGINE_LOG_NAME: &str = "engine.log";
 const ENGINE_LOG_MAX_INPUT_LINE_BYTES: usize = 4_096;
 const ENGINE_LOG_REDACTED_LINE: &str = "[gloss] engine output omitted";
+
+/// The event and available field identity at the point a surface was hidden.
+/// Copy it into the main-thread task so the next reader event cannot change it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HideContext {
+    pub trigger: Option<&'static str>,
+    pub same_element: Option<bool>,
+}
+
+impl HideContext {
+    pub fn at(trigger: &'static str) -> Self {
+        Self { trigger: Some(trigger), same_element: None }
+    }
+
+    pub fn reason(self, reason: &'static str) -> HideReason {
+        HideReason { reason, context: self }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct HideReason {
+    reason: &'static str,
+    context: HideContext,
+}
+
+impl From<&'static str> for HideReason {
+    fn from(reason: &'static str) -> Self {
+        HideContext::default().reason(reason)
+    }
+}
+
+impl fmt::Display for HideReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let trigger = self.context.trigger.unwrap_or(self.reason);
+        let same_element = match self.context.same_element {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "unknown",
+        };
+        write!(formatter, "{} trigger={trigger} same_element={same_element}", self.reason)
+    }
+}
 
 /// The log plugin with gloss's size and rotation: old files are archived with
 /// a date, and only the oldest is dropped once [`LOG_FILES_KEPT`] is reached.

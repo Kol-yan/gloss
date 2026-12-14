@@ -134,19 +134,13 @@ pub struct TextField {
     pub(crate) lease: Option<Arc<macos::FieldLease>>,
 }
 
-/// The platform's verdict on whether dictation may paste into the focused
-/// surface. Narrower than `text_access_allowed`: reading text stays
-/// fail-closed, but a paste is blocked only when the surface is positively
-/// known to be secure.
+/// Dictation's delivery verdict from the same privacy rules as text access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DictationAccess {
     Allowed,
-    /// The accessibility scan of a large focus root could not finish. Not
-    /// evidence of a password field, so delivery goes ahead.
-    AllowedScanUnfinished,
-    /// The lock screen, a system security prompt or an unconfirmed surface.
+    /// A system security process or macOS secure input blocks delivery.
     Denied(&'static str),
-    /// A password field was positively identified.
+    /// The focused element was positively identified as a password field.
     SecureField,
 }
 
@@ -224,15 +218,15 @@ pub trait Platform: Send + Sync {
         false
     }
     /// Whether Accessibility may observe or read the frontmost app right now.
-    /// False on the lock screen and on system password or authorization
-    /// prompts, and when no frontmost app can be confirmed; every observer,
-    /// probe and read path consults it first. The portable fallback allows.
+    /// False when a system security process is frontmost, macOS secure input
+    /// is on, or the focused element is a secure text field; every observer,
+    /// probe and read path consults it first. Unknown focus and unknown apps
+    /// are not denied, and the portable fallback allows.
     fn text_access_allowed(&self) -> bool {
         true
     }
-    /// Whether dictation may paste into the focused surface. Only a positive
-    /// secure-field verdict or a privacy denial blocks it; reading and checks
-    /// keep using the stricter `text_access_allowed`.
+    /// Whether dictation may paste into the focused surface. Uses the same
+    /// privacy decision as `text_access_allowed`.
     fn dictation_access(&self) -> DictationAccess {
         if !self.text_access_allowed() {
             DictationAccess::Denied("text access denied")
@@ -269,10 +263,8 @@ pub trait Platform: Send + Sync {
     /// synthesized Copy or Paste is not combined with them.
     fn wait_for_modifier_release(&self);
     fn send_edit_key(&self, key: EditKey) -> Result<(), PlatformError>;
-    /// The paste keystroke of a dictation delivery. Gated by
-    /// `dictation_access`, not the strict reading gate, so an unfinished
-    /// accessibility scan of a large editor does not turn the paste into a
-    /// copy-only result.
+    /// The paste keystroke of a dictation delivery. Checks `dictation_access`
+    /// so the caller can distinguish a secure field from a missing target.
     fn send_dictation_paste(&self) -> Result<(), PlatformError> {
         self.send_edit_key(EditKey::Paste)
     }

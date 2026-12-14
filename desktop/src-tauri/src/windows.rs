@@ -4,6 +4,7 @@
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Position, Runtime};
 
 use crate::auto_check::badge_anchor::{self, BadgeGeometry, Scene, Spot};
+use crate::logging::HideReason;
 
 #[cfg(target_os = "macos")]
 #[path = "windows_source.rs"]
@@ -654,14 +655,15 @@ pub fn suggestion_window_focused(app: &AppHandle) -> bool {
 /// window: a hide of an already hidden window writes nothing. Extracted so
 /// a headless test can drive the same production emitter all three hide
 /// callers use and read the real records from its logger.
-pub(crate) fn log_window_hide(visible: bool, surface: &str, reason: &str) {
+pub(crate) fn log_window_hide(visible: bool, surface: &str, reason: impl Into<HideReason>) {
     if !visible {
         return;
     }
+    let reason = reason.into();
     log::info!("[gloss] window-hide surface={surface} reason={reason}");
 }
 
-pub fn hide_panel<R: Runtime>(app: &AppHandle<R>, reason: &'static str) {
+pub fn hide_panel<R: Runtime>(app: &AppHandle<R>, reason: impl Into<HideReason>) {
     if let Some(window) = app.get_webview_window(PANEL) {
         log_window_hide(window.is_visible().unwrap_or(false), "panel", reason);
         let _ = window.hide();
@@ -677,7 +679,7 @@ pub fn hide_badge(app: &AppHandle) {
 /// Hides the badge window, logging one static reason code and no content.
 /// Automatic-check paths name their boundary; explicit Apply uses the
 /// `hide_badge` wrapper above.
-pub fn hide_badge_with(app: &AppHandle, reason: &'static str) {
+pub fn hide_badge_with(app: &AppHandle, reason: impl Into<HideReason>) {
     abandon_badge_drag(app);
     if let Some(window) = app.get_webview_window(BADGE) {
         log_window_hide(window.is_visible().unwrap_or(false), "badge", reason);
@@ -923,7 +925,7 @@ pub fn show_compact(
     show_floating_without_activation(app, PANEL);
 }
 
-pub fn hide_card(app: &AppHandle, reason: &'static str) {
+pub fn hide_card(app: &AppHandle, reason: impl Into<HideReason>) {
     *crate::state::lock(&CARD_PLACEMENT) = None;
     #[cfg(target_os = "macos")]
     CARD_ESCAPE_WATCH.with(|watch| drop(watch.borrow_mut().take()));

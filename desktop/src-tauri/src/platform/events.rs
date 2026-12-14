@@ -59,7 +59,14 @@ pub fn subscribe(
             &activated,
         )
     };
-    let scrolled = RcBlock::new(move |_event: NonNull<NSEvent>| on_scroll());
+    let scrolled = RcBlock::new(move |event: NonNull<NSEvent>| {
+        // SAFETY: the event is valid for the callback. Only its scroll delta,
+        // not the gesture phase or any content, can move the underlines.
+        let event = unsafe { event.as_ref() };
+        if event.scrollingDeltaX() != 0.0 || event.scrollingDeltaY() != 0.0 {
+            on_scroll();
+        }
+    });
     let scroll = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &scrolled);
     let security = subscribe_security(on_locked, on_unlocked);
     Subscriptions { activation, scroll, mouse: None, presses: None, local_press: None, security }
