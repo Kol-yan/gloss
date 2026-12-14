@@ -663,6 +663,28 @@ pub(crate) fn log_window_hide(visible: bool, surface: &str, reason: impl Into<Hi
     log::info!("[gloss] window-hide surface={surface} reason={reason}");
 }
 
+/// Content-free metadata copied to the thread that actually orders a window.
+#[derive(Clone, Copy)]
+pub(crate) struct WindowShow {
+    pub trigger: &'static str,
+    pub check: Option<(u64, usize)>,
+}
+
+pub(crate) fn log_window_show(was_visible: bool, visible: bool, surface: &str, show: WindowShow, fixes: Option<usize>) {
+    // A successful fresh result counts even when it replaced old marks in
+    // place. Ordinary reorders of an already visible window stay quiet.
+    if !visible || (was_visible && show.check.is_none()) {
+        return;
+    }
+    let trigger = show.trigger;
+    match (show.check, fixes) {
+        (Some((id, chars)), Some(fixes)) => log::info!("[gloss] window-show surface={surface} trigger={trigger} check_id={id} chars={chars} fixes={fixes}"),
+        (Some((id, chars)), None) => log::info!("[gloss] window-show surface={surface} trigger={trigger} check_id={id} chars={chars}"),
+        (None, Some(fixes)) => log::info!("[gloss] window-show surface={surface} trigger={trigger} fixes={fixes}"),
+        (None, None) => log::info!("[gloss] window-show surface={surface} trigger={trigger}"),
+    }
+}
+
 pub fn hide_panel<R: Runtime>(app: &AppHandle<R>, reason: impl Into<HideReason>) {
     if let Some(window) = app.get_webview_window(PANEL) {
         log_window_hide(window.is_visible().unwrap_or(false), "panel", reason);
@@ -740,7 +762,7 @@ fn showing_is_allowed(app: &AppHandle) -> bool {
 /// Shows the one-suggestion card under `word` (Accessibility points, top-left
 /// origin). The panel webview is NOT used: the card is its own window so the
 /// compact/full list can stay open separately.
-pub fn show_card(app: &AppHandle, view_json: &str, word: (f64, f64, f64, f64), screen: (f64, f64, f64, f64)) {
+pub(crate) fn show_card(app: &AppHandle, view_json: &str, word: (f64, f64, f64, f64), screen: (f64, f64, f64, f64), show: WindowShow) {
     #[cfg(target_os = "macos")]
     if !showing_is_allowed(app) {
         return;
@@ -767,7 +789,7 @@ pub fn show_card(app: &AppHandle, view_json: &str, word: (f64, f64, f64, f64), s
     let Some(frame) = set_card_frame(&window, frame) else { return };
     *crate::state::lock(&CARD_PLACEMENT) = Some(CardPlacement { word, screen, side, frame });
     let _ = app.emit_to(CARD, "card-view", view_json.to_owned());
-    show_floating_without_activation(app, CARD);
+    show_floating_without_activation_logged(app, CARD, Some((show, None)));
     #[cfg(target_os = "macos")]
     CARD_ESCAPE_WATCH.with(|watch| {
         watch.borrow_mut().get_or_insert_with(|| {
@@ -1091,18 +1113,22 @@ fn record_window_number(label: &'static str, window: &tauri::WebviewWindow) {
 /// main thread; off it the work is queued with `run_on_main_thread`.
 /// Other platforms keep Tauri's `show()`.
 pub fn show_floating_without_activation(app: &AppHandle, label: &'static str) {
+    show_floating_without_activation_logged(app, label, None);
+}
+
+fn show_floating_without_activation_logged(app: &AppHandle, label: &'static str, diagnostics: Option<(WindowShow, Option<usize>)>) {
     let Some(window) = app.get_webview_window(label) else { return };
     #[cfg(target_os = "macos")]
     {
         use objc2::MainThreadMarker;
         if let Some(mtm) = MainThreadMarker::new() {
-            order_front_non_activating(label, &window, mtm);
+            order_front_non_activating(label, &window, mtm, diagnostics);
         } else if app
             .run_on_main_thread({
                 let window = window.clone();
                 move || {
                     if let Some(mtm) = MainThreadMarker::new() {
-                        order_front_non_activating(label, &window, mtm);
+                        order_front_non_activating(label, &window, mtm, diagnostics);
                     }
                 }
             })
@@ -1115,7 +1141,11 @@ pub fn show_floating_without_activation(app: &AppHandle, label: &'static str) {
     order_floating(
         || {},
         || {
-            let _ = window.show();
+            let was_visible = diagnostics.is_some() && window.is_visible().unwrap_or(false);
+            let shown = window.show().is_ok();
+            if let Some((show, fixes)) = diagnostics {
+                log_window_show(was_visible, shown && window.is_visible().unwrap_or(false), label, show, fixes);
+            }
         },
     );
 }
@@ -1141,7 +1171,7 @@ fn order_badge_floating(set_level: impl FnOnce(), configure: impl FnOnce(), orde
 /// front without making it key. Main thread only: the caller owns dispatch.
 /// The native window number is recorded for exact press identity.
 #[cfg(target_os = "macos")]
-fn order_front_non_activating(label: &'static str, window: &tauri::WebviewWindow, mtm: objc2::MainThreadMarker) {
+fn order_front_non_activating(label: &'static str, window: &tauri::WebviewWindow, mtm: objc2::MainThreadMarker, diagnostics: Option<(WindowShow, Option<usize>)>) {
     if !browser_allows_window_order(window, label) {
         return;
     }
@@ -1154,10 +1184,10 @@ fn order_front_non_activating(label: &'static str, window: &tauri::WebviewWindow
                 }
             },
             || make_non_activating(window),
-            || order_ns_window_front(window),
+            || order_ns_window_front(window, label, diagnostics),
         );
     } else {
-        order_floating(|| make_non_activating(window), || order_ns_window_front(window));
+        order_floating(|| make_non_activating(window), || order_ns_window_front(window, label, diagnostics));
     }
 }
 
@@ -1182,13 +1212,17 @@ fn browser_allows_window_order(window: &tauri::WebviewWindow, label: &str) -> bo
 /// Orders one Tauri window's native window front without making it key.
 /// Main thread only.
 #[cfg(target_os = "macos")]
-fn order_ns_window_front(window: &tauri::WebviewWindow) {
+fn order_ns_window_front(window: &tauri::WebviewWindow, label: &str, diagnostics: Option<(WindowShow, Option<usize>)>) {
     if let Ok(ptr) = window.ns_window() {
         // SAFETY: the pointer comes from Tauri's `ns_window()` for a live
         // window on the main thread; it is only borrowed for the duration of
         // this call and never retained or released.
         let ns_window: &objc2_app_kit::NSWindow = unsafe { &*ptr.cast::<objc2_app_kit::NSWindow>() };
+        let was_visible = diagnostics.is_some() && ns_window.isVisible();
         ns_window.orderFrontRegardless();
+        if let Some((show, fixes)) = diagnostics {
+            log_window_show(was_visible, ns_window.isVisible(), label, show, fixes);
+        }
     }
 }
 
@@ -1551,24 +1585,23 @@ fn set_badge_frame(_app: &AppHandle, window: &tauri::WebviewWindow, frame: Rect)
 
 /// Shows the badge with the number of fixes at the bottom-right corner of
 /// the visible part of the field.
-pub fn show_badge(app: &AppHandle, fixes: usize) {
+pub(crate) fn show_badge(app: &AppHandle, fixes: usize, show: WindowShow) {
     #[cfg(target_os = "macos")]
     if !showing_is_allowed(app) {
         return;
     }
     let Some(window) = app.get_webview_window(BADGE) else { return };
-    let _ = fixes;
     if !place_badge(app, &window) {
         hide_badge_with(app, "placement-unavailable");
         return;
     }
-    show_floating_without_activation(app, BADGE);
+    show_floating_without_activation_logged(app, BADGE, Some((show, Some(fixes))));
 }
 
 /// Shows the gray badge of a field whose text gloss cannot read; it says
 /// `No text available` on hover and does nothing else.
 #[cfg(target_os = "macos")]
-pub fn show_unavailable_badge(app: &AppHandle) {
+pub(crate) fn show_unavailable_badge(app: &AppHandle, show: WindowShow) {
     if !showing_is_allowed(app) {
         return;
     }
@@ -1579,7 +1612,7 @@ pub fn show_unavailable_badge(app: &AppHandle) {
         return;
     }
     let _ = app.emit_to(BADGE, "badge-unavailable", ());
-    show_floating_without_activation(app, BADGE);
+    show_floating_without_activation_logged(app, BADGE, Some((show, None)));
 }
 
 fn place_badge(app: &AppHandle, window: &tauri::WebviewWindow) -> bool {

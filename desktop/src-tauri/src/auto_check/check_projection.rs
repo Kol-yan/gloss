@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api::Suggestion;
+use super::write_back::changed_span;
 
 /// Fences transport at the native permission/configuration boundary. A
 /// service pause survives that boundary, independently of editor text.
@@ -86,6 +87,33 @@ impl CheckProjection {
     pub fn new(rows: Vec<CheckRow>, fixable_ids: Vec<String>, pending: bool, suggestions: &[Suggestion]) -> Self {
         let original_starts = suggestions.iter().map(|suggestion| (suggestion.id.clone(), suggestion.start)).collect();
         Self { rows, fixable_ids, pending, original_starts }
+    }
+
+    /// Keep already checked rows whose ranges still describe this field.
+    /// A mark touching the edit boundary is retired too: inserting at the
+    /// end of an underlined word can change that word without overlapping it.
+    pub fn retain_after_edit(&self, before: &str, after: &str, suggestions: &mut Vec<Suggestion>) {
+        if let Some((start, old_end, new_end)) = changed_span(before, after) {
+            suggestions.retain_mut(|suggestion| {
+                if suggestion.start > old_end {
+                    suggestion.start = new_end + (suggestion.start - old_end);
+                    suggestion.end = new_end + (suggestion.end - old_end);
+                    true
+                } else {
+                    suggestion.end < start
+                }
+            });
+        }
+        // A grouped rewrite depends on the whole original sentence. The
+        // member ranges alone do not establish that the rewrite is current.
+        let retained: std::collections::HashSet<_> = self.resolve(after, suggestions)
+            .into_iter().flat_map(|row| row.members).collect();
+        let mut index = 0;
+        suggestions.retain(|_| {
+            let keep = retained.contains(&index);
+            index += 1;
+            keep
+        });
     }
 
     /// A position can move after a verified native write. The member IDs

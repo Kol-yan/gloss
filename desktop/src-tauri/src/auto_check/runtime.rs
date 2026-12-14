@@ -34,7 +34,7 @@ use super::ai_schedule::{self, ModelSchedule};
 use super::cardview::{CardView, SentenceGroup};
 #[cfg(test)]
 use super::cardview::{group_dismissal_indices, group_tab, group_tab_counts, sentence_groups};
-use super::check_projection::{CheckProjection, ResolvedRow};
+use super::check_projection::{CheckProjection, CheckRow, ResolvedRow};
 #[cfg(not(test))]
 use super::check_projection::ModelFence as ModelSchedule;
 use super::hover::{Effect as HoverEffect, Hover};
@@ -216,26 +216,38 @@ const LOG_CAPTURE_CHILD: &str = "GLOSS_LOG_CAPTURE_CHILD";
 /// Runs `test` in a fresh invocation of this test binary and returns `false`
 /// in the parent. In the child it installs the capture sink and returns
 /// `true`. The isolation gives each test its own process-global logger
-/// without racing the logger another test owns.
+/// without racing the logger another test owns. `debug_rows` is applied to
+/// the child's environment only, so parallel tests never share it (an unset
+/// value is removed explicitly rather than inherited).
 #[cfg(test)]
-fn enter_log_capture(test: &str) -> bool {
+fn enter_log_capture_with(test: &str, debug_rows: Option<&str>) -> bool {
     if std::env::var_os(LOG_CAPTURE_CHILD).is_some() {
         log_capture::install();
         return true;
     }
     let exe = std::env::current_exe().expect("test executable path");
-    let output = std::process::Command::new(exe)
+    let mut command = std::process::Command::new(exe);
+    command
         .args(["--exact", "--nocapture", "--test-threads=1", test])
-        .env(LOG_CAPTURE_CHILD, "1")
-        .output()
-        .expect("start isolated log-capture test");
+        .env(LOG_CAPTURE_CHILD, "1");
+    match debug_rows {
+        Some(value) => command.env("GLOSS_DEBUG_ROWS", value),
+        None => command.env_remove("GLOSS_DEBUG_ROWS"),
+    };
+    let output = command.output().expect("start isolated log-capture test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
+        output.status.success() && stdout.contains("running 1 test"),
         "isolated log-capture run of {test} failed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
+        stdout,
         String::from_utf8_lossy(&output.stderr)
     );
     false
+}
+
+#[cfg(test)]
+fn enter_log_capture(test: &str) -> bool {
+    enter_log_capture_with(test, None)
 }
 
 /// Whether the compact window is currently open. The reader mirror lives in
@@ -1038,6 +1050,8 @@ struct Reader {
     /// values instead of the live accessibility read.
     #[cfg(test)]
     test_focus_queue: std::collections::VecDeque<Focus>,
+    #[cfg(test)]
+    test_local_requests: Vec<LocalCheckRequest>,
     sender: Sender<Event>,
     observed: Option<(i32, observer::Observation)>,
     front: Option<FrontApp>,
@@ -1075,6 +1089,9 @@ struct Reader {
     projection: Option<CheckProjection>,
     projection_sequence: u64,
     check_started: Instant,
+    check_trigger: &'static str,
+    check_show: Option<windows::WindowShow>,
+    overlay_check_show: Option<windows::WindowShow>,
     /// Dismissed suggestions, remembered by content so they do not come
     /// back for the same sentence after edits elsewhere in the field.
     dismissals: Dismissals,
@@ -1165,6 +1182,8 @@ impl Reader {
             test_observed_pid: None,
             #[cfg(test)]
             test_focus_queue: std::collections::VecDeque::new(),
+            #[cfg(test)]
+            test_local_requests: Vec::new(),
             sender,
             hide_context: HideContext::default(),
             observed: None,
@@ -1189,6 +1208,9 @@ impl Reader {
             projection: None,
             projection_sequence: 0,
             check_started: Instant::now(),
+            check_trigger: "check-start",
+            check_show: None,
+            overlay_check_show: None,
             dismissals: Dismissals::default(),
             compact_open: false,
             compact_source_pid: None,
@@ -1269,6 +1291,7 @@ impl Reader {
     fn recover(&mut self) {
         // Armed first, so the reader resumes even if the clearing panics too.
         self.privacy_retry.blocked(Instant::now());
+        self.check_show = None;
         self.security_clear();
     }
 
@@ -1515,6 +1538,8 @@ impl Reader {
                     self.projection = None;
                     self.projection_sequence = 0;
                     self.check_started = now;
+                    self.check_trigger = "check-reset";
+                    self.overlay_check_show = None;
                     self.refresh_current_check();
                 }
             }
@@ -1633,7 +1658,7 @@ impl Reader {
             if let Some((token, sentences)) = due_request {
                 self.run_action(Action::CheckModel { token, sentences });
             } else {
-                // The local debounce (350ms) always fires before the model
+                // The local debounce fires before the model
                 // pause (800ms) and marks the checked text at dispatch, so an
                 // expired pause with no current checked text and no local
                 // debounce armed can never send: disarm it.
@@ -2199,17 +2224,17 @@ impl Reader {
         let Some(settings) = self.with_state(|state| state.settings()) else { return };
         let now = Instant::now();
         self.badge_return_recheck_at = None;
-        let same_field = self.field.as_ref().is_some_and(|current| current.token == field.token);
-        if self.field.is_some() {
-            self.hide_context.same_element = Some(same_field);
-        }
+        let same_element = self.field.as_ref().and_then(|current| same_field_element(current, &field));
+        let same_field = same_element == Some(true);
+        self.hide_context.same_element = same_element;
         // The watcher holds the text it last checked; before any record exists
         // the retained field is the text the learner left, so an edit is still
         // seen on the first read after a return.
-        let previous = with_watcher(|watcher| {
-            watcher.field.as_ref().filter(|current| current.token == field.token).map(|current| current.value.clone())
-        })
-        .or_else(|| self.field.as_ref().filter(|current| current.token == field.token).map(|current| current.value.clone()));
+        let previous = self.field.as_ref().filter(|_| same_field).map(|current| {
+            with_watcher(|watcher| {
+                watcher.field.as_ref().filter(|watched| watched.token == current.token).map(|watched| watched.value.clone())
+            }).unwrap_or_else(|| current.value.clone())
+        });
         let text_changed = previous.as_ref().is_some_and(|previous| previous != &field.value);
         // A read of the same, unchanged field is not a change: the badge
         // return must survive it, because the source's own activation read
@@ -2237,16 +2262,39 @@ impl Reader {
             let previous_token = (!same_field).then(|| self.field.as_ref().map(|field| field.token)).flatten();
             apply_focus_pause(&mut lock(&MODEL), previous_token, same_field, text_changed, field.token, &field.value, now);
         }
-        if !same_field || text_changed {
+        let lease_changed = self.field.as_ref().is_some_and(|current| current.token != field.token);
+        if !same_field || text_changed || lease_changed {
+            if let (Some(app), Some(current)) = (self.app(), self.field.as_ref()) {
+                let _ = app.emit_to("settings", "automatic-check-detach", current.token);
+            }
             self.check_started = now;
-            self.projection = None;
+            self.check_trigger = self.hide_context.trigger.unwrap_or("field-read");
             self.projection_sequence = 0;
+            self.overlay_check_show = None;
+        }
+        if !same_field {
+            self.projection = None;
+        }
+        if let Some(previous) = previous.as_ref().filter(|_| text_changed) {
+            let can_rebase = self.field.as_ref().is_some_and(|current| current.slice == field.slice)
+                && !field.value.trim().is_empty() && field.value.chars().count() <= MAX_CHARS;
+            if let Some(projection) = self.projection.as_mut().filter(|_| can_rebase) {
+                projection.retain_after_edit(&crate::text::normalize(previous), &crate::text::normalize(&field.value), &mut self.suggestions);
+                // Bulk verification belongs to the full previous document.
+                projection.fixable_ids.clear();
+            } else {
+                self.projection = None;
+                self.suggestions.clear();
+            }
         }
         // A slice that moved with scrolling is not an edit by the learner.
         if let Some(previous) = previous.filter(|previous| previous != &field.value)
             && field.slice.is_none()
         {
             crate::writing::observe_text_change(field.token, &previous, &field.value, app_name, &settings);
+        }
+        if let Some((_, observation)) = self.observed.as_mut() {
+            observation.set_value_target(Some(field.token));
         }
         keep_field(&field);
         self.field = Some(field);
@@ -2263,17 +2311,19 @@ impl Reader {
         let line_actions = if !same_field {
             self.marks.clear();
             self.suggestions.clear();
-                self.layout = Layout::default();
+            self.layout = Layout::default();
             self.frame_key = None;
             self.close_card_state(CompactHideReason::SourceFieldChanged);
             self.lines.focused()
         } else if text_changed {
-            self.marks.clear();
-            self.suggestions.clear();
-                self.layout = Layout::default();
+            self.marks = marks_for(&self.field.as_ref().expect("retained field").value, &self.suggestions);
+            self.layout = Layout::default();
             { let fx = self.hover.typed(); self.apply_hover_with_reason(&fx, "source-edited"); }
             self.close_card_state(CompactHideReason::SourceEdited);
-            self.lines.typed()
+            if !self.lines.is_front() {
+                let _ = self.lines.back();
+            }
+            self.lines.counted(self.level() == Some(Level::A) && !self.marks.is_empty())
         } else if !self.lines.is_front() {
             self.lines.back()
         } else {
@@ -2283,6 +2333,13 @@ impl Reader {
         };
         self.apply(line_actions, if text_changed { "source-edited" } else { "source-field-changed" });
         for action in actions {
+            if same_field && action == Action::HideBadge {
+                let retained = self.sentence_groups().len();
+                if retained > 0 {
+                    self.set_badge(Some(retained), "source-edited");
+                    continue;
+                }
+            }
             self.run_action(action);
         }
     }
@@ -2383,8 +2440,9 @@ impl Reader {
                     && y >= screen.y && y < screen.y + screen.height
             }).or_else(|| screens.first().copied())
                 .unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
+            let show = self.window_show("card-open");
             self.run_on_main(move || {
-                windows::show_card(&app, &view, (word.x, word.y, word.width, word.height), (screen.x, screen.y, screen.width, screen.height));
+                windows::show_card(&app, &view, (word.x, word.y, word.width, word.height), (screen.x, screen.y, screen.width, screen.height), show);
             });
         }
         // The hovered sentence gets the soft pink background; the underlines
@@ -2462,6 +2520,41 @@ impl Reader {
         None
     }
 
+    /// One info line per accepted published list, including an empty one.
+    /// `titles` names only the fixed row types; `GLOSS_DEBUG_ROWS=1` appends
+    /// the replacement pairs as one JSON array on the same physical line. The
+    /// raw field text, provider reasons and context are never logged, and a
+    /// fragment containing the whole non-empty field is hidden.
+    fn log_published_suggestions(&self, rows: &[ResolvedRow<'_>], text: &str) {
+        let fix_all = self.fixable_row_ids(rows).len();
+        let titles: Vec<_> = rows.iter().map(|row| published_row_title(row.row)).collect();
+        let titles = serde_json::json!(titles);
+        let count = rows.len();
+        if std::env::var("GLOSS_DEBUG_ROWS").as_deref() == Ok("1") {
+            let whole_field = text.trim();
+            let pairs: Vec<serde_json::Value> = rows.iter().map(|row| {
+                let suggestion = &row.row.suggestion;
+                serde_json::json!({
+                    "old": published_pair_value(suggestion["original"].as_str().unwrap_or(""), whole_field),
+                    "new": published_pair_value(suggestion["replacement"].as_str().unwrap_or(""), whole_field),
+                })
+            }).collect();
+            let pairs = serde_json::json!(pairs);
+            log::info!("[gloss] suggestions-published rows={count} fix_all={fix_all} titles={titles} pairs={pairs}");
+        } else {
+            log::info!("[gloss] suggestions-published rows={count} fix_all={fix_all} titles={titles}");
+        }
+    }
+
+    /// The fixable projection ids that still resolve to a visible, not
+    /// checking row. The compact list and the publish log share this exact
+    /// predicate so their `fix_all` never disagree.
+    fn fixable_row_ids(&self, rows: &[ResolvedRow<'_>]) -> Vec<&String> {
+        self.projection.iter().flat_map(|projection| projection.fixable_ids.iter())
+            .filter(|id| rows.iter().any(|row| row.row.id == **id && !row.checking()))
+            .collect()
+    }
+
     fn compact_model(&self, failed: Option<&str>) -> String {
         let token = self.field.as_ref().map_or(0, |field| field.token);
         #[cfg(test)]
@@ -2473,8 +2566,7 @@ impl Reader {
         }
         let rows = self.resolved_rows();
         let items: Vec<_> = rows.iter().filter_map(|row| row.members.first().map(|&index| row.view(index))).collect();
-        let fix_all: Vec<_> = self.projection.iter().flat_map(|projection| projection.fixable_ids.iter())
-            .filter(|id| rows.iter().any(|row| row.row.id == **id && !row.checking())).collect();
+        let fix_all = self.fixable_row_ids(&rows);
         serde_json::json!({
             "token": token,
             "items": items,
@@ -2782,7 +2874,12 @@ impl Reader {
         }
         match self.source_check() {
             Some(true) => self.source_watch_at = Some(now + SOURCE_RECHECK),
-            Some(false) => self.clear_drawn(CompactHideReason::SourceChanged),
+            Some(false) => {
+                self.clear_drawn(CompactHideReason::SourceChanged);
+                if matches!(front, Some((_, false))) && !self.own_key_now() {
+                    self.refresh();
+                }
+            }
             None => {}
         }
     }
@@ -3371,7 +3468,14 @@ impl Reader {
         self.projection = Some(projection);
         self.suggestions = self.dismissals.keep(text, suggestions);
         self.marks = marks_for(&field.value, &self.suggestions);
-        let total = self.sentence_groups().len();
+        let rows = self.resolved_rows();
+        self.log_published_suggestions(&rows, text);
+        let total = rows.len();
+        self.check_show = Some(windows::WindowShow {
+            trigger: self.check_trigger,
+            check: Some((sequence, field.value.chars().count())),
+        });
+        self.overlay_check_show = self.check_show;
         for action in with_watcher(|watcher| answer_field(watcher, token, &field.value, total)) {
             self.run_action(action);
         }
@@ -3389,6 +3493,7 @@ impl Reader {
         }
         self.sync_problem_dot();
         self.emit_badge_checking();
+        self.check_show = None;
     }
 
     fn refresh_current_check(&mut self) {
@@ -3464,6 +3569,13 @@ impl Reader {
         }
     }
 
+    fn window_show(&self, fallback: &'static str) -> windows::WindowShow {
+        self.check_show.unwrap_or(windows::WindowShow {
+            trigger: self.hide_context.trigger.unwrap_or(fallback),
+            check: None,
+        })
+    }
+
     /// The single way the underlines and sentence highlights reach the
     /// screen. The shown flag is set here, before the main-thread draw, so
     /// every later takedown (own front, lock, focus loss, field change)
@@ -3481,8 +3593,9 @@ impl Reader {
         // back as an event, so a refused draw can never be taken for shown.
         let sender = self.sender.clone();
         let context = self.hide_context;
+        let show = self.overlay_check_show.unwrap_or_else(|| self.window_show("overlay-draw"));
         self.run_on_main(move || {
-            let shown = overlay::show_with_context(frame, &highlights, &lines, context);
+            let shown = overlay::show_with_context(frame, &highlights, &lines, context, show);
             let _ = sender.send(Event::OverlayDrawn { token, revision, shown });
         });
     }
@@ -3499,6 +3612,7 @@ impl Reader {
             return;
         }
         if shown {
+            self.overlay_check_show = None;
             self.lines.accepted();
             return;
         }
@@ -3735,7 +3849,7 @@ impl Reader {
         match fixes {
             Some(fixes) => {
                 self.place_badge();
-                windows::show_badge(&app, fixes);
+                windows::show_badge(&app, fixes, self.window_show(reason));
                 let _ = app.emit_to("badge", "badge", fixes);
                 let _ = app.emit_to("badge", "badge-problem", crate::problem::dot());
             }
@@ -3942,7 +4056,7 @@ impl Reader {
         let text = super::badge_anchor::text_extent(None, true, frame);
         self.note_badge_surroundings((frame.x, frame.y, frame.width, frame.height), text);
         if let Some(app) = self.app() {
-            windows::show_unavailable_badge(&app);
+            windows::show_unavailable_badge(&app, self.window_show("no-readable-text"));
         }
     }
 
@@ -3960,9 +4074,10 @@ impl Reader {
         if self.own_key_now() {
             return;
         }
-        let Some((own_front, app_name, settings)) = self.with_state(|state| {
+        let Some((pid, own_front, app_name, settings)) = self.with_state(|state| {
             let frontmost = state.platform.focused_app()?;
             Some((
+                frontmost.pid,
                 state.platform.is_own_app(frontmost),
                 state.platform.app_name(frontmost).unwrap_or_default(),
                 state.settings(),
@@ -3971,14 +4086,33 @@ impl Reader {
         if own_front {
             return;
         }
+        if self.front.as_ref().map(|front| front.pid) != Some(pid) {
+            self.refresh();
+            return;
+        }
         let focus = super::read_if_enabled(&app_name, &settings, || self.read_focus());
         let Some(Focus::Field(field)) = focus else {
             log::info!("[gloss] as-you-type: no field to check");
             self.take_check_missing_focus(focus, &app_name);
             return;
         };
+        // A second edit can land after the notice but before this read. Move
+        // the reader and watcher to the new capture instead of emitting a
+        // request the watcher would silently discard as stale.
+        if !with_watcher(|watcher| {
+            watcher.field.as_ref().is_some_and(|watched| watched.token == field.token && watched.value == field.value)
+        }) {
+            self.take_field(field, &app_name);
+            return;
+        }
+        let Some(request) = local_check_request(&field, self.check_started.elapsed()) else { return };
+        #[cfg(test)]
+        if self.app.is_none() {
+            self.test_local_requests.push(request);
+            return;
+        }
         if let Some(app) = self.app() {
-            dispatch_local_check(&app, &field, self.check_started.elapsed());
+            emit_local_check(&app, &field, request);
         }
     }
 
@@ -4025,6 +4159,9 @@ impl Reader {
         // without a field has no watcher action that would hide it.
         self.set_badge(None, reason.as_str());
         crate::writing::clear_observations();
+        if let Some((_, observation)) = self.observed.as_mut() {
+            observation.set_value_target(None);
+        }
         self.field = None;
         self.badge_press_at = None;
         BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -4040,6 +4177,7 @@ impl Reader {
         self.suggestions.clear();
         self.projection = None;
         self.projection_sequence = 0;
+        self.overlay_check_show = None;
         self.layout = Layout::default();
         self.cards = CardView::default();
         self.frame_key = None;
@@ -4244,10 +4382,41 @@ fn keep_field(field: &TextField) {
     *lock(&LAST_FIELD) = Some(field.clone());
 }
 
+fn same_field_element(current: &TextField, next: &TextField) -> Option<bool> {
+    #[cfg(test)]
+    if current.lease.is_none() && next.lease.is_none() {
+        return Some(current.token == next.token);
+    }
+    observer::same_field_element(current.token, next.token)
+}
+
 fn watched_text_is(token: u64, normalized: &str) -> bool {
     with_watcher(|watcher| watcher.field.as_ref().is_some_and(|field| {
         field.token == token && crate::text::normalize(&field.value) == normalized
     }))
+}
+
+/// The fixed public name of one published row type. The projection carries no
+/// title of its own, so this maps only its `tab` and `group` flags.
+fn published_row_title(row: &CheckRow) -> &'static str {
+    if row.group {
+        return "Sentence rewrite";
+    }
+    match row.tab.as_str() {
+        "learning" => "Word to learn",
+        "ai" => "AI suggestion",
+        _ => "Correction",
+    }
+}
+
+/// A correction can span the entire field, including a rewrite that only
+/// adds text. Hide any pair value that contains the complete source.
+fn published_pair_value<'a>(value: &'a str, whole_field: &str) -> &'a str {
+    if !whole_field.is_empty() && crate::text::normalize(value).contains(whole_field) {
+        "<hidden>"
+    } else {
+        value
+    }
 }
 
 fn emit_check_reset(app: &AppHandle, generation: u64) {
@@ -4302,28 +4471,34 @@ pub async fn proofread_auto_check(
 }
 
 fn dispatch_local_check(app: &AppHandle, field: &TextField, elapsed: Duration) {
-    let text = field.value.clone();
+    if let Some(request) = local_check_request(field, elapsed) {
+        emit_local_check(app, field, request);
+    }
+}
+
+fn local_check_request(field: &TextField, elapsed: Duration) -> Option<LocalCheckRequest> {
+    let text = &field.value;
     if text.trim().is_empty() || text.chars().count() > MAX_CHARS {
-        return;
+        return None;
     }
     let is_armed = with_watcher(|watcher| {
-        watcher.field.as_ref().is_some_and(|watched| watched.token == field.token && watched.value == text)
+        watcher.field.as_ref().is_some_and(|watched| watched.token == field.token && &watched.value == text)
     });
     if !is_armed {
-        return;
+        return None;
     }
+    Some(LocalCheckRequest {
+        token: field.token,
+        generation: lock(&MODEL).generation(),
+        text: crate::text::normalize(text),
+        elapsed_ms: elapsed.as_millis().min(u64::MAX as u128) as u64,
+    })
+}
+
+fn emit_local_check(app: &AppHandle, field: &TextField, request: LocalCheckRequest) {
     keep_field(field);
-    log::info!("[gloss] as-you-type: local check for {} characters", text.chars().count());
-    if let Err(error) = app.emit_to(
-        "settings",
-        "automatic-local-check",
-        LocalCheckRequest {
-            token: field.token,
-            generation: lock(&MODEL).generation(),
-            text: crate::text::normalize(&text),
-            elapsed_ms: elapsed.as_millis().min(u64::MAX as u128) as u64,
-        },
-    ) {
+    log::info!("[gloss] as-you-type: local check for {} characters", field.value.chars().count());
+    if let Err(error) = app.emit_to("settings", "automatic-local-check", request) {
         log::info!("[gloss] as-you-type: local checker is unavailable ({error})");
     }
 }
@@ -5818,6 +5993,7 @@ mod reader_key_window_tests {
                 test_placement: None,
                 test_observed_pid: None,
                 test_focus_queue: std::collections::VecDeque::new(),
+                test_local_requests: Vec::new(),
                 sender: _sender,
                 observed: None,
                 front: Some(FrontApp {
@@ -5851,6 +6027,9 @@ mod reader_key_window_tests {
                 projection: None,
                 projection_sequence: 0,
                 check_started: Instant::now(),
+                check_trigger: "check-start",
+                check_show: None,
+                overlay_check_show: None,
                 dismissals: Dismissals::default(),
                 compact_open: false,
                 compact_source_pid: None,
@@ -6853,6 +7032,85 @@ mod reader_key_window_tests {
         assert!(fix.reader.field.is_none());
         assert!(!fix.reader.compact_open);
         assert!(lock(&BADGE_FRAME).is_none());
+    }
+
+    #[test]
+    fn ax_value_change_hands_the_current_text_to_the_shared_checker_once() {
+        let mut fix = Fixture::session(false);
+        fix.checked_watcher();
+        let mut edited = fix.reader.field.clone().unwrap();
+        edited.value = "She go to school. They has a book.".into();
+        fix.reader.test_focus_queue.extend([Focus::Field(edited.clone()), Focus::Field(edited.clone())]);
+        fix.reader.handle(Event::Notice(100, Notice::ValueChanged, Some(NoticeElement::TestField(edited.token))));
+        let due = with_watcher(|watcher| watcher.due_at().unwrap());
+        assert_eq!(due - fix.reader.check_started, super::super::DEBOUNCE);
+        assert!(due - fix.reader.check_started <= Duration::from_millis(300));
+        fix.reader.run_due(due - Duration::from_millis(1));
+        assert!(fix.reader.test_local_requests.is_empty());
+        fix.reader.run_due(due);
+        assert_eq!(fix.reader.test_local_requests.len(), 1);
+        assert_eq!(fix.reader.test_local_requests[0].text, edited.value);
+        assert_eq!(fix.reader.check_trigger, "AXValueChanged");
+        fix.reader.run_due(due);
+        assert_eq!(fix.reader.test_local_requests.len(), 1);
+    }
+
+    #[test]
+    fn a_check_timer_adopts_a_newer_ax_snapshot_and_rearms_the_handoff() {
+        let mut fix = Fixture::session(false);
+        fix.checked_watcher();
+        let mut intermediate = fix.reader.field.clone().unwrap();
+        intermediate.value = "She go to school. Y".into();
+        let mut newest = intermediate.clone();
+        newest.value = "She go to school. You is next.".into();
+        fix.reader.test_focus_queue.extend([
+            Focus::Field(intermediate.clone()), Focus::Field(newest.clone()), Focus::Field(newest.clone()),
+        ]);
+        fix.reader.handle(Event::Notice(100, Notice::ValueChanged, Some(NoticeElement::TestField(intermediate.token))));
+        let due = with_watcher(|watcher| watcher.due_at().unwrap());
+        fix.reader.run_due(due);
+        assert!(fix.reader.test_local_requests.is_empty());
+        assert_eq!(fix.reader.field.as_ref().unwrap().value, newest.value);
+        assert!(!watched_text_is(intermediate.token, &intermediate.value));
+        let rearmed = with_watcher(|watcher| watcher.due_at().unwrap());
+        fix.reader.run_due(rearmed);
+        assert_eq!(fix.reader.test_local_requests.len(), 1);
+        assert_eq!(fix.reader.test_local_requests[0].text, newest.value);
+    }
+
+    #[test]
+    fn ax_edit_keeps_unaffected_marks_until_the_replacement_projection() {
+        let mut fix = Fixture::session(false);
+        fix.checked_watcher();
+        let old = fix.reader.field.clone().unwrap();
+        let suggestion = fix.reader.suggestions[0].clone();
+        let rows = serde_json::from_value(serde_json::json!([{
+            "id": suggestion.id, "tab": "checks", "group": false,
+            "memberIds": [suggestion.id], "sentenceStart": 0,
+            "suggestion": {"original": "go", "replacement": "went"}
+        }])).unwrap();
+        let _ = fix.reader.lines.focused();
+        fix.reader.test_measurement = Some((sentence_frame(), vec![overlay::Line {
+            rect: sentence_frame(), tone: Tone::Error,
+        }]));
+        fix.reader.project_check(old.token, fix.generation, 1, &old.value, vec![suggestion.clone()], vec![suggestion.clone()],
+            CheckProjection::new(rows, Vec::new(), false, &[suggestion]));
+        assert_eq!(fix.reader.test_badge_fixes, Some(1));
+        fix.reader.overlay_log.clear();
+        let mut extended = old.clone();
+        extended.value.push_str(" Another sentence.");
+        fix.reader.test_focus_queue.push_back(Focus::Field(extended.clone()));
+        fix.reader.handle(Event::Notice(100, Notice::ValueChanged, Some(NoticeElement::TestField(old.token))));
+        assert_eq!(fix.reader.marks.len(), 1);
+        assert_eq!(fix.reader.test_badge_fixes, Some(1));
+        assert!(fix.reader.overlay_shown && !fix.reader.overlay_log.contains(&"hide"));
+
+        extended.value = extended.value.replace("go to", "goes to");
+        fix.reader.test_focus_queue.push_back(Focus::Field(extended));
+        fix.reader.handle(Event::Notice(100, Notice::ValueChanged, Some(NoticeElement::TestField(old.token))));
+        assert!(fix.reader.marks.is_empty());
+        assert_eq!(fix.reader.test_badge_fixes, None);
+        assert!(!fix.reader.overlay_shown);
     }
 
     /// A real ValueChanged whose read returns the same field with new text is
@@ -8005,5 +8263,166 @@ mod reader_key_window_tests {
         fix.reader.set_badge(None, "test");
         fix.reader.run_due(t0 + Duration::from_millis(10));
         assert!(fix.reader.source_watch_at.is_none());
+    }
+
+    #[test]
+    fn window_show_logs_only_visible_surfaces_and_correlates_check_redraws() {
+        const NAME: &str = "auto_check::runtime::reader_key_window_tests::window_show_logs_only_visible_surfaces_and_correlates_check_redraws";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        log_capture::clear();
+        let check = windows::WindowShow { trigger: "AXValueChanged", check: Some((42, 17)) };
+        let hover = windows::WindowShow { trigger: "pointer-moved", check: None };
+        windows::log_window_show(false, false, "overlay", check, None);
+        windows::log_window_show(true, true, "card", hover, None);
+        windows::log_window_show(true, true, "overlay", check, None);
+        windows::log_window_show(false, true, "badge", check, Some(2));
+        windows::log_window_show(false, true, "card", hover, None);
+        assert_eq!(log_capture::matching("[gloss] window-show"), [
+            "[gloss] window-show surface=overlay trigger=AXValueChanged check_id=42 chars=17",
+            "[gloss] window-show surface=badge trigger=AXValueChanged check_id=42 chars=17 fixes=2",
+            "[gloss] window-show surface=card trigger=pointer-moved",
+        ]);
+    }
+
+    /// Four published row types over the fixture's one-sentence field: a local
+    /// correction, a model AI suggestion whose replacement spans a newline, a
+    /// word to learn and a grouped rewrite of the whole field.
+    fn published_fixture() -> (Vec<Suggestion>, CheckProjection) {
+        let finding = |id: &str, source: &str, start: usize, end: usize, original: &str, replacement: &str| Suggestion {
+            id: id.into(),
+            source: source.into(),
+            category: SuggestionCategory::Error,
+            start,
+            end,
+            original: original.into(),
+            replacement: replacement.into(),
+            reason: "provider reason that must stay out of the log".into(),
+            meaning_change: false,
+            meaning: None,
+            ipa: None,
+        };
+        let suggestions = vec![
+            finding("go-local", "local", 4, 6, "go", "went"),
+            finding("to-ai", "ai", 7, 9, "to", "toward\nnow"),
+            finding("school-learn", "ai", 10, 16, "school", "schools"),
+            finding("rewrite", "ai", 0, 17, "She go to school.", "She go to school. It matters."),
+        ];
+        let rows = serde_json::from_value(serde_json::json!([
+            { "id": "go-local", "tab": "checks", "group": false, "memberIds": ["go-local"], "sentenceStart": 0,
+              "suggestion": { "original": "go", "replacement": "went", "checking": false } },
+            { "id": "to-ai", "tab": "ai", "group": false, "memberIds": ["to-ai"], "sentenceStart": 0,
+              "suggestion": { "original": "to", "replacement": "toward\nnow", "checking": true,
+                "reason": "provider reason that must stay out of the log" } },
+            { "id": "school-learn", "tab": "learning", "group": false, "memberIds": ["school-learn"], "sentenceStart": 0,
+              "suggestion": { "original": "school", "replacement": "schools", "checking": false } },
+            { "id": "sentence-0-17", "tab": "ai", "group": true, "memberIds": ["rewrite"], "sentenceStart": 0,
+              "suggestion": { "original": "She go to school.", "replacement": "She go to school. It matters.",
+                "checking": false } }
+        ])).expect("published rows");
+        let projection = CheckProjection::new(rows, vec!["go-local".into(), "to-ai".into()], false, &suggestions);
+        (suggestions, projection)
+    }
+
+    /// One info line per accepted list, including an empty one, and none for a
+    /// repeated or older sequence. Debug pairs stay off without the variable.
+    #[test]
+    fn project_check_logs_one_published_line_per_accepted_list() {
+        const NAME: &str = "auto_check::runtime::reader_key_window_tests::project_check_logs_one_published_line_per_accepted_list";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        let mut fix = Fixture::session(false);
+        fix.checked_watcher();
+        let field = fix.reader.field.clone().expect("the fixture has a field");
+        let text = crate::text::normalize(&field.value);
+        let (suggestions, projection) = published_fixture();
+        log_capture::clear();
+        fix.reader.project_check(field.token, fix.generation, 1, &text, Vec::new(), suggestions.clone(), projection);
+        fix.reader.dismissals.dismiss(&text, &suggestions[0]);
+        fix.reader.project_check(
+            field.token,
+            fix.generation,
+            2,
+            &text,
+            Vec::new(),
+            suggestions.clone(),
+            published_fixture().1,
+        );
+        fix.reader.project_check(
+            field.token,
+            fix.generation,
+            3,
+            &text,
+            Vec::new(),
+            Vec::new(),
+            CheckProjection::default(),
+        );
+        // A repeat of the accepted sequence, an older one and a stale
+        // generation are all dropped before any log line.
+        for (generation, sequence) in [(fix.generation, 3), (fix.generation, 1), (fix.generation.wrapping_add(1), 4)] {
+            fix.reader.project_check(
+                field.token,
+                generation,
+                sequence,
+                &text,
+                Vec::new(),
+                suggestions.clone(),
+                published_fixture().1,
+            );
+        }
+        let lines = log_capture::matching("[gloss] suggestions-published");
+        assert_eq!(
+            lines,
+            vec![
+                "[gloss] suggestions-published rows=4 fix_all=1 titles=[\"Correction\",\"AI suggestion\",\"Word to learn\",\"Sentence rewrite\"]".to_owned(),
+                "[gloss] suggestions-published rows=3 fix_all=0 titles=[\"AI suggestion\",\"Word to learn\",\"Sentence rewrite\"]".to_owned(),
+                "[gloss] suggestions-published rows=0 fix_all=0 titles=[]".to_owned(),
+            ],
+            "one line per accepted list: {lines:?}"
+        );
+        assert!(
+            lines.iter().all(|line| !line.contains("pairs=")),
+            "pairs need GLOSS_DEBUG_ROWS=1: {lines:?}"
+        );
+        assert!(
+            lines.iter().all(|line| !line.contains("provider reason") && !line.contains("She go to school.")),
+            "the base line carries no provider reason or field text: {lines:?}"
+        );
+    }
+
+    /// With the debug variable the line gains one JSON `pairs` array on the
+    /// same physical line: a newline stays escaped and the whole field value
+    /// is hidden instead of echoed.
+    #[test]
+    fn project_check_debug_rows_logs_pairs_on_one_line_and_hides_the_whole_field() {
+        const NAME: &str = "auto_check::runtime::reader_key_window_tests::project_check_debug_rows_logs_pairs_on_one_line_and_hides_the_whole_field";
+        if !enter_log_capture_with(NAME, Some("1")) {
+            return;
+        }
+        let mut fix = Fixture::session(false);
+        fix.checked_watcher();
+        let field = fix.reader.field.clone().expect("the fixture has a field");
+        let text = crate::text::normalize(&field.value);
+        let (suggestions, projection) = published_fixture();
+        log_capture::clear();
+        fix.reader.project_check(field.token, fix.generation, 1, &text, Vec::new(), suggestions, projection);
+        let lines = log_capture::matching("[gloss] suggestions-published");
+        assert_eq!(lines.len(), 1, "one line: {lines:?}");
+        let line = &lines[0];
+        assert!(!line.contains('\n'), "the line stays physically one: {line:?}");
+        assert!(line.contains("\\n"), "the newline is escaped, not literal: {line:?}");
+        assert!(!line.contains("provider reason"), "no provider reason: {line:?}");
+        assert!(!line.contains("She go to school."), "the whole field is hidden: {line:?}");
+        let pairs: serde_json::Value = serde_json::from_str(
+            line.split(" pairs=").nth(1).expect("debug pairs follow the counters"),
+        ).expect("pairs are one JSON array");
+        let pairs = pairs.as_array().expect("pairs array");
+        assert_eq!(pairs.len(), 4, "one pair per published row: {pairs:?}");
+        assert_eq!(pairs[0], serde_json::json!({ "old": "go", "new": "went" }));
+        assert_eq!(pairs[1]["new"], serde_json::json!("toward\nnow"));
+        assert_eq!(pairs[3]["old"], serde_json::json!("<hidden>"), "the whole field is hidden: {pairs:?}");
+        assert_eq!(pairs[3]["new"], serde_json::json!("<hidden>"), "the rewrite contains the field: {pairs:?}");
     }
 }

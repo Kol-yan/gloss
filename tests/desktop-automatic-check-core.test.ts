@@ -276,6 +276,44 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
     h.stop.dispose();
   });
 
+  it("keeps the cached answer across an AX detach and checks only the new sentence after the 220 ms debounce", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT));
+    h.runTimers();
+    await h.flush();
+    expect(h.proofreads()).toHaveLength(1);
+    const settled = h.publishes().at(-1);
+    expect(settled?.pending).toBe(false);
+    expect(settled?.suggestions.some((s) => s.id.startsWith("ai-"))).toBe(true);
+
+    // Rust sends the detach as soon as the AX value changes, for the same token.
+    h.emit(CHECK_DETACH_EVENT, 5);
+    await h.flush();
+    expect(h.pendingTimers()).toBe(0);
+    // Nothing is dispatched while the field is detached.
+    expect(h.proofreads()).toHaveLength(1);
+
+    // After the native 220 ms debounce a new local check arrives: the first
+    // sentence is unchanged, the second one is new.
+    const unchanged = "She go to work yesterday and buyed a apple.";
+    const added = "This is a brand new sentence.";
+    const nextText = `${unchanged} ${added}`;
+    h.emit(LOCAL_CHECK_EVENT, localRequest(nextText, { elapsedMs: 220 }));
+    h.runTimers();
+    await h.flush();
+
+    // Exactly one new model request, and it carries only the new sentence.
+    expect(h.proofreads()).toHaveLength(2);
+    const fresh = h.proofreads()[1];
+    expect(fresh.args.sentences).toEqual([added]);
+    expect(fresh.args.text).toBe(nextText);
+    expect(fresh.args.batchText).toBe(added);
+    expect(fresh.args.sentences).not.toContain(unchanged);
+    // The cached answer for the unchanged sentence is still shown.
+    expect(h.publishes().at(-1)?.suggestions.some((s) => s.id.startsWith("ai-"))).toBe(true);
+    h.stop.dispose();
+  });
+
   it("waits for a deferred batch's retry time and never sends a failed sentence again until reset", async () => {
     let calls = 0;
     const h = harness(() => {

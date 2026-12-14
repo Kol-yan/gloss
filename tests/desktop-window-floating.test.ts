@@ -112,6 +112,7 @@ it("orders front without making key on the main thread and re-dispatches off it"
   expect(nativeOrder).toMatch(/if !browser_allows_window_order\(window, label\)\s*\{\s*return;\s*\}/u);
   expect(nativeOrder.indexOf("browser_allows_window_order")).toBeLessThan(nativeOrder.indexOf("order_floating"));
   const helper = bodyOf(source, "show_floating_without_activation")
+    + bodyOf(source, "show_floating_without_activation_logged")
     + bodyOf(source, "order_floating")
     + nativeOrder
     + bodyOf(source, "order_ns_window_front");

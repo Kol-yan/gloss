@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 /// Typing pauses this long before the text is checked locally. The check is
 /// instant and offline, so the underlines follow typing closely.
-pub const DEBOUNCE: Duration = Duration::from_millis(350);
+pub const DEBOUNCE: Duration = Duration::from_millis(220);
 /// Longer text is not checked automatically: up to 20 000 characters are
 /// read and marked; beyond that only the part on screen is read, which stays
 /// under this limit.
@@ -116,6 +116,9 @@ impl Watcher {
             return Vec::new();
         }
         field.value = value;
+        // Returning to earlier text still needs a fresh projection: any
+        // marks invalidated by the intervening edit were already retired.
+        field.checked = None;
         // A new edit makes the previous result stale; the badge goes away
         // until the next check answers.
         field.fixes = 0;
@@ -301,9 +304,10 @@ mod tests {
         assert_eq!(watcher.due_at(), Some(t0 + DEBOUNCE));
         // Each keystroke restarts the wait.
         let _ = watcher.typed("He go home".into(), t0 + Duration::from_millis(300));
-        assert!(!watcher.due(t0 + Duration::from_millis(600)));
-        assert!(watcher.due(t0 + Duration::from_millis(650)));
-        assert_eq!(watcher.take_due(t0 + Duration::from_millis(650)), Some(Action::CheckLocally));
+        let restarted = t0 + Duration::from_millis(300) + DEBOUNCE;
+        assert!(!watcher.due(restarted - Duration::from_millis(1)));
+        assert!(watcher.due(restarted));
+        assert_eq!(watcher.take_due(restarted), Some(Action::CheckLocally));
         assert_eq!(watcher.take_due(t0 + Duration::from_millis(700)), None, "one check per pause");
         assert_eq!(watcher.due_at(), None, "nothing scheduled after the check");
     }
