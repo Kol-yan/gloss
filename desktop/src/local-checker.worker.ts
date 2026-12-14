@@ -2,8 +2,8 @@
 import { checkLocalText } from "./local-checker";
 import type { Suggestion } from "../../src/shared/contracts";
 
-type Request = { id: number; token: number; text: string };
-type Response = Request & { suggestions: Suggestion[] };
+type Request = { id: number; text: string };
+type Response = Request & { suggestions: Suggestion[]; ok: boolean };
 
 const scope = self as unknown as {
   onmessage: ((event: MessageEvent<Request>) => void) | null;
@@ -12,8 +12,8 @@ const scope = self as unknown as {
 
 scope.onmessage = async ({ data }) => {
   try {
-    scope.postMessage({ ...data, suggestions: await checkLocalText(data.text) });
+    scope.postMessage({ ...data, suggestions: await checkLocalText(data.text), ok: true });
   } catch {
-    scope.postMessage({ ...data, suggestions: [] });
+    scope.postMessage({ ...data, suggestions: [], ok: false });
   }
 };

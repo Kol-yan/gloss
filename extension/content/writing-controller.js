@@ -7,8 +7,12 @@
   const ui = globalThis.glossUi;
   const panel = globalThis.glossPanel;
   const EMPTY = () => ({ ok: false, error: "unavailable" });
+  // The packaged platform always includes the shared check core: no legacy
+  // automatic fallback exists below.
   if (!G || !F || !Geometry || !ui || !panel || typeof G.createDoc !== "function"
-    || typeof G.editorReducer !== "function" || typeof G.SentenceDetector !== "function") {
+    || typeof G.editorReducer !== "function"
+    || typeof G.SentenceCheckSession !== "function" || typeof G.mergeCheckSuggestions !== "function"
+    || typeof G.buildCheckRows !== "function" || typeof G.fixAllCandidates !== "function") {
     globalThis.glossWritingChecks = Object.freeze({
       setEnabled() {},
       isEnabled: () => false,
@@ -24,15 +28,10 @@
   const MIN_FIELD_HEIGHT = 38;
   const OWN_USE_BATCH_SIZE = 50;
   const LOCAL_PAUSE_MS = 280;
-  const DETECT_PAUSE_MS = 800;
+  // Always present in the packaged platform: no legacy automatic fallback.
+  const CHECK_MODEL_PAUSE_MS = G.CHECK_MODEL_PAUSE_MS;
   const MAX_REMOTE_SENTENCES = 8;
-  // A flagged sentence is proofread on its own, without opening the panel:
-  // only a likely correction starts the request, the same way the reference
-  // product underlines a mistake as soon as it is typed.
-  const PREFETCH_MIN_CORRECTION = 0.5;
   const MAX_LEARNING_SUGGESTIONS = 2;
-  // How much text on each side of a finding Fix all re-checks before it applies the finding.
-  const FIX_ALL_FRAGMENT_CHARS = 200;
   // How long the window offers one Undo after an Accept, a Dismiss or a whole
   // "Fix all".
   const FIX_ALL_UNDO_MS = 10_000;
@@ -40,12 +39,6 @@
   const managedTimers = new Map();
   let enabled = false;
   let listening = false;
-  const SETUP_PROMPT = Object.freeze({
-    line: "AI needs gloss for Mac.",
-    link: "Get it",
-    url: "https://gloss.li",
-    action: "Open Settings",
-  });
   const SETUP_ERROR_MESSAGES = Object.freeze({
     provider_key_missing: "Add the provider key in gloss Settings, Providers.",
     model_not_selected: "Choose a model in gloss Settings, Models.",
@@ -59,8 +52,6 @@
   let identityGeneration = 0;
   let todayWords = null;
   let todayWordsKey = null;
-  const reminderPending = new Set();
-  let reminderClaim = Promise.resolve();
   let statusRequest = 0;
   let identity = null;
   let identityFresh = false;
@@ -170,17 +161,6 @@
 
   function rangesOverlap(a, b) {
     return a.start < b.end && b.start < a.end;
-  }
-
-  // Persistent rule: a local suggestion overlapped by any current AI error
-  // hunk is superseded and must never re-enter the document while the hunk
-  // is open. Learning matches are exempt (separate origin pipeline).
-  function withoutSupersededLocals(docSuggestions, aiHunks) {
-    if (!aiHunks.length) return docSuggestions;
-    return docSuggestions.filter((item) => {
-      if (item.source !== "local" || item.origin === "learning") return true;
-      return !aiHunks.some((hunk) => rangesOverlap(item, hunk));
-    });
   }
 
   function sentencesTouched(text, change) {
@@ -344,15 +324,10 @@
       suggestionsContext: new Map(),
       dismissedSuggestions: new Map(),
       showDismissed: false,
-      analysisStatus: new Map(),
-      analysisErrors: new Map(),
       providerPause: null,
       aiSetupFailure: null,
       aiSetupProvider: null,
       problemDot: false,
-      analysisQueueGeneration: 0,
-      analysisQueueRunning: false,
-      analysisQueueRequested: false,
       learningTried: new Set(),
       learningQuotaDay: null,
       remoteLearningCount: 0,
@@ -362,14 +337,16 @@
       ownUseDetected: new Set(),
       ownUseMarks: new Map(),
       ownUseMarkTimers: new Map(),
-      dailyReminderPending: false,
       expressions: [],
       personalKey: identityKey(identity),
       personalStatus: identity ? "ready" : "unknown",
       localStatus: "idle",
       learningStatus: "idle",
-      detector: null,
       localTimer: 0,
+      localFindings: [],
+      localFindingsText: null,
+      checkError: null,
+      checkTimer: 0,
       settledTimers: new Set(),
       composing: null,
       pendingInput: null,
@@ -382,40 +359,20 @@
       activeTab: "checks",
       removed: false,
     };
-    replaceDetector(state);
     fields.set(field.element, state);
     resizeObserver?.observe(field.element);
     return state;
   }
 
-  function stopDetector(state) {
-    try { state.detector?.stop(); } catch { /* A disabled field must still be cleared. */ }
-  }
-
-  function replaceDetector(state) {
-    try { state.detectorUnsubscribe?.(); } catch { /* Nothing to detach. */ }
-    stopDetector(state);
-    state.detector = new G.SentenceDetector({
-      pauseMs: DETECT_PAUSE_MS,
-      detect: async (sentences) => detectSentences(state, sentences),
-    });
-    state.detectorUnsubscribe = state.detector.subscribe(() => {
-      requestRender();
-      if (state.activeTab === "ai") requestAnalysisQueue(state);
-      else maybePrefetch(state);
-    });
-  }
-
   function untrack(state) {
     if (!state || state.removed) return;
     state.removed = true;
+    // The shared check session survives ordinary focus loss: its exact
+    // sentence cache is scoped to the page identity, not to this field.
+    clearManagedTimeout(state.checkTimer);
     invalidatePanelWork(state);
     clearManagedTimeout(state.localTimer);
     for (const timer of [...state.settledTimers]) clearManagedTimeout(timer);
-    stopDetector(state);
-    try { state.detectorUnsubscribe?.(); } catch { /* Nothing to detach. */ }
-    state.detector = null;
-    state.detectorUnsubscribe = null;
     resizeObserver?.unobserve(state.element);
     ui.setLines(state, []);
     ui.setOwnUseMarks?.(state, []);
@@ -437,8 +394,6 @@
     state.suggestionsContext.clear();
     state.dismissedSuggestions.clear();
     state.showDismissed = false;
-    state.analysisStatus.clear();
-    state.analysisErrors.clear();
     state.providerPause = null;
     state.aiSetupFailure = null;
     state.learningTried.clear();
@@ -461,69 +416,123 @@
       && state.cloudRanges.some((range) => rangesOverlap(range, sentence)));
   }
 
-  function heldSentences(state) {
-    return G.splitSentences(state.text)
-      .filter((sentence) => !state.cloudRanges.some((range) => rangesOverlap(range, sentence)))
-      .map(({ start, end }) => ({ start, end }));
+  // Exact sentence answers last as long as the confirmed page identity.
+  const checkSession = new G.SentenceCheckSession();
+  const checkAnswerMeta = new Map();
+  let checkPausedUntil = 0;
+  let checkingBatch = false;
+  let batchEpoch = 0;
+
+  function dropCheckSessions() {
+    checkSession.reset();
+    checkAnswerMeta.clear();
+    checkPausedUntil = 0;
+    checkingBatch = false;
+    batchEpoch += 1;
+    for (const state of fields.values()) clearManagedTimeout(state.checkTimer);
   }
 
-  async function detectSentences(state, sentences) {
-        const expected = identity ? { learnerId: identity.learnerId, origin: identity.origin } : null;
-        const expectedKey = identityKey(expected);
-        const expectedGeneration = identityGeneration;
-        if (!expected || !stateStillBound(state, expectedKey)) return { ok: false, reason: "cancelled" };
-        const snapshot = readCurrent(state);
-        if (!snapshot || snapshot.text !== state.text) return { ok: false, reason: "cancelled" };
-        const eligible = eligibleSentences(state);
-        const selected = sentences.filter((item) => eligible.some((sentence) => sentence.text === item.text));
-        if (!selected.length) return { ok: false, reason: "cancelled" };
-        let answer;
-        try {
-          answer = await sender({ type: "detect", fieldId: state.fieldId, sentences: selected, expectedIdentity: expected });
-        } catch {
-          answer = EMPTY();
-        }
-        if (!stateStillBound(state, expectedKey) || identityGeneration !== expectedGeneration) {
-          return { ok: false, reason: "cancelled" };
-        }
-        if (!answer?.ok) {
-          state.aiSetupFailure = setupFailureMessage(answer?.error) ? answer.error : null;
-          state.aiSetupProvider = typeof answer?.provider === "string" ? answer.provider : null;
-          state.providerPause = providerPauseFromAnswer(answer);
-          return { ok: false, reason: reasonOf(answer?.error) };
-        }
-        state.aiSetupFailure = null;
-        state.providerPause = null;
-        if (!responseIdentityMatches(answer, expected)) return { ok: false, reason: "cancelled" };
-        const results = Array.isArray(answer.sentences) ? answer.sentences : answer.results;
-        return {
-          ok: true,
-          results: (Array.isArray(results) ? results : []).map((item) => ({
-            hash: item.hash,
-            scores: {
-              correction: item.needs_correction ?? item.scores?.correction ?? 0,
-              clarity: item.needs_clarity ?? item.scores?.clarity ?? 0,
-              word_choice: item.needs_word_choice ?? item.scores?.word_choice ?? 0,
-            },
-          })),
-        };
+  function scheduleAutoCheck(state, changed = false) {
+    if (!state || state !== active || !fieldStillValid(state)) return;
+    if (changed || state.checkDue === undefined) state.checkDue = Date.now() + CHECK_MODEL_PAUSE_MS;
+    clearManagedTimeout(state.checkTimer);
+    if (!identityFresh || !identity || state.personalKey !== identityKey(identity)) return;
+    applySessionResults(state);
+    if (!checkSession.pending(state.text).length) return;
+    const wait = Math.max(0, state.checkDue - Date.now(), checkPausedUntil - Date.now());
+    state.checkTimer = scheduleManaged(() => {
+      state.checkTimer = 0;
+      void runAutoCheck(state);
+    }, wait, () => { state.checkTimer = 0; });
   }
 
-  function reasonOf(error) {
-    if (error === "quota") return "quota";
-    if (error === "unavailable" || error === "paused") return "unavailable";
-    if (error === "busy" || error === "rate_limited") return "busy";
-    if (error === "stale" || error === "signed_out" || error === "settings" || error === "identity") return "cancelled";
-    return "failed";
+  async function runAutoCheck(state) {
+    if (checkingBatch || state !== active || !identityFresh || !identity || !fieldStillValid(state)) return;
+    if (readCurrent(state)?.text !== state.text) return;
+    const batch = checkSession.take(state.text);
+    if (!batch) return;
+    checkingBatch = true;
+    const epoch = ++batchEpoch;
+    const expected = { learnerId: identity.learnerId, origin: identity.origin };
+    const currentSession = () => batchEpoch === epoch && sameIdentity(identity, expected);
+    requestRender();
+
+    let answer;
+    try {
+      answer = await sender({
+        type: "check", fieldId: state.fieldId, text: batch.text, sentences: batch.sentences, expectedIdentity: expected,
+      });
+    } catch {
+      answer = EMPTY();
+    }
+    if (!currentSession()) return;
+    checkingBatch = false;
+    if (answer?.ok && responseIdentityMatches(answer, expected) && Array.isArray(answer.suggestions)) {
+      checkSession.complete(batch, answer.suggestions, answer.textHash);
+      for (const suggestion of answer.suggestions) {
+        checkAnswerMeta.set(suggestion.id, { fieldId: state.fieldId, textHash: answer.textHash, contextToken: answer.contextToken });
+      }
+      state.checkError = null;
+      state.providerPause = null;
+      state.aiSetupFailure = null;
+      scheduleAutoCheck(active);
+    } else {
+      const error = answer?.error ?? "unavailable";
+      const pause = providerPauseFromAnswer(answer);
+      if (pause) {
+        checkSession.defer(batch);
+        checkPausedUntil = pause.retryAt;
+        if (active) active.providerPause = pause;
+        scheduleAutoCheck(active);
+      } else if (error === "busy") {
+        checkSession.defer(batch);
+        if (active) active.checkDue = Date.now() + CHECK_MODEL_PAUSE_MS;
+        scheduleAutoCheck(active);
+      } else {
+        checkSession.fail(batch);
+        state.checkError = error;
+        state.aiSetupFailure = setupFailureMessage(error) ? error : null;
+        state.aiSetupProvider = typeof answer?.provider === "string" ? answer.provider : null;
+        scheduleAutoCheck(active);
+      }
+    }
+    requestRender();
   }
 
-  // The dot on the toolbar icon follows the problem: told to the background
-  // page only when it changes.
+  function applySessionResults(state) {
+    if (readCurrent(state)?.text !== state.text) return;
+    const learner = identityKey(identity);
+    const model = checkSession.results(state.text).map(({ suggestion, remoteId, textHash }) => {
+      const meta = checkAnswerMeta.get(remoteId);
+      const context = {
+        fieldId: state.fieldId,
+        requestFieldId: meta?.fieldId,
+        textHash: textHash ?? meta?.textHash ?? null,
+        contextToken: meta?.contextToken ?? null,
+        identityKey: learner,
+      };
+      const previous = state.suggestionsContext.get(suggestion.id);
+      if (!previous || Object.keys(context).some((key) => context[key] !== previous[key])) {
+        state.suggestionsContext.set(suggestion.id, context);
+      }
+      return { ...suggestion, remoteId };
+    });
+    const locals = state.localFindingsText === state.text
+      ? state.localFindings : state.doc.suggestions.filter(visibleWithoutIdentity);
+    const merged = G.mergeCheckSuggestions(state.text, locals, model);
+    state.doc = G.editorReducer(state.doc, {
+      type: "receive", source: "ai", forText: state.text, suggestions: merged.filter((item) => item.source === "ai"),
+    });
+    state.doc = G.editorReducer(state.doc, {
+      type: "receive", source: "local", forText: state.text, suggestions: merged.filter((item) => item.source === "local"),
+    });
+  }
+
   let reportedDot = false;
   function reportProblemDot(on) {
     if (on === reportedDot) return;
     reportedDot = on;
-    try { Promise.resolve(sender({ type: "problem-dot", on })).catch(() => undefined); } catch { /* the page is going away */ }
+    try { Promise.resolve(sender({ type: "problem-dot", on })).catch(() => undefined); } catch { /* The page is closing. */ }
   }
 
   function setupFailureMessage(error) {
@@ -610,53 +619,6 @@
     }
   }
 
-  function storageLocal() {
-    return globalThis.GlossExtensionApi?.api?.storage?.local ?? null;
-  }
-
-  function maybeShowDailyReminder(state) {
-    if (!identityFresh || !identity) return;
-    const current = todayFor(identity);
-    const expected = { learnerId: identity.learnerId, origin: identity.origin };
-    const expectedIdentityGeneration = identityGeneration;
-    const largeWritingField = state.field?.kind === "textarea" || state.field?.kind === "editable";
-    if (!largeWritingField || !state.dailyReminderPending || !current?.words.length
-      || !fieldStillValid(state) || active !== state || panel.isOpen()) return;
-    const anchor = panel.widgetElement?.();
-    if (!anchor?.isConnected || anchor.hidden) return;
-    const marker = `${expected.learnerId}:${current.day}`;
-    if (reminderPending.has(marker)) return;
-    state.dailyReminderPending = false;
-    reminderPending.add(marker);
-    reminderClaim = reminderClaim.then(async () => {
-      let seen = false;
-      let shown = false;
-      try {
-        const storage = storageLocal();
-        const key = `wordsOfDayReminder:${expected.learnerId}`;
-        try {
-          const saved = await storage?.get?.(key);
-          seen = saved?.[key] === current.day;
-        } catch {
-          seen = false;
-        }
-        // Storage can resolve after a tab pause or account change; check freshness again before rendering personal words.
-        if (!seen && identityFresh && identityGeneration === expectedIdentityGeneration
-          && identityKey(identity) === identityKey(expected) && fieldStillValid(state)
-          && active === state && todayFor(expected)?.day === current.day
-          && ui.showTodayReminder?.(anchor, current.words)) {
-          shown = true;
-          try { await storage?.set?.({ [key]: current.day }); } catch { /* In-page suppression still prevents another reminder this visit. */ }
-        }
-      } finally {
-        reminderPending.delete(marker);
-        // Preserve the reminder for this learner when freshness or field checks cancel this attempt.
-        if (!seen && !shown && identityGeneration === expectedIdentityGeneration
-          && identityKey(identity) === identityKey(expected)) state.dailyReminderPending = true;
-      }
-    });
-  }
-
   async function refreshTodayWords(state, expected) {
     const expectedKey = identityKey(expected);
     if (!stateStillBound(state, expectedKey)) return;
@@ -677,7 +639,6 @@
       const matches = ownUseMatches(field);
       registerOwnUseMarks(field, matches);
       void reportOwnUse(field, matches);
-      maybeShowDailyReminder(field);
     }
     requestRender();
   }
@@ -731,17 +692,14 @@
       state.cloudRanges = mergeRanges([...state.cloudRanges, ...touched]);
     }
     if (!after) {
-      replaceDetector(state);
       state.typedRanges = [];
       state.cloudRanges = [];
       state.suggestionsContext.clear();
       state.dismissedSuggestions.clear();
       state.showDismissed = false;
-      state.analysisStatus.clear();
-      state.analysisErrors.clear();
       state.providerPause = null;
       state.aiSetupFailure = null;
-      state.analysisQueueGeneration += 1;
+      state.checkError = null;
       state.learningTried.clear();
       state.remoteLearningCount = 0;
       state.evidenceTried.clear();
@@ -750,7 +708,6 @@
       for (const timer of state.ownUseMarkTimers.values()) clearManagedTimeout(timer);
       state.ownUseMarkTimers.clear();
       state.ownUseMarks.clear();
-      state.dailyReminderPending = false;
       state.documentId = uniqueId("document", ++documentSerial);
       state.doc = G.createDoc("");
     } else {
@@ -760,17 +717,12 @@
     state.snapshot = snapshot;
     state.pendingInput = null;
     refreshLearningMatches(state);
-    const typedInsertion = trusted && change.newEnd > change.start;
-    const largeWritingField = state.field?.kind === "textarea" || state.field?.kind === "editable";
-    if (typedInsertion && largeWritingField) state.dailyReminderPending = true;
     const ownMatches = ownUseMatches(state);
     registerOwnUseMarks(state, ownMatches);
     void reportOwnUse(state, ownMatches);
-    maybeShowDailyReminder(state);
-    if (state.cloudRanges.length) scheduleDetect(state);
-    else stopDetector(state);
     requestRender();
     scheduleLocal(state);
+    scheduleAutoCheck(state, true);
     if (state.activeTab === "learning") void loadLearning(state);
     return true;
   }
@@ -805,56 +757,6 @@
     return { start, text: text.slice(start, start + MAX_LOCAL_LENGTH) };
   }
 
-  // Common suffix forms are not safe to assume they are present-tense verbs.
-  const UNSAFE_THIRD_PERSON_FORMS = new Set([
-    "afterwards", "always", "backwards", "besides", "forwards", "hers", "indoors", "inwards",
-    "its", "nowadays", "ours", "outdoors", "outwards", "perhaps", "series", "sideways",
-    "sometimes", "theirs", "this", "thus", "towards", "unless", "upwards", "was", "yours", "yes",
-  ]);
-
-  function thirdPersonBaseForm(word) {
-    const lower = word.toLocaleLowerCase("en");
-    if (UNSAFE_THIRD_PERSON_FORMS.has(lower)) return null;
-    const irregular = { dies: "die", has: "have", is: "be", lies: "lie", ties: "tie" };
-    if (irregular[lower]) return irregular[lower];
-    if (/[^aeiou]ies$/u.test(lower)) return `${lower.slice(0, -3)}y`;
-    if (/(?:ches|shes|sses|xes|zes|oes)$/u.test(lower)) return lower.slice(0, -2);
-    if (/^[a-z]{2,}s$/u.test(lower) && !/(?:ss|us|is)$/u.test(lower)) return lower.slice(0, -1);
-    return null;
-  }
-
-  // Harper flags "don't" here but does not also inflect the verb after it.
-  // Extend that local finding only when the third-person subject and a regular
-  // present-tense verb form make the complete correction unambiguous.
-  function completeThirdPersonNegativePair(text, suggestion) {
-    if (!/^(?:don't|do not)$/iu.test(suggestion.original)
-      || !/^(?:doesn't|does not)$/iu.test(suggestion.replacement.trim())
-      || text.slice(suggestion.start, suggestion.end) !== suggestion.original
-      || !/(?:^|[^A-Za-z])(?:he|she|it)\s+$/iu.test(text.slice(0, suggestion.start))) return suggestion;
-    const following = /^\s+([A-Za-z]+)\b/u.exec(text.slice(suggestion.end));
-    if (!following) return suggestion;
-    const base = thirdPersonBaseForm(following[1]);
-    if (!base) return suggestion;
-    const wordStart = suggestion.end + following[0].length - following[1].length;
-    const wordEnd = wordStart + following[1].length;
-    const preservedBase = following[1] === following[1].toLocaleUpperCase("en")
-      ? base.toLocaleUpperCase("en")
-      : /^\p{Lu}/u.test(following[1])
-        ? `${base[0].toLocaleUpperCase("en")}${base.slice(1)}`
-        : base;
-    const spacing = text.slice(suggestion.end, wordStart);
-    const paired = {
-      ...suggestion,
-      end: wordEnd,
-      original: text.slice(suggestion.start, wordEnd),
-      replacement: `${suggestion.replacement}${spacing}${preservedBase}`,
-      reason: `Use ${suggestion.replacement} with the base form of the verb.`,
-      meaningChange: false,
-    };
-    delete paired.candidates;
-    return paired;
-  }
-
   async function runLocal(state) {
     if (!fieldStillValid(state)) return;
     const snapshot = readCurrent(state);
@@ -886,7 +788,7 @@
         .filter((suggestion) => Number.isInteger(suggestion.start) && Number.isInteger(suggestion.end)
           && suggestion.start >= 0 && suggestion.end >= suggestion.start && suggestion.end <= slice.text.length)
         .map((suggestion) => {
-          const completed = completeThirdPersonNegativePair(slice.text, suggestion);
+          const completed = G.completeThirdPersonNegativePair(slice.text, suggestion);
           return {
             ...completed,
             source: "local",
@@ -894,37 +796,19 @@
             end: completed.end + slice.start,
           };
         });
-      const aiHunks = state.doc.suggestions.filter((item) => item.source === "ai"
-        && typeof item.replacement === "string");
-      const kept = withoutSupersededLocals(suggestions, aiHunks);
-      state.doc = G.editorReducer(state.doc, {
-        type: "receive", source: "local", forText: capturedText, suggestions: kept,
-      });
+      if (state.text !== capturedText || current.text !== capturedText) return;
+      state.localFindings = suggestions;
+      state.localFindingsText = capturedText;
+      if (identityFresh && identity) {
+        applySessionResults(state);
+      } else {
+        state.doc = G.editorReducer(state.doc, {
+          type: "receive", source: "local", forText: capturedText, suggestions,
+        });
+      }
       refreshLearningMatches(state);
     }
     requestRender();
-  }
-
-  function scheduleDetect(state) {
-    if (!identityFresh || !identity || state.personalKey !== identityKey(identity) || !eligibleSentences(state).length) return;
-    const read = () => {
-      if (!fieldStillValid(state)) return { text: "", localRanges: [], holdRanges: [] };
-      const current = readCurrent(state);
-      if (!current || current.text !== state.text) return { text: "", localRanges: [], holdRanges: [] };
-      return {
-        text: state.text,
-        localRanges: state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning")
-          .map(({ start, end }) => ({ start, end })),
-        holdRanges: heldSentences(state),
-      };
-    };
-    state.detector.schedule(read);
-    requestRender();
-  }
-
-  function flagsFor(state) {
-    if (!identityFresh) return [];
-    try { return state.detector.flagsFor(state.text, heldSentences(state)); } catch { return []; }
   }
 
   function learningSuggestions(state) {
@@ -987,26 +871,22 @@
     identityFresh = false;
     todayWords = null;
     todayWordsKey = null;
-    ui.hideDailyTip?.();
-    ui.hideTodayReminder?.();
     closeCard();
+    dropCheckSessions();
     const key = identityKey(nextIdentity);
     for (const state of fields.values()) {
       state.marks = [];
       ui.setLines(state, []);
       ui.setOwnUseMarks?.(state, []);
       const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
-      replaceDetector(state);
       state.cloudRanges = [];
       state.typedRanges = [];
       state.suggestionsContext.clear();
       state.dismissedSuggestions.clear();
       state.showDismissed = false;
-      state.analysisStatus.clear();
-      state.analysisErrors.clear();
       state.providerPause = null;
       state.aiSetupFailure = null;
-      state.analysisQueueGeneration += 1;
+      state.checkError = null;
       state.learningTried.clear();
       state.remoteLearningCount = 0;
       state.evidenceTried.clear();
@@ -1016,7 +896,6 @@
       state.ownUseMarkTimers.clear();
       state.ownUseMarks.clear();
       ui.setOwnUseMarks?.(state, []);
-      state.dailyReminderPending = false;
       state.expressions = [];
       state.personalKey = key;
       state.personalStatus = nextIdentity ? "ready" : "signed_out";
@@ -1059,6 +938,7 @@
     const expected = { learnerId: observed.learnerId, origin: observed.origin };
     const expectedKey = identityKey(expected);
     const expectedGeneration = identityGeneration;
+    scheduleAutoCheck(state);
     void refreshTodayWords(state, expected);
     try {
       const words = await sender({ type: "words", force: true, expectedIdentity: expected });
@@ -1084,159 +964,8 @@
         state.personalStatus = "unavailable";
       }
     }
-    if (sameIdentity(identity, expected) && state.cloudRanges.length) scheduleDetect(state);
     requestRender();
     return sameIdentity(identity, expected) ? expected : null;
-  }
-
-  function analysisKey(flag) {
-    return `${identityKey(identity)}\u0000${flag.id}`;
-  }
-
-  function queueAnalyze(state) {
-    if (!identityFresh || !isAIViewActive(state) || state.analysisQueueRunning || !identity) return;
-    const queueGeneration = ++state.analysisQueueGeneration;
-    state.analysisQueueRunning = true;
-    void (async () => {
-      try {
-        while (isAIViewActive(state) && state.analysisQueueGeneration === queueGeneration
-          && identity && fieldStillValid(state)) {
-          const next = flagsFor(state).find((flag) => !["pending", "ready", "failed"].includes(state.analysisStatus.get(analysisKey(flag))));
-          if (!next) return;
-          await analyze(state, next, { queueGeneration });
-        }
-      } finally {
-        state.analysisQueueRunning = false;
-        requestRender();
-        const restart = state.analysisQueueRequested || state.analysisQueueGeneration !== queueGeneration;
-        state.analysisQueueRequested = false;
-        if (restart && isAIViewActive(state)) queueAnalyze(state);
-      }
-    })();
-  }
-
-  function requestAnalysisQueue(state) {
-    if (!isAIViewActive(state)) return;
-    if (state.analysisQueueRunning) {
-      state.analysisQueueRequested = true;
-      return;
-    }
-    queueAnalyze(state);
-  }
-
-  // The next flagged sentence worth a proofread on its own: a likely
-  // correction that no analysis has looked at yet. Runs with the panel
-  // closed, so typing alone reaches the sentence check and the badge.
-  function prefetchCandidate(state) {
-    if (!identityFresh || !identity || !fieldStillValid(state)) return null;
-    try {
-      return flagsFor(state).find((flag) => flag.scores.correction >= PREFETCH_MIN_CORRECTION
-        && !["pending", "ready", "failed"].includes(state.analysisStatus.get(analysisKey(flag)))) ?? null;
-    } catch {
-      return null;
-    }
-  }
-
-  function maybePrefetch(state) {
-    if (!identityFresh || state.prefetchRunning || !identity || !fieldStillValid(state)) return;
-    const next = prefetchCandidate(state);
-    if (!next) return;
-    state.prefetchRunning = true;
-    void analyze(state, next, { prefetch: true }).finally(() => {
-      state.prefetchRunning = false;
-      if (prefetchCandidate(state)) maybePrefetch(state);
-    });
-  }
-
-  // A flagged range is only proofread while it is still a complete current
-  // sentence: the same start, end and text. A bare slice match also passes
-  // when typing extends the old sentence (the old text is a prefix of the new
-  // one), and the stale reply then duplicates the ending.
-  function flagSentenceIntact(text, flag) {
-    if (typeof text !== "string" || !flag || !Number.isInteger(flag.start) || !Number.isInteger(flag.end)) return false;
-    if (text.slice(flag.start, flag.end) !== flag.text) return false;
-    try {
-      return G.splitSentences(text).some((sentence) => sentence.start === flag.start
-        && sentence.end === flag.end && sentence.text === flag.text);
-    } catch {
-      return false;
-    }
-  }
-
-  async function analyze(state, flag, options = {}) {
-    const prefetch = options.prefetch === true;
-    if (!identityFresh || (!prefetch && !isAIViewActive(state)) || !identity || !flag
-      || !eligibleSentences(state).some((sentence) => sentence.text === flag.text)) return;
-    const expected = { learnerId: identity.learnerId, origin: identity.origin };
-    const expectedKey = identityKey(expected);
-    const expectedGeneration = identityGeneration;
-    // A reply that arrives after the page was hidden or disabled belongs to the
-    // paused visit and must not re-enter the resumed state.
-    const pageGeneration = generation;
-    const snapshot = readCurrent(state);
-    if (!snapshot || !flagSentenceIntact(snapshot.text, flag)) return;
-    const key = analysisKey(flag);
-    const previous = state.analysisStatus.get(key);
-    if (previous === "pending" || previous === "ready" || (previous === "failed" && options.retry !== true)) return;
-    if (options.queueGeneration !== undefined
-      && (state.activeTab !== "ai" || state.analysisQueueGeneration !== options.queueGeneration)) return;
-    state.analysisStatus.set(key, "pending");
-    state.learningStatus = "idle";
-    requestRender();
-    let answer;
-    try {
-      answer = await sender({ type: "analyze", fieldId: state.fieldId, text: flag.text, expectedIdentity: expected });
-    } catch {
-      answer = EMPTY();
-    }
-    if (!fieldStillValid(state) || !sameIdentity(identity, expected) || expectedGeneration !== identityGeneration
-      || pageGeneration !== generation) return;
-    const current = readCurrent(state);
-    if (!current || !flagSentenceIntact(current.text, flag) || !answer?.ok
-      || !responseIdentityMatches(answer, expected) || typeof answer.contextToken !== "string"
-      || !answer.contextToken || typeof answer.textHash !== "string" || !Array.isArray(answer.suggestions)) {
-      state.analysisStatus.set(key, "failed");
-      state.analysisErrors.set(key, setupFailureMessage(answer?.error) ? answer.error : null);
-      if (typeof answer?.provider === "string") state.aiSetupProvider = answer.provider;
-      state.providerPause = providerPauseFromAnswer(answer);
-      requestRender();
-      return false;
-    }
-    const suggestions = answer.suggestions.map((suggestion) => ({
-      ...suggestion,
-      source: "ai",
-      start: suggestion.start + flag.start,
-      end: suggestion.end + flag.start,
-    }));
-    // Instant local guesses are superseded by the model's answer: drop local
-    // findings that overlap any new AI error hunk before merging, so an
-    // identical local fix cannot win the merge dedupe and a wrong local guess
-    // (e.g. go->goes) does not survive next to the sentence fix.
-    const aiHunks = suggestions.filter((suggestion) => typeof suggestion.replacement === "string");
-    let base = state.doc;
-    if (aiHunks.length) {
-      const kept = withoutSupersededLocals(base.suggestions, aiHunks);
-      if (kept.length !== base.suggestions.length) {
-        base = { ...base, suggestions: kept };
-      }
-    }
-    state.doc = G.editorReducer(base, {
-      type: "receiveSentence", sentenceText: flag.text, start: flag.start, end: flag.end, suggestions,
-    });
-    for (const suggestion of suggestions) {
-      state.suggestionsContext.set(suggestion.id, {
-        fieldId: state.fieldId,
-        textHash: answer.textHash,
-        contextToken: answer.contextToken,
-        identityKey: expectedKey,
-      });
-    }
-    state.analysisStatus.set(key, "ready");
-    state.analysisErrors.delete(key);
-    state.providerPause = null;
-    try { state.detector.markHandled(flag.id); } catch { /* The suggestion still appears in the AI tab. */ }
-    requestRender();
-    return true;
   }
 
   function eligibleEvidenceSentences(state) {
@@ -1405,11 +1134,6 @@
     requestRender();
   }
 
-  function isAIViewActive(state) {
-    return Boolean(identityFresh && enabled && state && active === state && state.activeTab === "ai"
-      && panel.isOpen() && fieldStillValid(state));
-  }
-
   function isLearningViewActive(state) {
     return Boolean(identityFresh && enabled && state && active === state && state.activeTab === "learning"
       && panel.isOpen() && fieldStillValid(state));
@@ -1421,30 +1145,13 @@
 
   function invalidatePanelWork(state) {
     if (!state) return;
-    state.analysisQueueGeneration += 1;
-    state.analysisQueueRequested = false;
     state.learningGeneration += 1;
-  }
-
-  // The AI tab asks the server once per visit whether this person has any
-  // provider key. Only a definite "no key" shows the setup prompt; any other
-  // answer leaves the tab as it was.
-  async function refreshAiSetup(state) {
-    let answer;
-    try { answer = await sender({ type: "ai-setup" }); } catch { answer = null; }
-    if (!fieldStillValid(state)) return;
-    state.aiSetup = answer?.ok && answer.needsKey === true ? "needed" : "ready";
-    requestRender();
   }
 
   function updatePanel(state) {
     if (!state || !fieldStillValid(state)) return;
-    const flags = flagsFor(state).map((flag) => {
-      const status = state.analysisStatus.get(analysisKey(flag));
-      return { ...flag, busy: status === "pending", failed: status === "failed" };
-    });
     const all = identityFresh ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
-    const counts = G.railIndicators(all, flags.length, 0);
+    const counts = G.railIndicators(all, 0, 0);
     const tab = state.activeTab;
     const suggestions = all.filter((suggestion) => G.tabForSuggestion(suggestion) === tab);
     const dismissedSuggestions = [...state.dismissedSuggestions.values()]
@@ -1454,14 +1161,12 @@
         && state.text.slice(suggestion.start, suggestion.end) === suggestion.original)
       .sort((left, right) => left.start - right.start || left.end - right.end);
     if (!dismissedSuggestions.length && !state.dismissedSuggestions.size) state.showDismissed = false;
-    const failedFlag = tab === "ai" ? flags.find((flag) => flag.failed) : null;
-    const setup = identityFresh && tab === "ai" && state.personalStatus === "ready" && state.aiSetup === "needed" ? SETUP_PROMPT : null;
     // Progress is plain text; every problem is one shared status line: a dot,
     // at most five words, one action and a "?" with the reason.
     let status = "";
     let statusLine = null;
     let statusActionTarget = "";
-    let retryFlag = null;
+    let retryCheck = false;
     let retryIdentity = false;
     const problemLine = (problem, action = null, target = "") => {
       const line = G.statusLineFor?.(problem) ?? null;
@@ -1484,44 +1189,42 @@
     else if (!identityFresh) status = "Checking your account…";
     else if (tab !== "checks" && state.personalStatus === "signed_out") problemLine({ kind: "signed_out" }, null, "sign-in");
     else if (tab !== "checks" && state.personalStatus === "unavailable") offline();
-    else if (tab === "ai" && state.detector.getStatus() === "scanning") status = "Checking changed sentences…";
-    else if (tab === "ai" && state.detector.getStatus() === "quota") {
-      problemLine({ kind: "quota" }, { id: "open-gloss", label: "Open gloss" }, "app");
-    } else if (tab === "ai" && state.aiSetupFailure) {
-      setupProblem(state.aiSetupFailure);
-    } else if (tab === "ai" && state.detector.getStatus() === "unavailable") offline();
-    else if (tab === "ai" && state.providerPause && state.providerPause.retryAt > Date.now()) {
+    else if (tab !== "learning" && state.providerPause && state.providerPause.retryAt > Date.now()) {
       problemLine({
         kind: "paused",
         retryAtMs: state.providerPause.retryAt,
         fallbackConfigured: state.providerPause.fallbackConfigured,
         task: state.providerPause.task,
       }, null, "fallback");
-    } else if (tab === "ai" && failedFlag) {
-      const setupFailure = state.analysisErrors.get(analysisKey(failedFlag));
-      if (setupFailureMessage(setupFailure)) setupProblem(setupFailure);
-      else {
+    } else if (state.aiSetupFailure && tab !== "learning") {
+      setupProblem(state.aiSetupFailure);
+    } else if (tab !== "learning" && state.checkError && state.checkError !== "ai_disabled") {
+      if (state.checkError === "quota_exceeded" || state.checkError === "budget_exhausted") {
+        problemLine({ kind: "quota" });
+      } else {
         problemLine({ kind: "check_failed" });
-        retryFlag = failedFlag;
+        retryCheck = true;
       }
     } else if (tab === "learning" && state.learningStatus === "pending") {
       status = "Looking for matches in changed sentences…";
     } else if (tab === "learning" && state.learningStatus === "quota") {
       problemLine({ kind: "quota" }, { id: "open-gloss", label: "Open gloss" }, "app");
     } else if (tab === "learning" && (state.learningStatus === "failed" || state.learningStatus === "unavailable")) offline();
-    // The pause shows as the dot on the toolbar icon, never as a line of
-    // its own while there is no AI tab to put it on.
     state.problemDot = Boolean(statusLine && statusLine.severity !== "good")
       || Boolean(state.providerPause && state.providerPause.retryAt > Date.now());
     reportProblemDot(state.problemDot);
     const empty = tab === "checks"
       ? "No local suggestions on this field."
       : tab === "ai"
-        ? "AI flags appear only for sentences changed by typing in this session."
+        ? "No wording suggestions for this text."
         : "Type a word or phrase in this field to find matches from My words.";
     if (state.fixAllUndo && state.fixAllUndo.texts.at(-1) !== state.text) clearFixAllUndo(state);
     if (state.dismissUndo && state.dismissUndo.text !== state.text) clearDismissUndo(state);
     state.compactItems = buildCompactItems(state, all);
+    // The shared core decides which rows the bulk action covers; the panel
+    // only renders the ids it is given.
+    const fixAllIds = G.fixAllCandidates(state.text, all.filter((item) => !aiFixChecking(state, item)))
+      .map((item) => item?.id ?? item).filter((id) => typeof id === "string");
     const dismissedAll = [...state.dismissedSuggestions.values()]
       .map((entry) => entry.suggestion)
       .filter((suggestion) => (identityFresh || visibleWithoutIdentity(suggestion))
@@ -1534,58 +1237,39 @@
       tab,
       counts,
       compactItems: state.compactItems,
+      fixAllIds,
       suggestions,
       dismissedSuggestions,
       dismissedAll,
       showDismissed: identityFresh && state.showDismissed,
-      // Local checks, the sentence detector or a sentence check still running:
-      // the badge shows its checking ring and nothing claims "All good".
-      scanning: state.localStatus === "pending" || state.detector.getStatus() === "scanning"
-        || flags.some((flag) => flag.busy),
-      flagCount: flags.length,
+      scanning: state.localStatus === "pending" || (identityFresh && checkingBatch && checkSession.pending(state.text).length > 0),
       lastAction,
       checksNotice,
-      flags: tab === "ai" && !retryFlag ? flags : [],
       todayWords: identityFresh ? todayFor(identity)?.words ?? [] : [],
       todayStatus: identityFresh && todayFor(identity) ? "ready" : "unavailable",
       status,
       statusLine,
       problem: state.problemDot === true,
-      setup,
-      empty: !identityFresh || statusLine || suggestions.length || dismissedSuggestions.length || (tab === "ai" && flags.length) ? "" : empty,
+      empty: !identityFresh || statusLine || suggestions.length || dismissedSuggestions.length ? "" : empty,
       canUndo: identityFresh && G.canUndo?.(state.doc) === true,
       undoFixAll: identityFresh && state.fixAllUndo ? { count: state.fixAllUndo.count } : null,
       applying: Boolean(state.applying || state.fixingAll),
     }, {
       onStatusAction: () => {
-        if (retryFlag) void analyze(state, retryFlag, { retry: true });
+        if (retryCheck) {
+          checkSession.retryFailed(state.text);
+          state.checkError = null;
+          scheduleAutoCheck(state);
+        }
         else if (retryIdentity) void refreshIdentity(state);
         else if (statusActionTarget) void sender({ type: "open", target: statusActionTarget });
       },
       onSetup: () => void sender({ type: "open", target: "settings" }),
-      onOpen: () => {
-        void refreshIdentity(state).then(async (current) => {
-          if (current && isAIViewActive(state)) {
-            await refreshAiSetup(state);
-            if (state.aiSetup !== "needed") requestAnalysisQueue(state);
-          }
-        });
-      },
-      onWidgetHover: (anchor) => {
-        if (!identityFresh || !identity) {
-          ui.hideDailyTip?.();
-          return;
-        }
-        const current = todayFor(identity);
-        if (current) ui.showTodayWords?.(anchor, current.words);
-        else ui.hideDailyTip?.();
-      },
-      onWidgetLeave: () => ui.hideDailyTip?.(),
+      onOpen: () => void refreshIdentity(state),
       onClose: () => {
         invalidatePanelWork(state);
         if (applyCard?.state === state) closeCard();
         ui.hideSentenceHighlight?.();
-        maybeShowDailyReminder(state);
       },
       onTab: (next) => {
         const previous = state.activeTab;
@@ -1593,14 +1277,6 @@
         state.activeTab = next;
         requestRender();
         if (next === "learning") void loadLearning(state);
-        else if (next === "ai") {
-          void refreshIdentity(state).then(async (current) => {
-            if (current && isAIViewActive(state)) {
-              await refreshAiSetup(state);
-              if (state.aiSetup !== "needed") requestAnalysisQueue(state);
-            }
-          });
-        }
       },
       onToggleDismissed: () => {
         state.showDismissed = !state.showDismissed;
@@ -1625,24 +1301,16 @@
       onAddToDictionary: (id) => void addToDictionary(state, id),
       onFixAll: (ids) => void fixAll(state, ids),
       onUndoFixAll: () => void undoFixAll(state),
-      onAnalyze: (flag) => void analyze(state, flag, {
-        retry: state.analysisStatus.get(analysisKey(flag)) === "failed",
-      }),
-      onDismissFlag: (id) => {
-        try { state.detector.markHandled(id); } catch { /* The tab remains usable. */ }
-        requestRender();
-      },
     });
   }
 
   // Sentences whose AI check is running right now: a dashed grey underline
   // and a card that says the sentence is being checked.
   function checkingSentences(state) {
-    if (!identityFresh || !identity) return [];
-    return flagsFor(state)
-      .filter((flag) => state.analysisStatus.get(analysisKey(flag)) === "pending"
-        && Number.isInteger(flag.start) && state.text.slice(flag.start, flag.end) === flag.text)
-      .map((flag) => ({ id: `checking:${flag.id}`, checking: true, start: flag.start, end: flag.end, original: flag.text }));
+    if (!identityFresh || !identity || !checkingBatch || checkPausedUntil > Date.now()) return [];
+    return checkSession.pending(state.text).map(({ start, end }) => ({
+      id: `checking:${start}:${end}`, checking: true, start, end, original: state.text.slice(start, end),
+    }));
   }
 
   // Underlines by kind: corrections, AI suggestions, words to learn, and the
@@ -1704,39 +1372,21 @@
     panel.setWidgetSuppressed?.(false);
   }
 
-  // One AI sentence suggestion for all error hunks in the same sentence.
-  // Falls back to the word-level suggestion when the sentence holds no
-  // other AI hunks. Local and Learning findings are never grouped, and
-  // neither are AI wording suggestions: they stay their own AI items, so the
-  // window counts them under the AI sparkle rather than as corrections.
-  function sentenceGroupFor(state, suggestion) {
-    if (!suggestion || suggestion.source !== "ai" || suggestion.origin === "learning"
-      || suggestion.category !== "error" || typeof G.groupSentenceHunks !== "function") return null;
-    const sentences = typeof G.splitSentences === "function" ? G.splitSentences(state.text) : [];
-    const sentence = sentences.find((item) => item.start <= suggestion.start && suggestion.end <= item.end);
-    if (!sentence) return null;
-    const hunks = state.doc.suggestions.filter((item) => item.source === "ai"
-      && item.origin !== "learning" && item.category === "error"
-      && typeof item.replacement === "string"
-      && item.start >= sentence.start && item.end <= sentence.end);
-    if (hunks.length < 1) return null;
-    if (hunks.length === 1 && state.doc.suggestions.filter((item) => item.source === "ai").length <= 1) return null;
-    const corrected = G.correctedText(sentence.text, sentence.start, hunks);
-    if (corrected === sentence.text) return null;
-    return {
-      ...suggestion,
-      id: `sentence:${sentence.start}:${sentence.end}`,
-      sentenceGroup: true,
-      memberIds: hunks.map((hunk) => hunk.id),
-      original: sentence.text,
-      replacement: corrected,
-      sentenceCorrected: corrected,
-      sentenceStart: sentence.start,
-      sentenceEnd: sentence.end,
-      sentenceParts: typeof G.diffSentenceWords === "function"
-        ? G.diffSentenceWords(sentence.text, corrected) : null,
-      category: "correction",
-    };
+  // The row of one suggestion in the shared core's list: a sentence row
+  // bundling a model rewrite, or the word row itself. The core decides;
+  // the controller never regroups.
+  function checkRowFor(state, suggestion) {
+    if (!suggestion || suggestion.origin === "learning") return null;
+    const visible = identityFresh ? state.doc.suggestions : state.doc.suggestions.filter(visibleWithoutIdentity);
+    let rows = [];
+    try {
+      rows = G.buildCheckRows(state.text, visible);
+    } catch {
+      return null;
+    }
+    return rows.find((row) => row.id === suggestion.id)
+      ?? rows.find((row) => row.group && row.memberIds.includes(suggestion.id))
+      ?? null;
   }
 
   async function applySentenceGroup(state, grouped) {
@@ -1797,8 +1447,8 @@
     state.snapshot = after;
     closeCard();
     refreshLearningMatches(state);
-    if (state.cloudRanges.length) scheduleDetect(state);
     scheduleLocal(state);
+    scheduleAutoCheck(state, true);
     requestRender();
     return true;
   }
@@ -1891,69 +1541,38 @@
     requestRender();
   }
 
-  // One compact-window row per sentence: AI error hunks of the same sentence
-  // collapse into their sentence group, everything else (local findings, AI
-  // style/expression, learning) stays a single row. Sorted by position.
+  // The rows come from the shared core: word rows for word fixes, one
+  // sentence row only for a model rewrite. The controller only marks rows
+  // whose sentence is being checked again, and adds sentence context.
   function buildCompactItems(state, suggestions = state.doc.suggestions) {
-    const seen = new Set();
-    const items = [];
-    const ordered = [...suggestions]
-      .sort((left, right) => left.start - right.start || left.end - right.end);
-    for (const suggestion of ordered) {
-      const grouped = sentenceGroupFor(state, suggestion);
-      if (grouped) {
-        if (seen.has(grouped.id)) continue;
-        seen.add(grouped.id);
-        items.push({ id: grouped.id, tab: G.tabForSuggestion(suggestion), group: true, suggestion: markChecking(state, grouped) });
-      } else {
-        items.push({
-          id: suggestion.id, tab: G.tabForSuggestion(suggestion), group: false,
-          suggestion: markChecking(state, withSentenceContext(state, suggestion)),
-        });
-      }
-    }
-    return items;
+    return G.buildCheckRows(state.text, suggestions).map((row) => ({
+      id: row.id,
+      tab: row.tab,
+      group: row.group,
+      suggestion: markChecking(state, withSentenceContext(state, row.suggestion)),
+    }));
   }
 
   // An AI fix in a sentence whose AI check is running again (the sentence
   // changed elsewhere) is not confirmed yet: it shows, but neither the card
   // nor the window lets it be accepted until the answer arrives.
   function aiFixChecking(state, view) {
-    if (!view || view.source !== "ai" || view.origin === "learning") return false;
+    if (!view || view.source !== "ai" || view.origin === "learning" || !identityFresh || !identity) return false;
     const start = view.sentenceGroup ? view.sentenceStart : view.start;
     const end = view.sentenceGroup ? view.sentenceEnd : view.end;
     if (!Number.isInteger(start) || !Number.isInteger(end)) return false;
-    return checkingSentences(state).some((sentence) => sentence.start < end && start < sentence.end);
+    const waiting = checkPausedUntil > Date.now() ? [] : checkSession.pending(state.text);
+    const sentence = G.splitSentences(state.text).find((part) => part.start <= start && end <= part.end);
+    const scope = sentence ?? { start, end };
+    return waiting.some((part) => part.start < scope.end && scope.start < part.end);
   }
 
   function markChecking(state, view) {
     return aiFixChecking(state, view) ? { ...view, checking: true } : view;
   }
 
-  // Wording, spacing and punctuation suggestions show the sentence around their edit.
-  // Accept still writes only the suggestion's own span.
   function withSentenceContext(state, suggestion) {
-    if (!suggestion || suggestion.sentenceGroup || suggestion.origin === "learning"
-      || typeof G.splitSentences !== "function"
-      || state.text.slice(suggestion.start, suggestion.end) !== suggestion.original) return suggestion;
-    const hasReplacement = typeof suggestion.replacement === "string";
-    const spacing = hasReplacement && G.whitespaceActionLabel?.(suggestion.original, suggestion.replacement);
-    const punctuation = hasReplacement && suggestion.original !== suggestion.replacement
-      && G.sameWordsIgnoringPunctuation?.(suggestion.original, suggestion.replacement);
-    if (!spacing && !punctuation && G.suggestionKind?.(suggestion) !== "ai") return suggestion;
-    const sentences = G.splitSentences(state.text);
-    let sentence = sentences.find((item) => item.start <= suggestion.start && suggestion.end <= item.end);
-    if (!sentence && spacing) {
-      // Sentence ranges omit the trailing spaces a local check can fix.
-      sentence = sentences.findLast((item) => item.end <= suggestion.start
-        && !state.text.slice(item.end, suggestion.start).trim());
-    }
-    if (!sentence) return suggestion;
-    return {
-      ...suggestion,
-      contextBefore: state.text.slice(sentence.start, suggestion.start),
-      contextAfter: state.text.slice(suggestion.end, sentence.end),
-    };
+    return G.checkRowContext(state.text, suggestion);
   }
 
   function compactItemById(state, id) {
@@ -1981,7 +1600,7 @@
   function openCard(state, suggestion, rect, { focus = false } = {}) {
     if (!fieldStillValid(state) || (!identityFresh && !visibleWithoutIdentity(suggestion))) return;
     const grouped = suggestion.checking === true || suggestion.origin === "learning"
-      ? suggestion : markChecking(state, sentenceGroupFor(state, suggestion) ?? withSentenceContext(state, suggestion));
+      ? suggestion : markChecking(state, checkRowFor(state, suggestion)?.suggestion ?? withSentenceContext(state, suggestion));
     const cardId = grouped.sentenceGroup ? grouped.id : suggestion.id;
     if (applyCard?.suggestion.id === cardId && applyCard.state === state) {
       if (focus) ui.focusCard?.();
@@ -2090,10 +1709,12 @@
     const generationAtSend = identityGeneration;
     void Promise.resolve(sender({
       type: "decide",
-      id: suggestion.id,
+      // The server acknowledges the suggestion it sent: prefer the remote id
+      // from the check result when the core kept one.
+      id: suggestion.remoteId ?? suggestion.id,
       decision,
       textHash: context.textHash,
-      fieldId: context.fieldId,
+      fieldId: context.requestFieldId ?? context.fieldId,
       contextToken: context.contextToken,
       expectedIdentity: expected,
     })).then(() => {
@@ -2253,8 +1874,8 @@
     closeCard();
     refreshLearningMatches(state);
     if (context) sendDecision(state, suggestion, "accepted", context);
-    if (state.cloudRanges.length) scheduleDetect(state);
     scheduleLocal(state);
+    scheduleAutoCheck(state, true);
     requestRender();
     if (state.activeTab === "learning") void loadLearning(state);
     return true;
@@ -2288,56 +1909,27 @@
   // suggestion is applied. True when that check reports something the text does
   // not report now, or cannot be completed: the batch then leaves the finding
   // alone. Only the device-local checker is asked; nothing leaves the device.
-  // The grammar engine stays silent on "He doesn't likes pizza.", so a
-  // replacement that turns the auxiliary into does/doesn't while the verb after
-  // it still carries the third-person -s is never applied in a batch.
-  function leavesDoublyMarkedVerb(text, suggestion) {
-    if (!/(?:^|\s)(?:does|doesn['\u2019]t)$/iu.test(suggestion.replacement.trim())
-      && !/^(?:does|doesn['\u2019]t)$/iu.test(suggestion.replacement.trim())) return false;
-    const next = /^\s*(?:not\s+)?([A-Za-z]+)/u.exec(text.slice(suggestion.end));
-    return Boolean(next) && Boolean(thirdPersonBaseForm(next[1]));
-  }
-
   async function replacementRaisesNewFinding(state, suggestion) {
     const text = state.text;
-    let from = suggestion.start;
-    let to = suggestion.end;
-    while (from > 0 && from > suggestion.start - FIX_ALL_FRAGMENT_CHARS && !/[.!?\n]/u.test(text[from - 1])) from -= 1;
-    while (to < text.length && to < suggestion.end + FIX_ALL_FRAGMENT_CHARS && !/[.!?\n]/u.test(text[to])) to += 1;
-    const changed = text.slice(from, suggestion.start) + suggestion.replacement + text.slice(suggestion.end, to);
-    const fragment = G.normalizeText(changed);
-    if (!fragment.trim()) return false;
     const fieldId = state.fieldId;
-    let answer;
-    try {
-      answer = await sender({ type: "local-check", fieldId, text: fragment });
-    } catch {
-      return true;
-    }
-    if (!fieldStillValid(state) || state.fieldId !== fieldId) return true;
-    if (!answer?.ok || answer.fieldId !== fieldId || answer.text !== fragment || !Array.isArray(answer.suggestions)) return true;
-    if (leavesDoublyMarkedVerb(text, suggestion)) return true;
-    // The replaced words plus one word on each side.
-    const changedStart = suggestion.start - from;
-    let windowStart = changedStart;
-    while (windowStart > 0 && /\s/u.test(fragment[windowStart - 1])) windowStart -= 1;
-    while (windowStart > 0 && !/\s/u.test(fragment[windowStart - 1])) windowStart -= 1;
-    let windowEnd = changedStart + suggestion.replacement.length;
-    while (windowEnd < fragment.length && /\s/u.test(fragment[windowEnd])) windowEnd += 1;
-    while (windowEnd < fragment.length && !/\s/u.test(fragment[windowEnd])) windowEnd += 1;
-    const known = new Set(state.doc.suggestions
-      .filter((item) => item.source === "local" && item.id !== suggestion.id)
-      .map((item) => item.original));
-    return answer.suggestions.some((item) => Number.isInteger(item.start) && Number.isInteger(item.end)
-      && item.start < windowEnd && item.end > windowStart && !known.has(item.original));
+    const safe = await G.verifyLocalFix(text, suggestion, state.doc.suggestions, async (fragment) => {
+      let answer;
+      try {
+        answer = await sender({ type: "local-check", fieldId, text: fragment });
+      } catch {
+        return null;
+      }
+      return answer?.ok && answer.fieldId === fieldId && answer.text === fragment && Array.isArray(answer.suggestions)
+        ? answer.suggestions : null;
+    });
+    return !safe || !fieldStillValid(state) || state.fieldId !== fieldId || state.text !== text;
   }
 
   async function fixAll(state, ids) {
     if (!fieldStillValid(state) || state.applying || state.fixingAll || !Array.isArray(ids)) return;
     const wanted = new Set(ids);
-    const targets = state.doc.suggestions
-      .filter((item) => wanted.has(item.id) && item.source === "local" && item.origin !== "learning"
-        && item.category !== "expression" && !item.meaningChange && typeof item.replacement === "string")
+    const targets = G.fixAllCandidates(state.text, state.doc.suggestions.filter((item) => !aiFixChecking(state, item)))
+      .filter((item) => wanted.has(item.id))
       .map(({ id, start, original }) => ({ id, start, original }))
       .sort((a, b) => b.start - a.start);
     if (!targets.length) return;
@@ -2476,7 +2068,6 @@
     if (active !== state) {
       if (active) {
         invalidatePanelWork(active);
-        stopDetector(active);
       }
       closeCard();
       active = state;
@@ -2487,11 +2078,13 @@
     if (refresh) {
       void refreshIdentity(state).then((current) => {
         if (!current || active !== state || !fieldStillValid(state)) return;
-        if (state.activeTab === "ai" && panel.isOpen()) requestAnalysisQueue(state);
         if (state.activeTab === "learning" && panel.isOpen()) void loadLearning(state);
       });
     }
     if (local) scheduleLocal(state);
+    // A normal prefilled field activation checks its sentences too: the
+    // session sends only sentences it has not seen, so nothing repeats.
+    scheduleAutoCheck(state);
   }
 
   function onFocus(event) {
@@ -2499,7 +2092,6 @@
     if (!target || panel.isOwnNode(target) || ui.isOwnNode(target)) return;
     const unsupported = F.unsupportedEditorIn(target);
     if (unsupported) {
-      if (active) stopDetector(active);
       active = null;
       closeCard();
       panel.setField(null);
@@ -2508,7 +2100,6 @@
     }
     const state = stateFor(target);
     if (!state) {
-      if (active) stopDetector(active);
       active = null;
       panel.setField(null);
       ui.setNotice(null);
@@ -2527,7 +2118,6 @@
         const state = fields.get(next.element);
         if (state) { activate(state); return; }
       }
-      if (active) stopDetector(active);
       active = null;
       closeCard();
       panel.setField(null);
@@ -2683,6 +2273,7 @@
     identityGeneration += 1;
     identity = null;
     identityFresh = false;
+    dropCheckSessions();
     stopListeners();
     for (const state of [...fields.values()]) untrack(state);
     fields.clear();
@@ -2699,17 +2290,12 @@
     panel.suspend?.();
     ui.hideToast?.();
     ui.hideTip?.();
-    ui.hideDailyTip?.();
-    ui.hideTodayReminder?.();
     ui.setNotice(null);
     ui.hideCard();
   }
 
-  // Hiding the window or switching tabs pauses the page without forgetting the
-  // session: the detector cache, finished analysis results and the learner
-  // identity survive, so returning to the same text costs no model call.
-  // Only in-flight work is cancelled, and only its pending status is dropped;
-  // a later request reaches the router's cache or its in-flight promise.
+  // Hiding the page pauses checks and hides personal results until identity
+  // comes back. Completed sentence answers stay scoped to that identity.
   function suspendPage() {
     generation += 1;
     statusRequest += 1;
@@ -2717,13 +2303,9 @@
     stopListeners();
     for (const state of [...fields.values()]) {
       invalidatePanelWork(state);
-      stopDetector(state);
       state.marks = [];
       ui.setLines(state, []);
       ui.setOwnUseMarks?.(state, []);
-      for (const [key, status] of state.analysisStatus) {
-        if (status === "pending") state.analysisStatus.delete(key);
-      }
     }
     pointer = null;
     clearManagedTimers();
@@ -2738,8 +2320,6 @@
     panel.suspend?.();
     ui.hideToast?.();
     ui.hideTip?.();
-    ui.hideDailyTip?.();
-    ui.hideTodayReminder?.();
     ui.setNotice(null);
     ui.hideCard();
   }
@@ -2756,7 +2336,7 @@
     for (const state of fields.values()) resizeObserver?.observe(state.element);
     const state = stateFor(document.activeElement);
     if (state) {
-      // Keep the saved state, including its detector cache and ready results.
+      // Revalidate identity before using the saved answers.
       active = null;
       activate(state);
     } else {

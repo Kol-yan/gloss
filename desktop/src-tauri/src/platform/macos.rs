@@ -985,6 +985,10 @@ fn register(element: CFRetained<AXUIElement>, pid: Option<i32>) -> std::sync::Ar
             return lease;
         }
     }
+    insert_registered(&mut registry, element, pid)
+}
+
+fn insert_registered(registry: &mut Registry, element: CFRetained<AXUIElement>, pid: Option<i32>) -> std::sync::Arc<FieldLease> {
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     let lease = std::sync::Arc::new(FieldLease { token });
     registry.elements.insert(
@@ -1005,7 +1009,7 @@ pub(super) fn matches_registered_element(token: u64, notified: &AXUIElement) -> 
     Some(&*retained == notified)
 }
 
-fn element_for(token: u64) -> Option<CFRetained<AXUIElement>> {
+pub(super) fn element_for(token: u64) -> Option<CFRetained<AXUIElement>> {
     let registry = ELEMENTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let raw = registry.elements.get(&token)?.raw;
     let pointer = NonNull::new(raw)?;
@@ -2348,6 +2352,25 @@ mod tests {
         drop(second);
         assert!(element_for(token).is_none(), "the last lease releases the registry's native reference");
         assert_eq!(matches_registered_element(token, &application(2_000_001)), None);
+    }
+
+    #[test]
+    fn element_comparison_uses_cf_equal_across_distinct_leases() {
+        let (first, second, other) = {
+            let mut registry = ELEMENTS.lock().unwrap();
+            (
+                insert_registered(&mut registry, application(2_000_101), None),
+                insert_registered(&mut registry, application(2_000_101), None),
+                insert_registered(&mut registry, application(2_000_102), None),
+            )
+        };
+        let same = crate::platform::observer::same_field_element;
+        assert_ne!(first.token, second.token);
+        assert_eq!(same(first.token, second.token), Some(true));
+        assert_eq!(same(first.token, other.token), Some(false));
+        let expired = first.token;
+        drop(first);
+        assert_eq!(same(expired, second.token), None);
     }
 
     /// A synthetic accessibility tree: metadata only, never app content.

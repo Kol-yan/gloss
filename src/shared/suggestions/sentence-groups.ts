@@ -1,7 +1,7 @@
 // Groups word-level AI error hunks that fall in the same sentence into one
 // sentence suggestion. Applying all hunks of a sentence reproduces its
 // corrected text, so fixes can be applied in any order on the original text.
-import { splitSentences } from "@/shared/writing/text";
+import { splitSentences } from "../writing/text";
 
 export type Hunk = { start: number; end: number; original: string; replacement: string };
 

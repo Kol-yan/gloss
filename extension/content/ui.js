@@ -38,19 +38,6 @@
     .tip { pointer-events: none; max-width: min(300px, calc(100vw - 16px)); padding: 8px 12px; }
     .tip .word { font-weight: 700; }
     .tip .label { color: #51656e; font-size: 12px; margin-top: 2px; }
-    .today-tip { max-width: min(330px, calc(100vw - 16px)); padding: 9px 12px; }
-    .today-tip .today-title { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #51656e; }
-    .today-word-list { display: grid; gap: 4px; margin-top: 4px; }
-    .today-word-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 12px; }
-    .today-word-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
-    .today-word-status { flex: none; color: #51656e; font-size: 11px; }
-    .today-word-status.used { color: #087a69; font-weight: 600; }
-    .today-reminder {
-      position: fixed; display: flex; align-items: center; gap: 6px; height: 30px; max-width: min(330px, calc(100vw - 16px));
-      padding: 0 11px; border: 1px solid #d6cec1; border-radius: 999px; background: #fffdf9; color: #51656e;
-      box-shadow: 0 2px 8px rgb(32 49 57 / .12); font: 12px/1.2 system-ui, sans-serif; white-space: nowrap; overflow: hidden;
-    }
-    .today-reminder .today-reminder-words { min-width: 0; color: #203139; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
     .daily-word-highlight { position: fixed; pointer-events: none; z-index: 3; background: rgb(13 122 114 / .12); border-bottom: 2px solid #0d7a72; border-radius: 2px; }
     .daily-mark { position: fixed; pointer-events: none; z-index: 3; color: #0b5a43; font: 700 14px/1 system-ui, sans-serif; text-shadow: 0 0 2px #fffdf9; }
     .gs-card.float { position: fixed; pointer-events: auto; z-index: 1; }
@@ -59,10 +46,6 @@
       button { background: #3fb8aa; border-color: #3fb8aa; color: #10201f; }
       button.quiet { background: transparent; color: #8fd9cf; border-color: #526462; }
       button.close, .tip .label { color: #9fb1b7; }
-      .today-tip .today-title, .today-word-status { color: #9fb1b7; }
-      .today-word-status.used { color: #69d7b4; }
-      .today-reminder { color: #9fb1b7; background: #1f282b; border-color: #35444a; }
-      .today-reminder .today-reminder-words { color: #e9efef; }
       .daily-word-highlight { background: rgb(63 184 170 / .18); border-bottom-color: #69d7b4; }
       .daily-mark { color: #69d7b4; text-shadow: 0 0 2px #1f282b; }
       .toast input { background: #14191b; border-color: #7f9298; }
@@ -243,10 +226,6 @@
   // --- Word tip ----------------------------------------------------------
 
   let tip = null;
-  let dailyTip = null;
-  let dailyReminder = null;
-  let dailyReminderAnchor = null;
-  let dailyReminderTimer = 0;
   const ownUseMarks = new Map();
 
   function showTip(anchor, word) {
@@ -263,77 +242,6 @@
   function hideTip() {
     tip?.remove();
     tip = null;
-  }
-
-  function hideDailyTip() {
-    dailyTip?.remove();
-    dailyTip = null;
-  }
-
-  function hideTodayReminder() {
-    clearTimeout(dailyReminderTimer);
-    dailyReminderTimer = 0;
-    window.removeEventListener("resize", positionTodayReminder);
-    window.removeEventListener("scroll", positionTodayReminder, true);
-    dailyReminder?.remove();
-    dailyReminder = null;
-    dailyReminderAnchor = null;
-  }
-
-  function positionTodayReminder() {
-    if (!dailyReminder?.isConnected || !dailyReminderAnchor?.isConnected) return;
-    const anchorBox = dailyReminderAnchor.getBoundingClientRect();
-    const reminderBox = dailyReminder.getBoundingClientRect();
-    const left = Math.max(8, Math.min(anchorBox.left - 8 - reminderBox.width, window.innerWidth - reminderBox.width - 8));
-    const top = Math.max(8, Math.min(anchorBox.bottom - 8 - reminderBox.height, window.innerHeight - reminderBox.height - 8));
-    dailyReminder.style.left = `${left}px`;
-    dailyReminder.style.top = `${top}px`;
-  }
-
-  function showTodayWords(anchor, words) {
-    hideDailyTip();
-    hideTodayReminder();
-    if (!anchor?.isConnected || anchor.hidden || !Array.isArray(words) || words.length === 0) return;
-    const entries = words.map((word) => ({ word, text: String(word?.text ?? "") })).filter((item) => item.text);
-    if (!entries.length) return;
-    const list = el("div", { className: "today-word-list", role: "list", "aria-label": "Today’s words" });
-    for (const { word, text } of entries) {
-      const used = word?.usedToday === true;
-      const item = el("div", {
-        className: "today-word-row",
-        role: "listitem",
-        "aria-label": `${text}, ${used ? "used today" : "not yet"}`,
-      }, [
-        el("span", { className: "today-word-name", text }),
-        el("span", { className: `today-word-status${used ? " used" : ""}`, text: used ? "used today" : "not yet" }),
-      ]);
-      list.append(item);
-    }
-    dailyTip = el("div", { className: "panel tip today-tip", role: "tooltip", "aria-label": "Today’s words" }, [
-      el("p", { className: "today-title", text: "Today’s words" }),
-      list,
-    ]);
-    root().append(dailyTip);
-    place(dailyTip, anchor.getBoundingClientRect());
-  }
-
-  function showTodayReminder(anchor, words) {
-    hideDailyTip();
-    hideTodayReminder();
-    if (!anchor?.isConnected || anchor.hidden || !Array.isArray(words) || words.length === 0) return false;
-    const names = words.map((word) => String(word?.text ?? "")).filter(Boolean);
-    if (!names.length) return false;
-    dailyReminder = el("div", { className: "today-reminder", role: "status", "aria-label": "Today’s words reminder" }, [
-      el("span", { text: "Today:" }),
-      el("span", { className: "today-reminder-words", text: names.join(" · ") }),
-    ]);
-    root().append(dailyReminder);
-    dailyReminderAnchor = anchor;
-    positionTodayReminder();
-    window.addEventListener("resize", positionTodayReminder);
-    window.addEventListener("scroll", positionTodayReminder, true);
-    dailyReminderTimer = window.setTimeout(hideTodayReminder, 5000);
-    return true;
   }
 
   function setOwnUseMarks(owner, marks) {
@@ -602,10 +510,6 @@
     mirrorElement,
     setLines,
     setOwnUseMarks,
-    showTodayReminder,
-    showTodayWords,
-    hideDailyTip,
-    hideTodayReminder,
     showCard,
     setNotice,
     showTip,

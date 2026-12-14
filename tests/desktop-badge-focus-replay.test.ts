@@ -280,6 +280,10 @@ fn with_watcher<T>(change: impl FnOnce(&mut Watcher) -> T) -> T {
     change(slot.get_or_insert_with(|| Watcher { field: None }))
 }
 
+fn same_field_element(current: &TextField, next: &TextField) -> Option<bool> {
+    Some(current.token == next.token)
+}
+
 ${extractLines()}
 
 #[derive(Clone, Copy, PartialEq, Debug)]

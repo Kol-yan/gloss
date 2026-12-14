@@ -5,6 +5,7 @@
 // window opens or closes stays with the Rust side.
 import { appendWindowStatus } from "./status-view";
 import {
+  renderFixAllSection,
   renderSuggestionWindow,
   type WindowHandlers,
   type WindowStatus,
@@ -12,6 +13,7 @@ import {
 import {
   UNDO_FAILED_NOTE,
   decisionStatus,
+  fixAllIds,
   mayAccept,
   selectedIndex,
   toWindowItems,
@@ -57,6 +59,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
   // another sentence once the list shrinks, so no second decision is sent
   // until the answer arrives (or the guard times out).
   let awaiting: CardResult["kind"] | null = null;
+  let bulkCount: number | undefined;
   let undoable = true;
 
   const stopTimer = () => {
@@ -67,6 +70,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
   const clearStatus = () => {
     status = null;
     awaiting = null;
+    bulkCount = undefined;
     undoable = true;
     stopTimer();
   };
@@ -77,6 +81,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       statusTimer = null;
       status = null;
       awaiting = null;
+      bulkCount = undefined;
       undoable = true;
       if (model) draw();
     }, STATUS_MS);
@@ -90,6 +95,29 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
   };
 
   const find = (id: string) => model?.items.find((item) => item.id === id);
+
+  const fixAll = (ids: string[]) => {
+    if (awaiting || !model) return;
+    const fieldToken = model.token;
+    clearStatus();
+    awaiting = "accept";
+    bulkCount = ids.length;
+    startTimer();
+    draw();
+    void Promise.resolve(env.send("card_fix_all", { fieldToken, ids })).catch(() => {
+      if (model?.token === fieldToken && bulkCount !== undefined) {
+        clearStatus();
+        draw();
+      }
+    });
+  };
+
+  // The list's extra section, as in the extension: one quiet line with Fix all.
+  function appendFixAll(target: Element): void {
+    const ids = model ? fixAllIds(model) : [];
+    if (!ids.length) return;
+    target.append(renderFixAllSection(ids.length, () => fixAll(ids), awaiting !== null));
+  }
 
   const handlers: WindowHandlers = {
     onAccept: (id, replacement) => {
@@ -112,7 +140,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
     onIndex: (next) => {
       index = next;
       selectedId = model?.items[next]?.id ?? null;
-      clearStatus();
+      if (!awaiting) clearStatus();
       draw();
     },
     onToggleView: (next) => {
@@ -125,6 +153,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       const found = find(id);
       if (found) void env.send("card_copy_fix", { token: found.token });
     },
+    renderExtras: appendFixAll,
     // The highlight in the other app follows the shown sentence.
     onPreview: (id) => {
       const found = id ? find(id) : null;
@@ -144,7 +173,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       index,
       view,
       status,
-      checking: items.some((item) => item.checking === true),
+      checking: model.checking || items.some((item) => item.checking === true),
       failedId: model.failed ?? undefined,
     }, undoable ? handlers : { ...handlers, onUndo: undefined });
     appendWindowStatus(env.host, model, true, env.send);
@@ -154,6 +183,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
   return {
     show(next) {
       if (!next || !Array.isArray(next.items)) return;
+      if (model && model.token !== next.token) clearStatus();
       model = next;
       draw();
     },
@@ -161,6 +191,8 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
       const was = awaiting;
       if (!was || result.kind !== was) return;
       awaiting = null;
+      const count = bulkCount;
+      bulkCount = undefined;
       if (was === "undo") {
         if (result.ok) {
           clearStatus();
@@ -172,6 +204,7 @@ export function createCompactWindow(env: CompactEnv): CompactWindow {
         }
       } else if (result.ok) {
         status = decisionStatus(was === "accept" ? "fixed" : "dismissed");
+        if (count !== undefined) status.count = count;
         startTimer();
       } else {
         // The text was not changed / nothing was hidden: no Fixed, no Undo.

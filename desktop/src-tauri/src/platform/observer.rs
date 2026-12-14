@@ -54,10 +54,9 @@ impl Notice {
         Notice::ALL.into_iter().find(|notice| notice.notification_name() == name)
     }
 
-    /// Focus and text changes are required: without them there is nothing to
-    /// read. The others only make lines follow the window sooner.
+    /// A focus notice is necessary to attach the value observer to the field.
     fn required(self) -> bool {
-        matches!(self, Notice::FocusChanged | Notice::ValueChanged)
+        self == Notice::FocusChanged
     }
 }
 
@@ -84,19 +83,56 @@ impl NoticeElement {
     }
 }
 
+/// Compare the AX elements held by two live leases, even if their tokens differ.
+pub(crate) fn same_field_element(left: u64, right: u64) -> Option<bool> {
+    let left = super::macos::element_for(left)?;
+    super::macos::matches_registered_element(right, &left)
+}
+
 /// One installed observer for one application process.
 pub struct Observation {
     observer: CFRetained<AXObserver>,
     run_loop_source: CFRetained<CFRunLoopSource>,
     context: *mut std::ffi::c_void,
+    value_target: Option<CFRetained<AXUIElement>>,
 }
 
-// The observer is only touched on the main thread where it was created.
+// The reader owns subscription changes. Only delivery and teardown use the
+// main run loop, and the refcon is immutable until the run loop detaches it.
 unsafe impl Send for Observation {}
 
-/// Starts observing `pid` on the main run loop. `handler` runs on the main
-/// thread and should only hand the notice on.
+impl Observation {
+    /// An application-level subscription can succeed without delivering all
+    /// of its field's notifications. Also subscribe on the current field.
+    pub(crate) fn set_value_target(&mut self, token: Option<u64>) {
+        let target = token.and_then(super::macos::element_for);
+        if self.value_target.as_deref() == target.as_deref() {
+            return;
+        }
+        let name = CFString::from_static_str(Notice::ValueChanged.notification_name());
+        if let Some(old) = self.value_target.take() {
+            // SAFETY: the observer and the registered element are retained.
+            let _ = unsafe { self.observer.remove_notification(&old, &name) };
+        }
+        if let Some(target) = target {
+            // SAFETY: the refcon lives until the observation is torn down.
+            let status = unsafe { self.observer.add_notification(&target, &name, self.context) };
+            if !matches!(status, AXError::Success | AXError::NotificationAlreadyRegistered) {
+                log::debug!("[gloss] as-you-type: focused field does not send AXValueChanged ({status:?})");
+            }
+            // Remember a permanently unsupported element too, so unrelated
+            // app notices cannot drive a new registration on every refresh.
+            if status != AXError::CannotComplete {
+                self.value_target = Some(target);
+            }
+        }
+    }
+}
+
+/// Starts observing `pid`. `handler` runs on the main run loop and only
+/// hands the notice on.
 pub(crate) fn observe(pid: i32, handler: impl Fn(Notice, NoticeElement) + Send + 'static) -> Option<Observation> {
+    let run_loop = CFRunLoop::main()?;
     let context = Box::into_raw(Box::new(Context { handler: Box::new(handler) })) as *mut std::ffi::c_void;
     let mut out: *mut AXObserver = std::ptr::null_mut();
     // SAFETY: `out` is a valid pointer for the created observer; the callback
@@ -107,7 +143,12 @@ pub(crate) fn observe(pid: i32, handler: impl Fn(Notice, NoticeElement) + Send +
         drop(unsafe { Box::from_raw(context.cast::<Context>()) });
         return None;
     }
-    let observer = unsafe { CFRetained::from_raw(NonNull::new(out)?) };
+    let Some(out) = NonNull::new(out) else {
+        // SAFETY: no live observer holds the context.
+        drop(unsafe { Box::from_raw(context.cast::<Context>()) });
+        return None;
+    };
+    let observer = unsafe { CFRetained::from_raw(out) };
     // SAFETY: the observer, element and notification strings outlive the calls;
     // the refcon box is freed when the observation is dropped below.
     let run_loop_source = unsafe {
@@ -132,8 +173,8 @@ pub(crate) fn observe(pid: i32, handler: impl Fn(Notice, NoticeElement) + Send +
         observer.run_loop_source()
     };
     let modes = unsafe { kCFRunLoopCommonModes };
-    CFRunLoop::main()?.add_source(Some(&run_loop_source), modes);
-    Some(Observation { observer, run_loop_source, context })
+    run_loop.add_source(Some(&run_loop_source), modes);
+    Some(Observation { observer, run_loop_source, context, value_target: None })
 }
 
 impl Drop for Observation {
@@ -196,8 +237,8 @@ mod tests {
     }
 
     #[test]
-    fn only_focus_and_text_changes_are_required() {
+    fn missing_app_level_value_notifications_do_not_prevent_field_observation() {
         let required: Vec<_> = Notice::ALL.into_iter().filter(|notice| notice.required()).collect();
-        assert_eq!(required, vec![Notice::FocusChanged, Notice::ValueChanged]);
+        assert_eq!(required, vec![Notice::FocusChanged]);
     }
 }

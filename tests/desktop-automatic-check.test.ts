@@ -1,0 +1,176 @@
+import { describe, expect, it } from "vitest";
+import type { Suggestion } from "../src/shared/contracts";
+import {
+  type CheckWorker,
+  completeAutoCheckArgs,
+  createGenerationGate,
+  createLocalChecker,
+  createPublishSequence,
+  nextPublishSequence,
+  parseLocalCheckRequest,
+  parseProofreadOutcome,
+} from "../desktop/src/automatic-check";
+
+// The Mac settings bridge's pure parts, with a fake worker standing in for the
+// Harper Web Worker. No model, network or Tauri call happens here.
+
+const SUGGESTION = { id: "s-1", source: "local", start: 0, end: 2, original: "Sh", replacement: "She" } as unknown as Suggestion;
+
+type FakeWorker = CheckWorker & { posted: Array<{ id: number; text: string }>; terminated: boolean };
+
+function fakeWorker(): FakeWorker {
+  const worker: FakeWorker = {
+    posted: [],
+    terminated: false,
+    postMessage(message) {
+      worker.posted.push(message);
+    },
+    terminate() {
+      worker.terminated = true;
+    },
+    onmessage: null,
+    onerror: null,
+  };
+  return worker;
+}
+
+function answer(worker: FakeWorker, index: number, suggestions: Suggestion[]): void {
+  worker.onmessage?.({ data: { id: worker.posted[index].id, suggestions } });
+}
+
+describe("parseLocalCheckRequest", () => {
+  it("reads a complete request and rejects anything less", () => {
+    expect(parseLocalCheckRequest({ token: 4, generation: 2, text: "Sh go", elapsedMs: 820 }))
+      .toEqual({ token: 4, generation: 2, text: "Sh go", elapsedMs: 820 });
+    expect(parseLocalCheckRequest({ token: 4, text: "x", elapsedMs: 0 })).toBeNull();
+    expect(parseLocalCheckRequest({ token: 1.5, generation: 1, text: "x", elapsedMs: 0 })).toBeNull();
+    expect(parseLocalCheckRequest({ token: 1, generation: 1, text: 7, elapsedMs: 0 })).toBeNull();
+    expect(parseLocalCheckRequest({ token: 1, generation: 1, text: "x", elapsedMs: -1 })).toBeNull();
+    expect(parseLocalCheckRequest(null)).toBeNull();
+  });
+});
+
+describe("generation gate", () => {
+  it("refuses requests and resets from an earlier generation", () => {
+    const gate = createGenerationGate();
+    expect(gate.admit(3)).toBe(true);
+    expect(gate.admit(2)).toBe(false);
+    expect(gate.admit(3)).toBe(true);
+    expect(gate.reset(2)).toBe(false);
+    expect(gate.reset(5)).toBe(true);
+    expect(gate.admit(4)).toBe(false);
+    expect(gate.admit(Number.NaN)).toBe(false);
+  });
+});
+
+describe("local checker", () => {
+  it("resolves each check with the worker answer for its own id and reuses one worker", async () => {
+    const workers: FakeWorker[] = [];
+    const checker = createLocalChecker(() => {
+      const worker = fakeWorker();
+      workers.push(worker);
+      return worker;
+    });
+    const first = checker.check("Sh go");
+    const second = checker.check("Sh");
+    answer(workers[0], 1, []);
+    answer(workers[0], 0, [SUGGESTION]);
+    await expect(first).resolves.toEqual([SUGGESTION]);
+    await expect(second).resolves.toEqual([]);
+    expect(workers).toHaveLength(1);
+  });
+
+  it("releases every waiting check with an empty list on a worker error, then starts a new worker", async () => {
+    const workers: FakeWorker[] = [];
+    const checker = createLocalChecker(() => {
+      const worker = fakeWorker();
+      workers.push(worker);
+      return worker;
+    });
+    const waitingA = checker.check("a");
+    const waitingB = checker.check("b");
+    workers[0].onerror?.(new Event("error"));
+    await expect(waitingA).resolves.toEqual([]);
+    await expect(waitingB).resolves.toEqual([]);
+    expect(workers[0].terminated).toBe(true);
+    const next = checker.check("c");
+    expect(workers).toHaveLength(2);
+    answer(workers[1], 0, [SUGGESTION]);
+    await expect(next).resolves.toEqual([SUGGESTION]);
+  });
+
+  it("answers [] when the worker cannot be created or cannot take a message", async () => {
+    const broken = createLocalChecker(() => {
+      throw new Error("no worker");
+    });
+    await expect(broken.check("x")).resolves.toEqual([]);
+
+    const refusing = createLocalChecker(() => {
+      const worker = fakeWorker();
+      worker.postMessage = () => {
+        throw new Error("closed");
+      };
+      return worker;
+    });
+    await expect(refusing.check("x")).resolves.toEqual([]);
+  });
+
+  it("dispose stops the worker and releases the waiting checks", async () => {
+    const workers: FakeWorker[] = [];
+    const checker = createLocalChecker(() => {
+      const worker = fakeWorker();
+      workers.push(worker);
+      return worker;
+    });
+    const waiting = checker.check("x");
+    checker.dispose();
+    await expect(waiting).resolves.toEqual([]);
+    expect(workers[0].terminated).toBe(true);
+  });
+});
+
+describe("proofread outcome", () => {
+  it("reads the three answers of proofread_auto_check and treats anything else as failed", () => {
+    expect(parseProofreadOutcome({ status: "ready", suggestions: [SUGGESTION], textHash: "abc" }))
+      .toEqual({ status: "ready", suggestions: [SUGGESTION], textHash: "abc" });
+    expect(parseProofreadOutcome({ status: "deferred", retryAtMs: 1_700_000_000_000 }))
+      .toEqual({ status: "deferred", retryAtMs: 1_700_000_000_000 });
+    expect(parseProofreadOutcome({ status: "deferred" })).toEqual({ status: "deferred" });
+    expect(parseProofreadOutcome({ status: "failed" })).toEqual({ status: "failed" });
+    expect(parseProofreadOutcome({ status: "ready", suggestions: [] })).toEqual({ status: "failed" });
+    expect(parseProofreadOutcome({ status: "ready", suggestions: [], textHash: 3 })).toEqual({ status: "failed" });
+    expect(parseProofreadOutcome("ready")).toEqual({ status: "failed" });
+    expect(parseProofreadOutcome(undefined)).toEqual({ status: "failed" });
+  });
+});
+
+describe("publish sequence", () => {
+  it("counts up by one and never goes back", () => {
+    const sequence = createPublishSequence();
+    expect([sequence(), sequence(), sequence()]).toEqual([1, 2, 3]);
+    const first = nextPublishSequence();
+    expect(nextPublishSequence()).toBeGreaterThan(first);
+  });
+});
+
+describe("complete_auto_check arguments", () => {
+  it("flattens the publish and sets pending from the pending ranges", () => {
+    const base = {
+      token: 9,
+      generation: 2,
+      text: "She go.",
+      localSuggestions: [SUGGESTION],
+      suggestions: [],
+      rows: [],
+      fixableIds: ["s-1"],
+    };
+    const idle = completeAutoCheckArgs({ ...base, pendingRanges: [] }, 7);
+    expect(Object.keys(idle).sort()).toEqual(
+      ["fixableIds", "generation", "localSuggestions", "pending", "rows", "sequence", "suggestions", "text", "token"],
+    );
+    expect(idle.pending).toBe(false);
+    expect(idle.sequence).toBe(7);
+    const waiting = completeAutoCheckArgs({ ...base, pendingRanges: [{ start: 0, end: 7 }] }, 8);
+    expect(waiting.pending).toBe(true);
+  });
+});

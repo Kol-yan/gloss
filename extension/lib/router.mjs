@@ -594,7 +594,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       try {
         result = channel === "learning"
           ? await api.learning(message.text, request)
-          : await api.check(message.text, request);
+          : await api.check(message.text, request, message.sentences);
       } catch {
         result = { ok: false, error: "unavailable" };
       }
@@ -751,7 +751,8 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       || !isText(message.contextToken, 200)) return { ok: false, error: "invalid" };
     const context = contexts.get(message.contextToken);
     if (!context || checks.get(context.cacheKey)?.contextToken !== message.contextToken
-      || context.fieldId !== message.fieldId || context.textHash !== message.textHash
+      || context.fieldId !== message.fieldId
+      || context.textHash !== message.textHash
       || !context.suggestionIds.has(message.id)) return { ok: false, error: "invalid" };
 
     const identity = { origin: context.origin, learnerId: context.learnerId, generation: context.generation };
@@ -815,7 +816,19 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       case "own-use":
         return recordOwnUse(message, sender);
       case "analyze":
+      case "check": {
+        if (message.sentences !== undefined) {
+          if (!Array.isArray(message.sentences) || message.sentences.length < 1
+            || message.sentences.length > MAX_DETECT_SENTENCES
+            || message.sentences.some((sentence) => !isText(sentence, MAX_CHECK_LENGTH) || sentence.trim() !== sentence)) {
+            return { ok: false, error: "invalid" };
+          }
+          const joined = message.sentences.join(" ");
+          if (!isText(joined, MAX_CHECK_LENGTH) || message.text !== joined) return { ok: false, error: "invalid" };
+          return check({ ...message, text: joined }, sender, "ai", true);
+        }
         return check(message, sender, "ai", true);
+      }
       case "learning":
         return check(message, sender, "learning", true);
       case "detect":

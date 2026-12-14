@@ -21,11 +21,26 @@ export type Sentence = {
 
 let sentenceSegmenter: Intl.Segmenter | undefined;
 
+// Older system webviews lack Intl.Segmenter. Keep offsets and complete
+// fragments available there, with conservative punctuation boundaries.
+function* basicSentenceSegments(text: string): Iterable<{ segment: string; index: number }> {
+  let index = 0;
+  for (const match of text.matchAll(/[.!?]+["')\]]*(?=\s|$)|\n+/gu)) {
+    const end = match.index + match[0].length;
+    if (match[0] === "." && /(?:^|\s)(?:Mr|Ms|Mrs|Dr|St|Prof|[A-Z])$/u.test(text.slice(index, match.index))) continue;
+    yield { segment: text.slice(index, end), index };
+    index = end;
+  }
+  if (index < text.length) yield { segment: text.slice(index), index };
+}
+
 // Splits text into sentences with trailing whitespace trimmed from each range.
 export function splitSentences(text: string): Sentence[] {
   const sentences: Sentence[] = [];
-  sentenceSegmenter ??= new Intl.Segmenter("en", { granularity: "sentence" });
-  for (const segment of sentenceSegmenter.segment(text)) {
+  if (typeof Intl.Segmenter === "function") sentenceSegmenter ??= new Intl.Segmenter("en", { granularity: "sentence" });
+  const segments = typeof Intl.Segmenter === "function" && sentenceSegmenter
+    ? sentenceSegmenter.segment(text) : basicSentenceSegments(text);
+  for (const segment of segments) {
     const trimmed = segment.segment.trimEnd();
     const leading = trimmed.length - trimmed.trimStart().length;
     const body = trimmed.trimStart();

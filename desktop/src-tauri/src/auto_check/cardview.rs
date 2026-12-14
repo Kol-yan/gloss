@@ -1,24 +1,28 @@
 //! Pure state for the card-under-word and compact windows.
 //!
 //! The Rust side owns which suggestion is open, the compact index, the tab
-//! and the dismissed ids. The webviews only render the JSON view model and
-//! emit intents; effects below tell the macOS side what to show or hide.
+//! and the dismissed ids. The check webview supplies the suggestion rows;
+//! effects below tell the native surfaces what to show or hide.
 
 use std::collections::HashSet;
 
+#[cfg(test)]
 use crate::api::Suggestion;
 
+#[cfg(test)]
 use super::ai_schedule::split_sentences;
 
 /// One piece of the sentence a card shows: kept text, a struck original or
 /// an inserted replacement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub enum PartKind {
     Same,
     Removed,
     Inserted,
 }
 
+#[cfg(test)]
 impl PartKind {
     /// The name the shared card renderer reads (`sentenceParts[].kind`).
     pub fn as_str(self) -> &'static str {
@@ -31,6 +35,7 @@ impl PartKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub struct SentencePart {
     pub kind: PartKind,
     pub text: String,
@@ -45,10 +50,12 @@ pub struct SentenceGroup {
     pub start: usize,
     pub end: usize,
     pub fixes: Vec<usize>,
+    #[cfg(test)]
     pub parts: Vec<SentencePart>,
     pub corrected: String,
 }
 
+#[cfg(test)]
 fn utf16_at(text: &str, byte: usize) -> usize {
     text.get(..byte).map(crate::text::utf16_len).unwrap_or(0)
 }
@@ -57,6 +64,7 @@ fn utf16_at(text: &str, byte: usize) -> usize {
 /// containing any model fix is an AI suggestion; otherwise it is a Checks
 /// suggestion. This keeps every group in exactly one tab, so the tab counts
 /// add up to the compact total.
+#[cfg(test)]
 pub fn group_tab(suggestions: &[Suggestion], group: &SentenceGroup) -> &'static str {
     let has_model_fix = group
         .fixes
@@ -70,6 +78,7 @@ pub fn group_tab(suggestions: &[Suggestion], group: &SentenceGroup) -> &'static 
 /// guard. A local-only sentence is still waiting for the model and must not
 /// be accepted; a sentence that already carries a model fix is confirmed and
 /// stays actionable while other sentences are still checked.
+#[cfg(test)]
 pub fn sentence_checking(model_pending: bool, tab: &str) -> bool {
     model_pending && tab != "ai"
 }
@@ -77,6 +86,7 @@ pub fn sentence_checking(model_pending: bool, tab: &str) -> bool {
 /// Whether the sentence group includes a rewrite the person should see: a
 /// model style/expression edit, with or without a grammar fix. Neither a
 /// local style suggestion nor plain model grammar claims a model rewrite.
+#[cfg(test)]
 pub fn group_is_rewrite(suggestions: &[Suggestion], group: &SentenceGroup) -> bool {
     let fixes: Vec<&Suggestion> = group.fixes.iter().filter_map(|&fix| suggestions.get(fix)).collect();
     if fixes.is_empty() {
@@ -89,6 +99,7 @@ pub fn group_is_rewrite(suggestions: &[Suggestion], group: &SentenceGroup) -> bo
 }
 
 /// Whether accepting the group changes the meaning: any fix in it says so.
+#[cfg(test)]
 pub fn group_meaning_change(suggestions: &[Suggestion], group: &SentenceGroup) -> bool {
     group
         .fixes
@@ -98,6 +109,7 @@ pub fn group_meaning_change(suggestions: &[Suggestion], group: &SentenceGroup) -
 }
 
 /// Actionable-group counts for the Checks and AI tabs, in that order.
+#[cfg(test)]
 pub fn group_tab_counts(suggestions: &[Suggestion], groups: &[SentenceGroup]) -> (usize, usize) {
     let mut checks = 0;
     let mut ai = 0;
@@ -115,6 +127,7 @@ pub fn group_tab_counts(suggestions: &[Suggestion], groups: &[SentenceGroup]) ->
 /// containing `index`: the visible group fixes plus any valid suggestion that
 /// starts in the same sentence, including an overlapping fix that grouping
 /// suppressed. Returns an empty list for a stale fix.
+#[cfg(test)]
 pub fn group_dismissal_indices(
     suggestions: &[Suggestion],
     groups: &[SentenceGroup],
@@ -137,6 +150,7 @@ pub fn group_dismissal_indices(
 /// (normalized) text the suggestion ranges index in UTF-16 units; `skip`
 /// leaves out dismissed suggestions. Overlapping fixes keep the first one,
 /// and a fix that runs past the end of its sentence keeps its whole range.
+#[cfg(test)]
 pub fn sentence_groups(text: &str, suggestions: &[Suggestion], skip: impl Fn(&Suggestion) -> bool) -> Vec<SentenceGroup> {
     let units: Vec<u16> = text.encode_utf16().collect();
     let sentences = split_sentences(text);
@@ -217,6 +231,7 @@ pub fn sentence_groups(text: &str, suggestions: &[Suggestion], skip: impl Fn(&Su
 /// fixes overlapped by a model fix leave together with it, unresolved local
 /// fixes elsewhere stay, and the result is sorted. No row disappears and
 /// comes back.
+#[cfg(test)]
 pub fn merge_model_answer(existing: &[Suggestion], model: &[Suggestion]) -> Vec<Suggestion> {
     let overlaps = |known: &Suggestion| {
         model.iter().any(|fix| fix.id != known.id && known.start < fix.end && fix.start < known.end)

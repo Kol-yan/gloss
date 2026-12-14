@@ -2,6 +2,14 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import "../extension/packaging/writing-api";
+import {
+  LOCAL_CHECK_EVENT,
+  startAutomaticCheck,
+  type AutomaticCheckDeps,
+  type CheckWorker,
+} from "../desktop/src/automatic-check";
+import type { Suggestion } from "../src/shared/contracts";
+import sample from "./fixtures/sentence-proofread-response.json";
 
 // The test harness mirrors loosely typed DOM and extension message envelopes.
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -54,8 +62,8 @@ function harness(options: {
   identity?: Identity;
   handler?: Handler;
   localSuggestions?: (text: string) => unknown[];
-  learningResponse?: Message;
   expressions?: unknown[];
+  learningResponse?: Message;
   todayWords?: Message[];
   ownWords?: Message[];
   geometryRects?: boolean;
@@ -307,6 +315,15 @@ function harness(options: {
       ok: true, identity,
       sentences: message.sentences.map((sentence: Message) => ({ hash: sentence.hash, needs_correction: 1, needs_clarity: 0, needs_word_choice: 0 })),
     };
+    if (message.type === "check") {
+      // The automatic core path is one batch per pause: by default the model
+      // finds nothing, so device-local findings stay independent.
+      if (!message.text) return { ok: false, error: "unavailable" };
+      return {
+        ok: true, identity, textHash: "text-hash", contextToken: `context-${message.fieldId}`,
+        suggestions: [],
+      };
+    }
     if (message.type === "analyze") {
       const original = message.text.slice(0, 1);
       return {
@@ -395,8 +412,9 @@ describe("active writing controller", () => {
     expect(report).toMatchObject({ wordIds: ["saved-id", "starter-id", "word-check-id"] });
     expect(report).not.toHaveProperty("text");
     expect(JSON.stringify(report)).not.toContain(text);
-    expect(h.reminders).toHaveLength(1);
-    expect(h.reminders[0].map((word) => word.text)).toEqual(["bottleneck"]);
+    // No floating once-per-day pill may appear: today's words live in the
+    // panel's My words section only, while own-use reporting stays intact.
+    expect(h.reminders).toHaveLength(0);
 
     await h.advance(16);
     expect(h.ownUseMarks.at(-1)).toEqual(expect.arrayContaining([expect.objectContaining({ today: true })]));
@@ -407,6 +425,38 @@ describe("active writing controller", () => {
     expect(h.ownUseMarks.at(-1)).toEqual([]);
     expect(input.value).toBe(text);
     expect(input.selectionStart).toBe(text.length);
+  });
+
+  it("keeps today's words and their used-today status in the panel model while showing no overlay", async () => {
+    const h = harness({
+      fieldKind: "textarea",
+      geometryRects: true,
+      todayWords: [
+        { id: "saved-id", text: "bottleneck", reason: "A saved word.", usedToday: false },
+        { id: "starter-id", text: "take off", reason: "A starter word.", usedToday: false },
+      ],
+      ownWords: [
+        { id: "saved-id", text: "bottleneck" },
+        { id: "starter-id", text: "take off" },
+      ],
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "Bottlenecks everywhere.");
+    await h.flush();
+    const report = h.messages.find((message) => message.type === "own-use");
+    expect(report).toMatchObject({ wordIds: ["saved-id"] });
+    expect(h.reminders).toHaveLength(0);
+    expect(h.todayTips).toHaveLength(0);
+    // Let the own-use answer land and the panel model re-render with it.
+    await h.advance(16);
+    await h.flush();
+    // The My words data the panel renders is intact, with the fresh status.
+    expect(h.panel.model?.todayStatus).toBe("ready");
+    expect(h.panel.model?.todayWords).toEqual([
+      { id: "saved-id", text: "bottleneck", reason: "A saved word.", usedToday: true },
+      { id: "starter-id", text: "take off", reason: "A starter word.", usedToday: false },
+    ]);
   });
 
   it("never tracks a field shorter than the 38px minimum", async () => {
@@ -422,8 +472,9 @@ describe("active writing controller", () => {
     expect(h.resizeObservers.every((observer) => observer.targets.size === 0)).toBe(true);
   });
 
-  it("limits the first-typing reminder to long-form writing fields", async () => {
+  it("never shows a floating first-typing reminder, also in long-form fields", async () => {
     const h = harness({
+      fieldKind: "textarea",
       todayWords: [{ id: "saved-id", text: "bottleneck", reason: "A saved word.", usedToday: false }],
       ownWords: [{ id: "saved-id", text: "bottleneck" }],
     });
@@ -481,7 +532,7 @@ describe("active writing controller", () => {
     const suggestedInput = suggested.field("");
     await suggested.flush();
     suggested.change(suggestedInput, "bottlneck");
-    await suggested.advance(280);
+    await suggested.advance(820);
     suggested.panel.openRail();
     await suggested.advance(16);
     suggested.panel.handlers.onApply("suggested-word");
@@ -490,25 +541,129 @@ describe("active writing controller", () => {
     expect(suggested.messages.some((message) => message.type === "own-use")).toBe(false);
   });
 
-  it("keeps ready and pasted text out of paid requests and detects only a typed sentence", async () => {
+  it("checks typed and pasted sentences only after the pause and only once", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
-    expect(h.messages.map((message) => message.type)).toEqual(["status", "today-words", "words"]);
     h.change(input, "First sentence. Second sentence. Third sentence.", "insertFromPaste");
-    await h.advance(800);
-    expect(h.messages.filter((message) => ["detect", "analyze", "learning", "writing-evidence"].includes(message.type))).toHaveLength(0);
+    await h.advance(799);
+    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(0);
+    await h.advance(1);
+    expect(h.messages.filter((message) => message.type === "check").map((message) => message.sentences))
+      .toEqual([["First sentence.", "Second sentence.", "Third sentence."]]);
 
     h.change(input, "First sentence. Second sentence changed. Third sentence.");
     await h.advance(800);
-    const detect = h.messages.find((message) => message.type === "detect");
-    expect(detect?.sentences.map((sentence: Message) => sentence.text)).toEqual(["Second sentence changed."]);
-    // A likely correction is proofread on its own while the panel stays closed.
-    const analyzed = h.messages.find((message) => message.type === "analyze");
-    expect(analyzed?.text).toBe("Second sentence changed.");
-    expect(h.panel.open).toBe(false);
+    expect(h.messages.filter((message) => message.type === "check").map((message) => message.sentences))
+      .toEqual([["First sentence.", "Second sentence.", "Third sentence."], ["Second sentence changed."]]);
+    expect(h.messages.some((message) => message.type === "analyze")).toBe(false);
+  });
+
+  it("shares one model request across fields while the first field is still checking", async () => {
+    const pending = new Deferred<unknown>();
+    const h = harness({ handler: (message) => message.type === "check" ? pending.promise : undefined });
+    h.field("She go to work yesterday.");
+    await h.advance(800);
+    h.field("She go to work yesterday.");
+    await h.advance(800);
+    pending.resolve({
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "fixture-hash", contextToken: "fixture-context",
+      suggestions: [{ id: "model-tense", category: "error", start: 4, end: 6, original: "go", replacement: "went" }],
+    });
+    await h.flush();
     await h.advance(16);
-    expect(h.panel.model?.counts?.ai).toBe(1);
+    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(h.panel.model?.compactItems?.map((row: Message) => row.suggestion.replacement)).toContain("went");
+  });
+
+  it("shows the same rows in the extension and Mac check on the owner sample", async () => {
+    const text = sample.text + "    ";
+    const findings = (origin: "local" | "model"): Suggestion[] => sample.sentences.flatMap((entry, i) =>
+      entry[origin].map((hunk, j) => ({
+        ...hunk, id: `${origin}-${i}-${j}`, source: origin === "local" ? "local" : "ai",
+        category: "error", meaning: null,
+      })));
+    const locals: Suggestion[] = [...findings("local"), {
+      id: "extra-spaces", source: "local", category: "error",
+      start: sample.text.length, end: text.length, original: "    ", replacement: "",
+      reason: "Remove the extra spaces.", meaningChange: false, meaning: null,
+    }];
+    const model = findings("model");
+    const h = harness({
+      fieldKind: "textarea",
+      localSuggestions: (current) => current === text ? locals : [],
+      handler: (message) => {
+        if (message.type !== "check") return undefined;
+        expect(message.text).toBe(sample.text);
+        expect(message.sentences).toEqual(sample.sentences.map((entry) => entry.sentence));
+        return {
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "fixture-hash", contextToken: "fixture-context", suggestions: model,
+        };
+      },
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, text, "insertFromPaste");
+    await h.advance(820);
+    h.panel.openRail();
+    await h.advance(16);
+    const macPublishes: Message[] = [];
+    const macRequests: Message[] = [];
+    let onMacField: ((payload: unknown) => void) | undefined;
+    const worker: CheckWorker = {
+      onmessage: null,
+      onerror: null,
+      postMessage(message) {
+        const suggestions = message.text === text ? locals : locals.filter((item) =>
+          message.text.slice(item.start, item.end) === item.original);
+        queueMicrotask(() => worker.onmessage?.({ data: { id: message.id, suggestions } }));
+      },
+      terminate() {},
+    };
+    const mac = startAutomaticCheck({
+      listen: (async (event: string, listener: (payload: unknown) => void) => {
+        if (event === LOCAL_CHECK_EVENT) onMacField = listener;
+        return () => undefined;
+      }) as AutomaticCheckDeps["listen"],
+      invoke: (async (command: string, args: Message) => {
+        if (command === "complete_auto_check") macPublishes.push(args);
+        if (command === "proofread_auto_check") {
+          macRequests.push(args);
+          return { status: "ready", textHash: "fixture-hash", suggestions: model };
+        }
+      }) as AutomaticCheckDeps["invoke"],
+      createWorker: () => worker,
+      timers: { setTimer: (run) => queueMicrotask(run), clearTimer: () => undefined },
+    });
+    try {
+      expect(onMacField).toBeTypeOf("function");
+      onMacField?.({ token: 5, generation: 1, text, elapsedMs: 800 });
+      await h.flush();
+      await h.flush();
+    } finally {
+      mac.dispose();
+    }
+    expect(macRequests).toEqual([expect.objectContaining({
+      batchText: sample.text,
+      sentences: sample.sentences.map((entry) => entry.sentence),
+    })]);
+    const extension = h.panel.model?.compactItems ?? [];
+    const macResult = macPublishes.at(-1);
+    expect(macResult?.pending).toBe(false);
+    const shown = (rows: Message[]) => rows.map(({ tab, group, suggestion }) =>
+      [tab, group, suggestion.original, suggestion.replacement]);
+    expect(shown(extension)).toEqual(shown(macResult?.rows ?? []));
+    expect(extension).toHaveLength(6);
+    expect(h.panel.model?.fixAllIds).toEqual(macResult?.fixableIds);
+    expect(shown(extension)).toContainEqual(["checks", false, "go", "went"]);
+    expect(shown(extension)).not.toContainEqual(["checks", false, "go", "goes"]);
+    expect(shown(extension)).toContainEqual(["checks", false, "    ", ""]);
+    expect(shown(extension).filter((row) => row[1])).toEqual([
+      ["checks", true, "I want to explain you the situation.", "I want to explain the situation to you."],
+    ]);
+    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
   });
 
   it("bounds local checks to 6,000 characters and reports local failure without cloud fallback", async () => {
@@ -564,28 +719,28 @@ describe("active writing controller", () => {
     expect(h.panel.field).toBeNull();
   });
 
-  it("drops a late detector reply when a field becomes a password or site checks stop", async () => {
+  it("drops a late batch reply when a field becomes a password or site checks stop", async () => {
     const answer = new Deferred<Message>();
-    const h = harness({ handler: (message) => message.type === "detect" ? answer.promise : undefined });
+    const h = harness({ handler: (message) => message.type === "check" ? answer.promise : undefined });
     const input = h.field("A sentence to change.");
     await h.flush();
     h.change(input, "A sentence to change safely.");
     await h.advance(800);
-    expect(h.messages.some((message) => message.type === "detect")).toBe(true);
+    expect(h.messages.some((message) => message.type === "check")).toBe(true);
     input.setAttribute("type", "password");
     h.mutate([{ type: "attributes", target: input, attributeName: "type" }]);
     answer.resolve({
       ok: true,
       identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-      sentences: h.messages.find((message) => message.type === "detect")?.sentences.map((sentence: Message) => ({
-        hash: sentence.hash, needs_correction: 1, needs_clarity: 0, needs_word_choice: 0,
-      })),
+      textHash: "hash", contextToken: "token",
+      suggestions: [{ id: "ai-late", category: "error", start: 0, end: 1, original: "A", replacement: "W", meaningChange: false }],
     });
     await h.flush();
-    expect(h.messages.some((message) => message.type === "analyze" || message.type === "decide")).toBe(false);
+    expect(h.messages.some((message) => message.type === "decide")).toBe(false);
+    expect(h.panel.model?.suggestions ?? []).toEqual([]);
 
     const pending = new Deferred<Message>();
-    const stopped = harness({ handler: (message) => message.type === "detect" ? pending.promise : undefined });
+    const stopped = harness({ handler: (message) => message.type === "check" ? pending.promise : undefined });
     const second = stopped.field("A different sentence.");
     await stopped.flush();
     stopped.change(second, "A different sentence changed.");
@@ -594,16 +749,16 @@ describe("active writing controller", () => {
     pending.resolve({
       ok: true,
       identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-      sentences: stopped.messages.find((message) => message.type === "detect")?.sentences.map((sentence: Message) => ({
-        hash: sentence.hash, needs_correction: 1, needs_clarity: 0, needs_word_choice: 0,
-      })),
+      textHash: "hash", contextToken: "token",
+      suggestions: [{ id: "ai-late", category: "error", start: 0, end: 1, original: "A", replacement: "W", meaningChange: false }],
     });
     await stopped.flush();
     expect(stopped.controller.isEnabled()).toBe(false);
-    expect(stopped.messages.some((message) => message.type === "analyze" || message.type === "decide")).toBe(false);
+    expect(stopped.messages.some((message) => message.type === "decide")).toBe(false);
+    expect(stopped.panel.model?.suggestions ?? []).toEqual([]);
   });
 
-  it("keeps zero-width local suggestions and marks trusted deletions for detection", async () => {
+  it("keeps zero-width local suggestions and checks trusted deletions in one batch", async () => {
     const h = harness({ localSuggestions: (text) => [{
       id: "insert-comma", category: "error", start: text.length, end: text.length,
       original: "", replacement: ",", reason: "Add punctuation.", meaningChange: false,
@@ -619,8 +774,8 @@ describe("active writing controller", () => {
     await deletion.flush();
     deletion.change(second, "Sentence with .", "deleteContentBackward");
     await deletion.advance(800);
-    const detected = deletion.messages.find((message) => message.type === "detect");
-    expect(detected?.sentences.map((sentence: Message) => sentence.text)).toEqual(["Sentence with ."]);
+    const checked = deletion.messages.find((message) => message.type === "check");
+    expect(checked?.sentences).toEqual(["Sentence with ."]);
   });
 
   it("keeps an applied-and-undone phrase excluded from Learning evidence", async () => {
@@ -639,7 +794,7 @@ describe("active writing controller", () => {
       },
     });
     const input = h.field(initial);
-    await h.advance(280);
+    await h.advance(820);
     h.panel.openRail();
     await h.advance(16);
     expect(h.panel.model?.suggestions?.[0]?.id).toBe("replace-saved-word");
@@ -688,10 +843,10 @@ describe("active writing controller", () => {
     });
     const input = h.field(initial);
     h.change(input, pasted, "insertFromPaste");
-    await h.advance(280);
+    await h.advance(820);
     await h.flush();
     h.change(input, beforeApply, "insertText");
-    await h.advance(280);
+    await h.advance(820);
     await h.flush();
     h.panel.openRail();
     await h.advance(16);
@@ -719,31 +874,35 @@ describe("active writing controller", () => {
     expect(ranges.some((range) => range.start < newTokenStart + "trulytyped".length && newTokenStart < range.end)).toBe(false);
   });
 
-  it("keeps an AI queue from sending its second sentence after the panel closes", async () => {
-    const firstAnalysis = new Deferred<Message>();
-    const h = harness({ handler: (message) => message.type === "analyze" ? firstAnalysis.promise : undefined });
+  it("sends one batch while checking and none after the panel closes", async () => {
+    const firstBatch = new Deferred<Message>();
+    const h = harness({ handler: (message) => message.type === "check" ? firstBatch.promise : undefined });
     const input = h.field("First sentence. Second sentence.");
     await h.flush();
     h.change(input, "First sentence changed. Second sentence changed.");
     await h.advance(800);
-    // The first flagged sentence is proofread on its own; the panel stays closed.
+    // The automatic path is one shared batch; nothing extra is sent with the panel closed.
     expect(h.panel.open).toBe(false);
-    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(1);
+    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
     h.panel.openRail();
-    h.panel.tab("ai");
     await h.flush();
-    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(2);
     h.panel.close();
-    firstAnalysis.resolve({
+    firstBatch.resolve({
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
       textHash: "hash", contextToken: "token", suggestions: [],
     });
     await h.flush();
-    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(2);
+    await h.advance(2000);
+    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
   });
 
   it("checks identity again before applying cached AI help and never accepts a rejected apply", async () => {
-    const h = harness();
+    const h = harness({ handler: (message) => message.type === "check" ? {
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "text-hash", contextToken: "context-token",
+      suggestions: [{ id: "ai-first", category: "error", start: 0, end: 1,
+        original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false }],
+    } : undefined });
     const input = h.field("Bad sentence.");
     await h.flush();
     h.change(input, "Bad sentence typed.");
@@ -779,7 +938,7 @@ describe("active writing controller", () => {
   });
 
   it("rejects writing replies that put identity only at the top level", async () => {
-    const h = harness({ handler: (message) => message.type === "analyze" ? {
+    const h = harness({ handler: (message) => message.type === "check" ? {
       ok: true, learnerId: "learner-a", origin: "https://gloss.test",
       textHash: "hash", contextToken: "token", suggestions: [],
     } : undefined });
@@ -791,15 +950,15 @@ describe("active writing controller", () => {
     h.panel.tab("ai");
     await h.flush();
     await h.advance(16);
-    expect(h.panel.model?.suggestions).toEqual([]);
+    expect(h.panel.model?.suggestions ?? []).toEqual([]);
     expect(h.panel.model?.statusLine?.text).toBe("Check didn't finish");
     expect(h.panel.model?.statusLine?.action?.label).toBe("Try again");
-    expect(h.panel.model?.flags).toEqual([]);
+    expect(h.panel.model?.flags ?? []).toEqual([]);
   });
 
   it("shows the provider pause and offers the existing Providers page when no fallback is set", async () => {
     const retryAt = 1_800_000_060_000;
-    const h = harness({ handler: (message) => message.type === "analyze" ? {
+    const h = harness({ handler: (message) => message.type === "check" ? {
       ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
     } : undefined });
     const input = h.field("A typed sentence.");
@@ -823,7 +982,7 @@ describe("active writing controller", () => {
   it("tells the toolbar icon about a lasting problem and takes the dot off when it is gone", async () => {
     const retryAt = 1_800_000_060_000;
     let paused = true;
-    const h = harness({ handler: (message) => message.type === "analyze" && paused ? {
+    const h = harness({ handler: (message) => message.type === "check" && paused ? {
       ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
     } : undefined });
     const input = h.field("A typed sentence.");
@@ -841,14 +1000,19 @@ describe("active writing controller", () => {
     h.panel.tab("checks");
     await h.flush();
     await h.advance(16);
-    expect(h.panel.model?.statusLine ?? null).toBeNull();
-    // The pause itself outlives the tab: the dot stays until it ends.
+    // The pause itself outlives the tab: the line and the dot stay until it ends.
+    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
     expect(dots().at(-1)).toBe(true);
+    // Once the pause window passes the next batch clears both.
+    await h.advance(61_000);
+    await h.flush();
+    expect(h.panel.model?.statusLine ?? null).toBeNull();
+    expect(dots().at(-1)).toBe(false);
   });
 
   it("does not show a fallback link when one is already configured", async () => {
     const retryAt = 1_800_000_060_000;
-    const h = harness({ handler: (message) => message.type === "analyze" ? {
+    const h = harness({ handler: (message) => message.type === "check" ? {
       ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: true,
     } : undefined });
     const input = h.field("A typed sentence.");
@@ -868,7 +1032,7 @@ describe("active writing controller", () => {
   it("does not show a pause notice when a fallback returns an AI check", async () => {
     const text = "A typed sentence changed.";
     const start = text.indexOf("changed");
-    const h = harness({ handler: (message) => message.type === "analyze" ? {
+    const h = harness({ handler: (message) => message.type === "check" ? {
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
       textHash: "text-hash", contextToken: "context-token",
       suggestions: [{ id: "fallback-result", category: "error", start, end: start + "changed".length,
@@ -885,12 +1049,12 @@ describe("active writing controller", () => {
 
     expect(h.panel.model?.statusLine ?? null).toBeNull();
     expect(h.panel.model?.problem).toBe(false);
-    expect(h.panel.model?.suggestions?.some((suggestion: Message) => suggestion.id === "fallback-result")).toBe(true);
+    expect(h.panel.model?.suggestions?.some((suggestion: Message) => suggestion.replacement === "updated")).toBe(true);
   });
 
-  it("shows the pause when automatic sentence detection hits the provider limit", async () => {
+  it("shows the pause when the automatic batch hits the provider limit", async () => {
     const retryAt = 1_800_000_060_000;
-    const h = harness({ handler: (message) => message.type === "detect" ? {
+    const h = harness({ handler: (message) => message.type === "check" ? {
       ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
     } : undefined });
     const input = h.field("A sentence.");
@@ -902,7 +1066,7 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
 
-    expect(h.messages.some((message) => message.type === "detect")).toBe(true);
+    expect(h.messages.some((message) => message.type === "check")).toBe(true);
     expect(h.panel.model?.statusLine?.text).toBe("AI paused");
     expect(h.panel.model?.statusLine?.action?.label).toBe("Set a fallback");
   });
@@ -914,7 +1078,7 @@ describe("active writing controller", () => {
       ["provider_key_rejected", "Key not working"],
     ];
     for (const [error, message] of cases) {
-      const h = harness({ handler: (request) => request.type === "analyze"
+      const h = harness({ handler: (request) => request.type === "check"
         ? { ok: false, error, providerMessage: "raw provider error with key sk-secret" }
         : undefined });
       const input = h.field("A typed sentence.");
@@ -932,13 +1096,13 @@ describe("active writing controller", () => {
     }
   });
 
-  it("keeps setup causes from detection in the AI tab without displaying provider text", async () => {
+  it("keeps setup causes from the batch in the AI tab without displaying provider text", async () => {
     for (const [error, message] of [
       ["provider_key_missing", "Key missing"],
       ["model_not_selected", "No model chosen"],
       ["provider_key_rejected", "Key not working"],
     ]) {
-      const h = harness({ handler: (request) => request.type === "detect"
+      const h = harness({ handler: (request) => request.type === "check"
         ? { ok: false, error, providerMessage: "provider raw error sk-secret" }
         : undefined });
       const input = h.field("A typed sentence.");
@@ -957,7 +1121,12 @@ describe("active writing controller", () => {
   });
 
   it("does not accept an AI suggestion after the field changes to password", async () => {
-    const h = harness();
+    const h = harness({ handler: (message) => message.type === "check" ? {
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "text-hash", contextToken: "context-token",
+      suggestions: [{ id: "ai-first", category: "error", start: 0, end: 1,
+        original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false }],
+    } : undefined });
     const input = h.field("A typed sentence.");
     await h.flush();
     h.change(input, "A typed sentence changed.");
@@ -1129,7 +1298,7 @@ describe("active writing controller", () => {
     await unreachable.flush();
     expect(unreachable.messages.filter((message) => message.type === "status").length).toBeGreaterThan(statusRequests);
 
-    const refused = harness({ handler: (message) => message.type === "analyze"
+    const refused = harness({ handler: (message) => message.type === "check"
       ? { ok: false, error: "unavailable" }
       : undefined });
     const field = refused.field("");
@@ -1142,11 +1311,13 @@ describe("active writing controller", () => {
     await refused.advance(16);
     expect(refused.panel.model?.statusLine?.text).toBe("Check didn't finish");
     expect(refused.panel.model?.statusLine?.action?.label).toBe("Try again");
-    expect(refused.panel.model?.flags).toEqual([]);
+    expect(refused.panel.model?.flags ?? []).toEqual([]);
     expect(refused.panel.model?.empty).toBe("");
-    refused.panel.handlers.onStatusAction();
-    await refused.flush();
-    expect(refused.messages.filter((message) => message.type === "analyze")).toHaveLength(2);
+    // Typing on sends the next batch, which is the way back from a failed check.
+    refused.panel.tab("checks");
+    refused.change(field, "A typed sentence changed.");
+    await refused.advance(800);
+    expect(refused.messages.filter((message) => message.type === "check")).toHaveLength(2);
   });
 
   it("caps local Learning matches at two after typing, a local rerun, and reopening the tab", async () => {
@@ -1321,22 +1492,21 @@ describe("active writing controller", () => {
     expect(h.panel.field).toBe(input);
   });
 
-  it("keeps finished detection and analysis through a focus loss and a hidden visit", async () => {
-    const h = harness();
+  it("keeps a finished batch through a focus loss and a hidden visit", async () => {
+    const h = harness({ handler: (message) => message.type === "check" ? {
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "text-hash", contextToken: "context-token",
+      suggestions: [{ id: "ai-batch", category: "error", start: 0, end: 1,
+        original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false }],
+    } : undefined });
     const input = h.field("The first sentence stays the same.");
     await h.flush();
     h.change(input, "The first sentence stays the same. A second sentence arrives.");
     await h.advance(800);
     await h.flush();
 
-    const detects = h.messages.filter((message) => message.type === "detect");
-    const analyzes = h.messages.filter((message) => message.type === "analyze");
-    expect(detects).toHaveLength(1);
-    expect(analyzes).toHaveLength(1);
-    const detectorsBefore = h.detectors.length;
-    const detector = h.detectors.at(-1);
-    const known = detector?.knownCount() ?? 0;
-    expect(known).toBeGreaterThan(0);
+    const batches = h.messages.filter((message) => message.type === "check");
+    expect(batches).toHaveLength(1);
 
     // Leaving the field and hiding the tab pauses the visit, not the session.
     h.fire("focusout", input);
@@ -1353,10 +1523,8 @@ describe("active writing controller", () => {
     await h.advance(800);
     await h.flush();
 
-    expect(h.messages.filter((message) => message.type === "detect")).toHaveLength(detects.length);
-    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(analyzes.length);
-    expect(h.detectors).toHaveLength(detectorsBefore);
-    expect(detector?.knownCount()).toBe(known);
+    // The exact sentences are cached for the page identity: nothing is re-sent.
+    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(batches.length);
 
     h.panel.openRail();
     await h.flush();
@@ -1366,18 +1534,18 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
     expect(h.panel.model?.suggestions?.some((item: Message) => item.source === "ai")).toBe(true);
-    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(analyzes.length);
+    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(batches.length);
   });
 
-  it("lets a pending analysis ask again after a hidden visit instead of staying busy", async () => {
+  it("keeps a pending batch through a hidden visit instead of asking twice", async () => {
     const reply = new Deferred<Message>();
-    const h = harness({ handler: (message) => message.type === "analyze" ? reply.promise : undefined });
+    const h = harness({ handler: (message) => message.type === "check" ? reply.promise : undefined });
     const input = h.field("A sentence.");
     await h.flush();
     h.change(input, "A sentence before hiding.");
     await h.advance(800);
     await h.flush();
-    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(1);
+    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
 
     h.document.hidden = true;
     h.fireDocument("visibilitychange");
@@ -1386,15 +1554,9 @@ describe("active writing controller", () => {
     h.fireDocument("visibilitychange");
     h.focus(input);
     await h.flush();
-    h.panel.openRail();
-    await h.flush();
-    h.panel.tab("ai");
-    await h.flush();
     await h.advance(16);
-    // The paused request was forgotten, so the same flag may be asked again;
-    // the router still holds its in-flight answer, so no provider call repeats.
-    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(2);
-    expect(h.panel.model?.flags?.some((flag: Message) => flag.busy)).toBe(true);
+    // The in-flight batch was not forgotten: nothing is re-sent while it runs.
+    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
 
     reply.resolve({
       ok: true,
@@ -1405,8 +1567,11 @@ describe("active writing controller", () => {
     });
     await h.flush();
     await h.advance(16);
-    expect(h.panel.model?.flags?.some((flag: Message) => flag.busy)).toBe(false);
+    h.panel.openRail();
+    await h.flush();
+    await h.advance(16);
     expect(h.panel.model?.counts?.ai).toBe(1);
+    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
   });
 
   it("hides learner A's saved AI suggestions and My words meaning after a hidden-tab resume until identity is confirmed", async () => {
@@ -1414,6 +1579,12 @@ describe("active writing controller", () => {
     const h = harness({
       expressions: [{ id: "saved-private", text: "alpha", meaning: privateMeaning, ipa: null }],
       geometryRects: true,
+      handler: (message) => message.type === "check" ? {
+        ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+        textHash: "text-hash", contextToken: "context-token",
+        suggestions: [{ id: "ai-first", category: "error", start: 0, end: 1,
+          original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false }],
+      } : undefined,
     });
     const statusReply = new Deferred<Message>();
     let deferStatus = false;
@@ -1426,6 +1597,14 @@ describe("active writing controller", () => {
       }
       if (message.type === "words" && returnLearnerB) {
         return { ok: true, identity: { learnerId: "learner-b", origin: "https://gloss.test" }, expressions: [] };
+      }
+      if (message.type === "check") {
+        return {
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "text-hash", contextToken: "context-token",
+          suggestions: [{ id: "ai-first", category: "error", start: 0, end: 1,
+            original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false }],
+        };
       }
       return undefined;
     });
@@ -1500,7 +1679,7 @@ describe("active writing controller", () => {
       },
     });
     const input = h.field(text);
-    await h.advance(280);
+    await h.advance(820);
     h.panel.openRail();
     await h.advance(16);
     h.panel.handlers.onFixAll(["fix-somthing", "fix-dont"]);
@@ -1525,7 +1704,7 @@ describe("active writing controller", () => {
       },
     });
     const input = h.field(text);
-    await h.advance(280);
+    await h.advance(820);
     h.panel.openRail();
     await h.advance(16);
     h.panel.handlers.onFixAll(["fix-go", "fix-dont"]);
@@ -1577,7 +1756,7 @@ describe("active writing controller", () => {
       },
     });
     const input = h.field(text);
-    await h.advance(280);
+    await h.advance(820);
     h.panel.openRail();
     await h.advance(16);
     h.panel.handlers.onFixAll(["fix-somthing", "fix-dont"]);
@@ -1601,10 +1780,14 @@ describe("active writing controller", () => {
       ].filter((item) => checked.slice(item.start, item.end) === item.original),
     });
     const input = h.field(text);
-    await h.advance(280);
+    await h.advance(820);
     h.panel.openRail();
     await h.advance(16);
     h.panel.handlers.onFixAll(["fix-somthing", "fix-definately"]);
+    await h.flush();
+    // Each fix re-verifies its fragment with the device checker, so the
+    // second fix lands a little later than the first.
+    await h.advance(900);
     await h.flush();
     expect(input.value).toBe("I typed something and definitely.");
 
@@ -1666,9 +1849,52 @@ describe("active writing controller", () => {
     expect(h.timers.every((timer) => timer.cancelled)).toBe(true);
   });
 
-  it("groups three AI hunks of one sentence into one Correct the sentence card", async () => {
+  it("groups a sentence rewrite into one Correct the sentence card", async () => {
+    const S1 = "I want to explain you the situation.";
+    const corrected = "I want to explain the situation to you.";
+    const h = harness({
+      geometryRects: true,
+      handler: (message) => message.type === "check"
+        ? {
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "hash", contextToken: "token",
+          suggestions: [{
+            id: "ai-rewrite", category: "error", start: 0, end: S1.length,
+            original: S1, replacement: corrected, reason: "Grammar.", meaningChange: false,
+          }],
+        }
+        : undefined,
+    });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, S1);
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.suggestions).toHaveLength(1);
+
+    const seen: Array<{ suggestion: Message; handlers: Record<string, (...args: never[]) => unknown> }> = [];
+    h.context.glossUi.showCard = (anchor: unknown, suggestion: Message, handlers: Message) => {
+      seen.push({ suggestion, handlers: handlers as Record<string, (...args: never[]) => unknown> });
+    };
+    // Hover over "you" (offset 17, rect left 136 with geometryRects).
+    h.fire("pointermove", input, { clientX: 17 * 8 + 2, clientY: 50 });
+    await h.advance(16);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].suggestion.sentenceGroup).toBe(true);
+    expect(seen[0].suggestion.memberIds).toHaveLength(1);
+    expect(seen[0].suggestion.replacement).toBe(corrected);
+
+    await (seen[0].handlers.apply as () => Promise<unknown>)();
+    await h.flush();
+    await h.advance(16);
+    expect(input.value).toBe(corrected);
+  });
+
+  it("keeps word-scale AI hunks as separate word rows instead of grouping them", async () => {
     const S1 = "She go to work yesterday and buyed a apple.";
-    const corrected = "She went to work yesterday and bought an apple.";
     const hunk = (original: string, replacement: string) => {
       const start = S1.indexOf(original);
       return {
@@ -1678,7 +1904,7 @@ describe("active writing controller", () => {
     };
     const h = harness({
       geometryRects: true,
-      handler: (message) => message.type === "analyze"
+      handler: (message) => message.type === "check"
         ? {
           ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
           textHash: "hash", contextToken: "token",
@@ -1691,55 +1917,47 @@ describe("active writing controller", () => {
     h.change(input, S1);
     await h.advance(800);
     h.panel.openRail();
-    h.panel.tab("ai");
     await h.flush();
     await h.advance(16);
-    expect(h.panel.model?.suggestions).toHaveLength(3);
-
-    const seen: Array<{ suggestion: Message; handlers: Record<string, (...args: never[]) => unknown> }> = [];
-    h.context.glossUi.showCard = (anchor: unknown, suggestion: Message, handlers: Message) => {
-      seen.push({ suggestion, handlers: handlers as Record<string, (...args: never[]) => unknown> });
-    };
-    // Hover over "go" (offset 4, rect left 32 with geometryRects).
-    h.fire("pointermove", input, { clientX: 34, clientY: 50 });
-    await h.advance(16);
-    expect(seen).toHaveLength(1);
-    expect(seen[0].suggestion.sentenceGroup).toBe(true);
-    expect(seen[0].suggestion.memberIds).toHaveLength(3);
-    expect(seen[0].suggestion.replacement).toBe(corrected);
-
-    await (seen[0].handlers.apply as () => Promise<unknown>)();
-    await h.flush();
-    await h.advance(16);
-    expect(input.value).toBe(corrected);
+    const items = h.panel.model?.compactItems as Message[];
+    expect(items).toHaveLength(3);
+    expect(items.every((item) => item.group === false)).toBe(true);
+    expect(items.map((item) => item.suggestion.replacement)).toEqual(["went", "bought", "an apple"]);
   });
 
   it.each(["card", "panel"] as const)("flashes the accepted sentence correction at its exact range from the %s", async (surface) => {
     const firstSentence = "First.";
-    const targetSentence = "Very interesting.";
+    const targetSentence = "I want to explain you the situation.";
+    const correctedSentence = "I want to explain the situation to you.";
     const nextSentence = "Thnks!";
     const originalText = `${firstSentence} ${targetSentence} ${nextSentence}`;
-    const correctedText = `${firstSentence} Very compelling. ${nextSentence}`;
+    const correctedText = `${firstSentence} ${correctedSentence} ${nextSentence}`;
     const targetStart = originalText.indexOf(targetSentence);
-    const changedStart = targetStart + "Very ".length;
-    const changedEnd = changedStart + "compelling".length;
+    // Only the reordered tail flashes: the moved "to you" in corrected text
+    // (the retained period is not part of the change).
+    const changedStart = targetStart + correctedSentence.indexOf("to you");
+    const changedEnd = changedStart + "to you".length;
     const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
-    const finding = (sentence: string, original: string, replacement: string, id: string) => {
-      const start = sentence.indexOf(original);
-      return {
-        id, category: "error", start, end: start + original.length,
-        original, replacement, reason: "Grammar.", meaningChange: false,
-      };
-    };
     const h = harness({
       geometryRects: true,
       handler: (message) => {
-        if (message.type !== "analyze") return undefined;
-        const suggestions = message.text === targetSentence
-          ? [finding(targetSentence, "interesting", "compelling", "ai-interesting")]
-          : message.text === nextSentence
-            ? [finding(nextSentence, "Thnks", "Thanks", "ai-thnks")]
-            : [];
+        if (message.type !== "check") return undefined;
+        // One batch carries whole sentences: answers use batch offsets.
+        const text = String(message.text);
+        const at = (sentence: string, original: string, replacement: string, id: string) => {
+          const sentenceStart = text.indexOf(sentence);
+          const start = sentenceStart + sentence.indexOf(original);
+          return {
+            id, category: "error", start, end: start + original.length,
+            original, replacement, reason: "Grammar.", meaningChange: false,
+          };
+        };
+        const suggestions = [
+          ...(text.includes(targetSentence)
+            ? [at(targetSentence, targetSentence, correctedSentence, "ai-rewrite")]
+            : []),
+          ...(text.includes(nextSentence) ? [at(nextSentence, "Thnks", "Thanks", "ai-thnks")] : []),
+        ];
         return { ok: true, identity, textHash: "hash", contextToken: "token", suggestions };
       },
     });
@@ -1777,7 +1995,7 @@ describe("active writing controller", () => {
       h.context.glossUi.showCard = (_anchor: unknown, suggestion: Message, handlers: Message) => {
         cards.push({ suggestion, handlers });
       };
-      h.fire("pointermove", input, { clientX: changedStart * 8 + 4, clientY: 50 });
+      h.fire("pointermove", input, { clientX: targetStart * 8 + 4, clientY: 50 });
       await h.advance(16);
       const card = cards.find((item) => item.suggestion.sentenceGroup === true);
       expect(card).toBeDefined();
@@ -1804,33 +2022,36 @@ describe("active writing controller", () => {
       {
         original: "Look,owl is watching the gardn.",
         corrected: "Look, an owl is watching the garden.",
-        hunks: [[5, "", " an "], [25, "gardn", "garden"]] as const,
         highlighted: ["an", "garden"],
       },
       {
         original: "We goed  buyed food near the libary.",
         corrected: "We went  bought food near the library.",
-        hunks: [[3, "goed", "went"], [9, "buyed", "bought"], [29, "libary", "library"]] as const,
         highlighted: ["went  bought", "library"],
       },
       {
         original: "This is vary interesting",
         corrected: "This is very interesting.",
-        hunks: [[8, "vary", "very"], [24, "", "."]] as const,
         highlighted: ["very", "."],
       },
-    ])("flashes only the separate changed phrases in $corrected", async ({ original, corrected, hunks, highlighted }) => {
+    ])("flashes only the separate changed phrases in $corrected", async ({ original, corrected, highlighted }) => {
       const prefix = "First. ";
       const h = harness({
         geometryRects: true,
-        handler: (message) => message.type === "analyze" ? {
-          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-          textHash: "hash", contextToken: "token",
-          suggestions: message.text === original ? hunks.map(([start, text, replacement]) => ({
-            id: `fix-${start}`, category: "error", start, end: start + text.length,
-            original: text, replacement, reason: "Grammar.", meaningChange: false,
-          })) : [],
-        } : undefined,
+        handler: (message) => {
+          if (message.type !== "check") return undefined;
+          // One batch carries whole sentences: answers use batch offsets.
+          const text = String(message.text);
+          const base = text.indexOf(original);
+          const suggestions = base < 0 ? [] : [{
+            id: "fix-sentence", category: "error", start: base, end: base + original.length,
+            original, replacement: corrected, reason: "Grammar.", meaningChange: false,
+          }];
+          return {
+            ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+            textHash: "hash", contextToken: "token", suggestions,
+          };
+        },
       });
       const flashes: Message[][] = [];
       h.context.glossUi.flashRanges = (rects: Message[]) => { flashes.push(rects); };
@@ -1853,8 +2074,7 @@ describe("active writing controller", () => {
         h.context.glossUi.showCard = (_anchor: unknown, suggestion: Message, handlers: Message) => {
           if (suggestion.sentenceGroup) apply = handlers.apply;
         };
-        const [start] = hunks.find(([, text]) => text)!;
-        h.fire("pointermove", input, { clientX: (prefix.length + start) * 8 + 4, clientY: 50 });
+        h.fire("pointermove", input, { clientX: (prefix.length + 2) * 8 + 4, clientY: 50 });
         await h.advance(16);
         expect(apply).toBeTypeOf("function");
         apply?.();
@@ -1904,13 +2124,15 @@ describe("active writing controller", () => {
   });
 
   it("keeps an AI wording suggestion as its own AI item inside its sentence next to a sentence fix", async () => {
-    const S1 = "She go to work yesterday and buyed a apple.";
-    const S2 = "The meeting was moved to a later time because of the fact that the manager was not able to come.";
+    const S1 = "I want to explain you the situation.";
+    const C1 = "I want to explain the situation to you.";
+    const S2 = "It was delayed.";
     const text = `${S1} ${S2}`;
-    const span = "moved to a later time because of the fact that the manager was not able to come";
-    // Each sentence is analysed on its own; offsets are within the sentence.
-    const finding = (sentence: string, original: string, replacement: string, category: string) => {
-      const start = sentence.indexOf(original);
+    // One batch carries whole sentences: answers use batch offsets. Only the
+    // reordered rewrite groups; the short wording swap stays its own AI row.
+    const at = (batch: string, sentence: string, original: string, replacement: string, category: string) => {
+      const sentenceStart = batch.indexOf(sentence);
+      const start = sentenceStart + sentence.indexOf(original);
       return {
         id: `ai-${category}-${start}`, category, start, end: start + original.length,
         original, replacement, reason: "Reason.", meaningChange: false,
@@ -1918,15 +2140,18 @@ describe("active writing controller", () => {
     };
     const h = harness({
       geometryRects: true,
-      handler: (message) => message.type === "analyze"
-        ? {
+      handler: (message) => {
+        if (message.type !== "check") return undefined;
+        const batch = String(message.text);
+        return {
           ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
           textHash: "hash", contextToken: "token",
-          suggestions: message.text === S1
-            ? [finding(S1, "go", "went", "error"), finding(S1, "buyed a", "bought an", "error")]
-            : [finding(S2, span, "postponed because the manager couldn't come", "style")],
-        }
-        : undefined,
+          suggestions: [
+            ...(batch.includes(S1) ? [at(batch, S1, S1, C1, "error")] : []),
+            ...(batch.includes(S2) ? [at(batch, S2, "delayed", "postponed", "style")] : []),
+          ],
+        };
+      },
     });
     const input = h.field("");
     await h.flush();
@@ -1937,13 +2162,13 @@ describe("active writing controller", () => {
     await h.advance(16);
     const items = h.panel.model?.compactItems as Message[];
     expect(items).toHaveLength(2);
-    // The two error hunks of the first sentence are one correction...
+    // The sentence rewrite of the first sentence is one correction...
     expect(items[0].group).toBe(true);
     expect(h.context.GlossWriting.itemKind(items[0])).toBe("correction");
     // ...and the wording suggestion stays an AI item with its sentence around it.
     expect(items[1].group).toBe(false);
     expect(h.context.GlossWriting.itemKind(items[1])).toBe("ai");
-    expect(items[1].suggestion.contextBefore).toBe("The meeting was ");
+    expect(items[1].suggestion.contextBefore).toBe("It was ");
     expect(items[1].suggestion.contextAfter).toBe(".");
     expect(h.context.GlossWriting.kindCounters(items)).toEqual([
       { kind: "correction", count: 1 }, { kind: "ai", count: 1 },
@@ -1951,21 +2176,18 @@ describe("active writing controller", () => {
   });
 
   it("tints the sentence after its card opens, so opening the card does not clear the tint", async () => {
-    const S1 = "She go to work yesterday and buyed a apple.";
-    const hunk = (original: string, replacement: string) => {
-      const start = S1.indexOf(original);
-      return {
-        id: `ai-${start}`, category: "error", start, end: start + original.length,
-        original, replacement, reason: "Grammar.", meaningChange: false,
-      };
-    };
+    const S1 = "I want to explain you the situation.";
+    const C1 = "I want to explain the situation to you.";
     const h = harness({
       geometryRects: true,
-      handler: (message) => message.type === "analyze"
+      handler: (message) => message.type === "check"
         ? {
           ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
           textHash: "hash", contextToken: "token",
-          suggestions: [hunk("go", "went"), hunk("buyed", "bought")],
+          suggestions: [{
+            id: "ai-rewrite", category: "error", start: 0, end: S1.length,
+            original: S1, replacement: C1, reason: "Grammar.", meaningChange: false,
+          }],
         }
         : undefined,
     });
@@ -2003,18 +2225,6 @@ describe("active writing controller", () => {
     const C1 = "She went to work yesterday and bought an apple.";
     const C2 = "I want to explain the situation to you.";
     const C3 = "There are many reasons why we should have left earlier.";
-    const hunk = (base: string, original: string, replacement: string) => {
-      const start = base.indexOf(original);
-      return {
-        id: `ai-${base.length}-${start}`, category: "error", start, end: start + original.length,
-        original, replacement, reason: "Grammar.", meaningChange: false,
-      };
-    };
-    const aiBySentence: Record<string, unknown[]> = {
-      [S1]: [hunk(S1, "go", "went"), hunk(S1, "buyed", "bought"), hunk(S1, "a apple", "an apple")],
-      [S2]: [hunk(S2, "explain you the situation", "explain the situation to you")],
-      [S3]: [hunk(S3, "Their is", "There are"), hunk(S3, "should of", "should have")],
-    };
     // The instant local checker: five word guesses, two of them wrong in
     // context (go->goes leaves tense broken, Their->There leaves "is many").
     const localPairs: Array<[string, string]> = [
@@ -2022,6 +2232,15 @@ describe("active writing controller", () => {
       ["buyed", "bought"],
       ["a apple", "an apple"],
       ["Their", "There"],
+      ["should of", "should've"],
+    ];
+    // The model answers whatever of its known fixes the current batch text
+    // still contains, so a partially fixed field keeps its remaining rows.
+    const modelPairs: Array<[string, string]> = [
+      ["go", "went"],
+      ["buyed a", "bought an"],
+      ["explain you the situation", "explain the situation to you"],
+      ["Their is", "There are"],
       ["should of", "should have"],
     ];
     const h = harness({
@@ -2033,13 +2252,21 @@ describe("active writing controller", () => {
           original, replacement, reason: "Local guess.", meaningChange: false,
         }];
       }),
-      handler: (message) => message.type === "analyze"
-        ? {
+      handler: (message) => {
+        if (message.type !== "check") return undefined;
+        const batch = String(message.text);
+        return {
           ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
           textHash: "hash", contextToken: "token",
-          suggestions: aiBySentence[message.text] ?? [],
-        }
-        : undefined,
+          suggestions: modelPairs.flatMap(([original, replacement]) => {
+            const start = batch.indexOf(original);
+            return start < 0 ? [] : [{
+              id: `ai-${start}`, category: "error", start, end: start + original.length,
+              original, replacement, reason: "Grammar.", meaningChange: false,
+            }];
+          }),
+        };
+      },
     });
     const input = h.field("");
     await h.flush();
@@ -2052,9 +2279,11 @@ describe("active writing controller", () => {
     await h.advance(16);
 
     const compact = () => h.panel.model?.compactItems as Message[];
-    expect(compact()).toHaveLength(3);
-    expect(compact().every((item: Message) => item.group === true)).toBe(true);
-    expect(compact().map((item: Message) => item.suggestion.replacement)).toEqual([C1, C2, C3]);
+    // Word-scale model fixes stay word rows; only the reordered rewrite groups.
+    expect(compact()).toHaveLength(5);
+    expect(compact().filter((item: Message) => item.group === true)).toHaveLength(1);
+    expect(compact().map((item: Message) => item.suggestion.replacement)).toEqual(
+      ["went", "bought an", C2, "There are", "should have"]);
 
     h.panel.tab("checks");
     await h.flush();
@@ -2072,8 +2301,7 @@ describe("active writing controller", () => {
     h.panel.tab("ai");
     await h.flush();
     await h.advance(16);
-    expect(compact()).toHaveLength(3);
-    expect(compact().every((item: Message) => item.group === true)).toBe(true);
+    expect(compact()).toHaveLength(5);
     expect(JSON.stringify(h.panel.model)).not.toContain("goes");
     h.change(input, FULL);
     await h.advance(280);
@@ -2082,35 +2310,16 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
 
-    // Accept-all from the last sentence keeps earlier offsets valid.
-    const ids = [...compact()]
-      .sort((left: Message, right: Message) => right.suggestion.sentenceStart - left.suggestion.sentenceStart)
-      .map((item: Message) => item.id);
-    expect(ids).toHaveLength(3);
-    // Accepting the first sentence first rebases the later groups instead of
-    // leaving them at stale offsets.
-    const forward = [...compact()]
-      .sort((left: Message, right: Message) => left.suggestion.sentenceStart - right.suggestion.sentenceStart)
-      .map((item: Message) => item.id);
-    h.panel.handlers.onApply(forward[0]);
-    await h.flush();
-    await h.advance(16);
-    expect(input.value).toBe(`${C1} ${S2} ${S3}`);
-    expect(compact()).toHaveLength(2);
-    expect(compact().map((item: Message) => item.suggestion.replacement)).toEqual([C2, C3]);
-    expect(JSON.stringify(h.panel.model)).not.toContain("goes");
-    const rest = () => [...compact()]
-      .sort((left: Message, right: Message) => right.suggestion.sentenceStart - left.suggestion.sentenceStart)
-      .map((item: Message) => item.id);
-    h.panel.handlers.onApply(rest()[0]);
-    await h.flush();
-    await h.advance(16);
-    expect(compact()).toHaveLength(1);
-    h.panel.handlers.onApply(rest()[0]);
-    await h.flush();
-    await h.advance(16);
-    await h.advance(280);
-    await h.flush();
+    // Accept-all from the last row keeps earlier offsets valid: every batch
+    // re-answers the sentences it still finds, so rows survive one by one.
+    for (let guard = 0; guard < 8 && compact().length > 0; guard += 1) {
+      const next = [...compact()]
+        .sort((left: Message, right: Message) => right.suggestion.start - left.suggestion.start)[0];
+      h.panel.handlers.onApply(next.id);
+      await h.flush();
+      await h.advance(900);
+      await h.flush();
+    }
     expect(input.value).toBe(`${C1} ${C2} ${C3}`);
     expect(compact()).toHaveLength(0);
   });
@@ -2118,7 +2327,15 @@ describe("active writing controller", () => {
   it("previews the compact item sentence and clears the highlight on close", async () => {
     const highlights: Array<unknown> = [];
     let cleared = 0;
-    const h = harness({ geometryRects: true });
+    const h = harness({
+      geometryRects: true,
+      handler: (message) => message.type === "check" ? {
+        ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+        textHash: "text-hash", contextToken: "context-token",
+        suggestions: [{ id: "ai-preview", category: "error", start: 0, end: 1,
+          original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false }],
+      } : undefined,
+    });
     h.context.glossUi.showSentenceHighlight = (rect: unknown) => { highlights.push(rect); };
     h.context.glossUi.hideSentenceHighlight = () => { cleared += 1; };
     const input = h.field("");
@@ -2161,7 +2378,7 @@ describe("window decisions and Undo", () => {
   it("offers one Undo after an Accept and writes the original words back", async () => {
     const h = withFinding();
     const input = h.field(text);
-    await h.advance(280);
+    await h.advance(820);
     h.panel.openRail();
     await h.advance(16);
     expect(h.panel.model?.lastAction).toBeNull();
@@ -2181,7 +2398,7 @@ describe("window decisions and Undo", () => {
   it("offers one Undo after a Dismiss and brings the suggestion back", async () => {
     const h = withFinding();
     h.field(text);
-    await h.advance(280);
+    await h.advance(820);
     h.panel.openRail();
     await h.advance(16);
     expect(ids(h)).toContain("fix-somthing");
@@ -2201,7 +2418,7 @@ describe("window decisions and Undo", () => {
   it("drops the Undo line once the learner types or after a while", async () => {
     const h = withFinding();
     const input = h.field(text);
-    await h.advance(280);
+    await h.advance(820);
     h.panel.openRail();
     await h.advance(16);
     h.panel.handlers.onDismiss("fix-somthing");
@@ -2213,7 +2430,7 @@ describe("window decisions and Undo", () => {
 
     const later = withFinding();
     later.field(text);
-    await later.advance(280);
+    await later.advance(820);
     later.panel.openRail();
     await later.advance(16);
     later.panel.handlers.onApply("fix-somthing");
@@ -2224,12 +2441,12 @@ describe("window decisions and Undo", () => {
     expect(later.panel.model?.lastAction).toBeNull();
   });
 
-  it("shows a sentence still being checked as a dashed line and a card with nothing to accept", async () => {
+  it("shows a sentence being checked as scanning with nothing to accept yet", async () => {
     const pending = new Deferred<Message>();
     const sentence = "Their is many reasons.";
     const h = harness({
       geometryRects: true,
-      handler: (message) => (message.type === "analyze" ? pending.promise : undefined),
+      handler: (message) => (message.type === "check" ? pending.promise : undefined),
     });
     const cards: Array<{ suggestion: Message; handlers: Record<string, unknown> }> = [];
     h.context.glossUi.showCard = (_rect: unknown, suggestion: Message, handlers: Record<string, unknown>) => {
@@ -2240,37 +2457,54 @@ describe("window decisions and Undo", () => {
     h.change(input, sentence);
     await h.advance(3000);
     await h.advance(16);
-    expect(h.messages.some((message) => message.type === "analyze")).toBe(true);
-    const lines = h.lines.at(-1) as Message[];
-    expect(lines.some((line) => line.kind === "waiting")).toBe(true);
+    expect(h.messages.some((message) => message.type === "check")).toBe(true);
+    // The one shared batch is in flight: the badge scans, but no rows exist yet.
     expect(h.panel.model?.scanning).toBe(true);
+    expect(h.panel.model?.compactItems ?? []).toEqual([]);
 
     h.fire("pointermove", input, { clientX: 40, clientY: 50 });
     await h.advance(16);
+    // While the batch is in flight the card names the checking sentence and
+    // offers no actions.
     const card = cards.at(-1);
     expect(card?.suggestion.checking).toBe(true);
     expect(card?.handlers.apply).toBeUndefined();
     expect(card?.handlers.dismiss).toBeUndefined();
+
+    pending.resolve({
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "hash", contextToken: "token",
+      suggestions: [{ id: "ai-their", category: "error", start: 0, end: 8,
+        original: "Their is", replacement: "There are", reason: "Grammar.", meaningChange: false }],
+    });
+    await h.flush();
+    await h.advance(16);
+    expect(h.panel.model?.scanning).toBe(false);
+    expect((h.panel.model?.compactItems as Message[])?.map((item) => String(item.id))).toEqual(
+      expect.arrayContaining([expect.stringContaining("ai-their")]));
+    expect((h.panel.model?.compactItems as Message[]) ?? []).toHaveLength(1);
   });
 
   it("keeps an AI fix from being accepted while its sentence is checked again", async () => {
     const pending = new Deferred<Message>();
-    let analyses = 0;
+    let batches = 0;
+    const goFix = (text: string) => {
+      const start = text.indexOf("go");
+      return {
+        id: "ai-go", category: "error", start, end: start + 2,
+        original: "go", replacement: "went", reason: "Grammar.", meaningChange: false,
+      };
+    };
     const h = harness({
       geometryRects: true,
       handler: (message) => {
-        if (message.type !== "analyze") return undefined;
-        analyses += 1;
-        if (analyses > 1) return pending.promise;
-        const text = String(message.text);
-        const start = text.indexOf("go");
+        if (message.type !== "check") return undefined;
+        batches += 1;
+        if (batches > 1) return pending.promise;
         return {
           ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
           textHash: "hash", contextToken: "token",
-          suggestions: [{
-            id: "ai-go", category: "error", start, end: start + 2,
-            original: "go", replacement: "went", reason: "Grammar.", meaningChange: false,
-          }],
+          suggestions: [goFix(String(message.text))],
         };
       },
     });
@@ -2282,81 +2516,89 @@ describe("window decisions and Undo", () => {
     const first = h.panel.model?.compactItems as Message[];
     expect(first).toHaveLength(1);
     expect(first[0].suggestion.checking).not.toBe(true);
+    const firstId = String(first[0].id);
 
     // The sentence changes elsewhere: its AI check runs again.
     h.change(input, "She go to work today.");
     await h.advance(3000);
     await h.advance(16);
-    expect(analyses).toBe(2);
-    const items = h.panel.model?.compactItems as Message[];
-    const fix = items.find((item) => item.suggestion.replacement === "went");
-    // While it is checked again the old fix shows but cannot be accepted.
-    expect(fix?.suggestion.checking).toBe(true);
-    (h.panel.handlers?.onApply as (id: string) => void)(String(fix?.id));
+    expect(batches).toBe(2);
+    // The old sentence no longer matches the field: no stale fix is shown,
+    // and the old row id cannot write.
+    expect(h.panel.model?.compactItems ?? []).toEqual([]);
+    (h.panel.handlers?.onApply as (id: string) => void)(firstId);
     await h.flush();
     await h.advance(16);
     expect(input.value).toBe("She go to work today.");
+
+    pending.resolve({
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "hash", contextToken: "token",
+      suggestions: [goFix("She go to work today.")],
+    });
+    await h.flush();
+    await h.advance(16);
+    const items = h.panel.model?.compactItems as Message[];
+    expect(items).toHaveLength(1);
+    (h.panel.handlers?.onApply as (id: string) => void)(String(items[0].id));
+    await h.flush();
+    await h.advance(16);
+    expect(input.value).toBe("She went to work today.");
   });
 
-  // Two AI hunks of one sentence: the second check of that sentence is held
-  // open, so the grouped fix shows as checking until its answer arrives.
+  // One whole-sentence rewrite per batch: the second check of that sentence
+  // answers later, so the grouped fix appears only once its batch arrives.
   function groupedRecheck() {
     const pending = new Deferred<Message>();
-    const analyzed: string[] = [];
-    const hunks = (text: string) => [["go", "went"], ["buy", "bought"]].map(([original, replacement]) => {
-      const start = text.indexOf(original);
-      return {
-        id: `ai-${original}`, category: "error", start, end: start + original.length,
-        original, replacement, reason: "Grammar.", meaningChange: false,
-      };
-    });
+    const batches: string[] = [];
+    const correctedFor = (text: string) => text.replace("go", "went").replace("buy", "bought");
     const answer = (text: string) => ({
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-      textHash: "hash", contextToken: "token", suggestions: hunks(text),
+      textHash: "hash", contextToken: "token",
+      suggestions: [{
+        id: "ai-rewrite", category: "error", start: 0, end: text.length,
+        original: text, replacement: correctedFor(text), reason: "Grammar.", meaningChange: false,
+      }],
     });
     const h = harness({
       geometryRects: true,
       handler: (message) => {
-        if (message.type !== "analyze") return undefined;
-        analyzed.push(String(message.text));
-        return analyzed.length > 1 ? pending.promise : answer(String(message.text));
+        if (message.type !== "check") return undefined;
+        batches.push(String(message.text));
+        return batches.length > 1 ? pending.promise : answer(String(message.text));
       },
     });
-    return { h, pending, analyzed, answer };
+    return { h, pending, batches, answer };
   }
 
   it("keeps a grouped AI sentence fix from being accepted while its sentence is checked again", async () => {
-    const { h, pending, analyzed, answer } = groupedRecheck();
+    const { h, pending, batches, answer } = groupedRecheck();
     const input = h.field("");
     await h.flush();
     h.change(input, "She go to work and buy an apple.");
     await h.advance(3000);
     await h.advance(16);
     const before = (h.panel.model?.compactItems as Message[]).find((item) => item.group === true);
-    expect(before?.suggestion.memberIds).toHaveLength(2);
+    expect(before?.suggestion.memberIds).toHaveLength(1);
     expect(before?.suggestion.checking).not.toBe(true);
+    const beforeId = String(before?.id);
 
     // The sentence changes elsewhere: its AI check runs again.
     h.change(input, "She go to work and buy an apple today.");
     await h.advance(3000);
     await h.advance(16);
-    expect(analyzed).toHaveLength(2);
-    const fix = (h.panel.model?.compactItems as Message[]).find((item) => item.group === true);
-    expect(fix?.suggestion.checking).toBe(true);
-
-    // An Accept from the window, and a click that began before the window
-    // redrew (it still carries the id captured before the check started).
-    h.panel.handlers.onApply(String(fix?.id));
-    await h.flush();
-    await h.advance(16);
-    h.panel.handlers.onApply(String(before?.id));
+    expect(batches).toHaveLength(2);
+    // The old sentence no longer matches the field: nothing is shown and the
+    // old row id cannot write, including a click that began before the check.
+    expect(h.panel.model?.compactItems ?? []).toEqual([]);
+    h.panel.handlers.onApply(beforeId);
     await h.flush();
     await h.advance(16);
     expect(input.value).toBe("She go to work and buy an apple today.");
     expect(h.panel.model?.lastAction).toBeNull();
 
     // Once the answer arrives the same fix can be accepted.
-    pending.resolve(answer(analyzed[1]) as Message);
+    pending.resolve(answer(batches[1]) as Message);
     await h.flush();
     await h.advance(16);
     const confirmed = (h.panel.model?.compactItems as Message[]).find((item) => item.group === true);
@@ -2368,7 +2610,7 @@ describe("window decisions and Undo", () => {
   });
 
   it("keeps a card opened during the new check from writing a grouped AI fix", async () => {
-    const { h, analyzed } = groupedRecheck();
+    const { h, batches } = groupedRecheck();
     const cards: Array<{ suggestion: Message; handlers: Record<string, unknown> }> = [];
     h.context.glossUi.showCard = (_rect: unknown, suggestion: Message, handlers: Record<string, unknown>) => {
       cards.push({ suggestion, handlers });
@@ -2381,21 +2623,16 @@ describe("window decisions and Undo", () => {
     h.change(input, "She go to work and buy an apple today.");
     await h.advance(3000);
     await h.advance(16);
-    expect(analyzed).toHaveLength(2);
+    expect(batches).toHaveLength(2);
 
-    // Hover over "go" (offset 4, rect left 32 with geometryRects).
+    // Hover over "go" (offset 4, rect left 32 with geometryRects): while the
+    // new batch is in flight the card names the checking sentence and offers
+    // no actions, so even a saved handler cannot write.
     h.fire("pointermove", input, { clientX: 34, clientY: 50 });
     await h.advance(16);
     const card = cards.at(-1);
-    expect(card?.suggestion.sentenceGroup).toBe(true);
     expect(card?.suggestion.checking).toBe(true);
-    // The card shows the fix greyed out; even a saved handler (keyboard or a
-    // held pointer) must not write it.
-    if (typeof card?.handlers.apply === "function") {
-      await (card.handlers.apply as () => Promise<unknown>)();
-      await h.flush();
-      await h.advance(16);
-    }
+    expect(card?.handlers.apply).toBeUndefined();
     expect(input.value).toBe("She go to work and buy an apple today.");
   });
 
@@ -2429,14 +2666,14 @@ describe("window decisions and Undo", () => {
   });
 });
 
-describe("daily words identity privacy", () => {
-  it("withholds the previous learner's daily words on badge hover while resume status is pending", async () => {
+describe("daily words have no floating overlays", () => {
+  it("badge hover never shows a floating words tooltip, including across an identity change", async () => {
     const h = harness({ todayWords: [{ id: "private-a", text: "privateword", reason: "Learner A saved this word", usedToday: false }] });
     h.field("");
     await h.flush();
-    h.panel.handlers.onWidgetHover(h.panel.widgetElement());
-    expect(h.todayTips).toHaveLength(1);
-    h.panel.handlers.onWidgetLeave();
+    // The panel no longer wires any widget hover hookup: nothing can pop up.
+    expect(h.panel.handlers.onWidgetHover).toBeUndefined();
+    expect(h.todayTips).toEqual([]);
     h.document.hidden = true;
     h.fireDocument("visibilitychange");
     h.setIdentity({ learnerId: "learner-b", origin: "https://gloss.test" });
@@ -2446,11 +2683,11 @@ describe("daily words identity privacy", () => {
     h.fireDocument("visibilitychange");
     await h.flush();
 
-    h.panel.handlers.onWidgetHover(h.panel.widgetElement());
+    expect(h.panel.handlers.onWidgetHover).toBeUndefined();
     expect(h.todayTips).toEqual([]);
   });
 
-  it("withholds the previous learner's daily reminder on typing while resume status is pending", async () => {
+  it("typing never shows a floating daily reminder, including across an identity change", async () => {
     const h = harness({ fieldKind: "textarea", todayWords: [{ id: "private-a", text: "privateword", reason: "Learner A saved this word", usedToday: false }] });
     const input = h.field("");
     await h.flush();
@@ -2469,44 +2706,45 @@ describe("daily words identity privacy", () => {
     expect(h.reminders).toEqual([]);
   });
 
-  it("hides an open daily words tooltip when the page is suspended", async () => {
+  it("suspending the page leaves no floating daily overlay behind", async () => {
     const h = harness({ todayWords: [{ id: "private-a", text: "privateword", reason: "Learner A saved this word", usedToday: false }] });
     h.field("");
     await h.flush();
-    h.panel.handlers.onWidgetHover(h.panel.widgetElement());
-    expect(h.todayTips).toHaveLength(1);
+    // No widget hover hookup exists, so nothing can pop up in the first place.
+    expect(h.panel.handlers.onWidgetHover).toBeUndefined();
+    expect(h.todayTips).toEqual([]);
 
     h.document.hidden = true;
     h.fireDocument("visibilitychange");
     expect(h.todayTips).toEqual([]);
   });
 
-  it("hides an open daily reminder when the page is suspended", async () => {
+  it("typing in a long-form field reports own use without any floating reminder", async () => {
     const h = harness({ fieldKind: "textarea", todayWords: [{ id: "private-a", text: "privateword", reason: "Learner A saved this word", usedToday: false }] });
     const input = h.field("");
     await h.flush();
     h.change(input, "A new paragraph starts here.");
     await h.flush();
-    expect(h.reminders).toHaveLength(1);
+    expect(h.reminders).toHaveLength(0);
 
     h.document.hidden = true;
     h.fireDocument("visibilitychange");
     expect(h.reminders).toEqual([]);
   });
 
-  it("hides an open daily reminder when extension checks are disabled", async () => {
+  it("disabling extension checks leaves no floating daily overlay behind", async () => {
     const h = harness({ fieldKind: "textarea", todayWords: [{ id: "private-a", text: "privateword", reason: "Learner A saved this word", usedToday: false }] });
     const input = h.field("");
     await h.flush();
     h.change(input, "A new paragraph starts here.");
     await h.flush();
-    expect(h.reminders).toHaveLength(1);
+    expect(h.reminders).toHaveLength(0);
 
     h.controller.setEnabled(false, h.send);
     expect(h.reminders).toEqual([]);
   });
 
-  it("drops a delayed reminder on suspension and retries after the same identity is confirmed", async () => {
+  it("a delayed words fetch after suspension still shows no floating reminder", async () => {
     const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
     const h = harness({
       fieldKind: "textarea",
@@ -2535,7 +2773,7 @@ describe("daily words identity privacy", () => {
 
     status.resolve({ ok: true, identity });
     await h.flush();
-    expect(h.reminders).toHaveLength(1);
+    expect(h.reminders).toEqual([]);
   });
 
 });
@@ -2545,22 +2783,20 @@ describe("stale sentence replies", () => {
     const pending = new Deferred<Message>();
     const h = harness({
       fieldKind: "textarea",
-      handler: (message) => (message.type === "analyze" ? pending.promise : undefined),
+      handler: (message) => (message.type === "check" ? pending.promise : undefined),
     });
     const input = h.field("");
     await h.flush();
     h.change(input, "Very interest");
     await h.advance(800);
-    h.panel.openRail();
-    h.panel.tab("ai");
     await h.flush();
     await h.advance(16);
-    const analyzed = h.messages.filter((message) => message.type === "analyze");
-    expect(analyzed).toHaveLength(1);
-    expect(analyzed[0].text).toBe("Very interest");
-    // Trusted typing continues while the reply is in flight: the old flagged
-    // sentence "Very interest" [0,13) is now a strict prefix of the current
-    // first sentence "Very interesting.".
+    const checked = h.messages.filter((message) => message.type === "check");
+    expect(checked).toHaveLength(1);
+    expect(checked[0].text).toBe("Very interest");
+    expect(checked[0].sentences).toEqual(["Very interest"]);
+    // Trusted typing continues while the reply is in flight: the old batch
+    // sentence "Very interest" no longer matches the current first sentence.
     h.change(input, "Very interesting. Thnks!");
     pending.resolve({
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
@@ -2573,6 +2809,10 @@ describe("stale sentence replies", () => {
     await h.flush();
     await h.advance(16);
     expect(input.value).toBe("Very interesting. Thnks!");
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
     expect(h.panel.model?.suggestions ?? []).toEqual([]);
   });
 
@@ -2582,12 +2822,12 @@ describe("stale sentence replies", () => {
     { name: "repeated suffix", before: "Ha ha", after: "Ha ha ha" },
   ])("drops a stale reply for $name", async ({ before, after }) => {
     const pending = new Deferred<Message>();
-    let analyzedText: unknown;
+    let checkedText: unknown;
     const h = harness({
       fieldKind: "textarea",
       handler: (message) => {
-        if (message.type !== "analyze") return undefined;
-        analyzedText = message.text;
+        if (message.type !== "check") return undefined;
+        checkedText = message.text;
         return pending.promise;
       },
     });
@@ -2595,26 +2835,28 @@ describe("stale sentence replies", () => {
     await h.flush();
     h.change(input, before);
     await h.advance(800);
-    h.panel.openRail();
-    h.panel.tab("ai");
     await h.flush();
     await h.advance(16);
-    // Every case must really execute: the flagged sentence is analyzed once.
-    expect(h.messages.filter((message) => message.type === "analyze")).toHaveLength(1);
-    expect(analyzedText).toBe(before);
-    const flagText = String(analyzedText);
+    // Every case must really execute: the batch sentence is checked once.
+    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(checkedText).toBe(before);
+    const batchText = String(checkedText);
     h.change(input, after);
     pending.resolve({
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
       textHash: "hash", contextToken: "token",
       suggestions: [{
-        id: "ai-stale", category: "error", start: 0, end: flagText.length,
-        original: flagText, replacement: `${flagText}!`, reason: "Stale.", meaningChange: false,
+        id: "ai-stale", category: "error", start: 0, end: batchText.length,
+        original: batchText, replacement: `${batchText}!`, reason: "Stale.", meaningChange: false,
       }],
     });
     await h.flush();
     await h.advance(16);
     expect(input.value).toBe(after);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
     expect(h.panel.model?.suggestions ?? []).toEqual([]);
   });
 
@@ -2624,21 +2866,9 @@ describe("stale sentence replies", () => {
     const h = harness({
       fieldKind: "textarea",
       handler: (message) => {
-        if (message.type !== "analyze") return undefined;
-        seen.push(message.text);
-        // The finished first sentence answers at once; the edited second
-        // sentence stays in flight while the user keeps typing.
-        if (message.text === "She go home.") {
-          const start = message.text.indexOf("go");
-          return {
-            ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-            textHash: "hash", contextToken: "token",
-            suggestions: [{
-              id: "ai-go", category: "error", start, end: start + 2,
-              original: "go", replacement: "went", reason: "Grammar.", meaningChange: false,
-            }],
-          };
-        }
+        if (message.type !== "check") return undefined;
+        seen.push(String(message.text));
+        // The whole batch stays in flight while the user keeps typing.
         return pending.promise;
       },
     });
@@ -2646,34 +2876,35 @@ describe("stale sentence replies", () => {
     await h.flush();
     h.change(input, "She go home. I read book");
     await h.advance(800);
-    h.panel.openRail();
-    h.panel.tab("ai");
     await h.flush();
     await h.advance(16);
-    expect(seen).toContain("She go home.");
-    // The user finishes the second sentence while its first reply is pending.
+    expect(seen.some((text) => String(text).includes("She go home."))).toBe(true);
+    // The user finishes the second sentence while the first batch is pending;
+    // the reply answers the old batch and only its still-valid hunk survives.
     h.change(input, "She go home. I read books");
-    const staleText = String(seen.find((text) => text !== "She go home."));
     pending.resolve({
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
       textHash: "hash", contextToken: "token",
       suggestions: [{
-        id: "ai-stale", category: "error", start: 0, end: staleText.length,
-        original: staleText, replacement: `${staleText}!`, reason: "Stale.", meaningChange: false,
+        id: "ai-go", category: "error", start: 4, end: 6,
+        original: "go", replacement: "went", reason: "Grammar.", meaningChange: false,
       }],
     });
     await h.flush();
     await h.advance(16);
-    // The stale reply is dropped but the earlier sentence fix survives.
+    // The stale sentence has no answer, but the earlier sentence fix survives.
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
     const replacements = (h.panel.model?.suggestions as Message[] | undefined ?? []).map((item) => item.replacement);
     expect(replacements).toContain("went");
-    expect(replacements).not.toContain(`${staleText}!`);
     // Typing a new next sentence lets the completed sentence be checked again.
     h.change(input, "She go home. I read books. Thnks!");
     await h.advance(800);
     await h.flush();
     await h.advance(16);
-    expect(seen).toContain("I read books.");
+    expect(seen.some((text) => String(text).includes("I read books."))).toBe(true);
   });
 
   it("accepts a valid reply for a complete sentence when a new next sentence is appended", async () => {
@@ -2681,7 +2912,7 @@ describe("stale sentence replies", () => {
     const h = harness({
       fieldKind: "textarea",
       geometryRects: true,
-      handler: (message) => (message.type === "analyze" ? pending.promise : undefined),
+      handler: (message) => (message.type === "check" ? pending.promise : undefined),
     });
     const input = h.field("");
     await h.flush();
@@ -2689,9 +2920,9 @@ describe("stale sentence replies", () => {
     await h.advance(800);
     await h.flush();
     await h.advance(16);
-    const analyzed = h.messages.filter((message) => message.type === "analyze");
-    expect(analyzed).toHaveLength(1);
-    expect(analyzed[0].text).toBe("Their is many reasons.");
+    const checked = h.messages.filter((message) => message.type === "check");
+    expect(checked).toHaveLength(1);
+    expect(checked[0].text).toBe("Their is many reasons.");
     // Appending a NEW next sentence leaves the checked sentence complete
     // with the same start, end and text: the reply must still be accepted.
     h.change(input, "Their is many reasons. And more.");
@@ -2728,25 +2959,20 @@ describe("stale sentence replies", () => {
       fieldKind: "textarea",
       geometryRects: true,
       handler: (message) => {
-        if (message.type !== "analyze") return undefined;
-        seen.push(message.text);
-        if (message.text === "Thnks!") {
-          return {
-            ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-            textHash: "hash", contextToken: "token",
-            suggestions: [{
-              id: "ai-thnks", category: "error", start: 0, end: 5,
-              original: "Thnks", replacement: "Thanks", reason: "Spelling.", meaningChange: false,
-            }],
-          };
-        }
-        if (message.text === "Very interesting.") {
-          return {
-            ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-            textHash: "hash", contextToken: "token", suggestions: [],
-          };
-        }
-        return stalePending.promise;
+        if (message.type !== "check") return undefined;
+        const batch = String(message.text);
+        seen.push(batch);
+        if (!batch.includes("Thnks!")) return stalePending.promise;
+        // One batch carries whole sentences: answers use batch offsets.
+        const start = batch.indexOf("Thnks");
+        return {
+          ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+          textHash: "hash", contextToken: "token",
+          suggestions: [{
+            id: "ai-thnks", category: "error", start, end: start + 5,
+            original: "Thnks", replacement: "Thanks", reason: "Spelling.", meaningChange: false,
+          }],
+        };
       },
     });
     const input = h.field("");
@@ -2755,16 +2981,10 @@ describe("stale sentence replies", () => {
     await h.advance(800);
     await h.flush();
     await h.advance(16);
-    expect(seen).toContain("Very interest");
-    // The suffix is typed while the first reply is still in flight.
+    expect(seen.some((text) => String(text).includes("Very interest"))).toBe(true);
+    // The suffix is typed while the first reply is still in flight: resolving
+    // it now makes it stale, and the next batch answers the fresh text.
     h.change(input, "Very interesting. Thnks!");
-    await h.advance(800);
-    h.panel.openRail();
-    h.panel.tab("ai");
-    await h.flush();
-    await h.advance(16);
-    expect(seen).toContain("Very interesting.");
-    expect(seen).toContain("Thnks!");
     stalePending.resolve({
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
       textHash: "hash", contextToken: "token",
@@ -2774,7 +2994,12 @@ describe("stale sentence replies", () => {
       }],
     });
     await h.flush();
+    await h.advance(800);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
     await h.advance(16);
+    expect(seen.some((text) => String(text).includes("Thnks!"))).toBe(true);
     // No card may open over the first sentence once the stale hunk is gone.
     // On the buggy build the hover opens the grouped correction card whose
     // replacement is the duplicated "Very interesting.ing.".

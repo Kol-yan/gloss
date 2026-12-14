@@ -125,6 +125,18 @@ export function renderStatusLine(status: WindowStatus, onUndo?: () => void): Ele
   return line;
 }
 
+export function renderFixAllSection(count: number, onFixAll: () => void, disabled = false): Element {
+  const section = el("section", "gs-section");
+  const row = el("div", "gs-section-row");
+  const button = actionButton("gs-link", `Fix all ${count}`, onFixAll, {
+    "data-focus": "fixall", "aria-label": `Fix all ${count} device-local suggestions`,
+  });
+  if (disabled) button.setAttribute("disabled", "");
+  row.append(el("span", "gs-section-text", "Simple fixes found on this device"), button);
+  section.append(row);
+  return section;
+}
+
 function itemActions(item: WindowItem, handlers: WindowHandlers) {
   return {
     accept: (replacement?: string) => handlers.onAccept?.(item.id, replacement),

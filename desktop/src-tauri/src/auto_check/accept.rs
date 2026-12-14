@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::api::Suggestion;
 use crate::platform::{Platform, TextField};
 
+#[cfg(test)]
 use super::cardview::sentence_groups;
 use super::write_back::{self, FieldAccess, Fix, Outcome, Refusal, Request};
 
@@ -35,6 +36,7 @@ pub struct PendingAccept {
 /// on, in raw form; fixes stay in normalized offsets for [`write_back`].
 /// Dismissed suggestions never reach here: the caller filters them out of
 /// `suggestions` first. None when the suggestion is not in any group.
+#[cfg(test)]
 pub fn request_for(
     checked: &str,
     suggestions: &[Suggestion],
@@ -44,21 +46,30 @@ pub fn request_for(
     let normalized = crate::text::normalize(checked);
     let groups = sentence_groups(&normalized, suggestions, skip);
     let group = groups.into_iter().find(|group| group.fixes.contains(&accepted))?;
-    let fixes: Vec<Fix> = group
-        .fixes
-        .iter()
-        .filter_map(|index| suggestions.get(*index))
-        .map(|suggestion| Fix {
-            start: suggestion.start,
-            end: suggestion.end,
-            replacement: suggestion.replacement.clone(),
-        })
-        .collect();
+    request_for_members(checked, suggestions, group.fixes, (group.start, group.end), group.corrected)
+}
+
+/// The shared webview already chose the exact findings in this action. The
+/// native writer receives their span and verifies it against the live field.
+pub fn request_for_members(
+    checked: &str,
+    suggestions: &[Suggestion],
+    indices: Vec<usize>,
+    scope: (usize, usize),
+    corrected: String,
+) -> Option<PendingAccept> {
+    if indices.is_empty() {
+        return None;
+    }
+    let fixes: Vec<Fix> = indices.iter().map(|index| {
+        let suggestion = suggestions.get(*index)?;
+        Some(Fix { start: suggestion.start, end: suggestion.end, replacement: suggestion.replacement.clone() })
+    }).collect::<Option<_>>()?;
     let replacements = fixes.iter().map(|fix| fix.replacement.clone()).collect();
     Some(PendingAccept {
-        request: Request { checked: checked.to_owned(), sentence: (group.start, group.end), fixes },
-        indices: group.fixes,
-        corrected: group.corrected,
+        request: Request { checked: checked.to_owned(), sentence: scope, fixes },
+        indices,
+        corrected,
         replacements,
     })
 }

@@ -1,0 +1,509 @@
+// The Mac settings webview's automatic check. The webview runs the offline
+// Harper check in a Web Worker, asks the proofreader for sentences through
+// Rust, and publishes one projection of the text back to Rust, which keeps
+// text capture, positions and drawing. The decisions (which sentences go to
+// the model and when, merge, rows, Fix all) come from the shared check
+// pipeline. Platform calls are arguments, so tests run the same entry on the
+// exact payloads Rust sends.
+import type { Suggestion } from "../../src/shared/contracts";
+import {
+  CHECK_MODEL_PAUSE_MS,
+  SentenceCheckSession,
+  buildCheckRows,
+  fixAllCandidates,
+  mergeCheckSuggestions,
+  type CheckBatch,
+  type CheckRow,
+  type CheckSuggestion,
+} from "../../src/shared/writing/check-pipeline";
+import type { SentenceRange } from "../../src/shared/writing/types";
+import { completeThirdPersonNegativePair, verifyLocalFix } from "../../src/shared/writing/local-fixes";
+
+export const LOCAL_CHECK_EVENT = "automatic-local-check";
+export const CHECK_RESET_EVENT = "automatic-check-reset";
+export const CHECK_DETACH_EVENT = "automatic-check-detach";
+const CHECK_RETRY_EVENT = "automatic-check-retry";
+
+/** One local check request. `generation` is the field session; `elapsedMs`
+ * is how long the text had been settled when Rust sent the request. */
+export type LocalCheckRequest = { token: number; generation: number; text: string; elapsedMs: number };
+
+/** Reads the event payload; null for anything that is not a full request. */
+export function parseLocalCheckRequest(value: unknown): LocalCheckRequest | null {
+  if (typeof value !== "object" || value === null) return null;
+  const request = value as Record<string, unknown>;
+  const { token, generation, text, elapsedMs } = request;
+  if (!Number.isSafeInteger(token) || !Number.isSafeInteger(generation)) return null;
+  if (typeof text !== "string" || typeof elapsedMs !== "number" || !Number.isFinite(elapsedMs) || elapsedMs < 0) return null;
+  return { token: token as number, generation: generation as number, text, elapsedMs };
+}
+
+export type GenerationGate = {
+  /** True when a request of this generation may run. Newer generations
+   * become current; older ones are refused from now on. */
+  admit(generation: number): boolean;
+  /** Reset to a generation. Refused when older than the current one; the
+   * caller then drops its cache and timers. */
+  reset(generation: number): boolean;
+};
+
+export function createGenerationGate(): GenerationGate {
+  let current = 0;
+  const valid = (generation: number) => Number.isSafeInteger(generation) && generation >= 0;
+  return {
+    admit(generation) {
+      if (!valid(generation) || generation < current) return false;
+      current = generation;
+      return true;
+    },
+    reset(generation) {
+      if (!valid(generation) || generation < current) return false;
+      current = generation;
+      return true;
+    },
+  };
+}
+
+/** The worker surface the checker uses; a Web Worker satisfies it. */
+export type CheckWorker = {
+  postMessage(message: { id: number; text: string }): void;
+  terminate(): void;
+  onmessage: ((event: { data: { id: number; suggestions: Suggestion[]; ok?: boolean } }) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+};
+
+export type LocalChecker = {
+  /** Harper findings for `text`. Resolves with [] when the worker cannot
+   * answer, so the caller always has something to publish. */
+  check(text: string): Promise<Suggestion[]>;
+  verify(text: string): Promise<Suggestion[] | null>;
+  /** Stops the worker and releases every waiting check with []. */
+  dispose(): void;
+};
+
+/** Runs the offline check in one worker that is started on first use. A
+ * worker error stops it, releases every waiting check and starts a new one
+ * for the next request. */
+export function createLocalChecker(createWorker: () => CheckWorker): LocalChecker {
+  let worker: CheckWorker | null = null;
+  let nextId = 0;
+  const waiting = new Map<number, (suggestions: Suggestion[] | null) => void>();
+
+  function releaseAll(): void {
+    const released = [...waiting.values()];
+    waiting.clear();
+    for (const release of released) release(null);
+  }
+
+  function start(): CheckWorker {
+    if (worker) return worker;
+    const started = createWorker();
+    started.onmessage = (event) => {
+      const release = waiting.get(event.data.id);
+      waiting.delete(event.data.id);
+      release?.(event.data.ok !== false && Array.isArray(event.data.suggestions) ? event.data.suggestions : null);
+    };
+    started.onerror = () => {
+      if (worker !== started) return;
+      worker = null;
+      started.terminate();
+      releaseAll();
+    };
+    worker = started;
+    return started;
+  }
+
+  function verify(text: string): Promise<Suggestion[] | null> {
+    return new Promise((resolve) => {
+      let target: CheckWorker;
+      try {
+        target = start();
+      } catch {
+        resolve(null);
+        return;
+      }
+      nextId += 1;
+      const id = nextId;
+      waiting.set(id, resolve);
+      try {
+        target.postMessage({ id, text });
+      } catch {
+        waiting.delete(id);
+        resolve(null);
+      }
+    });
+  }
+
+  return {
+    async check(text) {
+      return await verify(text) ?? [];
+    },
+    verify,
+    dispose() {
+      const stopping = worker;
+      worker = null;
+      stopping?.terminate();
+      releaseAll();
+    },
+  };
+}
+
+export type ProofreadOutcome =
+  | { status: "ready"; suggestions: Suggestion[]; textHash: string }
+  | { status: "deferred"; retryAtMs?: number }
+  | { status: "failed" };
+
+/** Reads the answer of `proofread_auto_check`. Anything that is not one of
+ * the three shapes counts as a failure. */
+export function parseProofreadOutcome(value: unknown): ProofreadOutcome {
+  if (typeof value !== "object" || value === null) return { status: "failed" };
+  const answer = value as Record<string, unknown>;
+  if (answer.status === "ready") {
+    return Array.isArray(answer.suggestions) && typeof answer.textHash === "string"
+      ? { status: "ready", suggestions: answer.suggestions as Suggestion[], textHash: answer.textHash }
+      : { status: "failed" };
+  }
+  if (answer.status === "deferred") {
+    return typeof answer.retryAtMs === "number" && Number.isFinite(answer.retryAtMs)
+      ? { status: "deferred", retryAtMs: answer.retryAtMs }
+      : { status: "deferred" };
+  }
+  return { status: "failed" };
+}
+
+/** A counter that only goes up. Rust refuses a `complete_auto_check` whose
+ * sequence is not higher than the last one for the same field and session,
+ * so calls that arrive out of order cannot overwrite newer results. */
+export function createPublishSequence(): () => number {
+  let last = 0;
+  return () => {
+    last += 1;
+    return last;
+  };
+}
+
+/** The sequence of this webview. It is not reset by a check reset. */
+export const nextPublishSequence = createPublishSequence();
+
+/** A suggestion with its checking flag: true while its sentence waits for the model. */
+export type FlaggedSuggestion = Suggestion & { checking: boolean };
+
+export type FlaggedRow = Omit<CheckRow, "suggestion"> & {
+  suggestion: CheckSuggestion & { checking: boolean };
+};
+
+export type CheckProjection = {
+  suggestions: FlaggedSuggestion[];
+  rows: FlaggedRow[];
+  /** Row ids of the word rows Fix all may apply: single device fixes, none of them waiting. */
+  fixableIds: string[];
+};
+
+/** Turns the local findings and the model fixes of one text into what Rust
+ * shows: the merged list, the rows, and the Fix all ids. A row (and each of
+ * its suggestions) is checking when its sentence is still waiting for the
+ * model; such a row is shown but cannot be accepted or fixed in bulk yet. */
+export function projectCheck(
+  text: string,
+  locals: readonly Suggestion[],
+  model: readonly Suggestion[],
+  pendingRanges: readonly SentenceRange[],
+): CheckProjection {
+  const merged = mergeCheckSuggestions(text, locals, model);
+  const rows = buildCheckRows(text, merged);
+  const checkingIds = new Set<string>();
+  for (const row of rows) {
+    const waiting = row.suggestion.source === "ai" && row.suggestion.origin !== "learning"
+      && pendingRanges.some((range) => range.start < row.sentenceEnd && range.end > row.sentenceStart);
+    if (!waiting) continue;
+    checkingIds.add(row.id);
+    for (const id of row.memberIds) checkingIds.add(id);
+  }
+  const suggestions = merged.map((suggestion) => ({ ...suggestion, checking: checkingIds.has(suggestion.id) }));
+  const flaggedRows: FlaggedRow[] = rows.map((row) => ({
+    ...row,
+    suggestion: { ...row.suggestion, checking: checkingIds.has(row.id) },
+  }));
+  const wordRowIds = new Set(rows.filter((row) => !row.group).map((row) => row.id));
+  const fixableIds = fixAllCandidates(text, suggestions.filter((s) => !s.checking))
+    .map((s) => s.id)
+    .filter((id) => wordRowIds.has(id));
+  return { suggestions, rows: flaggedRows, fixableIds };
+}
+
+export type CompleteAutoCheckArgs = {
+  token: number;
+  generation: number;
+  text: string;
+  sequence: number;
+  localSuggestions: Suggestion[];
+  suggestions: Suggestion[];
+  rows: unknown[];
+  fixableIds: string[];
+  pending: boolean;
+};
+
+/** The flat argument object of `complete_auto_check`. `pending` is true while
+ * any sentence still waits for the model. */
+export function completeAutoCheckArgs(
+  input: Omit<CompleteAutoCheckArgs, "pending" | "sequence"> & { pendingRanges: readonly SentenceRange[] },
+  sequence: number,
+): CompleteAutoCheckArgs {
+  const { pendingRanges, ...rest } = input;
+  return { ...rest, sequence, pending: pendingRanges.length > 0 };
+}
+
+export type CheckTimers = {
+  setTimer(run: () => void, ms: number): unknown;
+  clearTimer(handle: unknown): void;
+  now(): number;
+};
+
+export type AutomaticCheckDeps = {
+  invoke: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+  listen: <T>(event: string, handler: (payload: T) => void) => Promise<() => void>;
+  createWorker: () => CheckWorker;
+  timers?: Partial<CheckTimers>;
+};
+
+const browserTimers: CheckTimers = {
+  setTimer: (run, ms) => setTimeout(run, ms),
+  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  now: () => Date.now(),
+};
+
+type Scope = {
+  token: number;
+  generation: number;
+  text: string | null;
+  locals: Suggestion[] | null;
+  verified: Set<string>;
+  ticket: number;
+  // False after a soft detach: no new model request, nothing published.
+  attached: boolean;
+  busy: boolean;
+  dueAt: number;
+  timer: unknown;
+};
+
+/** Starts the Mac check in the settings webview. Returns a handle whose
+ * dispose stops the worker and the listeners. */
+export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void } {
+  const timers: CheckTimers = { ...browserTimers, ...deps.timers };
+  const gate = createGenerationGate();
+  const checker = createLocalChecker(deps.createWorker);
+  const session = new SentenceCheckSession();
+  let generation = -1;
+  let pausedUntil = 0;
+  let scope: Scope | null = null;
+  let disposed = false;
+
+  const call = <T>(command: string, args: Record<string, unknown>): Promise<T> => {
+    try {
+      return deps.invoke<T>(command, args);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+
+  function stopTimer(target: Scope): void {
+    if (target.timer !== null) timers.clearTimer(target.timer);
+    target.timer = null;
+  }
+
+  function open(token: number, generation: number): Scope {
+    if (scope && scope.token === token && scope.generation === generation) return scope;
+    if (scope) stopTimer(scope);
+    scope = {
+      token,
+      generation,
+      text: null,
+      locals: null,
+      verified: new Set(),
+      ticket: 0,
+      attached: true,
+      busy: false,
+      dueAt: 0,
+      timer: null,
+    };
+    return scope;
+  }
+
+  // Publishes only when the scope is still current, attached, and its local
+  // check has finished for the latest text: merged rows are never built from
+  // a model answer alone.
+  function publish(target: Scope): void {
+    if (scope !== target || !target.attached || target.text === null || target.locals === null) return;
+    const text = target.text;
+    const pendingRanges = pausedUntil > timers.now() ? [] : session.pending(text);
+    const projection = projectCheck(
+      text,
+      target.locals,
+      session.results(text).map((result) => result.suggestion),
+      pendingRanges,
+    );
+    const args = completeAutoCheckArgs({
+      token: target.token,
+      generation: target.generation,
+      text,
+      localSuggestions: target.locals,
+      suggestions: projection.suggestions,
+      rows: projection.rows,
+      fixableIds: projection.fixableIds.filter((id) => target.verified.has(id)),
+      pendingRanges,
+    }, nextPublishSequence());
+    void call("complete_auto_check", { ...args }).catch(() => undefined);
+  }
+
+  async function askModel(target: Scope, text: string, batch: CheckBatch): Promise<ProofreadOutcome> {
+    try {
+      const answer = await call("proofread_auto_check", {
+        token: target.token,
+        generation: target.generation,
+        text,
+        batchText: batch.text,
+        sentences: batch.sentences,
+      });
+      return parseProofreadOutcome(answer);
+    } catch {
+      return { status: "failed" };
+    }
+  }
+
+  // An answer may outlive the field it came from. Only an unchanged session
+  // can keep it, and publish matches its sentence text against the current field.
+  async function drain(target: Scope): Promise<void> {
+    if (target.busy) return;
+    target.busy = true;
+    try {
+      while (scope === target && target.attached && target.text !== null
+        && timers.now() >= Math.max(target.dueAt, pausedUntil)) {
+        const text = target.text;
+        const batch = session.take(text);
+        if (!batch) return;
+        const outcome = await askModel(target, text, batch);
+        if (disposed || target.generation !== generation) return;
+        if (outcome.status === "ready") {
+          session.complete(batch, outcome.suggestions, outcome.textHash);
+        } else if (outcome.status === "deferred") {
+          session.defer(batch);
+          if (outcome.retryAtMs !== undefined) pausedUntil = Math.max(pausedUntil, outcome.retryAtMs);
+          if (scope && (outcome.retryAtMs !== undefined || scope.text !== text)) scheduleModel(scope);
+          return;
+        } else {
+          session.fail(batch);
+        }
+        if (scope && scope !== target) scheduleModel(scope);
+      }
+    } finally {
+      target.busy = false;
+      if (scope) publish(scope);
+    }
+  }
+
+  function scheduleModel(target: Scope): void {
+    stopTimer(target);
+    if (!target.attached) return;
+    const delay = Math.max(0, Math.max(target.dueAt, pausedUntil) - timers.now());
+    target.timer = timers.setTimer(() => {
+      target.timer = null;
+      publish(target);
+      void drain(target);
+    }, delay);
+  }
+
+  function resetSession(next: number): void {
+    if (generation === next) return;
+    if (scope) stopTimer(scope);
+    scope = null;
+    session.reset();
+    generation = next;
+  }
+
+  async function onLocalRequest(payload: unknown): Promise<void> {
+    if (disposed) return;
+    const request = parseLocalCheckRequest(payload);
+    if (!request || !gate.admit(request.generation)) return;
+    resetSession(request.generation);
+    const target = open(request.token, request.generation);
+    target.attached = true;
+    target.ticket += 1;
+    const ticket = target.ticket;
+    target.dueAt = timers.now() + Math.max(0, CHECK_MODEL_PAUSE_MS - request.elapsedMs);
+    if (target.text !== request.text) {
+      target.text = request.text;
+      target.locals = null;
+      target.verified.clear();
+    }
+    scheduleModel(target);
+    if (target.locals === null) {
+      const locals = request.text.trim() === "" ? [] : await checker.check(request.text);
+      // A newer request (or a reset) took over while the worker was busy.
+      if (scope !== target || !target.attached || target.ticket !== ticket) return;
+      target.locals = locals.map((item) => completeThirdPersonNegativePair(request.text, item));
+      const candidates = fixAllCandidates(request.text, target.locals);
+      if (candidates.length >= 2) void verifyBulk(target, request.text, target.locals, candidates);
+    }
+    publish(target);
+  }
+
+  async function verifyBulk(target: Scope, text: string, locals: Suggestion[], candidates: Suggestion[]): Promise<void> {
+    const verified = new Set<string>();
+    for (const suggestion of candidates) {
+      const safe = await verifyLocalFix(text, suggestion, locals, checker.verify);
+      if (scope !== target || !target.attached || target.text !== text || target.locals !== locals) return;
+      if (safe) verified.add(suggestion.id);
+    }
+    target.verified = verified;
+    publish(target);
+  }
+
+  function onReset(payload: unknown): void {
+    if (disposed || typeof payload !== "number" || !gate.reset(payload)) return;
+    resetSession(payload);
+  }
+
+  // A soft detach: the field is no longer the one shown. Timers and the
+  // shown state go; an answer already in flight still fills the session, and
+  // a later request for the same field publishes it again.
+  function onDetach(payload: unknown): void {
+    const target = scope;
+    if (disposed || typeof payload !== "number" || !target || target.token !== payload) return;
+    stopTimer(target);
+    target.attached = false;
+  }
+
+  const subscriptions = [
+    listenSafely(LOCAL_CHECK_EVENT, (payload) => {
+      void onLocalRequest(payload);
+    }),
+    listenSafely(CHECK_RESET_EVENT, onReset),
+    listenSafely(CHECK_DETACH_EVENT, onDetach),
+    listenSafely(CHECK_RETRY_EVENT, (token) => {
+      if (scope?.attached && scope.token === token && scope.text !== null) {
+        session.retryFailed(scope.text);
+        scheduleModel(scope);
+      }
+    }),
+  ];
+
+  function listenSafely(event: string, handler: (payload: unknown) => void): Promise<(() => void) | undefined> {
+    try {
+      return deps.listen<unknown>(event, handler).then((stop) => stop, () => undefined);
+    } catch {
+      return Promise.resolve(undefined);
+    }
+  }
+
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (scope) stopTimer(scope);
+      scope = null;
+      session.reset();
+      checker.dispose();
+      for (const subscription of subscriptions) void subscription.then((stop) => stop?.());
+    },
+  };
+}

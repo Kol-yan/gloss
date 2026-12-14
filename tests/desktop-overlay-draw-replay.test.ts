@@ -98,6 +98,7 @@ function shellRuntime(): string {
   // The new show_overlay reports the native answer back through the channel
   // (`let shown`); the old one just fires the draw and never reports.
   const reportsDraw = showOverlay.includes("let shown");
+  const showMetadataArg = showOverlay.includes("overlay_check_show") ? ", _show: ()" : "";
   const reportNote = reportsDraw
     ? "production show_overlay reports the native answer (let shown)"
     : "legacy show_overlay never reports the native answer";
@@ -151,7 +152,7 @@ mod overlay {
 
     /// Native STUB: the denied gate hides the window instead of drawing and
     /// reports it back, like the production privacy gate.
-    pub fn show_with_context(frame: Rect, highlights: &[Highlight], lines: &[Line], _context: ()) -> bool {
+    pub fn show_with_context(frame: Rect, highlights: &[Highlight], lines: &[Line], _context: ()${showMetadataArg}) -> bool {
         show_with_highlights(frame, highlights, lines)
     }
 
@@ -170,6 +171,7 @@ struct Reader {
     field: Option<TextField>,
     overlay_shown: bool,
     overlay_revision: u64,
+    overlay_check_show: Option<()>,
     frame_key: Option<()>,
     lines: Lines,
     sender: Sender<Event>,
@@ -187,6 +189,7 @@ impl Reader {
             field: Some(TextField { token: 7 }),
             overlay_shown: false,
             overlay_revision: 0,
+            overlay_check_show: None,
             frame_key: None,
             lines,
             sender,
@@ -197,6 +200,8 @@ impl Reader {
     fn run_on_main<R>(&self, job: impl FnOnce() -> R) -> R {
         job()
     }
+
+    fn window_show(&self, _trigger: &'static str) {}
 
     /// Routes only the production Measure action to the scripted native
     /// geometry: the fixture has one line, then the production show path

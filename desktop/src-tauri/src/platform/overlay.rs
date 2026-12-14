@@ -18,6 +18,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use crate::auto_check::underlines::{Rect, Tone};
 use crate::logging::{HideContext, HideReason};
+use crate::windows::{WindowShow, log_window_show};
 
 /// One underline: a rectangle inside the overlay window (AppKit coordinates,
 /// origin at the window's bottom left) and its colour.
@@ -81,10 +82,11 @@ pub fn show(frame: Rect, lines: &[Line]) {
 /// Returns whether the window was drawn; `false` means the window is off
 /// screen, and the reader must not count its lines as shown.
 pub fn show_with_highlights(frame: Rect, highlights: &[Highlight], lines: &[Line]) -> bool {
-    show_with_context(frame, highlights, lines, HideContext::at("overlay-draw"))
+    let show = WindowShow { trigger: "overlay-draw", check: None };
+    show_with_context(frame, highlights, lines, HideContext::at(show.trigger), show)
 }
 
-pub(crate) fn show_with_context(frame: Rect, highlights: &[Highlight], lines: &[Line], context: HideContext) -> bool {
+pub(crate) fn show_with_context(frame: Rect, highlights: &[Highlight], lines: &[Line], context: HideContext, show: WindowShow) -> bool {
     if !super::macos::writing_access_allowed_now() {
         hide_with_reason(context.reason("privacy"));
         return false;
@@ -93,7 +95,7 @@ pub(crate) fn show_with_context(frame: Rect, highlights: &[Highlight], lines: &[
     OVERLAY.with(|cell| {
         let mut slot = cell.borrow_mut();
         let overlay = slot.get_or_insert_with(|| Overlay::new(mtm));
-        overlay.draw(mtm, frame, highlights, lines, context)
+        overlay.draw(mtm, frame, highlights, lines, context, show)
     })
 }
 
@@ -153,7 +155,7 @@ impl Overlay {
     /// Draws the layers and orders the window front. Returns true only when the
     /// window was ordered front; an empty layout, an unusable frame or a window
     /// without content view is not drawn and reports false.
-    fn draw(&mut self, mtm: MainThreadMarker, frame: Rect, highlights: &[Highlight], lines: &[Line], context: HideContext) -> bool {
+    fn draw(&mut self, mtm: MainThreadMarker, frame: Rect, highlights: &[Highlight], lines: &[Line], context: HideContext, show: WindowShow) -> bool {
         if (lines.is_empty() && highlights.is_empty()) || frame.width <= 0.0 || frame.height <= 0.0 {
             self.hide(context.reason("empty-layout"));
             return false;
@@ -205,8 +207,11 @@ impl Overlay {
             view.setHidden(true);
         }
         content.setNeedsDisplay(true);
+        let was_visible = self.window.isVisible();
         self.window.orderFrontRegardless();
-        self.window.isVisible()
+        let visible = self.window.isVisible();
+        log_window_show(was_visible, visible, "overlay", show, None);
+        visible
     }
 }
 

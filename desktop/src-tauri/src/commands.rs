@@ -247,11 +247,44 @@ pub fn save_disabled_programs(app: AppHandle, programs: Vec<String>) -> CommandR
     Ok(state.overview())
 }
 
-/// Receives only plain local findings from the Harper worker.
+/// Receives the current field's projection from the shared check pipeline.
 #[cfg(target_os = "macos")]
 #[tauri::command]
-pub fn complete_auto_check(app: AppHandle, token: u64, text: String, suggestions: Vec<crate::api::Suggestion>) {
-    crate::auto_check::runtime::complete_local_check(&app, token, text, suggestions);
+pub fn complete_auto_check(
+    window: tauri::WebviewWindow,
+    token: u64,
+    generation: u64,
+    sequence: u64,
+    text: String,
+    local_suggestions: Vec<crate::api::Suggestion>,
+    suggestions: Vec<crate::api::Suggestion>,
+    rows: Vec<crate::auto_check::check_projection::CheckRow>,
+    fixable_ids: Vec<String>,
+    pending: bool,
+) {
+    if window.label() == "settings" {
+        let projection = crate::auto_check::check_projection::CheckProjection::new(rows, fixable_ids, pending, &suggestions);
+        crate::auto_check::runtime::complete_check_projection(
+            token, generation, sequence, text, local_suggestions, suggestions, projection,
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn proofread_auto_check(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    token: u64,
+    generation: u64,
+    text: String,
+    batch_text: String,
+    sentences: Vec<String>,
+) -> Result<serde_json::Value, ()> {
+    if window.label() != "settings" {
+        return Err(());
+    }
+    Ok(crate::auto_check::runtime::proofread_auto_check(&state, token, generation, &text, &batch_text, &sentences).await)
 }
 
 /// Manual check of the automatic checking: uses `text` as the field's text.
@@ -293,6 +326,14 @@ pub fn card_accept(token: u64, replacement: Option<String>) {
 #[tauri::command]
 pub fn card_dismiss(token: u64) {
     crate::auto_check::runtime::card_dismiss(token);
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn card_fix_all(window: tauri::WebviewWindow, field_token: u64, ids: Vec<String>) {
+    if window.label() == "panel" {
+        crate::auto_check::runtime::card_fix_all(field_token, ids);
+    }
 }
 
 /// The learner took back the last accept or dismiss (the Undo link).

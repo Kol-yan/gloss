@@ -300,10 +300,17 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       };
     },
 
-    async check(text, context) {
+    async check(text, context, sentences) {
+      const body = { requestId: randomId(), text };
+      if (sentences !== undefined) {
+        if (!Array.isArray(sentences) || !sentences.every((sentence) => typeof sentence === "string")) {
+          return { ok: false, error: "invalid" };
+        }
+        body.sentences = sentences;
+      }
       const result = await call("/api/proofread", {
         method: "POST",
-        body: { requestId: randomId(), text },
+        body,
         timeoutMs: CHECK_TIMEOUT_MS,
         context,
         learnerBound: true,
