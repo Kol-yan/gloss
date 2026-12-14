@@ -1182,6 +1182,11 @@ export function finishPracticeSession(
       `SELECT COUNT(*) AS count FROM practice_session_items
        WHERE learner_id = ? AND session_id = ? AND status = 'answered' AND answer_correct IS NULL`,
     ).get(learnerId, sessionId)?.count ?? 0);
+    const gradedCount = Number(tx.prepare(
+      `SELECT COUNT(*) AS count FROM practice_session_items
+       WHERE learner_id = ? AND session_id = ? AND status = 'answered' AND answer_correct IS NOT NULL`,
+    ).get(learnerId, sessionId)?.count ?? 0);
+    const uncheckedCount = Math.max(0, gradedCount - count);
     const earlierCompleted = tx.prepare(
       `SELECT COUNT(*) AS count
        FROM practice_sessions AS previous
@@ -1215,6 +1220,7 @@ export function finishPracticeSession(
       correct: Number(answered.correct),
       answered: count,
       ...(skippedCount > 0 ? { skipped: skippedCount } : {}),
+      ...(uncheckedCount > 0 ? { unchecked: uncheckedCount } : {}),
       total: Number(session.total),
       durationSeconds,
       durationMinutes,

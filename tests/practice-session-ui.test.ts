@@ -485,6 +485,25 @@ describe("round summary and round size on screen", () => {
     expect(html).toContain("Next round: 3 words. New words come 3 a day.");
   });
 
+  it("never calls a round complete when the model checked nothing, and offers Try again", () => {
+    const html = renderFixture("end-unchecked");
+    expect(html).not.toContain("Practice complete");
+    expect(html).not.toContain("answers correct");
+    expect(html).toContain("Not checked");
+    expect(html).toContain("Try again");
+    expect(html).toContain("These words come back next round.");
+    // A normal round still reads as complete.
+    expect(renderFixture("end")).toContain("Practice complete");
+  });
+
+  it("does not call a partly checked round complete and leads with the status line", () => {
+    const html = renderFixture("end-partly-unchecked");
+    expect(html).not.toContain("Practice complete");
+    expect(html).toContain("Not checked");
+    expect(html).toContain("Try again");
+    expect(html).toContain("1 of 1 answers correct");
+  });
+
   it("gives a phrase on the answer card its transcription and audio like a single word", () => {
     const html = renderFixture("phrase-answer");
     expect(html).toContain("align with");

@@ -604,6 +604,10 @@ export const PracticeSessionFinishResponse = z.object({
   answered: z.number().int().nonnegative(),
   // Additive: tasks the learner skipped. They are not part of `answered`.
   skipped: z.number().int().nonnegative().optional(),
+  // Additive: answers the model could not check. They are not part of
+  // `answered` and moved nothing; when they are all there is, the round did
+  // not really happen.
+  unchecked: z.number().int().nonnegative().optional(),
   total: z.number().int().nonnegative(),
   durationSeconds: z.number().int().nonnegative(),
   durationMinutes: z.number().int().nonnegative(),

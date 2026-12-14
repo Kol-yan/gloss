@@ -3,7 +3,6 @@
   flex-direction: column;
   gap: 0.5rem;
   width: 100%;
-  max-width: 34rem;
   margin-top: 1.25rem;
 }
 
@@ -19,7 +18,7 @@
 
 .practice-summary-item {
   display: grid;
-  grid-template-columns: minmax(6rem, 1.1fr) minmax(8.5rem, 1.4fr) minmax(5rem, 0.9fr);
+  grid-template-columns: minmax(6rem, 1.1fr) minmax(8.5rem, 1.4fr) max-content;
   align-items: baseline;
   column-gap: 0.75rem;
   padding: 0.4rem 0;
@@ -45,6 +44,8 @@
 
 .practice-summary-return {
   text-align: right;
+  /* "Comes back next round" never wraps, on any width. */
+  white-space: nowrap;
 }
 
 .practice-summary-note {
