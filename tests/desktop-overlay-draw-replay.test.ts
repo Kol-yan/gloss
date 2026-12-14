@@ -151,6 +151,10 @@ mod overlay {
 
     /// Native STUB: the denied gate hides the window instead of drawing and
     /// reports it back, like the production privacy gate.
+    pub fn show_with_context(frame: Rect, highlights: &[Highlight], lines: &[Line], _context: ()) -> bool {
+        show_with_highlights(frame, highlights, lines)
+    }
+
     pub fn show_with_highlights(_frame: Rect, _highlights: &[Highlight], _lines: &[Line]) -> bool {
         if !ALLOWED.load(Ordering::SeqCst) {
             VISIBLE.store(false, Ordering::SeqCst);
@@ -162,6 +166,7 @@ mod overlay {
 }
 
 struct Reader {
+    hide_context: (),
     field: Option<TextField>,
     overlay_shown: bool,
     overlay_revision: u64,
@@ -178,6 +183,7 @@ impl Reader {
         lines.focused();
         lines.counted(true);
         Self {
+            hide_context: (),
             field: Some(TextField { token: 7 }),
             overlay_shown: false,
             overlay_revision: 0,

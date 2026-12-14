@@ -61,6 +61,29 @@ impl Notice {
     }
 }
 
+/// A retained AX notification subject. It answers identity comparisons only.
+pub(crate) enum NoticeElement {
+    Native(NoticeHandle),
+    #[cfg(test)]
+    TestField(u64),
+}
+
+pub(crate) struct NoticeHandle(CFRetained<AXUIElement>);
+
+// SAFETY: the callback hands off an owned CF reference and the reader uses
+// it only with CFEqual. No AX attribute is requested through this handle.
+unsafe impl Send for NoticeHandle {}
+
+impl NoticeElement {
+    pub(crate) fn matches_field(&self, token: u64) -> Option<bool> {
+        match self {
+            Self::Native(handle) => super::macos::matches_registered_element(token, &handle.0),
+            #[cfg(test)]
+            Self::TestField(event_token) => Some(*event_token == token),
+        }
+    }
+}
+
 /// One installed observer for one application process.
 pub struct Observation {
     observer: CFRetained<AXObserver>,
@@ -73,7 +96,7 @@ unsafe impl Send for Observation {}
 
 /// Starts observing `pid` on the main run loop. `handler` runs on the main
 /// thread and should only hand the notice on.
-pub fn observe(pid: i32, handler: impl Fn(Notice) + Send + 'static) -> Option<Observation> {
+pub(crate) fn observe(pid: i32, handler: impl Fn(Notice, NoticeElement) + Send + 'static) -> Option<Observation> {
     let context = Box::into_raw(Box::new(Context { handler: Box::new(handler) })) as *mut std::ffi::c_void;
     let mut out: *mut AXObserver = std::ptr::null_mut();
     // SAFETY: `out` is a valid pointer for the created observer; the callback
@@ -126,12 +149,12 @@ impl Drop for Observation {
 }
 
 struct Context {
-    handler: Box<dyn Fn(Notice) + Send>,
+    handler: Box<dyn Fn(Notice, NoticeElement) + Send>,
 }
 
 extern "C-unwind" fn callback(
     _observer: NonNull<AXObserver>,
-    _element: NonNull<AXUIElement>,
+    element: NonNull<AXUIElement>,
     notification: NonNull<CFString>,
     refcon: *mut std::ffi::c_void,
 ) {
@@ -145,7 +168,10 @@ extern "C-unwind" fn callback(
     let Some(notice) = Notice::from_notification_name(name.as_str()) else {
         return;
     };
-    (context.handler)(notice);
+    // SAFETY: AX lends the subject for this callback. Retain it before
+    // handing it to the reader so the queued comparison stays valid.
+    let element = unsafe { CFRetained::retain(element) };
+    (context.handler)(notice, NoticeElement::Native(NoticeHandle(element)));
 }
 
 #[cfg(test)]

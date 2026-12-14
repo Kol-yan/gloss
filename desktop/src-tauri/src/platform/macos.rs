@@ -19,27 +19,23 @@ use objc2_application_services::{
     AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement, AXValue, AXValueType,
     kAXTrustedCheckOptionPrompt,
 };
-use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRange, CFRetained, CFString, CFType};
 use objc2_core_foundation::{CGPoint, CGSize};
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation};
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSURL};
 
 use super::{
-    privacy_gate::{self, Denial, Gate, ProcessIdentity},
+    privacy_gate::{self, is_secure_field, Denial, Gate, ProcessIdentity},
     AppPresentation, ClipItem, ClipSnapshot, Clipboard, DictationAccess, EditKey, FocusedApp, MicrophoneAccess, Permission, Platform,
     PlatformError, PrivacyPane, TextField,
 };
-use super::privacy_gate::is_secure_field;
-use super::writing_guard::{
-    self, REASON_PASSWORD_SUBROLE, REASON_SECURE_ROLE, ReasonLog, ScanMemo, ScanOutcome, SurfaceMeta,
-};
+use super::writing_guard::{self, ReasonLog, SurfaceMeta};
 
-#[link(name = "CoreGraphics", kind = "framework")]
+#[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
-    /// The current login session dictionary, a +1 Core Foundation object or
-    /// null. Declared directly from the installed CoreGraphics so this file
-    /// needs no new dependency.
-    fn CGSessionCopyCurrentDictionary() -> *mut CFType;
+    /// macOS secure keyboard input (Carbon). Password fields in browsers and
+    /// Terminal turn it on; the Carbon `Boolean` return is one byte.
+    fn IsSecureEventInputEnabled() -> u8;
 }
 
 #[link(name = "AVFoundation", kind = "framework")]
@@ -69,31 +65,12 @@ fn microphone_from_status(status: isize) -> MicrophoneAccess {
     }
 }
 
-/// One boolean of the session dictionary, whether stored as a boolean or a
-/// number. `None` means the key is missing or mistyped, which fails closed.
-fn bool_attribute(dictionary: &CFDictionary<CFString, CFType>, name: &'static str) -> Option<bool> {
-    let key = CFString::from_static_str(name);
-    let value = dictionary.get(&key)?;
-    if let Ok(flag) = value.clone().downcast::<CFBoolean>() {
-        return Some(flag.as_bool());
-    }
-    value.downcast::<CFNumber>().ok()?.as_i64().map(|number| number != 0)
-}
-
-/// The login session as CoreGraphics reports it. `None` when the dictionary
-/// is missing or incomplete; the gate fails closed on `None`. This reads
-/// only system session metadata, never accessibility state.
-fn session_state() -> Option<privacy_gate::SessionState> {
-    // SAFETY: CoreGraphics returns a +1 session dictionary or null.
-    let pointer = NonNull::new(unsafe { CGSessionCopyCurrentDictionary() })?;
-    let dictionary: CFRetained<CFDictionary<CFString, CFType>> =
-        // SAFETY: the pointer is the +1 dictionary CoreGraphics handed over.
-        unsafe { CFRetained::cast_unchecked(CFRetained::from_raw(pointer)) };
-    let locked = bool_attribute(&dictionary, privacy_gate::SESSION_LOCKED_KEY).unwrap_or(false);
-    let on_console = bool_attribute(&dictionary, privacy_gate::SESSION_ON_CONSOLE_KEY)?;
-    // The SDK spelling carries one S; the double-S key is absent at runtime.
-    let login_done = bool_attribute(&dictionary, privacy_gate::SESSION_LOGIN_DONE_KEY)?;
-    Some(privacy_gate::SessionState { locked, on_console, login_done })
+/// Whether macOS secure keyboard input is on system-wide. Password fields in
+/// native apps, browsers and Terminal turn it on, so this one global rule
+/// covers them before any Accessibility call.
+fn secure_input_enabled() -> bool {
+    // SAFETY: a Carbon query without arguments; it only reads the flag.
+    unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
 /// The frontmost app when it is another process. gloss never reads its own
@@ -139,38 +116,62 @@ fn field_pid_for(token: u64) -> Option<i32> {
         .and_then(|registered| registered.pid)
 }
 
-/// The frontmost process as AppKit sees it, without Accessibility. `None`
-/// when no app can be confirmed, which also fails closed.
-fn frontmost_process_identity() -> Option<ProcessIdentity> {
-    let running = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+/// The frontmost process as AppKit sees it, without Accessibility.
+fn process_identity(running: &NSRunningApplication) -> ProcessIdentity {
     let process_name = running
         .executableURL()
         .and_then(|url| url.lastPathComponent())
         .map(|name| name.to_string())
         .or_else(|| running.localizedName().map(|name| name.to_string()))
         .unwrap_or_default();
-    Some(ProcessIdentity {
+    ProcessIdentity {
         process_name,
         bundle_id: running.bundleIdentifier().map(|id| id.to_string()),
-    })
-}
-
-/// Why the current surface must not be observed or read, checked before any
-/// Accessibility call: the login session and the frontmost process identity
-/// only, never the focused content.
-fn privacy_denial() -> Option<Denial> {
-    match privacy_gate::decide(session_state(), frontmost_process_identity().as_ref(), false) {
-        Gate::Allowed => None,
-        Gate::Denied(reason) => Some(reason),
     }
 }
 
-/// Total AX nodes the secure-focus classifier may visit, across all depths:
-/// role and subrole reads stay cheap on every keystroke pause.
-const SECURE_SCAN_NODE_BUDGET: usize = 64;
-/// How deep the classifier looks below the focused element for a nested
-/// password field.
-const SECURE_SCAN_MAX_DEPTH: usize = 2;
+/// Whether one element's own role or subrole is the secure text field.
+/// Metadata only: role and subrole, never a value, never its children.
+unsafe fn element_is_secure(element: &AXUIElement) -> bool {
+    // SAFETY: role and subrole are metadata attributes.
+    let (role, subrole) = unsafe { child_role(element) };
+    is_secure_field(&role, subrole.as_deref())
+}
+
+/// Whether the focused UI element's own role or subrole is the secure text
+/// field. Focus metadata uses the focused element only; the focused-window
+/// fallback belongs to finding a readable target, not to classifying focus.
+/// No children and no value are requested.
+unsafe fn focused_element_is_secure(pid: i32) -> bool {
+    if !is_foreign_pid(pid) {
+        return false;
+    }
+    // SAFETY: a metadata attribute on the frontmost application proxy.
+    unsafe {
+        let application = AXUIElement::new_application(pid);
+        let _ = application.set_messaging_timeout(0.4);
+        let Some(focused) = copy_attribute(&application, "AXFocusedUIElement")
+            .and_then(|value| value.downcast::<AXUIElement>().ok())
+        else {
+            return false;
+        };
+        element_is_secure(&focused)
+    }
+}
+
+/// The one privacy verdict shared by every read, probe, draw and dictation
+/// delivery. The global rules run before Accessibility: a system security
+/// process and macOS secure input deny without touching focus. Only when
+/// those are clear is the focused element's own role and subrole read.
+fn privacy_gate_now() -> Gate {
+    let frontmost = NSWorkspace::sharedWorkspace().frontmostApplication();
+    let identity = frontmost.as_deref().map(process_identity);
+    privacy_gate::decide(identity.as_ref(), secure_input_enabled(), || {
+        // SAFETY: the PID belongs to the same AppKit snapshot whose identity
+        // the global rules inspected; only role and subrole are requested.
+        frontmost.as_deref().is_some_and(|app| unsafe { focused_element_is_secure(app.processIdentifier()) })
+    })
+}
 
 /// Roles that are ordinary typing places on their own: a focused root
 /// carrying one is classified from its role and subrole alone, with no child
@@ -250,100 +251,17 @@ fn node_is_secure(meta: &NodeMeta) -> bool {
     is_secure_field(&meta.role, meta.subrole.as_deref())
 }
 
-/// How a secure node identified itself, for the log: the password subrole or
-/// a secure role. Role and subrole only, never text.
-fn secure_reason(meta: &NodeMeta) -> &'static str {
-    if meta.subrole.as_deref() == Some("AXSecureTextField") { REASON_PASSWORD_SUBROLE } else { REASON_SECURE_ROLE }
-}
-
 /// Whether one node is a typing place on its own: secure nodes and explicit
 /// controls never are; an ordinary text role, or any role with a positive
 /// editable or value-settable signal, is. Rich editors with unusual roles
 /// (`AXUnknown`, `AXScrollArea`, `AXCell`, `AXLayoutArea`, ...) therefore
 /// terminate the walk and are read themselves, while the control list still
 /// keeps sliders, steppers and checkboxes out. Only a terminal *root* is
-/// read without descending; deeper nodes are still scanned for nested
-/// secure fields within the walk bounds.
+/// read without descending.
 fn node_is_terminal(meta: &NodeMeta) -> bool {
     !node_is_secure(meta)
         && !is_control_role(&meta.role)
         && (is_plain_text_role(&meta.role) || meta.editable || meta.value_settable)
-}
-
-/// The shared metadata-only classifier: one generic breadth-first walk over
-/// node metadata. `metadata` reads one node's metadata (never text);
-/// `children` lists a node's children, or `Err` when they cannot be fully
-/// verified. The root's metadata is read first: a secure root denies and a
-/// terminal root allows before any child is ever requested (editable nodes
-/// terminate the walk at the root only, so rich roots stay child-free).
-/// Deeper secure nodes deny immediately; deeper editable nodes are still
-/// scanned for nested secure fields within the total-node and depth
-/// bounds, and any truncated walk denies. `true` means the focus is secure
-/// (deny reading), `false` means it may be read.
-///
-/// Both the native adapter (live AX reads) and the fixture adapter (recorded
-/// synthetic trees) use this one function, so tests exercise the shipped
-/// algorithm instead of a disconnected model.
-fn classify_metadata<T>(
-    root: T,
-    metadata: &mut impl FnMut(&T) -> NodeMeta,
-    children: &mut impl FnMut(&T, usize) -> Result<Vec<T>, ()>,
-) -> bool {
-    classify_metadata_verdict(root, metadata, children) != FocusVerdict::Clear
-}
-
-/// What the metadata walk found. `Unverified` means the walk hit its node,
-/// depth or child cap before it could rule a password field out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FocusVerdict {
-    Clear,
-    /// A positively identified password field; the label says how.
-    Secure(&'static str),
-    Unverified,
-}
-
-fn classify_metadata_verdict<T>(
-    root: T,
-    metadata: &mut impl FnMut(&T) -> NodeMeta,
-    children: &mut impl FnMut(&T, usize) -> Result<Vec<T>, ()>,
-) -> FocusVerdict {
-    // Secure always wins, even when the node also claims editable/settable.
-    let root_meta = metadata(&root);
-    if node_is_secure(&root_meta) {
-        return FocusVerdict::Secure(secure_reason(&root_meta));
-    }
-    // An editable root is terminal: read it, never look below it, and never
-    // apply the wrapper traversal limits to its subtree.
-    if node_is_terminal(&root_meta) {
-        return FocusVerdict::Clear;
-    }
-    let Ok(mut level) = children(&root, SECURE_SCAN_NODE_BUDGET) else { return FocusVerdict::Unverified };
-    let mut budget = SECURE_SCAN_NODE_BUDGET;
-    for _ in 0..SECURE_SCAN_MAX_DEPTH {
-        if level.is_empty() {
-            return FocusVerdict::Clear;
-        }
-        let mut next = Vec::new();
-        for node in level {
-            if budget == 0 {
-                return FocusVerdict::Unverified;
-            }
-            budget -= 1;
-            let meta = metadata(&node);
-            if node_is_secure(&meta) {
-                return FocusVerdict::Secure(secure_reason(&meta));
-            }
-            // An encountered editable node does NOT terminate its branch:
-            // a password field nested inside an editable descendant must
-            // still deny. Descent stays bounded by budget and depth.
-            let Ok(kids) = children(&node, budget.saturating_sub(next.len())) else { return FocusVerdict::Unverified };
-            next.extend(kids);
-        }
-        level = next;
-    }
-    // Depth exhausted with nodes still unverified: reads fail closed; dictation
-    // delivery treats this as "not positively secure".
-    if level.is_empty() { FocusVerdict::Clear } else { FocusVerdict::Unverified }
 }
 
 /// The live metadata of one element: role and subrole first, then
@@ -375,8 +293,7 @@ fn root_is_self(meta: &NodeMeta) -> bool {
 /// Selects the focus root for every reader in this module: the focused
 /// element when present, otherwise the focused window. Generic over the
 /// handle so the native AX adapter and the synthetic fixture tests share
-/// exactly one order. A focused window is a normal wrapper and is
-/// classified or searched exactly like a focused element.
+/// exactly one order. The window is a fallback for locating readable text.
 fn select_focus<T>(
     focused_element: impl FnOnce() -> Option<T>,
     focused_window: impl FnOnce() -> Option<T>,
@@ -404,169 +321,29 @@ unsafe fn ax_focus_root(application: &AXUIElement) -> Option<CFRetained<AXUIElem
     }
 }
 
-/// The classifier body for one already-selected focus root: the same shared
-/// metadata walk the fixture adapter runs. Reads no value at any depth.
-unsafe fn classify_element(focused: CFRetained<AXUIElement>) -> FocusVerdict {
-    // SAFETY: every call uses retained elements; statuses are checked.
-    let mut metadata = |element: &CFRetained<AXUIElement>| unsafe { live_meta(element) };
-    let mut children = |element: &CFRetained<AXUIElement>, cap: usize| unsafe { child_elements(element, cap) };
-    classify_metadata_verdict(focused, &mut metadata, &mut children)
-}
-
-/// The classifier body for a surface whose session and frontmost process
-/// have already passed `privacy_denial`. One access verdict must run that
-/// pre-check exactly once; the caller owns it. Never calls the full guard,
-/// which would call back into this classifier.
-///
-/// The frontmost focus is selected by [`ax_focus_root`] (focused element
-/// else focused window) and classified from metadata only: role, subrole,
-/// editability and value-settability, then a bounded walk over the same
-/// metadata of its descendants. Reads no `AXValue`, no `AXStringValue`, no
-/// selected text, at any depth. A subtree too large to verify within the
-/// node budget fails closed.
-unsafe fn secure_focus_metadata_after_precheck() -> bool {
-    // SAFETY: the verdict body reads metadata only.
-    unsafe { focus_denial_after_precheck().is_some() }
-}
-
-/// The element that last scanned clear, so a click or caret move inside the
-/// same field never turns an unfinished rescan into a denial.
-static SCAN_MEMO: std::sync::Mutex<ScanMemo<u64>> = std::sync::Mutex::new(ScanMemo::new());
-/// Keeps the remembered element registered while the memo points at it.
-static SCAN_MEMO_LEASE: std::sync::Mutex<Option<std::sync::Arc<FieldLease>>> = std::sync::Mutex::new(None);
-
-/// The denial reason of one already-selected focus root, or `None` when it
-/// may be read. A positive password verdict always denies; an unfinished
-/// scan denies only an element that has not scanned clear before. Metadata
-/// only; the root is identified by element equality, never by content.
-unsafe fn focus_root_denial(root: &CFRetained<AXUIElement>, pid: Option<i32>) -> Option<&'static str> {
-    // SAFETY: the classifier reads role, subrole and children only.
-    let outcome = match unsafe { classify_element(root.clone()) } {
-        FocusVerdict::Clear => ScanOutcome::Clear,
-        FocusVerdict::Secure(reason) => ScanOutcome::Secure(reason),
-        FocusVerdict::Unverified => ScanOutcome::Unfinished,
-    };
-    let lease = (!matches!(outcome, ScanOutcome::Secure(_))).then(|| register(root.clone(), pid));
-    let token = lease.as_ref().map_or(0, |lease| lease.token);
-    let verdict = {
-        let mut memo = SCAN_MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        memo.decide(token, outcome, |known, now| known == now)
-    };
-    let mut held = SCAN_MEMO_LEASE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    *held = if verdict.is_ok() { lease } else { None };
-    verdict.err()
-}
-
-/// The denial reason of the frontmost app's focus, after the caller ran the
-/// session and process pre-check. No frontmost app or no focus root is clear,
-/// as before.
-unsafe fn focus_denial_after_precheck() -> Option<&'static str> {
-    // SAFETY: only role, subrole, editability, the settable probe and
-    // children are requested, never a value.
-    unsafe {
-        let focused = foreign_frontmost_application().and_then(|frontmost| {
-            let pid = frontmost.processIdentifier();
-            let application = AXUIElement::new_application(pid);
-            let _ = application.set_messaging_timeout(0.4);
-            ax_focus_root(&application).map(|root| (root, pid))
-        });
-        let Some((focused, pid)) = focused else {
-            SCAN_MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).forget();
-            *SCAN_MEMO_LEASE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-            return None;
-        };
-        focus_root_denial(&focused, Some(pid))
-    }
-}
-
-/// The three-way form of the classifier body, for the dictation delivery
-/// decision. No frontmost app or no focus root is `Clear`, as before.
-unsafe fn secure_focus_verdict_after_precheck() -> FocusVerdict {
-    // SAFETY: every AX call below uses valid elements and attribute names and
-    // checks its status; only role, subrole, editability, the settable probe
-    // and children are requested, never a value.
-    unsafe {
-        let Some(frontmost) = foreign_frontmost_application() else { return FocusVerdict::Clear };
-        let application = AXUIElement::new_application(frontmost.processIdentifier());
-        let _ = application.set_messaging_timeout(0.4);
-        let Some(focused) = ax_focus_root(&application) else { return FocusVerdict::Clear };
-        // The native adapter reads live AX metadata through the shared
-        // classifier: the focused window fallback gets the full check too.
-        classify_element(focused)
-    }
-}
-
-/// The standalone classifier: the pre-AX session and process check followed
-/// by the metadata body. Used where no caller has checked the surface yet.
-/// A lock screen or a system security prompt counts as secure without
-/// touching Accessibility.
-unsafe fn secure_focus_metadata() -> bool {
-    if privacy_denial().is_some() {
-        return true;
-    }
-    // SAFETY: the body reads role, subrole and children only.
-    unsafe { secure_focus_metadata_after_precheck() }
-}
-
-/// The child elements of `element`, up to `cap`. Reads only `AXChildren`.
-unsafe fn child_elements(element: &AXUIElement, cap: usize) -> Result<Vec<CFRetained<AXUIElement>>, ()> {
-    // SAFETY: an element without children answers with an error, ignored.
-    unsafe {
-        let Some(children) = copy_attribute(element, "AXChildren").and_then(|value| value.downcast::<CFArray>().ok())
-        else {
-            return Ok(Vec::new());
-        };
-        // Truncation would leave an unclassified child, possibly secure.
-        if children.count() > cap as isize {
-            return Err(());
-        }
-        let mut out = Vec::new();
-        // SAFETY: the index stays inside the array the value came from.
-        for index in 0..children.count().min(cap as isize) {
-            let raw = unsafe { children.value_at_index(index) };
-            let Some(pointer) = NonNull::new(raw.cast_mut()) else { continue };
-            if let Ok(child) = CFRetained::retain(pointer.cast::<CFType>()).downcast::<AXUIElement>() {
-                out.push(child);
-            }
-        }
-        Ok(out)
-    }
-}
-
-/// The full guard for every read, probe, draw and show path: the session and
-/// process pre-check plus the metadata-only secure-focus classification.
-/// Visible to the overlay guard in this module.
+/// The full guard for every read, probe, draw and show path. One shared
+/// privacy verdict decides for checks, dictation and drawing alike.
 pub(super) fn text_access_allowed_now() -> bool {
-    // One verdict, one session and process check: the metadata body below
-    // must not repeat it (its standalone wrapper does that where needed).
-    if privacy_denial().is_some() {
-        return false;
-    }
-    // SAFETY: the classifier reads role, subrole and children only.
-    !unsafe { secure_focus_metadata_after_precheck() }
+    privacy_gate_now() == Gate::Allowed
 }
 
 fn denial_label(denial: Denial) -> &'static str {
     match denial {
-        Denial::LockedSession => "locked session",
         Denial::SecurityProcess => "system security prompt",
+        Denial::SecureInput => "secure input",
         Denial::SecureFocus => "secure focus",
-        Denial::UnverifiedSurface => "no confirmed frontmost app",
     }
 }
 
-/// The dictation delivery verdict. A privacy denial and a positively
-/// identified password field block; a scan that ran out of budget on a large
-/// rich editor does not, so the paste goes to the captured app.
+/// The dictation delivery verdict from the same privacy gate: a system
+/// security process or secure input blocks delivery as a denial, and a
+/// focused secure text field is reported as such. A readable target is
+/// decided separately by the caller.
 pub(super) fn dictation_access_now() -> DictationAccess {
-    if let Some(denial) = privacy_denial() {
-        return DictationAccess::Denied(denial_label(denial));
-    }
-    // SAFETY: the classifier reads role, subrole and children only.
-    match unsafe { secure_focus_verdict_after_precheck() } {
-        FocusVerdict::Clear => DictationAccess::Allowed,
-        FocusVerdict::Secure(_) => DictationAccess::SecureField,
-        FocusVerdict::Unverified => DictationAccess::AllowedScanUnfinished,
+    match privacy_gate_now() {
+        Gate::Allowed => DictationAccess::Allowed,
+        Gate::Denied(Denial::SecureFocus) => DictationAccess::SecureField,
+        Gate::Denied(reason) => DictationAccess::Denied(denial_label(reason)),
     }
 }
 
@@ -620,7 +397,7 @@ unsafe fn extension_owns_focus() -> bool {
         let Some(frontmost) = foreign_frontmost_application() else { return false };
         let application = AXUIElement::new_application(frontmost.processIdentifier());
         let _ = application.set_messaging_timeout(0.4);
-        // The same root selection as `read_focus` and the classifier.
+        // The same root selection as `read_focus` and the writing fallback.
         let Some(focused) = ax_focus_root(&application) else { return false };
         extension_owns_focus_element(&focused)
     }
@@ -690,20 +467,16 @@ unsafe fn writing_fallback(element: CFRetained<AXUIElement>) -> Option<CFRetaine
 }
 
 /// The writing guard for an already-retained target, combining the current
-/// surface check (privacy denial and secure focus) with the retained
-/// element's own ownership marker. A stale target is denied when the target
-/// itself is marked, even if whatever currently has focus would allow.
+/// privacy verdict with the retained element's own ownership marker. A stale
+/// target is denied when the target itself is marked, even if whatever
+/// currently has focus would allow.
 pub(super) fn writing_target_allowed_now(field: &TextField) -> bool {
     // A stale retained source stays denied when its own browser is owned,
     // even if whatever currently has focus would allow.
     if extension_owns_pid(field_pid_for(field.token)) {
         return false;
     }
-    if privacy_denial().is_some() {
-        return false;
-    }
-    // SAFETY: the classifier reads the current focus metadata only.
-    if unsafe { secure_focus_metadata_after_precheck() } {
+    if !text_access_allowed_now() {
         return false;
     }
     let Some(element) = element_for(field.token) else { return false };
@@ -711,11 +484,10 @@ pub(super) fn writing_target_allowed_now(field: &TextField) -> bool {
     !unsafe { ownership_ancestry_owned(&element) }
 }
 
-/// The full writing guard: privacy precheck first, then the metadata-only
-/// secure-focus classifier, then the extension ownership marker. The order
-/// matters: a lock screen or password prompt never reaches the DOM walk, and
-/// a secure field always wins over a marker. No value, selection or text is
-/// requested at any step.
+/// The full writing guard: the shared privacy verdict first, then the
+/// extension ownership marker. The order matters: a private surface never
+/// reaches the DOM walk, and an owned browser is never drawn or checked. No
+/// value, selection or text is requested at any step.
 pub(super) fn writing_access_allowed_now() -> bool {
     // The pid guard runs before any Accessibility: while the extension owns
     // the frontmost browser, the Mac app stays out of that browser. Site
@@ -726,16 +498,12 @@ pub(super) fn writing_access_allowed_now() -> bool {
     }
     let reason = std::cell::Cell::new(None::<&'static str>);
     let allowed = writing_guard::writing_allowed(
-        || {
-            let denial = privacy_denial();
-            reason.set(denial.map(denial_label));
-            denial.is_some()
-        },
-        || {
-            // SAFETY: the classifier reads role, subrole and children only.
-            let denial = unsafe { focus_denial_after_precheck() };
-            reason.set(denial);
-            denial.is_some()
+        || match privacy_gate_now() {
+            Gate::Allowed => false,
+            Gate::Denied(denial) => {
+                reason.set(Some(denial_label(denial)));
+                true
+            }
         },
         || {
             // SAFETY: the ownership walk reads role, class tokens and parents.
@@ -751,8 +519,8 @@ pub(super) fn writing_access_allowed_now() -> bool {
 static DENIAL_LOG: std::sync::Mutex<ReasonLog> = std::sync::Mutex::new(ReasonLog::new());
 
 /// Logs the exact reason of a privacy denial once per change: a static code
-/// (password subrole, secure role, unfinished scan, system prompt, locked
-/// session, extension ownership), never field text.
+/// (secure focus, secure input, system prompt, extension ownership), never
+/// field text.
 fn note_denial(reason: Option<&'static str>) {
     let fresh = DENIAL_LOG.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).changed(reason);
     if let Some(reason) = fresh {
@@ -883,8 +651,8 @@ impl Platform for MacPlatform {
         if browser_blocks_writing(&frontmost).is_some() {
             return None;
         }
-        // The lock screen, the system password prompts and any secure focus
-        // are never read.
+        // A system security process, system secure input and any secure
+        // focus are never read.
         if !text_access_allowed_now() {
             return None;
         }
@@ -909,6 +677,9 @@ impl Platform for MacPlatform {
                 .find_map(|name| copy_attribute(&application, name))
                 .or_else(|| copy_attribute(&system, "AXFocusedUIElement"))?;
             let element = focused.downcast::<AXUIElement>().ok()?;
+            if element_is_secure(&element) {
+                return None;
+            }
             let selected = copy_attribute(&element, "AXSelectedText")?.downcast::<CFString>().ok()?;
             let text = selected.to_string();
             log::info!("[gloss] selection read through accessibility ({} chars)", text.chars().count());
@@ -940,9 +711,9 @@ impl Platform for MacPlatform {
     }
 
     fn focused_field_is_secure(&self) -> bool {
-        // A lock screen, a system security prompt or any secure focus counts
-        // as secure, so pastes never land there. Classified from metadata
-        // only, without reading any value.
+        // A system security process, system secure input or a secure focus
+        // counts as secure, so pastes never land there. Classified from
+        // metadata only, without reading any value.
         !text_access_allowed_now()
     }
 
@@ -1032,8 +803,8 @@ impl Platform for MacPlatform {
     }
 
     fn send_edit_key(&self, key: EditKey) -> Result<(), PlatformError> {
-        // The final keystroke never bypasses the gate: focus or the session
-        // may have switched to a security surface after the earlier checks.
+        // The final keystroke never bypasses the gate: focus may have
+        // switched to a security surface after the earlier checks.
         // Writing-only path (dictation pastes through `send_dictation_paste`
         // with its own gate): an extension-owned browser denies first, from
         // the local registry without Accessibility.
@@ -1047,8 +818,8 @@ impl Platform for MacPlatform {
     }
 
     fn send_dictation_paste(&self) -> Result<(), PlatformError> {
-        // Dictation's own gate: a privacy denial or a positive password field
-        // still blocks, an unfinished scan of a large editor does not.
+        // Dictation's own gate: the same privacy decision, reported with a
+        // secure field and a denial separately.
         if dictation_access_now().blocks_delivery() {
             return Err(PlatformError::Keystroke);
         }
@@ -1118,8 +889,8 @@ struct Registry {
 struct RegisteredElement {
     raw: *mut AXUIElement,
     lease: std::sync::Weak<FieldLease>,
-    /// The source app pid the field was read from, when known. A classifier
-    /// memo lease that never read a field carries `None`.
+    /// The source app pid the field was read from, when known. A metadata
+    /// lease that never read a field carries `None`.
     pid: Option<i32>,
 }
 
@@ -1160,10 +931,10 @@ unsafe fn child_role(child: &AXUIElement) -> (String, Option<String>) {
 /// Narrows an element to one that carries text, used when the selection does
 /// not expose `AXSelectedText` itself.
 ///
-/// The first pass over the children reads only roles and subroles: a secure
-/// field anywhere in the subtree is returned before any sibling's value is
-/// ever requested. Only when no secure child exists does the second pass
-/// look for the child that holds text.
+/// A secure child never denies the surface and its own value is never
+/// requested: `read_value_if_safe` checks the role and subrole first, then
+/// the ordinary sibling that holds text is chosen. An ordinary editor with a
+/// password field next to it therefore keeps working.
 unsafe fn text_subtree(element: CFRetained<AXUIElement>) -> CFRetained<AXUIElement> {
     if !text_access_allowed_now() {
         return element;
@@ -1176,17 +947,10 @@ unsafe fn text_subtree(element: CFRetained<AXUIElement>) -> CFRetained<AXUIEleme
         };
         let child_at = |index: isize| -> Option<CFRetained<AXUIElement>> {
             // SAFETY: the index stays inside the array the value came from.
-            let raw = unsafe { children.value_at_index(index) };
+            let raw = children.value_at_index(index);
             let pointer = NonNull::new(raw.cast_mut())?;
             CFRetained::retain(pointer.cast::<CFType>()).downcast::<AXUIElement>().ok()
         };
-        for index in 0..children.count() {
-            let Some(child) = child_at(index) else { continue };
-            let (role, subrole) = child_role(&child);
-            if is_secure_field(&role, subrole.as_deref()) {
-                return child;
-            }
-        }
         for index in 0..children.count() {
             let Some(child) = child_at(index) else { continue };
             let (role, subrole) = child_role(&child);
@@ -1213,7 +977,7 @@ fn register(element: CFRetained<AXUIElement>, pid: Option<i32>) -> std::sync::Ar
             && let Some(lease) = registered.lease.upgrade()
         {
             // The exact pid comes from the reader that just saw the source;
-            // a later read refreshes it, a memo-only lease never overwrites
+            // a later read refreshes it, a metadata-only lease never overwrites
             // a known source.
             if pid.is_some() {
                 registered.pid = pid;
@@ -1234,6 +998,13 @@ fn register(element: CFRetained<AXUIElement>, pid: Option<i32>) -> std::sync::Ar
     lease
 }
 
+pub(super) fn matches_registered_element(token: u64, notified: &AXUIElement) -> Option<bool> {
+    let retained = element_for(token)?;
+    // AXUIElement equality dispatches through CFEqual, including for
+    // separately returned proxies to the same element.
+    Some(&*retained == notified)
+}
+
 fn element_for(token: u64) -> Option<CFRetained<AXUIElement>> {
     let registry = ELEMENTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let raw = registry.elements.get(&token)?.raw;
@@ -1250,14 +1021,6 @@ fn release(token: u64) {
         // SAFETY: the registry owned this +1 until the last field lease ended.
         drop(unsafe { CFRetained::from_raw(pointer) });
     }
-}
-
-/// Whether the frontmost app's focus is a password field. Classified from
-/// metadata only, without reading any value: never calls `text_subtree`, so
-/// no sibling text is requested to reach the verdict.
-unsafe fn focused_element_is_secure() -> bool {
-    // SAFETY: the classifier reads role, subrole and children only.
-    unsafe { secure_focus_metadata() }
 }
 
 /// The text field at the frontmost app's focus, when it holds text.
@@ -1314,7 +1077,7 @@ unsafe fn read_focused_field_from(pid: i32) -> Option<TextField> {
 
 unsafe fn read_field(element: CFRetained<AXUIElement>, pid: Option<i32>) -> Option<TextField> {
     // A retained field of a previous app must not be read once a security
-    // surface is frontmost, the session is locked or the focus is secure.
+    // surface is frontmost, system secure input is on or the focus is secure.
     if !text_access_allowed_now() {
         return None;
     }
@@ -1524,9 +1287,9 @@ pub(crate) mod text_geometry {
     use std::ptr::NonNull;
 
     use super::{
-        NodeMeta, ax_focus_root, ax_range, ax_range_value, copy_attribute, focus_root_denial, dom_class_list,
-        element_for, extension_owns_focus_element, is_control_role, is_plain_text_role, is_true, live_meta,
-        foreign_frontmost_application, is_foreign_pid, node_is_secure, node_is_terminal, privacy_denial,
+        NodeMeta, ax_focus_root, ax_range, ax_range_value, copy_attribute, dom_class_list, element_for,
+        element_is_secure, extension_owns_focus_element, is_control_role, is_plain_text_role, is_true, live_meta,
+        foreign_frontmost_application, is_foreign_pid, node_is_secure, node_is_terminal,
         read_if_text, register, root_is_self,
         text_access_allowed_now, writing_fallback, writing_target_allowed_now,
     };
@@ -1743,10 +1506,10 @@ pub(crate) mod text_geometry {
         )
     }
 
-    /// Reads the focused element of the frontmost app. The lock screen and
-    /// the system password prompts are never read, even for classification.
+    /// Reads the focused element of the frontmost app. A private surface is
+    /// never read, even for classification.
     pub fn read_focus() -> Focus {
-        if privacy_denial().is_some() {
+        if !text_access_allowed_now() {
             return Focus::Nothing;
         }
         // SAFETY: every AX call uses retained elements and checks its status.
@@ -1761,16 +1524,14 @@ pub(crate) mod text_geometry {
             }
             let application = AXUIElement::new_application(pid);
             let _ = application.set_messaging_timeout(MESSAGING_TIMEOUT);
-            // Select once: the same saved root is classified and read. The
-            // full metadata walk runs before any value probe, so a secure
-            // descendant of a focused window fallback denies even when the
-            // current guard would pick a different element later.
+            // Select once: the same saved root is classified and read. Only
+            // the selected element's own role and subrole deny a read; a
+            // secure descendant of an ordinary editor never denies the
+            // surface, and its own value is never requested.
             let selected = ax_focus_root(&application);
             read_selected_focus(
                 selected,
-                // The memo lease takes no pid here; the field read below
-                // records the exact pid `read_focus` already selected.
-                |element| focus_root_denial(element, None).is_some(),
+                |element| element_is_secure(element),
                 |element| extension_owns_focus_element(element),
                 Focus::Nothing,
                 || Focus::Unreadable { frame: None, text_role: false },
@@ -1788,9 +1549,9 @@ pub(crate) mod text_geometry {
         }
         // SAFETY: the caller passes a retained element; attributes are checked.
         unsafe {
-            // One metadata read decides security and terminality with the
-            // same classifier the guard uses. Secure roles never probe
-            // editability; plain roles keep the cheap role-only decision.
+            // One metadata read decides security and terminality. Secure
+            // roles never probe editability; plain roles keep the cheap
+            // role-only decision.
             let meta = live_meta(&element);
             let plain = is_plain_text_role(&meta.role);
             // Password fields are never read and never marked. Numeric and
@@ -1800,7 +1561,7 @@ pub(crate) mod text_geometry {
             // and text.
             let Some(focus) = read_if_text(&meta, || {
                 let frame = frame_of(&element);
-                // The exact terminal decision shared with the classifier:
+                // The exact terminal decision shared with the read gate:
                 // plain roles, or any non-control role with a positive
                 // editable/settable signal.
                 let editable_now = if plain { is_true(&element, "AXEditable") } else { meta.editable };
@@ -2309,8 +2070,7 @@ mod tests {
         let source = include_str!("macos.rs");
         let production = &source[..source.find("#[cfg(test)]\nmod tests {").unwrap()];
         let guards = [
-            ("fn focus_denial_after_precheck()", "foreign_frontmost_application()"),
-            ("fn secure_focus_verdict_after_precheck()", "foreign_frontmost_application()"),
+            ("unsafe fn focused_element_is_secure(", "is_foreign_pid(pid)"),
             ("fn extension_owns_focus()", "foreign_frontmost_application()"),
             ("fn selected_text(", "foreign_frontmost_application()"),
             ("fn read_focused_field_from(", "is_foreign_pid(pid)"),
@@ -2385,81 +2145,48 @@ mod tests {
         let source = include_str!("macos.rs");
         let dictation = fn_source(source, "fn send_dictation_paste");
         assert!(dictation.contains("dictation_access_now"), "dictation paste follows the dictation verdict");
-        assert!(!dictation.contains("text_access_allowed_now"), "an unfinished scan must not block the paste");
+        assert!(!dictation.contains("text_access_allowed_now"), "dictation uses its own secure-input verdict");
         let strict = fn_source(source, "fn send_edit_key");
         assert!(strict.contains("text_access_allowed_now"), "checks and copy keep the strict gate");
     }
 
     #[test]
-    fn privacy_call_graph_has_no_recursion_and_no_value_reads() {
+    fn privacy_call_graph_is_one_bounded_metadata_verdict() {
         let source = include_str!("macos.rs");
-        // The metadata body runs only after the session and process check;
-        // it must never call the full guard or the subtree search, and it
-        // must never name a value attribute. The bounded walk lives in the
-        // shared `classify_metadata`, used by the native and fixture
-        // adapters alike.
-        let metadata = fn_source(source, "unsafe fn secure_focus_verdict_after_precheck");
-        assert!(!metadata.contains("privacy_denial"), "the pre-check belongs to the caller, exactly once");
-        assert!(!metadata.contains("text_access_allowed_now"), "the full guard calls the classifier, not back");
-        assert!(!metadata.contains("text_subtree"), "classification never walks a value-holding subtree");
-        assert!(metadata.contains("classify_element"), "one shared algorithm for native and fixture adapters");
-        let element = fn_source(source, "unsafe fn classify_element");
-        assert!(element.contains("classify_metadata"), "one shared algorithm for native and fixture adapters");
-        let shared = fn_source(source, "fn classify_metadata_verdict<T>(");
-        assert!(shared.contains("SECURE_SCAN_NODE_BUDGET"), "traversal is bounded by a total node budget");
-        assert!(shared.contains("SECURE_SCAN_MAX_DEPTH"), "traversal depth is bounded");
-        assert!(shared.contains("budget == 0"), "an unverifiable subtree fails closed");
-        assert!(shared.contains("node_is_terminal"), "a terminal root is read itself, never descended");
-        assert!(!shared.contains("AXStringValue"), "the shared walk never names a value attribute");
-        assert!(!shared.contains("AXSelectedText"), "the shared walk never names a selection attribute");
-        // Every real metadata reader stays value-free; only the separate
-        // settable probe names AXValue, and it never copies an attribute.
-        for helper in ["unsafe fn child_elements", "unsafe fn child_role", "unsafe fn live_meta"] {
-            let body = fn_source(source, helper);
-            for attribute in ["\"AXValue\"", "\"AXStringValue\"", "\"AXSelectedText\""] {
-                assert!(!body.contains(attribute), "{helper} must not read {attribute}");
-            }
-        }
-        // The focused root is decided from its own metadata through the
-        // saved-element gate: secure roots deny before any read, terminal
-        // roots are read themselves, and only unreadable plain roots fall
-        // back.
-        let focus = fn_source(source, "pub fn read_focus()");
-        assert!(focus.contains("live_meta"), "read_focus reads the root metadata itself");
-        assert!(focus.contains("ax_focus_root"), "read_focus uses the shared focus selection");
-        assert!(focus.contains("read_selected_focus"), "read_focus gates the saved element before reading");
-        let saved = fn_body(source, "pub fn read_selected_focus<T: Clone, R>");
-        assert!(saved.contains("secure"), "the saved element is classified before any read");
-        assert!(saved.contains("owned"), "the saved element ownership is checked before any read");
-        assert!(saved.contains("read_focus_from_checked"), "the shared root-vs-fallback reader follows");
-        let generic = fn_source(source, "pub fn read_focus_from");
-        assert!(generic.contains("node_is_secure"), "secure roots deny before any read");
-        assert!(generic.contains("is_control_role"), "controls deny before the root or child read");
-        assert!(generic.contains("root_is_self"), "the generic decides on the root first");
-        assert!(generic.contains("is_unreadable"), "only unreadable verdicts fall back, never nothing");
-        assert!(generic.contains("is_plain_text_role"), "plain roots keep their own read first");
-        let search = focus.find("writing_fallback").expect("read_focus falls back to the checked search");
-        let wire = focus.find("read_selected_focus").expect("read_focus wires the saved-element gate");
-        assert!(wire < search, "the fallback runs after the saved-element gate");
-        // The settable probe names AXValue for AXUIElementIsAttributeSettable
-        // only: metadata, never a value read.
-        let settable = fn_source(source, "unsafe fn value_is_settable");
-        assert!(settable.contains("is_attribute_settable"), "settable is probed, never read");
-        assert!(!settable.contains("copy_attribute"), "the settable probe reads no value");
-        assert!(!settable.contains("AXStringValue"), "the settable probe reads no string value");
-        // The standalone classifier keeps its own pre-AX check for callers
-        // that have not checked the surface yet.
-        let wrapper = fn_source(source, "unsafe fn secure_focus_metadata()");
-        assert!(wrapper.contains("privacy_denial"), "the standalone classifier fails closed without a session");
-        assert!(wrapper.contains("secure_focus_metadata_after_precheck"));
-        // The full guard consults the pre-AX check and the metadata body.
-        let full = fn_source(source, "pub(super) fn text_access_allowed_now");
-        assert!(full.contains("privacy_denial"));
-        assert!(full.contains("secure_focus_metadata_after_precheck"));
-        // The secure verdict never walks a value-holding subtree.
-        let secure = fn_source(source, "unsafe fn focused_element_is_secure");
-        assert!(!secure.contains("text_subtree"), "secure classification stays metadata-only");
-        assert!(secure.contains("secure_focus_metadata"));
+        // The one privacy verdict: global rules first, then the focused
+        // element's own role and subrole. No recursion, no value attribute.
+        let gate = fn_source(source, "fn privacy_gate_now()");
+        let process = gate.find("map(process_identity)").expect("the process identity is passed to the policy");
+        let secure_input = gate.find("secure_input_enabled").expect("system secure input runs");
+        let secure_focus = gate.find("focused_element_is_secure").expect("secure focus is last");
+        assert!(process < secure_input && secure_input < secure_focus, "global rules precede Accessibility focus");
+        assert_eq!(gate.matches("decide(").count(), 1, "one pure decision call");
+        assert!(!gate.contains("AXValue"), "the gate names no value attribute");
+
+        let secure = fn_source(source, "unsafe fn focused_element_is_secure(");
+        assert!(secure.contains("AXFocusedUIElement"), "focus metadata reads the focused element");
+        assert!(!secure.contains("AXFocusedWindow"), "the window fallback never classifies focus");
+        assert!(secure.contains("element_is_secure"), "classification uses the exact field check");
+        assert!(!secure.contains("AXValue"), "focus metadata never reads a value");
+
+        let element = fn_source(source, "unsafe fn element_is_secure");
+        assert!(!element.contains("AXValue"), "element classification is metadata only");
+        assert!(!element.contains("AXChildren"), "element classification never walks children");
+
+        // The safe value reader itself refuses a secure role/subrole
+        // before its closure can name a value attribute.
+        let safe = fn_source(source, "fn read_value_if_safe");
+        assert!(safe.contains("is_secure_field"), "the safe reader checks the exact secure rule first");
+
+        // A secure descendant never denies an ordinary surface: the subtree
+        // search refuses a secure child's value instead of returning it.
+        let subtree = fn_source(source, "unsafe fn text_subtree");
+        assert!(!subtree.contains("is_secure_field"), "a secure child never short-circuits the search");
+        assert!(subtree.contains("read_value_if_safe"), "secure children are skipped by the safe reader");
+        let reader = fn_source(source, "unsafe fn read_element");
+        assert!(reader.contains("read_if_text"), "an ordinary root reads through the shared gate");
+        let gate = fn_source(source, "fn read_if_text");
+        assert!(gate.contains("node_is_secure"), "the root's own role denies the read");
     }
 
     #[test]
@@ -2471,45 +2198,60 @@ mod tests {
         assert_eq!(select_focus(|| None::<&str>, || Some("window")), Some("window"));
         assert_eq!(select_focus(|| None::<&str>, || None), None);
         let source = include_str!("macos.rs");
-        let guard = fn_source(source, "unsafe fn focus_denial_after_precheck");
-        assert!(guard.contains("ax_focus_root"), "the classifier selects focus through the shared adapter");
         let focus = fn_source(source, "pub fn read_focus()");
-        assert!(focus.contains("ax_focus_root"), "the reader selects focus through the same adapter");
-        // The full classifier runs on the saved root before the reader.
-        // The call name appears before its closure argument, so assert the
-        // selection-before-call order here and the secure/owned/read order
-        // inside the generic.
+        assert!(focus.contains("ax_focus_root"), "the reader selects focus through the shared adapter");
         let selected = focus.find("let selected = ax_focus_root").expect("the reader saves the selected root");
         let gate = focus.find("read_selected_focus").expect("the gate runs before reading");
         assert!(selected < gate, "selection comes before the saved-element gate");
-        assert!(focus.contains("focus_root_denial"), "the saved root is classified");
+        assert!(
+            focus.contains("element_is_secure"),
+            "the saved root is classified by its own role and subrole"
+        );
         let saved = fn_body(source, "pub fn read_selected_focus<T: Clone, R>");
         let secure = saved.find("secure(&selected)").expect("secure check");
         let owned = saved.find("owned(&selected)").expect("ownership check");
         let read = saved.find("read_focus_from_checked").expect("shared reader");
         assert!(secure < owned, "secure wins before the ownership marker");
         assert!(owned < read, "both gates deny before the shared reader");
-        // A window fallback with a secure field at depth two never reaches a
-        // value callback: the full classifier denies before the reader.
-        let tree = fixture_tree("nested_password");
+
+        // A secure root answers nothing before any read.
         let reads = std::cell::Cell::new(0usize);
-        let selected: Option<&FixtureNode> = Some(&tree);
         let verdict = text_geometry::read_selected_focus(
-            selected,
-            |node: &&FixtureNode| classify_fixture(*node).0,
-            |_: &&FixtureNode| false,
+            Some("password"),
+            |_: &&str| true,
+            |_: &&str| false,
             "nothing",
             || "focused-without-field",
-            |node: &&FixtureNode| node.meta.clone(),
-            |_: &FixtureNode| {
+            |_: &&str| NodeMeta { role: "AXTextField".into(), subrole: Some("AXSecureTextField".into()), editable: false, value_settable: false },
+            |_: &str| {
                 reads.set(reads.get() + 1);
                 "field"
             },
-            |_: &FixtureNode| Some(&tree),
+            |_: &str| None::<&str>,
             |_: &&str| false,
         );
-        assert_eq!(verdict, "nothing", "the secure depth-2 window fallback denies");
-        assert_eq!(reads.get(), 0, "zero value callbacks run for a secure fallback");
+        assert_eq!(verdict, "nothing", "a secure root is never read");
+        assert_eq!(reads.get(), 0, "zero value callbacks run for a secure root");
+
+        // An ordinary editor with a secure descendant is not a secure root:
+        // the element-level check allows the surface and reads it.
+        let reads = std::cell::Cell::new(0usize);
+        let verdict = text_geometry::read_selected_focus(
+            Some("editor"),
+            |element: &&str| *element == "password",
+            |_: &&str| false,
+            "nothing",
+            || "focused-without-field",
+            |_: &&str| NodeMeta { role: "AXTextArea".into(), subrole: None, editable: true, value_settable: false },
+            |_: &str| {
+                reads.set(reads.get() + 1);
+                "editor-text"
+            },
+            |_: &str| None::<&str>,
+            |_: &&str| false,
+        );
+        assert_eq!(verdict, "editor-text", "an ordinary editor keeps working next to a secure field");
+        assert_eq!(reads.get(), 1, "the ordinary root is read once");
     }
 
     #[test]
@@ -2518,7 +2260,7 @@ mod tests {
         // The focused element is the root when present, otherwise the
         // focused window, exactly as read_focus selects it. A window root is
         // a wrapper whose candidates are checked below. The selector keeps
-        // the order in one place for the classifier, the reader and the
+        // the order in one place for the reader, the fallback and the
         // ownership guard.
         let selector = fn_source(source, "unsafe fn ax_focus_root");
         let element = selector.find("\"AXFocusedUIElement\"").expect("focused element is first");
@@ -2560,13 +2302,20 @@ mod tests {
     }
 
     #[test]
-    fn one_access_verdict_runs_one_privacy_precheck() {
+    fn one_access_verdict_runs_one_privacy_gate() {
         let source = include_str!("macos.rs");
         let full = fn_source(source, "pub(super) fn text_access_allowed_now");
-        assert_eq!(full.matches("privacy_denial()").count(), 1, "one verdict, one session and process check");
-        // The metadata body never repeats the check the caller already ran.
-        let metadata = fn_source(source, "unsafe fn secure_focus_metadata_after_precheck");
-        assert_eq!(metadata.matches("privacy_denial").count(), 0);
+        assert_eq!(
+            full.matches("privacy_gate_now()").count(),
+            1,
+            "one verdict, one process/secure-input/focus decision"
+        );
+        // The global rules run before any Accessibility focus call.
+        let gate = fn_source(source, "fn privacy_gate_now()");
+        let process = gate.find("map(process_identity)").expect("process rule");
+        let input = gate.find("secure_input_enabled").expect("secure input rule");
+        let focus = gate.find("focused_element_is_secure").expect("focus rule");
+        assert!(process < input && input < focus, "the cheap global rules never wait on focus");
     }
 
     #[test]
@@ -2578,28 +2327,6 @@ mod tests {
         });
         assert_eq!(value, None);
         assert!(!read);
-    }
-
-    #[test]
-    fn session_booleans_decode_from_boolean_and_number_values() {
-        use objc2_core_foundation::CFNumber;
-        // A synthetic session dictionary: no Accessibility call anywhere.
-        let locked_key = CFString::from_str(privacy_gate::SESSION_LOCKED_KEY);
-        let on_console_key = CFString::from_str(privacy_gate::SESSION_ON_CONSOLE_KEY);
-        let login_done_key = CFString::from_str(privacy_gate::SESSION_LOGIN_DONE_KEY);
-        let yes = CFBoolean::new(true);
-        let one = CFNumber::new_isize(1);
-        let zero = CFNumber::new_isize(0);
-        let dictionary = CFDictionary::<CFString, CFType>::from_slices(
-            &[&*locked_key, &*on_console_key, &*login_done_key],
-            &[yes.as_ref(), one.as_ref(), zero.as_ref()],
-        );
-        assert_eq!(bool_attribute(&dictionary, privacy_gate::SESSION_LOCKED_KEY), Some(true));
-        assert_eq!(bool_attribute(&dictionary, privacy_gate::SESSION_ON_CONSOLE_KEY), Some(true));
-        assert_eq!(bool_attribute(&dictionary, privacy_gate::SESSION_LOGIN_DONE_KEY), Some(false));
-        // A missing key fails closed, like the absent double-S spelling did.
-        assert_eq!(bool_attribute(&dictionary, "kCGSSessionLoginDoneKey"), None);
-        assert_eq!(bool_attribute(&dictionary, "NoSuchKey"), None);
     }
 
     fn application(pid: i32) -> CFRetained<AXUIElement> {
@@ -2614,16 +2341,19 @@ mod tests {
         let token = first.token;
         let second = register(application(2_000_001), Some(2_000_001));
         assert_eq!(token, second.token, "CFEqual identifies independently returned AX proxies");
+        assert_eq!(matches_registered_element(token, &application(2_000_001)), Some(true));
+        assert_eq!(matches_registered_element(token, &application(2_000_015)), Some(false));
         drop(first);
         assert!(element_for(token).is_some(), "another field clone still owns the target");
         drop(second);
         assert!(element_for(token).is_none(), "the last lease releases the registry's native reference");
+        assert_eq!(matches_registered_element(token, &application(2_000_001)), None);
     }
 
     /// A synthetic accessibility tree: metadata only, never app content.
     /// The committed JSON fixtures under `tests/fixtures/accessibility/`
-    /// are deserialized below and driven through the shared classifier;
-    /// the programmatic builders cover extra wrapper stress shapes.
+    /// are deserialized below to check roles, terminality and fixture
+    /// shapes without touching a live app.
     #[derive(Debug, Clone)]
     struct FixtureNode {
         meta: NodeMeta,
@@ -2646,50 +2376,8 @@ mod tests {
         }
     }
 
-    fn leaf() -> FixtureNode {
-        FixtureNode {
-            meta: NodeMeta { role: "AXStaticText".into(), subrole: None, editable: false, value_settable: false },
-            children: vec![],
-        }
-    }
-
-    /// A huge subtree: 70 leaves plus one branch deeper than the depth
-    /// limit, mirroring the recorded fixture layout.
-    fn huge_subtree() -> Vec<FixtureNode> {
-        let mut kids: Vec<FixtureNode> = (0..70).map(|_| leaf()).collect();
-        kids.push(FixtureNode {
-            meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
-            children: vec![FixtureNode {
-                meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
-                children: vec![FixtureNode {
-                    meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
-                    children: vec![leaf()],
-                }],
-            }],
-        });
-        kids
-    }
-
     fn meta(role: &str, subrole: Option<&str>, editable: bool, value_settable: bool) -> NodeMeta {
         NodeMeta { role: role.into(), subrole: subrole.map(str::to_owned), editable, value_settable }
-    }
-
-    /// The fixture adapter: drives the SAME `classify_metadata` the native
-    /// adapter uses, over `&FixtureNode` handles. Returns the verdict
-    /// (`true` = secure, deny) and how many child requests ran, so tests
-    /// prove terminal roots request no children.
-    fn classify_fixture<'a>(tree: &'a FixtureNode) -> (bool, usize) {
-        let mut requests = 0usize;
-        let mut metadata = |node: &&'a FixtureNode| node.meta.clone();
-        let mut children = |node: &&'a FixtureNode, cap: usize| -> Result<Vec<&'a FixtureNode>, ()> {
-            requests += 1;
-            if node.children.len() > cap {
-                return Err(());
-            }
-            Ok(node.children.iter().collect())
-        };
-        let secure = classify_metadata(tree, &mut metadata, &mut children);
-        (secure, requests)
     }
 
     /// The actual committed fixtures: Mail and Notes carry a plain
@@ -2739,154 +2427,46 @@ mod tests {
     }
 
     #[test]
-    fn editable_roots_are_terminal_despite_huge_subtrees() {
-        // Slack-style and Chrome-style roots were denied before: the old
-        // walk descended into their 70+ nodes and failed closed on the
-        // truncated subtree. Mail/Notes plain text areas already passed and
-        // must keep passing.
+    fn plain_editor_roots_are_not_secure() {
+        // A plain text area or an editable/grouping editor stays readable:
+        // its own role and subrole are not the secure field.
         for name in ["mail", "notes", "slack", "chrome"] {
             let tree = fixture_tree(name);
-            let (secure, _) = classify_fixture(&tree);
-            assert!(!secure, "{name}: a terminal root is read itself, never denied by its subtree");
-        }
-    }
-
-    #[test]
-    fn terminal_roots_request_no_children() {
-        for name in ["mail", "notes", "slack", "chrome"] {
-            let tree = fixture_tree(name);
-            let (secure, requests) = classify_fixture(&tree);
-            assert!(!secure, "{name} allows");
-            assert_eq!(requests, 0, "{name}: a terminal root never requests children");
+            assert!(!node_is_secure(&tree.meta), "{name}: a plain editor is not a secure surface");
         }
     }
 
     #[test]
     fn editable_and_settable_paths_are_independent() {
-        // AXEditable true with settable false, and settable true with
-        // editable false, each terminate on their own.
-        let editable_only = FixtureNode {
-            meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: true, value_settable: false },
-            children: vec![FixtureNode {
-                meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
-                children: (0..70)
-                    .map(|_| FixtureNode {
-                        meta: NodeMeta { role: "AXStaticText".into(), subrole: None, editable: false, value_settable: false },
-                        children: vec![],
-                    })
-                    .collect(),
-            }],
-        };
-        let settable_only = FixtureNode {
-            meta: NodeMeta { role: "AXWebArea".into(), subrole: None, editable: false, value_settable: true },
-            children: vec![FixtureNode {
-                meta: NodeMeta { role: "AXGroup".into(), subrole: None, editable: false, value_settable: false },
-                children: (0..70)
-                    .map(|_| FixtureNode {
-                        meta: NodeMeta { role: "AXStaticText".into(), subrole: None, editable: false, value_settable: false },
-                        children: vec![],
-                    })
-                    .collect(),
-            }],
-        };
-        for (name, tree) in [("editable-only", editable_only), ("settable-only", settable_only)] {
-            let (secure, expansions) = classify_fixture(&tree);
-            assert!(!secure, "{name} terminates the walk");
-            assert_eq!(expansions, 0, "{name} requests no children");
-        }
+        // AXEditable true and settable true each make an ordinary node a
+        // typing place on its own, without the other signal.
+        assert!(node_is_terminal(&meta("AXGroup", None, true, false)));
+        assert!(node_is_terminal(&meta("AXWebArea", None, false, true)));
+        assert!(!node_is_terminal(&meta("AXGroup", None, false, false)));
     }
 
     #[test]
-    fn secure_root_denies_even_when_claiming_editable_and_settable() {
-        let (secure, _) = classify_fixture(&fixture_tree("password"));
-        assert!(secure, "a secure root denies despite editable and settable claims");
-        // A nested password field inside an ordinary wrapper denies too.
-        let nested = FixtureNode {
-            meta: NodeMeta { role: "AXWindow".into(), subrole: None, editable: false, value_settable: false },
-            children: vec![FixtureNode {
-                meta: NodeMeta {
-                    role: "AXTextField".into(),
-                    subrole: Some("AXSecureTextField".into()),
-                    editable: false,
-                    value_settable: false,
-                },
-                children: vec![],
-            }],
-        };
-        assert!(classify_fixture(&nested).0, "a nested secure field denies");
+    fn exact_secure_root_denies_and_nested_password_does_not_deny_the_surface() {
+        let password = fixture_tree("password");
+        assert!(node_is_secure(&password.meta), "a secure root denies despite editable claims");
+        // A nested password inside an ordinary wrapper is not the focused
+        // element's own role: the wrapper surface stays readable.
+        let nested = fixture_tree("nested_password");
+        assert!(!node_is_secure(&nested.meta), "the wrapper itself is not secure");
+        let password_field = &nested.children[0].children[0];
+        assert!(node_is_secure(&password_field.meta), "the descendant's own exact subrole is secure");
     }
 
     #[test]
-    fn unfinished_scan_is_unverified_not_secure_and_checks_stay_closed() {
-        fn verdict<'a>(tree: &'a FixtureNode) -> FocusVerdict {
-            let mut metadata = |node: &&'a FixtureNode| node.meta.clone();
-            let mut children = |node: &&'a FixtureNode, cap: usize| -> Result<Vec<&'a FixtureNode>, ()> {
-                if node.children.len() > cap {
-                    return Err(());
-                }
-                Ok(node.children.iter().collect())
-            };
-            classify_metadata_verdict(tree, &mut metadata, &mut children)
-        }
-        let rich = FixtureNode { meta: meta("AXGroup", None, false, false), children: huge_subtree() };
-        assert_eq!(verdict(&rich), FocusVerdict::Unverified);
-        // Reads and checks use the boolean form: an unfinished scan is still denied.
-        assert!(classify_fixture(&rich).0);
-
-        let password = FixtureNode { meta: meta("AXTextField", Some("AXSecureTextField"), true, true), children: vec![] };
-        assert_eq!(verdict(&password), FocusVerdict::Secure(REASON_PASSWORD_SUBROLE));
-    }
-
-    #[test]
-    fn non_editable_wrappers_keep_budget_and_depth_limits() {
-        // A plain wrapper over the huge synthetic subtree fails closed:
-        // 71 children exceed the 64-node budget, and one branch runs deeper
-        // than the depth limit.
-        let wide = FixtureNode { meta: meta("AXWindow", None, false, false), children: huge_subtree() };
-        assert!(classify_fixture(&wide).0, "an unverifiable wrapper subtree fails closed");
-        // A plain wrapper chain deeper than the depth limit fails closed.
-        let mut deep = FixtureNode { meta: meta("AXStaticText", None, false, false), children: vec![] };
-        for _ in 0..(SECURE_SCAN_MAX_DEPTH + 1) {
-            deep = FixtureNode { meta: meta("AXGroup", None, false, false), children: vec![deep] };
-        }
-        assert!(classify_fixture(&deep).0, "depth exhaustion with unverified nodes fails closed");
-        // An encountered editable node no longer stops its branch: a
-        // huge editable subtree inside a small wrapper fails closed on the
-        // budget, and a nested password beneath an editable child denies.
-        let mixed = FixtureNode {
-            meta: meta("AXWindow", None, false, false),
-            children: vec![FixtureNode { meta: meta("AXGroup", None, true, false), children: huge_subtree() }],
-        };
-        let (secure, requests) = classify_fixture(&mixed);
-        assert!(secure, "an editable descendant is still scanned within budget/depth limits");
-        assert_eq!(requests, 2, "the root and editable child both request children");
-    }
-
-    #[test]
-    fn nested_password_beneath_editable_child_denies_at_depth_two() {
-        // wrapper -> editable group -> secure field must deny; the
-        // editable middle must not hide the password.
-        let tree = FixtureNode {
-            meta: meta("AXWindow", None, false, false),
-            children: vec![FixtureNode {
-                meta: meta("AXGroup", None, true, false),
-                children: vec![FixtureNode {
-                    meta: meta("AXTextField", Some("AXSecureTextField"), false, false),
-                    children: vec![],
-                }],
-            }],
-        };
-        let (secure, requests) = classify_fixture(&tree);
-        assert!(secure, "a password nested beneath an editable child denies");
-        assert_eq!(requests, 2, "the root and editable child are scanned before secure denial");
-        // The same shape from the committed fixture.
-        assert!(classify_fixture(&fixture_tree("nested_password")).0, "fixture: nested password denies");
-        // A terminal focused rich root itself stays child-free.
+    fn nested_password_does_not_deny_an_editable_surface() {
+        // wrapper -> editable group -> secure field: the focused wrapper is
+        // ordinary, so the surface is allowed; the secure child is never
+        // read by the shared safe reader.
+        let tree = fixture_tree("nested_password");
+        assert!(!node_is_secure(&tree.meta), "the focused wrapper is not a secure field");
         for name in ["slack", "chrome"] {
             let tree = fixture_tree(name);
-            let (secure, requests) = classify_fixture(&tree);
-            assert!(!secure, "{name} terminal root allows");
-            assert_eq!(requests, 0, "{name} terminal root requests no children");
+            assert!(node_is_terminal(&tree.meta), "{name}: the editor root is read itself");
         }
     }
 
@@ -2964,9 +2544,7 @@ mod tests {
             assert_eq!(tree.meta.role, role, "{name}: fixture role");
             assert!(node_is_terminal(&tree.meta), "{name}: a positive signal terminates");
             assert!(root_is_self(&tree.meta), "{name}: the root decides itself");
-            let (secure, requests) = classify_fixture(&tree);
-            assert!(!secure, "{name}: terminal root allows");
-            assert_eq!(requests, 0, "{name}: terminal root requests no children");
+            assert!(!node_is_secure(&tree.meta), "{name}: an ordinary editor is not secure");
             let reads = std::cell::Cell::new(0usize);
             assert!(read_if_text(&tree.meta, || reads.set(reads.get() + 1)).is_some(), "{name}: the gate allows the read");
             assert_eq!(reads.get(), 1, "{name}: one gated read");
@@ -2979,7 +2557,11 @@ mod tests {
             assert!(read_if_text(&secure, || reads.set(reads.get() + 1)).is_none(), "{role}: secure records zero reads");
             assert_eq!(reads.get(), 0, "{role}: secure never runs the value callback");
         }
-        assert!(classify_fixture(&fixture_tree("unusual_secure")).0, "fixture: secure subrole on an unusual role denies");
+        let unusual = fixture_tree("unusual_secure");
+        assert!(node_is_secure(&unusual.meta), "fixture: secure subrole on an unusual role denies");
+        let reads = std::cell::Cell::new(0usize);
+        assert!(read_if_text(&unusual.meta, || reads.set(reads.get() + 1)).is_none());
+        assert_eq!(reads.get(), 0, "an unusual secure role never runs the value callback");
         // The static-text fallback still reads readonly text without a signal.
         let readonly = meta("AXStaticText", None, false, false);
         assert!(read_if_text(&readonly, || "text").is_some(), "readonly static text stays readable");
@@ -3020,9 +2602,8 @@ mod tests {
         let is_unreadable = |_: &Verdict| false;
         for name in ["electron_textarea", "electron_group"] {
             let tree = fixture_tree(name);
-            let (secure, requests) = classify_fixture(&tree);
-            assert!(!secure, "{name}: terminal root allows");
-            assert_eq!(requests, 0, "{name}: terminal root requests no children");
+            assert!(!node_is_secure(&tree.meta), "{name}: an ordinary editor is not secure");
+            assert!(node_is_terminal(&tree.meta), "{name}: the root is read itself");
             let reads = std::cell::Cell::new(0usize);
             let fallbacks = std::cell::Cell::new(0usize);
             let verdict = read_focus_from_checked(
@@ -3385,35 +2966,15 @@ mod tests {
     }
 
     #[test]
-    fn depth_alone_cannot_deny_an_editable_root() {
-        // Slack/Chrome shapes with only the final deep branch and none of
-        // the 70 wide leaves: depth beyond the limit must not deny a root
-        // that is terminal on its own metadata.
-        for name in ["slack", "chrome"] {
-            let mut tree = fixture_tree(name);
-            let deep = tree.children.pop().expect("the deep branch is last");
-            tree.children = vec![deep];
-            let (secure, requests) = classify_fixture(&tree);
-            assert!(!secure, "{name}: depth below a terminal root never denies");
-            assert_eq!(requests, 0, "{name}: a terminal root never requests children");
-        }
-    }
-
-    #[test]
-    fn a_terminal_branch_never_hides_a_secure_sibling() {
-        // A wrapper holding a huge editable child next to a password field
-        // must still deny: every descendant branch is scanned within the
-        // bounds, so the secure sibling denies (and the huge branch fails
-        // closed on truncation).
-        let mixed = FixtureNode {
-            meta: meta("AXWindow", None, false, false),
-            children: vec![
-                FixtureNode { meta: meta("AXGroup", None, true, false), children: huge_subtree() },
-                fixture_tree("password"),
-            ],
-        };
-        let (secure, _) = classify_fixture(&mixed);
-        assert!(secure, "a secure sibling denies even next to a terminal branch");
+    fn a_plain_wrapper_is_searched_below_and_a_secure_root_is_not() {
+        // An ordinary wrapper is not a typing place: the focus reader
+        // searches its children. A secure field root is read itself and
+        // never falls back.
+        let wrapper = fixture_tree("claude_b_2000");
+        assert!(!root_is_self(&wrapper.meta), "an ordinary wrapper is searched below");
+        assert!(!node_is_secure(&wrapper.meta), "an ordinary wrapper is not secure");
+        let password = fixture_tree("password");
+        assert!(node_is_secure(&password.meta), "the secure root denies before the fallback");
     }
 
     #[test]
@@ -3423,8 +2984,10 @@ mod tests {
         for name in ["mail", "notes", "slack", "chrome", "password"] {
             assert!(root_is_self(&fixture_tree(name).meta), "{name}: the root decides itself");
         }
-        let wrapper =
-            FixtureNode { meta: meta("AXWindow", None, false, false), children: vec![leaf()] };
+        let wrapper = FixtureNode {
+            meta: meta("AXWindow", None, false, false),
+            children: vec![FixtureNode { meta: meta("AXStaticText", None, false, false), children: vec![] }],
+        };
         assert!(!root_is_self(&wrapper.meta), "an ordinary wrapper is searched below");
     }
 
@@ -3435,7 +2998,7 @@ mod tests {
         // even after focus moved elsewhere.
         let field = register(application(2_000_003), Some(2_000_003));
         assert_eq!(field_pid_for(field.token), Some(2_000_003));
-        // A classifier memo lease carries no pid and never overwrites the
+        // A metadata-only lease carries no pid and never overwrites the
         // known source of the same element.
         assert_eq!(register(application(2_000_003), None).token, field.token);
         assert_eq!(field_pid_for(field.token), Some(2_000_003));

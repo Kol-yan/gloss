@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::api::{Suggestion, SuggestionCategory};
-use crate::logging::{guarded, guarded_step};
-use crate::platform::observer::{self, Notice};
+use crate::logging::{HideContext, guarded, guarded_step};
+use crate::platform::observer::{self, Notice, NoticeElement};
 use crate::platform::text_geometry::{self as geometry, AppIdentity, Focus};
 use crate::platform::{self, TextField, events, overlay};
 use crate::state::{AppState, lock};
@@ -42,7 +42,7 @@ enum Event {
     /// Some app became frontmost.
     Activated,
     /// An Accessibility notification from the observed process.
-    Notice(i32, Notice),
+    Notice(i32, Notice, Option<NoticeElement>),
     /// A scroll wheel or trackpad step anywhere.
     Scrolled,
     /// The local checker answered.
@@ -97,6 +97,28 @@ enum ProviderStatus {
 }
 
 impl Event {
+    fn trigger(&self) -> &'static str {
+        match self {
+            Self::Activated => "app-activated",
+            Self::Notice(_, notice, _) => notice.notification_name(),
+            Self::Scrolled => "scroll-wheel",
+            Self::Answer { .. } => "local-check-answer",
+            Self::ModelAnswer { .. } => "model-answer",
+            Self::ProviderPauseChanged { .. } => "provider-pause-changed",
+            Self::MouseMoved { .. } | Self::CardPointerMoved { .. } => "pointer-moved",
+            Self::SourcePressed { .. } => "source-pressed",
+            Self::OverlayDrawn { .. } => "overlay-drawn",
+            Self::PanelDismiss => "panel-dismiss",
+            Self::BrowserOwnershipChanged { .. } => "browser-ownership-changed",
+            Self::SecurityTransition { locked: true } => "screen-locked",
+            Self::SecurityTransition { locked: false } => "screen-unlocked",
+            Self::CardIntent(_) => "card-intent",
+            #[cfg(debug_assertions)]
+            Self::Simulate(_) => "simulate",
+            Self::Stop => "stop",
+        }
+    }
+
     /// Whether handling this event may observe or read the frontmost surface.
     /// Pointer motion and scrolling read nothing themselves: the pointer only
     /// hit-tests an already drawn layout, and a scroll only moves lines that
@@ -928,6 +950,7 @@ fn apply_focus_pause(
 }
 
 struct Reader {
+    hide_context: HideContext,
     /// None in headless tests: every native path below goes through the
     /// `app()` gate, so production keeps the same algorithm and tests drive
     /// the same `take_focus`/`handle` methods with a stub platform instead
@@ -1099,6 +1122,7 @@ impl Reader {
             #[cfg(test)]
             test_focus_queue: std::collections::VecDeque::new(),
             sender,
+            hide_context: HideContext::default(),
             observed: None,
             front: None,
             manual: HashSet::new(),
@@ -1220,7 +1244,7 @@ impl Reader {
         // source, so the gate checks the retained source name and only falls
         // back to the current front elsewhere. A source switched off
         // meanwhile clears on the next event instead of waiting for a focus
-        // read. An unconfirmed frontmost app fails closed.
+        // read. No frontmost app means there is no reading target.
         let (app, retained_name, retained_pid) = self.gate_inputs();
         #[cfg(test)]
         let test_state = self.test_state.clone();
@@ -1254,9 +1278,6 @@ impl Reader {
             return Self::surface_allowed(state, &name);
         }
         let name = state.platform.app_name(frontmost).unwrap_or_default();
-        if name.is_empty() {
-            return false;
-        }
         Self::surface_allowed(state, &name)
     }
 
@@ -1283,6 +1304,20 @@ impl Reader {
     /// field the gloss extension owns.
     fn reading_is_blocked(&mut self) -> bool {
         !self.writing_access_allowed()
+    }
+
+    /// A missing frontmost app gives us no target. Keep the sentence cache
+    /// unless a separate protection (such as secure input) actually denies.
+    fn clear_blocked_surface(&mut self) {
+        let no_target = self.with_state(|state| {
+            state.platform.focused_app().is_none() && Self::surface_allowed(state, "")
+        }).unwrap_or(false);
+        if no_target {
+            self.privacy_retry.refreshed();
+            self.clear_drawn(CompactHideReason::FocusLost);
+        } else {
+            self.security_clear();
+        }
     }
 
     /// A lock or a system security surface appeared: everything drawn and
@@ -1341,12 +1376,21 @@ impl Reader {
     }
 
     fn handle(&mut self, event: Event) {
+        self.hide_context = HideContext::at(event.trigger());
+        if let (Event::Notice(_, _, Some(element)), Some(field)) = (&event, self.field.as_ref()) {
+            self.hide_context.same_element = element.matches_field(field.token);
+        }
+        self.handle_event(event);
+        self.hide_context = HideContext::default();
+    }
+
+    fn handle_event(&mut self, event: Event) {
         let now = Instant::now();
         // Pointer and wheel events skip this guard: they read nothing and
         // their show paths gate themselves, so an idle mouse move costs no
         // privacy check.
         if handle_needs_gate(&event) && self.reading_is_blocked() {
-            self.security_clear();
+            self.clear_blocked_surface();
             return;
         }
         if self.sync_provider_pause(now) {
@@ -1356,18 +1400,15 @@ impl Reader {
             Event::SecurityTransition { locked } => self.security_transition(locked),
             Event::Stop => {}
             Event::Activated => self.activated(),
-            Event::Notice(pid, notice) => {
+            Event::Notice(pid, notice, _) => {
                 if self.observed_pid() != Some(pid) {
                     return;
                 }
                 match notice {
                     Notice::FocusChanged | Notice::ValueChanged => self.notice_field(pid, notice),
                     Notice::SelectionChanged => self.notice_selection(pid, now),
-                    Notice::ElementDestroyed => self.source_geometry_changed(notice),
-                    Notice::WindowMoved | Notice::WindowResized => {
-                        let actions = self.lines.moved(now);
-                        self.apply(actions, "source-event");
-                        self.source_geometry_changed(notice);
+                    Notice::ElementDestroyed | Notice::WindowMoved | Notice::WindowResized => {
+                        self.source_geometry_changed(notice, now);
                     }
                     Notice::AppDeactivated => {
                         // The badge press that brought gloss forward posts
@@ -1403,7 +1444,7 @@ impl Reader {
             Event::Scrolled => {
                 if self.lines.wants_scroll() {
                     let actions = self.lines.scrolled(now);
-                    self.apply(actions, "source-event");
+                    self.apply(actions, "source-scrolled");
                 }
             }
             Event::Answer { token, text, suggestions } => self.answered(token, &text, suggestions),
@@ -1429,6 +1470,12 @@ impl Reader {
     }
 
     fn run_due(&mut self, now: Instant) {
+        self.hide_context = HideContext::at("reader-timer");
+        self.run_due_tasks(now);
+        self.hide_context = HideContext::default();
+    }
+
+    fn run_due_tasks(&mut self, now: Instant) {
         // The source recheck follows what is drawn; it is armed or disarmed
         // before the due check below, so a drawn field always has its deadline.
         self.sync_source_watch(now);
@@ -1446,7 +1493,7 @@ impl Reader {
         // A security transition switches the reader off until the surface is
         // allowed again; no timer may draw or measure in between.
         if self.reading_is_blocked() {
-            self.security_clear();
+            self.clear_blocked_surface();
             return;
         }
         if pause_changed {
@@ -1538,10 +1585,9 @@ impl Reader {
             self.forget_app(CompactHideReason::Privacy);
             return;
         }
-        // Never observe, probe or read a lock screen or a system security
-        // prompt; unknown frontmost apps fail closed too.
+        // Never observe, probe or read a protected surface.
         if !self.writing_access_allowed() {
-            self.security_clear();
+            self.clear_blocked_surface();
             return;
         }
         self.privacy_retry.refreshed();
@@ -1925,14 +1971,14 @@ impl Reader {
         }
         let sender = self.sender.clone();
         let source_app = self.app();
-        match observer::observe(pid, move |notice| {
+        match observer::observe(pid, move |notice, element| {
             if matches!(notice, Notice::AppDeactivated | Notice::FocusChanged)
                 && let Some(app) = source_app.as_ref()
                 && let Some((x, y, number)) = windows::capture_badge_press_at_activation(app)
             {
                 events::note_local_press(x, y, number);
             }
-            let _ = sender.send(Event::Notice(pid, notice));
+            let _ = sender.send(Event::Notice(pid, notice, Some(element)));
         }) {
             Some(observation) => {
                 self.observed = Some((pid, observation));
@@ -2074,6 +2120,9 @@ impl Reader {
         let now = Instant::now();
         self.badge_return_recheck_at = None;
         let same_field = self.field.as_ref().is_some_and(|current| current.token == field.token);
+        if self.field.is_some() {
+            self.hide_context.same_element = Some(same_field);
+        }
         // The watcher holds the text it last checked; before any record exists
         // the retained field is the text the learner left, so an edit is still
         // seen on the first read after a return.
@@ -2321,13 +2370,17 @@ impl Reader {
             let _ = effect;
         }
         let app = self.app();
+        let hide = self.hide_context.reason(reason);
         self.run_on_main(move || {
             let Some(app) = app else { return };
-            windows::hide_card(&app, reason);
+            windows::hide_card(&app, hide);
             let _ = app.emit_to("card", "card-hide", ());
         });
-        // Redraw the plain underlines without the sentence highlight.
-        self.measure();
+        // A privacy clear takes everything down without remeasuring the
+        // retained source. Other card closes redraw the plain underlines.
+        if reason != CompactHideReason::Privacy.as_str() {
+            self.measure();
+        }
     }
 
     /// App activation: own badge/panel activation never closes; a real
@@ -2428,7 +2481,7 @@ impl Reader {
     /// hover card, badge, compact window and field describe a position that
     /// is gone, so they are cleared even while gloss's own key window holds
     /// focus. Delayed value and selection notices keep their own rules.
-    fn source_geometry_changed(&mut self, notice: Notice) {
+    fn source_geometry_changed(&mut self, notice: Notice, now: Instant) {
         let kind = match notice {
             Notice::ElementDestroyed => NoticeKind::ElementDestroyed,
             Notice::WindowMoved => NoticeKind::WindowMoved,
@@ -2438,6 +2491,21 @@ impl Reader {
         let Some(reason) = compact_policy::geometry_closes(kind) else { return };
         if !self.has_drawn_state() {
             return;
+        }
+        match kind {
+            // An app-level subscription also receives destruction of other
+            // elements. Only the retained field can close this session.
+            // The source window watch covers a closed or replaced window.
+            NoticeKind::ElementDestroyed if self.hide_context.same_element != Some(true) => return,
+            // An unchanged source window still owns the drawn geometry.
+            NoticeKind::WindowMoved | NoticeKind::WindowResized => {
+                if self.source_check() != Some(false) {
+                    return;
+                }
+                let actions = self.lines.moved(now);
+                self.apply(actions, reason.as_str());
+            }
+            _ => {}
         }
         self.clear_current_field(reason);
         // Without the key window the source is read again at its new place;
@@ -2679,7 +2747,7 @@ impl Reader {
         for effect in self.cards.compact_closed() {
             let _ = effect;
         }
-        let code = reason.as_str();
+        let code = self.hide_context.reason(reason.as_str());
         #[cfg(test)]
         {
             self.last_compact_hide = Some(reason);
@@ -3166,8 +3234,9 @@ impl Reader {
         // The native gate runs again on the main thread; its answer comes
         // back as an event, so a refused draw can never be taken for shown.
         let sender = self.sender.clone();
+        let context = self.hide_context;
         self.run_on_main(move || {
-            let shown = overlay::show_with_highlights(frame, &highlights, &lines);
+            let shown = overlay::show_with_context(frame, &highlights, &lines, context);
             let _ = sender.send(Event::OverlayDrawn { token, revision, shown });
         });
     }
@@ -3210,7 +3279,8 @@ impl Reader {
             {
                 self.overlay_log.push("hide");
             }
-            self.run_on_main(move || overlay::hide_with_reason(reason));
+            let hide = self.hide_context.reason(reason);
+            self.run_on_main(move || overlay::hide_with_reason(hide));
         }
     }
 
@@ -3399,7 +3469,7 @@ impl Reader {
         // A field session shows its badge only on a verified source window;
         // without one the badge is hidden. The unavailable badge for a field
         // with no text role does not go through here.
-        let verified = self.field.is_none() || self.source_check() == Some(true);
+        let verified = fixes.is_none() || self.field.is_none() || self.source_check() == Some(true);
         let reason = if fixes.is_some() && !verified { "unverified-source" } else { reason };
         let fixes = fixes.filter(|_| verified);
         #[cfg(test)]
@@ -3422,7 +3492,7 @@ impl Reader {
                 let _ = app.emit_to("badge", "badge", fixes);
                 let _ = app.emit_to("badge", "badge-problem", crate::problem::dot());
             }
-            None => windows::hide_badge_with(&app, reason),
+            None => windows::hide_badge_with(&app, self.hide_context.reason(reason)),
         }
     }
 
@@ -3681,7 +3751,8 @@ impl Reader {
         // drawn or open there is nothing to report, so a locked screen
         // ticking every few hundred milliseconds stays silent.
         if self.has_drawn_state() {
-            log::info!("[gloss] overlay-clear reason={}", reason.as_str());
+            let reason = self.hide_context.reason(reason.as_str());
+            log::info!("[gloss] overlay-clear reason={reason}");
         }
         { let fx = self.hover.escaped(); self.apply_hover_with_reason(&fx, reason.as_str()); }
         self.close_card_state(reason);
@@ -4554,9 +4625,9 @@ mod tests {
         // reading, and the production gate keeps denying reads and probes.
         assert!(retry.take_due(start + PRIVACY_RETRY));
         let denied = crate::platform::privacy_gate::decide(
-            Some(crate::platform::privacy_gate::SessionState { locked: true, on_console: true, login_done: true }),
             None,
-            false,
+            true,
+            || false,
         );
         assert!(matches!(denied, crate::platform::privacy_gate::Gate::Denied(_)));
         retry.blocked(start + PRIVACY_RETRY);
@@ -4566,12 +4637,12 @@ mod tests {
         retry.refreshed();
         assert_eq!(retry.due_at(), None);
         let allowed = crate::platform::privacy_gate::decide(
-            Some(crate::platform::privacy_gate::SessionState { locked: false, on_console: true, login_done: true }),
             Some(&crate::platform::privacy_gate::ProcessIdentity {
                 process_name: "TextEdit".into(),
                 bundle_id: None,
             }),
             false,
+            || false,
         );
         assert_eq!(allowed, crate::platform::privacy_gate::Gate::Allowed);
     }
@@ -5043,8 +5114,8 @@ Their is many reasons why we should of left earlier.";
         }
         for event in [
             Event::Activated,
-            Event::Notice(7, Notice::FocusChanged),
-            Event::Notice(7, Notice::AppDeactivated),
+            Event::Notice(7, Notice::FocusChanged, None),
+            Event::Notice(7, Notice::AppDeactivated, None),
             Event::Answer { token: 1, text: "He go.".into(), suggestions: Vec::new() },
         ] {
             assert!(event.needs_privacy_check());
@@ -5222,10 +5293,7 @@ mod reader_key_window_tests {
         own_pid: i32,
         allowed: AtomicBool,
         secure: AtomicBool,
-        /// The scripted metadata scan of the focused element: its identity and
-        /// what the walk found. The memo is the production one.
-        scan: Mutex<(u64, crate::platform::writing_guard::ScanOutcome)>,
-        scan_memo: Mutex<crate::platform::writing_guard::ScanMemo<u64>>,
+        secure_input: AtomicBool,
         permission: AtomicBool,
         names: Mutex<HashMap<i32, String>>,
         /// Browser pids the extension currently owns. The writing gate and
@@ -5247,8 +5315,7 @@ mod reader_key_window_tests {
                 own_pid,
                 allowed: AtomicBool::new(true),
                 secure: AtomicBool::new(false),
-                scan: Mutex::new((7, crate::platform::writing_guard::ScanOutcome::Clear)),
-                scan_memo: Mutex::new(crate::platform::writing_guard::ScanMemo::new()),
+                secure_input: AtomicBool::new(false),
                 permission: AtomicBool::new(true),
                 names: Mutex::new(HashMap::from([
                     (100, "Dia".to_owned()),
@@ -5286,14 +5353,13 @@ mod reader_key_window_tests {
             app.pid == self.own_pid
         }
         fn writing_access_allowed(&self) -> bool {
-            use crate::platform::privacy_gate::{self, Gate, ProcessIdentity, SessionState};
-            let identity = ProcessIdentity { process_name: "Dia".into(), bundle_id: None };
-            let (root, outcome) = *self.scan.lock().unwrap();
-            let scan_ok = self.scan_memo.lock().unwrap().decide(root, outcome, |known, now| known == now).is_ok();
-            self.allowed.load(Ordering::SeqCst) && scan_ok && privacy_gate::decide(
-                Some(SessionState { locked: false, on_console: true, login_done: true }),
-                Some(&identity),
-                self.secure.load(Ordering::SeqCst),
+            use crate::platform::privacy_gate::{self, Gate, ProcessIdentity};
+            let identity = self.focused_app().and_then(|app| self.app_name(app))
+                .map(|process_name| ProcessIdentity { process_name, bundle_id: None });
+            self.allowed.load(Ordering::SeqCst) && privacy_gate::decide(
+                identity.as_ref(),
+                self.secure_input.load(Ordering::SeqCst),
+                || self.secure.load(Ordering::SeqCst),
             ) == Gate::Allowed
         }
         fn writing_app_owned(&self, app: FocusedApp) -> bool {
@@ -5427,6 +5493,7 @@ mod reader_key_window_tests {
                 }),
                 manual: HashSet::new(),
                 second_probe: None,
+                hide_context: HideContext::default(),
                 field: None,
                 marks: Vec::new(),
                 lines: Lines::default(),
@@ -6054,19 +6121,12 @@ mod reader_key_window_tests {
         assert!(fix.reader.privacy_retry.due_at().is_none(), "release refreshes at once");
     }
 
-    /// A click or caret move in a rich editor re-runs the privacy gate; the
-    /// metadata scan of the same focus element now runs out of budget. The
-    /// field, the lines and the badge stay (the owner's "click hides the
-    /// underlines" report).
     #[test]
-    fn a_click_in_a_rich_editor_with_an_unfinished_scan_keeps_the_overlay() {
-        use crate::platform::writing_guard::ScanOutcome;
+    fn caret_notices_and_source_clicks_keep_an_allowed_rich_editor() {
         let mut fix = Fixture::session(false);
-        assert!(fix.reader.writing_access_allowed(), "the first scan finished clear");
-        *fix.stub.scan.lock().unwrap() = (7, ScanOutcome::Unfinished);
         for _ in 0..3 {
             fix.reader.verdict.reset();
-            fix.reader.handle(Event::Notice(100, Notice::SelectionChanged));
+            fix.reader.handle(Event::Notice(100, Notice::SelectionChanged, None));
             fix.reader.verdict.reset();
             fix.reader.handle(Event::SourcePressed { pid: Some(100), at: Instant::now() });
             fix.reader.verdict.reset();
@@ -6080,44 +6140,29 @@ mod reader_key_window_tests {
         assert!(fix.reader.privacy_retry.due_at().is_none(), "no recheck was armed");
     }
 
-    /// A password field is clear only when it is positively not one: a
-    /// positive verdict still wipes the overlay after a click.
     #[test]
-    fn a_click_in_a_real_password_field_clears_with_privacy() {
-        use crate::platform::writing_guard::{REASON_PASSWORD_SUBROLE, ScanOutcome};
+    fn a_click_in_a_password_field_clears_with_privacy() {
         let mut fix = Fixture::open_compact_session();
         assert!(fix.reader.writing_access_allowed());
-        *fix.stub.scan.lock().unwrap() = (7, ScanOutcome::Secure(REASON_PASSWORD_SUBROLE));
+        fix.stub.secure.store(true, Ordering::SeqCst);
         fix.reader.verdict.reset();
-        fix.reader.handle(Event::Notice(100, Notice::SelectionChanged));
+        fix.reader.handle(Event::Notice(100, Notice::SelectionChanged, None));
         assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::Privacy));
         assert!(fix.reader.field.is_none());
         assert!(fix.reader.suggestions.is_empty());
         assert_ne!(lock(&MODEL).generation(), fix.generation);
     }
 
-    /// Focus moving to another element whose scan cannot be finished is not
-    /// known as clear, so it still clears (fail closed); focus moving to a
-    /// password field clears too.
     #[test]
-    fn focus_moving_to_a_new_or_password_element_clears() {
-        use crate::platform::writing_guard::{REASON_SECURE_ROLE, ScanOutcome};
-        {
-            let mut fix = Fixture::session(false);
-            assert!(fix.reader.writing_access_allowed());
-            *fix.stub.scan.lock().unwrap() = (8, ScanOutcome::Unfinished);
-            fix.reader.verdict.reset();
-            fix.reader.handle(Event::Notice(100, Notice::FocusChanged));
-            assert!(fix.reader.field.is_none(), "a never-verified element fails closed");
-            assert!(fix.reader.privacy_retry.due_at().is_some(), "a second look is armed");
-        }
+    fn secure_input_clears_even_without_a_secure_ax_role() {
         let mut fix = Fixture::session(false);
         assert!(fix.reader.writing_access_allowed());
-        *fix.stub.scan.lock().unwrap() = (9, ScanOutcome::Secure(REASON_SECURE_ROLE));
+        fix.stub.secure_input.store(true, Ordering::SeqCst);
         fix.reader.verdict.reset();
-        fix.reader.handle(Event::Notice(100, Notice::FocusChanged));
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
         assert!(fix.reader.field.is_none());
         assert_eq!(fix.reader.last_card_hide, Some("privacy"));
+        assert!(fix.reader.privacy_retry.due_at().is_some());
     }
 
     #[test]
@@ -6204,7 +6249,7 @@ mod reader_key_window_tests {
     fn card_only_session_preserves_on_key() {
         let mut fix = Fixture::session(false);
         fix.reader.test_own_key = Some(true);
-        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated));
+        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated, None));
         fix.nothing();
         assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7));
         assert_eq!(lock(&MODEL).generation(), fix.generation);
@@ -6327,8 +6372,8 @@ mod reader_key_window_tests {
         assert!(fix.reader.test_focus_queue.is_empty(), "the other app's focus was read once");
     }
 
-    /// No frontmost app fails closed through the writing gate, whatever the
-    /// own key says: the field and card go with the privacy reason.
+    /// With no frontmost app there is no field to draw over. Ordinary focus
+    /// loss leaves completed checks in session memory.
     #[test]
     fn no_front_app_clears_the_drawn_state_whatever_the_key() {
         let mut fix = Fixture::session(false);
@@ -6336,7 +6381,184 @@ mod reader_key_window_tests {
         *fix.stub.front.lock().unwrap() = None;
         fix.reader.refresh();
         assert!(fix.reader.field.is_none());
-        assert_eq!(fix.reader.last_card_hide, Some("privacy"));
+        assert_eq!(fix.reader.last_card_hide, Some("focus-lost"));
+        assert_eq!(lock(&MODEL).generation(), fix.generation);
+    }
+
+    /// Replays the live-log shape: the observer reports destruction of another
+    /// element and then FocusChanged for the retained field on every focus.
+    /// The foreign destroy is ignored (`same_element=false`), and the same
+    /// retained field read back through the real `handle` keeps the compact,
+    /// badge, underlines and field without a single hide.
+    #[test]
+    fn replayed_foreign_destroy_and_same_field_focus_keep_the_session() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(false);
+        fix.checked_watcher();
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.lines.drawn(1, Instant::now());
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        let same = fix.reader.field.clone().expect("the session has a field");
+        assert!(lock(&BADGE_FRAME).is_some());
+        for _ in 0..3 {
+            fix.reader.verdict.reset();
+            fix.reader.handle(Event::Notice(
+                100,
+                Notice::ElementDestroyed,
+                Some(NoticeElement::TestField(8)),
+            ));
+            assert_eq!(
+                fix.reader.field.as_ref().map(|field| field.token),
+                Some(7),
+                "a destroy of another element never drops the retained field"
+            );
+            assert!(fix.reader.compact_open && compact_is_open());
+            assert!(fix.reader.overlay_shown);
+            assert!(lock(&BADGE_FRAME).is_some());
+            assert_eq!(fix.reader.last_compact_hide, None);
+            assert_eq!(fix.reader.last_card_hide, None);
+
+            fix.reader.test_focus_queue.push_back(Focus::Field(same.clone()));
+            fix.reader.verdict.reset();
+            fix.reader.handle(Event::Notice(
+                100,
+                Notice::FocusChanged,
+                Some(NoticeElement::TestField(7)),
+            ));
+            assert_eq!(
+                fix.reader.field.as_ref().map(|field| field.token),
+                Some(7),
+                "the same retained field survives its own focus notice"
+            );
+            assert!(fix.reader.compact_open && compact_is_open());
+            assert!(fix.reader.overlay_shown, "no underline hide on the same field");
+            assert!(lock(&BADGE_FRAME).is_some(), "the badge frame stays");
+            assert_eq!(fix.reader.suggestions.len(), 1, "the underlines stay");
+            assert_eq!(fix.reader.overlay_log, ["show"], "no overlay hide was logged");
+            assert_eq!(fix.reader.last_compact_hide, None);
+            assert_eq!(fix.reader.last_card_hide, None);
+            assert!(fix.reader.test_focus_queue.is_empty(), "the scripted read was consumed");
+        }
+    }
+
+    /// With a verified source window, the app's own WindowMoved and
+    /// WindowResized notices describe no geometry change for the retained
+    /// field: under gloss's key window nothing drawn is taken down.
+    #[test]
+    fn valid_source_window_move_and_resize_keep_the_session() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        fix.reader.test_source_window_valid = Some(true);
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        assert!(lock(&BADGE_FRAME).is_some());
+        for notice in [Notice::WindowMoved, Notice::WindowResized] {
+            fix.reader.verdict.reset();
+            fix.reader.handle(Event::Notice(100, notice, None));
+            assert_eq!(
+                fix.reader.field.as_ref().map(|field| field.token),
+                Some(7),
+                "the field stays on {notice:?}"
+            );
+            assert!(fix.reader.compact_open && compact_is_open());
+            assert!(fix.reader.overlay_shown, "no underline hide on a valid source");
+            assert_eq!(fix.reader.overlay_log, ["show"]);
+            assert!(lock(&BADGE_FRAME).is_some());
+            assert_eq!(fix.reader.suggestions.len(), 1, "the underlines stay");
+            assert_eq!(fix.reader.last_compact_hide, None);
+            assert_eq!(fix.reader.last_card_hide, None);
+        }
+    }
+
+    /// A real AX destroy of the retained field (the `NoticeElement` identity
+    /// matching field 7) takes the drawn state down and writes one exact
+    /// `overlay-clear` line: the production source code, the AX trigger and
+    /// the same-element verdict, never any text.
+    #[test]
+    fn retained_field_destroy_logs_source_closed_with_same_element() {
+        const NAME: &str =
+            "auto_check::runtime::reader_key_window_tests::retained_field_destroy_logs_source_closed_with_same_element";
+        if !enter_log_capture(NAME) {
+            return;
+        }
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        assert!(lock(&BADGE_FRAME).is_some());
+        log_capture::clear();
+        fix.reader.verdict.reset();
+        fix.reader.handle(Event::Notice(
+            100,
+            Notice::ElementDestroyed,
+            Some(NoticeElement::TestField(7)),
+        ));
+        let lines = log_capture::matching("[gloss] overlay-clear");
+        assert_eq!(
+            lines,
+            vec![
+                "[gloss] overlay-clear reason=source-closed trigger=AXUIElementDestroyed same_element=true"
+                    .to_owned()
+            ],
+            "one exact source-closed line from the real logger: {lines:?}"
+        );
+        assert!(
+            lines.iter().all(|line| !line.contains("She go to school.")),
+            "the clear line carries no field text: {lines:?}"
+        );
+        assert!(fix.reader.field.is_none());
+        assert!(!fix.reader.compact_open);
+        assert!(lock(&BADGE_FRAME).is_none());
+    }
+
+    /// A real ValueChanged whose read returns the same field with new text is
+    /// still an edit: the real `handle` path hides the drawn underlines.
+    #[test]
+    fn changed_value_in_the_same_field_hides_the_drawn_lines() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(false);
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.lines.drawn(3, Instant::now());
+        let mut changed = fix.reader.field.clone().expect("the session has a field");
+        changed.value.push_str(" Edited.");
+        fix.reader.test_focus_queue.push_back(Focus::Field(changed));
+        fix.reader.verdict.reset();
+        fix.reader.handle(Event::Notice(100, Notice::ValueChanged, None));
+        assert_eq!(
+            fix.reader.field.as_ref().map(|field| field.value.as_str()),
+            Some("She go to school. Edited."),
+            "the changed text is taken from the real read"
+        );
+        assert!(!fix.reader.lines.shown(), "an edit hides the stale underlines");
+        assert!(!fix.reader.overlay_shown, "the drawn overlay is taken down");
+        assert_eq!(fix.reader.overlay_log, ["show", "hide"]);
+        assert!(fix.reader.test_focus_queue.is_empty());
+        assert!(!fix.reader.compact_open, "a real edit closes the suggestions");
+        assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::SourceEdited));
+    }
+
+    /// The real scroll event still takes drawn underlines down while the
+    /// field keeps its marks; only the lines' own state is touched.
+    #[test]
+    fn real_scroll_hides_the_drawn_lines() {
+        let mut fix = Fixture::open_compact_session();
+        fix.reader.test_own_key = Some(true);
+        fix.reader.overlay_shown = true;
+        fix.reader.overlay_log.push("show");
+        fix.reader.lines.focused();
+        fix.reader.lines.counted(true);
+        fix.reader.lines.drawn(3, Instant::now());
+        assert!(fix.reader.lines.wants_scroll(), "the drawn marks want the scroll rule");
+        fix.reader.handle(Event::Scrolled);
+        assert!(!fix.reader.lines.shown(), "a real scroll hides the stale underlines");
+        assert!(!fix.reader.overlay_shown, "the drawn overlay is taken down");
+        assert_eq!(fix.reader.overlay_log, ["show", "hide"]);
+        assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7), "the field stays");
     }
 
     /// Under gloss's own key window a destroyed source clears the geometry,
@@ -6347,10 +6569,10 @@ mod reader_key_window_tests {
         fix.reader.test_own_key = Some(true);
         fix.reader.test_sentence_frame = Some(sentence_frame());
         fix.reader.preview_sentence(0);
-        fix.reader.handle(Event::Notice(100, Notice::ValueChanged));
+        fix.reader.handle(Event::Notice(100, Notice::ValueChanged, None));
         assert!(fix.reader.compact_open && fix.reader.field.is_some(), "a delayed value notice keeps the key session");
         assert!(fix.reader.overlay_shown);
-        fix.reader.handle(Event::Notice(100, Notice::ElementDestroyed));
+        fix.reader.handle(Event::Notice(100, Notice::ElementDestroyed, Some(NoticeElement::TestField(7))));
         assert!(!fix.reader.compact_open);
         assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::SourceClosed));
         assert!(fix.reader.field.is_none() && !fix.reader.overlay_shown);
@@ -6366,8 +6588,9 @@ mod reader_key_window_tests {
         fix.reader.test_own_key = Some(false);
         fix.reader.test_sentence_frame = Some(sentence_frame());
         fix.reader.preview_sentence(0);
+        fix.reader.test_source_window_valid = Some(false);
         fix.reader.test_focus_queue.push_back(Focus::Nothing);
-        fix.reader.handle(Event::Notice(100, Notice::WindowMoved));
+        fix.reader.handle(Event::Notice(100, Notice::WindowMoved, None));
         assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::SourceMoved));
         assert!(fix.reader.field.is_none() && !fix.reader.overlay_shown);
         assert!(fix.reader.test_focus_queue.is_empty(), "one read of the source after the move");
@@ -6562,7 +6785,7 @@ mod reader_key_window_tests {
         // Our own click on the badge reads back as an empty source focus.
         fix.reader.test_focus_queue.push_back(Focus::Nothing);
         let (sender, receiver) = std::sync::mpsc::channel();
-        sender.send(Event::Notice(100, Notice::FocusChanged)).expect("queue the native notice");
+        sender.send(Event::Notice(100, Notice::FocusChanged, None)).expect("queue the native notice");
         sender.send(Event::CardIntent(CardIntent::SeeMore { token: 7 })).expect("queue the late command");
         fix.reader.handle(receiver.recv().expect("first queued event"));
         assert_eq!(
@@ -6743,7 +6966,7 @@ mod reader_key_window_tests {
         fix.reader.lines.drawn(3, Instant::now());
         fix.reader.source_pressed(Some(100), Instant::now());
         assert!(!fix.reader.compact_open);
-        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated));
+        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated, None));
         let same = fix.reader.field.clone().expect("the field is retained");
         fix.reader.test_focus_queue.push_back(Focus::Field(same));
         fix.reader.handle(Event::Activated);
@@ -7010,7 +7233,7 @@ mod reader_key_window_tests {
         fix.reader.badge_press_at = Some(Instant::now());
         // Our own click reads back as an empty source focus.
         fix.reader.test_focus_queue.push_back(Focus::Nothing);
-        fix.reader.handle(Event::Notice(100, Notice::FocusChanged));
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
         assert_eq!(
             fix.reader.field.as_ref().map(|field| field.token),
             Some(7),
@@ -7040,7 +7263,7 @@ mod reader_key_window_tests {
         assert!(fix.reader.badge_press_at.is_none(), "a real source input ends the press protection");
         fix.reader.test_own_key = Some(false);
         fix.reader.test_focus_queue.push_back(Focus::Nothing);
-        fix.reader.handle(Event::Notice(100, Notice::FocusChanged));
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
         assert!(fix.reader.field.is_none(), "the unprotected loss clears the field");
         assert!(lock(&BADGE_FRAME).is_none(), "the unprotected loss clears the badge");
         assert!(!fix.reader.overlay_shown, "the unprotected loss takes the underlines down");
@@ -7130,7 +7353,7 @@ mod reader_key_window_tests {
         fix.reader.test_own_key = Some(true);
         fix.reader.overlay_shown = true;
         fix.reader.overlay_log.push("show");
-        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated));
+        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated, None));
         assert!(fix.reader.compact_open, "deactivation from the badge press keeps the compact");
         assert!(fix.reader.overlay_shown, "underlines stay for the validated badge press");
         assert!(fix.reader.overlay_log == ["show"], "no lines.left on the badge-press deactivation");
@@ -7172,7 +7395,7 @@ mod reader_key_window_tests {
         fix.reader.test_own_key = Some(false);
         *fix.stub.front.lock().unwrap() = Some(100);
         fix.reader.test_focus_queue.push_back(Focus::Nothing);
-        fix.reader.handle(Event::Notice(100, Notice::FocusChanged));
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
         assert!(!fix.reader.compact_open, "an expired press retains nothing after the open");
         assert_eq!(fix.reader.last_compact_hide, Some(CompactHideReason::FocusLost));
         assert!(fix.reader.field.is_none());
@@ -7216,7 +7439,7 @@ mod reader_key_window_tests {
         fix.reader.test_own_key = Some(false);
         fix.reader.overlay_shown = true;
         fix.reader.overlay_log.push("show");
-        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated));
+        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated, None));
         assert_eq!(fix.reader.overlay_log.last(), Some(&"hide"));
     }
 
@@ -7230,8 +7453,8 @@ mod reader_key_window_tests {
         let generation = lock(&MODEL).generation();
         for _ in 0..3 {
             fix.reader.handle(Event::Activated);
-            fix.reader.handle(Event::Notice(100, Notice::AppDeactivated));
-            fix.reader.handle(Event::Notice(100, Notice::FocusChanged));
+            fix.reader.handle(Event::Notice(100, Notice::AppDeactivated, None));
+            fix.reader.handle(Event::Notice(100, Notice::FocusChanged, None));
             fix.reader.check_source_window(Instant::now());
             fix.nothing();
         }
@@ -7250,7 +7473,7 @@ mod reader_key_window_tests {
         fix.reader.test_own_key = Some(false);
         fix.reader.test_badge_pressed = Some(true);
         fix.reader.overlay_shown = true;
-        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated));
+        fix.reader.handle(Event::Notice(100, Notice::AppDeactivated, None));
         assert!(fix.reader.overlay_shown && fix.reader.field.is_some());
         fix.reader.test_badge_pressed = None;
         fix.reader.check_source_window(Instant::now());
@@ -7285,7 +7508,7 @@ mod reader_key_window_tests {
         fix.reader.test_own_key = Some(false);
         for _ in 0..6 {
             fix.reader.handle(Event::Activated);
-            fix.reader.handle(Event::Notice(100, Notice::SelectionChanged));
+            fix.reader.handle(Event::Notice(100, Notice::SelectionChanged, None));
             fix.reader.check_locally();
             fix.reader.check_source_window(Instant::now());
         }
@@ -7312,7 +7535,7 @@ mod reader_key_window_tests {
         let lines = log_capture::matching("[gloss] overlay-clear");
         assert_eq!(
             lines,
-            vec!["[gloss] overlay-clear reason=privacy".to_owned()],
+            vec!["[gloss] overlay-clear reason=privacy trigger=privacy same_element=unknown".to_owned()],
             "ten lock-screen ticks write one exact privacy line: {lines:?}"
         );
         assert!(fix.reader.field.is_none(), "the clearing still drops the field");
@@ -7361,7 +7584,7 @@ mod reader_key_window_tests {
         let lines = log_capture::matching("[gloss] overlay-clear");
         assert_eq!(
             lines,
-            vec!["[gloss] overlay-clear reason=focus-lost".to_owned()],
+            vec!["[gloss] overlay-clear reason=focus-lost trigger=focus-lost same_element=unknown".to_owned()],
             "one line with the reason code: {lines:?}"
         );
         assert!(fix.reader.field.is_none(), "the field is still dropped");
@@ -7411,15 +7634,16 @@ mod reader_key_window_tests {
         let hidden = log_capture::matching("[gloss] window-hide");
         assert!(hidden.is_empty(), "an already hidden window writes nothing: {hidden:?}");
         for surface in ["panel", "badge", "card"] {
-            crate::windows::log_window_hide(true, surface, "privacy");
+            let context = HideContext { trigger: Some("AXFocusedUIElementChanged"), same_element: Some(false) };
+            crate::windows::log_window_hide(true, surface, context.reason("privacy"));
         }
         let visible = log_capture::matching("[gloss] window-hide");
         assert_eq!(
             visible,
             vec![
-                "[gloss] window-hide surface=panel reason=privacy".to_owned(),
-                "[gloss] window-hide surface=badge reason=privacy".to_owned(),
-                "[gloss] window-hide surface=card reason=privacy".to_owned(),
+                "[gloss] window-hide surface=panel reason=privacy trigger=AXFocusedUIElementChanged same_element=false".to_owned(),
+                "[gloss] window-hide surface=badge reason=privacy trigger=AXFocusedUIElementChanged same_element=false".to_owned(),
+                "[gloss] window-hide surface=card reason=privacy trigger=AXFocusedUIElementChanged same_element=false".to_owned(),
             ],
             "each visible hide writes one exact line: {visible:?}"
         );

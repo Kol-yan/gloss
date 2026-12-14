@@ -37,12 +37,15 @@ describe("compact lifecycle runs the production policy", () => {
     expect(runtime).toContain("ActivationKind::OwnFront");
   });
 
-  it("source geometry notices ask geometry_closes; selection asks notice_closes on a snapshot", () => {
+  it("source geometry notices check retained identity or geometry before clearing", () => {
     expect(runtime).toContain("fn compact_snapshot");
     // Destroyed and moved geometry is routed before notice_field, so the own
     // key gate of value and focus notices never keeps a drawn position.
-    expect(runtime).toContain("Notice::ElementDestroyed => self.source_geometry_changed(notice)");
+    expect(runtime).toContain("Notice::ElementDestroyed | Notice::WindowMoved | Notice::WindowResized");
+    expect(runtime).toContain("self.source_geometry_changed(notice, now)");
     expect(runtime).toContain("compact_policy::geometry_closes(kind)");
+    expect(runtime).toContain("self.hide_context.same_element != Some(true)");
+    expect(runtime).toContain("self.source_check() != Some(false)");
     expect(runtime).toContain("compact_policy::notice_closes(NoticeKind::SelectionChanged, snap)");
     expect(runtime).toContain("NoticeKind::SelectionChanged");
   });
@@ -83,9 +86,9 @@ describe("every native hide carries a static reason code", () => {
     }
   });
 
-  it("native hides require a static reason and log only the code", () => {
+  it("native hides carry a reason and the reader's diagnostic context", () => {
     expect(windows).toContain("pub fn hide_panel");
-    expect(windows).toContain("reason: &'static str");
+    expect(windows).toContain("reason: impl Into<HideReason>");
     expect(windows).toContain("reason={reason}");
     expect(windows).toContain("pub fn hide_card");
   });
@@ -97,7 +100,7 @@ describe("every native hide carries a static reason code", () => {
   });
 
   it("the reader passes the typed reason through without logging text", () => {
-    expect(runtime).toContain("let code = reason.as_str();");
+    expect(runtime).toContain("let code = self.hide_context.reason(reason.as_str());");
     expect(runtime).toContain("windows::hide_panel(&app, code)");
     expect(runtime).toContain("CompactHideReason::PanelDismiss");
     expect(runtime).toContain("CompactHideReason::SourceClickedOrTyped");
