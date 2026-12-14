@@ -31,8 +31,8 @@ import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 import { newId } from "../ids";
 import { starterEntry } from "../learning/starter";
 import type { StarterEntry } from "../learning/starter/entries";
-import { SESSION_MAX_SIZE, SESSION_SIZE } from "../learning/priority/settings";
-import { pickSavedWordForOpenRound } from "../learning/priority/engine";
+import { MAX_EXTRA_SAVED_WORDS_PER_ROUND, SESSION_MAX_SIZE, SESSION_SIZE } from "../learning/priority/settings";
+import { OPEN_ROUND_EXTRA_REASON, pickSavedWordForOpenRound } from "../learning/priority/engine";
 import { roundSizeNote } from "./round-size";
 import type { ProviderAccess } from "../models/access";
 import { ModelHttpError, ModelNotConfiguredError, ModelOutputError, ModelTimeoutError, UnknownModelError } from "../models/errors";
@@ -244,9 +244,9 @@ export function preparePracticeSession(
       const task = choosePracticeTask({ ...choice, initialRung, variationIndex: ordinal + variationOffset });
       return { word, meaning, ipa, ordinal, choice, task };
     });
-    const lesson = daily.applies
+    const lesson = softOpening(daily.applies
       ? dailyLessonOrder(taskRows, plan.ownSentence)
-      : engineLessonOrder(tx, learner.id, taskRows, config);
+      : engineLessonOrder(tx, learner.id, taskRows, config));
     const total = taskRows.length;
     const status = total === 0 ? "empty" : "preparing";
     tx.prepare(
@@ -311,6 +311,28 @@ function dailyLessonOrder(taskRows: PlannedTaskRow[], ownSentence: readonly stri
     row: item,
     taskType: own ? OWN_SENTENCE_TASK_TYPE : item.task.taskType,
   }));
+}
+
+// Every round starts softly: the first task is never a cold free-text one
+// ("Explain ...") for a word the learner has not yet answered correctly. Such
+// a task moves behind the first other task; a round with nothing else opens
+// with a recognition task for its first word. A free-answer task for a word the
+// learner already knows stays where it is.
+const FREE_ANSWER_TASKS: ReadonlySet<PracticeTaskType> = new Set(["define_in_own_words", "use_in_sentence"]);
+
+function isColdOpening(entry: PlannedLessonTask): boolean {
+  return FREE_ANSWER_TASKS.has(entry.taskType) && entry.row.choice.correctAnswers === 0;
+}
+
+export function softOpening(lesson: PlannedLessonTask[]): PlannedLessonTask[] {
+  if (lesson.length === 0 || !isColdOpening(lesson[0])) return lesson;
+  const soft = lesson.findIndex((entry) => !isColdOpening(entry));
+  if (soft > 0) {
+    const out = [...lesson];
+    [out[0], out[soft]] = [out[soft], out[0]];
+    return out;
+  }
+  return [{ ...lesson[0], taskType: "meaning_recognition" }, ...lesson.slice(1)];
 }
 
 // The composition without words of the day: the engine's tasks in its order,
@@ -1050,7 +1072,10 @@ export function addSavedWordToOpenRound(
     // The round keeps a copy of the meaning; a word still waiting for its
     // meaning would make the round look stale when the meaning arrives.
     if (!expression || !String(expression.meaning ?? "").trim()) return "not_eligible";
-    const word = pickSavedWordForOpenRound(tx, learnerId, expressionId, nowDate);
+    const extras = Number((tx.prepare(
+      "SELECT COUNT(*) AS n FROM practice_session_items WHERE learner_id = ? AND session_id = ? AND why = ?",
+    ).get(learnerId, String(session.id), OPEN_ROUND_EXTRA_REASON) as { n: number }).n);
+    const word = pickSavedWordForOpenRound(tx, learnerId, expressionId, nowDate, extras < MAX_EXTRA_SAVED_WORDS_PER_ROUND);
     if (!word) return "not_eligible";
 
     const curated = starterEntry(word.text) ?? null;
@@ -1179,6 +1204,11 @@ export function finishPracticeSession(
       `SELECT COUNT(*) AS count FROM practice_session_items
        WHERE learner_id = ? AND session_id = ? AND status = 'answered' AND answer_correct IS NULL`,
     ).get(learnerId, sessionId)?.count ?? 0);
+    const gradedCount = Number(tx.prepare(
+      `SELECT COUNT(*) AS count FROM practice_session_items
+       WHERE learner_id = ? AND session_id = ? AND status = 'answered' AND answer_correct IS NOT NULL`,
+    ).get(learnerId, sessionId)?.count ?? 0);
+    const uncheckedCount = Math.max(0, gradedCount - count);
     const earlierCompleted = tx.prepare(
       `SELECT COUNT(*) AS count
        FROM practice_sessions AS previous
@@ -1212,6 +1242,7 @@ export function finishPracticeSession(
       correct: Number(answered.correct),
       answered: count,
       ...(skippedCount > 0 ? { skipped: skippedCount } : {}),
+      ...(uncheckedCount > 0 ? { unchecked: uncheckedCount } : {}),
       total: Number(session.total),
       durationSeconds,
       durationMinutes,

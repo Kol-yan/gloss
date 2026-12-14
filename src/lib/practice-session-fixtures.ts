@@ -61,6 +61,8 @@ export type PracticeFixtureName =
   | "end-long"
   | "end-wait"
   | "end-mixed"
+  | "end-unchecked"
+  | "end-partly-unchecked"
   | "short-round"
   | "waiting"
   | "error"

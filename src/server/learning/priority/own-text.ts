@@ -1,6 +1,7 @@
 // The person's own recent writing, read only from this device's database, for
-// the "fits what you write" signal of Next up. Only passages of their own
-// writing that a check flagged count. Not counted: sentences a word was saved
+// the "fits what you write" signal of Next up. Passages of their own
+// writing that a check flagged, and the sentence around each accepted
+// correction, count. Dictated text is never stored, so it cannot count here. Not counted: sentences a word was saved
 // from (they come from web pages), the synthetic suggestion a saved word gets
 // (provider 'capture'), and practice answers (they are written to use a given
 // word, so they would always "prove" that word). Only the set of word stems
@@ -23,6 +24,11 @@ export function readOwnTexts(db: DatabaseSync, learnerId: string, now: Date): st
     JOIN check_runs r ON r.id = s.check_run_id AND r.learner_id = s.learner_id
     WHERE s.learner_id = ? AND r.created_at >= ? AND r.provider <> 'capture'
     ORDER BY r.created_at DESC LIMIT ?`).all(learnerId, since, limit));
+  // The learner's own sentence around an accepted correction (kept on this
+  // device for 30 days by the grammar points).
+  add(db.prepare(`SELECT context AS text FROM mistake_events
+    WHERE learner_id = ? AND created_at >= ? AND context IS NOT NULL
+    ORDER BY created_at DESC LIMIT ?`).all(learnerId, since, limit));
   return texts;
 }
 

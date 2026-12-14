@@ -18,7 +18,7 @@ import { entryRung, estimateBand, normalizeWord, wordCheckOutcome, type WordChec
 import { readIndependentUseEvents, readPracticeAnswerHistory } from "../journal";
 import { appendLearningEvent, appendWordProgressSeed } from "../events";
 import { recordAnswer, applyRealUse, productiveAfterAnswer, applyReaction, comebackAfter } from "./rules";
-import { dailyLearnAllowance, isBrandNew, pickWords, slotFor, toSessionWord } from "./scheduler";
+import { dailyLearnAllowance, isBrandNew, isUserSaved, pickWords, slotFor, toSessionWord } from "./scheduler";
 import {
   ACCURACY_WINDOW,
   DAY_MS,
@@ -783,11 +783,19 @@ function selectSessionWords(tx: DatabaseSync, learnerId: string, now: Date, limi
 // already in a round, daily shows and the new-word allowance) and, like it,
 // takes one of today's new-word places. Returns null when the word cannot join.
 // Call inside a write transaction.
+// The reason a saved word carries when it joined an open round beyond the
+// daily limit of new words. Rounds count these by this text.
+export const OPEN_ROUND_EXTRA_REASON = "You saved this word just now.";
+
+// `extraAllowed`: the round has not yet taken its one extra saved word. Such a
+// word does not count against the daily limit of new words (its "introduced"
+// day stays empty), because the learner chose it from their own text.
 export function pickSavedWordForOpenRound(
   tx: DatabaseSync,
   learnerId: string,
   expressionId: string,
   now: Date,
+  extraAllowed = false,
 ): SessionWord | null {
   if (!learnerId) throw new TypeError("A learner id is required");
   materializeSavedWords(tx, learnerId, now);
@@ -806,7 +814,10 @@ export function pickSavedWordForOpenRound(
       reviewBacklog: 0,
       accuracy: readAccuracy(tx, learnerId),
     });
-    if (allowance <= 0) return null;
+    if (allowance <= 0) {
+      if (!extraAllowed || !isUserSaved(word)) return null;
+      return { ...toSessionWord(word, slotFor(word)), reason: OPEN_ROUND_EXTRA_REASON };
+    }
     tx.prepare(
       `UPDATE word_progress SET introduced_on = ?
        WHERE learner_id = ? AND expression_id = ? AND introduced_on IS NULL`,

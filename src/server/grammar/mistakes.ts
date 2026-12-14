@@ -15,7 +15,7 @@ import { getDb, immediate } from "../db";
 import type { ServerDeps } from "../deps";
 import { NotFoundError } from "../errors";
 import { newId } from "../ids";
-import { mistakePattern, ruleLineFrom } from "./pattern";
+import { mistakePattern, plainRuleLine, ruleLineFrom } from "./pattern";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // The learner's sentence is kept only this long.
@@ -113,14 +113,14 @@ export function forgetMistake(learner: Learner, suggestionId: string, deps: Serv
 
 export function listGrammarPoints(learner: Learner, deps: ServerDeps = {}): GrammarPoint[] {
   const rows = (deps.db ?? getDb()).prepare(
-    `SELECT id, title, rule_line, status, correct_count FROM grammar_points
+    `SELECT id, title, rule_line, wrong_phrase, right_phrase, status, correct_count FROM grammar_points
      WHERE learner_id = ? AND status <> 'hidden'
      ORDER BY CASE status WHEN 'learning' THEN 0 ELSE 1 END, created_at DESC, id`,
-  ).all(learner.id) as Array<{ id: string; title: string; rule_line: string; status: "learning" | "active"; correct_count: number }>;
+  ).all(learner.id) as Array<{ id: string; title: string; rule_line: string; wrong_phrase: string; right_phrase: string; status: "learning" | "active"; correct_count: number }>;
   return rows.map((row) => ({
     id: row.id,
     title: row.title,
-    ruleLine: row.rule_line,
+    ruleLine: plainRuleLine(row.rule_line, row.wrong_phrase, row.right_phrase),
     status: row.status,
     correct: Math.min(Number(row.correct_count), GRAMMAR_ACTIVE_CORRECT),
     required: GRAMMAR_ACTIVE_CORRECT,

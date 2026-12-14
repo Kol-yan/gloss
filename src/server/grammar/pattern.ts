@@ -25,11 +25,25 @@ function firstSentence(value: string, max: number): string {
   return sentence.length > max ? `${sentence.slice(0, max - 1).trimEnd()}…` : sentence;
 }
 
+// The rule as an instruction. Used when a correction's own reason is missing
+// or is phrased as a question ("Did you mean ...?"), which is not a rule.
+export function instructionLine(wrong: string, right: string): string {
+  if (wrong && right) return `Write "${right}", not "${wrong}".`;
+  if (wrong) return `Leave out "${wrong}".`;
+  return `Add "${right}".`;
+}
+
+// A stored rule line that reads as a question is replaced by the instruction;
+// anything else is kept as it is.
+export function plainRuleLine(line: string, wrong: string, right: string): string {
+  const text = line.trim();
+  if (text && !text.endsWith("?")) return text;
+  return instructionLine(wrong.trim(), right.trim());
+}
+
 // One short line that states the rule, taken from the correction's own reason.
 export function ruleLineFrom(reason: string, pattern: MistakePattern): string {
-  const line = firstSentence(reason, 140);
-  if (line) return line;
-  return pattern.wrong ? `Use "${pattern.right || "nothing"}" instead of "${pattern.wrong}".` : `Add "${pattern.right}".`;
+  return plainRuleLine(firstSentence(reason, 140), pattern.wrong, pattern.right);
 }
 
 // Returns null for edits that are rewrites rather than a repeatable rule, and

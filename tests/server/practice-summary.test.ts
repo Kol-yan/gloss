@@ -152,6 +152,22 @@ describe("practice summary words", () => {
     }
   });
 
+  it("counts answers the model could not check apart, so a round of only those is not a result", () => {
+    temp = createTempDb();
+    try {
+      const learnerId = insertLearner(temp.db);
+      const first = seedWord(learnerId, "bottleneck", "learning", null);
+      const second = seedWord(learnerId, "resolve", "learning", null);
+      const sessionId = seedSession(learnerId, 2);
+      seedItem(learnerId, sessionId, 0, first, "bottleneck", "learning", { correct: false, unavailable: true });
+      seedItem(learnerId, sessionId, 1, second, "resolve", "learning", { correct: false, unavailable: true });
+      const finish = finishPracticeSession(learnerId, sessionId, { db: temp.db, now: NOW });
+      expect(finish).toMatchObject({ answered: 0, correct: 0, unchecked: 2 });
+    } finally {
+      temp.cleanup();
+    }
+  });
+
   it("reports hidden words as hidden from practice and same-day returns as later today", () => {
     temp = createTempDb();
     try {

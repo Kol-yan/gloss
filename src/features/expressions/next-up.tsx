@@ -40,7 +40,7 @@ export function NextUp({ nextUp, totalWords, listId }: { nextUp: NextUpList; tot
             <li key={word.id} className="min-w-0 py-3">
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="[overflow-wrap:anywhere] text-lg font-semibold leading-snug">{word.text}</span>
-                <VocabularyPronunciation text={word.text} ipa={word.ipa} />
+                <VocabularyPronunciation text={word.text} ipa={word.ipa} allowPhrase />
                 <span className="flex-1" />
                 <span className="rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
                   {NEXT_UP_CHIP[word.label]}

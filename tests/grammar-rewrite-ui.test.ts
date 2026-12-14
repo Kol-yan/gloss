@@ -50,16 +50,17 @@ describe("the rewrite task", () => {
     const html = render({ result: RESULT });
     expect(html).toContain('<ins class="grammar-rewrite-ins">call</ins>');
     expect(html).toContain("After unless, use the present. Not will.");
-    expect(html).toContain("Correct");
+    expect(html).toContain("Rewritten correctly");
     expect(html).toContain(GRAMMAR_SOURCE_NOTE);
     expect(html).toContain("Continue");
     expect(html).not.toContain(GRAMMAR_SOURCE_HELP);
   });
 
-  it("calls a wrong rewrite a review, not a failure", () => {
+  it("names a wrong rewrite plainly as not yet, not a failure", () => {
     const html = render({ result: { ...RESULT, correct: false } });
-    expect(html).toContain("Review");
-    expect(html).not.toContain(">Correct<");
+    expect(html).toContain(">Not yet<");
+    expect(html).not.toContain("Rewritten correctly");
+    expect(html).not.toContain(">Review<");
   });
 
   it("is a screen of the practice session, counted in the progress bar", () => {
