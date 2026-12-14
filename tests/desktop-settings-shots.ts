@@ -300,6 +300,12 @@ async function main(): Promise<void> {
             const r = q.querySelector(".tb").getBoundingClientRect();
             return r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight + 1 && r.right <= window.innerWidth + 1;
           });
+          if (state.startsWith("usage-ops-")) {
+            out.tipTextUncut = open.length === 1 && open.every((q) => {
+              const tip = q.querySelector(".tb");
+              return tip.scrollWidth <= tip.clientWidth + 1 && tip.scrollHeight <= tip.clientHeight + 1;
+            });
+          }
         }
         if (state === "general" || state.indexOf("general") === 0) {
           const adv = document.querySelector("#advanced");
@@ -337,6 +343,26 @@ async function main(): Promise<void> {
       let releaseResolvers = [];
       window.__shotRelease = () => { for (const r of releaseResolvers) r(); releaseResolvers = []; };
       const data = buildFixtures(fix);
+      // Usage operations per provider. "all": every attempt has token counts;
+      // "partial": some attempts have none; "none": the main check has no counts.
+      const usageRow = (role, roleName, provider, providerName, requests, answers, measured, fallback, input, cache, output, reasoning) => ({
+        role, roleName, provider, providerName, requests, answers, measuredResponses: measured, fallbackSwitches: fallback,
+        inputTokens: input, cacheReadTokens: cache, outputTokens: output, reasoningTokens: reasoning,
+        averageTokens: measured > 0 ? (input + output) / measured : null,
+      });
+      const usageOperations = (mode) => {
+        const groqCheck = mode === "partial" ? usageRow("proofread", "Check text", "groq", "Groq", 20, 20, 17, 0, 31000, 18000, 7900, 1000)
+          : mode === "none" ? usageRow("proofread", "Check text", "groq", "Groq", 20, 0, 0, 0, 0, 0, 0, 0)
+          : usageRow("proofread", "Check text", "groq", "Groq", 20, 20, 20, 0, 38000, 21000, 9400, 1200);
+        const vercel = mode === "partial" ? usageRow("learning", "Learning suggestions", "vercel", "Vercel AI Gateway", 310, 300, 290, 0, 580000, 0, 116000, 0)
+          : usageRow("learning", "Learning suggestions", "vercel", "Vercel AI Gateway", 310, 310, 310, 0, 596000, 0, 124000, 0);
+        return [
+          groqCheck,
+          usageRow("dictation_cleanup", "Dictation cleanup", "groq", "Groq", 4, 4, 4, 0, 2400, 0, 600, 0),
+          usageRow("proofread", "Check text", "openrouter", "OpenRouter", 5, 5, 5, 5, 9000, 0, 2250, 0),
+          vercel,
+        ];
+      };
       window.__TAURI__ = { core: { invoke: async (command, a) => {
         if (command === "get_overview" || command === "refresh_account") return data.overview;
         if (command === "take_pending_settings_page") return null;
@@ -349,7 +375,8 @@ async function main(): Promise<void> {
           if (method === "GET" && reqPath === "/api/ai-settings/usage") return JSON.stringify({ month: "2026-12",
             rows: [{ provider: "groq", providerName: "Groq", costMicros: 40000, requests: 24, priceUnknown: true, unpricedRequests: 2 },
               { provider: "openrouter", providerName: "OpenRouter", costMicros: null, requests: 5, priceUnknown: true, unpricedRequests: null },
-              { provider: "vercel", providerName: "Vercel AI Gateway", costMicros: 1234567, requests: 310, priceUnknown: false, unpricedRequests: 0 }] });
+              { provider: "vercel", providerName: "Vercel AI Gateway", costMicros: 1234567, requests: 310, priceUnknown: false, unpricedRequests: 0 }],
+            operations: usageOperations(fix.usageOps || "all") });
           if (method === "GET" && reqPath.startsWith("/api/ai-settings/models/")) {
             const parts = reqPath.split("/");
             const provider = decodeURIComponent(parts[4]);
@@ -384,7 +411,9 @@ async function main(): Promise<void> {
       "picker-open", "picker-scrolled", "picker-search", "picker-search-empty", "picker-long-name",
       "picker-loading", "picker-failed", "picker-preset-row", "picker-preset-field", "picker-preset-error",
       "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty",
-      "general", "general-accessibility-off", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-advanced-tip", "general-tip", "usage", "usage-tip",
+      "general", "general-accessibility-off", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-advanced-tip", "general-tip",
+      "usage", "usage-tip", "usage-ops-partial", "usage-ops-none", "usage-ops-tip", "usage-ops-none-tip",
+      "usage-ops-measured-tip", "usage-ops-reasoning-tip",
     ].filter((s) => !args.only || args.only.has(s));
 
     const viewports = [{ w: 920, h: 680 }, { w: 390, h: 844 }];
@@ -402,6 +431,8 @@ async function main(): Promise<void> {
         if (state === "fallback-set" || state === "fallback-open") fix.fallbackSet = true;
         if (state === "picker-loading") fix.holdProvider = "openrouter";
         if (state === "picker-failed") fix.failProvider = "openrouter";
+        if (state === "usage-ops-partial" || state === "usage-ops-tip") fix.usageOps = "partial";
+        if (state === "usage-ops-none" || state === "usage-ops-none-tip") fix.usageOps = "none";
         const page = await context!.newPage();
         const errors: string[] = [];
         page.on("pageerror", (e) => errors.push(String(e.message ?? e)));
@@ -629,6 +660,21 @@ async function interact(page: import("playwright").Page, state: string): Promise
     case "usage-tip":
       await page.locator('[data-nav="usage"]').click();
       await page.locator(".usage-card .q").first().focus();
+      break;
+    case "usage-ops-partial":
+    case "usage-ops-none":
+      await page.locator('[data-nav="usage"]').click();
+      await page.locator(".ops-item").first().waitFor();
+      break;
+    case "usage-ops-tip":
+    case "usage-ops-none-tip":
+    case "usage-ops-measured-tip":
+      await page.locator('[data-nav="usage"]').click();
+      await page.locator(".ops-fig").nth(3).locator(".q").focus();
+      break;
+    case "usage-ops-reasoning-tip":
+      await page.locator('[data-nav="usage"]').click();
+      await page.locator(".ops-fig").nth(2).locator(".q").focus();
       break;
   }
 }

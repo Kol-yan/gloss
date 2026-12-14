@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { AiSettingsView, AiUsageView } from "@/shared/ai-settings";
+import type { AiSettingsView, AiUsageOperationRow, AiUsageView } from "@/shared/ai-settings";
 import { PROVIDER_ICONS } from "../desktop/src/ai-icons";
 import {
   failedAddKeyState, formatSpent, logo, renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS,
@@ -57,6 +57,17 @@ const usage: AiUsageView = {
   ],
 };
 
+// Per operation: 3 attempts, 2 answers, 1 with token counts (the average is the full 2,000).
+const operations: AiUsageOperationRow[] = [
+  { role: "proofread", roleName: "Check text", provider: "groq", providerName: "Groq", requests: 3, answers: 2,
+    measuredResponses: 1, fallbackSwitches: 0, inputTokens: 1700, cacheReadTokens: 1200, outputTokens: 300,
+    reasoningTokens: 50, averageTokens: 2000 },
+  { role: "dictation_cleanup", roleName: "Dictation cleanup", provider: "openrouter", providerName: "OpenRouter",
+    requests: 1, answers: 1, measuredResponses: 1, fallbackSwitches: 1, inputTokens: 600, cacheReadTokens: 0,
+    outputTokens: 150, reasoningTokens: 0, averageTokens: 750 },
+];
+const withOperations: AiUsageView = { ...usage, operations };
+
 function everyScreen(): string[] {
   return [
     ...TASKS.map((task) => renderModels(view, task.id)),
@@ -65,6 +76,7 @@ function everyScreen(): string[] {
     renderAddKey(view.providers[4]!, { provider: "custom", error: null, busy: false }),
     renderMore(view, "Text"),
     renderUsage(usage),
+    renderUsage(withOperations),
   ];
 }
 
@@ -75,6 +87,60 @@ function visibleText(html: string): string {
     .replace(/ aria-label="[^"]*"/g, "")
     .replace(/<[^>]+>/g, " ");
 }
+
+describe("usage operations under the cost rows", () => {
+  const counted: AiUsageOperationRow[] = [{ ...operations[0]!, requests: 3, answers: 3, measuredResponses: 3,
+    inputTokens: 5100, cacheReadTokens: 3600, outputTokens: 900, reasoningTokens: 150, averageTokens: 2000 }];
+  const noneCounted: AiUsageOperationRow[] = [{ ...operations[0]!, answers: 0, measuredResponses: 0,
+    inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, reasoningTokens: 0, averageTokens: null }];
+
+  it("keeps the cost rows as they were and adds the operations below them", () => {
+    const before = renderUsage(usage);
+    const after = renderUsage(withOperations);
+    expect(after.startsWith(before.slice(0, -"</div>".length))).toBe(true);
+    expect(renderUsage({ ...usage, operations: [] })).toBe(before);
+    expect(before).not.toContain("ops-item");
+  });
+
+  it("shows requests, answers, fallback and the four token figures without opening a tooltip", () => {
+    const text = visibleText(renderUsage(withOperations));
+    expect(text).toContain("Check text");
+    expect(text).toContain("Groq");
+    expect(text).toContain("3 requests · 2 answers");
+    expect(text).not.toContain("3 requests · 2 answers ·");
+    expect(text).toContain("1 request · 1 answer · 1 fallback");
+    for (const figure of ["Input", "Cached", "Output", "Average", "1,700", "1,200", "300", "2,000", "600", "750"]) {
+      expect(text).toContain(figure);
+    }
+    // Tooltip-only text stays out of the visible screen.
+    expect(text).not.toContain("reasoning");
+    expect(text).not.toContain("divided by");
+  });
+
+  it("says how many attempts had no token counts, and divides by the answers that had them", () => {
+    const partial = renderUsage(withOperations);
+    expect(partial).toContain("For 2 of 3 attempts the provider sent no token counts.");
+    expect(partial).toContain("Input plus output, divided by 1 answer with token counts.");
+    expect(partial).toContain("Includes 50 reasoning tokens.");
+    expect(partial).not.toContain("Includes 0 reasoning");
+
+    const full = renderUsage({ ...usage, operations: counted });
+    expect(full).not.toContain("attempts the provider sent no token counts");
+    expect(full).toContain("Input plus output, divided by 3 answers with token counts.");
+
+    const none = renderUsage({ ...usage, operations: noneCounted });
+    expect(visibleText(none)).toContain("Unknown");
+    expect(none).toContain("For 3 of 3 attempts the provider sent no token counts.");
+    expect(none).not.toContain("divided by");
+  });
+
+  it("escapes operation and provider names", () => {
+    const hostile = renderUsage({ ...usage, operations: [{ ...operations[0]!, roleName: "<b>Check</b>",
+      providerName: "<img src=x onerror=alert(1)>" }] });
+    expect(hostile).not.toContain("<img src=x");
+    expect(hostile).not.toContain("<b>Check</b>");
+  });
+});
 
 describe("AI pages of the settings window", () => {
   it("never show free, paid, card or Disconnect outside a tooltip", () => {
