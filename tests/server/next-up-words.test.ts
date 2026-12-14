@@ -5,6 +5,7 @@ vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersM
 
 import { GET as wordsRoute } from "@/app/api/words/route";
 import { normalizeWord } from "@/server/learning/priority/intake";
+import { stem } from "@/server/learning/priority/next-up";
 import { readOwnStems, readOwnTexts } from "@/server/learning/priority/own-text";
 import { newId } from "@/server/ids";
 import { db, installApp, login, seedExpression, seedTask } from "./helpers/app";
@@ -63,6 +64,19 @@ describe("own texts for the fit signal", () => {
     const stems = readOwnStems(db(), learner, now);
     expect(stems.has("bottleneck")).toBe(true);
     expect(stems.has("volcano")).toBe(false);
+  });
+
+  it("also reads the sentence around an accepted correction, and several checks together", () => {
+    const learner = login("pilot").learner.id;
+    const now = new Date();
+    seedCheck(learner, "We reviewed the quarterly budget together.", now.getTime() - DAY_MS);
+    seedCheck(learner, "The meticulous plan helped.", now.getTime() - 2 * DAY_MS);
+    db().prepare(
+      `INSERT INTO mistake_events (id, learner_id, pattern_key, source_ref, original, replacement, reason, context, span_start, created_at)
+       VALUES (?, ?, 'a>b', 'ref-1', 'a', 'b', 'r', ?, 0, ?)`,
+    ).run(newId(), learner, "My itinerary changed because of the weather.", new Date(now.getTime() - DAY_MS).toISOString());
+    const stems = readOwnStems(db(), learner, now);
+    for (const word of ["quarterly", "meticulous", "itinerary"]) expect(stems.has(stem(word))).toBe(true);
   });
 
   it("makes no network call", async () => {

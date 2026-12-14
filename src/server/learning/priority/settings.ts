@@ -105,6 +105,8 @@ export const NEXT_UP_TEXT_LIMIT = 300;
 export const NEXT_UP_TEXT_CHARS = 500;
 // This many shared content words give the full fit signal.
 export const NEXT_UP_FIT_WORDS = 3;
+// "In progress" is claimed only from this progress signal, after an own use.
+export const NEXT_UP_PROGRESS_LEAD = 0.25;
 
 // Rung numbers are part of the learner-facing progression contract.
 export const RUNG_MIN = 1;
