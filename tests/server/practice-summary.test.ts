@@ -233,3 +233,44 @@ describe("practice summary words", () => {
     }
   });
 });
+
+describe("tools invitation after the first finished round", () => {
+  function seedCheckRun(learnerId: string, client: string | null): void {
+    temp.db
+      .prepare(
+        `INSERT INTO check_runs
+          (id, learner_id, request_id, text_hash, text_length, provider, model, status, created_at, client)
+         VALUES (?, ?, ?, 'h', 10, 'p', 'm', 'done', ?, ?)`,
+      )
+      .run(newId(), learnerId, newId(), NOW.toISOString(), client);
+  }
+
+  function finishFirstRound(learnerId: string): boolean | undefined {
+    const expressionId = seedWord(learnerId, "bottleneck", "learning", null);
+    const sessionId = seedSession(learnerId, 1);
+    seedItem(learnerId, sessionId, 0, expressionId, "bottleneck", "learning", { correct: true });
+    return finishPracticeSession(learnerId, sessionId, { db: temp.db, now: NOW }).showToolsInvitation;
+  }
+
+  it("is offered to a learner who has not used the extension or the desktop app", () => {
+    temp = createTempDb();
+    try {
+      const learnerId = insertLearner(temp.db);
+      seedCheckRun(learnerId, "web");
+      expect(finishFirstRound(learnerId)).toBe(true);
+    } finally {
+      temp.cleanup();
+    }
+  });
+
+  it.each(["extension", "desktop"])("is not offered to a learner who already checks writing with the %s", (client) => {
+    temp = createTempDb();
+    try {
+      const learnerId = insertLearner(temp.db);
+      seedCheckRun(learnerId, client);
+      expect(finishFirstRound(learnerId)).toBe(false);
+    } finally {
+      temp.cleanup();
+    }
+  });
+});

@@ -1222,7 +1222,12 @@ export function finishPracticeSession(
              AND answered_item.answer_correct IS NOT NULL
          )`,
     ).get(learnerId, sessionId) as Row;
-    const showToolsInvitation = Number(earlierCompleted.count) === 0 && count > 0;
+    // A learner whose writing checks already came from the extension or the
+    // Mac app has the tools; inviting them again would only be noise.
+    const usesTools = tx.prepare(
+      `SELECT 1 FROM check_runs WHERE learner_id = ? AND client IN ('extension', 'desktop') LIMIT 1`,
+    ).get(learnerId) !== undefined;
+    const showToolsInvitation = Number(earlierCompleted.count) === 0 && count > 0 && !usesTools;
     // Close the session first so its own items no longer count as reservations
     // when the read-only preview looks for words that can return.
     tx.prepare(
