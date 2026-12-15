@@ -7,6 +7,7 @@ import { getQuotaUsage } from "../budget";
 import { getDb, immediate, learnerScope } from "../db";
 import type { ServerDeps } from "../deps";
 import { InvalidRequestError } from "../errors";
+import { requireTextEpoch } from "../privacy/text-epoch";
 import { newId } from "../ids";
 import { LEARNING_ROLE } from "../models/roles";
 import { toExpression } from "../practice/expressions";
@@ -86,6 +87,7 @@ function isTextBoundary(text: string, index: number): boolean {
 export async function learning(learner: Learner, input: LearningRequest, deps: ProofreadDeps = {}): Promise<LearningResponse> {
   const text = normalizeText(input.text);
   if (!text.trim()) throw new InvalidRequestError();
+  requireTextEpoch(learner.id, input.knownEpoch, deps.db);
   const expressions = activeExpressions(learner, deps, MAX_LEARNING_EXPRESSIONS);
   if (!expressions.length) return { suggestions: [], quota: getQuotaUsage(learner, deps).detect };
   const result = await runCheckJob(learner, { ...input, text }, {

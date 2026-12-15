@@ -179,7 +179,7 @@ describe("routing of operator-funded jobs", () => {
     process.env.OPENROUTER_FAST_MODEL = "openai/gpt-oss-120b";
     process.env.OPENROUTER_FAST_PRICE_IN_PER_M = "2";
     process.env.OPENROUTER_FAST_PRICE_OUT_PER_M = "10";
-    await check("Same text.");
+    await check("New text.");
     const configured = proofreadReservation();
     expect(configured.max_cost_micros).toBeGreaterThan(defaultBound);
     expect(configured.actual_cost_micros).toBe(configured.max_cost_micros);

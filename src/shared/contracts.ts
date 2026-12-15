@@ -44,10 +44,14 @@ export const Suggestion = z.object({
 });
 export type Suggestion = z.infer<typeof Suggestion>;
 
+const TextEpoch = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+
 export const ProofreadRequest = z.object({
   // Client-generated idempotency key: a retried request with the same id
   // returns the stored result instead of calling the model again.
   requestId: z.uuid(),
+  knownEpoch: TextEpoch.optional(),
+  fresh: z.boolean().optional(),
   text: z.string().min(1).max(MAX_TEXT_LENGTH),
   // The desktop can supply the exact changed sentences it selected. This
   // keeps server sentence numbering aligned with the desktop sentence cache.
@@ -75,6 +79,7 @@ export type DetectSentenceRequest = z.infer<typeof DetectSentenceRequest>;
 
 export const DetectRequest = z.object({
   requestId: z.uuid(),
+  knownEpoch: TextEpoch.optional(),
   sentences: z.array(DetectSentenceRequest).min(1).max(MAX_DETECT_SENTENCES),
 }).strict();
 export type DetectRequest = z.infer<typeof DetectRequest>;
@@ -138,6 +143,7 @@ export const MeResponse = z.object({
     translationLanguage: z.string().nullable().optional(),
   }),
   accessMode: z.enum(["hosted", "byok"]),
+  textEpoch: TextEpoch.optional(),
   // False when the kill switch is off, the hosted budget is spent or its
   // fast-tier key is unavailable. Local checking keeps working either way.
   aiEnabled: z.boolean(),
@@ -146,6 +152,13 @@ export const MeResponse = z.object({
   checkQuota: QuotaState.optional(),
 });
 export type MeResponse = z.infer<typeof MeResponse>;
+
+export const ForgetTextsResponse = z.object({
+  operationId: z.number().int().positive(),
+  epoch: TextEpoch,
+  status: z.enum(["pending", "done"]),
+});
+export type ForgetTextsResponse = z.infer<typeof ForgetTextsResponse>;
 
 // ---------------------------------------------------------------------------
 // Practice
@@ -1143,6 +1156,7 @@ export const ApiErrorCode = z.enum([
   "not_found",
   "invalid_request",
   "conflict",
+  "texts_forgotten",
   "quota_exceeded",
   "rate_limited",
   "budget_exhausted",
@@ -1175,6 +1189,7 @@ export const ApiError = z.object({
     message: z.string(),
     // Optional local deadline for a provider pause. It contains no provider body.
     retryAt: z.number().int().positive().optional(),
+    textEpoch: TextEpoch.optional(),
     task: z.enum(["dictation", "writing", "practice"]).optional(),
     fallbackConfigured: z.boolean().optional(),
     // The provider's display name, only on provider_key_rejected, so the

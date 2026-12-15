@@ -13,6 +13,7 @@ import { getProviderDescriptor } from "../models/catalog";
 import type { BudgetDeps, Reservation } from "./index";
 import { getBudgetStatus, readFundedUntilMs, recordProviderReportedCost } from "./index";
 import { immediate } from "../db";
+import { requireTextEpoch } from "../privacy/text-epoch";
 import type { AppConfig } from "../config";
 import { mockProviderFetch } from "../models/mock-provider";
 import { createPinnedCustomFetcher, validateCustomAddress } from "../models/key-test";
@@ -71,6 +72,7 @@ export interface BudgetedCallDeps extends BudgetDeps {
   reservation: Reservation;
   providerCall: ProviderCallPolicy;
   dispatchKind?: "primary" | "fallback";
+  textEpoch?: number;
 }
 
 interface BudgetedCallContext {
@@ -929,6 +931,7 @@ function claimReservation(context: BudgetedCallContext, outbound: InspectedReque
   if (db.isTransaction) throw new ProviderRequestBlockedError();
   const sendTime = new Date();
   immediate((tx) => {
+    if (context.deps.textEpoch !== undefined) requireTextEpoch(reservation.learnerId, context.deps.textEpoch, tx);
     const row = tx.prepare("SELECT * FROM usage_reservations WHERE id = ?").get(context.reservationId);
     if (!row) throw new ProviderRequestBlockedError();
     validateReservation(row, reservation, providerCall, outbound, config, db);

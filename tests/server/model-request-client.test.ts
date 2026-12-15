@@ -93,7 +93,7 @@ describe("X-Gloss-Client on model-backed routes", () => {
     try {
       const statuses: number[] = [];
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        statuses.push((await send(proofreadRoute, "/api/proofread", proofreadBody(), "web")).status);
+        statuses.push((await send(proofreadRoute, "/api/proofread", { ...proofreadBody(), fresh: true }, "web")).status);
       }
       // The public route reports an unavailable model for the provider's 429.
       expect(statuses).toEqual([200, 503, 200]);

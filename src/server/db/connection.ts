@@ -27,6 +27,10 @@ export function openDatabase(filePath: string): DatabaseSync {
       db.exec("PRAGMA busy_timeout = 5000");
       db.exec("PRAGMA journal_mode = WAL");
       db.exec("PRAGMA foreign_keys = ON");
+      // W3 step 0: zero deleted and overwritten page content so erased
+      // learner text does not linger in free pages. Old journal images leave
+      // the file only through the truncating checkpoint in text-storage.ts.
+      db.exec("PRAGMA secure_delete = ON");
       migrate(db);
       return db;
     } catch (error) {

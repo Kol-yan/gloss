@@ -125,6 +125,8 @@ describe("word engine migrations", () => {
         "0035_word_move_undo.sql",
         "0036_grammar_points.sql",
         "0037_model_usage_roles.sql",
+        "0038_text_erasure.sql",
+        "0039_sentence_results.sql",
       ]);
       expect(db.prepare("SELECT kind FROM word_use_events WHERE learner_id = ?").all(learnerId)).toEqual([
         { kind: "independent_writing" },
@@ -227,6 +229,8 @@ describe("word engine migrations", () => {
         "0035_word_move_undo.sql",
         "0036_grammar_points.sql",
         "0037_model_usage_roles.sql",
+        "0038_text_erasure.sql",
+        "0039_sentence_results.sql",
       ]);
       expect(db.prepare("SELECT * FROM expressions WHERE id = 'expression'").get()).toMatchObject(before as object);
       expect(db.prepare("SELECT source_sentence FROM expressions WHERE id = 'expression'").get())
@@ -309,6 +313,8 @@ describe("word engine migrations", () => {
         "0035_word_move_undo.sql",
         "0036_grammar_points.sql",
         "0037_model_usage_roles.sql",
+        "0038_text_erasure.sql",
+        "0039_sentence_results.sql",
       ]);
       const picked = pickSessionWords("old", 8, { db, now: NOW });
       expect(picked.some((word) => word.expressionId === "expression")).toBe(false);

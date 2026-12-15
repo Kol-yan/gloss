@@ -1,3 +1,4 @@
+import { requireTextEpoch } from "@/server/privacy/text-epoch";
 import { LearningRequest, LearningResponse, MAX_TEXT_LENGTH } from "@/shared/contracts";
 import { readBoundedText } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
@@ -16,6 +17,7 @@ export async function POST(request: Request) {
       const raw = await readBoundedText(request, MAX_BODY_BYTES);
       input = LearningRequest.parse(JSON.parse(raw));
     } catch (error) { return requestBodyErrorResponse(error); }
+    requireTextEpoch(learner.id, input.knownEpoch);
     return jsonOk(LearningResponse.parse(await learning(learner, input, {
       providerAccess: providerAccessForLearner(learner),
       client: modelRequestClient(request.headers.get("x-gloss-client")),

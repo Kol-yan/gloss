@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { getDb, immediate } from "../db";
+import { clearLearnerSentenceResults } from "../sentence-cache";
 
 export const MODEL_TASKS = ["dictation", "writing", "practice"] as const;
 export type ModelTask = (typeof MODEL_TASKS)[number];
@@ -47,6 +48,12 @@ export function hasSavedModelPreferences(learnerId: string, db: DatabaseSync = g
   return Boolean(db.prepare("SELECT 1 FROM learner_model_preferences WHERE learner_id = ?").get(learnerId));
 }
 
+export function modelSettingsSnapshot(db: DatabaseSync, learnerId: string): string {
+  const row = db.prepare("SELECT preferences_json, cache_revision FROM learner_model_preferences WHERE learner_id = ?")
+    .get(learnerId);
+  return row ? JSON.stringify([row.preferences_json, row.cache_revision]) : "";
+}
+
 export function saveModelPreferences(
   learnerId: string,
   input: unknown,
@@ -61,9 +68,11 @@ export function saveModelPreferences(
     if (!tx.prepare("SELECT 1 FROM learners WHERE id = ? AND deleted_at IS NULL").get(learnerId)) {
       throw new TypeError("Learner does not exist");
     }
+    clearLearnerSentenceResults(learnerId, tx);
     tx.prepare(`INSERT INTO learner_model_preferences (learner_id, preferences_json, updated_at)
       VALUES (?, ?, ?) ON CONFLICT (learner_id) DO UPDATE SET
-      preferences_json = excluded.preferences_json, updated_at = excluded.updated_at`)
+      preferences_json = excluded.preferences_json, updated_at = excluded.updated_at,
+      cache_revision = learner_model_preferences.cache_revision + 1`)
       .run(learnerId, json, updatedAt);
   }, db);
   return preferences;

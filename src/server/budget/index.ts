@@ -334,6 +334,15 @@ export function markUnknown(reservationId: string, deps: BudgetDeps = {}): Reser
   }, deps.db ?? getDb());
 }
 
+// A text epoch invalidated this request before the transport admitted it.
+// Preserve any reservation with a dispatch claim, even if its outcome is unknown.
+export function releaseUndispatchedReservation(reservationId: string, db: DatabaseSync): boolean {
+  return Number(db.prepare(`DELETE FROM usage_reservations
+    WHERE id = ? AND status = 'reserved'
+      AND NOT EXISTS (SELECT 1 FROM budget_dispatches WHERE reservation_id = ?)`)
+    .run(reservationId, reservationId).changes) === 1;
+}
+
 // Kill switch: the AI_ENABLED env var AND the runtime `ai_enabled` setting
 // must both allow calls. A missing setting means enabled.
 export function isAiEnabled(deps: BudgetDeps = {}): boolean {

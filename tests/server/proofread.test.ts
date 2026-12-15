@@ -25,6 +25,7 @@ import { getBudgetStatus, reserve, setAiEnabled } from "@/server/budget";
 import { loadConfig } from "@/server/config";
 import { closeDb, getDb } from "@/server/db";
 import { errorResponse } from "@/server/http";
+import { replayHashForDb } from "@/server/privacy/replay-crypto";
 import { proofread as proofreadService } from "@/server/proofread/service";
 
 const db_ = () => getDb();
@@ -237,7 +238,7 @@ describe("POST /api/proofread", () => {
       status: "ok",
       provider: "openrouter",
       model: "openai/gpt-oss-120b",
-      text_hash: body.textHash,
+      text_hash: replayHashForDb(body.textHash, db_()),
       text_length: text.length,
     });
     expect(Number(run.latency_ms)).toBeGreaterThanOrEqual(0);

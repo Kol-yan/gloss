@@ -14,6 +14,7 @@ import {
   NotFoundError,
   QuotaExceededError,
   RateLimitedError,
+  TextsForgottenError,
   UnauthorizedError,
 } from "./errors";
 import {
@@ -31,6 +32,7 @@ const DEFAULT_STATUS: Record<ApiErrorCode, number> = {
   not_found: 404,
   invalid_request: 400,
   conflict: 409,
+  texts_forgotten: 409,
   quota_exceeded: 429,
   rate_limited: 429,
   budget_exhausted: 503,
@@ -47,6 +49,7 @@ const MESSAGES: Record<ApiErrorCode, string> = {
   not_found: "We could not find that.",
   invalid_request: "That request was not valid.",
   conflict: "That changed in the meantime. Please try again.",
+  texts_forgotten: "Writing checks were cleared. Choose text to check again.",
   quota_exceeded: TODAY_FREE_CHECKS_USED_UP,
   rate_limited: "Please wait a moment before trying again.",
   budget_exhausted: "The free demo is used up. Add your own OpenRouter key in Settings to keep going.",
@@ -135,6 +138,14 @@ export function errorResponse(error: unknown): Response {
     return jsonError("not_found");
   }
   if (error instanceof ConflictError) return jsonError("conflict");
+  if (error instanceof TextsForgottenError) {
+    const body: ApiError = { error: {
+      code: "texts_forgotten",
+      message: error.legacy ? "Update gloss to check writing again." : MESSAGES.texts_forgotten,
+      textEpoch: error.epoch,
+    } };
+    return jsonOk(body, 409);
+  }
   if (error instanceof InvalidRequestError) return jsonError("invalid_request");
 
   if (error instanceof ModelNotConfiguredError || error instanceof UnknownModelError) {

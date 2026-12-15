@@ -934,7 +934,36 @@ generation token fences late workers after a stale claim is recovered. Explicit
 retries after a failed generation get a new paid reservation; previous unknown
 charges remain counted. Saving the task and completing the claim is atomic.
 
-Check runs retain a text hash and length. Suggestions retain original and
-replacement fragments, while practice retains tasks, answers, transcripts and
-feedback. Raw audio is handled transiently, not stored. Treat the database and
-backups as learner data; there is no automated retention/deletion policy yet.
+Proofreading and detection reuse successful sentence results for seven days
+from writing, with at most 5,000 entries per learner. The key covers the
+normalized sentence, the checking mode, prompt, schema and resolver versions,
+and the selected provider and model. Detector keys also cover sorted, merged
+local UTF-16 ranges. A fully cached check reserves no budget. Proofreading
+revalidates each answer against the current text and issues fresh suggestion
+IDs. A deliberate fresh check refreshes the saved result.
+
+The database holds keyed identifiers and AES-GCM ciphertext. Each row's
+encryption key also depends on the input sentence. The separate cache key is
+created beside the database. A person who obtains both files can test a guess
+at an exact sentence and read its cached result. Losing the cache key makes
+the rows unusable, and startup removes them.
+
+Readable proofreading fragments and request replay data expire after 24
+hours. A running server sweeps at startup, on writes and every 15 minutes.
+The server keeps decisions, usage counts and deliberately saved practice
+expressions. **Forget my texts** clears the learner's writing check storage
+and advances an epoch. Earlier requests cannot dispatch, return cached
+suggestions or add writing results under the new epoch. Already admitted
+provider calls still settle. A positive epoch requires a fresh edit with
+known provenance or an explicit check before a client can send editor text.
+Mac Accessibility observations do not establish typing provenance. After
+forgetting, those fields need an explicit check, and changes to the observed
+field remove its existing authorization.
+
+The server records its physical erasure work in the same transaction as the
+wipe. Completion requires SQLite secure deletion and a successful truncating
+checkpoint. A reader holding a snapshot can delay that checkpoint, and the
+server retries at startup and every minute. The one-time upgrade vacuums the
+database to remove remnants written by older versions. Existing backups,
+provider copies and storage-device remnants are outside the guarantee.
+An offline server resumes its pending erasure when it starts.

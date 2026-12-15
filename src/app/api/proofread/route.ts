@@ -1,3 +1,4 @@
+import { requireTextEpoch } from "@/server/privacy/text-epoch";
 import { ProofreadRequest, ProofreadResponse } from "@/shared/contracts";
 import { readBoundedText } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
@@ -21,6 +22,7 @@ export async function POST(request: Request) {
       return requestBodyErrorResponse(error);
     }
 
+    requireTextEpoch(learner.id, input.knownEpoch);
     return jsonOk(ProofreadResponse.parse(await proofread(learner, input, {
       providerAccess: providerAccessForLearner(learner),
       client: modelRequestClient(request.headers.get("x-gloss-client")),
