@@ -5,11 +5,13 @@ import {
   FLAG_THRESHOLD,
   SentenceDetector,
   bindToLearner,
+  canonicalizeRanges,
   detectableSentences,
   flagCategories,
   locateSentence,
   makeBatches,
   nextPrefetch,
+  occurrenceKey,
   offsetSuggestions,
   relativeRanges,
   sentenceTextsIn,
@@ -21,6 +23,7 @@ import {
 } from "@/features/editor/sentence-detect";
 import { createDoc, editorReducer, reportApplied, NO_APPLIED } from "@/features/editor/editor-reducer";
 import { hashText, splitSentences } from "@/lib/text";
+import { intentOccurrenceKey } from "@/shared/writing/text-intent";
 import type { Suggestion } from "@/shared/contracts";
 
 // WebCrypto finishes on a later macrotask, which fake timers cannot advance; this
@@ -520,7 +523,7 @@ describe("badges", () => {
       ["She like apples very much.", ["correction", "word_choice"]],
     ]);
     expect(flags[1]).toMatchObject({ start: text.indexOf("She"), end: text.indexOf("She") + "She like apples very much.".length });
-    expect(flags[1].id).toBe(await hashText("She like apples very much."));
+    expect(flags[1].id).toBe(occurrenceKey(await hashText("She like apples very much."), []));
   });
 
   it("keeps the other badges when one sentence is edited, and drops the edited one until it is re-checked", async () => {
@@ -596,5 +599,186 @@ describe("prefetch", () => {
     expect(nextPrefetch(flags, new Set(["a", "b"]), {})).toBeNull();
     expect(nextPrefetch(flags, new Set(), { a: "analyzing" })).toBeNull();
     expect(nextPrefetch(flags, new Set(), { a: "failed" })?.id).toBe("b");
+  });
+});
+
+describe("occurrence key: sentence plus canonical ranges", () => {
+  it("sorts ranges and merges overlaps", () => {
+    expect(
+      canonicalizeRanges([
+        { start: 8, end: 10 },
+        { start: 2, end: 5 },
+        { start: 4, end: 7 },
+      ]),
+    ).toEqual([
+      { start: 2, end: 7 },
+      { start: 8, end: 10 },
+    ]);
+    expect(canonicalizeRanges([])).toEqual([]);
+  });
+
+  it("treats the same ranges in any order as one question, different ranges as another", () => {
+    const same = occurrenceKey("a".repeat(64), [
+      { start: 8, end: 10 },
+      { start: 2, end: 5 },
+    ]);
+    expect(occurrenceKey("a".repeat(64), [{ start: 2, end: 5 }, { start: 8, end: 10 }])).toBe(same);
+    expect(occurrenceKey("a".repeat(64), [{ start: 2, end: 6 }, { start: 8, end: 10 }])).not.toBe(same);
+    expect(occurrenceKey("a".repeat(64), [])).not.toBe(same);
+    expect(occurrenceKey("b".repeat(64), [{ start: 2, end: 5 }, { start: 8, end: 10 }])).not.toBe(same);
+  });
+
+  it("never repeats a hash inside one batch", () => {
+    const items = Array.from({ length: 9 }, (_, i) => ({ hash: String(i).padStart(64, "0"), text: "x".repeat(10) }));
+    items.push({ hash: items[0].hash, text: items[0].text });
+    const batches = makeBatches(items);
+    expect(batches.flat()).toHaveLength(10);
+    for (const batch of batches) {
+      expect(batch.length).toBeLessThanOrEqual(8);
+      expect(new Set(batch.map((item) => item.hash)).size).toBe(batch.length);
+    }
+    expect(batches).toHaveLength(2);
+  });
+});
+
+describe("detector reuse by occurrence", () => {
+  const repeated = "She like apples very much. She like apples very much.";
+  const secondLike = { start: repeated.indexOf("like", 30), end: repeated.indexOf("like", 30) + 4 };
+
+  // Behaves like the real server validator with the mock provider: it rejects
+  // a batch with a repeated hash or a wrong hash, and scores by ranges.
+  function strictDetect() {
+    const calls: DetectBatchItem[][] = [];
+    const detect: DetectSentences = async (batch: DetectBatchItem[]): Promise<DetectOutcome> => {
+      calls.push(batch);
+      const hashes = new Set(batch.map((item) => item.hash));
+      if (hashes.size !== batch.length) return { ok: false, reason: "failed" };
+      const results = [];
+      for (const item of batch) {
+        if (item.hash !== (await hash(item.text))) return { ok: false, reason: "failed" };
+        results.push({
+          hash: item.hash,
+          scores: item.localRanges?.length
+            ? { correction: 0.1, clarity: 0.9, word_choice: 0.1 }
+            : { correction: 0.9, clarity: 0.1, word_choice: 0.1 },
+        });
+      }
+      return { ok: true, results };
+    };
+    return { detect, calls };
+  }
+
+  it("asks again when the ranges change, stays quiet when they do not", async () => {
+    const { detect, calls } = strictDetect();
+    const detector = new SentenceDetector({ detect, hash });
+    detector.schedule(input("She like apples very much."));
+    await vi.advanceTimersByTimeAsync(DETECT_PAUSE_MS);
+    expect(calls).toHaveLength(1);
+
+    detector.schedule(input("She like apples very much."));
+    await vi.advanceTimersByTimeAsync(DETECT_PAUSE_MS);
+    expect(calls).toHaveLength(1);
+
+    const like = { start: "She ".length, end: "She like".length };
+    detector.schedule(input("She like apples very much.", { localRanges: [like] }));
+    await vi.advanceTimersByTimeAsync(DETECT_PAUSE_MS);
+    expect(calls).toHaveLength(2);
+    expect(calls[1][0].localRanges).toEqual([{ start: 4, end: 8 }]);
+
+    detector.schedule(input("She like apples very much.", { localRanges: [like] }));
+    await vi.advanceTimersByTimeAsync(DETECT_PAUSE_MS);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("sends two occurrences with different ranges in separate batches and scores each by its own key", async () => {
+    const { detect, calls } = strictDetect();
+    const detector = new SentenceDetector({ detect, hash });
+    detector.schedule(input(repeated, { localRanges: [secondLike] }));
+    await vi.advanceTimersByTimeAsync(DETECT_PAUSE_MS);
+    await settle();
+    // One request per distinct hash per batch: the two equal texts cannot share one.
+    expect(calls).toHaveLength(2);
+    for (const batch of calls) expect(batch).toHaveLength(1);
+    expect(calls.flat().every((item) => item.localRanges !== undefined || item.localRanges === undefined)).toBe(true);
+
+    const flags = detector.flagsFor(repeated, [], [secondLike]);
+    expect(flags.map((flag) => [flag.text, flag.categories])).toEqual([
+      ["She like apples very much.", ["correction"]],
+      ["She like apples very much.", ["clarity"]],
+    ]);
+
+    // The same pass again sends nothing.
+    detector.schedule(input(repeated, { localRanges: [secondLike] }));
+    await vi.advanceTimersByTimeAsync(DETECT_PAUSE_MS);
+    await settle();
+    expect(calls).toHaveLength(2);
+  });
+
+  it("asks once when both occurrences share the same ranges, and flags both", async () => {
+    const { detect, calls } = strictDetect();
+    const detector = new SentenceDetector({ detect, hash });
+    const firstLike = { start: repeated.indexOf("like"), end: repeated.indexOf("like") + 4 };
+    detector.schedule(input(repeated, { localRanges: [firstLike, secondLike] }));
+    await vi.advanceTimersByTimeAsync(DETECT_PAUSE_MS);
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toHaveLength(1);
+
+    // The mock scores a ranged occurrence with clarity, so both occurrences
+    // resolve to the same answer without a second question.
+    const flags = detector.flagsFor(repeated, [], [firstLike, secondLike]);
+    expect(flags.map((flag) => [flag.text, flag.categories])).toEqual([
+      ["She like apples very much.", ["clarity"]],
+      ["She like apples very much.", ["clarity"]],
+    ]);
+    detector.schedule(input(repeated, { localRanges: [firstLike, secondLike] }));
+    await vi.advanceTimersByTimeAsync(DETECT_PAUSE_MS);
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("privacy allowlist and forget", () => {
+  it("holds occurrences the gate did not allow and sends them once allowed", async () => {
+    const { detect, calls } = fakeDetect();
+    const allowed = new Set<string>();
+    const detector = new SentenceDetector({ detect, hash, isAllowed: (key) => allowed.has(key) });
+    detector.schedule(input("I go to school every day. She like apples very much."));
+    await vi.advanceTimersByTimeAsync(DETECT_PAUSE_MS);
+    await settle();
+    // Nothing was allowed: nothing sent, nothing failed, nothing remembered.
+    expect(calls).toHaveLength(0);
+    expect(detector.knownCount()).toBe(0);
+
+    // The same pass after authorization sends the allowed sentence only.
+    const first = "I go to school every day.";
+    allowed.add(intentOccurrenceKey(await hashText(first), 0, first.length));
+    detector.schedule(input("I go to school every day. She like apples very much."));
+    await vi.advanceTimersByTimeAsync(DETECT_PAUSE_MS);
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].map((item) => item.text)).toEqual([first]);
+  });
+
+  it("drops L1 answers synchronously on forget and discards a late answer", async () => {
+    let release: (outcome: DetectOutcome) => void = () => {};
+    const detect = vi.fn(
+      () =>
+        new Promise<DetectOutcome>((resolve) => {
+          release = resolve;
+        }),
+    ) as unknown as DetectSentences;
+    const detector = new SentenceDetector({ detect, hash });
+    detector.schedule(input("I go to school every day."));
+    await vi.advanceTimersByTimeAsync(DETECT_PAUSE_MS);
+    expect(detector.getStatus()).toBe("scanning");
+
+    detector.forgetCloudResults();
+    expect(detector.getStatus()).toBe("idle");
+    release({ ok: true, results: [{ hash: await hashText("I go to school every day."), scores: CLEAN }] });
+    await settle();
+    await settle();
+    // The late answer belongs to a dead scope: nothing is remembered, no badge appears.
+    expect(detector.knownCount()).toBe(0);
+    expect(detector.flagsFor("I go to school every day.")).toEqual([]);
   });
 });

@@ -21,7 +21,7 @@ export type ProofreadOutcome =
 
 // Receives text already normalized with normalizeText. Suggestions in the
 // outcome must be ranges into that same text.
-export type CheckWithAi = (text: string) => Promise<ProofreadOutcome>;
+export type CheckWithAi = (text: string, fresh?: boolean) => Promise<ProofreadOutcome>;
 
 // In-browser rule checker. Returns suggestions with source "local".
 export type CheckLocal = (text: string, dictionaryWords?: string[]) => Promise<Suggestion[]> | Suggestion[];

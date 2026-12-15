@@ -121,6 +121,18 @@ describe("sentence check session", () => {
     expect(next.sentences).toEqual(["She go to work today and buyed a apple."]);
   });
 
+  it("sends only authorized sentences at a positive epoch and hides the rest", () => {
+    const session = new SentenceCheckSession();
+    const text = "She go home. We was there.";
+    expect(session.take(text, () => false)).toBeNull();
+    expect(session.pending(text, () => false)).toEqual([]);
+    const batch = session.take(text, (sentence) => sentence === "We was there.");
+    expect(batch?.sentences).toEqual(["We was there."]);
+    // The skipped sentence is neither picked nor marked: authorizing it later takes it.
+    const next = session.take(text, () => true);
+    expect(next?.sentences).toEqual(["She go home."]);
+  });
+
   it("retries failed sentences without requesting a successful answer again", () => {
     const session = new SentenceCheckSession();
     const clean = "The first sentence is fine.";

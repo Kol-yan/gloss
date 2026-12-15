@@ -1,3 +1,4 @@
+import { intentOccurrenceKey } from "./text-intent";
 // Stage 1 of the editor: after a typing pause, only the sentences whose text
 // changed are sent to the detector. The detector answers with probabilities;
 // nothing here creates a suggestion. A sentence is identified by the SHA-256 of
@@ -57,36 +58,61 @@ function overlaps(a: SentenceRange, b: SentenceRange): boolean {
   return a.start < b.end && b.start < a.end;
 }
 
-// Local ranges as the server wants them: relative to the sentence, inside it.
+// Local ranges as the server wants them: relative to the sentence, inside it,
+// sorted with overlaps merged (the same canonical form the server validates
+// against, so equal questions always compare equal here and there).
+export function canonicalizeRanges(ranges: SentenceRange[]): SentenceRange[] {
+  const sorted = [...ranges].sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: SentenceRange[] = [];
+  for (const range of sorted) {
+    const previous = merged[merged.length - 1];
+    if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+    else merged.push({ start: range.start, end: range.end });
+  }
+  return merged;
+}
+
 export function relativeRanges(sentence: Sentence, absolute: SentenceRange[]): SentenceRange[] {
   const result: SentenceRange[] = [];
   for (const range of absolute) {
     const start = Math.max(range.start, sentence.start) - sentence.start;
     const end = Math.min(range.end, sentence.end) - sentence.start;
     if (end > start) result.push({ start, end });
-    if (result.length >= MAX_DETECT_LOCAL_RANGES) break;
   }
-  return result;
+  return canonicalizeRanges(result).slice(0, MAX_DETECT_LOCAL_RANGES);
+}
+
+// The detector's memory and queue key: the sentence hash plus its canonical
+// relative local ranges. One sentence asked with different ranges is a
+// different question with a different answer, so the hash alone is not enough.
+export function occurrenceKey(hash: string, localRanges: SentenceRange[]): string {
+  const canonical = canonicalizeRanges(localRanges);
+  return `${hash} ${canonical.map((range) => `${range.start}-${range.end}`).join(",")}`;
 }
 
 export type DetectBatchItem = DetectSentenceRequest;
 
-// Splits sentences into requests of at most 8 sentences and 6,000 characters.
+// Splits sentences into requests of at most 8 sentences and 6,000 characters,
+// with no sentence hash repeated inside one request: the server rejects a
+// batch with a repeated hash, so equal texts with different ranges travel in
+// later batches. The wire contract is unchanged.
 export function makeBatches(items: DetectBatchItem[]): DetectBatchItem[][] {
-  const batches: DetectBatchItem[][] = [];
-  let current: DetectBatchItem[] = [];
-  let size = 0;
+  const batches: { items: DetectBatchItem[]; hashes: Set<string>; size: number }[] = [];
   for (const item of items) {
-    if (current.length >= MAX_DETECT_SENTENCES || size + item.text.length > MAX_DETECT_TOTAL_TEXT_LENGTH) {
-      if (current.length > 0) batches.push(current);
-      current = [];
-      size = 0;
+    if (item.text.length > MAX_DETECT_TOTAL_TEXT_LENGTH) continue;
+    let batch = batches.find((candidate) =>
+      candidate.items.length < MAX_DETECT_SENTENCES
+      && candidate.size + item.text.length <= MAX_DETECT_TOTAL_TEXT_LENGTH
+      && !candidate.hashes.has(item.hash));
+    if (!batch) {
+      batch = { items: [], hashes: new Set(), size: 0 };
+      batches.push(batch);
     }
-    current.push(item);
-    size += item.text.length;
+    batch.items.push(item);
+    batch.hashes.add(item.hash);
+    batch.size += item.text.length;
   }
-  if (current.length > 0) batches.push(current);
-  return batches;
+  return batches.map(({ items }) => items);
 }
 
 export type DetectOutcome =
@@ -135,7 +161,8 @@ export type DetectorStatus = "idle" | "scanning" | "quota" | "unavailable";
 type Entry = { state: "pending" } | { state: "ready"; scores: DetectScores } | { state: "failed" };
 
 export type SentenceFlag = {
-  // The sentence's hash: stable while its text is unchanged.
+  // The occurrence key (hash plus canonical relative ranges): stable while the
+  // sentence text and the local ranges overlapping it are unchanged.
   id: string;
   start: number;
   end: number;
@@ -150,12 +177,17 @@ export type DetectorOptions = {
   pauseMs?: number;
   // Replaceable so tests need no WebCrypto.
   hash?: (text: string) => Promise<string>;
+  // Privacy allowlist (W3): consulted for every occurrence key before it is
+  // queued. Missing or false holds the occurrence: it is sent on a later pass
+  // once allowed, never dropped as failed.
+  isAllowed?: (occurrenceKey: string, text: string) => boolean;
 };
 
 export class SentenceDetector {
   private detect: DetectSentences;
   private readonly pauseMs: number;
   private readonly hash: (text: string) => Promise<string>;
+  private isAllowed: ((occurrenceKey: string, text: string) => boolean) | undefined;
   private readonly cache = new Map<string, Entry>();
   private readonly hashes = new Map<string, string>();
   private readonly handled = new Set<string>();
@@ -169,6 +201,8 @@ export class SentenceDetector {
   private generation = 0;
   private status: DetectorStatus = "idle";
   private inFlight = 0;
+  // Bumped by forgetCloudResults so answers in flight are discarded.
+  private dropCount = 0;
   private version = 0;
   // Set when the browser cannot hash (insecure origin): detection stays off.
   private unsupported = false;
@@ -177,6 +211,28 @@ export class SentenceDetector {
     this.detect = options.detect ?? (async () => ({ ok: false, reason: "unavailable" }));
     this.pauseMs = options.pauseMs ?? DETECT_PAUSE_MS;
     this.hash = options.hash ?? hashText;
+    this.isAllowed = options.isAllowed;
+  }
+
+  // The latest privacy allowlist; the editor re-renders with new callbacks.
+  setAllowed(isAllowed: ((occurrenceKey: string, text: string) => boolean) | undefined) {
+    this.isAllowed = isAllowed;
+  }
+
+  // A forget or a 409 texts_forgotten: synchronously drops every cloud answer
+  // and every handled mark, so no badge or request survives it. Draft text and
+  // local checks live outside this cache and are untouched.
+  forgetCloudResults() {
+    this.cache.clear();
+    this.hashes.clear();
+    this.handled.clear();
+    this.forced.clear();
+    // An answer already in flight belongs to the dead scope: it only
+    // decrements back to zero and never repopulates the cache.
+    this.inFlight = 0;
+    this.dropCount += 1;
+    this.setStatus();
+    this.emit();
   }
 
   // The latest request function; an editor re-renders with new callbacks.
@@ -268,6 +324,7 @@ export class SentenceDetector {
       (sentence) => forced.has(sentence.text) || !input.holdRanges.some((range) => overlaps(range, sentence)),
     );
     const items: DetectBatchItem[] = [];
+    const keys = new Map<DetectBatchItem, string>();
     const queued = new Set<string>();
     for (const sentence of candidates) {
       let hash: string;
@@ -277,24 +334,37 @@ export class SentenceDetector {
         this.unsupported = true;
         return;
       }
-      // Changed sentences only: anything already asked about, or being asked, is skipped.
-      if (this.cache.has(hash) || queued.has(hash)) continue;
-      queued.add(hash);
+      // Changed occurrences only: the same text with the same ranges is asked
+      // once, while the same text with different ranges is its own question.
       const localRanges = relativeRanges(sentence, input.localRanges);
-      items.push({ hash, text: sentence.text, ...(localRanges.length > 0 ? { localRanges } : {}) });
+      const key = occurrenceKey(hash, localRanges);
+      // Held by the privacy gate: not queued, not failed, retried on a later pass.
+      const intent = intentOccurrenceKey(hash, sentence.start, sentence.end);
+      if (this.isAllowed && !this.isAllowed(intent, input.text)) continue;
+      if (this.cache.has(key) || queued.has(key)) continue;
+      queued.add(key);
+      const item: DetectBatchItem = { hash, text: sentence.text, ...(localRanges.length > 0 ? { localRanges } : {}) };
+      items.push(item);
+      keys.set(item, key);
     }
 
     for (const batch of makeBatches(items)) {
       // The learner kept typing: the next pause sends whatever is still unknown.
       if (this.generation !== started) return;
-      await this.send(batch);
+      await this.send(batch, keys);
       if (this.blocked()) return;
     }
   }
 
-  private async send(batch: DetectBatchItem[]) {
-    for (const item of batch) this.cache.set(item.hash, { state: "pending" });
+  private async send(batch: DetectBatchItem[], keys: Map<DetectBatchItem, string>) {
+    for (const item of batch) {
+      const key = keys.get(item) ?? item.hash;
+      this.cache.set(key, { state: "pending" });
+    }
     this.inFlight += 1;
+    // A forget that lands while the request is away drops the cache first;
+    // the answer must not repopulate it afterwards.
+    const dropCount = this.dropCount;
     this.setStatus();
 
     let outcome: DetectOutcome;
@@ -303,25 +373,35 @@ export class SentenceDetector {
     } catch {
       outcome = { ok: false, reason: "failed" };
     }
-    this.inFlight -= 1;
+    this.inFlight = Math.max(0, this.inFlight - 1);
+
+    // A forget landed while the request was away: the answer belongs to a
+    // dead scope and must not repopulate the cache.
+    if (this.dropCount !== dropCount) {
+      this.setStatus();
+      return;
+    }
 
     if (outcome.ok) {
+      // Hashes are unique inside a batch, so each answer finds its question;
+      // the score is remembered under that question's occurrence key.
       const answered = new Map(outcome.results.map((result) => [result.hash, result.scores]));
       for (const item of batch) {
+        const key = keys.get(item) ?? item.hash;
         const scores = answered.get(item.hash);
-        this.cache.set(item.hash, scores ? { state: "ready", scores } : { state: "failed" });
+        this.cache.set(key, scores ? { state: "ready", scores } : { state: "failed" });
       }
       this.trim();
     } else if (outcome.reason === "failed") {
-      // A paid call may have happened; it is not repeated for the same sentence.
-      for (const item of batch) this.cache.set(item.hash, { state: "failed" });
+      // A paid call may have happened; it is not repeated for the same occurrence.
+      for (const item of batch) this.cache.set(keys.get(item) ?? item.hash, { state: "failed" });
     } else if (outcome.reason === "busy") {
-      for (const item of batch) this.cache.delete(item.hash);
+      for (const item of batch) this.cache.delete(keys.get(item) ?? item.hash);
     } else if (outcome.reason === "cancelled") {
-      for (const item of batch) this.cache.delete(item.hash);
+      for (const item of batch) this.cache.delete(keys.get(item) ?? item.hash);
       this.stop();
     } else {
-      for (const item of batch) this.cache.delete(item.hash);
+      for (const item of batch) this.cache.delete(keys.get(item) ?? item.hash);
       this.status = outcome.reason;
       this.emit();
       return;
@@ -359,21 +439,27 @@ export class SentenceDetector {
 
   // ---- reading ----
 
-  // Marks a sentence as dealt with (reviewed by the generator or dismissed), so
-  // its badges stay away until its text changes.
+  // Marks an occurrence as dealt with (reviewed by the generator or dismissed), so
+  // its badges stay away until its text or ranges change. The id is the
+  // occurrence key from flagsFor.
   markHandled(id: string) {
     if (this.handled.has(id)) return;
     this.handled.add(id);
     this.emit();
   }
 
-  // Badges for the sentences of `text`. Synchronous: only sentences whose hash
-  // is already known can carry one.
-  flagsFor(text: string, holdRanges: SentenceRange[] = []): SentenceFlag[] {
+  // Badges for the sentences of `text`. Synchronous: only occurrences whose key
+  // is already known carry one. `localRanges` are the Stage 0 ranges of the
+  // field in the same document coordinates the pass saw, so each occurrence
+  // looks its answer up under its own composed key.
+  flagsFor(text: string, holdRanges: SentenceRange[] = [], localRanges: SentenceRange[] = []): SentenceFlag[] {
     const flags: SentenceFlag[] = [];
     for (const sentence of splitSentences(text)) {
-      const id = this.hashes.get(sentence.text);
-      if (!id || this.handled.has(id)) continue;
+      const hash = this.hashes.get(sentence.text);
+      if (!hash) continue;
+      if (this.isAllowed && !this.isAllowed(intentOccurrenceKey(hash, sentence.start, sentence.end), text)) continue;
+      const id = occurrenceKey(hash, relativeRanges(sentence, localRanges));
+      if (this.handled.has(id)) continue;
       const entry = this.cache.get(id);
       if (entry?.state !== "ready") continue;
       const categories = flagCategories(entry.scores);

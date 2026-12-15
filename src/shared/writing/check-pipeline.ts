@@ -18,6 +18,12 @@ import { suggestionKind, type SuggestionKind } from "../suggestions/kinds";
 
 /** The host waits this long after the last edit before it calls take(). */
 export const CHECK_MODEL_PAUSE_MS = 800;
+export const CHECK_SETTLE_IDLE_MS = 2500;
+
+/** A typing pause releases other sentences while the caret sentence settles. */
+export function sentenceSettled(sentence: SentenceRange, caret: number | null, idleMs: number): boolean {
+  return caret === null || caret < sentence.start || caret > sentence.end || idleMs >= CHECK_SETTLE_IDLE_MS;
+}
 
 // Same limits as MAX_DETECT_SENTENCES and MAX_DETECT_TOTAL_TEXT_LENGTH in
 // src/shared/contracts.ts. Kept here because contracts imports through "@/";
@@ -95,13 +101,27 @@ export class SentenceCheckSession {
   // Batches handed out and not settled yet. Matched by identity: a copy is stale.
   private readonly outstanding = new Map<CheckBatch, string[]>();
 
-  /** Reserves the next batch of unchecked sentences, or returns null when none is left. */
-  take(text: string): CheckBatch | null {
+  /** Reserves the next batch of unchecked sentences, or returns null when none is left.
+   * When `isAllowed` is given, sentences it rejects are skipped: they are
+   * neither picked nor marked, so a later authorization can still take them.
+   * The predicate also receives the sentence's index among the identical
+   * sentences of the text, so an approval of one twin never releases the
+   * other. The Mac webview passes it at a positive text epoch, where only
+   * exact occurrences a fresh action authorized may go out. */
+  take(text: string, isAllowed?: (sentence: string, occurrence: number, position: Sentence) => boolean): CheckBatch | null {
     const picked: string[] = [];
     const seen = new Set<string>();
+    const occurrences = new Map<string, number>();
     let length = 0;
-    for (const { text: sentence } of splitSentences(text)) {
+    for (const position of splitSentences(text)) {
+      const { text: sentence } = position;
+      // Document order among the identical sentences, counted before any
+      // skip: Rust authorizes on the same base, including sentences that
+      // never go out.
+      const occurrence = occurrences.get(sentence) ?? 0;
+      occurrences.set(sentence, occurrence + 1);
       if (!isCheckable(sentence) || seen.has(sentence) || this.busyOrSettled(sentence)) continue;
+      if (isAllowed && !isAllowed(sentence, occurrence, position)) continue;
       if (picked.length >= CHECK_BATCH_MAX_SENTENCES) break;
       const next = length + (picked.length > 0 ? 1 : 0) + sentence.length;
       if (next > CHECK_BATCH_MAX_TEXT_LENGTH) continue;
@@ -188,13 +208,15 @@ export class SentenceCheckSession {
   }
 
   /** Model fixes for the sentences of `text` that have an answer, in document coordinates. */
-  results(text: string): CheckResult[] {
+  results(text: string, eligible: (sentence: Sentence) => boolean = () => true): CheckResult[] {
     const results: CheckResult[] = [];
     const occurrences = new Map<string, number>();
-    for (const { text: sentence, start } of splitSentences(text)) {
+    for (const position of splitSentences(text)) {
+      const { text: sentence, start } = position;
       if (!isCheckable(sentence)) continue;
       const occurrence = occurrences.get(sentence) ?? 0;
       occurrences.set(sentence, occurrence + 1);
+      if (!eligible(position)) continue;
       const answer = this.answers.get(sentence);
       if (!answer) continue;
       for (const fix of answer.fixes) {
@@ -212,8 +234,9 @@ export class SentenceCheckSession {
   }
 
   /** Sentence ranges of `text` that still wait for an answer: not sent yet, or in flight. */
-  pending(text: string): SentenceRange[] {
+  pending(text: string, eligible: (sentence: Sentence) => boolean = () => true): SentenceRange[] {
     return splitSentences(text)
+      .filter(eligible)
       .filter(({ text: sentence }) => isCheckable(sentence) && !this.answers.has(sentence) && !this.failed.has(sentence))
       .map(({ start, end }) => ({ start, end }));
   }
