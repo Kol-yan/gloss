@@ -16,6 +16,7 @@ import { readModelPreferences } from "@/server/models/settings";
 import * as mockProvider from "@/server/models/mock-provider";
 import { MOCK_RAW_ERROR_DETAIL } from "@/server/models/mock-provider";
 import { recordModelUsage } from "@/server/usage/counter";
+import { normalizeProviderUsage } from "@/server/usage";
 import { createTempDb, type TempDb } from "./helpers/db";
 import type { AiSettingsView } from "@/shared/ai-settings";
 
@@ -450,6 +451,55 @@ describe("key secrecy", () => {
       expect(readProviderKey(other.id, "groq", ctx.options)).toBeNull();
       expect((await view(other, ctx.options)).providers.find((p) => p.id === "groq")?.keyAdded).toBe(false);
       expect(readProviderKey(ctx.learner.id, "groq", { ...ctx.options, secret: randomBytes(32) })).toBeNull();
+    } finally { ctx.temp.cleanup(); }
+  });
+});
+
+describe("usage page operations", () => {
+  it("lists this month's operations per provider, with plain names and only this learner's calls", async () => {
+    const ctx = setup();
+    try {
+      const other = createByokSession({ db: ctx.temp.db }).learner;
+      const now = new Date("2026-11-18T10:00:00.000Z");
+      const answer = (prompt: number, completion: number) => normalizeProviderUsage("openai", {
+        usage: { prompt_tokens: prompt, completion_tokens: completion },
+      });
+      const record = (learnerId: string, input: Partial<Parameters<typeof recordModelUsage>[0]>, at = now) =>
+        recordModelUsage({ learnerId, provider: "groq", task: "writing", model: "openai/gpt-oss-120b",
+          usage: null, now: at, db: ctx.temp.db, ...input });
+      // Proofreading: an answer with counts, an answer without, and a refusal.
+      record(ctx.learner.id, { role: "proofread", usage: answer(1700, 300), answered: true, measured: true });
+      record(ctx.learner.id, { role: "proofread", answered: true, measured: false });
+      record(ctx.learner.id, { role: "proofread", answered: false, measured: false });
+      // Dictation cleanup answered by the fallback provider.
+      record(ctx.learner.id, { role: "dictation_cleanup", provider: "openrouter", fallback: true,
+        usage: answer(600, 150), answered: true, measured: true });
+      // No role given: shown as "Other", never as an internal name.
+      record(ctx.learner.id, {});
+      // Outside the month, and another learner's call.
+      record(ctx.learner.id, { role: "proofread", usage: answer(1700, 300), answered: true, measured: true },
+        new Date("2026-10-31T23:00:00.000Z"));
+      record(other.id, { role: "proofread", usage: answer(1700, 300), answered: true, measured: true });
+
+      const body = await json<{ operations: Array<Record<string, unknown>> }>(
+        handleGetUsage(ctx.learner, { ...ctx.options, now } as never));
+      expect(body.operations).toEqual([
+        { role: "proofread", roleName: "Check text", provider: "groq", providerName: "Groq", requests: 3, answers: 2,
+          measuredResponses: 1, fallbackSwitches: 0, inputTokens: 1700, cacheReadTokens: 0, outputTokens: 300,
+          reasoningTokens: 0, averageTokens: 2000 },
+        { role: "dictation_cleanup", roleName: "Dictation cleanup", provider: "openrouter", providerName: "OpenRouter",
+          requests: 1, answers: 1, measuredResponses: 1, fallbackSwitches: 1, inputTokens: 600, cacheReadTokens: 0,
+          outputTokens: 150, reasoningTokens: 0, averageTokens: 750 },
+        { role: "unassigned", roleName: "Other", provider: "groq", providerName: "Groq", requests: 1, answers: 0,
+          measuredResponses: 0, fallbackSwitches: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0,
+          reasoningTokens: 0, averageTokens: null },
+      ]);
+
+      const mine = await json<{ operations: Array<Record<string, unknown>> }>(
+        handleGetUsage(other, { ...ctx.options, now } as never));
+      expect(mine.operations).toEqual([
+        expect.objectContaining({ role: "proofread", requests: 1, measuredResponses: 1, averageTokens: 2000 }),
+      ]);
     } finally { ctx.temp.cleanup(); }
   });
 });

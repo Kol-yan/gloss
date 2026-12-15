@@ -1,9 +1,11 @@
+import { requireTextEpoch } from "@/server/privacy/text-epoch";
 import { DetectRequest, DetectResponse, MAX_DETECT_TOTAL_TEXT_LENGTH, type DetectRequest as DetectRequestType } from "@/shared/contracts";
 import { readBoundedText } from "@/server/bounded-body";
 import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { detect } from "@/server/detect/service";
 import { providerAccessForLearner } from "@/server/models/access";
+import { modelRequestClient } from "@/server/usage/request-telemetry";
 
 const MAX_BODY_BYTES = MAX_DETECT_TOTAL_TEXT_LENGTH * 16 + 20_000;
 
@@ -19,8 +21,10 @@ export async function POST(request: Request) {
       return requestBodyErrorResponse(error);
     }
 
+    requireTextEpoch(learner.id, input.knownEpoch);
     return jsonOk(DetectResponse.parse(await detect(learner, input, {
       providerAccess: providerAccessForLearner(learner),
+      client: modelRequestClient(request.headers.get("x-gloss-client")),
     })));
   } catch (error) {
     return errorResponse(error);

@@ -5,6 +5,9 @@ import { reserve } from "../../../src/server/budget";
 import { loadConfig } from "../../../src/server/config";
 import { openDatabase } from "../../../src/server/db";
 
+// Keep stdout as the result channel for the parent process.
+console.info = console.error;
+
 const [dbPath, learnerId, attempts, cost, budgetUsd, tag, timestamp] = process.argv.slice(2);
 
 const db = openDatabase(dbPath);

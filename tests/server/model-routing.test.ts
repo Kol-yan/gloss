@@ -136,7 +136,7 @@ describe("BYOK task routes and documented quota fallback", () => {
         ]);
       expect(readDailyModelUsage(state.learner.id, { day: DAY, db: state.temp.db })
         .find((row) => row.provider === "groq")?.costMicros).toBeGreaterThan(0);
-      expect(logs.mock.calls).toEqual([[
+      expect(logs.mock.calls.filter(([line]) => String(line).startsWith("[gloss] model fallback"))).toEqual([[
         "[gloss] model fallback task=writing provider=groq reason=openrouter_credits",
       ]]);
       settle(state.reservation.id, 0, { db: state.temp.db, now: NOW });
@@ -223,7 +223,7 @@ describe("BYOK task routes and documented quota fallback", () => {
       expect(result.text).toBe("Fallback transcript.");
       expect(result.answeredBy).toEqual({ provider: "meta", model: "muse-voice-transcribe-1.0" });
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect(logs.mock.calls).toEqual([[
+      expect(logs.mock.calls.filter(([line]) => String(line).startsWith("[gloss] model fallback"))).toEqual([[
         "[gloss] model fallback task=dictation provider=meta reason=timeout",
       ]]);
       settle(reservation.id, 0, { db: temp.db, now: NOW });

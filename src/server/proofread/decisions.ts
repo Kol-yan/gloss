@@ -38,7 +38,7 @@ export function decideSuggestion(
         `UPDATE suggestions SET status = ?, decided_at = ?
          WHERE id = ? AND learner_id = ? AND status = 'pending'`,
       ).run(decision, now.toISOString(), suggestionId, learner.id);
-      if (decision === "accepted") {
+      if (decision === "accepted" && row.replacement !== "") {
         // Reusing an already-saved expression with a suggestion is assisted
         // use too. Recording it here keeps it distinct from real writing and
         // remains idempotent with the pending-to-accepted transition.

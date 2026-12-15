@@ -12,6 +12,8 @@ import { addSavedWordToOpenRound } from "@/server/practice/sessions";
 import { baseFormForSavedExpression } from "@/server/learning/priority/frequency-bands";
 import { hasDisplayedMeaning } from "@/server/learning/words";
 import { providerAccessForLearner } from "@/server/models/access";
+import { replayHashForDb } from "@/server/privacy/replay-crypto";
+import { sweepExpiredText, textEpoch } from "@/server/privacy/text-storage";
 import { toExpression } from "@/server/practice/expressions";
 
 // POST /api/expressions/capture saves a word or short phrase the learner
@@ -72,6 +74,8 @@ export async function POST(request: Request) {
     const key = text.toLowerCase();
     const now = new Date().toISOString();
 
+    const db = getDb();
+    sweepExpiredText(db);
     const result = immediate((db) => {
       const scope = learnerScope(learner.id, db);
       // The same word in another case is the same entry in My words.
@@ -103,9 +107,9 @@ export async function POST(request: Request) {
       const familiarity = input.familiarity ?? "new";
       db.prepare(
         `INSERT INTO check_runs
-           (id, learner_id, request_id, text_hash, text_length, provider, model, status, created_at)
-         VALUES (?, ?, ?, ?, ?, 'capture', 'none', 'ok', ?)`,
-      ).run(runId, learner.id, newId(), textHash, text.length, now);
+           (id, learner_id, request_id, text_hash, text_length, provider, model, status, created_at, text_epoch)
+         VALUES (?, ?, ?, ?, ?, 'capture', 'none', 'ok', ?, ?)`,
+      ).run(runId, learner.id, newId(), replayHashForDb(textHash, db), text.length, now, textEpoch(learner.id, db));
       db.prepare(
         `INSERT INTO suggestions
            (id, check_run_id, learner_id, "start", "end", original, replacement, category, reason,
@@ -123,7 +127,7 @@ export async function POST(request: Request) {
         created: true,
         shouldFillMeaning: !meaning,
       };
-    }, getDb());
+    }, db);
 
     if (result.shouldFillMeaning && !hasDisplayedMeaning(result.expression.text, result.expression.meaning)) {
       try {

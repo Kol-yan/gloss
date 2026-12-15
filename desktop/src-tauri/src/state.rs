@@ -37,6 +37,10 @@ pub struct AppState {
     pub pending_page: Mutex<Option<&'static str>>,
     /// App that had focus before Settings opened, for the General page shortcut.
     pub current_program: Mutex<Option<String>>,
+    /// The server's text epoch for this origin, synced through `/api/me`,
+    /// plus the exact sentences a fresh action authorized at a positive
+    /// epoch. Ambient proofreads consult it before every dispatch.
+    pub text_epoch: Mutex<crate::text_epoch::EpochGate>,
 }
 
 /// Locks a mutex even if a thread panicked while holding it: the data is
@@ -100,6 +104,7 @@ impl AppState {
             tray: Mutex::new(None),
             pending_page: Mutex::new(None),
             current_program: Mutex::new(None),
+            text_epoch: Mutex::new(crate::text_epoch::EpochGate::default()),
         }
     }
 

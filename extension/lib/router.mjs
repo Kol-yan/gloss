@@ -79,9 +79,13 @@ const CHECK_NOTICES = {
   quota: "Today's writing checks are used up. They start again at midnight UTC.",
   paused: "Cloud writing checks are paused right now.",
   not_allowed: "Allow gloss to reach your server in the extension settings.",
+  texts_forgotten: "Writing checks were cleared. Check your text again to refresh them.",
 };
 
-export function createRouter({ api, extensionId, getSettings, now = () => Date.now(), randomToken }) {
+export function createRouter({
+  api, extensionId, getSettings, now = () => Date.now(), randomToken,
+  epochStorage = /** @type {{ get(key: string): Promise<Record<string, unknown>>, set(values: Record<string, number>): Promise<void> } | undefined} */ (undefined),
+}) {
   let generation = 0;
   let activeIdentityKey = null;
   let wordsCache = null;
@@ -96,6 +100,14 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
   const sent = [];
   let pause = null;
   const notified = new Map();
+  // Text epoch per identity, from /api/me or a 409 texts_forgotten. Monotonic:
+  // an increase drops every cached cloud answer at once. Requests carry the
+  // epoch they were authorized under; the server rejects a stale one with 409.
+  const epochs = new Map();
+  const forgetting = new Set();
+  // Bumped whenever an epoch increase drops the caches, so in-flight answers
+  // resolve stale instead of repopulating them.
+  let cacheGeneration = 0;
 
   function identityKey(identity) {
     return JSON.stringify([identity.origin, identity.learnerId]);
@@ -197,13 +209,44 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       : { ok: false, error: "not_allowed", page, settings, checks: checksState };
   }
 
+  function epochFor(identity) {
+    return epochs.get(identityKey(identity)) ?? 0;
+  }
+
+  function dropCloudCaches() {
+    cacheGeneration += 1;
+    checks.clear();
+    inflight.clear();
+    auxiliaryCache.clear();
+    auxiliaryPending.clear();
+    contexts.clear();
+  }
+
+  // Adopts a reported epoch. An increase drops every cached cloud answer and
+  // retires in-flight ones; anything older never wins. Only numbers: the
+  // caches never hold text.
+  function adoptEpoch(identity, reported) {
+    const key = identityKey(identity);
+    const epoch = Number.isInteger(reported) && reported >= 0 ? reported : 0;
+    if (epoch > (epochs.get(key) ?? 0)) {
+      epochs.set(key, epoch);
+      void epochStorage?.set({ [`writing-epoch:${key}`]: epoch })?.catch(() => undefined);
+      dropCloudCaches();
+      return true;
+    }
+    return false;
+  }
+
   function requestContext(identity, sender, requirePage) {
+    const knownEpoch = epochFor(identity);
+    const allowed = () => isCurrent(identity) && epochFor(identity) === knownEpoch;
     return {
       origin: identity.origin,
       learnerId: identity.learnerId,
-      canDispatch: () => isCurrent(identity),
+      ...(knownEpoch > 0 ? { knownEpoch } : {}),
+      canDispatch: allowed,
       validateBeforeRequest: async (target) => {
-        if (!isCurrent(identity) || target.origin !== identity.origin) return { ok: false, error: "stale" };
+        if (!allowed() || target.origin !== identity.origin) return { ok: false, error: "stale" };
         if (requirePage) {
           const access = await authorizePage(sender, identity.origin, identity);
           if (!access.ok) return { ok: false, error: access.error };
@@ -277,13 +320,25 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     }
 
     const identity = { origin: result.origin, learnerId: result.learnerId };
+    const key = identityKey(identity);
+    if (!epochs.has(key) && epochStorage) {
+      const storageKey = `writing-epoch:${key}`;
+      const stored = await epochStorage.get(storageKey).catch(() => ({}));
+      if (generation !== startedAt) return stale();
+      const saved = stored[storageKey];
+      if (Number.isSafeInteger(saved) && saved > (epochs.get(key) ?? 0)) adoptEpoch(identity, saved);
+    }
     const nextGeneration = observeIdentity(identity);
+    // A newer epoch from /api/me retires every cached answer at once; the
+    // content script re-reads the epoch from this answer and drops its own.
+    adoptEpoch(identity, result.textEpoch);
     if (expected && identityKey(identity) !== identityKey(expected)) return fail("signed_out", expected);
-    return { ok: true, ...result, ...identity, generation: nextGeneration };
+    return { ok: true, ...result, ...identity, textEpoch: epochFor(identity), generation: nextGeneration };
   }
 
   function checkKey(identity, page, fieldId, text, channel = "ai") {
-    return JSON.stringify([identity.origin, identity.learnerId, page.key, fieldId, channel, text]);
+    // The epoch scopes the entry: answers from before a forget never match.
+    return JSON.stringify([identity.origin, identity.learnerId, epochFor(identity), page.key, fieldId, channel, text]);
   }
 
   function removeCheck(key) {
@@ -308,6 +363,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     const entry = {
       ok: true,
       identity: { learnerId: identity.learnerId, origin: identity.origin },
+      textEpoch: epochFor(identity),
       textHash: result.textHash,
       suggestions: Array.isArray(result.suggestions) ? result.suggestions : [],
       contextToken: token,
@@ -334,6 +390,27 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     return { ok: false, error: "stale", notice: null };
   }
 
+  // Every cloud text request carries the content script's intent: a deliberate
+  // check of an exact visible scope, or fresh trusted typing, under the
+  // current epoch. Anything else (panel opens, focus, restores, automation)
+  // is invalid and sends nothing.
+  function intentFailure(message, identity) {
+    const epoch = epochFor(identity);
+    if (forgetting.has(identityKey(identity))) return fail("unavailable", identity);
+    const intent = message.intent;
+    if (epoch === 0 && (intent === undefined || intent.epoch === 0)) return null;
+    if (intent?.epoch !== epoch) return fail("texts_forgotten", identity, { textEpoch: epoch });
+    if (intent.kind !== "human-edit" && intent.kind !== "explicit") return fail("invalid", identity);
+    return null;
+  }
+
+  // 409 texts_forgotten from the server: drop every cached answer for the new
+  // epoch and report it, so the content script drops its own L1 and suggestions.
+  function forgotten(identity, result) {
+    adoptEpoch(identity, result?.textEpoch);
+    return fail("texts_forgotten", identity, result);
+  }
+
   function notice(error) {
     const text = CHECK_NOTICES[error];
     if (!text) return null;
@@ -357,7 +434,8 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     else if (PAUSE_MS[error]) pause = { error, until: now() + PAUSE_MS[error], identityKey: pauseIdentity };
     const provider = error === "provider_key_rejected" && typeof result?.provider === "string" && result.provider.length <= 40
       ? { provider: result.provider } : {};
-    return { ok: false, error, notice: notice(error), ...(providerPause ?? {}), ...provider };
+    const epoch = Number.isInteger(result?.textEpoch) && result.textEpoch >= 0 ? { textEpoch: result.textEpoch } : {};
+    return { ok: false, error, notice: notice(error), ...(providerPause ?? {}), ...provider, ...epoch };
   }
 
   function takeCloudSlot() {
@@ -368,7 +446,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
   }
 
   function auxiliaryKey(identity, page, channel, fieldId, payload) {
-    return JSON.stringify([identity.origin, identity.learnerId, page.key, channel, fieldId, payload]);
+    return JSON.stringify([identity.origin, identity.learnerId, epochFor(identity), page.key, channel, fieldId, payload]);
   }
 
   function cacheAuxiliary(key, result) {
@@ -569,17 +647,20 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     const access = await authorizePage(sender, identity.origin, identity);
     if (generation !== identity.generation) return stale();
     if (!access.ok) return fail(access.error);
+    const denied = intentFailure(message, identity);
+    if (denied) return denied;
     const page = access.page;
     const key = checkKey(identity, page, message.fieldId, message.text, channel);
 
+    const fresh = channel === "ai" && message.intent?.kind === "explicit" && message.fresh === true;
     const cached = checks.get(key);
-    if (cached && contexts.has(cached.contextToken)) {
+    if (!fresh && cached && contexts.has(cached.contextToken)) {
       checks.delete(key);
       checks.set(key, cached);
       return cached;
     }
     if (cached) removeCheck(key);
-    if (inflight.has(key)) {
+    if (!fresh && inflight.has(key)) {
       const answer = await inflight.get(key);
       return isCurrent(identity) && answer?.contextToken && contexts.has(answer.contextToken) ? answer : answer?.ok ? stale() : answer;
     }
@@ -588,25 +669,27 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     if (!takeCloudSlot()) return { ok: false, error: "busy", notice: null };
 
     const request = requestContext(identity, sender, true);
+    const cacheGen = cacheGeneration;
     let pending;
     pending = (async () => {
       let result;
       try {
         result = channel === "learning"
           ? await api.learning(message.text, request)
-          : await api.check(message.text, request, message.sentences);
+          : await api.check(message.text, { ...request, fresh }, message.sentences);
       } catch {
         result = { ok: false, error: "unavailable" };
       }
-      if (!isCurrent(identity)) return stale();
+      if (!isCurrent(identity) || cacheGen !== cacheGeneration) return stale();
       if (!result?.ok) {
+        if (result?.error === "texts_forgotten") return forgotten(identity, result);
         if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
         return fail(result?.error ?? "unavailable", identity, result);
       }
 
       const confirmation = await currentIdentity(identity, sender, true);
       if (!confirmation.ok) return confirmation;
-      if (!isCurrent(identity) || confirmation.generation !== identity.generation) return stale();
+      if (!isCurrent(identity) || confirmation.generation !== identity.generation || cacheGen !== cacheGeneration) return stale();
       const currentAccess = await authorizePage(sender, identity.origin, identity);
       if (generation !== identity.generation) return stale();
       if (!currentAccess.ok) return fail(currentAccess.error, identity);
@@ -639,6 +722,8 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     const access = await authorizePage(sender, identity.origin, identity);
     if (generation !== identity.generation) return stale();
     if (!access.ok) return fail(access.error, identity);
+    const denied = intentFailure(message, identity);
+    if (denied) return denied;
     const key = auxiliaryKey(identity, access.page, "detect", message.fieldId, sentences);
     const cached = auxiliaryCache.get(key);
     if (cached && now() - cached.at < AUX_CACHE_TTL_MS) return cached.result;
@@ -652,6 +737,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     if (!takeCloudSlot()) return { ok: false, error: "busy", notice: null };
 
     const request = requestContext(identity, sender, true);
+    const cacheGen = cacheGeneration;
     let pending;
     pending = (async () => {
       let result;
@@ -660,17 +746,20 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       } catch {
         result = { ok: false, error: "unavailable" };
       }
-      if (!isCurrent(identity)) return stale();
+      if (!isCurrent(identity) || cacheGen !== cacheGeneration) return stale();
       if (!result?.ok) {
+        if (result?.error === "texts_forgotten") return forgotten(identity, result);
         if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
         return fail(result?.error ?? "unavailable", identity, result);
       }
       const confirmed = await confirmPageIdentity(identity, sender);
       if (!confirmed.ok) return confirmed;
+      if (cacheGen !== cacheGeneration) return stale();
       const answer = {
         ok: true, fieldId: message.fieldId,
         identity: { learnerId: identity.learnerId, origin: identity.origin },
         sentences: result.sentences, quota: result.quota ?? null,
+        textEpoch: epochFor(identity),
       };
       cacheAuxiliary(key, answer);
       return answer;
@@ -704,6 +793,8 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     const access = await authorizePage(sender, identity.origin, identity);
     if (generation !== identity.generation) return stale();
     if (!access.ok) return fail(access.error, identity);
+    const denied = intentFailure(message, identity);
+    if (denied) return denied;
     const body = { documentId: message.documentId, text: message.text, assistedRanges };
     const key = auxiliaryKey(identity, access.page, "writing-evidence", message.fieldId, body);
     const cached = auxiliaryCache.get(key);
@@ -714,6 +805,7 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       return isCurrent(identity) ? pending : stale();
     }
     const request = requestContext(identity, sender, true);
+    const cacheGen = cacheGeneration;
     let pending;
     pending = (async () => {
       let result;
@@ -722,8 +814,9 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
       } catch {
         result = { ok: false, error: "unavailable" };
       }
-      if (!isCurrent(identity)) return stale();
+      if (!isCurrent(identity) || cacheGen !== cacheGeneration) return stale();
       if (!result?.ok) {
+        if (result?.error === "texts_forgotten") return forgotten(identity, result);
         if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
         return fail(result?.error ?? "unavailable", identity);
       }
@@ -789,6 +882,65 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
     return result?.ok ? { ok: true } : fail(result?.error ?? "unavailable", identity);
   }
 
+  async function forgetTexts(message, sender) {
+    if (Object.keys(message).some((key) => !["type", "expectedIdentity"].includes(key))) {
+      return { ok: false, error: "invalid" };
+    }
+    const expected = expectedIdentity(message.expectedIdentity);
+    if (!expected) return { ok: false, error: "invalid" };
+    const identity = await currentIdentity(expected, sender, false);
+    if (!identity.ok) return identity;
+    if (!isCurrent(identity)) return stale();
+    const key = identityKey(identity);
+    forgetting.add(key);
+    dropCloudCaches();
+    let result;
+    try {
+      result = await api.forgetTexts(requestContext(identity, sender, false));
+    } catch {
+      result = { ok: false, error: "unavailable" };
+    }
+    if (!isCurrent(identity)) return stale();
+    if (!result?.ok) {
+      if (result?.error === "texts_forgotten") return forgotten(identity, result);
+      if (["signed_out", "settings"].includes(result?.error)) {
+        invalidateExpected(identity);
+      } else {
+        const confirmed = await currentIdentity(identity, sender, false);
+        if (confirmed.ok && isCurrent(confirmed)) forgetting.delete(key);
+      }
+      return fail(result?.error ?? "unavailable", identity, result);
+    }
+    adoptEpoch(identity, result.epoch);
+    forgetting.delete(key);
+    return { ok: true, operationId: result.operationId, epoch: epochFor(identity), status: result.status };
+  }
+
+  async function forgetTextsStatus(message, sender) {
+    if (Object.keys(message).some((key) => !["type", "operationId", "expectedIdentity"].includes(key))
+      || !Number.isSafeInteger(message.operationId) || message.operationId <= 0) {
+      return { ok: false, error: "invalid" };
+    }
+    const expected = expectedIdentity(message.expectedIdentity);
+    if (!expected) return { ok: false, error: "invalid" };
+    const identity = await currentIdentity(expected, sender, false);
+    if (!identity.ok) return identity;
+    if (!isCurrent(identity)) return stale();
+    let result;
+    try {
+      result = await api.forgetTextsStatus(message.operationId, requestContext(identity, sender, false));
+    } catch {
+      result = { ok: false, error: "unavailable" };
+    }
+    if (!isCurrent(identity)) return stale();
+    if (!result?.ok) {
+      if (result?.error === "texts_forgotten") return forgotten(identity, result);
+      return fail(result?.error ?? "unavailable", identity, result);
+    }
+    adoptEpoch(identity, result.epoch);
+    return { ok: true, operationId: result.operationId, epoch: epochFor(identity), status: result.status };
+  }
+
   // Check saved provider setup without turning a failed lookup into a missing-key warning.
   async function aiSetup(sender) {
     const identity = await currentIdentity(null, sender, false);
@@ -837,6 +989,10 @@ export function createRouter({ api, extensionId, getSettings, now = () => Date.n
         return writingEvidence(message, sender);
       case "decide":
         return decide(message, sender);
+      case "forget-texts":
+        return forgetTexts(message, sender);
+      case "forget-texts-status":
+        return forgetTextsStatus(message, sender);
       case "save": {
         if (!isText(message.text, 80) || (message.meaning !== undefined && !isText(message.meaning, 200))) {
           return { ok: false, error: "invalid" };

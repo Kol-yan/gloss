@@ -62,6 +62,13 @@ export class ConflictError extends Error {
   }
 }
 
+export class TextsForgottenError extends Error {
+  constructor(readonly epoch: number, readonly legacy = false) {
+    super("Writing check belongs to an earlier text epoch");
+    this.name = "TextsForgottenError";
+  }
+}
+
 // The row does not exist, or belongs to another learner. The two cases are
 // deliberately indistinguishable.
 export class NotFoundError extends Error {

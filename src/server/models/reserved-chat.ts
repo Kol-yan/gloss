@@ -10,6 +10,7 @@ import {
   type TokenUsage,
 } from "./errors";
 import { type MetaChatInput } from "./meta";
+import type { ModelRequestTelemetry } from "../usage/request-telemetry";
 import { settledTextCostMicros } from "./prices";
 import { resolveProviderAccess, resolveTextRoute, type ModelTier, type ProviderAccess, type TextRoute } from "./access";
 import { chatWithRoute } from "./dispatch";
@@ -26,6 +27,8 @@ export interface ReservedChatArgs<T> {
   providerAccess?: ProviderAccess;
   // Returns null when the content is not usable.
   parse: (content: string) => T | null;
+  // Per-operation telemetry (client, sentence count) for the model request log.
+  telemetry?: ModelRequestTelemetry;
   // Sentence grading settles known provider usage at the usage counter's cost.
   settleUsageCost?: boolean;
 }
@@ -69,7 +72,8 @@ export async function runReservedChat<T>(args: ReservedChatArgs<T>): Promise<{
   try {
     const access = resolveProviderAccess(reservation.learnerId, args.providerAccess, db);
     route = resolveTextRoute(access, config, args.tier);
-    result = await chatWithRoute({ ...chat, model: route.model }, route, config, { reservation, db, now });
+    result = await chatWithRoute({ ...chat, model: route.model }, route, config,
+      { reservation, db, now, ...(args.telemetry ? { telemetry: args.telemetry } : {}) });
   } catch (error) {
     if (error instanceof ModelOutputError) closeUnusable(error.usage);
     else if (

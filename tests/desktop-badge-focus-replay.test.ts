@@ -570,6 +570,12 @@ impl Reader {
         set_badge_focus_return(None);
     }
 
+    fn denied_clear(&mut self) {
+        // This fake models a hard platform denial. The production decision
+        // also has a separate, soft ownership path covered by native tests.
+        self.security_clear();
+    }
+
     fn clear_current_field(&mut self, reason: CompactHideReason) {
         self.cleared = Some(reason.as_str());
         self.field = None;

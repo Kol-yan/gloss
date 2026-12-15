@@ -107,7 +107,17 @@ visitor BYOK. See [model routing and quotas](docs/models.md#reservations-quotas-
 
 ## 5. Back up
 
-Everything is in `data/glossy.db` (SQLite in WAL mode, so `-wal` and `-shm` files sit next to it). A check run stores the submitted text's hash and length, rather than the full submitted text. Saved suggestions contain the original and replacement fragments. Practice tasks, answers and feedback are also stored, so treat the database and its backups as learner data.
+The SQLite database lives in `data/glossy.db` with `-wal` and `-shm`
+companions. Treat the database and its backups as learner data. It can hold
+readable fragments from recent writing checks, deliberately saved expressions,
+and practice history.
+
+Exclude `sentence-cache.key` from database backups. This separate server key
+protects reusable writing checks. Restoring the database without it clears
+that cache when the server starts. Anyone who has both files can test guesses
+at exact sentences and decrypt their results. **Forget my texts** covers the
+running database and its journal after the server reports completion. Older
+backups and provider copies need their own retention policy.
 
 If provider keys are saved in AI Settings, back up `GLOSSY_KEY_SECRET` or the
 `.key-store-secret` file alongside the database. Without the matching secret,

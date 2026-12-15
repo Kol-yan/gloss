@@ -716,6 +716,7 @@ describe("dictation settings", () => {
       "general-check-key", "general-dictation-key", "change-check-key", "change-dictation-key",
       "advanced", "server", "copy-server", "learning-journal", "export-learning-journal", "import-learning-journal",
       "learning-journal-status", "learning-import-confirmation", "learning-import-confirm", "learning-import-cancel",
+      "forget-texts", "forget-texts-confirmation", "forget-texts-confirm", "forget-texts-cancel",
       "version",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
@@ -747,6 +748,7 @@ describe("dictation settings", () => {
       .replace(/^import \{\n[\s\S]*?\} from "\.\/learning-journal";\n/m, "")
       .replace(/^import \{ generalStatus, permissionView, tipShift \} from "\.\/general-view";\n/m, "")
       .replace(/^import type \{ Overview \} from "\.\/types";\n/m, "")
+      .replace(/^import type \{ ForgetTextsResponse \} from "[^"]+";\n/m, "")
       .replaceAll("import.meta.url", '"http://localhost"');
     runInNewContext(ts.transpile(source, { target: ts.ScriptTarget.ES2022 }), {
       byId: (id: string) => elements.get(id),

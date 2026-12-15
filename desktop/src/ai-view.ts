@@ -1,7 +1,9 @@
 // The AI pages of the settings window as HTML text. Everything here is a pure
 // function of the data it is given, so tests can render each state. The page
 // styles live in styles.css; nothing here sets a style or runs a script.
-import type { AiProviderView, AiSettingsView, AiTask, AiUsageView } from "../../src/shared/ai-settings";
+import type {
+  AiProviderView, AiSettingsView, AiTask, AiUsageOperationRow, AiUsageView,
+} from "../../src/shared/ai-settings";
 import { providerIcon } from "./ai-icons";
 import {
   groupHead, groupModels, modelTags, modelText, modelTitle, pickerKey, renderModelPicker,
@@ -396,7 +398,61 @@ export function renderUsage(view: AiUsageView): string {
       <span class="amount">${esc(cost.text)}${cost.why ? tip(cost.why) : ""}</span>
       <span class="amount">${row.requests.toLocaleString("en-US")}</span></div>`;
   }).join("");
+  const operations = view.operations && view.operations.length > 0 ? renderOperations(view.operations) : "";
   return `<h2 class="title">Usage</h2>
     <div class="card usage-card"><div class="thead urow"><span>${esc(usageMonth(view.month))}</span>` +
-    `<span class="amount">Estimated cost${tip(ESTIMATE_ABOUT, true)}</span><span class="amount">Requests</span></div>${rows}</div>`;
+    `<span class="amount">Estimated cost${tip(ESTIMATE_ABOUT, true)}</span><span class="amount">Requests</span></div>${rows}${operations}</div>`;
+}
+
+// ------------------------------------------------- Usage: operations block
+
+function count(value: number): string {
+  return value.toLocaleString("en-US");
+}
+
+function times(value: number, one: string, many: string): string {
+  return `${count(value)} ${value === 1 ? one : many}`;
+}
+
+// The average of one operation, with its denominator behind the "?". Attempts
+// without token counts stay out of it; the note says how many, including when
+// none had counts ("Unknown").
+export function operationAverage(row: AiUsageOperationRow): { text: string; why: string } {
+  const missing = row.requests - row.measuredResponses;
+  const notCounted = `For ${count(missing)} of ${count(row.requests)} attempts the provider sent no token counts.`;
+  if (row.averageTokens === null) return { text: "Unknown", why: notCounted };
+  const basis = `Input plus output, divided by ${times(row.measuredResponses, "answer", "answers")} with token counts.`;
+  return { text: count(Math.round(row.averageTokens)), why: missing > 0 ? `${basis} ${notCounted}` : basis };
+}
+
+// One figure of an operation: a short label, its value and an optional "?".
+function figure(label: string, value: string, note: string | null = null): string {
+  return `<div class="ops-fig"><dt>${esc(label)}${note ? tip(note) : ""}</dt><dd>${esc(value)}</dd></div>`;
+}
+
+// The operations under the provider costs, in the same card. Name, provider and
+// counts are open; the four token figures follow. Only the average's basis and
+// the reasoning share sit behind a "?". The provider name is cut with a title
+// so a long custom name cannot push the counts or figures out of the card.
+export function renderOperations(operations: AiUsageOperationRow[]): string {
+  const items = operations.map((row) => {
+    const average = operationAverage(row);
+    const counts = [
+      times(row.requests, "request", "requests"),
+      times(row.answers, "answer", "answers"),
+      ...(row.fallbackSwitches > 0 ? [times(row.fallbackSwitches, "fallback", "fallbacks")] : []),
+    ].join(" · ");
+    return `<div class="ops-item">` +
+      `<div class="ops-name">${esc(row.roleName)}</div>` +
+      `<div class="ops-meta"><span class="ops-prov" title="${esc(row.providerName)}">${esc(row.providerName)}</span>` +
+      `<span class="ops-counts">${esc(counts)}</span></div>` +
+      `<dl class="ops-figures">` +
+      figure("Input", count(row.inputTokens)) +
+      figure("Cached", count(row.cacheReadTokens)) +
+      figure("Output", count(row.outputTokens),
+        row.reasoningTokens > 0 ? `Includes ${count(row.reasoningTokens)} reasoning tokens.` : null) +
+      figure("Average", average.text, average.why) +
+      `</dl></div>`;
+  }).join("");
+  return `<div class="thead"><span>Tokens</span></div>${items}`;
 }

@@ -25,6 +25,7 @@ import {
 import { newId } from "../ids";
 import { staleBefore } from "../stale";
 import type { FundingSource } from "../models/access";
+import { logModelRequest, sanitizeModelRequestRole, type ModelRequestTelemetry } from "../usage/request-telemetry";
 import { queueSpendAlertCheck } from "./alerts";
 import { isEmbeddedLocalLearner } from "../auth/embedded-local-state";
 
@@ -32,6 +33,8 @@ export const DEFAULT_PERIOD_BUDGET_MICROS = 25_000_000;
 
 export interface BudgetDeps extends ServerDeps {
   config?: AppConfig;
+  // Per-operation telemetry attached by the caller (client, sentence count).
+  telemetry?: ModelRequestTelemetry;
 }
 
 export type ReservationStatus = "reserved" | "settled" | "unknown";
@@ -89,7 +92,7 @@ export function reserve(input: ReserveInput, deps: BudgetDeps = {}): ReserveResu
 
   let alert: { db: DatabaseSync; spent: number; dailySpent: number } | null = null;
 
-  const result = immediate((db) => {
+  const persist = (db: DatabaseSync): ReserveResult => {
     sweepStaleReservations(db, now);
 
     const existing = db
@@ -162,7 +165,28 @@ export function reserve(input: ReserveInput, deps: BudgetDeps = {}): ReserveResu
       };
     }
     return { ...reservation, replay: false };
-  }, deps.db ?? getDb());
+  };
+  let result: ReserveResult;
+  try {
+    result = immediate(persist, deps.db ?? getDb());
+  } catch (error) {
+    if (error instanceof AiDisabledError || error instanceof QuotaExceededError || error instanceof BudgetExhaustedError) {
+      logModelRequest({
+        role: sanitizeModelRequestRole(role),
+        client: deps.telemetry?.client ?? "unknown",
+        sentences: deps.telemetry?.sentences ?? 0,
+        provider: "-",
+        model: "-",
+        fallback: 0,
+        inputTokens: 0,
+        cachedTokens: 0,
+        outputTokens: 0,
+        status: "local_limit",
+        retryAfterSeconds: null,
+      });
+    }
+    throw error;
+  }
 
   // Network never happens inside the transaction: the claim and the POST run
   // later on the microtask queue, after commit.
@@ -308,6 +332,15 @@ export function markUnknown(reservationId: string, deps: BudgetDeps = {}): Reser
     }
     return toReservation(row);
   }, deps.db ?? getDb());
+}
+
+// A text epoch invalidated this request before the transport admitted it.
+// Preserve any reservation with a dispatch claim, even if its outcome is unknown.
+export function releaseUndispatchedReservation(reservationId: string, db: DatabaseSync): boolean {
+  return Number(db.prepare(`DELETE FROM usage_reservations
+    WHERE id = ? AND status = 'reserved'
+      AND NOT EXISTS (SELECT 1 FROM budget_dispatches WHERE reservation_id = ?)`)
+    .run(reservationId, reservationId).changes) === 1;
 }
 
 // Kill switch: the AI_ENABLED env var AND the runtime `ai_enabled` setting

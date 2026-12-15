@@ -13,6 +13,7 @@ import { getProviderDescriptor } from "../models/catalog";
 import type { BudgetDeps, Reservation } from "./index";
 import { getBudgetStatus, readFundedUntilMs, recordProviderReportedCost } from "./index";
 import { immediate } from "../db";
+import { requireTextEpoch } from "../privacy/text-epoch";
 import type { AppConfig } from "../config";
 import { mockProviderFetch } from "../models/mock-provider";
 import { createPinnedCustomFetcher, validateCustomAddress } from "../models/key-test";
@@ -31,6 +32,12 @@ import {
 } from "../models/access";
 import { InvalidWavError, parseWav } from "../practice/wav";
 import { normalizeProviderAudioUsage, normalizeProviderUsage, reportedUsageCostMicros, type UsageRecord } from "../usage";
+import {
+  logModelRequest,
+  parseRetryAfterSeconds,
+  sanitizeModelRequestRole,
+  type ModelRequestStatus,
+} from "../usage/request-telemetry";
 import { usagePriceForProviderModel } from "../usage/prices";
 import { recordModelUsage } from "../usage/counter";
 import {
@@ -65,6 +72,7 @@ export interface BudgetedCallDeps extends BudgetDeps {
   reservation: Reservation;
   providerCall: ProviderCallPolicy;
   dispatchKind?: "primary" | "fallback";
+  textEpoch?: number;
 }
 
 interface BudgetedCallContext {
@@ -158,14 +166,30 @@ export async function sendProviderRequest(
 
   const request = snapshotRequest(init);
   const outbound = await inspectRequest(url, request, context);
+  // Soniox maintenance steps (poll, transcript fetch, deletes) run with
+  // recordUsage: false: they are not billable operations and leave no model
+  // request line either.
+  const silent = options.recordUsage === false;
+  const emit = (status: ModelRequestStatus, usage: UsageRecord | null, retryAfterSeconds: number | null) => {
+    if (!silent) emitTransportAttempt(context, status, usage, retryAfterSeconds);
+  };
   const pausedUntil = context.deps.reservation.fundingSource === "byok" && !context.deps.config.modelMock
     ? providerPauseDeadline(context.deps.providerCall) : undefined;
   if (pausedUntil !== undefined && context.dispatchKind === "fallback") {
+    emit("local_limit", null, retryDelaySeconds(pausedUntil));
     throw new ModelProviderPausedError(context.deps.providerCall.provider, pausedUntil);
   }
-  claimReservation(context, outbound);
+  try {
+    claimReservation(context, outbound);
+  } catch (error) {
+    // A local concurrency cap or a budget state change since the
+    // reservation: no provider attempt was sent.
+    emit("local_limit", null, null);
+    throw error;
+  }
   if (pausedUntil !== undefined) {
     markFallbackEligible(context, context.deps.providerCall.provider, new Date().toISOString());
+    emit("local_limit", null, retryDelaySeconds(pausedUntil));
     throw new ModelProviderPausedError(context.deps.providerCall.provider, pausedUntil);
   }
 
@@ -181,6 +205,8 @@ export async function sendProviderRequest(
     response = await send(url, { ...request, redirect: "error", signal });
   } catch {
     markFallbackEligibleForRetry(context);
+    if (options.recordUsage !== false) recordTransportUsage(context, "", { answered: false });
+    emit("error", null, null);
     const reason = timeout.aborted ? "timeout" : options.signal?.aborted ? "aborted" : "network";
     throw new ModelTimeoutError(reason, elapsed());
   }
@@ -188,27 +214,34 @@ export async function sendProviderRequest(
   const status = response.status;
   let bodyText = "";
   let errorText = "";
-  let retryAfter: string | null = null;
-  let errorHeaders: Headers | undefined;
-  retryAfter = response.headers.get("retry-after");
+  const retryAfter = response.headers.get("retry-after");
   if (response.ok) {
     try {
       bodyText = await response.text();
     }
     catch {
       markFallbackEligibleForRetry(context);
+      if (options.recordUsage !== false) recordTransportUsage(context, "", { answered: false });
+      emit("error", null, null);
       const reason = timeout.aborted ? "timeout" : options.signal?.aborted ? "aborted" : "network";
       throw new ModelTimeoutError(reason, elapsed());
     }
     if (outbound.sonioxStep) updateSonioxContext(context, outbound.sonioxStep, bodyText);
+    let usage: UsageRecord | null = null;
     if (options.recordUsage !== false) {
       recordTransportCost(context, bodyText);
-      recordTransportUsage(context, bodyText);
+      usage = recordTransportUsage(context, bodyText, { answered: true });
     }
+    emit("ok", usage, null);
   } else {
-    errorHeaders = response.headers;
-    errorText = await readLimitedText(response.body);
-    if (options.recordUsage !== false) recordTransportUsage(context, "");
+    try {
+      errorText = await readLimitedText(response.body);
+    } catch (error) {
+      if (!silent) recordTransportUsage(context, "", { answered: false });
+      emit(status === 429 ? "provider_limit" : "error", null, parseRetryAfterSeconds(retryAfter));
+      throw error;
+    }
+    if (!silent) recordTransportUsage(context, "", { answered: false });
   }
 
   const latencyMs = elapsed();
@@ -220,8 +253,9 @@ export async function sendProviderRequest(
     }
     if (status === 429 || status >= 500 && status < 600) markFallbackEligibleForRetry(context);
     const quota = documentedQuotaAnswer(
-      context.deps.providerCall.provider, status, errorText, errorHeaders, context.deps.providerCall.operation,
+      context.deps.providerCall.provider, status, errorText, response.headers, context.deps.providerCall.operation,
     );
+    emit(quota !== null || status === 429 ? "provider_limit" : "error", null, parseRetryAfterSeconds(retryAfter));
     if (quota) {
       if (context.dispatchKind === "primary" && context.deps.reservation.fundingSource === "byok") {
         markFallbackEligible(context, context.deps.providerCall.provider, new Date().toISOString());
@@ -416,7 +450,11 @@ function recordTransportCost(context: BudgetedCallContext, bodyText: string): vo
   });
 }
 
-function recordTransportUsage(context: BudgetedCallContext, bodyText: string): void {
+function recordTransportUsage(
+  context: BudgetedCallContext,
+  bodyText: string,
+  options: { answered: boolean },
+): UsageRecord | null {
   let envelope: unknown;
   try { envelope = JSON.parse(bodyText); } catch { /* Count an unmetered successful response as unknown. */ }
   const policy = context.deps.providerCall;
@@ -428,6 +466,7 @@ function recordTransportUsage(context: BudgetedCallContext, bodyText: string): v
   } else if (envelope !== undefined && format && format !== "unknown") {
     usage = normalizeProviderUsage(format, envelope, price);
   }
+  const role = sanitizeModelRequestRole(context.deps.reservation.role);
   recordModelUsage({
     learnerId: context.deps.reservation.learnerId,
     provider: policy.provider,
@@ -436,7 +475,42 @@ function recordTransportUsage(context: BudgetedCallContext, bodyText: string): v
     usage,
     now: new Date(),
     db: context.deps.db,
+    role,
+    answered: options.answered,
+    fallback: context.dispatchKind === "fallback",
+    // Duration-only transcription answers carry no token usage to measure.
+    measured: usage !== null && usage.format !== "audio",
   });
+  return usage;
+}
+
+// One log line per provider attempt and per local refusal. Only counts and
+// bounded labels: never text, keys, request ids or response bodies.
+function emitTransportAttempt(
+  context: BudgetedCallContext,
+  status: ModelRequestStatus,
+  usage: UsageRecord | null,
+  retryAfterSeconds: number | null,
+): void {
+  const policy = context.deps.providerCall;
+  logModelRequest({
+    role: sanitizeModelRequestRole(context.deps.reservation.role),
+    client: context.deps.telemetry?.client ?? "unknown",
+    sentences: context.deps.telemetry?.sentences ?? 0,
+    provider: policy.provider,
+    model: policy.model,
+    fallback: context.dispatchKind === "fallback" ? 1 : 0,
+    inputTokens: usage?.inputTokens ?? 0,
+    cachedTokens: usage?.cacheReadTokens ?? 0,
+    outputTokens: usage?.totalOutputTokens ?? 0,
+    status,
+    retryAfterSeconds,
+  });
+}
+
+function retryDelaySeconds(retryAtMs: number): number | null {
+  const seconds = Math.ceil((retryAtMs - Date.now()) / 1000);
+  return Number.isSafeInteger(seconds) && seconds >= 0 ? seconds : null;
 }
 
 interface InspectedRequest {
@@ -857,6 +931,7 @@ function claimReservation(context: BudgetedCallContext, outbound: InspectedReque
   if (db.isTransaction) throw new ProviderRequestBlockedError();
   const sendTime = new Date();
   immediate((tx) => {
+    if (context.deps.textEpoch !== undefined) requireTextEpoch(reservation.learnerId, context.deps.textEpoch, tx);
     const row = tx.prepare("SELECT * FROM usage_reservations WHERE id = ?").get(context.reservationId);
     if (!row) throw new ProviderRequestBlockedError();
     validateReservation(row, reservation, providerCall, outbound, config, db);

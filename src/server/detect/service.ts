@@ -12,24 +12,33 @@ import {
 } from "@/shared/contracts";
 import { hashText, normalizeText, splitSentences } from "@/lib/text";
 import type { Learner } from "../auth/sessions";
-import { getQuotaUsage, markUnknown, reserve, settle, type Reservation } from "../budget";
+import { getQuotaUsage, markUnknown, releaseUndispatchedReservation, reserve, settle, type Reservation } from "../budget";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate, learnerScope, type Row } from "../db";
 import type { ServerDeps } from "../deps";
-import { ConflictError, InvalidRequestError } from "../errors";
+import { ConflictError, InvalidRequestError, TextsForgottenError } from "../errors";
 import { ModelHttpError, ModelOutputError, ModelTimeoutError } from "../models/errors";
 import { estimateMaxCostMicros, type MetaChatResult } from "../models/meta";
 import { resolveProviderAccess, resolveTextRoute, type ProviderAccess, type TextRoute } from "../models/access";
-import { chatWithRoute } from "../models/dispatch";
+import { chatWithRoute, selectTextModelRoute } from "../models/dispatch";
 import { settledTextCostMicros } from "../models/prices";
 import { DETECT_ROLE } from "../models/roles";
+import { planSentenceResults, sentenceContext } from "../sentence-cache";
+import { modelSettingsSnapshot } from "../models/settings";
+import { canonicalizeRanges } from "@/shared/writing/sentence-detect";
+import { requireRunEpoch, requireTextEpoch } from "../privacy/text-epoch";
+import { sweepExpiredText } from "../privacy/text-storage";
+import { replayHashForDb } from "../privacy/replay-crypto";
 import { staleBefore } from "../stale";
+import { sanitizeModelRequestModel, type ModelRequestClient, type ModelRequestTelemetry } from "../usage/request-telemetry";
 import { buildDetectMessages } from "./prompt";
-import { DETECT_JSON_SCHEMA, parseDetectOutput } from "./schema";
+import { DETECT_JSON_SCHEMA, parseDetectOutput, type DetectDecision } from "./schema";
 
 export interface DetectDeps extends ServerDeps {
   config?: AppConfig;
   providerAccess?: ProviderAccess;
+  // The client that sent the request, from the X-Gloss-Client header.
+  client?: ModelRequestClient;
 }
 
 interface NormalizedSentence {
@@ -46,155 +55,149 @@ export async function detect(
   const config = deps.config ?? getConfig();
   const db = deps.db ?? getDb();
   const now = deps.now ?? new Date();
+  const epoch = requireTextEpoch(learner.id, input.knownEpoch, db);
   const sentences = await normalizeAndValidate(input);
-  const fingerprint = await hashText(JSON.stringify(sentences.map(({ hash, text, localRanges }) => ({
+  const digest = await hashText(JSON.stringify(sentences.map(({ hash, text, localRanges }) => ({
     hash,
     text,
     localRanges,
   }))));
+  const fingerprint = replayHashForDb(digest, db);
+  sweepExpiredText(db, db.location() ?? ":memory:", now.getTime());
+  requireTextEpoch(learner.id, epoch, db);
 
   const scope = learnerScope(learner.id, db);
   const prior = scope.selectOne("detect_runs", {
     where: "request_id = :requestId",
     params: { requestId: input.requestId },
   });
-  if (prior) return replayOrConflict(prior, learner, input.requestId, fingerprint, db, now);
+  if (prior) {
+    requireRunEpoch(prior.text_epoch, epoch);
+    return replayOrConflict(prior, learner, input.requestId, fingerprint, db, now);
+  }
 
   const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
   const route = resolveTextRoute(access, config, DETECT_ROLE.tier);
-  const messages = buildDetectMessages(sentences);
-  const inputChars =
-    messages.reduce((total, message) => total + message.content.length, 0) +
-    JSON.stringify(DETECT_JSON_SCHEMA).length;
-  const maxCostMicros = estimateMaxCostMicros(
-    route.model,
-    inputChars,
-    DETECT_ROLE.maxTokens,
-    route.price,
-  );
-
+  const selection = selectTextModelRoute(route, "detect", access.apiKey === undefined ? "hosted" : "byok", db);
+  const planned = selection.primary;
+  const contextFor = () => sentenceContext({
+    version: 1, provider: planned.provider, model: planned.model, mode: "detect",
+    extra: JSON.stringify([buildDetectMessages([])[0].content, DETECT_JSON_SCHEMA, planned.baseUrl,
+      access.apiKey === undefined ? null : modelSettingsSnapshot(db, learner.id)]),
+  });
+  const context = contextFor();
+  const inputs = new Map(sentences.map((sentence) => [JSON.stringify([sentence.text, sentence.localRanges]), sentence]));
+  const reuse = planSentenceResults<Omit<DetectDecision, "sentence_index">>({
+    db, learnerId: learner.id, epoch, context, now: deps.now,
+    stillCurrent: () => contextFor() === context,
+  }, [...inputs.keys()]);
+  const sent = reuse.misses.length;
+  const cached = sentences.length - sent;
+  const messages = buildDetectMessages(reuse.misses.map((key) => inputs.get(key)!));
+  const telemetry: ModelRequestTelemetry = { client: deps.client ?? "unknown", sentences: sent };
   const runId = crypto.randomUUID();
-  const reservation = immediate((tx) => {
-    // Serialize the run claim with reservation creation. A racing duplicate
-    // never gets a second model call, even before the first result is stored.
-    if (learnerScope(learner.id, tx).selectOne("detect_runs", {
-      where: "request_id = :requestId",
-      params: { requestId: input.requestId },
-    })) throw new ConflictError();
-
-    const reserved = reserve(
-      {
-        learnerId: learner.id,
-        kind: "detect",
-        role: "detect",
-        requestId: input.requestId,
-        units: 1,
-        maxCostMicros,
-      },
-      { db: tx, now, config },
-    );
-    if (reserved.replay) throw new ConflictError();
-
-    tx.prepare(
-      `INSERT INTO detect_runs
-         (id, learner_id, request_id, fingerprint, provider, model, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-    ).run(runId, learner.id, input.requestId, fingerprint, route.provider, route.model, now.toISOString());
-    return reserved;
-  }, db);
-
   const started = performance.now();
-  let result: MetaChatResult;
+  let reservation: Reservation | undefined;
+  let result: MetaChatResult | undefined;
+  let maxCostMicros = 0;
+  let settledCostMicros = 0;
+  let runStarted = false;
+
   try {
-    result = await chatWithRoute(
-      {
-        model: route.model,
-        messages,
-        jsonSchema: DETECT_JSON_SCHEMA,
-        maxTokens: DETECT_ROLE.maxTokens,
-        temperature: DETECT_ROLE.temperature,
-      },
-      route,
-      config,
-      { reservation, db, now },
-    );
+    if (sent > 0) {
+      const inputChars = messages.reduce((total, message) => total + message.content.length, 0) +
+        JSON.stringify(DETECT_JSON_SCHEMA).length;
+      maxCostMicros = estimateMaxCostMicros(planned.model, inputChars, DETECT_ROLE.maxTokens, planned.price);
+    }
+    reservation = immediate((tx) => {
+      requireTextEpoch(learner.id, epoch, tx);
+      const previous = learnerScope(learner.id, tx).selectOne("detect_runs", {
+        where: "request_id = :requestId", params: { requestId: input.requestId },
+      });
+      if (previous) {
+        requireRunEpoch(previous.text_epoch, epoch);
+        throw new ConflictError();
+      }
+      const reserved = sent === 0 ? undefined : reserve({
+        learnerId: learner.id, kind: "detect", role: "detect", requestId: input.requestId, units: 1, maxCostMicros,
+      }, { db: tx, now, config, telemetry });
+      if (reserved?.replay) throw new ConflictError();
+      tx.prepare(`INSERT INTO detect_runs
+        (id, learner_id, request_id, fingerprint, provider, model, status, created_at, text_epoch, cached_sentences, sent_sentences)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`)
+        .run(runId, learner.id, input.requestId, fingerprint, planned.provider, planned.model,
+          now.toISOString(), epoch, cached, sent);
+      return reserved;
+    }, db);
+    runStarted = true;
+
+    if (reservation) {
+      result = await chatWithRoute({
+        model: planned.model, messages, jsonSchema: DETECT_JSON_SCHEMA,
+        maxTokens: DETECT_ROLE.maxTokens, temperature: DETECT_ROLE.temperature,
+      }, route, config, { reservation, db, now, telemetry, textEpoch: epoch, textSelection: selection });
+      settledCostMicros = settledTextCostMicros(planned.price, result.usage, maxCostMicros);
+      requireTextEpoch(learner.id, epoch, db);
+      const answers = parseDetectOutput(result.content, sent);
+      if (!answers) throw new ModelOutputError("invalid_output", result.usage, result.latencyMs, result.servingProvider);
+      reuse.commit(new Map(reuse.misses.map((key, index) => {
+        const { needs_correction, needs_clarity, needs_word_choice } = answers[index];
+        return [key, { needs_correction, needs_clarity, needs_word_choice }];
+      })), sanitizeModelRequestModel(result.answeredBy.provider, result.answeredBy.model));
+    }
+
+    const answers = await reuse.results();
+    requireTextEpoch(learner.id, epoch, db);
+    if (contextFor() !== context || answers.some((answer) => answer === null)) throw new ConflictError();
+    const latencyMs = result?.latencyMs ?? Math.round(performance.now() - started);
+    const response = immediate((tx) => {
+      requireTextEpoch(learner.id, epoch, tx);
+      if (reservation) settle(reservation.id, settledCostMicros, { db: tx, now });
+      const reply = DetectResponse.parse({
+        requestId: input.requestId,
+        sentences: answers.map((answer, index) => ({ ...answer, hash: sentences[index].hash })),
+        quota: getQuotaUsage(learner, { db: tx, now }).detect,
+      });
+      tx.prepare(`UPDATE detect_runs
+        SET status = 'ok', latency_ms = ?, serving_provider = ?, settled_cost_micros = ?, response_json = ?
+        WHERE id = ? AND learner_id = ?`).run(
+        latencyMs, result?.servingProvider ?? null, settledCostMicros, JSON.stringify(reply), runId, learner.id,
+      );
+      return reply;
+    }, db);
+
+    console.info("[gloss] detect served", JSON.stringify({
+      provider: result?.servingProvider ?? "unknown",
+      model: sanitizeModelRequestModel(result?.answeredBy.provider ?? planned.provider, result?.answeredBy.model ?? planned.model),
+      latencyMs, settledCostMicros,
+    }));
+    console.info(`[gloss] sentence reuse role=detect cached=${cached} sent=${sent}`);
+    return response;
   } catch (error) {
-    const latencyMs = error instanceof ModelHttpError || error instanceof ModelTimeoutError || error instanceof ModelOutputError
-      ? error.latencyMs
-      : Math.round(performance.now() - started);
-    closeFailedRun({ db, now, reservation, runId, learnerId: learner.id, route, maxCostMicros }, error, latencyMs);
+    const latencyMs = result?.latencyMs ?? (error instanceof ModelHttpError || error instanceof ModelTimeoutError ||
+      error instanceof ModelOutputError ? error.latencyMs : Math.round(performance.now() - started));
+    if (runStarted) {
+      if (reservation && !result) {
+        closeFailedRun({ db, now, reservation, runId, learnerId: learner.id, route: planned, maxCostMicros }, error, latencyMs);
+      } else {
+        immediate((tx) => {
+          if (reservation) settle(reservation.id, settledCostMicros, { db: tx, now });
+          updateRun(tx, runId, learner.id, "failed", latencyMs, result?.servingProvider, settledCostMicros);
+        }, db);
+      }
+    }
     console.info("[gloss] detect failed", JSON.stringify({
-      provider: error instanceof ModelOutputError ? error.servingProvider ?? route.provider : route.provider,
-      model: route.model,
-      latencyMs,
-      settledCostMicros: error instanceof ModelHttpError
-        ? 0
-        : error instanceof ModelOutputError
-          ? settledTextCostMicros(route.price, error.usage, maxCostMicros)
-          : null,
+      provider: result?.servingProvider ?? planned.provider,
+      model: planned.model, latencyMs,
+      settledCostMicros: result ? settledCostMicros : error instanceof ModelHttpError ? 0 : null,
       maxCostMicros,
       status: error instanceof ModelTimeoutError ? "unknown" : "failed",
     }));
+    requireTextEpoch(learner.id, epoch, db);
     throw error;
+  } finally {
+    reuse.commit(new Map());
   }
-
-  const output = parseDetectOutput(result.content, sentences.length);
-  if (!output) {
-    const error = new ModelOutputError(
-      "invalid_output",
-      result.usage,
-      result.latencyMs,
-      result.servingProvider,
-    );
-    closeFailedRun({ db, now, reservation, runId, learnerId: learner.id, route, maxCostMicros }, error, result.latencyMs);
-    console.info("[gloss] detect failed", JSON.stringify({
-      provider: result.servingProvider ?? route.provider,
-      model: route.model,
-      latencyMs: result.latencyMs,
-      settledCostMicros: settledTextCostMicros(route.price, result.usage, maxCostMicros),
-      maxCostMicros,
-      status: "failed",
-    }));
-    throw error;
-  }
-
-  const detected = output.map((decision) => ({
-    hash: sentences[decision.sentence_index].hash,
-    needs_correction: decision.needs_correction,
-    needs_clarity: decision.needs_clarity,
-    needs_word_choice: decision.needs_word_choice,
-  }));
-  const settledCostMicros = settledTextCostMicros(route.price, result.usage, maxCostMicros);
-  let response!: DetectResponseType;
-
-  immediate((tx) => {
-    settle(reservation.id, settledCostMicros, { db: tx, now });
-    response = DetectResponse.parse({
-      requestId: input.requestId,
-      sentences: detected,
-      quota: getQuotaUsage(learner, { db: tx, now }).detect,
-    });
-    tx.prepare(
-      `UPDATE detect_runs
-       SET status = 'ok', latency_ms = ?, serving_provider = ?, settled_cost_micros = ?, response_json = ?
-       WHERE id = ? AND learner_id = ?`,
-    ).run(
-      result.latencyMs,
-      result.servingProvider ?? null,
-      settledCostMicros,
-      JSON.stringify(response),
-      runId,
-      learner.id,
-    );
-  }, db);
-
-  console.info("[gloss] detect served", JSON.stringify({
-    provider: result.servingProvider ?? "unknown",
-    model: route.model,
-    latencyMs: result.latencyMs,
-    settledCostMicros,
-  }));
-  return response;
 }
 
 async function normalizeAndValidate(input: DetectRequest): Promise<NormalizedSentence[]> {
@@ -244,17 +247,6 @@ async function normalizeAndValidate(input: DetectRequest): Promise<NormalizedSen
     sentences.push({ hash: actualHash, text, localRanges: canonicalizeRanges(checkedRanges) });
   }
   return sentences;
-}
-
-function canonicalizeRanges(ranges: DetectLocalRange[]): DetectLocalRange[] {
-  const sorted = [...ranges].sort((a, b) => a.start - b.start || a.end - b.end);
-  const merged: DetectLocalRange[] = [];
-  for (const range of sorted) {
-    const previous = merged[merged.length - 1];
-    if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
-    else merged.push({ ...range });
-  }
-  return merged;
 }
 
 function isUtf16Boundary(text: string, index: number): boolean {
@@ -322,7 +314,9 @@ interface Bookkeeping {
 function closeFailedRun(b: Bookkeeping, error: unknown, latencyMs: number): void {
   immediate((tx) => {
     const deps = { db: tx, now: b.now };
-    if (error instanceof ModelHttpError) {
+    if (error instanceof TextsForgottenError && releaseUndispatchedReservation(b.reservation.id, tx)) {
+      updateRun(tx, b.runId, b.learnerId, "failed", latencyMs, undefined, 0);
+    } else if (error instanceof ModelHttpError) {
       settle(b.reservation.id, 0, deps);
       updateRun(tx, b.runId, b.learnerId, "failed", latencyMs, undefined, 0);
     } else if (error instanceof ModelOutputError) {

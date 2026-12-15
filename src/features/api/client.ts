@@ -3,6 +3,7 @@ import { PROVIDER_KEY_MESSAGE } from "@/shared/provider-key";
 // shared response schemas keep malformed results out of the interface.
 import { z } from "zod";
 import { forgetProviderKey, getAccessSnapshot, getRequestProviderKey, isProviderKey, saveProviderKey, setCurrentSession } from "./access-store";
+import { publishTextPrivacy } from "./text-privacy-events";
 import {
   ApiError,
   modelSetupErrorMessage,
@@ -12,6 +13,7 @@ import {
   Evaluation,
   EdgeWordsResponse,
   ExpressionsResponse,
+  ForgetTextsResponse,
   GrammarHideResponse,
   GrammarPointsResponse,
   GrammarRewriteAnswerResponse,
@@ -47,11 +49,16 @@ export type ApiFailure = {
   retryAt?: number;
   task?: "dictation" | "writing" | "practice";
   fallbackConfigured?: boolean;
+  // Present on 409 texts_forgotten: the server's current text epoch. Cloud
+  // answers from older epochs must be dropped synchronously.
+  textEpoch?: number;
 };
 export type ApiResult<T> = { ok: true; data: T } | ApiFailure;
 
 const GENERIC_MESSAGE = "Something went wrong. Please try again.";
 const PROVIDER_HEADER = "X-Gloss-Provider-Key";
+// Labels model-backed requests for the server's usage log.
+const CLIENT_HEADER = "X-Gloss-Client";
 const GuestAccessResponse = z.object({
   siteKey: z.string().nullable(),
   available: z.boolean(),
@@ -88,8 +95,10 @@ export function newRequestId(): string {
 
 async function call<S extends z.ZodType>(path: string, init: RequestInit, schema: S, privateKey = ""): Promise<ApiResult<z.infer<S>>> {
   let response: Response;
+  const headers = new Headers(init.headers);
+  headers.set(CLIENT_HEADER, "web");
   try {
-    response = await fetch(path, { ...init, cache: "no-store", credentials: "same-origin" });
+    response = await fetch(path, { ...init, headers, cache: "no-store", credentials: "same-origin" });
   } catch {
     return { ok: false, code: "network", message: "We couldn't reach gloss. Check your connection." };
   }
@@ -108,7 +117,7 @@ async function call<S extends z.ZodType>(path: string, init: RequestInit, schema
   if (!response.ok) {
     const parsed = ApiError.safeParse(body);
     if (parsed.success) {
-      const { code, message, retryAt, task, fallbackConfigured } = parsed.data.error;
+      const { code, message, retryAt, task, fallbackConfigured, textEpoch } = parsed.data.error;
       return {
         ok: false,
         code,
@@ -116,6 +125,7 @@ async function call<S extends z.ZodType>(path: string, init: RequestInit, schema
         ...(retryAt === undefined ? {} : { retryAt }),
         ...(task === undefined ? {} : { task }),
         ...(fallbackConfigured === undefined ? {} : { fallbackConfigured }),
+        ...(textEpoch === undefined ? {} : { textEpoch }),
       };
     }
     return { ok: false, code: "internal", message: GENERIC_MESSAGE };
@@ -128,6 +138,13 @@ async function call<S extends z.ZodType>(path: string, init: RequestInit, schema
 
 function postJson(body: unknown): RequestInit {
   return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
+function learnerPostJson(learnerId: string, body: unknown): RequestInit {
+  const init = postJson(body);
+  const headers = new Headers(init.headers);
+  headers.set("x-gloss-learner", learnerId);
+  return { ...init, headers };
 }
 
 export function getMe(): Promise<ApiResult<MeResponse>> {
@@ -258,10 +275,53 @@ export function proofread(text: string, requestId: string = newRequestId()) {
   return paidCall("/api/proofread", postJson({ requestId, text }), ProofreadResponse);
 }
 
+// Privacy-gated cloud call options: the caller's current text epoch travels
+// with the request, and an explicit re-check after a forget bypasses the
+// server read cache. Only the explicit button uses fresh, and only once.
+export type CloudCheckOptions = {
+  learnerId: string;
+  knownEpoch?: number;
+  fresh?: boolean;
+};
+
+export function proofreadGated(
+  text: string,
+  options: CloudCheckOptions,
+  requestId: string = newRequestId(),
+) {
+  return paidCall(
+    "/api/proofread",
+    learnerPostJson(options.learnerId, {
+      requestId,
+      text,
+      ...(options.knownEpoch !== undefined ? { knownEpoch: options.knownEpoch } : {}),
+      ...(options.fresh ? { fresh: true } : {}),
+    }),
+    ProofreadResponse,
+  );
+}
+
 // Classifies changed sentences after a typing pause. Sentences are identified by
 // the SHA-256 of their normalized text; the response carries probabilities only.
 export function detect(sentences: DetectSentenceRequest[], requestId: string = newRequestId()) {
   return paidCall("/api/detect", postJson({ requestId, sentences }), DetectResponse);
+}
+
+// Same guard as detect: the caller's epoch travels with the request.
+export function detectGated(
+  sentences: DetectSentenceRequest[],
+  options: CloudCheckOptions,
+  requestId: string = newRequestId(),
+) {
+  return paidCall(
+    "/api/detect",
+    learnerPostJson(options.learnerId, {
+      requestId,
+      ...(options.knownEpoch !== undefined ? { knownEpoch: options.knownEpoch } : {}),
+      sentences,
+    }),
+    DetectResponse,
+  );
 }
 
 export function recordDecision(suggestionId: string, decision: SuggestionDecision, textHash: string) {
@@ -336,6 +396,23 @@ export function learnExpressions(text: string, requestId: string = newRequestId(
   return paidCall("/api/learning", postJson({ requestId, text }), LearningResponse);
 }
 
+// Same guard as the other cloud calls: the caller's epoch travels along.
+export function learnExpressionsGated(
+  text: string,
+  options: CloudCheckOptions,
+  requestId: string = newRequestId(),
+) {
+  return paidCall(
+    "/api/learning",
+    learnerPostJson(options.learnerId, {
+      requestId,
+      ...(options.knownEpoch !== undefined ? { knownEpoch: options.knownEpoch } : {}),
+      text,
+    }),
+    LearningResponse,
+  );
+}
+
 export function recordWritingEvidence(input: WritingEvidenceRequest) {
   return call("/api/expressions/writing", postJson(input), WritingEvidenceResponse);
 }
@@ -374,4 +451,60 @@ export function isAiOff(failure: ApiFailure): boolean {
 
 export function isQuota(failure: ApiFailure): boolean {
   return failure.code === "quota_exceeded";
+}
+
+export function isTextsForgotten(failure: ApiFailure): boolean {
+  return failure.code === "texts_forgotten";
+}
+
+// "Forget my texts": asks the server to erase readable fragments and bump the
+// text epoch. The Settings UI calls this with no arguments, so the privacy
+// hold lives inside: the registered scope (editor session) drops its grants
+// and L1 answers synchronously before the POST, adopts the returned epoch
+// afterwards, and reconciles from a fresh /api/me when the network outcome
+// is unknown. Holds and epochs propagate across same-origin tabs through the
+// shared text-privacy channel, so every open editor drops at once.
+export type ForgetScope = {
+  learnerId: string | null;
+  // Synchronous: close the scope and clear L1, before the POST goes out.
+  hold: () => void;
+  // A positive epoch from pending/done: re-arm the scope.
+  adopt: (epoch: number) => void;
+  // The network outcome is unknown: re-read the scope identity from the server.
+  reconcile: () => Promise<void>;
+};
+
+let forgetScope: ForgetScope | null = null;
+
+export function registerForgetScope(scope: ForgetScope | null): void {
+  forgetScope = scope;
+}
+
+export function forgetTexts() {
+  const learnerId = getAccessSnapshot().session?.learner.id ?? forgetScope?.learnerId ?? null;
+  const scope = forgetScope?.learnerId === learnerId ? forgetScope : null;
+  scope?.hold();
+  if (learnerId) publishTextPrivacy(learnerId, null);
+  return (async () => {
+    const body = { requestId: newRequestId() };
+    const init = learnerId ? learnerPostJson(learnerId, body) : postJson(body);
+    const result = await call("/api/privacy/forget-texts", init, ForgetTextsResponse);
+    if (result.ok) {
+      if (forgetScope === scope) scope?.adopt(result.data.epoch);
+      if (learnerId) publishTextPrivacy(learnerId, result.data.epoch);
+    } else if (result.code === "network" || result.code === "bad_response") {
+      if (forgetScope === scope) await scope?.reconcile();
+    }
+    return result;
+  })();
+}
+
+// Follows one forget-texts operation until it reports done.
+export function forgetTextsStatus(operationId: number) {
+  const learnerId = getAccessSnapshot().session?.learner.id;
+  return call(
+    `/api/privacy/forget-texts/${encodeURIComponent(String(operationId))}`,
+    { method: "GET", headers: learnerId ? { "x-gloss-learner": learnerId } : undefined },
+    ForgetTextsResponse,
+  );
 }

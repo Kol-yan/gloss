@@ -82,6 +82,9 @@ describe("GET /api/health", () => {
         "0034_embedded_provider_keys.sql",
         "0035_word_move_undo.sql",
         "0036_grammar_points.sql",
+        "0037_model_usage_roles.sql",
+        "0038_text_erasure.sql",
+        "0039_sentence_results.sql",
     ]);
   });
 

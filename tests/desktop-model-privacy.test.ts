@@ -38,10 +38,13 @@ describe("hard privacy boundaries erase the shared model memory", () => {
     expect(takeFocus).toContain("Focus::Nothing => self.take_missing_focus(app_name, None)");
     expect(takeFocus).toContain("self.take_missing_focus(app_name, Some((frame, text_role)))");
     const missing = fnBody(runtime, "take_missing_focus");
-    expect(missing).toContain("self.security_clear()");
+    expect(missing).toContain("self.denied_clear()");
     expect(missing.indexOf("fresh_writing_allowed")).toBeGreaterThanOrEqual(0);
-    expect(missing.indexOf("fresh_writing_allowed")).toBeLessThan(missing.indexOf("self.security_clear()"));
-    expect(missing.indexOf("self.security_clear()")).toBeLessThan(missing.indexOf("preserve_missing_focus"));
+    expect(missing.indexOf("fresh_writing_allowed")).toBeLessThan(missing.indexOf("self.denied_clear()"));
+    expect(missing.indexOf("self.denied_clear()")).toBeLessThan(missing.indexOf("preserve_missing_focus"));
+    const denied = fnBody(runtime, "denied_clear");
+    expect(denied).toContain("if !state.platform.writing_access_allowed()");
+    expect(denied).toMatch(/if soft\s*\{\s*self\.soft_detach\(\);\s*\}\s*else\s*\{\s*self\.security_clear\(\);/);
   });
 
   it("ordinary focus loss detaches without invalidating session memory", () => {
@@ -62,6 +65,13 @@ describe("hard privacy boundaries erase the shared model memory", () => {
     const body = fnBody(runtime, "security_clear");
     expect(body).toContain("invalidate()");
     expect(body).toContain("Dismissals::default()");
+  });
+
+  it("AX field changes and detaches retire grants without inferring human input from the caret", () => {
+    const field = fnBody(runtime, "take_field");
+    expect(field).toMatch(/if !same_field \|\| text_changed \|\| lease_changed\s*\{\s*self\.with_state\(\|state\| crate::text_epoch::clear_authorizations\(state\)\)/);
+    expect(field).not.toContain("authorize_occurrences");
+    expect(fnBody(runtime, "clear_current_field")).toContain("crate::text_epoch::clear_authorizations");
   });
 
   it("checking switched off (settings_changed) invalidates", () => {

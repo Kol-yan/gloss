@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { canApply, normalizeText } from "@/lib/text";
+import { canApply, hashText, normalizeText } from "@/lib/text";
 import { MAX_TEXT_LENGTH, type EdgeWord, type Expression, type GrammarNotice as GrammarNoticeState, type Suggestion } from "@/shared/contracts";
 import { GrammarNote } from "./grammar-note";
 import { EdgeWordsLine } from "./edge-words-line";
@@ -35,6 +35,15 @@ import { SamplePicker } from "./sample-picker";
 import type { CheckLocal, CheckStatus, CheckWithAi, Dictate, ProofreadOutcome, ProviderPause, RecheckSentences } from "./types";
 import { WritingSurface, type WritingSurfaceHandle } from "./writing-surface";
 import type { LocalCheckStatus } from "./local-checker";
+import {
+  attributedTextChange,
+  changedOccurrenceKeys,
+  intentOccurrenceKey,
+  explicitOccurrenceKeys,
+  intentSentences,
+  isTrustedInputType,
+  type TextIntentGate,
+} from "@/shared/writing/text-intent";
 
 type OfferState = { phase: "ask" | "saving" | "error" | "started"; offer: PracticeOffer };
 
@@ -80,6 +89,10 @@ export type EditorScreenProps = {
   // Stage 1. When given, sentences that changed are sent here after a typing
   // pause; the answers become badges. Without it the editor only has the button.
   detectSentences?: DetectSentences;
+  // Privacy gate for cloud checks. The detector only sends occurrence keys it
+  // allows; a forget or a 409 clears answers and cloud suggestions at once.
+  // Missing (gallery, previews): the detector sends nothing.
+  textIntent?: TextIntentGate;
   // Overrides the typing pause (milliseconds); the default is for real use.
   detectPauseMs?: number;
   // Voice input: turns speech into text inserted at the caret. No button without it.
@@ -106,6 +119,7 @@ export function EditorScreen({
   edgeWords = [],
   recheckSentences,
   detectSentences,
+  textIntent,
   detectPauseMs,
   expressions = [],
   learningListFailed = false,
@@ -134,6 +148,8 @@ export function EditorScreen({
     getEmptyPersonalDictionarySnapshot,
   );
   const [learningState, setLearningState] = useState<{ text: string; status: LearningStatus }>({ text: "", status: "idle" });
+  const reviewedFlags = useRef(new Set<string>());
+  const lastManualCheck = useRef<string | null>(null);
   const learningRequests = useRef(new Map<string, { status: LearningStatus; suggestions?: Suggestion[] }>());
   const independent = useMemo(() => {
     const found = unassistedMatches(doc.text, expressions, doc.assisted);
@@ -189,12 +205,40 @@ export function EditorScreen({
 
   // Stage 1: the detector looks at changed sentences after a typing pause.
   // Funding changes clear a previous hosted quota stop without discarding the draft.
+  // The privacy gate holds every occurrence it has not authorized: without a
+  // textIntent (gallery, previews) the detector sends nothing at all.
   const { detector } = useMemo(() => ({
-    unlimitedChecks, detector: new SentenceDetector({ pauseMs: detectPauseMs }),
-  }), [detectPauseMs, unlimitedChecks]);
+    unlimitedChecks,
+    detector: new SentenceDetector({
+      pauseMs: detectPauseMs,
+      isAllowed: textIntent ? (key, text) => textIntent.isAllowed(key, text) : () => false,
+    }),
+  }), [detectPauseMs, unlimitedChecks, textIntent]);
   useEffect(() => {
     detector.setDetect(detectSentences);
   }, [detector, detectSentences]);
+  // A forget or a 409 drops L1 answers, stale cloud suggestions and queued
+  // work synchronously. Draft text and local checks are untouched.
+  useEffect(() => {
+    if (!textIntent) return;
+    return textIntent.subscribeDrops(() => {
+      detector.forgetCloudResults();
+      reviewedFlags.current.clear();
+      learningRequests.current.clear();
+      lastManualCheck.current = null;
+      jobsRef.current = {};
+      setJobs({});
+      setPopover(null);
+      setActiveFlagId(null);
+      setOfferState(null);
+      setCheckedClean(false);
+      setStatus("idle");
+      const text = docRef.current.text;
+      setLearningState({ text, status: "idle" });
+      dispatch({ type: "receive", source: "ai", forText: text, suggestions: [] });
+      dispatch({ type: "receiveLearning", forText: text, suggestions: [] });
+    });
+  }, [detector, textIntent]);
   // Leaving the page or switching learner ends the queue: sentences that were
   // not sent yet belong to a text nobody is looking at any more.
   useEffect(() => () => detector.stop(), [detector]);
@@ -216,19 +260,75 @@ export function EditorScreen({
     detectInputRef.current = { text: doc.text, localRanges, holdRanges };
   }, [doc.text, localRanges, holdRanges]);
 
-  // The pause restarts with every keystroke. Declared before the applied-fix
-  // effect below, so that an immediate re-check wins over the pause.
+  // Both native events must describe the same exact edit of this textarea.
+  const beforeInput = useRef<{ text: string; selection: WritingRange; type: string; drop: number } | null>(null);
+  const inputChange = useRef<{ before: string; after: string; range: WritingRange | null; drop: number } | null>(null);
   useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !textIntent) return;
+    const before = (rawEvent: Event) => {
+      const event = rawEvent as InputEvent;
+      const field = event.target;
+      if (!(field instanceof HTMLTextAreaElement) || !isTrustedInputType(event.inputType, event.isTrusted)) {
+        beforeInput.current = null;
+        return;
+      }
+      const offset = (index: number) => normalizeText(field.value.slice(0, index)).length;
+      beforeInput.current = {
+        text: normalizeText(field.value),
+        selection: { start: offset(field.selectionStart), end: offset(field.selectionEnd) },
+        type: event.inputType, drop: textIntent.getDropVersion(),
+      };
+    };
+    const after = (rawEvent: Event) => {
+      const event = rawEvent as InputEvent;
+      const field = event.target;
+      const prior = beforeInput.current;
+      beforeInput.current = null;
+      inputChange.current = null;
+      if (!(field instanceof HTMLTextAreaElement) || !prior || !event.isTrusted || event.inputType !== prior.type) return;
+      const text = normalizeText(field.value);
+      const caret = normalizeText(field.value.slice(0, field.selectionEnd)).length;
+      inputChange.current = {
+        before: prior.text,
+        after: text,
+        range: attributedTextChange(prior.text, text, prior.selection, caret, prior.type),
+        drop: prior.drop,
+      };
+    };
+    container.addEventListener("beforeinput", before, true);
+    container.addEventListener("input", after, true);
+    return () => {
+      container.removeEventListener("beforeinput", before, true);
+      container.removeEventListener("input", after, true);
+    };
+  }, [textIntent]);
+
+  useEffect(() => {
+    const change = inputChange.current;
+    inputChange.current = null;
     if (!detectEnabled || doc.text === "") return;
-    detector.schedule(() => detectInputRef.current);
-    return () => detector.cancel();
-  }, [detector, detectEnabled, doc.text]);
+    let cancelled = false;
+    void (async () => {
+      if (textIntent && change?.after === doc.text && change.drop === textIntent.getDropVersion()) {
+        const [before, after] = await Promise.all([intentSentences(change.before, hashText), intentSentences(change.after, hashText)]);
+        if (!cancelled && change.drop === textIntent.getDropVersion()) {
+          textIntent.grant(doc.text, changedOccurrenceKeys(before, after, change.range));
+        }
+      }
+      if (!cancelled) detector.schedule(() => detectInputRef.current);
+    })().catch(() => undefined);
+    return () => {
+      cancelled = true;
+      detector.cancel();
+    };
+  }, [detector, detectEnabled, doc.text, textIntent]);
 
   const flags = useMemo(
-    () => (detectEnabled ? detector.flagsFor(doc.text, holdRanges) : []),
+    () => (detectEnabled ? detector.flagsFor(doc.text, holdRanges, localRanges) : []),
     // detectVersion changes whenever the detector learns something new.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [detector, detectEnabled, detectVersion, doc.text, holdRanges],
+    [detector, detectEnabled, detectVersion, doc.text, holdRanges, localRanges],
   );
 
   // Cloud suggestions that vanished without a decision are reported once per batch.
@@ -239,10 +339,8 @@ export function EditorScreen({
     onDecisionRef.current = onDecision;
     recheckRef.current = (ranges, text) => {
       recheckSentences?.(ranges, text);
-      // Only the sentence the fix changed is unknown to the detector; everything
-      // else comes from its cache. No pause: nothing is being typed. The changed
-      // sentence is checked even if it still has other cloud suggestions waiting.
-      if (detectEnabled) detector.flush(() => detectInputRef.current, sentenceTextsIn(text, ranges));
+      if (!detectEnabled || (textIntent?.scopeEpoch() ?? 0) > 0) return;
+      detector.flush(() => detectInputRef.current, sentenceTextsIn(text, ranges));
     };
   });
   useEffect(() => {
@@ -564,6 +662,20 @@ export function EditorScreen({
       setJob(flag.id, "analyzing");
       let outcome: ProofreadOutcome;
       try {
+        const text = docRef.current.text;
+        if (text.slice(flag.start, flag.end) !== flag.text) {
+          setJob(flag.id, null);
+          return;
+        }
+        if (textIntent) {
+          const drop = textIntent.getDropVersion();
+          const hash = await hashText(flag.text);
+          if (drop !== textIntent.getDropVersion() || docRef.current.text !== text ||
+            !textIntent.isAllowed(intentOccurrenceKey(hash, flag.start, flag.end), text)) {
+            setJob(flag.id, null);
+            return;
+          }
+        }
         outcome = await check(flag.text);
       } catch {
         outcome = { ok: false, reason: "failed" };
@@ -589,7 +701,7 @@ export function EditorScreen({
         return;
       }
     },
-    [checksLeft, detector, noteChecksUsed, setJob, showNotice],
+    [checksLeft, detector, noteChecksUsed, setJob, showNotice, textIntent],
   );
 
   const dismissFlag = (id: string) => {
@@ -601,7 +713,6 @@ export function EditorScreen({
 
   // Opening AI is the generator action. One request at a time; closing the
   // phone sheet stops the unsent queue, and failed sentences need an explicit retry.
-  const reviewedFlags = useRef(new Set<string>());
   useEffect(() => {
     if (activeTab !== "ai" || !checkWithAi || !aiAvailable || status === "pending") return;
     if (railRef.current && getComputedStyle(railRef.current).display === "none") return;
@@ -625,10 +736,27 @@ export function EditorScreen({
       setLearningState({ text, status: "unavailable" });
       return;
     }
+    const drop = textIntent?.getDropVersion();
+    // Ambient learning (opening the tab) only runs on a fully authorized
+    // scope; the explicit retry button authorizes its visible scope first.
+    if (textIntent) {
+      const sentences = await intentSentences(text, hashText).catch(() => null);
+      if (!sentences || docRef.current.text !== text || drop !== textIntent.getDropVersion()) {
+        setLearningState({ text, status: "unavailable" });
+        return;
+      }
+      const keys = explicitOccurrenceKeys(sentences);
+      if (retry) textIntent.grant(text, keys);
+      else if (!keys.every((key) => textIntent.isAllowed(key, text))) {
+        setLearningState({ text, status: "idle" });
+        return;
+      }
+    }
     learningRequests.current.set(text, { status: "pending" });
     setLearningState({ text, status: "pending" });
     try {
       const result = await learnWithAi(text);
+      if (drop !== textIntent?.getDropVersion()) return;
       const status = result.ok ? "ready" : result.reason;
       learningRequests.current.set(text, { status, ...(result.ok ? { suggestions: result.suggestions } : {}) });
       setLearningState((current) => current.text === text ? { text, status } : current);
@@ -646,25 +774,46 @@ export function EditorScreen({
 
   const runCheck = async () => {
     if (!checkWithAi || status === "pending") return;
-    const text = normalizeText(doc.text);
+    const document = normalizeText(doc.text);
+    const selection = (textIntent?.scopeEpoch() ?? 0) > 0 && document === doc.text
+      ? surfaceRef.current?.selection() : null;
+    const text = selection ? document.slice(selection.start, selection.end) : document;
     if (text.trim() === "") return;
-    if (text !== doc.text) dispatch({ type: "edit", text });
+    if (document !== doc.text) dispatch({ type: "edit", text: document });
     setSampleNotice("");
     setStatus("pending");
     setActiveTab("ai");
+    const drop = textIntent?.getDropVersion();
+    if (textIntent) {
+      const sentences = await intentSentences(document, hashText).catch(() => null);
+      if (drop !== textIntent.getDropVersion() || normalizeText(docRef.current.text) !== document) {
+        setStatus("idle");
+        return;
+      }
+      if (sentences) textIntent.grant(document, explicitOccurrenceKeys(selection
+        ? sentences.filter(({ start, end }) => start >= selection.start && end <= selection.end) : sentences));
+    }
     let outcome: ProofreadOutcome;
     try {
-      outcome = await checkWithAi(text);
+      outcome = await checkWithAi(text, lastManualCheck.current === text);
     } catch {
       outcome = { ok: false, reason: "failed" };
     }
+    if (drop !== textIntent?.getDropVersion()) return;
     if (outcome.ok) {
-      dispatch({ type: "receive", source: "ai", forText: text, suggestions: outcome.suggestions });
+      lastManualCheck.current = text;
+      if (selection) {
+        dispatch({ type: "receiveSentence", sentenceText: text, ...selection, suggestions: offsetSuggestions(outcome.suggestions, selection.start) });
+      } else {
+        dispatch({ type: "receive", source: "ai", forText: text, suggestions: outcome.suggestions });
+      }
       setStatus("idle");
-      setCheckedClean(outcome.suggestions.length === 0);
+      setCheckedClean(!selection && outcome.suggestions.length === 0);
       noteChecksUsed(outcome.checksLeft);
       // The whole text was just looked at; sentence badges for it would repeat that.
-      for (const flag of detector.flagsFor(text)) detector.markHandled(flag.id);
+      for (const flag of detector.flagsFor(document, holdRanges, localRanges)) {
+        if (!selection || (flag.start >= selection.start && flag.end <= selection.end)) detector.markHandled(flag.id);
+      }
     } else {
       setStatus(outcome.reason === "quota" ? "quota" : outcome.reason === "unavailable" ? "unavailable" : "failed");
     }

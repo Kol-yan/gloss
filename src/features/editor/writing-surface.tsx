@@ -13,6 +13,7 @@ export type WritingSurfaceHandle = {
   focus: (caret?: number) => void;
   // The caret position, or null while a range is selected.
   caret: () => number | null;
+  selection: () => { start: number; end: number } | null;
   // Scrolls the textarea so the highlighted range of a suggestion or flagged sentence is visible.
   reveal: (id: string) => void;
   // Where a suggestion's underline is on screen, relative to `relativeTo`. Null
@@ -110,6 +111,11 @@ export function WritingSurface({
     caret: () => {
       const textarea = textareaRef.current;
       return textarea && textarea.selectionStart === textarea.selectionEnd ? textarea.selectionStart : null;
+    },
+    selection: () => {
+      const textarea = textareaRef.current;
+      return textarea && textarea.selectionStart !== textarea.selectionEnd
+        ? { start: textarea.selectionStart, end: textarea.selectionEnd } : null;
     },
     anchorOf: (id, relativeTo) => {
       const textarea = textareaRef.current;

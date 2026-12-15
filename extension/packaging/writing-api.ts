@@ -4,6 +4,7 @@ import * as checkPipeline from "@/shared/writing/check-pipeline";
 import * as localLint from "@/shared/writing/local-lint";
 import * as localFixes from "@/shared/writing/local-fixes";
 import * as sentenceDetection from "@/shared/writing/sentence-detect";
+import { attributedTextChange } from "@/shared/writing/text-intent";
 import * as text from "@/shared/writing/text";
 import * as rail from "@/shared/suggestions/rail-state";
 import * as sentenceGroups from "@/shared/suggestions/sentence-groups";
@@ -28,6 +29,7 @@ const api = Object.freeze({
   ...localLint,
   ...localFixes,
   ...sentenceDetection,
+  attributedTextChange,
   ...text,
   ...rail,
   ...sentenceGroups,

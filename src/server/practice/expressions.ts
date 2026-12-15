@@ -53,6 +53,7 @@ export function createExpression(
     });
     if (existing) return { expression: toExpression(existing) };
 
+    if (suggestion.original === "" && suggestion.replacement === "") throw new ConflictError();
     if (suggestion.status !== "accepted") throw new ConflictError();
     const meaning = typeof suggestion.meaning === "string" ? suggestion.meaning.trim() : "";
     if (!meaning) throw new InvalidRequestError();

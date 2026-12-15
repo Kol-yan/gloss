@@ -532,7 +532,7 @@ describe("active writing controller", () => {
     const suggestedInput = suggested.field("");
     await suggested.flush();
     suggested.change(suggestedInput, "bottlneck");
-    await suggested.advance(820);
+    await suggested.advance(2520);
     suggested.panel.openRail();
     await suggested.advance(16);
     suggested.panel.handlers.onApply("suggested-word");
@@ -541,7 +541,7 @@ describe("active writing controller", () => {
     expect(suggested.messages.some((message) => message.type === "own-use")).toBe(false);
   });
 
-  it("checks typed and pasted sentences only after the pause and only once", async () => {
+  it("checks other sentences after the short pause and holds the caret sentence until idle", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
@@ -549,23 +549,66 @@ describe("active writing controller", () => {
     await h.advance(799);
     expect(h.messages.filter((message) => message.type === "check")).toHaveLength(0);
     await h.advance(1);
-    expect(h.messages.filter((message) => message.type === "check").map((message) => message.sentences))
-      .toEqual([["First sentence.", "Second sentence.", "Third sentence."]]);
+    const batches = () => h.messages.filter((message) => message.type === "check").map((message) => message.sentences);
+    expect(batches()).toEqual([["First sentence.", "Second sentence."]]);
+    await h.advance(1699);
+    expect(batches()).toHaveLength(1);
+    await h.advance(1);
+    expect(batches()).toEqual([["First sentence.", "Second sentence."], ["Third sentence."]]);
 
     h.change(input, "First sentence. Second sentence changed. Third sentence.");
     await h.advance(800);
-    expect(h.messages.filter((message) => message.type === "check").map((message) => message.sentences))
-      .toEqual([["First sentence.", "Second sentence.", "Third sentence."], ["Second sentence changed."]]);
+    expect(batches()).toEqual([["First sentence.", "Second sentence."], ["Third sentence."], ["Second sentence changed."]]);
     expect(h.messages.some((message) => message.type === "analyze")).toBe(false);
   });
 
-  it("shares one model request across fields while the first field is still checking", async () => {
+  it("holds an unseen large field after a conflict, including panel refresh and a new controller", async () => {
+    const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+    const sentences = Array.from({ length: 501 }, (_, index) => `W${index.toString().padStart(3, "0")} saw.`);
+    const hidden = sentences.join(" ");
+    expect(hidden.length).toBeLessThan(6000);
+    let epoch = 0;
+    const handler = (message: Message) => {
+      if (message.type === "status") return { ok: true, identity, textEpoch: epoch };
+      if (message.type === "check" && message.intent?.epoch !== epoch) {
+        return { ok: false, error: "texts_forgotten", identity, textEpoch: epoch };
+      }
+    };
+    const first = harness({ handler });
+    first.field("The visible sentence.");
+    await first.flush();
+    epoch = 1;
+    await first.advance(2500);
+    const cloud = (h: ReturnType<typeof harness>) => h.messages.filter(({ type }) =>
+      ["check", "detect", "learning", "writing-evidence", "analyze"].includes(type));
+    expect(cloud(first).filter(({ type }) => type === "check")).toHaveLength(1);
+    const firstCount = cloud(first).length;
+    first.field(hidden);
+    first.panel.openRail();
+    first.panel.tab("learning");
+    await first.advance(30_000);
+    expect(cloud(first)).toHaveLength(firstCount);
+
+    const restarted = harness({ handler });
+    const input = restarted.field(hidden);
+    await restarted.advance(30_000);
+    expect(cloud(restarted)).toEqual([]);
+    input.selectionStart = hidden.length;
+    input.selectionEnd = hidden.length;
+    restarted.fire("keydown", input, { key: "Enter", altKey: true, isTrusted: true });
+    await restarted.advance(2500);
+    expect(cloud(restarted).filter(({ type }) => type === "check")).toMatchObject([
+      { text: sentences[500], sentences: [sentences[500]], intent: { kind: "explicit", epoch: 1 } },
+    ]);
+  });
+
+  it("gets a separate decision context for the same sentence in another field", async () => {
     const pending = new Deferred<unknown>();
     const h = harness({ handler: (message) => message.type === "check" ? pending.promise : undefined });
     h.field("She go to work yesterday.");
-    await h.advance(800);
+    await h.advance(2500);
     h.field("She go to work yesterday.");
-    await h.advance(800);
+    await h.advance(2500);
     pending.resolve({
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
       textHash: "fixture-hash", contextToken: "fixture-context",
@@ -573,7 +616,9 @@ describe("active writing controller", () => {
     });
     await h.flush();
     await h.advance(16);
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    const requests = h.messages.filter((message) => message.type === "check");
+    expect(requests).toHaveLength(2);
+    expect(requests[0].fieldId).not.toBe(requests[1].fieldId);
     expect(h.panel.model?.compactItems?.map((row: Message) => row.suggestion.replacement)).toContain("went");
   });
 
@@ -606,7 +651,7 @@ describe("active writing controller", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, text, "insertFromPaste");
-    await h.advance(820);
+    await h.advance(2520);
     h.panel.openRail();
     await h.advance(16);
     const macPublishes: Message[] = [];
@@ -725,7 +770,7 @@ describe("active writing controller", () => {
     const input = h.field("A sentence to change.");
     await h.flush();
     h.change(input, "A sentence to change safely.");
-    await h.advance(800);
+    await h.advance(2500);
     expect(h.messages.some((message) => message.type === "check")).toBe(true);
     input.setAttribute("type", "password");
     h.mutate([{ type: "attributes", target: input, attributeName: "type" }]);
@@ -744,7 +789,7 @@ describe("active writing controller", () => {
     const second = stopped.field("A different sentence.");
     await stopped.flush();
     stopped.change(second, "A different sentence changed.");
-    await stopped.advance(800);
+    await stopped.advance(2500);
     stopped.controller.setEnabled(false, stopped.send);
     pending.resolve({
       ok: true,
@@ -773,7 +818,7 @@ describe("active writing controller", () => {
     const second = deletion.field("Sentence with deletion.");
     await deletion.flush();
     deletion.change(second, "Sentence with .", "deleteContentBackward");
-    await deletion.advance(800);
+    await deletion.advance(2500);
     const checked = deletion.messages.find((message) => message.type === "check");
     expect(checked?.sentences).toEqual(["Sentence with ."]);
   });
@@ -794,7 +839,7 @@ describe("active writing controller", () => {
       },
     });
     const input = h.field(initial);
-    await h.advance(820);
+    await h.advance(2520);
     h.panel.openRail();
     await h.advance(16);
     expect(h.panel.model?.suggestions?.[0]?.id).toBe("replace-saved-word");
@@ -843,10 +888,10 @@ describe("active writing controller", () => {
     });
     const input = h.field(initial);
     h.change(input, pasted, "insertFromPaste");
-    await h.advance(820);
+    await h.advance(2520);
     await h.flush();
     h.change(input, beforeApply, "insertText");
-    await h.advance(820);
+    await h.advance(2520);
     await h.flush();
     h.panel.openRail();
     await h.advance(16);
@@ -877,10 +922,10 @@ describe("active writing controller", () => {
   it("sends one batch while checking and none after the panel closes", async () => {
     const firstBatch = new Deferred<Message>();
     const h = harness({ handler: (message) => message.type === "check" ? firstBatch.promise : undefined });
-    const input = h.field("First sentence. Second sentence.");
+    const input = h.field("A sentence.");
     await h.flush();
-    h.change(input, "First sentence changed. Second sentence changed.");
-    await h.advance(800);
+    h.change(input, "A sentence changed.");
+    await h.advance(2500);
     // The automatic path is one shared batch; nothing extra is sent with the panel closed.
     expect(h.panel.open).toBe(false);
     expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
@@ -906,7 +951,7 @@ describe("active writing controller", () => {
     const input = h.field("Bad sentence.");
     await h.flush();
     h.change(input, "Bad sentence typed.");
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -924,7 +969,7 @@ describe("active writing controller", () => {
     h.focus(input);
     await h.flush();
     h.change(input, "Bad sentence typed again.");
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -945,7 +990,7 @@ describe("active writing controller", () => {
     const input = h.field("A typed sentence.");
     await h.flush();
     h.change(input, "A typed sentence changed.");
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -964,7 +1009,7 @@ describe("active writing controller", () => {
     const input = h.field("A typed sentence.");
     await h.flush();
     h.change(input, "A typed sentence changed.");
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -988,7 +1033,7 @@ describe("active writing controller", () => {
     const input = h.field("A typed sentence.");
     await h.flush();
     h.change(input, "A typed sentence changed.");
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -1018,7 +1063,7 @@ describe("active writing controller", () => {
     const input = h.field("A typed sentence.");
     await h.flush();
     h.change(input, "A typed sentence changed.");
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -1041,7 +1086,7 @@ describe("active writing controller", () => {
     const input = h.field("A typed sentence.");
     await h.flush();
     h.change(input, text);
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -1060,7 +1105,7 @@ describe("active writing controller", () => {
     const input = h.field("A sentence.");
     await h.flush();
     h.change(input, "A sentence changed.");
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -1084,7 +1129,7 @@ describe("active writing controller", () => {
       const input = h.field("A typed sentence.");
       await h.flush();
       h.change(input, "A typed sentence changed.");
-      await h.advance(800);
+      await h.advance(2500);
       h.panel.openRail();
       h.panel.tab("ai");
       await h.flush();
@@ -1108,7 +1153,7 @@ describe("active writing controller", () => {
       const input = h.field("A typed sentence.");
       await h.flush();
       h.change(input, "A typed sentence changed.");
-      await h.advance(800);
+      await h.advance(2500);
       h.panel.openRail();
       h.panel.tab("ai");
       await h.flush();
@@ -1130,7 +1175,7 @@ describe("active writing controller", () => {
     const input = h.field("A typed sentence.");
     await h.flush();
     h.change(input, "A typed sentence changed.");
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -1304,7 +1349,7 @@ describe("active writing controller", () => {
     const field = refused.field("");
     await refused.flush();
     refused.change(field, "A typed sentence.");
-    await refused.advance(800);
+    await refused.advance(2500);
     refused.panel.openRail();
     refused.panel.tab("ai");
     await refused.flush();
@@ -1316,7 +1361,7 @@ describe("active writing controller", () => {
     // Typing on sends the next batch, which is the way back from a failed check.
     refused.panel.tab("checks");
     refused.change(field, "A typed sentence changed.");
-    await refused.advance(800);
+    await refused.advance(2500);
     expect(refused.messages.filter((message) => message.type === "check")).toHaveLength(2);
   });
 
@@ -1496,17 +1541,19 @@ describe("active writing controller", () => {
     const h = harness({ handler: (message) => message.type === "check" ? {
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
       textHash: "text-hash", contextToken: "context-token",
-      suggestions: [{ id: "ai-batch", category: "error", start: 0, end: 1,
+      suggestions: [{ id: `ai-${String(message.text).slice(0, 3)}`, category: "error", start: 0, end: 1,
         original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false }],
     } : undefined });
     const input = h.field("The first sentence stays the same.");
     await h.flush();
     h.change(input, "The first sentence stays the same. A second sentence arrives.");
-    await h.advance(800);
+    await h.advance(2500);
     await h.flush();
 
     const batches = h.messages.filter((message) => message.type === "check");
-    expect(batches).toHaveLength(1);
+    expect(batches.map((batch) => batch.text)).toEqual([
+      "The first sentence stays the same.", "A second sentence arrives.",
+    ]);
 
     // Leaving the field and hiding the tab pauses the visit, not the session.
     h.fire("focusout", input);
@@ -1520,7 +1567,7 @@ describe("active writing controller", () => {
     h.fireDocument("visibilitychange");
     h.focus(input);
     await h.flush();
-    await h.advance(800);
+    await h.advance(2500);
     await h.flush();
 
     // The exact sentences are cached for the page identity: nothing is re-sent.
@@ -1529,7 +1576,7 @@ describe("active writing controller", () => {
     h.panel.openRail();
     await h.flush();
     await h.advance(16);
-    expect(h.panel.model?.counts?.ai).toBe(1);
+    expect(h.panel.model?.counts?.ai).toBe(2);
     h.panel.tab("ai");
     await h.flush();
     await h.advance(16);
@@ -1543,7 +1590,7 @@ describe("active writing controller", () => {
     const input = h.field("A sentence.");
     await h.flush();
     h.change(input, "A sentence before hiding.");
-    await h.advance(800);
+    await h.advance(2500);
     await h.flush();
     expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
 
@@ -1612,7 +1659,7 @@ describe("active writing controller", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, "I typed alpha. A second sentence changed.");
-    await h.advance(800);
+    await h.advance(2500);
     await h.flush();
 
     // Learner A's saved AI suggestion and My words meaning are visible before hiding.
@@ -1679,7 +1726,7 @@ describe("active writing controller", () => {
       },
     });
     const input = h.field(text);
-    await h.advance(820);
+    await h.advance(2520);
     h.panel.openRail();
     await h.advance(16);
     h.panel.handlers.onFixAll(["fix-somthing", "fix-dont"]);
@@ -1704,7 +1751,7 @@ describe("active writing controller", () => {
       },
     });
     const input = h.field(text);
-    await h.advance(820);
+    await h.advance(2520);
     h.panel.openRail();
     await h.advance(16);
     h.panel.handlers.onFixAll(["fix-go", "fix-dont"]);
@@ -1756,7 +1803,7 @@ describe("active writing controller", () => {
       },
     });
     const input = h.field(text);
-    await h.advance(820);
+    await h.advance(2520);
     h.panel.openRail();
     await h.advance(16);
     h.panel.handlers.onFixAll(["fix-somthing", "fix-dont"]);
@@ -1780,7 +1827,7 @@ describe("active writing controller", () => {
       ].filter((item) => checked.slice(item.start, item.end) === item.original),
     });
     const input = h.field(text);
-    await h.advance(820);
+    await h.advance(2520);
     h.panel.openRail();
     await h.advance(16);
     h.panel.handlers.onFixAll(["fix-somthing", "fix-definately"]);
@@ -1868,7 +1915,7 @@ describe("active writing controller", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, S1);
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -1915,7 +1962,7 @@ describe("active writing controller", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, S1);
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     await h.flush();
     await h.advance(16);
@@ -1976,7 +2023,7 @@ describe("active writing controller", () => {
     };
     await h.flush();
     h.change(input, originalText);
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -2058,7 +2105,7 @@ describe("active writing controller", () => {
       const input = h.field("");
       await h.flush();
       h.change(input, prefix + original);
-      await h.advance(800);
+      await h.advance(2500);
       h.panel.openRail();
       h.panel.tab("ai");
       await h.flush();
@@ -2156,7 +2203,7 @@ describe("active writing controller", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, text);
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     await h.flush();
     await h.advance(16);
@@ -2194,7 +2241,7 @@ describe("active writing controller", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, S1);
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -2271,7 +2318,7 @@ describe("active writing controller", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, FULL);
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -2317,7 +2364,7 @@ describe("active writing controller", () => {
         .sort((left: Message, right: Message) => right.suggestion.start - left.suggestion.start)[0];
       h.panel.handlers.onApply(next.id);
       await h.flush();
-      await h.advance(900);
+      await h.advance(2520);
       await h.flush();
     }
     expect(input.value).toBe(`${C1} ${C2} ${C3}`);
@@ -2341,7 +2388,7 @@ describe("active writing controller", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, "A typed sentence.");
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -2378,7 +2425,7 @@ describe("window decisions and Undo", () => {
   it("offers one Undo after an Accept and writes the original words back", async () => {
     const h = withFinding();
     const input = h.field(text);
-    await h.advance(820);
+    await h.advance(2520);
     h.panel.openRail();
     await h.advance(16);
     expect(h.panel.model?.lastAction).toBeNull();
@@ -2398,7 +2445,7 @@ describe("window decisions and Undo", () => {
   it("offers one Undo after a Dismiss and brings the suggestion back", async () => {
     const h = withFinding();
     h.field(text);
-    await h.advance(820);
+    await h.advance(2520);
     h.panel.openRail();
     await h.advance(16);
     expect(ids(h)).toContain("fix-somthing");
@@ -2418,7 +2465,7 @@ describe("window decisions and Undo", () => {
   it("drops the Undo line once the learner types or after a while", async () => {
     const h = withFinding();
     const input = h.field(text);
-    await h.advance(820);
+    await h.advance(2520);
     h.panel.openRail();
     await h.advance(16);
     h.panel.handlers.onDismiss("fix-somthing");
@@ -2430,7 +2477,7 @@ describe("window decisions and Undo", () => {
 
     const later = withFinding();
     later.field(text);
-    await later.advance(820);
+    await later.advance(2520);
     later.panel.openRail();
     await later.advance(16);
     later.panel.handlers.onApply("fix-somthing");
@@ -2788,7 +2835,7 @@ describe("stale sentence replies", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, "Very interest");
-    await h.advance(800);
+    await h.advance(2500);
     await h.flush();
     await h.advance(16);
     const checked = h.messages.filter((message) => message.type === "check");
@@ -2834,7 +2881,7 @@ describe("stale sentence replies", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, before);
-    await h.advance(800);
+    await h.advance(2500);
     await h.flush();
     await h.advance(16);
     // Every case must really execute: the batch sentence is checked once.
@@ -2875,7 +2922,7 @@ describe("stale sentence replies", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, "She go home. I read book");
-    await h.advance(800);
+    await h.advance(2500);
     await h.flush();
     await h.advance(16);
     expect(seen.some((text) => String(text).includes("She go home."))).toBe(true);
@@ -2901,7 +2948,7 @@ describe("stale sentence replies", () => {
     expect(replacements).toContain("went");
     // Typing a new next sentence lets the completed sentence be checked again.
     h.change(input, "She go home. I read books. Thnks!");
-    await h.advance(800);
+    await h.advance(2500);
     await h.flush();
     await h.advance(16);
     expect(seen.some((text) => String(text).includes("I read books."))).toBe(true);
@@ -2917,7 +2964,7 @@ describe("stale sentence replies", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, "Their is many reasons.");
-    await h.advance(800);
+    await h.advance(2500);
     await h.flush();
     await h.advance(16);
     const checked = h.messages.filter((message) => message.type === "check");
@@ -2962,7 +3009,13 @@ describe("stale sentence replies", () => {
         if (message.type !== "check") return undefined;
         const batch = String(message.text);
         seen.push(batch);
-        if (!batch.includes("Thnks!")) return stalePending.promise;
+        if (batch === "Very interest") return stalePending.promise;
+        if (!batch.includes("Thnks!")) {
+          return {
+            ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+            textHash: "clean-hash", contextToken: "clean-token", suggestions: [],
+          };
+        }
         // One batch carries whole sentences: answers use batch offsets.
         const start = batch.indexOf("Thnks");
         return {
@@ -2978,7 +3031,7 @@ describe("stale sentence replies", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, "Very interest");
-    await h.advance(800);
+    await h.advance(2500);
     await h.flush();
     await h.advance(16);
     expect(seen.some((text) => String(text).includes("Very interest"))).toBe(true);
@@ -2994,7 +3047,7 @@ describe("stale sentence replies", () => {
       }],
     });
     await h.flush();
-    await h.advance(800);
+    await h.advance(2500);
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();

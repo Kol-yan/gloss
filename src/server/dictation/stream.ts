@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { ModelRequestClient } from "../usage/request-telemetry";
 import { isSameOriginPost } from "../auth/origin";
 import { hashToken } from "../auth/tokens";
 import { getSessionCookieName, type Learner } from "../auth/sessions";
@@ -98,6 +99,7 @@ interface StreamState {
   provider: SpeechStreamProviderSelection["provider"];
   model: string;
   sessionFingerprint: string;
+  client: ModelRequestClient;
   db: DatabaseSync;
   config: AppConfig;
   audioEncoding: SpeechStreamAudioEncoding;
@@ -149,7 +151,7 @@ interface StreamRegistry {
   cleanFinal?: (
     learnerId: string,
     transcript: string,
-    deps: { config: AppConfig; db: DatabaseSync; now: Date },
+    deps: { config: AppConfig; db: DatabaseSync; now: Date; client?: ModelRequestClient },
   ) => Promise<string | null>;
 }
 
@@ -206,6 +208,7 @@ export async function startSpeechStream(
   learner: Learner,
   fingerprint: string,
   input: SpeechStreamStartRequest,
+  options: { client?: ModelRequestClient } = {},
 ): Promise<SpeechStreamStartResponse> {
   const registry = getRegistry();
   const recordingKey = `${learner.id}:${input.recordingId}`;
@@ -268,6 +271,7 @@ export async function startSpeechStream(
     provider: selection.provider,
     model: selection.model,
     sessionFingerprint: fingerprint,
+    client: options.client ?? "unknown",
     db,
     config,
     audioEncoding: input.audioEncoding,
@@ -844,6 +848,7 @@ async function resolveFinalCleaner(state: StreamState): Promise<((transcript: st
       config: state.config,
       db: state.db,
       now: new Date(),
+      client: state.client,
     });
   }
   const dictationService = await import("./service") as unknown as {
@@ -851,14 +856,16 @@ async function resolveFinalCleaner(state: StreamState): Promise<((transcript: st
       learnerId: string,
       transcript: string,
       access: { provider: "meta" },
-      deps: { config: AppConfig; db: DatabaseSync; now: Date },
+      deps: { config: AppConfig; db: DatabaseSync; now: Date; client?: ModelRequestClient },
     ) => Promise<string | null>;
   };
   if (!dictationService.cleanDictationFinal) return null;
+  const client = state.client;
   return (transcript) => dictationService.cleanDictationFinal!(state.learnerId, transcript, { provider: "meta" }, {
       config: state.config,
       db: state.db,
       now: new Date(),
+      client,
     });
 }
 

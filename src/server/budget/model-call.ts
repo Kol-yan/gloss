@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { ModelRequestTelemetry } from "../usage/request-telemetry";
 import type { Reservation } from "./index";
 import { withBudgetedCall, type ProviderCallPolicy } from "./provider-request";
 import type { AppConfig } from "../config";
@@ -21,11 +22,15 @@ import { listStoredKeys } from "../models/key-store";
 import { validateCustomAddress } from "../models/key-test";
 import { defaultTaskForRole } from "../models/roles";
 import { hasSavedModelPreferences, readModelPreferences, type ModelTask } from "../models/settings";
+import { TextsForgottenError } from "../errors";
 
 export interface ModelCallReservationContext {
   reservation: Reservation;
   db: DatabaseSync;
   now: Date;
+  telemetry?: ModelRequestTelemetry;
+  textEpoch?: number;
+  textSelection?: RouteSelection;
 }
 
 interface RouteSelection {
@@ -49,7 +54,7 @@ export async function chatWithRoute(
   config: AppConfig,
   budget: ModelCallReservationContext,
 ) {
-  const selection = selectTaskRoute(route, budget);
+  const selection = budget.textSelection ?? selectTextModelRoute(route, budget.reservation.role, budget.reservation.fundingSource, budget.db);
   const invoke = (candidate: TextRoute, dispatchKind: "primary" | "fallback") => {
     const providerCall: ProviderCallPolicy = {
       provider: candidate.provider,
@@ -83,14 +88,20 @@ export async function chatWithRoute(
       logFallback(selection.task, selection.fallback.provider, fallbackReason(error));
       return result;
     } catch (fallbackError) {
+      if (fallbackError instanceof TextsForgottenError) throw fallbackError;
       throw pausedTaskError(selection.task, true, fallbackError);
     }
   }
 }
 
-function selectTaskRoute(route: TextRoute, budget: ModelCallReservationContext): RouteSelection {
-  const defaultTask = defaultTaskForRole(budget.reservation.role ?? "");
-  if (budget.reservation.fundingSource !== "byok") {
+export function selectTextModelRoute(
+  route: TextRoute,
+  role: Reservation["role"],
+  fundingSource: Reservation["fundingSource"],
+  db: DatabaseSync,
+): RouteSelection {
+  const defaultTask = defaultTaskForRole(role ?? "");
+  if (fundingSource !== "byok") {
     const model = getModelDescriptor(route.provider, route.model);
     if (defaultTask === "writing" && model && !model.tasks.includes("Writing")) {
       throw new ModelNotConfiguredError("model_not_selected");
@@ -100,7 +111,7 @@ function selectTaskRoute(route: TextRoute, budget: ModelCallReservationContext):
   if (route.provider === "meta" && !route.apiKey) {
     return { task: defaultTask, primary: route };
   }
-  if (!route.learnerId || !hasSavedModelPreferences(route.learnerId, budget.db)) {
+  if (!route.learnerId || !hasSavedModelPreferences(route.learnerId, db)) {
     const model = getModelDescriptor(route.provider, route.model);
     if (!model?.verified || !model.tasks.includes(catalogTaskFor(defaultTask))) {
       throw new ModelNotConfiguredError("model_not_selected");
@@ -108,20 +119,20 @@ function selectTaskRoute(route: TextRoute, budget: ModelCallReservationContext):
     return { task: defaultTask, primary: route };
   }
 
-  const preferences = readModelPreferences(route.learnerId, budget.db);
+  const preferences = readModelPreferences(route.learnerId, db);
   const savedRoleOverride = preferences.roleOverride;
-  const task = savedRoleOverride && savedRoleOverride.role === budget.reservation.role
+  const task = savedRoleOverride && savedRoleOverride.role === role
     ? savedRoleOverride.task : defaultTask;
   const primaryChoice = preferences.tasks[task]?.primary;
   if (!primaryChoice) throw new ModelNotConfiguredError("model_not_selected");
-  const primary = routeForChoice(primaryChoice, route, task, defaultTask, false, budget.db);
+  const primary = routeForChoice(primaryChoice, route, task, defaultTask, false, db);
   if (!primary) throw new ModelNotConfiguredError("model_not_selected");
   const fallbackChoice = preferences.tasks[task].fallback;
   // The fallback may live on the same provider (per-model limits make that a
   // real fallback); only the exact same model is excluded.
   const fallback = fallbackChoice &&
     !(fallbackChoice.provider === primaryChoice.provider && fallbackChoice.model === primaryChoice.model)
-    ? routeForChoice(fallbackChoice, route, task, defaultTask, true, budget.db) : undefined;
+    ? routeForChoice(fallbackChoice, route, task, defaultTask, true, db) : undefined;
   return { task, primary, ...(fallback ? { fallback } : {}) };
 }
 
