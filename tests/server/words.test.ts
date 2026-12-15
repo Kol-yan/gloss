@@ -128,14 +128,14 @@ describe("GET /api/words", () => {
     const edgeWord = body.words.find((word) => word.expression.text === edge.text);
     expect(edgeWord).toMatchObject({ status: "ready", source: "word_check", expressionId: null });
     expect(edgeWord?.expression.ipa).toBe(starterSet().byText.get(normalizeWord(edge.text))?.pronunciation ?? null);
-    expect(edgeWord?.reason).toBe("You know this word but have not used it on your own yet.");
+    expect(edgeWord?.reason).toMatch(/^You know this word but have not used it on your own yet\./);
     expect(body.words.find((word) => word.expression.text === "starter-example")?.reason)
-      .toBe("This word was in your starting vocabulary set.");
+      .toBe("This word was in your starting vocabulary set. It is a common English word.");
     const saved = body.words.find((word) => word.expression.text === "resolve");
     expect(saved).toMatchObject({ source: "saved" });
     expect(saved?.expressionId).toBeTruthy();
     expect(saved?.expression.meaning).toBe("to find a solution");
-    expect(saved?.reason).toBe("You saved this word to learn.");
+    expect(saved?.reason).toMatch(/^You saved this word to learn\./);
     expect(saved?.example).toBeTruthy();
     expect(saved).toHaveProperty("translation");
   });
@@ -158,7 +158,8 @@ describe("GET /api/words", () => {
     expect(matches[0].expression.meaning).toBe("saved meaning");
     expect(matches[0].expressionId).toBeTruthy();
     expect(matches[0].expression.ipa).toBe(starterSet().byText.get(normalizeWord(target.text))?.pronunciation ?? null);
-    expect(matches[0].reason).toBe("You saved this word to learn.");
+    // The word is drawn at random, so only the progress part of the line is fixed.
+    expect(matches[0].reason).toMatch(/^You saved this word to learn\./);
   });
 
   it("returns a cached language-specific practice translation and example", async () => {

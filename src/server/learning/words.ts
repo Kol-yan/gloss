@@ -27,7 +27,7 @@ import { applyRealUse } from "./priority/rules";
 import { contentWords, rankNextUp, type NextUpCandidate } from "./priority/next-up";
 import { readOwnStems } from "./priority/own-text";
 import { BRAND_NEW_PER_DAY, REAL_USES_TO_ACTIVE } from "./priority/settings";
-import { isBrandNew, reasonFor } from "./priority/scheduler";
+import { isBrandNew, sessionReasonFor } from "./priority/scheduler";
 import type { StoredWord, WordSource } from "./priority/types";
 import { starterSet } from "./starter";
 import { getCachedPracticeTranslation } from "../practice/translations";
@@ -354,7 +354,8 @@ function storedWordFor(input: StoredWordInput): StoredWord {
 }
 
 function wordReason(input: StoredWordInput): string {
-  return reasonFor(storedWordFor(input));
+  // The same line the round shows, so the list and the round never disagree.
+  return sessionReasonFor(storedWordFor(input));
 }
 
 // The facts the Next up ranking reads for one listed word. The text of the

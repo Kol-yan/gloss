@@ -7,6 +7,7 @@ import {
   priorityScore,
   reasonFor,
   slotFor,
+  toSessionWord,
 } from "@/server/learning/priority/scheduler";
 import type { StoredWord } from "@/server/learning/priority/types";
 
@@ -451,5 +452,21 @@ describe("saved-word fairness", () => {
       });
     }
     expect(assigned).toEqual(new Set(fixture.map((item) => item.expressionId)));
+  });
+});
+
+describe("the reason shown in a round", () => {
+  it("adds how common the word is to the progress reason, and stays quiet for rare words", () => {
+    const base = { expressionId: "a", source: "saved" as const, savedByUser: true, savedFamiliarity: "new" as const };
+    expect(toSessionWord(word({ ...base, band: "core" }), "learn").reason)
+      .toBe("You saved this word to learn. It is one of the most common English words.");
+    expect(toSessionWord(word({ ...base, band: "common" }), "learn").reason)
+      .toBe("You saved this word to learn. It is a common English word.");
+    expect(toSessionWord(word({ ...base, band: "uncommon" }), "learn").reason).toBe("You saved this word to learn.");
+    expect(toSessionWord(word({ ...base, band: "rare" }), "learn").reason).toBe("You saved this word to learn.");
+  });
+
+  it("keeps the plain reason for the My words list", () => {
+    expect(reasonFor(word({ expressionId: "a", source: "starter", band: "core" }))).toBe("This word was in your starting vocabulary set.");
   });
 });
