@@ -347,3 +347,106 @@ describe("api client", () => {
     expect(getAccessSnapshot()).toMatchObject({ session: null, hasKey: false, checked: true });
   });
 });
+
+describe("text epoch privacy gates", () => {
+  const gated = () => import("@/features/api/client");
+
+  it("attaches knownEpoch only when positive and fresh only when asked", async () => {
+    const { proofreadGated, detectGated, learnExpressionsGated } = await gated();
+    const fetchMock = vi.fn().mockResolvedValue(respond(200, {
+      checkRunId: "r1", textHash: "a".repeat(64), suggestions: [], quota: { used: 1, limit: 20 },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    await proofreadGated("Some text.", { learnerId: "l1" });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty("knownEpoch");
+    await proofreadGated("Some text.", { learnerId: "l1", knownEpoch: 3 });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual(expect.objectContaining({ knownEpoch: 3 }));
+    await proofreadGated("Some text.", { learnerId: "l1", knownEpoch: 3, fresh: true });
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual(expect.objectContaining({ knownEpoch: 3, fresh: true }));
+
+    fetchMock.mockResolvedValue(respond(200, { sentences: [], quota: null }));
+    await detectGated([{ hash: "a".repeat(64), text: "Some text." }], { learnerId: "l1", knownEpoch: 5 });
+    expect(JSON.parse(fetchMock.mock.calls[3][1].body)).toEqual(expect.objectContaining({ knownEpoch: 5 }));
+
+    fetchMock.mockResolvedValue(respond(200, { suggestions: [] }));
+    await learnExpressionsGated("Some text.", { learnerId: "l1", knownEpoch: 7 });
+    expect(JSON.parse(fetchMock.mock.calls[4][1].body)).toEqual(expect.objectContaining({ knownEpoch: 7, text: "Some text." }));
+  });
+
+  it("surfaces a 409 texts_forgotten with the server epoch", async () => {
+    const { proofreadGated, isTextsForgotten } = await gated();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(409, {
+      error: { code: "texts_forgotten", message: "Gone.", textEpoch: 9 },
+    })));
+    const result = await proofreadGated("Some text.", { learnerId: "l1", knownEpoch: 8 });
+    expect(result).toEqual({ ok: false, code: "texts_forgotten", message: "Gone.", textEpoch: 9 });
+    if (!result.ok) expect(isTextsForgotten(result)).toBe(true);
+  });
+
+  it("hides a 501 behind unavailable without leaking text", async () => {
+    const { detectGated } = await gated();
+    const fetchMock = vi.fn().mockResolvedValue(respond(501, { error: { code: "internal", message: "Server text." } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await detectGated([{ hash: "a".repeat(64), text: "Secret sentence here." }], { learnerId: "l1" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("internal");
+      // The request text never comes back in a failure.
+      expect(JSON.stringify(result)).not.toContain("Secret sentence");
+    }
+  });
+
+  it("starts and polls a forget-texts operation", async () => {
+    const { forgetTexts, forgetTextsStatus } = await gated();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(respond(202, { operationId: 12, epoch: 4, status: "pending" }))
+      .mockResolvedValueOnce(respond(200, { operationId: 12, epoch: 4, status: "done" }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await forgetTexts()).toEqual({ ok: true, data: { operationId: 12, epoch: 4, status: "pending" } });
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/privacy/forget-texts");
+    expect(await forgetTextsStatus(12)).toEqual({ ok: true, data: { operationId: 12, epoch: 4, status: "done" } });
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/privacy/forget-texts/12");
+  });
+
+  it("holds the scope before POST and adopts the returned epoch", async () => {
+    const { forgetTexts, registerForgetScope } = await import("@/features/api/client");
+    const events: string[] = [];
+    let adopted = -1;
+    registerForgetScope({
+      learnerId: "l1",
+      hold: () => { events.push("hold"); },
+      adopt: (epoch: number) => { adopted = epoch; events.push(`adopt:${epoch}`); },
+      reconcile: async () => { events.push("reconcile"); },
+    });
+    try {
+      const fetchMock = vi.fn().mockResolvedValue(respond(202, { operationId: 7, epoch: 11, status: "pending" }));
+      vi.stubGlobal("fetch", fetchMock);
+      const result = await forgetTexts();
+      expect(result).toEqual({ ok: true, data: { operationId: 7, epoch: 11, status: "pending" } });
+      // The hold ran synchronously before the POST resolved; the epoch was adopted before resolve.
+      expect(events).toEqual(["hold", "adopt:11"]);
+      expect(adopted).toBe(11);
+    } finally {
+      registerForgetScope(null);
+    }
+  });
+
+  it("reconciles from a fresh identity when the network outcome is unknown", async () => {
+    const { forgetTexts, registerForgetScope } = await import("@/features/api/client");
+    const events: string[] = [];
+    registerForgetScope({
+      learnerId: "l1",
+      hold: () => { events.push("hold"); },
+      adopt: (epoch: number) => { events.push(`adopt:${epoch}`); },
+      reconcile: async () => { events.push("reconcile"); },
+    });
+    try {
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("down")));
+      const result = await forgetTexts();
+      expect(result.ok).toBe(false);
+      expect(events).toEqual(["hold", "reconcile"]);
+    } finally {
+      registerForgetScope(null);
+    }
+  });
+});

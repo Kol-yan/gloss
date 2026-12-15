@@ -35,9 +35,10 @@ const FAMILIARITIES = new Set(["new", "known_unused", "used"]);
 // - rate_limited, invalid, unavailable: try again later, or never for this input.
 export function errorFromResponse(status, body) {
   const code = body?.error?.code;
-  switch (code) {
-    case "unauthorized": return "signed_out";
-    case "quota_exceeded": return "quota";
+    switch (code) {
+      case "unauthorized": return "signed_out";
+      case "texts_forgotten": return "texts_forgotten";
+      case "quota_exceeded": return "quota";
     case "rate_limited": return "rate_limited";
     case "budget_exhausted":
     case "ai_disabled": return "paused";
@@ -70,6 +71,13 @@ function providerNameFromResponse(body) {
 const isText = (value) => typeof value === "string";
 const isIndex = (value) => Number.isInteger(value) && value >= 0;
 const normalizeText = (text) => text.normalize("NFC").replace(/\r\n?/g, "\n");
+
+// The caller's text epoch travels with model-backed requests when the router
+// knows it. The server answers 409 texts_forgotten when the scope moved on.
+function withEpoch(body, context) {
+  const epoch = context?.knownEpoch;
+  return Number.isInteger(epoch) && epoch > 0 ? { ...body, knownEpoch: epoch } : body;
+}
 
 async function hashText(text) {
   const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -218,7 +226,10 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       const error = errorFromResponse(response.status, json);
       const providerPause = error === "rate_limited" ? providerPauseFromResponse(json) : null;
       const provider = error === "provider_key_rejected" ? providerNameFromResponse(json) : null;
-      return { ok: false, error, ...(providerPause ?? {}), ...(provider ? { provider } : {}) };
+      const epoch = Number.isSafeInteger(json?.error?.textEpoch) && json.error.textEpoch >= 0
+        ? { textEpoch: json.error.textEpoch }
+        : {};
+      return { ok: false, error, ...(providerPause ?? {}), ...(provider ? { provider } : {}), ...epoch };
     }
     if (json === null || typeof json !== "object") return { ok: false, error: "unavailable" };
     return { ok: true, data: json, origin: target.origin };
@@ -231,12 +242,14 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       const learnerId = result.data.learner?.id;
       if (!isText(learnerId) || !learnerId.trim()) return { ok: false, error: "unavailable" };
       const quota = result.data.checkQuota ?? result.data.quotas?.detect ?? result.data.quotas?.proofread;
+      const epoch = result.data.textEpoch;
       return {
         ok: true,
         learnerId,
         origin: context?.origin ?? result.origin,
         aiEnabled: result.data.aiEnabled === true,
         byok: result.data.accessMode === "byok",
+        ...(Number.isInteger(epoch) && epoch >= 0 ? { textEpoch: epoch } : {}),
         checks: quota && Number.isFinite(quota.used) && Number.isFinite(quota.limit)
           ? { used: quota.used, limit: quota.limit }
           : null,
@@ -304,7 +317,7 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
     },
 
     async check(text, context, sentences) {
-      const body = { requestId: randomId(), text };
+      const body = withEpoch({ requestId: randomId(), text, ...(context?.fresh ? { fresh: true } : {}) }, context);
       if (sentences !== undefined) {
         if (!Array.isArray(sentences) || !sentences.every((sentence) => typeof sentence === "string")) {
           return { ok: false, error: "invalid" };
@@ -347,6 +360,36 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       return result.ok ? { ok: true } : result;
     },
 
+    // "Forget my texts": erases readable fragments server-side and bumps the
+    // text epoch. The router drops every cached answer for the new epoch.
+    async forgetTexts(context) {
+      const result = await call("/api/privacy/forget-texts", {
+        method: "POST",
+        body: { requestId: randomId() },
+        context,
+        learnerBound: true,
+      });
+      if (!result.ok) return result;
+      const { operationId, epoch, status } = result.data ?? {};
+      return Number.isSafeInteger(operationId) && operationId > 0
+        && Number.isInteger(epoch) && epoch >= 0 && (status === "pending" || status === "done")
+        ? { ok: true, operationId, epoch, status }
+        : { ok: false, error: "unavailable" };
+    },
+
+    async forgetTextsStatus(operationId, context) {
+      if (!Number.isSafeInteger(operationId) || operationId <= 0) return { ok: false, error: "invalid" };
+      const result = await call(`/api/privacy/forget-texts/${encodeURIComponent(String(operationId))}`, {
+        context,
+        learnerBound: true,
+      });
+      if (!result.ok) return result;
+      const { epoch, status } = result.data ?? {};
+      return Number.isInteger(epoch) && epoch >= 0 && (status === "pending" || status === "done")
+        ? { ok: true, operationId, epoch, status }
+        : { ok: false, error: "unavailable" };
+    },
+
     async detect(sentences, context) {
       const requestSentences = Array.isArray(sentences) ? sentences.map((sentence) => ({
         hash: sentence?.hash,
@@ -357,7 +400,7 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       })) : [];
       const result = await call("/api/detect", {
         method: "POST",
-        body: { requestId: randomId(), sentences: requestSentences },
+        body: withEpoch({ requestId: randomId(), sentences: requestSentences }, context),
         timeoutMs: CHECK_TIMEOUT_MS,
         context,
         learnerBound: true,
@@ -380,7 +423,7 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       const normalized = normalizeText(text);
       const result = await call("/api/learning", {
         method: "POST",
-        body: { requestId: randomId(), text: normalized },
+        body: withEpoch({ requestId: randomId(), text: normalized }, context),
         timeoutMs: CHECK_TIMEOUT_MS,
         context,
         learnerBound: true,

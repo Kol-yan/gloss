@@ -1,27 +1,30 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { DemoSpentNotice } from "@/components/invite-required";
 import {
   createExpression,
-  detect,
+  detectGated,
   dictate,
   getMe,
   isAiOff,
   isQuota,
+  isTextsForgotten,
   isUnauthorized,
-  proofread,
+  learnExpressionsGated,
+  proofreadGated,
   recordDecision,
   recordMistake,
   forgetMistake,
+  registerForgetScope,
   getEdgeWords,
   hideGrammarPoint,
   listExpressions,
-  learnExpressions,
   recordWritingEvidence,
   newRequestId,
 } from "@/features/api/client";
 import { checksRemaining } from "@/features/api/quota";
+import { publishTextPrivacy, rememberTextEpoch, subscribeTextPrivacy } from "@/features/api/text-privacy-events";
 import { getAccessSnapshot } from "@/features/api/access-store";
 import { useLoad } from "@/features/api/use-load";
 import { useAccess } from "@/features/api/use-access";
@@ -35,6 +38,7 @@ import { EditorScreen } from "./editor-screen";
 import { mistakeContext } from "./mistake-context";
 import { checkLocal, getLocalCheckerStatus, getServerLocalCheckerStatus, subscribeLocalChecker } from "./local-checker";
 import { bindToLearner, type DetectOutcome, type DetectSentences } from "./sentence-detect";
+import { TextIntentGate } from "@/shared/writing/text-intent";
 import { NO_RECHECK, type CheckWithAi, type Dictate, type DictationOutcome, type ProofreadOutcome, type ProviderPause, type RecheckSentences } from "./types";
 
 // A decision is a courtesy to the server's records; failing to send it must never disturb writing.
@@ -58,12 +62,73 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
   const { result: me } = useLoad(getMe);
   const { result: savedExpressions, reload: reloadExpressions } = useLoad(listExpressions);
   const { result: edge } = useLoad(getEdgeWords);
+  const intentGate = useMemo(() => new TextIntentGate(), []);
+  const learnerId = access.session?.learner.id ?? null;
+  const authenticatedEpoch = access.session?.textEpoch;
+  const learnerRevision = access.sessionRevision;
+  useEffect(() => {
+    if (!learnerId || authenticatedEpoch === undefined) {
+      intentGate.localForget();
+      return;
+    }
+    const scope = `${window.location.origin}:${learnerId}`;
+    intentGate.setScope(scope, rememberTextEpoch(learnerId, authenticatedEpoch));
+    return subscribeTextPrivacy((update) => {
+      if (update.learnerId !== learnerId || getAccessSnapshot().sessionRevision !== learnerRevision) return;
+      if (update.epoch === null) intentGate.localForget();
+      else intentGate.setScope(scope, rememberTextEpoch(learnerId, update.epoch));
+    });
+  }, [intentGate, learnerId, authenticatedEpoch, learnerRevision]);
+
+  // "Forget my texts" from the Settings UI takes no arguments: the scope it
+  // needs is registered here. Hold drops grants and L1 synchronously before
+  // the POST; adopt re-arms from the returned epoch; reconcile re-reads the
+  // identity when the network outcome is unknown. Cross-tab propagation
+  // arrives through the shared text-privacy subscription above.
+  useEffect(() => {
+    if (!learnerId) {
+      registerForgetScope(null);
+      return;
+    }
+    const scope = `${window.location.origin}:${learnerId}`;
+    registerForgetScope({
+      learnerId,
+      // Hold: drop every grant and L1 answer synchronously, before the POST.
+      hold: () => intentGate.observeConflict(undefined),
+      // Adopt the returned epoch (drops again, re-arms from fresh edits).
+      adopt: (epoch) => intentGate.observeConflict(epoch),
+      reconcile: async () => {
+        const fresh = await getMe();
+        if (fresh.ok && getAccessSnapshot().session?.learner.id === learnerId) {
+          intentGate.setScope(scope, rememberTextEpoch(learnerId, fresh.data.textEpoch ?? 0));
+        }
+      },
+    });
+    return () => registerForgetScope(null);
+  }, [intentGate, learnerId]);
+
+  const writingRequest = useCallback(() => {
+    const current = getAccessSnapshot();
+    const id = current.session?.learner.id;
+    if (!id || id !== learnerId || current.sessionRevision !== learnerRevision ||
+      intentGate.scopeIdentity() !== `${window.location.origin}:${id}`) return null;
+    const version = intentGate.getDropVersion();
+    return {
+      learnerId: id, knownEpoch: intentGate.scopeEpoch(),
+      current: () => getAccessSnapshot().sessionRevision === learnerRevision && intentGate.getDropVersion() === version,
+    };
+  }, [intentGate, learnerId, learnerRevision]);
   const documentIds = useRef(new Map<string, string>());
   // Decisions are fire-and-forget, but "start practice" must wait for the matching "accepted".
   const decisions = useRef(new Map<string, Promise<unknown>>());
 
-  const checkWithAi: CheckWithAi = useCallback(async (text): Promise<ProofreadOutcome> => {
-    const result = await proofread(text);
+  const checkWithAi: CheckWithAi = useCallback(async (text, fresh): Promise<ProofreadOutcome> => {
+    // The explicit button carries the visible scope's epoch, and goes out
+    // fresh once after a forget (bypassing the server read cache).
+    const request = writingRequest();
+    if (!request) return { ok: false, reason: "unavailable" };
+    const result = await proofreadGated(text, { ...request, fresh });
+    if (!request.current()) return { ok: false, reason: "unavailable" };
     if (result.ok) {
       setProviderPause(null);
       const { quota, suggestions } = result.data;
@@ -74,10 +139,15 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
     }
     if (isUnauthorized(result)) void getMe();
+    if (isTextsForgotten(result)) {
+      intentGate.observeConflict(result.textEpoch);
+      if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
+      return { ok: false, reason: "unavailable" };
+    }
     if (isQuota(result)) return { ok: false, reason: "quota" };
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
     return { ok: false, reason: "failed" };
-  }, []);
+  }, [intentGate, writingRequest]);
 
   const dictateSpeech: Dictate = useCallback(async (audio, signal): Promise<DictationOutcome> => {
     const result = await dictate(audio, signal);
@@ -98,7 +168,10 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
   // Stage 1. Failures are quiet: the learner never asked for this call, so only
   // "quota" and "unavailable" change what the editor says.
   const sendSentences: DetectSentences = useCallback(async (sentences): Promise<DetectOutcome> => {
-    const result = await detect(sentences);
+    const request = writingRequest();
+    if (!request) return { ok: false, reason: "cancelled" };
+    const result = await detectGated(sentences, request);
+    if (!request.current()) return { ok: false, reason: "cancelled" };
     if (result.ok) {
       setProviderPause(null);
       const { sentences: answers, quota } = result.data;
@@ -116,6 +189,11 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       };
     }
     if (isUnauthorized(result)) void getMe();
+    if (isTextsForgotten(result)) {
+      intentGate.observeConflict(result.textEpoch);
+      if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
+      return { ok: false, reason: "unavailable" };
+    }
     if (isQuota(result)) return { ok: false, reason: "quota" };
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
     if (result.code === "rate_limited") {
@@ -125,17 +203,22 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       return { ok: false, reason: "busy" };
     }
     return { ok: false, reason: "failed" };
-  }, []);
+  }, [intentGate, writingRequest]);
   // The text belongs to the learner who is signed in now. Every request re-checks
   // that, so a queue that outlives a sign-out or an account switch sends nothing.
-  const learnerId = access.session?.learner.id ?? null;
   const learnWithAi = useCallback(async (text: string) => {
-    if (!learnerId || getAccessSnapshot().session?.learner.id !== learnerId) return { ok: false as const, reason: "unavailable" as const };
-    const result = await learnExpressions(text);
+    const request = writingRequest();
+    if (!request) return { ok: false as const, reason: "unavailable" as const };
+    const result = await learnExpressionsGated(text, request);
+    if (!request.current()) return { ok: false as const, reason: "unavailable" as const };
     if (result.ok) return { ok: true as const, suggestions: result.data.suggestions };
     if (isUnauthorized(result)) void getMe();
+    if (isTextsForgotten(result)) {
+      intentGate.observeConflict(result.textEpoch);
+      if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
+    }
     return { ok: false as const, reason: isQuota(result) ? "quota" as const : isAiOff(result) ? "unavailable" as const : "failed" as const };
-  }, [learnerId]);
+  }, [intentGate, writingRequest]);
   const onIndependentWriting = useCallback(async (text: string, assistedRanges: WritingRange[]) => {
     if (!learnerId || getAccessSnapshot().session?.learner.id !== learnerId) return false;
     const key = `${learnerId}:${capture.revision}`;
@@ -235,6 +318,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           checkWithAi={checkWithAi}
           dictate={dictateSpeech}
           detectSentences={detectSentences}
+          textIntent={intentGate}
           checkLocal={checkLocal}
           localCheckStatus={localCheckStatus}
           onDecision={onDecision}
