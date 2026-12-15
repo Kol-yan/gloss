@@ -3,7 +3,7 @@
 use super::*;
 use crate::platform::{Clipboard, EditKey, Permission, Platform, PlatformError};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 struct TestPlatform {
@@ -67,6 +67,12 @@ struct MockApi {
     calls: Arc<AtomicUsize>,
     empty: Arc<AtomicUsize>,
     proofread_texts: Arc<Mutex<Vec<String>>>,
+    proofread_bodies: Arc<Mutex<Vec<serde_json::Value>>>,
+    /// The text epoch `/api/me` reports, if any. None means a legacy server
+    /// without the field: the epoch stays unknown until a 409 teaches it.
+    me_epoch: Arc<Mutex<Option<u64>>>,
+    /// When set, every proofread answers `409 texts_forgotten` with this epoch.
+    fail_epoch: Arc<AtomicU64>,
     stopped: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     directory: std::path::PathBuf,
@@ -87,9 +93,15 @@ impl MockApi {
         let calls = Arc::new(AtomicUsize::new(0));
         let empty = Arc::new(AtomicUsize::new(0));
         let proofread_texts = Arc::new(Mutex::new(Vec::new()));
+        let proofread_bodies = Arc::new(Mutex::new(Vec::new()));
+        let fail_epoch = Arc::new(AtomicU64::new(0));
         let stopped = Arc::new(AtomicBool::new(false));
         let (count, seen_empty, stop, captured_texts) =
             (calls.clone(), empty.clone(), stopped.clone(), proofread_texts.clone());
+        let captured_bodies = proofread_bodies.clone();
+        let me_epoch = Arc::new(Mutex::new(None));
+        let me_epoch_worker = me_epoch.clone();
+        let fail_epoch_worker = fail_epoch.clone();
         let thread = std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -130,38 +142,49 @@ impl MockApi {
                     continue;
                 }
                 let request = String::from_utf8(bytes).unwrap();
-                let body = if request.starts_with("POST /api/proofread ") {
+                let (status, body) = if request.starts_with("POST /api/proofread ") {
                     let n = count.fetch_add(1, Ordering::SeqCst) + 1;
                     std::thread::sleep(std::time::Duration::from_millis(25));
                     let input: serde_json::Value =
                         serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
                     let text = input["text"].as_str().unwrap();
                     captured_texts.lock().unwrap().push(text.to_owned());
-                    let start = text.find("go").unwrap();
-                    serde_json::json!({
-                        "textHash": format!("{n:064x}"),
-                        "quota": {"used": n, "limit": 30},
-                        "suggestions": [{
-                            "id": format!("s{n}"), "source": "ai", "category": "error",
-                            "start": start, "end": start + 2, "original": "go", "replacement": "went",
-                            "reason": "Past tense.", "meaningChange": false, "meaning": null
-                        }]
-                    })
-                    .to_string()
+                    captured_bodies.lock().unwrap().push(input.clone());
+                    if fail_epoch_worker.load(Ordering::SeqCst) > 0 {
+                        let epoch = fail_epoch_worker.load(Ordering::SeqCst);
+                        ("409 Conflict", serde_json::json!({
+                            "error": {"code": "texts_forgotten", "message": "Gone.", "textEpoch": epoch}
+                        }).to_string())
+                    } else {
+                        let start = text.find("go").unwrap();
+                        ("200 OK", serde_json::json!({
+                            "textHash": format!("{n:064x}"),
+                            "quota": {"used": n, "limit": 30},
+                            "suggestions": [{
+                                "id": format!("s{n}"), "source": "ai", "category": "error",
+                                "start": start, "end": start + 2, "original": "go", "replacement": "went",
+                                "reason": "Past tense.", "meaningChange": false, "meaning": null
+                            }]
+                        })
+                        .to_string())
+                    }
                 } else {
                     assert!(request.starts_with("GET /api/me "), "unexpected mock request: {request}");
-                    serde_json::json!({
-                        "learner": {"displayName": "Test"},
+                    let mut me = serde_json::json!({
+                        "learner": {"id": "learner-1", "displayName": "Test"},
                         "accessMode": "hosted", "aiEnabled": true, "quotas": {}
-                    })
-                    .to_string()
+                    });
+                    if let Some(epoch) = *me_epoch_worker.lock().unwrap() {
+                        me["textEpoch"] = serde_json::json!(epoch);
+                    }
+                    ("200 OK", me.to_string())
                 };
                 // A disconnected peer must not kill the test server.
-                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
         let directory = std::path::Path::new("/tmp").join(format!("gloss-field-check-{}", uuid::Uuid::new_v4()));
-        Self { origin, calls, empty, proofread_texts, stopped, thread: Some(thread), directory }
+        Self { origin, calls, empty, proofread_texts, proofread_bodies, me_epoch, fail_epoch, stopped, thread: Some(thread), directory }
     }
 
     fn state(&self, platform: Arc<dyn Platform>) -> AppState {
@@ -212,13 +235,13 @@ fn the_proofread_stub_is_not_called_until_the_panel_opens_and_receives_only_its_
     let (paragraph, _) = paragraph_at_caret(&normalized, Some((normalized_caret(raw, Some((caret, 0))), 0)));
 
     let automatic = crate::auto_check::request_ai_if_panel_opened(false, || {
-        tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || true, "panel", 0, 0))
+        tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || true, "panel", 0, 0, true, 5, paragraph))
     });
     assert!(automatic.is_none());
     assert_eq!(api.calls.load(Ordering::SeqCst), 0, "automatic local checking must not reach proofread");
 
     let opened = crate::auto_check::request_ai_if_panel_opened(true, || {
-        tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || true, "panel", 0, 0))
+        tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || true, "panel", 0, 0, true, 5, paragraph))
     });
     let opened = opened.unwrap();
     assert!(opened.is_ok(), "proofread request failed: {:?}", opened.err());
@@ -230,7 +253,7 @@ fn denied_writing_sends_zero_proofread_calls() {
     let api = MockApi::new();
     let state = api.state(Arc::new(TestPlatform::writing_denied()));
     let paragraph = "She go to school.";
-    let result = tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || true, "panel", 0, 0));
+    let result = tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || true, "panel", 0, 0, true, 5, paragraph));
     let error = match result {
         Err(error) => error,
         Ok(_) => panic!("denied writing must not dispatch"),
@@ -249,9 +272,160 @@ fn extension_owned_source_sends_zero_proofread_calls_while_another_app_allows_wr
     let api = MockApi::new();
     let state = api.state(Arc::new(TestPlatform::allowed()));
     state.engine_ready.store(true, Ordering::Release);
-    let result = tauri::async_runtime::block_on(proofread_with_session(&state, "She go home.", None, || false, "panel", 0, 0));
+    let result = tauri::async_runtime::block_on(proofread_with_session(&state, "She go home.", None, || false, "panel", 0, 0, true, 0, "She go home."));
     assert!(matches!(result, Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused"));
     assert_eq!(api.calls.load(Ordering::SeqCst), 0);
+}
+
+fn last_body(api: &MockApi) -> serde_json::Value {
+    api.proofread_bodies.lock().unwrap().last().cloned().expect("a proofread body")
+}
+
+#[test]
+fn proofread_reports_known_epoch_and_fresh_only_for_deliberate_checks() {
+    let _send_serial = crate::state::lock(&crate::check::AUTOMATIC_SEND_SERIAL);
+    crate::check::reset_automatic_sends_for_tests();
+
+    let api = MockApi::new();
+    let state = api.state(Arc::new(TestPlatform::allowed()));
+    state.engine_ready.store(true, Ordering::Release);
+    // Ambient: known epoch zero, no fresh flag.
+    let ambient = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
+        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+    ));
+    assert!(ambient.is_ok(), "ambient proofread failed: {:?}", ambient.err());
+    assert_eq!(last_body(&api)["knownEpoch"], serde_json::json!(0));
+    assert!(last_body(&api).get("fresh").is_none(), "ambient sends never claim fresh");
+    // Deliberate: the panel scope goes out with fresh:true.
+    let panel = tauri::async_runtime::block_on(proofread_with_session(&state, "She go home.", None, || true, "panel", 0, 0, true, 5, "She go home."));
+    assert!(panel.is_ok(), "panel proofread failed: {:?}", panel.err());
+    assert_eq!(last_body(&api)["knownEpoch"], serde_json::json!(0));
+    assert_eq!(last_body(&api)["fresh"], serde_json::json!(true));
+}
+
+#[test]
+fn ambient_waits_for_authorization_at_a_positive_epoch_while_explicit_goes_out() {
+    let api = MockApi::new();
+    let state = api.state(Arc::new(TestPlatform::allowed()));
+    state.engine_ready.store(true, Ordering::Release);
+    let session = state.session().expect("stored session");
+    crate::text_epoch::note_forgotten(&state, &session, 3);
+    // Ambient without authorization: held, zero HTTP attempts.
+    let held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
+        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+    ));
+    assert!(matches!(held, Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused"));
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0, "a held ambient send makes no attempt");
+    // An unrelated sentence is not authorized by the forgotten one.
+    crate::text_epoch::authorize_occurrences(&state, &session, 5, &[("We was there.".into(), 0)]);
+    let still_held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
+        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+    ));
+    assert!(matches!(still_held, Err(crate::api::ApiError::Server { .. })));
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0);
+    // The deliberate check authorizes its exact scope and reports it.
+    let explicit = tauri::async_runtime::block_on(proofread_with_session(&state, "She go home.", None, || true, "panel", 0, 0, true, 5, "She go home."));
+    assert!(explicit.is_ok(), "explicit proofread failed: {:?}", explicit.err());
+    assert_eq!(last_body(&api)["knownEpoch"], serde_json::json!(3));
+    assert_eq!(last_body(&api)["fresh"], serde_json::json!(true));
+}
+
+#[test]
+fn unknown_epoch_holds_ambient_until_fresh_reconciliation() {
+    let _send_serial = crate::state::lock(&crate::check::AUTOMATIC_SEND_SERIAL);
+    crate::check::reset_automatic_sends_for_tests();
+    let api = MockApi::new();
+    *api.me_epoch.lock().unwrap() = Some(4);
+    let state = api.state(Arc::new(TestPlatform::allowed()));
+    state.engine_ready.store(true, Ordering::Release);
+    let session = state.session().expect("stored session");
+    // The first ambient attempt reconciles through `/api/me`, learns 4 and
+    // holds: no authorization yet, zero proofread attempts.
+    let held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
+        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+    ));
+    assert!(matches!(held, Err(crate::api::ApiError::Server { .. })));
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(crate::text_epoch::known_epoch(&state, &session), 4);
+    // A local forget returns to unknown: the pause survives, explicit checks
+    // still go out (reconciling again), ambient waits for authorization.
+    crate::text_epoch::reset_unknown(&state, &state.origin());
+    let held_again = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
+        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+    ));
+    assert!(matches!(held_again, Err(crate::api::ApiError::Server { .. })));
+    assert_eq!(api.calls.load(Ordering::SeqCst), 0);
+    let explicit = tauri::async_runtime::block_on(proofread_with_session(&state, "She go home.", None, || true, "panel", 0, 0, true, 7, "She go home."));
+    assert!(explicit.is_ok(), "explicit proofread failed: {:?}", explicit.err());
+    assert_eq!(last_body(&api)["knownEpoch"], serde_json::json!(4));
+    // A verified edit authorizes occurrence 0 for its field: ambient resumes
+    // for exactly that occurrence.
+    crate::text_epoch::authorize_occurrences(&state, &session, 5, &[("She go home.".into(), 0)]);
+    let resumed = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
+        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+    ));
+    assert!(resumed.is_ok(), "authorized ambient failed: {:?}", resumed.err());
+    assert_eq!(api.calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn conflict_advances_the_epoch_and_never_retries_the_interrupted_request() {
+    let _send_serial = crate::state::lock(&crate::check::AUTOMATIC_SEND_SERIAL);
+    crate::check::reset_automatic_sends_for_tests();
+
+    let api = MockApi::new();
+    api.fail_epoch.store(7, Ordering::SeqCst);
+    let state = api.state(Arc::new(TestPlatform::allowed()));
+    state.engine_ready.store(true, Ordering::Release);
+    let conflicted = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
+        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+    ));
+    assert!(matches!(conflicted, Err(crate::api::ApiError::TextsForgotten { epoch: 7 })));
+    assert_eq!(api.calls.load(Ordering::SeqCst), 1, "the interrupted request goes out once");
+    let session = state.session().expect("stored session");
+    assert_eq!(crate::text_epoch::known_epoch(&state, &session), 7, "the 409 teaches the new epoch");
+    // The next ambient send waits for a fresh qualifying action: no retry.
+    let held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
+        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+    ));
+    assert!(matches!(held, Err(crate::api::ApiError::Server { .. })));
+    assert_eq!(api.calls.load(Ordering::SeqCst), 1, "no automatic retry after a 409");
+}
+
+#[test]
+fn stale_session_mid_flight_is_dropped_instead_of_shown() {
+    let _send_serial = crate::state::lock(&crate::check::AUTOMATIC_SEND_SERIAL);
+    crate::check::reset_automatic_sends_for_tests();
+
+    let api = MockApi::new();
+    let state = api.state(Arc::new(TestPlatform::allowed()));
+    state.engine_ready.store(true, Ordering::Release);
+    let result = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // The mock counts the proofread before its 25ms answer sleep,
+            // so swapping on the count always lands mid-flight.
+            for _ in 0..10_000 {
+                if api.calls.load(Ordering::SeqCst) >= 1 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            // The session is replaced while the request is in flight.
+            state.credentials.save(
+                &state.origin(),
+                &crate::credentials::StoredSession {
+                    token: "B".repeat(43),
+                    cookie_name: "glossy_session".into(),
+                    owned: true,
+                },
+            );
+        });
+        tauri::async_runtime::block_on(proofread_sentences_with_recovery(
+            &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+        ))
+    });
+    assert!(matches!(&result, Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused"),
+        "a stale reply is dropped, got {result:?}");
 }
 
 #[test]

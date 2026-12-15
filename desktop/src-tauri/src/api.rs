@@ -76,6 +76,8 @@ pub struct ProofreadResponse {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeLearner {
+    #[serde(default)]
+    pub id: String,
     pub display_name: String,
 }
 
@@ -86,6 +88,22 @@ pub struct MeResponse {
     pub access_mode: String,
     pub ai_enabled: bool,
     pub quotas: HashMap<String, QuotaState>,
+    /// The server's text epoch for this learner: bumped by "forget my
+    /// texts". Missing on older servers; then the epoch is unknown.
+    #[serde(default)]
+    pub text_epoch: Option<u64>,
+}
+
+/// The answer of "forget my texts" and of one status poll: the new epoch
+/// and the operation id while the physical erase is still pending.
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgetTextsResult {
+    pub status: String,
+    #[serde(default)]
+    pub operation_id: Option<u64>,
+    #[serde(default)]
+    pub epoch: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -393,6 +411,9 @@ struct ApiErrorDetail {
     /// The provider's display name, sent only with a rejected key.
     #[serde(default)]
     provider: Option<String>,
+    /// The server's text epoch, sent only with `texts_forgotten`.
+    #[serde(default)]
+    text_epoch: Option<u64>,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -404,6 +425,11 @@ pub enum ApiError {
     /// by the server as a Unix timestamp in milliseconds, never provider text.
     #[error("provider paused")]
     ProviderPaused { retry_at_ms: u64, fallback_configured: Option<bool> },
+    /// The server forgot the learner's texts (a newer text epoch). Ambient
+    /// sends must stop until a fresh qualifying action authorizes an exact
+    /// scope; the epoch itself travels here so the client learns it at once.
+    #[error("texts forgotten")]
+    TextsForgotten { epoch: u64 },
     #[error("network")]
     Network,
     #[error("bad response")]
@@ -443,6 +469,9 @@ impl ApiError {
             ApiError::Server { code, .. } if code == "provider_key_rejected" => {
                 "Check the provider key in gloss Settings, Providers.".into()
             }
+            ApiError::TextsForgotten { .. } => {
+                "Writing checks were cleared. Choose text to check again.".into()
+            }
             ApiError::Server { message, .. } => message.clone(),
             ApiError::Network => format!("Can't reach gloss at {origin}. Check that the server is running."),
             ApiError::BadResponse => {
@@ -474,6 +503,12 @@ pub struct ProofreadMeta {
     pub unfinished: u32,
     /// Sentences of the same text already answered in session memory.
     pub cache_hits: u32,
+    /// The text epoch the client last synced through `/api/me`. The server
+    /// compares it before any reservation or replay; a mismatch answers 409.
+    pub known_epoch: u64,
+    /// True only for a deliberate check (manual selection, panel scope,
+    /// Check again): the one case that may re-authorize an exact scope.
+    pub fresh: bool,
 }
 
 /// Where requests go and who makes them.
@@ -596,6 +631,36 @@ impl Client {
             .http
             .get(session.url("api/me")?)
             .header(COOKIE, session.cookie()?)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        parse(response).await
+    }
+
+    /// "Forget my texts": erases the learner's texts on the server and bumps
+    /// the text epoch. The caller clears the current cloud work first.
+    pub async fn forget_texts(&self, session: &Session) -> ApiResult<ForgetTextsResult> {
+        let response = self
+            .http
+            .post(session.url("api/privacy/forget-texts")?)
+            .header(COOKIE, session.cookie()?)
+            .header("X-Gloss-Client", GLOSS_CLIENT)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        parse(response).await
+    }
+
+    /// Polls one forget operation. Scoped by learner on the server: another
+    /// learner's id answers `not_found`, never its status.
+    pub async fn forget_status(&self, session: &Session, operation_id: u64) -> ApiResult<ForgetTextsResult> {
+        let response = self
+            .http
+            .get(session.url(&format!("api/privacy/forget-texts/{operation_id}"))?)
+            .header(COOKIE, session.cookie()?)
+            .header("X-Gloss-Client", GLOSS_CLIENT)
             .timeout(QUICK_TIMEOUT)
             .send()
             .await
@@ -843,14 +908,25 @@ impl Client {
             return Err(ApiError::ProviderPaused { retry_at_ms, fallback_configured: None });
         }
         // The id lets the server answer a retried request from its record.
-        let body = match sentences {
+        // `knownEpoch` travels on every proofread so the server can fence
+        // forgotten texts before any reservation; `fresh` only on a
+        // deliberate check (manual selection, panel scope, Check again).
+        let mut body = match sentences {
             Some(sentences) => serde_json::json!({
                 "requestId": uuid::Uuid::new_v4().to_string(),
                 "text": text,
                 "sentences": sentences,
+                "knownEpoch": meta.known_epoch,
             }),
-            None => serde_json::json!({ "requestId": uuid::Uuid::new_v4().to_string(), "text": text }),
+            None => serde_json::json!({
+                "requestId": uuid::Uuid::new_v4().to_string(),
+                "text": text,
+                "knownEpoch": meta.known_epoch,
+            }),
         };
+        if meta.fresh {
+            body["fresh"] = serde_json::json!(true);
+        }
         let started = Instant::now();
         let request = self
             .http
@@ -1291,6 +1367,9 @@ fn error_from_body(status: StatusCode, body: Option<&[u8]>) -> ApiError {
         Some(parsed) => {
             // A rejected key also names its provider. The learner sentence
             // for this code is fixed, so the short name travels in `message`.
+            if parsed.error.code == "texts_forgotten" {
+                return ApiError::TextsForgotten { epoch: parsed.error.text_epoch.unwrap_or(0) };
+            }
             let message = match parsed.error.provider {
                 Some(name) if parsed.error.code == "provider_key_rejected" && !name.trim().is_empty() => name,
                 _ => parsed.error.message,
@@ -1684,7 +1763,7 @@ mod tests {
     }
 
     fn test_meta() -> ProofreadMeta {
-        ProofreadMeta { reason: "manual", sentences: 1, chars: 12, unfinished: 0, cache_hits: 0 }
+        ProofreadMeta { reason: "manual", sentences: 1, chars: 12, unfinished: 0, cache_hits: 0, known_epoch: 0, fresh: true }
     }
 
     #[test]

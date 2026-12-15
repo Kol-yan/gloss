@@ -340,6 +340,21 @@ fn safe_engine_line(line: &str) -> Option<String> {
     if let Some(raw) = line.strip_prefix("[gloss] model request ") {
         return safe_model_request_line(raw);
     }
+    if let Some(minutes) = line.strip_prefix("[gloss] text erase pending minutes=") {
+        exact_request_digits(minutes)?;
+        return Some(line.to_owned());
+    }
+    if let Some(raw) = line.strip_prefix("[gloss] sentence reuse ") {
+        let (role, rest) = take_request_field(raw, "role=")?;
+        let (cached, rest) = take_request_field(rest, " cached=")?;
+        let Some(sent) = rest.strip_prefix(" sent=") else { return None; };
+        if !matches!(role, "proofread" | "detect" | "learning") {
+            return None;
+        }
+        exact_request_digits(cached)?;
+        exact_request_digits(sent)?;
+        return Some(line.to_owned());
+    }
     if line == "[gloss] unexpected server error" {
         return Some(line.to_owned());
     }
@@ -694,6 +709,18 @@ mod tests {
     fn test_log_directory(label: &str) -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock after epoch").as_nanos();
         std::env::temp_dir().join(format!("gloss-engine-log-{label}-{}-{nanos}", std::process::id()))
+    }
+
+    #[test]
+    fn sentence_reuse_and_erase_logs_accept_only_bounded_labels_and_counts() {
+        for line in [
+            "[gloss] sentence reuse role=proofread cached=2 sent=1",
+            "[gloss] text erase pending minutes=61",
+        ] {
+            assert_eq!(safe_engine_line(line).as_deref(), Some(line));
+            assert_eq!(safe_engine_line(&format!("{line} private text")), None);
+        }
+        assert_eq!(safe_engine_line("[gloss] sentence reuse role=unknown cached=2 sent=1"), None);
     }
 
     #[test]

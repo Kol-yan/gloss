@@ -9,6 +9,7 @@ import {
 } from "./learning-journal";
 import { generalStatus, permissionView, tipShift } from "./general-view";
 import type { Overview } from "./types";
+import type { ForgetTextsResponse } from "../../src/shared/contracts";
 
 const checkKey = byId<HTMLButtonElement>("check-key");
 const dictationKey = byId<HTMLButtonElement>("dictation-key");
@@ -49,6 +50,10 @@ const learningJournalStatus = byId<HTMLParagraphElement>("learning-journal-statu
 const learningImportDialog = byId<HTMLDialogElement>("learning-import-confirmation");
 const learningImportConfirm = byId<HTMLButtonElement>("learning-import-confirm");
 const learningImportCancel = byId<HTMLButtonElement>("learning-import-cancel");
+const forgetTextsButton = byId<HTMLButtonElement>("forget-texts");
+const forgetTextsDialog = byId<HTMLDialogElement>("forget-texts-confirmation");
+const forgetTextsConfirm = byId<HTMLButtonElement>("forget-texts-confirm");
+const forgetTextsCancel = byId<HTMLButtonElement>("forget-texts-cancel");
 
 let os = "";
 let latestOverview: Overview | null = null;
@@ -58,6 +63,33 @@ let savingDisabledPrograms = false;
 let learningJournalBusy = false;
 let pendingLearningJournal: string | null = null;
 let copiedTimer: number | undefined;
+
+const FORGET_POLL_MS = 3000;
+
+forgetTextsButton.addEventListener("click", () => forgetTextsDialog.showModal());
+forgetTextsCancel.addEventListener("click", () => forgetTextsDialog.close());
+forgetTextsConfirm.addEventListener("click", () => {
+  forgetTextsDialog.close();
+  void forgetCheckedText();
+});
+
+async function forgetCheckedText(): Promise<void> {
+  if (forgetTextsButton.disabled) return;
+  forgetTextsButton.disabled = true;
+  learningJournalStatus.textContent = "Clearing writing checks…";
+  try {
+    let result = await invoke<ForgetTextsResponse>("forget_texts");
+    while (result.status === "pending") {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, FORGET_POLL_MS));
+      result = await invoke<ForgetTextsResponse>("forget_texts", { operationId: result.operationId });
+    }
+    learningJournalStatus.textContent = "Writing checks cleared.";
+  } catch {
+    learningJournalStatus.textContent = "Couldn't confirm the deletion. Try again.";
+  } finally {
+    forgetTextsButton.disabled = false;
+  }
+}
 
 // Shortcut accelerators as people read them: ⌃⌥G on macOS, Ctrl+Alt+G elsewhere.
 function keys(accelerator: string): string {

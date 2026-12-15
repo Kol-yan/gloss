@@ -282,6 +282,8 @@ pub async fn proofread_auto_check(
     sentences: Vec<String>,
     reason: Option<String>,
     cache_hits: Option<u32>,
+    known_epoch: Option<u64>,
+    fresh: Option<bool>,
 ) -> Result<serde_json::Value, ()> {
     if window.label() != "settings" {
         return Err(());
@@ -289,7 +291,10 @@ pub async fn proofread_auto_check(
     // Numeric-only accounting from the webview: reason names why this batch
     // was requested, cache_hits counts sentences already answered in
     // session memory. The unfinished mark under the cursor is computed by
-    // Rust from the captured field, never trusted from the webview.
+    // Rust from the captured field, never trusted from the webview. The
+    // epoch the webview reports only fences staleness: the reader enforces
+    // the synced epoch from its own store, and `fresh` travels only from a
+    // deliberate retry of an exact scope.
     let clamp = |value: Option<u32>| value.unwrap_or(0).min(1_000_000);
     Ok(crate::auto_check::runtime::proofread_auto_check(
         &state,
@@ -300,8 +305,59 @@ pub async fn proofread_auto_check(
         &sentences,
         reason.as_deref(),
         clamp(cache_hits),
+        known_epoch.unwrap_or(0),
+        fresh.unwrap_or(false),
     )
     .await)
+}
+
+/// "Forget my texts" for Mac settings. Without `operation_id` it clears the
+/// current cloud work first (in-flight automatic checks, session answers,
+/// automatic panel results), then asks the server to erase and bump the text
+/// epoch. With `operation_id` it polls that operation instead: the GET is
+/// hard-bound to the learner by the server (another learner's id answers
+/// `not_found`, never its status). The settings window is the only caller:
+/// the label check plus the handler allowlist below keep every other webview
+/// out. Poll the returned operation while its status stays `pending`.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn forget_texts(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    operation_id: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    if window.label() != "settings" {
+        return Err("unavailable".into());
+    }
+    let Some(session) = crate::state::working_session(&state).await else {
+        return Err(crate::api::ApiError::Unauthorized.learner_message(&state.origin()));
+    };
+    if let Some(operation_id) = operation_id {
+        return match state.client.forget_status(&session, operation_id).await {
+            Ok(result) if crate::text_epoch::session_is_current(&state, &session) => {
+                if let Some(epoch) = result.epoch {
+                    crate::text_epoch::note_forgotten(&state, &session, epoch);
+                }
+                serde_json::to_value(&result).map_err(|_| "unavailable".to_owned())
+            }
+            Ok(_) => Err("unavailable".into()),
+            Err(error) => Err(error.learner_message(&state.origin())),
+        };
+    }
+    let _ = crate::text_epoch::sync_epoch(&state, &session).await;
+    if !crate::text_epoch::session_is_current(&state, &session) || !crate::text_epoch::begin_forget(&state, &session) {
+        return Err("unavailable".into());
+    }
+    crate::auto_check::runtime::forget_cloud_work(window.app_handle());
+    let result = state.client.forget_texts(&session).await;
+    crate::text_epoch::finish_forget(&state, &session, result.as_ref().ok().and_then(|reply| reply.epoch));
+    if !crate::text_epoch::session_is_current(&state, &session) {
+        return Err("unavailable".into());
+    }
+    match result {
+        Ok(result) => serde_json::to_value(&result).map_err(|_| "unavailable".to_owned()),
+        Err(error) => Err(error.learner_message(&state.origin())),
+    }
 }
 
 /// A full cache hit for one capture: no HTTP attempt went out. Bounded and

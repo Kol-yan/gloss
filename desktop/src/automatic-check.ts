@@ -8,34 +8,69 @@
 import type { Suggestion } from "../../src/shared/contracts";
 import {
   CHECK_MODEL_PAUSE_MS,
+  CHECK_SETTLE_IDLE_MS,
   SentenceCheckSession,
   buildCheckRows,
   fixAllCandidates,
   mergeCheckSuggestions,
+  sentenceSettled,
   type CheckBatch,
   type CheckRow,
   type CheckSuggestion,
 } from "../../src/shared/writing/check-pipeline";
 import type { SentenceRange } from "../../src/shared/writing/types";
+import { splitSentences } from "../../src/shared/writing/text";
 import { completeThirdPersonNegativePair, verifyLocalFix } from "../../src/shared/writing/local-fixes";
 
 export const LOCAL_CHECK_EVENT = "automatic-local-check";
 export const CHECK_RESET_EVENT = "automatic-check-reset";
 export const CHECK_DETACH_EVENT = "automatic-check-detach";
-const CHECK_RETRY_EVENT = "automatic-check-retry";
+export const CHECK_RETRY_EVENT = "automatic-check-retry";
 
 /** One local check request. `generation` is the field session; `elapsedMs`
- * is how long the text had been settled when Rust sent the request. */
-export type LocalCheckRequest = { token: number; generation: number; text: string; elapsedMs: number };
+ * is how long the text had been settled when Rust sent the request.
+ * `textEpoch` is the server text epoch Rust synced for this origin (0 while
+ * unknown or nothing forgotten); `authorized` carries the authorized occurrences
+ * of this field for that epoch: exact normalized sentences with their index among
+ * the identical sentences of the field. Both are absent on older readers, which
+ * means the epoch-zero path. */
+export type AuthorizedSentence = { sentence: string; occurrence: number };
+export type LocalCheckRequest = {
+  token: number;
+  generation: number;
+  text: string;
+  elapsedMs: number;
+  caret?: number;
+  textEpoch?: number;
+  authorized?: AuthorizedSentence[];
+};
 
 /** Reads the event payload; null for anything that is not a full request. */
-export function parseLocalCheckRequest(value: unknown): LocalCheckRequest | null {
-  if (typeof value !== "object" || value === null) return null;
-  const request = value as Record<string, unknown>;
-  const { token, generation, text, elapsedMs } = request;
+export function parseLocalCheckRequest(payload: unknown): LocalCheckRequest | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const request = payload as Record<string, unknown>;
+  const { token, generation, text, elapsedMs, caret, textEpoch, authorized } = request;
   if (!Number.isSafeInteger(token) || !Number.isSafeInteger(generation)) return null;
   if (typeof text !== "string" || typeof elapsedMs !== "number" || !Number.isFinite(elapsedMs) || elapsedMs < 0) return null;
-  return { token: token as number, generation: generation as number, text, elapsedMs };
+  if (caret !== undefined && (typeof caret !== "number" || !Number.isSafeInteger(caret) || caret < 0 || caret > text.length)) return null;
+  if (textEpoch !== undefined && (!Number.isSafeInteger(textEpoch) || (textEpoch as number) < 0)) return null;
+  if (authorized !== undefined
+    && (!Array.isArray(authorized) || authorized.length > 64 || authorized.some((entry) => {
+      if (typeof entry !== "object" || entry === null) return true;
+      const candidate = entry as Partial<AuthorizedSentence>;
+      return typeof candidate.sentence !== "string"
+        || !Number.isSafeInteger(candidate.occurrence)
+        || (candidate.occurrence as number) < 0;
+    }))) return null;
+  return {
+    token: token as number,
+    generation: generation as number,
+    text,
+    elapsedMs,
+    ...(caret === undefined ? {} : { caret }),
+    ...(textEpoch === undefined ? {} : { textEpoch: textEpoch as number }),
+    ...(authorized === undefined ? {} : { authorized: authorized as AuthorizedSentence[] }),
+  };
 }
 
 export type GenerationGate = {
@@ -151,10 +186,12 @@ export function createLocalChecker(createWorker: () => CheckWorker): LocalChecke
 export type ProofreadOutcome =
   | { status: "ready"; suggestions: Suggestion[]; textHash: string }
   | { status: "deferred"; retryAtMs?: number }
-  | { status: "failed" };
+  | { status: "failed"; epoch?: number };
 
 /** Reads the answer of `proofread_auto_check`. Anything that is not one of
- * the three shapes counts as a failure. */
+ * the three shapes counts as a failure. A failure may carry the server text
+ * epoch learned from a 409: the scope then drops its session answers and
+ * waits for a fresh qualifying action. */
 export function parseProofreadOutcome(value: unknown): ProofreadOutcome {
   if (typeof value !== "object" || value === null) return { status: "failed" };
   const answer = value as Record<string, unknown>;
@@ -168,7 +205,10 @@ export function parseProofreadOutcome(value: unknown): ProofreadOutcome {
       ? { status: "deferred", retryAtMs: answer.retryAtMs }
       : { status: "deferred" };
   }
-  return { status: "failed" };
+  const epoch = (answer as { epoch?: unknown }).epoch;
+  return epoch === undefined || (typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch >= 0)
+    ? { status: "failed", ...(epoch === undefined ? {} : { epoch }) }
+    : { status: "failed" };
 }
 
 /** A counter that only goes up. Rust refuses a `complete_auto_check` whose
@@ -285,9 +325,19 @@ type Scope = {
   attached: boolean;
   busy: boolean;
   dueAt: number;
+  editedAt: number;
+  caret: number | null;
   timer: unknown;
   modelReason: ModelRequestReason;
   cacheCounted: boolean;
+  // The server text epoch of the last local request (0 while unknown or
+  // nothing forgotten), and the authorized occurrences for it: exact
+  // sentences mapped to their indices among the identical sentences.
+  epoch: number;
+  authorized: Map<string, Set<number>>;
+  // Set by a deliberate retry of this exact scope: the next batch goes out
+  // with fresh:true and re-authorizes. Consumed by the batch.
+  freshNext: boolean;
 };
 
 /** Starts the Mac check in the settings webview. Returns a handle whose
@@ -328,9 +378,14 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
       attached: true,
       busy: false,
       dueAt: 0,
+      editedAt: 0,
+      caret: null,
       timer: null,
       modelReason: "focus",
       cacheCounted: false,
+      epoch: 0,
+      authorized: new Map(),
+      freshNext: false,
     };
     return scope;
   }
@@ -341,11 +396,16 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
   function publish(target: Scope): void {
     if (scope !== target || !target.attached || target.text === null || target.locals === null) return;
     const text = target.text;
-    const pendingRanges = pausedUntil > timers.now() ? [] : session.pending(text);
+    // At a positive epoch unauthorized sentences wait for an explicit
+    // check: they must not read as "checking" meanwhile.
+    const eligible = eligibleFor(target, text);
+    const pendingRanges = pausedUntil > timers.now()
+      ? []
+      : session.pending(text, eligible ?? (() => true));
     const projection = projectCheck(
       text,
       target.locals,
-      session.results(text).map((result) => result.suggestion),
+      session.results(text, eligible ?? (() => true)).map((result) => result.suggestion),
       pendingRanges,
     );
     const args = completeAutoCheckArgs({
@@ -362,6 +422,10 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
   }
 
   async function askModel(target: Scope, text: string, batch: CheckBatch, cacheHits: number): Promise<ProofreadOutcome> {
+    // knownEpoch travels on every batch; fresh only on a deliberate check
+    // of an exact scope (the retry below). Anything else is ambient.
+    const fresh = target.freshNext;
+    target.freshNext = false;
     try {
       const answer = await call("proofread_auto_check", {
         token: target.token,
@@ -374,11 +438,41 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
         // under the cursor is computed by Rust from the captured field.
         reason: target.modelReason,
         cacheHits,
+        knownEpoch: target.epoch,
+        ...(fresh ? { fresh: true } : {}),
       });
       return parseProofreadOutcome(answer);
     } catch {
+      target.freshNext = fresh;
       return { status: "failed" };
     }
+  }
+
+  /** How many identical sentences come before this position: the occurrence
+   * index Rust authorizes on. Counts every split sentence, like the reader. */
+  function occurrenceIndex(text: string, sentence: string, beforeStart: number): number {
+    let occurrence = 0;
+    for (const position of splitSentences(text)) {
+      if (position.start >= beforeStart) break;
+      if (position.text === sentence) occurrence += 1;
+    }
+    return occurrence;
+  }
+
+  /** The occurrences this scope may send on an ambient trigger: everything
+   * at epoch zero; past a forget, only exact occurrences a fresh action
+   * authorized. An unapproved twin in the same field stays home. */
+  function allowedFor(target: Scope): ((sentence: string, occurrence: number) => boolean) | undefined {
+    if (target.epoch <= 0) return undefined;
+    return (sentence, occurrence) => target.authorized.get(sentence)?.has(occurrence) ?? false;
+  }
+
+  /** Eligibility for the shared core's position-based filters: same rule,
+   * with the occurrence mapped from the position. */
+  function eligibleFor(target: Scope, text: string): ((position: { text: string; start: number }) => boolean) | undefined {
+    const allowed = allowedFor(target);
+    if (!allowed) return undefined;
+    return (position) => allowed(position.text, occurrenceIndex(text, position.text, position.start));
   }
 
   // An answer may outlive the field it came from. Only an unchanged session
@@ -392,8 +486,16 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
         const text = target.text;
         // A batch that just answered must not inflate cache reuse in this capture.
         const cache = target.cacheCounted ? null : session.cacheSummary(text);
-        const batch = session.take(text);
+        const allowed = allowedFor(target);
+        const idle = timers.now() - target.editedAt;
+        const batch = session.take(text, (sentence, occurrence, position) =>
+          (!allowed || allowed(sentence, occurrence)) &&
+          (target.freshNext || sentenceSettled(position, target.caret, idle)));
         if (!batch) {
+          if (idle < CHECK_SETTLE_IDLE_MS && session.pending(text, eligibleFor(target, text)).length > 0) {
+            target.dueAt = target.editedAt + CHECK_SETTLE_IDLE_MS;
+            scheduleModel(target);
+          }
           if (cache && cache.hits > 0 && cache.hits === cache.total) {
             target.cacheCounted = true;
             void call("note_auto_cache_hit", {
@@ -403,10 +505,15 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
           return;
         }
         target.cacheCounted = true;
+        const sentEpoch = target.epoch;
         const outcome = await askModel(target, text, batch, cache?.hits ?? 0);
         if (disposed || target.generation !== generation) return;
         if (outcome.status === "ready") {
-          session.complete(batch, outcome.suggestions, outcome.textHash);
+          if (sentEpoch !== target.epoch || (sentEpoch > 0 && (scope !== target || !target.attached || target.text !== text))) {
+            session.defer(batch);
+          } else {
+            session.complete(batch, outcome.suggestions, outcome.textHash);
+          }
         } else if (outcome.status === "deferred") {
           session.defer(batch);
           if (outcome.retryAtMs !== undefined) pausedUntil = Math.max(pausedUntil, outcome.retryAtMs);
@@ -418,6 +525,15 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
           }
           return;
         } else {
+          // A 409 carries the new epoch: adopt it monotonically, drop every
+          // answer from the forgotten texts and wait for a fresh qualifying
+          // action instead of retrying the interrupted batch.
+          if (outcome.epoch !== undefined && outcome.epoch > target.epoch) {
+            target.epoch = outcome.epoch;
+            session.reset();
+          }
+          target.authorized.clear();
+          target.freshNext = false;
           session.fail(batch);
         }
         if (scope && scope !== target) scheduleModel(scope);
@@ -447,6 +563,26 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     generation = next;
   }
 
+  /** The exact scope a deliberate retry authorizes: every occurrence of the
+   * current text, with indices matching the sentences `take()` compares. */
+  function authorizedOccurrences(text: string): AuthorizedSentence[] {
+    const occurrences = new Map<string, number>();
+    return splitSentences(text).map((sentence) => {
+      const occurrence = occurrences.get(sentence.text) ?? 0;
+      occurrences.set(sentence.text, occurrence + 1);
+      return { sentence: sentence.text, occurrence };
+    });
+  }
+
+  function adoptAuthorized(target: Scope, entries: readonly AuthorizedSentence[]): void {
+    target.authorized = new Map<string, Set<number>>();
+    for (const entry of entries) {
+      const set = target.authorized.get(entry.sentence) ?? new Set<number>();
+      set.add(entry.occurrence);
+      target.authorized.set(entry.sentence, set);
+    }
+  }
+
   async function onLocalRequest(payload: unknown): Promise<void> {
     if (disposed) return;
     const request = parseLocalCheckRequest(payload);
@@ -459,10 +595,22 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
       target.modelReason = "focus";
       target.cacheCounted = false;
     }
+    // The epoch travels with every request: an advance drops every answer
+    // from the forgotten texts, and the authorization set is always the
+    // reader's current one for this field.
+    const epoch = request.textEpoch ?? 0;
+    if (epoch > target.epoch) {
+      session.reset();
+      target.epoch = epoch;
+      target.freshNext = false;
+    }
+    adoptAuthorized(target, epoch === target.epoch ? request.authorized ?? [] : []);
     target.attached = true;
     target.ticket += 1;
     const ticket = target.ticket;
-    target.dueAt = timers.now() + Math.max(0, CHECK_MODEL_PAUSE_MS - request.elapsedMs);
+    target.editedAt = timers.now() - request.elapsedMs;
+    target.dueAt = target.editedAt + CHECK_MODEL_PAUSE_MS;
+    target.caret = request.caret ?? null;
     if (target.text !== request.text) {
       target.text = request.text;
       target.locals = null;
@@ -517,7 +665,12 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     listenSafely(CHECK_DETACH_EVENT, onDetach),
     listenSafely(CHECK_RETRY_EVENT, (token) => {
       if (scope?.attached && scope.token === token && scope.text !== null) {
+        // A deliberate retry of this exact scope: it re-authorizes the
+        // scope's sentences and the next batch goes out with fresh:true.
+        // The reader still enforces its own epoch and provenance again.
         session.retryFailed(scope.text);
+        adoptAuthorized(scope, authorizedOccurrences(scope.text));
+        scope.freshNext = true;
         scope.modelReason = "retry";
         scheduleModel(scope);
       }

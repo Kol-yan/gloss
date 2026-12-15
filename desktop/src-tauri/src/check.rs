@@ -2,8 +2,11 @@
 //! `POST /api/proofread`, show the suggestions in the floating panel, and
 //! paste the corrected text back when the learner applies them.
 
+use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::{LazyLock, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -82,6 +85,13 @@ pub struct PanelSession {
 
 pub fn view(state: &AppState) -> PanelView {
     lock(&state.panel).view.clone()
+}
+
+/// Clears the visible panel and invalidates replies from the retired epoch.
+#[cfg(target_os = "macos")]
+pub fn clear_forgotten_result(app: &AppHandle, state: &AppState) {
+    end_session(state);
+    let _ = app.emit_to("panel", "panel", PanelView::Idle);
 }
 
 #[cfg(target_os = "macos")]
@@ -185,7 +195,10 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             windows::panel_visible(&app) && !paragraph.trim().is_empty(),
             || tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || {
                 state.platform.writing_target_allowed(&current)
-            }, "panel", unfinished, 0)),
+            }, "panel", unfinished, 0,
+                // A panel opening refreshes the current paragraph without
+                // granting it new authorization.
+                false, current.token, &normalized)),
         );
         let (response, session) = match model_result {
             Some(Ok(result)) => result,
@@ -366,8 +379,10 @@ pub(crate) async fn proofread_sentences_with_recovery(
     text: &str,
     sentences: &[String],
     target_allowed: impl Fn() -> bool,
+    field_token: u64,
+    full_text: &str,
 ) -> Result<ProofreadResponse, crate::api::ApiError> {
-    proofread_sentences_with_trigger(state, text, sentences, target_allowed, "auto", 0, 0).await
+    proofread_sentences_with_trigger(state, text, sentences, target_allowed, "auto", 0, 0, false, field_token, full_text).await
 }
 
 pub(crate) async fn proofread_sentences_with_trigger(
@@ -378,8 +393,11 @@ pub(crate) async fn proofread_sentences_with_trigger(
     trigger: &'static str,
     unfinished: u32,
     cache_hits: u32,
+    deliberate: bool,
+    field_token: u64,
+    full_text: &str,
 ) -> Result<ProofreadResponse, crate::api::ApiError> {
-    proofread_with_session(state, text, Some(sentences), target_allowed, trigger, unfinished, cache_hits)
+    proofread_with_session(state, text, Some(sentences), target_allowed, trigger, unfinished, cache_hits, deliberate, field_token, full_text)
         .await
         .map(|response| response.0)
 }
@@ -402,6 +420,9 @@ async fn proofread_with_session(
     trigger: &'static str,
     unfinished: u32,
     cache_hits: u32,
+    deliberate: bool,
+    field_token: u64,
+    full_text: &str,
 ) -> Result<(ProofreadResponse, Session), crate::api::ApiError> {
     let Some(session) = state::working_session(state).await else {
         return Err(crate::api::ApiError::Unauthorized);
@@ -412,20 +433,89 @@ async fn proofread_with_session(
         log::info!("[gloss] check: writing paused before dispatch");
         return Err(proofread_writing_paused());
     }
-    match send_proofread_request(state, &session, text, sentences, trigger, unfinished, cache_hits).await {
-        Err(error) if error.is_unauthorized() => {
+    // Sync the text epoch through `/api/me` (one HTTP call per session;
+    // later 409s and forgets keep it fresh). At a positive epoch ambient
+    // sends need every occurrence of the batch authorized for this field,
+    // session and epoch; a deliberate check authorizes its exact scope.
+    // Unknown epoch or a stranger session holds ambient sends, while an
+    // explicit check still goes out fenced by the server.
+    let Some(epoch) = crate::text_epoch::sync_epoch(state, &session).await else {
+        return Err(proofread_writing_paused());
+    };
+    if !target_allowed() || !crate::text_epoch::session_is_current(state, &session) {
+        return Err(proofread_writing_paused());
+    }
+    let full_norm = crate::text::normalize(full_text);
+    let scope: Vec<String> = match sentences {
+        Some(sentences) => sentences.to_vec(),
+        None => crate::auto_check::ai_schedule::split_sentences(text)
+            .into_iter()
+            .map(|sentence| sentence.text)
+            .collect(),
+    };
+    if deliberate {
+        // The deliberate scope is authorized as occurrences in the full
+        // field, so a later ambient pass over the same field recognizes
+        // them; clipboard scopes bind to no field and stay single-use.
+        if let Some(indexed) = crate::text_epoch::occurrence_indices(&full_norm, &scope) {
+            crate::text_epoch::authorize_occurrences(state, &session, field_token, &indexed);
+        }
+    } else if !crate::text_epoch::ambient_batch_allowed(state, &session, field_token, &full_norm, &scope) {
+        log::info!("[gloss] check: ambient send held at text epoch {epoch}");
+        return Err(proofread_writing_paused());
+    }
+    let fresh = deliberate && trigger != "manual";
+    match send_proofread_request(state, &session, text, sentences, trigger, unfinished, cache_hits, deliberate, fresh, epoch).await {
+        Err(error) if error.is_unauthorized() && epoch == 0 => {
             log::info!("[gloss] proofread refused the session; starting a new local session and retrying once");
             state.credentials.delete(&state.origin());
-            let Some(fresh) = state::working_session(state).await else { return Err(error) };
+            let Some(fresh_session) = state::working_session(state).await else { return Err(error) };
             // Recheck again before the retry dispatch, for the same reason.
             if !target_allowed() || !state.platform.writing_access_allowed() {
                 log::info!("[gloss] check: writing paused before the retry dispatch");
                 return Err(proofread_writing_paused());
             }
+            if crate::text_epoch::sync_epoch(state, &fresh_session).await != Some(0)
+                || !target_allowed() || !crate::text_epoch::session_is_current(state, &fresh_session)
+            {
+                return Err(proofread_writing_paused());
+            }
+            if deliberate {
+                if let Some(indexed) = crate::text_epoch::occurrence_indices(&full_norm, &scope) {
+                    crate::text_epoch::authorize_occurrences(state, &fresh_session, field_token, &indexed);
+                }
+            } else if !crate::text_epoch::ambient_batch_allowed(state, &fresh_session, field_token, &full_norm, &scope) {
+                return Err(proofread_writing_paused());
+            }
             // The retry is a second real attempt: it gets its own line.
-            send_proofread_request(state, &fresh, text, sentences, "retry", unfinished, cache_hits)
+            send_proofread_request(state, &fresh_session, text, sentences, "retry", unfinished, cache_hits, deliberate, fresh, epoch)
                 .await
-                .map(|response| (response, fresh))
+                .map(|response| (response, fresh_session))
+        }
+        Err(crate::api::ApiError::TextsForgotten { epoch }) => {
+            // Never retry the interrupted request: the next send needs a
+            // fresh qualifying action for the new epoch.
+            if !crate::text_epoch::session_is_current(state, &session) {
+                return Err(proofread_writing_paused());
+            }
+            crate::text_epoch::note_forgotten(state, &session, epoch);
+            Err(crate::api::ApiError::TextsForgotten { epoch })
+        }
+        Ok(response) => {
+            // No stale replies: the session may have been replaced (or the
+            // origin switched) while the request was in flight. A response
+            // for another session is dropped, never shown or cached.
+            let current = state.session();
+            let same = current.as_ref().is_some_and(|live| {
+                live.token == session.token
+                    && live.cookie_name == session.cookie_name
+                    && live.server == session.server
+            });
+            if !same {
+                log::info!("[gloss] check: session changed mid-flight; dropping a stale reply");
+                return Err(proofread_writing_paused());
+            }
+            Ok((response, session))
         }
         other => other.map(|response| (response, session)),
     }
@@ -439,7 +529,28 @@ async fn send_proofread_request(
     trigger: &'static str,
     unfinished: u32,
     cache_hits: u32,
+    deliberate: bool,
+    fresh: bool,
+    epoch: u64,
 ) -> crate::api::ApiResult<ProofreadResponse> {
+    // At most six automatic sends per sliding minute, shared by every field:
+    // a caret sentence held for 2.5s still counts once, when it goes out.
+    // Deliberate checks (manual, panel, Check again) are exempt: the person
+    // asked for exactly that scope. Over the limit the caller waits for the
+    // oldest send to leave the window, exactly like a provider pause.
+    if !deliberate {
+        // A known provider pause stops the attempt before it is recorded,
+        // so paused time never fills the automatic window with phantoms.
+        #[cfg(target_os = "macos")]
+        if let Some(retry_at_ms) = crate::auto_check::runtime::provider_pause_retry_at_ms() {
+            return Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured: None });
+        }
+        let wait = automatic_send_wait();
+        if wait > Duration::ZERO {
+            let retry_at_ms = unix_now_ms().saturating_add(wait.as_millis() as u64);
+            return Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured: None });
+        }
+    }
     // The numeric line itself is written in `api.rs` immediately before
     // `.send()`, after every guard above and the session checks there, so
     // each line is a real HTTP attempt. Manual and panel sends count
@@ -452,11 +563,54 @@ async fn send_proofread_request(
         chars: text.chars().count(),
         unfinished,
         cache_hits,
+        known_epoch: epoch,
+        fresh,
     };
     match sentences {
         Some(sentences) => state.client.proofread_sentences(session, text, sentences, meta).await,
         None => state.client.proofread(session, text, meta).await,
     }
+}
+
+/// Automatic sends share one sliding window of a minute: six go out, the
+/// rest wait. Returns how long the caller must wait, recording this attempt.
+/// Only callers that passed every earlier gate reach here, so a wait here
+/// means a real attempt was deferred, and recording means one goes out.
+fn automatic_send_wait() -> Duration {
+    const WINDOW: Duration = Duration::from_secs(60);
+    const LIMIT: usize = 6;
+    let mut sends = lock(&SENDS);
+    let now = Instant::now();
+    while sends.front().is_some_and(|first| now.duration_since(*first) >= WINDOW) {
+        sends.pop_front();
+    }
+    if sends.len() >= LIMIT {
+        let oldest = sends.front().copied().unwrap_or(now);
+        return WINDOW.saturating_sub(now.duration_since(oldest));
+    }
+    sends.push_back(now);
+    Duration::ZERO
+}
+
+static SENDS: LazyLock<Mutex<VecDeque<Instant>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+#[cfg(test)]
+pub(crate) static AUTOMATIC_SEND_SERIAL: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+/// Headless tests share one process-wide window: each rate-limit test
+/// resets it under a serial guard, so parallel tests never see each
+/// other's attempts.
+#[cfg(test)]
+pub(crate) fn reset_automatic_sends_for_tests() {
+    lock(&SENDS).clear();
+}
+
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
 }
 
 fn next_generation(state: &AppState, focus: Option<FocusedApp>) -> u64 {
@@ -561,8 +715,9 @@ fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
     // A manual check sends the whole selection: no caret sentence is
     // singled out, so unfinished stays zero and the sentence count comes
     // from the shared splitter.
+    let manual_token = field.as_ref().map(|fixed| fixed.token).unwrap_or(crate::text_epoch::NO_FIELD);
     let result =
-        tauri::async_runtime::block_on(proofread_with_session(&state, &text, None, source_allowed, "manual", 0, 0));
+        tauri::async_runtime::block_on(proofread_with_session(&state, &text, None, source_allowed, "manual", 0, 0, true, manual_token, &text));
     if !source_allowed() {
         return;
     }
@@ -1030,6 +1185,19 @@ pub fn run_action<R: tauri::Runtime>(app: &AppHandle<R>, action: PanelAction) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn automatic_sends_share_a_sliding_minute_window() {
+        let _serial = lock(&super::AUTOMATIC_SEND_SERIAL);
+        super::reset_automatic_sends_for_tests();
+        // Six go out and the seventh waits for the oldest send to leave the window.
+        for _ in 0..6 {
+            assert_eq!(super::automatic_send_wait(), std::time::Duration::ZERO);
+        }
+        let wait = super::automatic_send_wait();
+        assert!(wait > std::time::Duration::ZERO && wait <= std::time::Duration::from_secs(60),
+            "over the cap the caller waits, got {wait:?}");
+    }
+
     #[test]
     fn paragraph_and_caret_lookups_accept_every_offset_in_awkward_text() {
         for text in crate::text::corpus::texts() {

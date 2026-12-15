@@ -32,6 +32,7 @@ mod state;
 #[cfg(debug_assertions)]
 mod test_hook;
 mod text;
+mod text_epoch;
 mod tray;
 mod wav;
 mod windows;
@@ -582,6 +583,8 @@ pub fn run() {
             commands::proofread_auto_check,
             #[cfg(target_os = "macos")]
             commands::note_auto_cache_hit,
+            #[cfg(target_os = "macos")]
+            commands::forget_texts,
             #[cfg(target_os = "macos")]
             commands::card_fix_all,
             #[cfg(target_os = "macos")]

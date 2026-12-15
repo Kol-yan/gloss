@@ -310,6 +310,10 @@ static PARAMETERIZED_ATTRIBUTE_FIELDS: LazyLock<Mutex<HashSet<u64>>> =
 /// When changed sentences last went to the model, per field; fed on every
 /// keystroke, read after each local check answered.
 static MODEL: LazyLock<Mutex<ModelSchedule>> = LazyLock::new(|| Mutex::new(ModelSchedule::default()));
+/// Last text change per field token (monotonic time). An unfinished sentence
+/// under the caret waits 2.5s of inactivity before it may go out; anything
+/// else goes after the 800ms pause.
+static LAST_TEXT_CHANGE: LazyLock<Mutex<Option<(u64, Instant)>>> = LazyLock::new(|| Mutex::new(None));
 thread_local! {
     // Main thread only: the AppKit subscriptions of the running reader.
     static SUBSCRIPTIONS: RefCell<Option<events::Subscriptions>> = const { RefCell::new(None) };
@@ -654,6 +658,8 @@ fn run_model_queue(app: &AppHandle, field: &TextField, generation: u64, raw: &st
             text,
             normalized,
             || state.platform.writing_target_allowed(field),
+            field.token,
+            &raw,
         ))
     });
     let provider_pause = if let Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured }) = &result {
@@ -1399,7 +1405,7 @@ impl Reader {
             self.privacy_retry.refreshed();
             self.clear_drawn(CompactHideReason::FocusLost);
         } else {
-            self.security_clear();
+            self.denied_clear();
         }
     }
 
@@ -1431,7 +1437,16 @@ impl Reader {
             return;
         }
         if owned {
-            self.security_clear();
+            // The extension claimed the observed page: stop observing it,
+            // hide what is drawn, but keep the session memory. The ownership
+            // release refreshes at once through the normal path below.
+            if self.observed.as_ref().is_some_and(|(observed, _)| *observed == pid) {
+                if let Some((_, old)) = self.observed.take()
+                    && let Some(app) = self.app() {
+                    drop_on_main(&app, old);
+                }
+            }
+            self.soft_detach();
         } else {
             self.refresh();
         }
@@ -1459,6 +1474,67 @@ impl Reader {
         self.privacy_retry.blocked(Instant::now());
         self.ownership_retry = PrivacyRetry::default();
     }
+
+    /// A denied surface that keeps the sentence memory: an extension-owned
+    /// browser field, or an app the learner switched off. Drawing stops, the
+    /// field detaches (the webview is told, its timers stop, its session
+    /// answers stay), but nothing invalidates the session: returning to
+    /// unchanged text needs no model request. Locks, secure prompts, a
+    /// revoked permission and unknown targets keep the hard `security_clear`
+    /// path: nothing cached survives those.
+    fn soft_detach(&mut self) {
+        self.close_compact(CompactHideReason::Privacy);
+        self.clear_current_field(CompactHideReason::Privacy);
+        self.second_probe = None;
+        self.suggestions.clear();
+        self.projection = None;
+        self.projection_sequence = 0;
+        self.layout = Layout::default();
+        self.cards = CardView::default();
+        self.privacy_retry.blocked(Instant::now());
+        self.ownership_retry = PrivacyRetry::default();
+    }
+
+    /// Clears for a denied surface, keeping the sentence memory when the
+    /// denial is an extension-owned or learner-disabled surface, and taking
+    /// the hard path otherwise. Metadata only, never the retained text.
+    fn denied_clear(&mut self) {
+        let soft = self.with_state(|state| {
+            // A lock screen, a secure prompt or secure input denies at the
+            // platform: hard, whatever app is in front.
+            if !state.platform.writing_access_allowed() {
+                return false;
+            }
+            if state.platform.accessibility() != platform::Permission::Granted {
+                return false;
+            }
+            let settings = state.settings();
+            let suppressed = |name: &str| {
+                !name.is_empty() && (crate::settings::checking_suppressed(name, &settings) || !settings.check_as_you_type)
+            };
+            let Some(frontmost) = state.platform.focused_app() else {
+                return false;
+            };
+            if state.platform.is_own_app(frontmost) {
+                // Gloss in front: the retained source decides. An
+                // extension-owned retained pid denies softly even though the
+                // frontmost pid is gloss itself.
+                if self.field_pid.is_some_and(|pid| state.platform.writing_app_owned(platform::FocusedApp { pid })) {
+                    return true;
+                }
+                return self.front.as_ref().is_some_and(|front| suppressed(&front.identity.name));
+            }
+            state.platform.writing_app_owned(frontmost)
+                || state.platform.app_name(frontmost).is_some_and(|name| suppressed(&name))
+        })
+        .unwrap_or(false);
+        if soft {
+            self.soft_detach();
+        } else {
+            self.security_clear();
+        }
+    }
+
 
     fn handle(&mut self, event: Event) {
         self.hide_context = HideContext::at(event.trigger());
@@ -1622,7 +1698,7 @@ impl Reader {
                 self.ownership_retry.after(now, OWNERSHIP_RECHECK);
             }
             if self.field.is_some() && self.reading_is_blocked() {
-                self.security_clear();
+                self.denied_clear();
             }
         }
         if self.source_watch_at.is_some_and(|at| now >= at) {
@@ -2017,10 +2093,11 @@ impl Reader {
         if !self.fresh_writing_allowed(app_name) {
             // Unreadable covers a known non-text target or a refused field
             // fallback; secure fields still return Nothing and are never
-            // read. A denied surface is a hard boundary: the
-            // security clear also drops the observed app, the front record
-            // and every pending check.
-            self.security_clear();
+            // read. A hard denial clears everything, including the observed
+            // app, the front record and every pending check; an
+            // extension-owned or learner-disabled surface only detaches,
+            // keeping the session memory.
+            self.denied_clear();
             return;
         }
         // Our own press on a suggestion surface (badge, card, panel) reads
@@ -2071,8 +2148,9 @@ impl Reader {
             return;
         }
         // Security surfaces are never observed, even when asked directly.
+        // Owned or disabled surfaces only detach, keeping session memory.
         if self.reading_is_blocked() {
-            self.security_clear();
+            self.denied_clear();
             return;
         }
         if let Some((_, old)) = self.observed.take()
@@ -2136,7 +2214,7 @@ impl Reader {
     /// can be read.
     fn maybe_probe(&mut self, focus: &Focus, read_time: Duration, activated: bool) {
         if self.reading_is_blocked() {
-            self.security_clear();
+            self.denied_clear();
             return;
         }
         let Some(front) = self.front.as_ref() else { return };
@@ -2171,7 +2249,7 @@ impl Reader {
     fn finish_second_probe(&mut self) {
         let Some(pending) = self.second_probe.take() else { return };
         if self.reading_is_blocked() {
-            self.security_clear();
+            self.denied_clear();
             return;
         }
         // Reader history does not establish current focus. A timer must
@@ -2221,7 +2299,7 @@ impl Reader {
 
     fn take_field(&mut self, field: TextField, app_name: &str) {
         if !self.writing_access_allowed() {
-            self.security_clear();
+            self.denied_clear();
             return;
         }
         // Settings come through the reader's state seam, so headless tests run
@@ -2269,7 +2347,14 @@ impl Reader {
             apply_focus_pause(&mut lock(&MODEL), previous_token, same_field, text_changed, field.token, &field.value, now);
         }
         let lease_changed = self.field.as_ref().is_some_and(|current| current.token != field.token);
+        if text_changed {
+            // AX value changes also come from automation. They settle the
+            // typing timer, but post-forget authorization needs an explicit
+            // check until the source provides trusted input provenance.
+            *lock(&LAST_TEXT_CHANGE) = Some((field.token, now));
+        }
         if !same_field || text_changed || lease_changed {
+            self.with_state(|state| crate::text_epoch::clear_authorizations(state));
             if let (Some(app), Some(current)) = (self.app(), self.field.as_ref()) {
                 let _ = app.emit_to("settings", "automatic-check-detach", current.token);
             }
@@ -4071,7 +4156,7 @@ impl Reader {
     /// make a password field or a new app look like the previous target.
     fn check_locally(&mut self) {
         if !self.writing_access_allowed() {
-            self.security_clear();
+            self.denied_clear();
             return;
         }
         // The pending check timer must not read the source while gloss's own
@@ -4111,7 +4196,20 @@ impl Reader {
             self.take_field(field, &app_name);
             return;
         }
-        let Some(request) = local_check_request(&field, self.check_started.elapsed()) else { return };
+        let Some(request) = self.app().and_then(|app| local_check_request(&app, &field, self.check_started.elapsed()))
+            .or_else(|| {
+                // Headless tests run without an app: same request with no
+                // synced epoch, so the dispatch shape stays covered.
+                #[cfg(test)]
+                if self.app.is_none() {
+                    let elapsed = self.check_started.elapsed();
+                    return headless_local_check_request(&field, elapsed);
+                }
+                None
+            })
+        else {
+            return;
+        };
         #[cfg(test)]
         if self.app.is_none() {
             self.test_local_requests.push(request);
@@ -4134,6 +4232,7 @@ impl Reader {
     }
 
     fn clear_current_field(&mut self, reason: CompactHideReason) {
+        self.with_state(|state| crate::text_epoch::clear_authorizations(state));
         // The clearing below is unconditional: a lock screen, a secure
         // prompt or a switched-off app always drops text, answers and
         // in-flight requests. Only the log line is gated: with nothing
@@ -4394,13 +4493,30 @@ fn visible_fixes(marks: &[Fix], offset: usize, visible_range: Option<(usize, usi
         .collect()
 }
 
-/// Whether a slice read at `start` still holds the text on screen.
-fn slice_covers(start: usize, length: usize, visible_range: Option<(usize, usize)>) -> bool {
+
+    /// Whether a slice read at `start` still holds the text on screen.
+    fn slice_covers(start: usize, length: usize, visible_range: Option<(usize, usize)>) -> bool {
     visible_range.is_none_or(|(location, visible)| location >= start && location + visible <= start + length)
 }
 
 fn keep_field(field: &TextField) {
     *lock(&LAST_FIELD) = Some(field.clone());
+}
+
+/// Drops the current cloud work before a "forget my texts" POST from Mac
+/// settings: the in-flight automatic pipeline (the generation bump also
+/// tells the settings webview to drop its session answers) and automatic
+/// panel results. The dispatch hold is installed before invalidating either
+/// surface and stays in place until the erase request returns.
+pub fn forget_cloud_work(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let generation = {
+        let mut model = lock(&MODEL);
+        model.invalidate();
+        model.generation()
+    };
+    emit_check_reset(app, generation);
+    crate::check::clear_forgotten_result(app, &state);
 }
 
 fn same_field_element(current: &TextField, next: &TextField) -> Option<bool> {
@@ -4470,6 +4586,8 @@ pub async fn proofread_auto_check(
     sentences: &[String],
     reason: Option<&str>,
     cache_hits: u32,
+    known_epoch: u64,
+    fresh: bool,
 ) -> serde_json::Value {
     let deferred = || serde_json::json!({ "status": "deferred" });
     let reason = canonical_auto_reason(reason);
@@ -4488,13 +4606,45 @@ pub async fn proofread_auto_check(
     if !current() {
         return deferred();
     }
+    if let Some(session) = state.session() {
+        // Bootstrap before checking the webview's epoch. A restart starts
+        // with no grants, and passes a newer epoch back without a text send.
+        if let Some(epoch) = crate::text_epoch::sync_epoch(state, &session).await
+            && known_epoch != epoch
+        {
+            return serde_json::json!({ "status": "failed", "epoch": epoch });
+        }
+    }
     let caret = (crate::text::normalize(&field.value) == text)
         .then(|| crate::check::normalized_insertion_point(&field))
         .flatten();
     let unfinished = crate::check::unfinished_in_batch_at_caret(text, sentences, caret);
+    // An unfinished sentence under the caret waits 2.5s of inactivity;
+    // finished sentences go after the 800ms pause the webview already
+    // waited. The wait comes back as a retry hint, so the batch resumes
+    // without a new keystroke and without any HTTP attempt now.
+    if unfinished > 0 {
+        if let Some(retry_at_ms) = caret_hold_retry_at_ms(token) {
+            return serde_json::json!({ "status": "deferred", "retryAtMs": retry_at_ms });
+        }
+    }
+    let model_generation = lock(&MODEL).generation();
+    let sent_session = state.session().map(|session| (session.token, session.cookie_name));
     let result =
-        crate::check::proofread_sentences_with_trigger(state, batch_text, sentences, current, reason, unfinished, cache_hits)
+        crate::check::proofread_sentences_with_trigger(state, batch_text, sentences, current, reason, unfinished, cache_hits, fresh, token, text)
             .await;
+    // No stale replies, even on a 409: the session may have been replaced
+    // while the request was in flight, and a conflict for another session
+    // must not teach this one a new epoch.
+    if state.session().map(|session| (session.token, session.cookie_name)) != sent_session {
+        return deferred();
+    }
+    // The epoch or the session may have moved while the request was in
+    // flight (forget, sign-out, origin switch): a stale answer is dropped,
+    // never shown or cached.
+    if lock(&MODEL).generation() != model_generation {
+        return deferred();
+    }
     if !allowed() {
         return deferred();
     }
@@ -4502,6 +4652,9 @@ pub async fn proofread_auto_check(
         Ok(response) => {
             crate::problem::clear();
             serde_json::json!({ "status": "ready", "suggestions": response.suggestions, "textHash": response.text_hash })
+        }
+        Err(crate::api::ApiError::TextsForgotten { epoch }) => {
+            serde_json::json!({ "status": "failed", "epoch": epoch })
         }
         Err(crate::api::ApiError::ProviderPaused { retry_at_ms, .. }) => {
             serde_json::json!({ "status": "deferred", "retryAtMs": retry_at_ms })
@@ -4513,6 +4666,20 @@ pub async fn proofread_auto_check(
             serde_json::json!({ "status": "failed" })
         }
     }
+}
+
+/// When an unfinished sentence under the caret may go out: 2.5s after the
+/// last text change of this field. None when the text is older than that
+/// (or predates this run): a caret that just arrived is a focus, not typing.
+fn caret_hold_retry_at_ms(token: u64) -> Option<u64> {
+    const HOLD_MS: u128 = 2500;
+    let (_, changed_at) = lock(&LAST_TEXT_CHANGE).filter(|(changed_token, _)| *changed_token == token)?;
+    let elapsed = changed_at.elapsed();
+    if elapsed.as_millis() >= HOLD_MS {
+        return None;
+    }
+    let wait = Duration::from_millis(HOLD_MS.min(u64::MAX as u128) as u64).saturating_sub(elapsed);
+    Some(unix_deadline_for_monotonic(Instant::now() + wait))
 }
 
 /// A full cache hit serves a new capture without any HTTP attempt. The
@@ -4532,12 +4699,43 @@ pub fn note_auto_cache_hit(token: u64, generation: u64, hits: u32) {
 }
 
 fn dispatch_local_check(app: &AppHandle, field: &TextField, elapsed: Duration) {
-    if let Some(request) = local_check_request(field, elapsed) {
+    if let Some(request) = local_check_request(app, field, elapsed) {
         emit_local_check(app, field, request);
     }
 }
 
-fn local_check_request(field: &TextField, elapsed: Duration) -> Option<LocalCheckRequest> {
+fn local_check_request(app: &AppHandle, field: &TextField, elapsed: Duration) -> Option<LocalCheckRequest> {
+    let text = &field.value;
+    if text.trim().is_empty() || text.chars().count() > MAX_CHARS {
+        return None;
+    }
+    let is_armed = with_watcher(|watcher| {
+        watcher.field.as_ref().is_some_and(|watched| watched.token == field.token && &watched.value == text)
+    });
+    if !is_armed {
+        return None;
+    }
+    let normalized = crate::text::normalize(text);
+    let (text_epoch, authorized) = app
+        .try_state::<AppState>()
+        .and_then(|state| state.session().map(|session| (state, session)))
+        .map(|(state, session)| crate::text_epoch::request_view(&state, &session, field.token))
+        .unwrap_or((0, Vec::new()));
+    Some(LocalCheckRequest {
+        token: field.token,
+        generation: lock(&MODEL).generation(),
+        text: normalized,
+        elapsed_ms: elapsed.as_millis().min(u64::MAX as u128) as u64,
+        caret: crate::check::normalized_insertion_point(field),
+        text_epoch,
+        authorized,
+    })
+}
+
+/// The headless-test twin of `local_check_request`: no app state to sync
+/// the epoch from, so the epoch travels as zero with no authorizations.
+#[cfg(test)]
+fn headless_local_check_request(field: &TextField, elapsed: Duration) -> Option<LocalCheckRequest> {
     let text = &field.value;
     if text.trim().is_empty() || text.chars().count() > MAX_CHARS {
         return None;
@@ -4553,6 +4751,9 @@ fn local_check_request(field: &TextField, elapsed: Duration) -> Option<LocalChec
         generation: lock(&MODEL).generation(),
         text: crate::text::normalize(text),
         elapsed_ms: elapsed.as_millis().min(u64::MAX as u128) as u64,
+        caret: crate::check::normalized_insertion_point(field),
+        text_epoch: 0,
+        authorized: Vec::new(),
     })
 }
 
@@ -4571,6 +4772,18 @@ struct LocalCheckRequest {
     generation: u64,
     text: String,
     elapsed_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caret: Option<usize>,
+    /// The text epoch the reader synced for this origin (0 while unknown or
+    /// nothing forgotten). The webview blocks ambient batches at a positive
+    /// epoch unless their sentences are authorized; the reader enforces the
+    /// same rule again before any HTTP attempt.
+    text_epoch: u64,
+    /// The authorized occurrences of this field for the epoch: exact
+    /// normalized sentences with their index among the identical sentences.
+    /// The scope of a deliberate check, or sentences a verified human edit
+    /// produced here. Bounded, so the event stays small.
+    authorized: Vec<crate::text_epoch::AuthorizedSentence>,
 }
 
 pub fn complete_check_projection(
@@ -6609,6 +6822,45 @@ mod reader_key_window_tests {
     }
 
     #[test]
+    fn disabled_focus_detaches_but_keeps_the_session_memory() {
+        let mut fix = Fixture::session(false);
+        let before = lock(&MODEL).generation();
+        lock(&fix.state.settings).disabled_programs.push("Dia".into());
+        fix.nothing();
+        assert!(fix.reader.field.is_none(), "the field is detached");
+        assert_eq!(lock(&MODEL).generation(), before, "no hard reset on a disabled focus");
+    }
+
+    #[test]
+    fn secure_input_still_takes_the_hard_reset() {
+        let mut fix = Fixture::session(false);
+        let before = lock(&MODEL).generation();
+        fix.stub.secure_input.store(true, Ordering::SeqCst);
+        fix.nothing();
+        assert!(fix.reader.field.is_none());
+        assert_ne!(lock(&MODEL).generation(), before, "a lock-class denial resets the session");
+    }
+
+    #[test]
+    fn caret_hold_waits_for_two_and_a_half_seconds_of_inactivity() {
+        let _serial = lock(&SERIAL);
+        let now = Instant::now();
+        *lock(&LAST_TEXT_CHANGE) = None;
+        assert_eq!(caret_hold_retry_at_ms(7), None, "no record means no typing to wait for");
+        *lock(&LAST_TEXT_CHANGE) = Some((7, now));
+        let retry = caret_hold_retry_at_ms(7).expect("a fresh edit holds the caret sentence");
+        let wait_ms = retry.saturating_sub(
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
+                .min(u64::MAX as u128) as u64,
+        );
+        assert!(wait_ms <= 2500, "the hold ends 2.5s after the edit, got {wait_ms}ms");
+        assert_eq!(caret_hold_retry_at_ms(8), None, "another field is not held");
+        *lock(&LAST_TEXT_CHANGE) = Some((7, now - Duration::from_secs(3)));
+        assert_eq!(caret_hold_retry_at_ms(7), None, "a settled edit goes out");
+        *lock(&LAST_TEXT_CHANGE) = None;
+    }
+
+    #[test]
     fn disabled_source_hides_on_an_event_while_gloss_is_front() {
         let mut fix = Fixture::open_compact_session();
         fix.reader.test_own_key = Some(true);
@@ -6641,8 +6893,10 @@ mod reader_key_window_tests {
     }
 
     /// A reported owned browser holds without any DOM field marker: the
-    /// event resets the session before any capture or render, so nothing
-    /// is read, measured or drawn for the owned source.
+    /// field detaches and nothing is read, measured or drawn for the owned
+    /// source, while the session memory survives: returning to unchanged
+    /// text needs no model request. Only locks, secure prompts, revoked
+    /// permission and unknown targets take the hard generation reset.
     #[test]
     fn reported_owned_browser_holds_without_capture_or_render() {
         let mut fix = Fixture::session(false);
@@ -6658,7 +6912,7 @@ mod reader_key_window_tests {
         assert_eq!(fix.reader.overlay_log, vec!["show", "hide"], "taken down, never drawn again");
         assert!(fix.reader.source_window.is_none(), "no source captured");
         assert!(fix.reader.source_watch_at.is_none());
-        assert_ne!(lock(&MODEL).generation(), fix.generation, "pending answers are fenced");
+        assert_eq!(lock(&MODEL).generation(), fix.generation, "session memory survives an owned focus");
     }
 
     /// A retained owned browser with gloss's own UI in front resets

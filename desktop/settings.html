@@ -137,6 +137,12 @@
                 <button id="import-learning-journal" type="button" class="link-button" aria-haspopup="dialog">Import…</button>
               </div>
             </div>
+            <div class="setting-row">
+              <span class="setting-name">Writing checks</span>
+              <div class="setting-side">
+                <button id="forget-texts" type="button" class="link-button" aria-haspopup="dialog">Forget my texts</button>
+              </div>
+            </div>
           </section>
           <p id="learning-journal-status" class="learning-journal-status" role="status" aria-live="polite"></p>
         </div>
@@ -148,6 +154,14 @@
         <div class="learning-dialog-actions">
           <button id="learning-import-cancel" type="button" class="secondary">Cancel</button>
           <button id="learning-import-confirm" type="button">Import history</button>
+        </div>
+      </dialog>
+      <dialog id="forget-texts-confirmation" class="learning-dialog" aria-labelledby="forget-texts-title" aria-describedby="forget-texts-summary">
+        <h2 id="forget-texts-title">Forget my texts?</h2>
+        <p id="forget-texts-summary">This deletes stored writing checks and suggestions.</p>
+        <div class="learning-dialog-actions">
+          <button id="forget-texts-cancel" type="button" class="secondary" autofocus>Cancel</button>
+          <button id="forget-texts-confirm" type="button">Forget my texts</button>
         </div>
       </dialog>
     </main>
