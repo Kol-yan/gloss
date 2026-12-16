@@ -103,6 +103,21 @@ function isKnownButUnused(word: StoredWord): boolean {
   return word.wordCheckAnswer === "know_unused" || word.savedFamiliarity === "known_unused";
 }
 
+// How common the word is, as one plain clause. Frequency is the second of the
+// three reasons a word is chosen (progress, frequency, the learner's own text);
+// rarer words say nothing so the line stays short.
+const FREQUENCY_CLAUSE: Partial<Record<StoredWord["band"], string>> = {
+  core: "It is one of the most common English words.",
+  common: "It is a common English word.",
+};
+
+// The line shown for a word inside a round: its progress reason plus how
+// common it is. The My words list keeps the plain reason.
+export function sessionReasonFor(word: StoredWord): string {
+  const clause = FREQUENCY_CLAUSE[word.band];
+  return clause ? `${reasonFor(word)} ${clause}` : reasonFor(word);
+}
+
 export function slotFor(word: StoredWord): SessionSlot {
   if (word.status === "active") return "keep";
   if (word.status === "ready") return "activate";
@@ -256,7 +271,7 @@ export function toSessionWord(word: StoredWord, slot: SessionSlot): SessionWord 
     status: word.status,
     startRung: startRungFor(word),
     frequency: word.band,
-    reason: reasonFor(word),
+    reason: sessionReasonFor(word),
   };
 }
 

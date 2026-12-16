@@ -2,21 +2,27 @@
 
 **Turn the words you know into words you use.**
 
-gloss checks your English writing and picks out wording worth learning. Then it
-asks you to use that wording yourself in short practice rounds: first with the
-expression in front of you, later from memory.
+gloss is for people who write in English as a second language. It checks your
+writing and picks out wording worth learning. Then it asks you to use that
+wording yourself in short practice rounds: first with the expression in front
+of you, later from memory.
 
 The app supports learners from A2 to C1. Its Word Check is a self-report used
 to choose practice words, not a formal CEFR assessment.
 
-An open-source English writing and vocabulary practice app.
-Try the hosted app at [gloss.li](https://gloss.li).
+**Try it:** open [gloss.li](https://gloss.li) (no sign-in; a guest workspace
+starts on your first visit), or run it on your own computer with no API key:
+see [Run it locally](#run-it-locally). Planned work is in the
+[roadmap](ROADMAP.md).
 
-| Surface | State |
+| Surface | Status |
 |---|---|
-| Web app | Landing page at `/`; editor at `/editor`; no sign-in, with a guest workspace and optional OpenRouter key. |
-| Browser extension ([`extension/`](extension/README.md)) | Chromium beta, locally packaged with device-local Harper checks and session-bound AI/Learning requests. Firefox (140 or newer) in preview as an unsigned temporary add-on, with the limits listed in the extension guide. |
-| Desktop app ([`desktop/`](desktop/README.md)) | macOS, beta. |
+| Web app | Built and tested. Landing page at `/`, editor at `/editor`, no sign-in, guest workspace, optional provider keys of your own. |
+| Browser extension ([`extension/`](extension/README.md)) | Beta. Chromium build from source with device-local Harper checks; Firefox 140 or newer as an unsigned preview. No store listing yet. |
+| macOS app ([`desktop/`](desktop/README.md)) | Beta. Build from source; signed downloads are coming. |
+
+Built with Next.js, TypeScript, SQLite (`node:sqlite`), the Harper grammar
+checker (WebAssembly), Tauri for the macOS app and a Manifest V3 extension.
 
 ## How a word moves from passive to active
 
@@ -47,21 +53,19 @@ days apart.
 evidence. The current rules are in [docs/learning-loop.md](docs/learning-loop.md).
 
 
-## Where the Meta models are used
+## Models
 
-| Model | Used for | Why |
-|---|---|---|
-| **Muse Spark 1.3** | Evaluating open-ended word-engine responses and saved-expression practice attempts | It checks a rubric for word-engine output or reports answer facts for saved-expression tasks; code computes the verdict. |
-| **gpt-oss-120b** | Proofreading, sentence detection, practice exercises, translations, and dictation cleanup | Routine text jobs use the fast tier. Dictation cleanup cannot add or reorder words. |
-| **Muse Voice Transcribe 1.0** | Speech-to-text for the separate saved-expression practice path and dictation | Audio is handled transiently. Spoken answers on that practice path are transcribed before evaluation. |
+Routine text jobs (sentence detection, proofreading, practice exercises,
+practice translations and dictation clean-up) use a fast tier; the hosted
+default is `openai/gpt-oss-120b` via OpenRouter. Evaluating open-ended
+practice answers and speech-to-text use their own models. The model proposes
+and code decides: positions, diffs, verdicts and schedules come from
+deterministic code.
 
-Routine text jobs use a fast tier: sentence detection, proofreading, practice
-exercise generation, practice translations, and dictation cleanup. The hosted
-default is `openai/gpt-oss-120b` via OpenRouter.
-
-See [evaluation results](eval/README.md) for corpus history.
-
-Details, settings, prices and quotas are in [docs/models.md](docs/models.md).
+You can bring your own provider keys and choose a model per task in AI
+Settings. See [evaluation results](eval/README.md) for corpus history and
+[docs/models.md](docs/models.md) for the model catalog, settings, prices and
+quotas.
 
 ## Architecture
 
@@ -73,8 +77,8 @@ Browser                                   Server (Next.js route handlers)
 ├─ Editor + Harper rule checker (WASM)    ├─ Guest, invite and visitor-key sessions
 │   local suggestions, never uploaded     ├─ Budget: hosted quotas and spending caps
 ├─ Practice: four exercise forms          ├─ Fast tier: detection, proofreading, exercises
-├─ Dictation                              ├─ Muse Spark: evaluation; fast tier: dictation clean-up
-└─ My words                               ├─ Muse Voice Transcribe: speech-to-text
+├─ Dictation                              ├─ Smart tier: evaluation; fast tier: dictation clean-up
+└─ My words                               ├─ Speech tier: speech-to-text
                                           └─ SQLite
 ```
 
@@ -116,22 +120,19 @@ larger allowance, create an invite and open the printed `/join/…` link:
 npm run invite -- --label dev --uses 1 --profile pilot
 ```
 
-`.env.example` lists the available settings:
+Without any key, the editor and its local checks work. To try the cloud
+features without a key, run the app with simulated model answers; the steps are
+in [SELF_HOSTING.md](SELF_HOSTING.md#without-docker).
 
-`META_API_KEY`, `META_API_BASE_URL`, `META_TEXT_MODEL`, `META_ASR_MODEL`,
-`OPENROUTER_API_KEY`, `OPENROUTER_FAST_MODEL`,
-`OPENROUTER_FAST_PRICE_IN_PER_M`, `OPENROUTER_FAST_PRICE_OUT_PER_M`,
-`BYOK_TRUST_PROXY_HEADERS`, `AI_ENABLED`, `DAILY_BUDGET_USD`,
-`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `GLOSSY_DATABASE_PATH`,
-`GLOSSY_PUBLIC_URL`.
+`.env.example` lists the available settings. The optional keys are:
 
-What needs which key:
-
-- No keys: the editor and its local checks.
 - `OPENROUTER_API_KEY`: adds sentence flags, proofreading and expression
   suggestions.
-- Both keys: adds word-engine practice, the separate saved-expression voice
-  path and dictation.
+- `META_API_KEY`: together with the OpenRouter key, adds word-engine practice
+  evaluation, the separate saved-expression voice path and dictation.
+
+You can also add your own provider keys in AI Settings instead of using
+environment variables.
 
 More detail is in [docs/development.md](docs/development.md). Docker and
 backups are in [SELF_HOSTING.md](SELF_HOSTING.md).
@@ -158,7 +159,7 @@ send qualifying typed text and assisted ranges for independent-use evidence,
 and request expression suggestions. Extension requests use the current gloss
 session and do not include the page address, title, or referrer. The extension
 stores no provider keys and does not support visitor BYOK workspaces. See
-[what the learning features send](docs/learning-loop.md#5-text-sent-for-learning-features).
+[what the learning features send](docs/learning-loop.md#7-text-sent-for-learning-features).
 
 Chrome and other Chromium browsers are supported. Firefox is in preview: it
 loads as an unsigned temporary add-on and has the limits listed under

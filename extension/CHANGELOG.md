@@ -2,7 +2,7 @@
 
 Changes to the gloss browser extension.
 
-## 1.0.0 — First public release
+## Unreleased
 
 ### Features
 

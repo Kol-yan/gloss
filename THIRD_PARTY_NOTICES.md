@@ -5,10 +5,13 @@ applicable to their respective code; the application license is AGPL-3.0-only.
 
 | Package | Version | License | Source |
 | --- | --- | --- | --- |
-| Next.js | 16.4.4 | MIT | https://github.com/vercel/next.js |
+| Next.js | 16.4.5 | MIT | https://github.com/vercel/next.js |
 | React | 19.3.0 | MIT | https://github.com/facebook/react |
 | React DOM | 19.3.0 | MIT | https://github.com/facebook/react |
 | Zod | 4.6.7 | MIT | https://github.com/colinhacks/zod |
+| AI SDK (`ai`) | 7.0.179 | Apache-2.0 | https://github.com/vercel/ai |
+| AI SDK Gateway (`@ai-sdk/gateway`) | 4.0.152 | Apache-2.0 | https://github.com/vercel/ai |
+| ws | 8.23.0 | MIT | https://github.com/websockets/ws |
 | harper.js | 3.0.0 | Apache-2.0 | https://github.com/automattic/harper |
 
 Versions and license identifiers above come from the installed package metadata.

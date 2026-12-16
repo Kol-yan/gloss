@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { expect, saveExpression, test } from "./fixtures";
 
 const REASON_BUTTON = "Why this word now?";
-const FIXTURE_REASON = "This common word is due for practice.";
+const FIXTURE_REASON = "You know this word but have not used it on your own yet. It is a common English word.";
 
 test.use({ hasTouch: true });
 

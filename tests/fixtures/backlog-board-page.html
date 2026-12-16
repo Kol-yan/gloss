@@ -3,44 +3,40 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Backlog board field geometry</title>
+    <title>Task dialog field geometry</title>
     <link rel="stylesheet" href="backlog-board-page.css">
 </head>
 <body>
     <div id="root">
-        <div class="h-dvh bg-gray-50 dark:bg-gray-900 flex overflow-hidden transition-colors duration-200">
-            <main class="flex-1"></main>
+        <div class="app">
+            <main></main>
         </div>
-        <div class="fixed inset-0 bg-black/40 dark:bg-black/60 flex items-center justify-center z-50 p-2 sm:p-4" role="presentation">
-            <div class="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-600 shadow-2xl max-w-5xl w-full max-h-[96dvh] overflow-y-auto overscroll-contain sm:max-h-[94vh] transition-colors duration-200" role="dialog" aria-modal="true" aria-label="Task details">
-                <div class="px-4 pt-3 pb-4 sm:px-6 sm:pt-4 sm:pb-6">
-                    <fieldset class="contents">
-                        <div class="grid grid-cols-1 gap-4 md:grid-cols-3 md:gap-6">
-                            <div class="md:col-span-1 space-y-4">
-                                <div class="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3">
-                                    <input type="text" aria-label="Task title" class="w-full h-10 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-stone-500 dark:focus:ring-stone-400 focus:border-transparent transition-colors duration-200 " value="A clear note: somthing.">
+        <div class="overlay" role="presentation">
+            <div class="dialog" role="dialog" aria-modal="true" aria-label="Task details">
+                <div class="dialog-body">
+                    <fieldset>
+                        <div class="columns">
+                            <div class="side">
+                                <div class="card">
+                                    <input type="text" aria-label="Task title" class="title-input" value="A clear note: somthing.">
                                 </div>
                             </div>
-                            <div class="min-w-0 space-y-4 md:col-span-2 md:space-y-6">
-                                <div class="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4">
-                                    <div class="mb-3 text-sm font-semibold text-gray-800 dark:text-gray-100">References</div>
-                                    <div class="space-y-3">
-                                        <p class="text-sm text-gray-500 dark:text-gray-400">No references</p>
-                                        <form class="flex gap-2">
-                                            <input name="newRef" type="text" placeholder="URL or file path..." class="flex-1 text-sm px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors" value="A clear note: somthing.">
-                                            <button type="submit" class="px-4 py-2 text-sm font-medium bg-blue-500 text-white rounded-md hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition-colors">Add</button>
-                                        </form>
-                                    </div>
+                            <div class="main">
+                                <div class="card roomy">
+                                    <div class="card-title">References</div>
+                                    <p class="muted">No references</p>
+                                    <form class="row">
+                                        <input name="newRef" type="text" placeholder="URL or file path..." value="A clear note: somthing.">
+                                        <button type="submit">Add</button>
+                                    </form>
                                 </div>
-                                <div class="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4">
-                                    <div class="mb-3 text-sm font-semibold text-gray-800 dark:text-gray-100">Modified files</div>
-                                    <div class="space-y-3">
-                                        <p class="text-sm text-gray-500 dark:text-gray-400">No modified files</p>
-                                        <form class="flex gap-2">
-                                            <input name="newModifiedFile" type="text" placeholder="Path from project root..." class="flex-1 text-sm px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors">
-                                            <button type="submit" class="px-4 py-2 text-sm font-medium bg-blue-500 text-white rounded-md hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 transition-colors">Add</button>
-                                        </form>
-                                    </div>
+                                <div class="card roomy">
+                                    <div class="card-title">Modified files</div>
+                                    <p class="muted">No modified files</p>
+                                    <form class="row">
+                                        <input name="newModifiedFile" type="text" placeholder="Path from project root...">
+                                        <button type="submit">Add</button>
+                                    </form>
                                 </div>
                             </div>
                         </div>

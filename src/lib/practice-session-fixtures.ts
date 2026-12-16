@@ -251,7 +251,7 @@ export const practiceFixtureExercises: readonly FixtureExercise[] = fixtureExerc
   return {
     ...exercise,
     sentence: answerMode === "output" ? "" : exercise.sentence,
-    reason: "This common word is due for practice.",
+    reason: "You know this word but have not used it on your own yet. It is a common English word.",
     taskType,
     answerMode,
     instruction: taskType === "meaning_recognition" ? "Choose the meaning of the highlighted expression."
