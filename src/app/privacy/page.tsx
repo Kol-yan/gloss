@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   description: "What the gloss website, browser extension and desktop app send, keep and never do with your text.",
 };
 
-const UPDATED = "15 December 2026";
+const UPDATED = "16 December 2026";
 const ISSUES = "https://github.com/Kol-yan/gloss/issues";
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
@@ -76,7 +76,12 @@ export default function PrivacyPage() {
           <li>Grammar and punctuation checks run inside the extension. They make no network request.</li>
           <li>Other checks send the text of the field you are typing in, after you pause, to the gloss server set in the
             extension&apos;s settings. Page addresses and titles are not sent.</li>
-          <li>Password fields, fields for names, emails, card numbers and one-time codes, and read-only fields are never read.</li>
+          <li>The extension skips a field when its name, id, aria-label or placeholder attribute marks it as a password,
+            token, secret, API key, one-time or verification code, card number, CVV, IBAN, SSN or PIN. It does not read
+            the visible label text next to a field. It also skips a field with any autocomplete hint other than on or off
+            (names and emails, for example), read-only and disabled fields, fields that carry a data-gloss, data-gramm or
+            data-enable-grammarly opt-out, and every input that is not plain text, such as email, number or search.
+            A plain text input with spellcheck off is skipped too; a text area or an editable block with spellcheck off is not.</li>
           <li><strong>Add to My words</strong> sends the word you selected. Apply and Dismiss send your choice.</li>
           <li>The extension stores only its settings and your local dictionary on your device: the server address, whether
             checks are on and the sites where you turned them off.</li>

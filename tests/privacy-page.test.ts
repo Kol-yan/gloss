@@ -22,6 +22,17 @@ describe("privacy page", () => {
     expect(html).toContain("github.com/Kol-yan/gloss/issues");
   });
 
+  it("names exactly what the extension skips, as the field policy decides", () => {
+    expect(html).toContain("autocomplete hint other than on or off");
+    expect(html).toContain("one-time or verification code");
+    expect(html).toContain("every input that is not plain text");
+    expect(html).toContain("name, id, aria-label or placeholder attribute");
+    expect(html).toContain("does not read the visible label text");
+    expect(html).toContain("A plain text input with spellcheck off is skipped too");
+    expect(html).not.toMatch(/id, label or placeholder/);
+    expect(html).not.toContain("never read");
+  });
+
   it("makes no claim about the hosted demo and links nowhere into it", () => {
     expect(html).not.toMatch(/guest workspace|Free guest access|glossy_session|Turnstile/);
     expect(html).not.toMatch(/href="\/(onboarding|editor|practice|settings)/);
@@ -34,5 +45,6 @@ describe("privacy page", () => {
     expect(startsNoSession("/install")).toBe(true);
     expect(startsNoSession("/download/not-ready/mac")).toBe(true);
     expect(startsNoSession("/editor")).toBe(false);
+    expect(startsNoSession("/pricing")).toBe(true);
   });
 });

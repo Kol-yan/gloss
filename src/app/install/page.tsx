@@ -66,6 +66,10 @@ export default function InstallPage() {
           <li>Turn on Developer mode.</li>
           <li>Choose Load unpacked and select the unzipped folder.</li>
         </Steps>
+        <p>
+          AI suggestions and My words need the <BrandName /> Mac app to be running (or a <BrandName /> server you run
+          yourself). Without it the extension does on-device checks only.
+        </p>
         <p className="text-ink-muted">Firefox: coming soon.</p>
       </Section>
 
