@@ -29,6 +29,12 @@ const PAUSE_MS = {
   rate_limited: 60_000,
   paused: 10 * 60_000,
 };
+// The server's retry time after a provider limit is only an upper bound. The
+// extension asks again sooner (the server answers from its own pause record
+// without calling a provider while the limit lasts), so a model that
+// recovered early is used again and no pause outlives the refusal. These
+// values match `pauseHoldUntilMs` in the shared status line.
+const PROVIDER_RECHECK_MS = { noFallback: 60_000, fallbackConfigured: 3 * 60_000 };
 // A learner hears about the same problem at most this often.
 const NOTIFY_EVERY_MS = 30 * 60_000;
 const DECISIONS = new Set(["accepted", "rejected"]);
@@ -430,7 +436,10 @@ export function createRouter({
     const pauseIdentity = scopedIdentity ? identityKey(scopedIdentity) : activeIdentityKey;
     const providerPause = error === "rate_limited" ? pauseDetails(result) : null;
     if (error === "quota") pause = { error, until: nextUtcMidnight(now()), identityKey: pauseIdentity };
-    else if (providerPause) pause = { error, until: providerPause.retryAt, identityKey: pauseIdentity, providerPause };
+    else if (providerPause) {
+      const recheck = providerPause.fallbackConfigured ? PROVIDER_RECHECK_MS.fallbackConfigured : PROVIDER_RECHECK_MS.noFallback;
+      pause = { error, until: Math.min(providerPause.retryAt, now() + recheck), identityKey: pauseIdentity, providerPause };
+    }
     else if (PAUSE_MS[error]) pause = { error, until: now() + PAUSE_MS[error], identityKey: pauseIdentity };
     const provider = error === "provider_key_rejected" && typeof result?.provider === "string" && result.provider.length <= 40
       ? { provider: result.provider } : {};

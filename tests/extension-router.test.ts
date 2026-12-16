@@ -669,6 +669,49 @@ describe("extension message router", () => {
     expect(api.check).toHaveBeenCalledOnce();
   });
 
+  it("asks the server again within a minute when no fallback is set, not after its whole window", async () => {
+    const { router, api, advance } = setup();
+    const retryAt = Date.UTC(2026, 10, 4, 12, 0, 0) + 4 * 3_600_000;
+    api.check.mockResolvedValueOnce({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    } as never);
+    const request = { type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "A sentence." };
+    expect(await router.handle(request, me)).toMatchObject({ ok: false, error: "rate_limited" });
+    expect(await router.handle({ ...request, text: "Another sentence." }, me)).toMatchObject({ ok: false, error: "rate_limited" });
+    expect(api.check).toHaveBeenCalledOnce();
+    advance(61_000);
+    expect((await router.handle({ ...request, text: "A third sentence." }, me)).ok).toBe(true);
+    expect(api.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks the server again within three minutes when both models refused for hours", async () => {
+    const { router, api, advance } = setup();
+    const retryAt = Date.UTC(2026, 10, 4, 12, 0, 0) + 5 * 3_600_000;
+    api.check.mockResolvedValueOnce({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: true,
+    } as never);
+    const request = { type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "A sentence." };
+    expect(await router.handle(request, me)).toMatchObject({ ok: false, error: "rate_limited", fallbackConfigured: true });
+    advance(2 * 60_000);
+    expect(await router.handle({ ...request, text: "Another sentence." }, me)).toMatchObject({ ok: false, error: "rate_limited" });
+    expect(api.check).toHaveBeenCalledOnce();
+    advance(61_000);
+    expect((await router.handle({ ...request, text: "A third sentence." }, me)).ok).toBe(true);
+    expect(api.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("never holds a pause past the server's own deadline", async () => {
+    const { router, api, advance } = setup();
+    const retryAt = Date.UTC(2026, 10, 4, 12, 0, 0) + 20_000;
+    api.check.mockResolvedValueOnce({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: true,
+    } as never);
+    const request = { type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "A sentence." };
+    await router.handle(request, me);
+    advance(21_000);
+    expect((await router.handle({ ...request, text: "Another sentence." }, me)).ok).toBe(true);
+  });
+
   it("retains task pause details from automatic sentence detection", async () => {
     const { router, api } = setup();
     const retryAt = Date.UTC(2026, 10, 4, 12, 2);

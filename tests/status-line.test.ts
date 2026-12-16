@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { StatusLine } from "@/components/status-line";
 import {
   STATUS_GOOD_NEWS_MS,
+  PAUSE_BOTH_FAILED_RECHECK_MS,
   PAUSE_NO_FALLBACK_RECHECK_MS,
   STATUS_LINE_CSS,
   pauseHoldUntilMs,
@@ -186,11 +187,20 @@ describe("the dictation pill maps raw text to one safe line", () => {
 });
 
 describe("pause hold", () => {
-  it("rechecks soon while no fallback is set and waits out the pause once one failed too", () => {
-    const retryAt = NOW + 3_600_000;
+  it("asks again within a minute without a fallback and within three minutes once both models refused", () => {
+    const retryAt = NOW + 5 * 3_600_000;
     expect(pauseHoldUntilMs(retryAt, false, NOW)).toBe(NOW + PAUSE_NO_FALLBACK_RECHECK_MS);
     expect(pauseHoldUntilMs(retryAt, null, NOW)).toBe(NOW + PAUSE_NO_FALLBACK_RECHECK_MS);
-    expect(pauseHoldUntilMs(retryAt, true, NOW)).toBe(retryAt);
+    expect(pauseHoldUntilMs(retryAt, true, NOW)).toBe(NOW + PAUSE_BOTH_FAILED_RECHECK_MS);
+    expect(PAUSE_BOTH_FAILED_RECHECK_MS).toBeLessThanOrEqual(5 * 60_000);
+    // Never later than the server's own deadline.
     expect(pauseHoldUntilMs(NOW + 5000, false, NOW)).toBe(NOW + 5000);
+    expect(pauseHoldUntilMs(NOW + 5000, true, NOW)).toBe(NOW + 5000);
+  });
+
+  it("says in plain words that both models asked to wait", () => {
+    const line = statusLineFor({ kind: "paused", retryAtMs: NOW + 3_600_000, fallbackConfigured: true }, NOW);
+    expect(line).toMatchObject({ severity: "warn", text: "AI paused", action: null });
+    expect(line?.reason).toMatch(/^AI checks resume by .+ Your model and its fallback both asked to wait\. Spelling and grammar checks still work\.$/);
   });
 });
