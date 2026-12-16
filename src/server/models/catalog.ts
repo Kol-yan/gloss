@@ -453,6 +453,19 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = [
   },
   {
     provider: "meta",
+    model: "muse-ember-1.1",
+    tasks: ["Writing", "Practice"],
+    recommended: false,
+    badge: "Newer, cheaper Ember",
+    tooltip:
+      "Meta recommends Ember 1.1 for new work, it has no long-context price premium, and its limits are 150 requests and 3,000,000 tokens per minute.",
+    features: [],
+    sourceUrl: "https://dev.meta.ai/docs/pricing-rate-limits",
+    verifiedAt: CATALOG_VERIFIED_AT,
+    verified: true,
+  },
+  {
+    provider: "meta",
     model: "muse-ember-1.0",
     tasks: ["Writing", "Practice"],
     recommended: false,
@@ -580,6 +593,7 @@ export const MODEL_SCREEN: Readonly<Record<string, ModelScreenInfo>> = {
   "openrouter:meta/muse-spark-1.3": { name: "Muse Spark 1.3" },
   "openrouter:meta/muse-voice-transcribe-1.0": { name: "Muse Voice Transcribe" },
   "meta:muse-spark-1.3": { name: "Muse Spark 1.3" },
+  "meta:muse-ember-1.1": { name: "Muse Ember 1.1" },
   "meta:muse-ember-1.0": { name: "Muse Ember 1.0" },
   "meta:muse-voice-transcribe-1.0": { name: "Muse Voice Transcribe" },
   "gemini-compatible:gemini-3.8-flash": { name: "Gemini 3.8 Flash" },
