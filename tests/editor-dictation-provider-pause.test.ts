@@ -72,6 +72,16 @@ describe("web dictation provider pause", () => {
     expect(html.includes('aria-label="Set a fallback in Settings, Dictation tab, Fallback field"')).toBe(!fallbackConfigured);
   });
 
+  it("tells the panel notice the same facts the card shows", () => {
+    const base = { retryAt, task: "writing" as const };
+    const unset = renderToStaticMarkup(createElement(ProviderPauseNotice, { pause: { ...base, fallbackConfigured: false } }));
+    expect(unset).toMatch(/no fallback is set/);
+    expect(unset).not.toMatch(/because your provider hit a limit/);
+    const set = renderToStaticMarkup(createElement(ProviderPauseNotice, { pause: { ...base, fallbackConfigured: true } }));
+    expect(set).not.toMatch(/no fallback is set/);
+    expect(set).not.toMatch(/Set a fallback/);
+  });
+
   it("clears the pause after dictation succeeds", async () => {
     const pauseChanges: Array<ProviderPause | null> = [];
     const success: ApiResult<DictationResponse> = {

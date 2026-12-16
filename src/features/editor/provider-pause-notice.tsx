@@ -21,14 +21,14 @@ export function ProviderPauseNotice({ pause }: { pause: ProviderPause | null }) 
   }, [retryAt]);
 
   if (!pause) return null;
-  const message = providerPauseNoticeMessage(pause.retryAt, now);
+  const message = providerPauseNoticeMessage(pause.retryAt, now, pause.fallbackConfigured);
   if (!message) return null;
   const target = fallbackSettingsTarget(pause.task);
 
   return (
     <div role="status" className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-field border border-caution/30 bg-caution/10 px-2.5 py-2 text-xs leading-snug text-caution">
       <span>{message}</span>
-      {!pause.fallbackConfigured ? (
+      {pause.fallbackConfigured === false ? (
         <a href={target.href} aria-label={target.ariaLabel} className="shrink-0 font-semibold text-accent underline underline-offset-2">
           Set a fallback
         </a>
