@@ -902,4 +902,21 @@ mod tests {
         assert_eq!(front_app_menu(Some("Google Chrome"), &stored), None);
         assert_eq!(front_app_menu(Some("Arc"), &stored), None);
     }
+
+    #[test]
+    fn one_rule_decides_the_app_items_for_every_browser() {
+        // Browsers the extension covers get none, whatever their spelling or
+        // case; every other app, browsers without the extension included,
+        // gets both items.
+        let stored = stored_with(&[], &[]);
+        for name in crate::settings::EXTENSION_BROWSER_NAMES {
+            assert_eq!(front_app_menu(Some(name), &stored), None, "{name}");
+            assert_eq!(front_app_menu(Some(&format!("  {} ", name.to_uppercase())), &stored), None, "{name}");
+        }
+        for name in ["Dia", "Firefox", "Safari", "TextEdit"] {
+            let (toggle, snooze) = front_app_menu(Some(name), &stored).unwrap_or_else(|| panic!("{name} has no items"));
+            assert_eq!(toggle, format!("Turn off gloss in {name}"));
+            assert_eq!(snooze, format!("Turn off gloss in {name} for 1 hour"));
+        }
+    }
 }
