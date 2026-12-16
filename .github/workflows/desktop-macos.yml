@@ -111,6 +111,11 @@ jobs:
       - name: Build the frontend
         run: npm run build
 
+      # The engine folder is not in Git; the crate needs it to compile, and the
+      # bundle step fills it. An empty folder is enough for the checks.
+      - name: Create the engine folder
+        run: mkdir -p src-tauri/engine
+
       - name: Rust checks
         working-directory: desktop/src-tauri
         run: |
