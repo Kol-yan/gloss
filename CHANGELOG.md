@@ -5,7 +5,7 @@ desktop app have their own changelogs in
 [extension/CHANGELOG.md](extension/CHANGELOG.md) and
 [desktop/CHANGELOG.md](desktop/CHANGELOG.md).
 
-## 1.0.0 — First public release
+## Unreleased
 
 ### Features
 

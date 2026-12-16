@@ -2,7 +2,7 @@
 
 Changes to the gloss desktop app.
 
-## 1.0.0 — First public release
+## Unreleased
 
 ### Features
 
