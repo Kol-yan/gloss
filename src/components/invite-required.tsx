@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { bootstrapGuestAccess, createGuestSession } from "@/features/api/client";
 import { useAccess } from "@/features/api/use-access";
+import { isPublicPath } from "@/lib/public-paths";
 
 type TurnstileApi = {
   render: (container: HTMLElement, options: {
@@ -29,10 +30,10 @@ declare global {
 const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
 // Invite continuations remain in control of their own session upgrade flow,
-// and reading the privacy policy must not start a workspace.
+// and reading the landing page, the install guide or the privacy policy must not start a workspace.
 export function startsNoSession(pathname: string): boolean {
-  return pathname === "/join" || pathname.startsWith("/join/") || pathname === "/privacy"
-    || pathname === "/onboarding" || pathname === "/practice";
+  return pathname === "/join" || pathname.startsWith("/join/") || pathname === "/"
+    || isPublicPath(pathname) || pathname === "/onboarding" || pathname === "/practice";
 }
 
 // A single root-layout component starts the demo session in the background.
