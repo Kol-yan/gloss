@@ -68,7 +68,9 @@ export class ModelUnavailableError extends ModelHttpError {
 // A provider's known Retry-After window, separate from the app's own
 // concurrency limiter so only provider pauses trigger a model fallback.
 export class ModelProviderPausedError extends RateLimitedError {
-  constructor(readonly provider: string, retryAtMs: number) {
+  // `status` is set only on the answer that started the pause; a later call
+  // refused from the remembered pause carries none.
+  constructor(readonly provider: string, retryAtMs: number, readonly status?: number) {
     super(0, retryAtMs);
     this.name = "ModelProviderPausedError";
   }

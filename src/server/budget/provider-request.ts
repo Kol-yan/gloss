@@ -263,7 +263,7 @@ export async function sendProviderRequest(
       throw new ModelQuotaError(context.deps.providerCall.provider, quota, status, latencyMs, retryAtMs);
     }
     if (retryAtMs !== undefined) {
-      throw new ModelProviderPausedError(context.deps.providerCall.provider, retryAtMs);
+      throw new ModelProviderPausedError(context.deps.providerCall.provider, retryAtMs, status);
     }
     const unavailable = documentedAvailabilityAnswer(context.deps.providerCall.provider, status, errorText);
     if (unavailable) {
