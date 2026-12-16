@@ -66,6 +66,7 @@ Spark on proofreading needs a higher cap; see the cost table below:
 
 ```bash
 META_API_KEY=... npx tsx eval/bench/run.ts --role proofread --provider meta --model muse-spark-1.3 --max-usd 3
+META_API_KEY=... npx tsx eval/bench/run.ts --role proofread --provider meta --model muse-ember-1.1 --max-usd 1
 ```
 
 **Muse Spark through OpenRouter:**

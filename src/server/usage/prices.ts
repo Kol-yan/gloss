@@ -39,6 +39,20 @@ function unknownTokenRate(sourceUrl: string): PriceRate {
   return tokenRate(null, "unknown", sourceUrl);
 }
 
+function metaEmber11Price(model: string): UsagePrice {
+  return Object.freeze({
+    model,
+    unit: "micro-USD per million tokens",
+    rates: Object.freeze({
+      freshInput: tokenRate(70_000, "known", META_PRICING_URL),
+      cacheRead: tokenRate(2_000, "known", META_PRICING_URL),
+      cacheWrite: unknownTokenRate(META_PRICING_URL),
+      output: tokenRate(350_000, "known", META_PRICING_URL),
+      reasoning: tokenRate(350_000, "estimated", META_PRICING_URL),
+    }),
+  });
+}
+
 function metaTextPrice(model: string): UsagePrice {
   return Object.freeze({
     model,
@@ -108,6 +122,7 @@ const OPENROUTER_VOICE_USAGE_PRICE: UsagePrice = Object.freeze({
 
 export const USAGE_PRICES: Readonly<Record<string, UsagePrice>> = Object.freeze({
   "muse-spark-1.3": metaTextPrice("muse-spark-1.3"),
+  "muse-ember-1.1": metaEmber11Price("muse-ember-1.1"),
   "meta/muse-spark-1.3": metaTextPrice("meta/muse-spark-1.3"),
   "openai/gpt-oss-120b": openRouterTextPrice("openai/gpt-oss-120b"),
   "@preset/gpt-oss-120b-balanced": openRouterTextPrice("@preset/gpt-oss-120b-balanced"),
