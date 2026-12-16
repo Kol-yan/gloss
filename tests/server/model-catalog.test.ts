@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   getModelDescriptor,
+  getModelScreenInfo,
   getProviderDescriptor,
   MODEL_CATALOG,
   PROVIDER_CATALOG,
@@ -235,6 +236,21 @@ describe("model entries", () => {
     for (const model of MODEL_CATALOG) {
       expect(model.recommended).toBe(false);
     }
+  });
+
+  it("offers Meta Muse Ember 1.1 for text tasks and carries no contributor-mode model id", () => {
+    const ember = modelFor("meta", "muse-ember-1.1");
+    expect(ember.tasks).toEqual(["Writing", "Practice"]);
+    expect(ember.recommended).toBe(false);
+    expect(ember.sourceUrl).toBe("https://dev.meta.ai/docs/pricing-rate-limits");
+    expect(ember.tooltip).toContain("150 requests");
+    expect(getModelScreenInfo("meta", "muse-ember-1.1").name).toBe("Muse Ember 1.1");
+    // Contributor-mode Spark variants are removed on Dec 16, 2026; nothing in
+    // the catalog may reference them (standard Spark ids stay).
+    for (const model of MODEL_CATALOG) {
+      expect(model.model).not.toContain("-contributor");
+    }
+    expect(getModelDescriptor("meta", "muse-spark-1.3-contributor")).toBeUndefined();
   });
 
   it("offers every verified GPT-OSS model for both Writing and Practice", () => {
