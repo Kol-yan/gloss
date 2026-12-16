@@ -10,8 +10,18 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const SOURCE_EXTENSION = path.join(ROOT, "extension");
 const HARPER_DIST = path.join(ROOT, "node_modules/harper.js/dist");
 const PUBLIC_FILES = new Set([".js", ".mjs", ".html", ".css", ".json", ".png", ".svg"]);
-const CHROME_FIXED_OUTPUT_DIRECTORY = path.join(path.parse(ROOT).root, "Volumes", "ExtSSD", "Projects", "Gloss", "tmp", "gloss-extension");
-const FIREFOX_FIXED_OUTPUT_DIRECTORY = path.join(path.dirname(CHROME_FIXED_OUTPUT_DIRECTORY), "gloss-extension-firefox");
+// The fixed output folder is a local setting: GLOSS_EXTENSION_OUTPUT_DIR names
+// the Chrome folder and the Firefox folder is its sibling with a "-firefox" suffix.
+const FIXED_OUTPUT_ENV = "GLOSS_EXTENSION_OUTPUT_DIR";
+
+function fixedOutputDirectory(browser: ExtensionBrowser): string {
+  const configured = process.env[FIXED_OUTPUT_ENV]?.trim();
+  if (!configured) {
+    throw new Error(`Set ${FIXED_OUTPUT_ENV} to the folder that --replace-fixed-output may rebuild`);
+  }
+  const chrome = path.resolve(configured);
+  return browser === "firefox" ? `${chrome}-firefox` : chrome;
+}
 // A public key fixes Chromium's unpacked local ID. It is added only to the
 // owner-approved fixed-output build; the store package keeps its source manifest.
 const FIXED_OUTPUT_EXTENSION_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA57uKGxGh18/lHbuwERAH4GO/vKnbdkOPTdej663X5AeXYFVNtvRiJe3/rdQx3VztvbVzabj1amhOW10Gjfr7B57gJ8jggjBoulG5ZlWx4eioFCiPq27+O7f+foRzWX7y0BE7mJPMnAMc2Qh0F/tqkrB1QF6MBkcpdeTdlqIGJXPV90ZmtFEG4cJXgP87Vw8rOKee/2LdLosKdKDNZksiHtc5O/t0Fb2CpMzyh2QA7HAp25FUBxkoIhiPtQYFs7x9JjzqSciMe/HxLsk6lWrLB+y128XhL2GRwyuwfcdPebrTgIJVqCWSjD9/AtFnpLopnVTD101nWF+AfZ28xToXRQIDAQAB";
@@ -72,27 +82,33 @@ async function prepareOutputDirectory(
     return outputDirectory;
   }
 
-  const fixedOutputDirectory = browser === "firefox" ? FIREFOX_FIXED_OUTPUT_DIRECTORY : CHROME_FIXED_OUTPUT_DIRECTORY;
-  const replacementTarget = target ?? fixedOutputDirectory;
-  if (path.resolve(replacementTarget) !== fixedOutputDirectory) {
+  const fixedDirectory = fixedOutputDirectory(browser);
+  const replacementTarget = target ?? fixedDirectory;
+  if (path.resolve(replacementTarget) !== fixedDirectory) {
     throw new Error("Replacement is allowed only for the fixed extension output directory");
   }
-  const parent = path.dirname(fixedOutputDirectory);
+  if (isInside(ROOT, fixedDirectory)) throw new Error("Extension output must be outside the repository worktree.");
+  const parent = path.dirname(fixedDirectory);
+  if (!existsSync(parent)) throw new Error(`Fixed extension output parent does not exist: ${parent}`);
   if (await realpath(parent) !== parent) {
     throw new Error(`Fixed extension output parent must not be a symlink: ${parent}`);
   }
-  await assertOutsideWorktrees(fixedOutputDirectory);
+  await assertOutsideWorktrees(fixedDirectory);
   try {
-    const existing = await lstat(fixedOutputDirectory);
+    const existing = await lstat(fixedDirectory);
     if (existing.isSymbolicLink() || !existing.isDirectory()) {
-      throw new Error(`Fixed extension output must be a real directory: ${fixedOutputDirectory}`);
+      throw new Error(`Fixed extension output must be a real directory: ${fixedDirectory}`);
     }
-    await rm(fixedOutputDirectory, { recursive: true });
+    // Never wipe a folder that is not an earlier package build.
+    if ((await readdir(fixedDirectory)).length > 0 && !existsSync(path.join(fixedDirectory, "manifest.json"))) {
+      throw new Error(`Fixed extension output is not an earlier package build: ${fixedDirectory}`);
+    }
+    await rm(fixedDirectory, { recursive: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  await mkdir(fixedOutputDirectory, { recursive: false });
-  return fixedOutputDirectory;
+  await mkdir(fixedDirectory, { recursive: false });
+  return fixedDirectory;
 }
 
 async function copyRuntimeFiles(source: string, destination: string): Promise<void> {

@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { crc32, inflateRawSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildExtensionPackage, buildExtensionPackages, packageManifest } from "../extension/packaging/build";
+import { writeExtensionZip } from "../extension/packaging/zip";
 import {
   checkVersion,
   createZip,
@@ -40,6 +41,10 @@ function readZip(zip: Buffer): Map<string, string> {
   }
   return files;
 }
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("extension store package", () => {
   it("leaves documentation, store material and tests out", () => {
@@ -180,6 +185,9 @@ describe("extension store package", () => {
     await mkdir(target);
     await writeFile(path.join(target, "keep.txt"), "existing output");
     try {
+      await expect(buildExtensionPackage({ replaceFixedOutput: true }))
+        .rejects.toThrow("GLOSS_EXTENSION_OUTPUT_DIR");
+      vi.stubEnv("GLOSS_EXTENSION_OUTPUT_DIR", path.join(parent, "configured"));
       await expect(buildExtensionPackage({ outputDirectory: target, replaceFixedOutput: true }))
         .rejects.toThrow("Replacement is allowed only for the fixed extension output directory");
       await expect(buildExtensionPackage({ outputDirectory: target }))
@@ -208,6 +216,59 @@ describe("extension store package", () => {
       expect(dataNotice).toContain("sums counts across all years");
       expect(dataNotice).toContain("part-of-speech-tagged, capitalized, and non-letter");
       expect(dataNotice).toContain("3 through 12 characters, plus 16 listed corpus targets");
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+  it("refuses to wipe a configured folder that is not an earlier package build", async () => {
+    const parent = await realpath(await mkdtemp(path.join(tmpdir(), "gloss-package-foreign-")));
+    const target = path.join(parent, "foreign");
+    await mkdir(target);
+    await writeFile(path.join(target, "notes.txt"), "not an extension");
+    vi.stubEnv("GLOSS_EXTENSION_OUTPUT_DIR", target);
+    try {
+      await expect(buildExtensionPackage({ replaceFixedOutput: true }))
+        .rejects.toThrow("not an earlier package build");
+      await expect(readFile(path.join(target, "notes.txt"), "utf8")).resolves.toBe("not an extension");
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it("rebuilds the configured folders and keeps the Firefox sibling", async () => {
+    const parent = await realpath(await mkdtemp(path.join(tmpdir(), "gloss-package-fixed-")));
+    const target = path.join(parent, "chrome-build");
+    vi.stubEnv("GLOSS_EXTENSION_OUTPUT_DIR", target);
+    try {
+      const first = await buildExtensionPackages({ replaceFixedOutput: true });
+      expect(first.chromeDirectory).toBe(target);
+      expect(first.firefoxDirectory).toBe(`${target}-firefox`);
+      await writeFile(path.join(target, "stale.txt"), "old");
+      await buildExtensionPackages({ replaceFixedOutput: true });
+      await expect(readFile(path.join(target, "stale.txt"), "utf8")).rejects.toThrow();
+      await expect(readFile(path.join(target, "manifest.json"), "utf8")).resolves.toContain("version");
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+      await rm(`${target}-firefox`, { recursive: true, force: true });
+    }
+  });
+
+  it("ships the bundled Harper checker in the release zip, never the test stub", async () => {
+    const parent = await mkdtemp(path.join(tmpdir(), "gloss-package-zip-"));
+    const zipPath = path.join(parent, "release.zip");
+    vi.stubEnv("GLOSS_EXTENSION_ZIP_OUT", zipPath);
+    vi.stubEnv("GLOSS_EXTENSION_PACKAGE_OUT", "");
+    try {
+      await writeExtensionZip();
+      const files = readZip(readFileSync(zipPath));
+      expect(files.has("manifest.json")).toBe(true);
+      expect(files.has("writing-local-checker.js")).toBe(false);
+      expect(files.has("harper_wasm_bg.wasm")).toBe(true);
+      expect(files.has("LICENSE")).toBe(true);
+      expect(files.has("licenses/harper.js-LICENSE.txt")).toBe(true);
+      const background = files.get("background.js") ?? "";
+      expect(background).not.toContain("writing-local-checker");
+      expect(background.length).toBeGreaterThan(100_000);
     } finally {
       await rm(parent, { recursive: true, force: true });
     }

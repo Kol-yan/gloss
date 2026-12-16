@@ -264,7 +264,11 @@ folders under a temporary directory and prints both paths.
 then writes a versioned ZIP to a temporary directory and prints its path.
 Both outputs default outside the repository; set `GLOSS_EXTENSION_PACKAGE_OUT`
 or `GLOSS_EXTENSION_ZIP_OUT` to choose another empty package directory or new
-ZIP path outside a Git worktree. The package includes the local Harper engine,
+ZIP path outside a Git worktree. To rebuild the same unpacked folder every time, set
+`GLOSS_EXTENSION_OUTPUT_DIR` to an existing-parent path outside the repository
+and run `npm run extension:package -- --replace-fixed-output`; the Firefox build goes to
+the same path with a `-firefox` suffix, and a folder that is not an earlier
+package build is never wiped. The package includes the local Harper engine,
 its WebAssembly file, the shared content API and required license notices. It
 excludes packaging source, tests, `README.md`, `CHANGELOG` and `store/`. The
 build checks that every file named by each manifest is present and keeps the
