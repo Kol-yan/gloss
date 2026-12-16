@@ -1074,6 +1074,49 @@ describe("active writing controller", () => {
     expect(h.panel.model?.statusLine?.action).toBeNull();
   });
 
+  it("asks again within a minute when a pause says no fallback is set, so a new fallback is used", async () => {
+    const retryAt = 1_800_000_000_000 + 3_600_000;
+    let fallbackSet = false;
+    const h = harness({ handler: (message) => message.type === "check" ? (fallbackSet ? {
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "text-hash", contextToken: "context-token", suggestions: [],
+    } : { ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false }) : undefined });
+    const input = h.field("A typed sentence.");
+    await h.flush();
+    h.change(input, "A typed sentence changed.");
+    await h.advance(2500);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    const checks = () => h.messages.filter((message) => message.type === "check").length;
+    const before = checks();
+    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
+
+    fallbackSet = true;
+    await h.advance(65_000);
+    await h.flush();
+    expect(checks()).toBeGreaterThan(before);
+    expect(h.panel.model?.statusLine ?? null).toBeNull();
+  });
+
+  it("keeps a pause for its whole window when a fallback is already set and failed too", async () => {
+    const retryAt = 1_800_000_000_000 + 3_600_000;
+    const h = harness({ handler: (message) => message.type === "check" ? {
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: true,
+    } : undefined });
+    const input = h.field("A typed sentence.");
+    await h.flush();
+    h.change(input, "A typed sentence changed.");
+    await h.advance(2500);
+    await h.flush();
+    const checks = () => h.messages.filter((message) => message.type === "check").length;
+    const before = checks();
+    await h.advance(65_000);
+    await h.flush();
+    expect(checks()).toBe(before);
+  });
+
   it("does not show a pause notice when a fallback returns an AI check", async () => {
     const text = "A typed sentence changed.";
     const start = text.indexOf("changed");

@@ -562,7 +562,7 @@
       const pause = providerPauseFromAnswer(answer);
       if (pause) {
         state.checkSession.defer(batch);
-        checkPausedUntil = pause.retryAt;
+        checkPausedUntil = G.pauseHoldUntilMs(pause.retryAt, pause.fallbackConfigured, Date.now());
         if (active) active.providerPause = pause;
         scheduleAutoCheck(active);
       } else if (error === "busy") {
