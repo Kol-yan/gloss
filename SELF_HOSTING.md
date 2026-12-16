@@ -6,7 +6,7 @@ gloss is one Next.js container with a SQLite database on a mounted folder. This 
 
 - A Linux host with Docker and Compose, about 1 GB of free memory.
 - HTTPS in front of the container (a reverse proxy or a tunnel). The session cookie is `Secure`, so browsers only keep it over HTTPS (or on `localhost`).
-- A Meta API key (evaluation of practice answers and speech-to-text) and an OpenRouter API key (proofreading, sentence detection, practice exercises and translations). Without a key the features that need it report that they are switched off, and the editor still runs its local checks.
+- An OpenRouter API key (proofreading, sentence detection, practice exercises and translations) and, for evaluation of practice answers and speech-to-text, a Meta API key. Without a key the features that need it report that they are switched off, and the editor still runs its local checks.
 - Cloudflare Turnstile keys when the instance should offer the free guest demo. Guest enrollment without both keys is refused by default. A separate opt-in is available only for single-user use on the operator's own computer; see the local setup below.
 
 ## 1. Configure
@@ -20,7 +20,7 @@ cp .env.example .env.production
 | Variable | Meaning |
 |---|---|
 | `META_API_KEY` | Meta API key for the smart tier (evaluation of practice answers) and speech-to-text. |
-| `OPENROUTER_API_KEY` | OpenRouter API key for the hosted fast tier (proofreading, sentence detection, practice tasks and translations), funded by the operator. Without it those jobs answer that cloud checking is off; Meta is never used instead. |
+| `OPENROUTER_API_KEY` | OpenRouter API key for the hosted fast tier (proofreading, sentence detection, practice tasks and translations), funded by the operator. Without it those jobs answer that cloud checking is off; no other provider is used instead. |
 | `OPENROUTER_FAST_MODEL` | Optional hosted fast-tier text model from the local price table, or the supported `openai/gpt-oss-120b:floor` and `openai/gpt-oss-120b:nitro` routes; default `openai/gpt-oss-120b`. Unknown model IDs and unpriced presets are refused. The older name `OPENROUTER_PROOFREAD_MODEL` is read when this one is empty. |
 | `OPENROUTER_FAST_PRICE_IN_PER_M`, `OPENROUTER_FAST_PRICE_OUT_PER_M` | Optional USD-per-million input and output price overrides. Listed-model prices apply when omitted; each override must be at least its local table price. Price values do not enable an unknown model. |
 | `GLOSSY_KEY_SECRET` | Optional secret of at least 32 characters used to encrypt provider keys saved in AI Settings. If unset, gloss creates a random `.key-store-secret` file beside the database; keep that file with database backups. |

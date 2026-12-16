@@ -2,8 +2,8 @@
 
 gloss splits model work into two text tiers plus speech. A *text role* (one kind
 of job, `src/server/models/roles.ts`) fixes its tier, `max_tokens` and sampling
-settings. Speech roles instead fix their audio-duration and price bounds; Meta's
-realtime protocol has no output-token setting. The provider is chosen in
+settings. Speech roles instead fix their audio-duration and price bounds; the
+realtime speech protocol has no output-token setting. The provider is chosen in
 `src/server/models/access.ts`, and nothing else in the code talks to a model
 provider.
 
@@ -20,8 +20,8 @@ provider.
 | Generate practice exercises | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/exercise-pool.ts` |
 | Translate a practice meaning | fast | `openai/gpt-oss-120b` via OpenRouter | `src/server/practice/translations.ts` |
 
-For hosted-funded learners, Muse Spark and Muse Voice Transcribe use the Meta
-API, while the fast tier uses the operator's OpenRouter account. Operators can
+For hosted-funded learners, the smart-tier and speech models use the Meta
+API as their provider, while the fast tier uses the operator's OpenRouter account. Operators can
 set `OPENROUTER_FAST_MODEL` to a text model in the local price table or to the
 supported `openai/gpt-oss-120b:floor` and
 `openai/gpt-oss-120b:nitro` routes. Unknown model IDs and unpriced presets are
@@ -30,7 +30,7 @@ listed model's table price; a price override does not enable an unknown model.
 Visitors who bring their own keys can choose a provider and model for each task
 in AI Settings (see [Visitor keys](#visitor-keys)).
 
-## Muse Spark 1.3: evaluating practice responses
+## The smart tier: evaluating practice responses
 
 The regular word-engine session checks choice and recall answers in code. It
 sends only its open-ended `define_in_own_words` and `use_in_sentence` responses
@@ -59,8 +59,8 @@ Its written answer or transcript goes through
 
 ## Fast tier: cleaning up dictation
 
-The desktop **Dictate** action streams PCM audio through the server to Muse Voice
-Transcribe. After a final transcript and normal provider close, the server calls
+The desktop **Dictate** action streams PCM audio through the server to the speech-to-text
+model. After a final transcript and normal provider close, the server calls
 `cleanDictationFinal` once and `openai/gpt-oss-120b` via OpenRouter tidies it.
 The web batch route `POST /api/speech/dictate` remains available:
 
@@ -77,7 +77,7 @@ The web batch route `POST /api/speech/dictate` remains available:
 - Neither the audio nor the text is stored. Only the spending ledger records
   the two calls.
 
-## Muse Voice Transcribe 1.0: speech
+## Speech-to-text
 
 It is used for spoken answers on the separate saved-expression practice path
 (`POST /api/speech/transcribe`), batch dictation and realtime desktop dictation.
@@ -93,7 +93,7 @@ It is used for spoken answers on the separate saved-expression practice path
 - **Batch input.** The browser converts the recording to WAV (mono, 16-bit PCM,
   16 or 24 kHz, at most 60 seconds and 3 MB). The server checks the WAV before
   it reserves any money.
-- **Cost.** The code's Meta rate is $0.003 per minute ($0.18 per audio hour).
+- **Cost.** The code's rate for the speech model is $0.003 per minute ($0.18 per audio hour).
   Realtime reservations use 10-second blocks with a 1.25 safety margin:
   $0.000625 per block, $0.01875 for the 300-second guest or local maximum, or
   $0.1125 for the 1800-second owner-profile maximum.
@@ -101,7 +101,7 @@ It is used for spoken answers on the separate saved-expression practice path
   quota. Because realtime does not report billable cost, successful blocks
   settle at their reserved bound; interrupted or uncertain blocks remain
   charged at that bound.
-- **Role limit.** The Meta ASR protocol does not accept a token-output limit.
+- **Role limit.** The speech protocol does not accept a token-output limit.
   The realtime role is therefore bounded by duration and audio price. The
   separate cleanup call uses 2,048 output tokens.
 - **Storage.** The audio stays in memory and is dropped. For practice, only the
@@ -114,7 +114,7 @@ Detection follows eligible typing pauses, proofreading runs when requested,
 practice preparation can generate an eight-exercise pool, and missing practice
 translations are requested once and cached. The separate `POST /api/practice/tasks`
 route can generate a practice situation. These structured jobs use the fast
-tier, while answer evaluation uses Muse Spark. The price table in
+tier, while answer evaluation uses the smart tier. The price table in
 `src/server/models/prices.ts` shows the gap:
 
 | Model | Input, USD per 1M tokens | Output, USD per 1M tokens |
@@ -130,7 +130,7 @@ The proofreading prompt is measured on its own corpus. In the committed run
 - no correct sentence got a false error;
 - no meaning change went unflagged;
 
-A missing `OPENROUTER_API_KEY` switches the fast jobs off. Meta is never used
+A missing `OPENROUTER_API_KEY` switches the fast jobs off. No other provider is used
 in its place.
 
 ## Reservations, quotas and settlement
@@ -278,5 +278,5 @@ transcript can be confirmed or edited, then sent to the saved-expression
 evaluator and stored with the attempt; raw audio is not stored. Extension
 requests use the same server routes for eligible text; the extension does not
 send the page address, title, or referrer. See
-[the learning loop](learning-loop.md#5-text-sent-for-learning-features) and
+[the learning loop](learning-loop.md#7-text-sent-for-learning-features) and
 [selected text capture](../ARCHITECTURE.md#selected-text-capture).

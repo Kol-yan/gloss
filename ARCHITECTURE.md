@@ -7,8 +7,8 @@ Browser                                   Server (Next.js route handlers)
 ├─ Editor + rule checker (WASM worker)    ├─ Session and invites
 │   local suggestions, never uploaded     ├─ Budget: quotas + daily spend ceiling
 ├─ Practice: writing and voice            ├─ Proofread, practice situations (fast tier)
-└─ History                                ├─ Evaluation of answers (Muse Spark); dictation clean-up (fast tier: gpt-oss-120b)
-                                          ├─ Speech-to-text (Meta Muse Voice Transcribe)
+└─ History                                ├─ Evaluation of answers (smart tier); dictation clean-up (fast tier: gpt-oss-120b)
+                                          ├─ Speech-to-text (speech tier)
                                           └─ SQLite
 ```
 
@@ -215,7 +215,7 @@ prices remain unknown until verified.
 | Practice translations | fast (2048 output tokens, detect quota) |
 | Evaluation of learner answers | smart |
 | Dictation clean-up | Writing task (2048 output tokens) |
-| Speech-to-text | Meta Muse Voice Transcribe (`meta/muse-voice-transcribe-1.0` for visitors) |
+| Speech-to-text | Speech tier (`meta/muse-voice-transcribe-1.0` for visitors) |
 
 The fast tier asks OpenRouter for strict `json_schema` output, low reasoning,
 an explicit `max_tokens` and supported parameters. OpenRouter includes usage
@@ -276,8 +276,7 @@ published fresh-input, cache-read and output rates are known; its cache-write ra
 is unknown and reasoning uses the output rate as an estimate.
 
 Cost is the sum of each disjoint token bucket times its rate, rounded upward once
-to a whole micro-dollar. Audio rates include their billing rule. Meta Muse Voice
-Transcribe rounds reported duration down to whole seconds before applying its
+to a whole micro-dollar. Audio rates include their billing rule. The speech model rounds reported duration down to whole seconds before applying its
 50 micro-USD/second rate ($0.18 per hour); the request reservation still rounds
 duration up and applies the existing safety margin. Exact decimal conversion is
 used for provider-reported USD amounts. If a response
@@ -423,8 +422,8 @@ use instead, once for that suggestion's acceptance.
 
 Only opening Learning requests list-aware proposals. A separate fast-tier role
 reserves 2048 output tokens and its maximum cost atomically against the detect
-quota and normal daily ceiling. Spark and opaque model presets are refused for
-this role because they cannot guarantee a non-Spark call. The server selects at
+quota and normal daily ceiling. Opaque model presets are refused for
+this role because they cannot guarantee which model answers. The server selects at
 most 30 active saved expressions (currently all saved rows, newest first), and
 sends their text and meaning as data alongside the current text. Nothing fitting
 is the normal outcome; at most two proposals may specify exact UTF-16 replacement

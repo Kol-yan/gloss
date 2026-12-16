@@ -4,7 +4,8 @@
 
 - Node 26 (`.nvmrc`; `package.json` requires `>=26 <27`). The database uses
   the built-in `node:sqlite`.
-- To use the cloud features: a Meta API key and an OpenRouter API key. The
+- To use the cloud features: an OpenRouter API key, and optionally a Meta API key for
+  answer evaluation and speech-to-text. The
   editor and its local checks run without either.
 
 ## Run locally
