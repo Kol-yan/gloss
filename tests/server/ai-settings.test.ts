@@ -9,7 +9,7 @@ import {
   handleSaveChoice, handleTestKey,
   type HandlerOptions,
 } from "@/server/models/screen-handlers";
-import { buildSettingsView } from "@/server/models/screen";
+import { buildSettingsView, saveTaskChoice } from "@/server/models/screen";
 import { SCREEN_PROVIDERS } from "@/server/models/screen-providers";
 import { readProviderKey, saveProviderKey } from "@/server/models/key-store";
 import { readModelPreferences } from "@/server/models/settings";
@@ -280,6 +280,30 @@ describe("models offered by the settings screen", () => {
         backup: { provider: "groq", model: "openai/gpt-oss-20b" },
       }), ctx.learner, ctx.options);
       expect(same.status).toBe(400);
+    } finally { ctx.temp.cleanup(); }
+  });
+
+  it("shows OpenRouter serving text and dictation and accepts its dictation model", () => {
+    const ctx = setup();
+    try {
+      saveProviderKey(ctx.learner.id, "openrouter", OTHER_OPENROUTER_KEY, {}, ctx.options);
+      const settings = buildSettingsView(ctx.learner.id, ctx.options);
+      expect(settings.providers.find((provider) => provider.id === "openrouter")?.serves).toBe("Text · Dictation");
+      expect(settings.tasks.dictation.models).toEqual(expect.arrayContaining([
+        expect.objectContaining({ provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" }),
+      ]));
+
+      // The dictation model is accepted as the primary, and as a fallback next
+      // to another model on the same OpenRouter key.
+      saveTaskChoice(ctx.learner.id, "dictation",
+        { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" }, null, ctx.options);
+      expect(readModelPreferences(ctx.learner.id, ctx.temp.db).tasks.dictation.primary)
+        .toEqual({ provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" });
+      saveTaskChoice(ctx.learner.id, "dictation",
+        { provider: "openrouter", model: "custom/asr-model" },
+        { provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" }, ctx.options);
+      expect(readModelPreferences(ctx.learner.id, ctx.temp.db).tasks.dictation.fallback)
+        .toEqual({ provider: "openrouter", model: "meta/muse-voice-transcribe-1.0" });
     } finally { ctx.temp.cleanup(); }
   });
 
