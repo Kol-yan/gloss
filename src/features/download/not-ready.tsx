@@ -1,12 +1,5 @@
-import type { Metadata } from "next";
-import { notFound } from "next/navigation";
 import Link from "next/link";
-import { isProduct, REPOSITORY_URL, type Product } from "@/server/releases/latest";
-
-export const metadata: Metadata = {
-  title: "Download",
-  robots: { index: false, follow: false },
-};
+import { REPOSITORY_URL, type Product } from "@/server/releases/latest";
 
 const LINK = "font-semibold text-accent-strong underline underline-offset-3";
 
@@ -23,14 +16,9 @@ const COPY: Record<Product, { title: string; build: string; readme: string }> = 
   },
 };
 
-// Reached when no release has the file yet or GitHub cannot be read right now.
-export function generateStaticParams() {
-  return [{ product: "mac" }, { product: "extension" }];
-}
-
-export default async function NotReadyPage({ params }: { params: Promise<{ product: string }> }) {
-  const { product } = await params;
-  if (!isProduct(product)) notFound();
+// Shown by /download/mac and /download/extension. Each product has its own static page,
+// so any other address under /download/not-ready is an ordinary 404.
+export function NotReady({ product }: { product: Product }) {
   const copy = COPY[product];
   return (
     <article className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-4 py-8 text-base leading-relaxed text-ink sm:py-12">

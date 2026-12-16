@@ -1,8 +1,11 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import InstallPage from "@/app/install/page";
-import NotReadyPage from "@/app/download/not-ready/[product]/page";
+import NotReadyMacPage from "@/app/download/not-ready/mac/page";
+import NotReadyExtensionPage from "@/app/download/not-ready/extension/page";
 
 describe("install page", () => {
   const html = renderToStaticMarkup(createElement(InstallPage));
@@ -23,18 +26,28 @@ describe("install page", () => {
     expect(html).toContain("Firefox: coming soon");
   });
 
+  it("says AI suggestions and My words need the Mac app or a server", () => {
+    expect(html).toMatch(/AI suggestions and My words need the[\s\S]*Mac app[\s\S]*to be running/);
+    expect(html).toContain("on-device checks only");
+  });
+
   it("links nowhere into the hosted demo", () => {
     expect(html).not.toMatch(/href="\/(onboarding|editor|practice|settings)/);
   });
 });
 
-describe("not-ready page", () => {
-  it("says how to get each product now", async () => {
-    const mac = renderToStaticMarkup(await NotReadyPage({ params: Promise.resolve({ product: "mac" }) }));
+describe("not-ready pages", () => {
+  it("say how to get each product now", () => {
+    const mac = renderToStaticMarkup(createElement(NotReadyMacPage));
     expect(mac).toContain("The Mac app download is not ready yet");
     expect(mac).toContain("desktop/README.md");
-    const extension = renderToStaticMarkup(await NotReadyPage({ params: Promise.resolve({ product: "extension" }) }));
+    const extension = renderToStaticMarkup(createElement(NotReadyExtensionPage));
     expect(extension).toContain("The extension download is not ready yet");
     expect(extension).toContain("#browser-extension");
+  });
+
+  it("exist only for the two products, so any other address is a real 404", () => {
+    const dir = join(process.cwd(), "src/app/download/not-ready");
+    expect(readdirSync(dir).sort()).toEqual(["extension", "mac"]);
   });
 });
