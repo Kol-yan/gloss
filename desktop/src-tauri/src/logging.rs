@@ -17,9 +17,10 @@ use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Once, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
@@ -33,10 +34,12 @@ pub const LOG_FILE_BYTES: u128 = 1_000_000;
 pub const LOG_FILES_KEPT: usize = 5;
 /// Generous upper bound of one log line, used to size the log.
 pub const LOG_LINE_BYTES: u128 = 160;
-/// Busy upper bound of lines per hour: normal use writes up to three lines
-/// when the person switches app or field (about every twenty seconds in the
-/// busiest case); typing writes none.
-pub const LOG_LINES_PER_HOUR: u128 = 600;
+/// Busy upper bound of lines per hour, measured from real logs: every focus
+/// change, every typing pause that runs a local check and every model call
+/// writes a line, so a busy hour of typing writes about 1,500 to 2,000 lines.
+pub const LOG_LINES_PER_HOUR: u128 = 2000;
+/// Hours of a day that may be that busy; the rest of the day is far quieter.
+pub const LOG_BUSY_HOURS_PER_DAY: u128 = 8;
 const ENGINE_LOG_NAME: &str = "engine.log";
 const ENGINE_LOG_MAX_INPUT_LINE_BYTES: usize = 4_096;
 const ENGINE_LOG_REDACTED_LINE: &str = "[gloss] engine output omitted";
@@ -461,7 +464,44 @@ fn open_private_append(path: &Path) -> io::Result<File> {
 /// only notes every hundredth, so a loop of panics cannot push the history
 /// out of the rotated files.
 const FULL_REPORTS_PER_SITE: u32 = 3;
-const REPEAT_REPORT_EVERY: u32 = 100;
+const REPEAT_REPORT_EVERY: u32 = 1000;
+
+/// Whether the `seen`-th repeat of the same event is written: the first few
+/// in full, then only every [`REPEAT_REPORT_EVERY`]th.
+fn repeat_is_logged(seen: u32) -> bool {
+    seen <= FULL_REPORTS_PER_SITE || seen % REPEAT_REPORT_EVERY == 0
+}
+
+/// How long a panicking thread waits for its report to be written. The report
+/// runs on a helper thread: if the panic happened while this thread held the
+/// logger's own lock, writing from here would wait on itself forever.
+const PANIC_REPORT_WAIT: Duration = Duration::from_millis(500);
+
+/// Lets one report run at a time; a panic inside a report, or a second panic
+/// while one is being written, is skipped instead of looping.
+struct ReportGate(AtomicBool);
+
+impl ReportGate {
+    const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+}
+
+fn report_without_blocking(gate: &ReportGate, report: &Arc<dyn Fn(String) + Send + Sync>, line: String, wait: Duration) {
+    if gate.0.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let (done, finished) = mpsc::channel();
+    let report = Arc::clone(report);
+    let spawned = thread::Builder::new().name("gloss-panic-report".into()).spawn(move || {
+        report(line);
+        let _ = done.send(());
+    });
+    if spawned.is_ok() {
+        let _ = finished.recv_timeout(wait);
+    }
+    gate.0.store(false, Ordering::Release);
+}
 
 /// One log line for a panic. The panic message is deliberately not an
 /// argument: it can quote the person's text.
@@ -491,9 +531,18 @@ fn short_path(file: &str) -> String {
 /// reports through `report`. Installed once; later calls are ignored.
 pub fn install_panic_hook_with(report: impl Fn(String) + Send + Sync + 'static) {
     static INSTALLED: Once = Once::new();
+    static GATE: ReportGate = ReportGate::new();
     INSTALLED.call_once(|| {
+        let report: Arc<dyn Fn(String) + Send + Sync> = Arc::new(report);
         let sites: Mutex<HashMap<(String, u32), u32>> = Mutex::new(HashMap::new());
+        // Test builds keep the previous hook, so an assertion message of any
+        // other test still reaches the test output. Release builds never do:
+        // the default hook prints the message, which can quote the text.
+        #[cfg(test)]
+        let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
+            #[cfg(test)]
+            previous(info);
             let location = info.location();
             let file = location.map(|place| place.file());
             let line = location.map(|place| place.line());
@@ -503,11 +552,11 @@ pub fn install_panic_hook_with(report: impl Fn(String) + Send + Sync + 'static) 
                 *count += 1;
                 *count
             };
-            if seen > FULL_REPORTS_PER_SITE && seen % REPEAT_REPORT_EVERY != 0 {
+            if !repeat_is_logged(seen) {
                 return;
             }
             let thread = std::thread::current();
-            report(panic_line(thread.name(), file, line, seen));
+            report_without_blocking(&GATE, &report, panic_line(thread.name(), file, line, seen), PANIC_REPORT_WAIT);
         }));
     });
 }
@@ -528,11 +577,27 @@ pub fn guarded<R>(what: &'static str, work: impl FnOnce() -> R) -> Option<R> {
     match panic::catch_unwind(AssertUnwindSafe(work)) {
         Ok(value) => Some(value),
         Err(_) => {
-            log::warn!("[gloss] {what}: recovered after a panic");
+            // A field that panics on every read must not fill the log: the
+            // first few recoveries are written, then only every thousandth.
+            let seen = note_recovery(what);
+            if repeat_is_logged(seen) {
+                log::warn!("[gloss] {what}: recovered after a panic (occurrence {seen})");
+            }
             None
         }
     }
 }
+
+/// Counts one more recovery of this kind of work and returns how many so far.
+fn note_recovery(what: &'static str) -> u32 {
+    let mut counts = lock(&RECOVERIES);
+    let count = counts.entry(what).or_insert(0);
+    *count = count.saturating_add(1);
+    *count
+}
+
+static RECOVERIES: std::sync::LazyLock<Mutex<HashMap<&'static str, u32>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// One step of a background loop: runs `work` on `state`, and when it panics
 /// runs `recover` so the loop can go on with the next event. Returns whether
@@ -586,18 +651,35 @@ mod tests {
         install_panic_hook_with(move |line| sink.lock().unwrap().push(line));
 
         // Other tests may panic on purpose; only this thread's lines count.
-        let handle = std::thread::Builder::new()
-            .name("hook-probe-thread".into())
-            .spawn(|| {
-                let secret = "private\u{a0}sentence \u{1F600} \u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}";
-                let _ = guarded("probe", || -> () { panic!("quoted text: {secret}") });
-            })
-            .unwrap();
-        handle.join().unwrap();
+        // The hook writes one report at a time and skips a panic that lands
+        // while another test's report is being written, so a probe can be
+        // skipped. The first few panics of a place are all reported: retry.
+        let mut attempts = 0;
+        let mine_count = || lines.lock().unwrap().iter().filter(|line| line.contains("hook-probe-thread")).count();
+        while mine_count() == 0 && attempts < FULL_REPORTS_PER_SITE {
+            attempts += 1;
+            let handle = std::thread::Builder::new()
+                .name("hook-probe-thread".into())
+                .spawn(|| {
+                    let secret = "private\u{a0}sentence \u{1F600} \u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}";
+                    let _ = guarded("probe", || -> () { panic!("quoted text: {secret}") });
+                })
+                .unwrap();
+            handle.join().unwrap();
+            // The report runs on a helper thread the panicking thread waits
+            // for only briefly; on a loaded machine the line can land after
+            // the join. A skipped probe never lands, so waiting costs only
+            // time. Poll before deciding to retry, or a late line would be
+            // followed by a second probe and count twice.
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while mine_count() == 0 && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
 
         let lines = lines.lock().unwrap();
         let mine: Vec<&String> = lines.iter().filter(|line| line.contains("hook-probe-thread")).collect();
-        assert_eq!(mine.len(), 1, "one panic, one line: {mine:?}");
+        assert_eq!(mine.len(), 1, "one reported panic, one line: {mine:?}");
         assert!(mine[0].contains("logging.rs:"), "the source place is named: {}", mine[0]);
         assert!(!mine[0].contains("private") && !mine[0].contains("quoted"), "no message: {}", mine[0]);
     }
@@ -636,10 +718,83 @@ mod tests {
     #[test]
     fn the_log_keeps_a_day_and_stays_small() {
         let kept_bytes = LOG_FILE_BYTES * LOG_FILES_KEPT as u128;
-        let day_bytes = LOG_LINES_PER_HOUR * 24 * LOG_LINE_BYTES;
+        let quiet_hours = 24 - LOG_BUSY_HOURS_PER_DAY;
+        // Quiet hours write about a tenth of a busy hour.
+        let day_lines = LOG_LINES_PER_HOUR * LOG_BUSY_HOURS_PER_DAY + LOG_LINES_PER_HOUR / 10 * quiet_hours;
+        let day_bytes = day_lines * LOG_LINE_BYTES;
         assert!(kept_bytes >= day_bytes, "{kept_bytes} bytes kept, {day_bytes} needed for a busy day");
         assert!(kept_bytes <= 8_000_000, "the log stays within a few megabytes: {kept_bytes}");
         assert!(LOG_FILES_KEPT >= 3, "old files are rotated, not dropped at the first limit");
+    }
+
+    #[test]
+    fn a_failure_that_repeats_all_day_cannot_fill_the_log() {
+        // One event per 50 ms for a whole day, from either the hook or a recovery.
+        let repeats: u32 = 20 * 60 * 60 * 24;
+        let written = (1..=repeats).filter(|seen| repeat_is_logged(*seen)).count() as u128;
+        assert!(written * LOG_LINE_BYTES < LOG_FILE_BYTES / 2, "{written} lines in a day is too many");
+        assert!(repeat_is_logged(1) && repeat_is_logged(FULL_REPORTS_PER_SITE));
+        assert!(!repeat_is_logged(FULL_REPORTS_PER_SITE + 1));
+    }
+
+    #[test]
+    fn recovered_lines_are_throttled_for_one_repeating_failure() {
+        let mut written = 0;
+        for _ in 0..4000 {
+            assert_eq!(guarded("throttle probe", || -> u8 { panic!("boom") }), None);
+        }
+        assert_eq!(note_recovery("throttle probe"), 4001, "every recovery is counted");
+        for seen in 1..=4000 {
+            if repeat_is_logged(seen) {
+                written += 1;
+            }
+        }
+        assert_eq!(written, 3 + 4);
+    }
+
+    #[test]
+    fn a_report_that_cannot_finish_does_not_hold_the_panicking_thread() {
+        let gate = ReportGate::new();
+        let (release, blocked) = mpsc::channel::<()>();
+        let blocked = Mutex::new(blocked);
+        let report: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |_| {
+            let _ = lock(&blocked).recv_timeout(Duration::from_secs(5));
+        });
+        let started = std::time::Instant::now();
+        report_without_blocking(&gate, &report, "line".into(), Duration::from_millis(100));
+        assert!(started.elapsed() < Duration::from_secs(2), "the thread waited for a stuck logger");
+        let _ = release.send(());
+    }
+
+    #[test]
+    fn a_report_that_panics_or_re_enters_is_skipped_not_repeated() {
+        let gate = Arc::new(ReportGate::new());
+        let calls = Arc::new(Mutex::new(0u32));
+        let inner_gate = Arc::clone(&gate);
+        let inner_calls = Arc::clone(&calls);
+        let holder: Arc<Mutex<Option<Arc<dyn Fn(String) + Send + Sync>>>> = Arc::new(Mutex::new(None));
+        let inner_holder = Arc::clone(&holder);
+        let report: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| {
+            *lock(&inner_calls) += 1;
+            let again = lock(&inner_holder).clone().expect("report stored");
+            report_without_blocking(&inner_gate, &again, line, Duration::from_millis(50));
+        });
+        *lock(&holder) = Some(Arc::clone(&report));
+        report_without_blocking(&gate, &report, "line".into(), Duration::from_secs(2));
+        assert_eq!(*lock(&calls), 1, "a report written inside a report is skipped");
+        // The gate opens again afterwards.
+        report_without_blocking(&gate, &report, "line".into(), Duration::from_secs(2));
+        assert_eq!(*lock(&calls), 2);
+    }
+
+    #[test]
+    fn a_normal_report_is_written_before_the_panic_continues() {
+        let gate = ReportGate::new();
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&lines);
+        let report: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line| lock(&sink).push(line));
+        report_without_blocking(&gate, &report, "written".into(), PANIC_REPORT_WAIT);
+        assert_eq!(*lock(&lines), vec!["written".to_owned()]);
     }
 
     #[test]

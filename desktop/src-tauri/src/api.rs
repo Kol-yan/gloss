@@ -443,6 +443,29 @@ pub enum ApiError {
 }
 
 impl ApiError {
+    /// A short fixed label for log lines. The server's own code is kept when it
+    /// is a plain lowercase word (at most 40 characters); the message and any
+    /// other detail never reach the log.
+    pub fn log_code(&self) -> String {
+        match self {
+            ApiError::Server { code, .. }
+                if !code.is_empty()
+                    && code.len() <= 40
+                    && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_') =>
+            {
+                code.clone()
+            }
+            ApiError::Server { .. } => "server_error".into(),
+            ApiError::ProviderPaused { .. } => "provider_paused".into(),
+            ApiError::TextsForgotten { .. } => "texts_forgotten".into(),
+            ApiError::Network => "network".into(),
+            ApiError::BadResponse => "bad_response".into(),
+            ApiError::Unauthorized => "unauthorized".into(),
+            #[cfg(test)]
+            ApiError::InvalidInvite => "invalid_invite".into(),
+        }
+    }
+
     pub fn is_unauthorized(&self) -> bool {
         matches!(self, ApiError::Server { code, .. } if code == "unauthorized")
     }
@@ -1447,6 +1470,19 @@ pub fn invite_token_from_input(input: &str, server: &Url) -> Result<String, Stri
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn log_code_names_the_error_kind_and_never_the_message() {
+        let server = ApiError::Server { code: "writing_paused".into(), message: "private words in a message".into() };
+        assert_eq!(server.log_code(), "writing_paused");
+        let odd = ApiError::Server { code: "Bad Code: private words".into(), message: String::new() };
+        assert_eq!(odd.log_code(), "server_error");
+        let long = ApiError::Server { code: "a".repeat(41), message: String::new() };
+        assert_eq!(long.log_code(), "server_error");
+        assert_eq!(ApiError::Network.log_code(), "network");
+        assert_eq!(ApiError::ProviderPaused { retry_at_ms: 5, fallback_configured: None }.log_code(), "provider_paused");
+        assert_eq!(ApiError::TextsForgotten { epoch: 2 }.log_code(), "texts_forgotten");
+    }
+
     use super::*;
 
     const TOKEN: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123-_Q";
