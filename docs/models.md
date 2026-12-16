@@ -57,6 +57,22 @@ Its written answer or transcript goes through
   SHA-256 hashes. Editing either prompt fails its version check until a new
   corpus run is committed.
 
+## Muse Ember 1.1: available, not a default
+
+`muse-ember-1.1` is in the Meta catalog for Writing and Practice and in the
+reservation price table at $0.07 input / $0.35 output per 1M tokens (cached
+input $0.002), the same rate at any context length, with limits of 150 requests
+and 3,000,000 tokens per minute per team (Meta pricing page, checked December
+2026). No hosted or guest default was changed to it: choosing it over Ember
+1.0 for a task is the owner's decision. It is Standard mode only; there is no
+contributor-mode variant to retire, and no contributor-mode Spark ID
+(those variants are removed December 16, 2026) appears in code, eval or
+docs -- the standard IDs `muse-spark-1.3`
+and `muse-ember-1.1` are the only Meta text IDs used. Ember 1.0 stays unpriced
+in the reservation table because its price has two tiers (up to 200K input
+tokens $0.10/$0.50, above that $0.30/$1.50), which a single table rate cannot
+bound safely; BYOK use is unaffected.
+
 ## Fast tier: cleaning up dictation
 
 The desktop **Dictate** action streams PCM audio through the server to Muse Voice
@@ -120,6 +136,8 @@ tier, while answer evaluation uses Muse Spark. The price table in
 | Model | Input, USD per 1M tokens | Output, USD per 1M tokens |
 |---|---|---|
 | Muse Spark 1.3 | 1.25 | 4.25 |
+| Muse Ember 1.1 | 0.07 | 0.35 |
+| Muse Ember 1.0, up to 200K input tokens (higher rates above that) | 0.10 | 0.50 |
 | `openai/gpt-oss-120b`, range of listed providers | 0.03–0.35 | 0.107–0.95 |
 | `openai/gpt-oss-120b`, bound used for reservations | 0.70 | 1.90 |
 

@@ -37,6 +37,9 @@ export const FAST_PRICE_DEFAULT: TextPrice = Object.freeze({
 
 const mutableModelPrices: Record<string, TextPrice | AsrPrice> = {
   "muse-spark-1.3": { kind: "text", inputUsdPerMTok: 1.25, outputUsdPerMTok: 4.25 },
+  // Standard mode only (no contributor variant). Same rate at any context
+  // length; limits 150 RPM and 3,000,000 TPM (pricing page, checked Dec 2026).
+  "muse-ember-1.1": { kind: "text", inputUsdPerMTok: 0.07, outputUsdPerMTok: 0.35 },
   // The operator's fast-tier preset routes to gpt-oss-120b; the conservative
   // gpt-oss-120b bound applies until an explicit price is configured.
   "@preset/gpt-oss-120b-balanced": FAST_PRICE_DEFAULT,
