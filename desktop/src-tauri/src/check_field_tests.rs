@@ -108,7 +108,10 @@ impl MockApi {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                     continue;
                 };
-                if setup(&stream, std::time::Duration::from_secs(2)).is_err() {
+                // On macOS an accepted socket inherits the listener's
+                // non-blocking mode, which would make reads fail at once.
+                let _ = stream.set_nonblocking(false);
+                if setup(&stream,std::time::Duration::from_secs(2)).is_err() {
                     // A connection whose timeout cannot be configured is dropped
                     // without stopping the accept loop or counting a call.
                     continue;
@@ -305,11 +308,16 @@ fn proofread_reports_known_epoch_and_fresh_only_for_deliberate_checks() {
 
 #[test]
 fn ambient_waits_for_authorization_at_a_positive_epoch_while_explicit_goes_out() {
+    let _send_serial = crate::state::lock(&crate::check::AUTOMATIC_SEND_SERIAL);
+    crate::check::reset_automatic_sends_for_tests();
     let api = MockApi::new();
+    // The server reports epoch 3, so the first ambient attempt syncs it
+    // through `/api/me` and binds the gate to this session. A conflict
+    // notice for a session the gate is not bound to is ignored by design.
+    *api.me_epoch.lock().unwrap() = Some(3);
     let state = api.state(Arc::new(TestPlatform::allowed()));
     state.engine_ready.store(true, Ordering::Release);
     let session = state.session().expect("stored session");
-    crate::text_epoch::note_forgotten(&state, &session, 3);
     // Ambient without authorization: held, zero HTTP attempts.
     let held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
         &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
@@ -473,7 +481,10 @@ fn read_http_response<R: Read>(mut reader: R) -> std::io::Result<String> {
 
 fn raw_get(addr: &str, path: &str) -> String {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    // macOS answers EINVAL here when the peer has already closed; the reads
+    // below then return what was sent (or the end of the stream), so the
+    // timeout is only a safety net and its failure is not a test failure.
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     write!(stream, "GET {path} HTTP/1.0\r\nHost: test\r\nConnection: close\r\n\r\n").unwrap();
     read_http_response(std::io::BufReader::new(stream))
         .unwrap_or_else(|error| panic!("GET {path} returned an incomplete response: {error}"))
