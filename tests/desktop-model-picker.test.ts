@@ -15,9 +15,9 @@ const catalog = { provider: "groq", providerName: "Groq", recommended: false,
 function writingView(): AiSettingsView {
   return {
     providers: [
-      { id: "groq", name: "Groq", group: "Text", recommended: true, phrase: "",
+      { id: "groq", name: "Groq", group: "Text", recommended: true, serves: "Text", phrase: "",
         tooltip: "", keyAdded: true, more: false, keyPage: "" },
-      { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, phrase: "",
+      { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, serves: "Text · Dictation", phrase: "",
         tooltip: "", keyAdded: true, more: false, keyPage: "" },
     ],
     tasks: {

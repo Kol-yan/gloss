@@ -230,7 +230,8 @@ export function providerRow(provider: AiProviderView, menuOpen: boolean, note: s
           <button type="button" role="menuitem" data-action="replace-key" data-provider="${esc(provider.id)}">Replace key</button>
           <button type="button" role="menuitem" data-action="remove-key" data-provider="${esc(provider.id)}">Remove</button></div>` : ""}</div>`
     : `<div class="act"><button type="button" class="btn" data-action="add-key" data-provider="${esc(provider.id)}">Add key</button></div><div></div>`;
-  return `<div class="row prow"><div class="mi">${logo(provider.id)}<div class="mname">${esc(provider.name)}${label}${tip(provider.tooltip)}</div></div>${right}</div>`;
+  const serves = provider.serves ? `<span class="d">${esc(provider.serves)}</span>` : "";
+  return `<div class="row prow"><div class="mi">${logo(provider.id)}<div class="mname"><span class="pname">${esc(provider.name)}${label}${tip(provider.tooltip)}</span>${serves}</div></div>${right}</div>`;
 }
 
 export interface ProvidersState {

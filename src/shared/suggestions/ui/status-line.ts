@@ -35,6 +35,24 @@ export type StatusProblem =
   | { kind: "failed" }
   | { kind: "copied"; reason?: string };
 
+/** While a pause says "no fallback is set", the person may add one at any
+ * time. Hosts ask again after this long instead of waiting out the whole
+ * pause; the server still answers from its own pause record without calling
+ * the provider, so the extra ask is cheap. */
+export const PAUSE_NO_FALLBACK_RECHECK_MS = 60_000;
+
+/** When a host may send the next check after a provider pause. A pause that
+ * says a fallback was tried and failed holds until the provider's own time. */
+export function pauseHoldUntilMs(
+  retryAtMs: number,
+  fallbackConfigured: boolean | null | undefined,
+  nowMs: number = Date.now(),
+): number {
+  return fallbackConfigured === true
+    ? retryAtMs
+    : Math.min(retryAtMs, nowMs + PAUSE_NO_FALLBACK_RECHECK_MS);
+}
+
 /** How long good news such as "Copied" stays visible. */
 export const STATUS_GOOD_NEWS_MS = 4000;
 export const STATUS_MAX_WORDS = 5;

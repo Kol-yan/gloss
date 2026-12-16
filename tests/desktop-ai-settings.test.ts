@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { AiSettingsView, AiUsageOperationRow, AiUsageView } from "@/shared/ai-settings";
 import { PROVIDER_ICONS } from "../desktop/src/ai-icons";
 import {
-  failedAddKeyState, formatSpent, logo, renderAddKey, renderModels, renderMore, renderProviders, renderUsage, TASKS,
+  failedAddKeyState, formatSpent, logo, providerRow, renderAddKey, renderModels, renderMore, renderProviders,
+  renderUsage, TASKS,
 } from "../desktop/src/ai-view";
 import { dedupeModels, handlePickerKey, isPresetValue, planProbe, renderModelPicker } from "../desktop/src/model-picker";
 import { SCREEN_PROVIDERS } from "../src/server/models/screen-providers";
@@ -13,15 +14,15 @@ import { fallbackTaskFromSettingsPage } from "../src/shared/suggestions/ui/fallb
 
 const view: AiSettingsView = {
   providers: [
-    { id: "meta", name: "Meta", group: "Dictation", recommended: false, phrase: "Live speech to text",
+    { id: "meta", name: "Meta", group: "Dictation", recommended: false, serves: "Dictation", phrase: "Live speech to text",
       tooltip: "Meta's speech and text models.", keyAdded: true, more: false, keyPage: "dev.meta.ai" },
-    { id: "groq", name: "Groq", group: "Text", recommended: true, phrase: "Fast text inference",
+    { id: "groq", name: "Groq", group: "Text", recommended: true, serves: "Text", phrase: "Fast text inference",
       tooltip: "Free plan without a card. Daily limits apply.", keyAdded: true, more: false, keyPage: "console.groq.com/keys" },
-    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, phrase: "Routes to many providers",
+    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, serves: "Text · Dictation", phrase: "Routes to many providers",
       tooltip: "One key reaches many models.", keyAdded: false, more: false, keyPage: "openrouter.ai/settings/keys" },
-    { id: "gemini-compatible", name: "Google Gemini", group: "Text", recommended: false, phrase: "",
+    { id: "gemini-compatible", name: "Google Gemini", group: "Text", recommended: false, serves: "", phrase: "",
       tooltip: "Gemini.", keyAdded: false, more: true, keyPage: "aistudio.google.com/apikey" },
-    { id: "custom", name: "OpenAI-compatible", group: "Text", recommended: false, phrase: "Your own address",
+    { id: "custom", name: "OpenAI-compatible", group: "Text", recommended: false, serves: "Text", phrase: "Your own address",
       tooltip: "Your own address.", keyAdded: false, more: true, keyPage: "" },
   ],
   tasks: {
@@ -151,6 +152,8 @@ describe("AI pages of the settings window", () => {
     }
     // The same words stay available in a tooltip.
     expect(renderProviders(view, { menu: null, notes: {} })).toContain("Free plan without a card");
+    // The single OpenRouter row shows what it serves, under its name.
+    expect(renderProviders(view, { menu: null, notes: {} })).toContain("Text · Dictation");
     for (const file of ["ai-view.ts", "ai-settings.ts", "ai-api.ts", "ai-icons.ts"]) {
       // The stylesheet classes "card", "model-card" and "usage-card" are not words on the screen.
       const source = readFileSync(`desktop/src/${file}`, "utf8").replace(/card/g, "");
@@ -370,6 +373,15 @@ describe("AI pages of the settings window", () => {
     expect(more).toContain("Google Gemini");
     expect(more).toContain(">Custom<");
     expect(more).toContain("OpenAI-compatible");
+  });
+
+  it("shows what a provider serves under its name, once per row", () => {
+    const openrouter = view.providers.find((provider) => provider.id === "openrouter")!;
+    const row = providerRow(openrouter, false, null);
+    expect(row).toContain('<span class="d">Text · Dictation</span>');
+    expect(row.split("Text · Dictation")).toHaveLength(2);
+    const html = renderProviders(view, { menu: null, notes: {} });
+    expect(html.split("Text · Dictation")).toHaveLength(2);
   });
 
   it("labels exact, at-least and Unknown usage totals with a month header", () => {

@@ -180,6 +180,12 @@ fn is_plain_text_role(role: &str) -> bool {
     matches!(role, "AXTextArea" | "AXTextField" | "AXComboBox")
 }
 
+/// Whether an element found outside the frontmost application's own focus
+/// belongs to that application: the only one the privacy gate has judged.
+fn selection_source_is_gated(element_pid: Option<i32>, frontmost_pid: i32) -> bool {
+    element_pid == Some(frontmost_pid)
+}
+
 /// Roles that can carry readable text without an editability signal. Plain
 /// roles are ordinary typing places; rich `AXGroup`/`AXWebArea` roots cover
 /// contenteditable-style editors; `AXStaticText` covers readonly text
@@ -208,6 +214,13 @@ fn is_control_role(role: &str) -> bool {
             | "AXDisclosureTriangle"
             | "AXValueIndicator"
             | "AXPopUpButton"
+            // Settable but never a string: a date picker, a level meter and
+            // two layout containers. Treating them as typing places only
+            // stops the child search and ends in an empty read.
+            | "AXDateTimeArea"
+            | "AXLevelIndicator"
+            | "AXSplitter"
+            | "AXTabGroup"
     )
 }
 
@@ -672,11 +685,25 @@ impl Platform for MacPlatform {
                 return None;
             }
             let application = AXUIElement::new_application(pid);
-            let focused = ["AXFocusedUIElement", "AXFocusedWindow"]
+            let from_application = ["AXFocusedUIElement", "AXFocusedWindow"]
                 .iter()
                 .find_map(|name| copy_attribute(&application, name))
-                .or_else(|| copy_attribute(&system, "AXFocusedUIElement"))?;
-            let element = focused.downcast::<AXUIElement>().ok()?;
+                .and_then(|value| value.downcast::<AXUIElement>().ok());
+            let element = match from_application {
+                Some(element) => element,
+                // The system-wide focus is a second source the privacy gate
+                // never classified. It counts only when it belongs to the
+                // frontmost application the gate looked at.
+                None => {
+                    let element = copy_attribute(&system, "AXFocusedUIElement")?.downcast::<AXUIElement>().ok()?;
+                    let mut owner: i32 = 0;
+                    let known = element.pid(NonNull::from(&mut owner)) == AXError::Success;
+                    if !selection_source_is_gated(known.then_some(owner), pid) {
+                        return None;
+                    }
+                    element
+                }
+            };
             if element_is_secure(&element) {
                 return None;
             }
@@ -2494,6 +2521,13 @@ mod tests {
     }
 
     #[test]
+    fn a_selection_source_outside_the_gated_application_is_refused() {
+        assert!(selection_source_is_gated(Some(412), 412));
+        assert!(!selection_source_is_gated(Some(977), 412), "another app's focus was never classified");
+        assert!(!selection_source_is_gated(None, 412), "an unknown owner is refused");
+    }
+
+    #[test]
     fn numeric_controls_are_never_terminal_and_never_read() {
         // A slider, stepper or checkbox with a settable numeric AXValue is
         // not a text field.
@@ -2510,6 +2544,10 @@ mod tests {
             "AXDisclosureTriangle",
             "AXValueIndicator",
             "AXPopUpButton",
+            "AXDateTimeArea",
+            "AXLevelIndicator",
+            "AXSplitter",
+            "AXTabGroup",
         ] {
             assert!(!is_text_capable_role(role), "{role} carries no readable text");
             assert!(is_control_role(role), "{role} is denied by the shared control list");
@@ -2868,6 +2906,10 @@ mod tests {
             "AXDisclosureTriangle",
             "AXValueIndicator",
             "AXPopUpButton",
+            "AXDateTimeArea",
+            "AXLevelIndicator",
+            "AXSplitter",
+            "AXTabGroup",
         ] {
             let reads = std::cell::Cell::new(0usize);
             let fallbacks = std::cell::Cell::new(0usize);

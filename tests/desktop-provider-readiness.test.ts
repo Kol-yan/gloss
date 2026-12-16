@@ -92,7 +92,7 @@ describe("desktop provider readiness regressions", () => {
     expect(allowedHosts).toEqual(listedHosts);
 
     const provider = {
-      id: "soniox", name: "Soniox", group: "Dictation" as const, recommended: true, phrase: "",
+      id: "soniox", name: "Soniox", group: "Dictation" as const, recommended: true, serves: "Dictation", phrase: "",
       tooltip: "", keyAdded: false, more: false, keyPage: "console.soniox.com",
     };
     const addKey = renderAddKey(provider, {
@@ -107,7 +107,7 @@ describe("desktop provider readiness regressions", () => {
   it("sends the selected Dictation model through the model check", async () => {
     const view: AiSettingsView = {
       providers: [{ id: "vercel", name: "Vercel AI Gateway", group: "Dictation", recommended: false,
-        phrase: "Speech to text", tooltip: "", keyAdded: true, more: false, keyPage: "vercel.com" }],
+        serves: "Dictation", phrase: "Speech to text", tooltip: "", keyAdded: true, more: false, keyPage: "vercel.com" }],
       tasks: {
         dictation: { models: [{ provider: "vercel", providerName: "Vercel AI Gateway", model: MODEL,
           name: "MAI-Transcribe 2 Streaming", recommended: false, phrase: "", tooltip: "", preview: false, mode: "Live" }],

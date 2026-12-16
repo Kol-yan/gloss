@@ -203,7 +203,7 @@ pub fn open_field(app: &AppHandle, field: TextField) {
         let (response, session) = match model_result {
             Some(Ok(result)) => result,
             Some(Err(error)) => {
-                log::info!("[gloss] panel: local results available, AI check unavailable ({error:?})");
+                log::info!("[gloss] panel: local results available, AI check unavailable ({})", error.log_code());
                 return;
             }
             None => return,
@@ -757,7 +757,7 @@ fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
             set_view(&app, generation, view);
         }
         Err(error) => {
-            log::info!("[gloss] check: POST /api/proofread failed ({error:?})");
+            log::info!("[gloss] check: POST /api/proofread failed ({})", error.log_code());
             state::forget_session_if_unauthorized(&app, &error);
             let action = error.is_unauthorized().then_some(PanelAction::OpenSettings);
             notice(&app, generation, "Couldn't check this text", &error.learner_message(&state.origin()), action);

@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { StatusLine } from "@/components/status-line";
 import {
   STATUS_GOOD_NEWS_MS,
+  PAUSE_NO_FALLBACK_RECHECK_MS,
   STATUS_LINE_CSS,
+  pauseHoldUntilMs,
   renderStatusLine,
   statusKeepsIconDot,
   statusLineFor,
@@ -180,5 +182,15 @@ describe("the dictation pill maps raw text to one safe line", () => {
     expect(line.text).toBe("Copied");
     expect(line.autoHideMs).toBe(4000);
     expect(line.reason).toContain("⌘V");
+  });
+});
+
+describe("pause hold", () => {
+  it("rechecks soon while no fallback is set and waits out the pause once one failed too", () => {
+    const retryAt = NOW + 3_600_000;
+    expect(pauseHoldUntilMs(retryAt, false, NOW)).toBe(NOW + PAUSE_NO_FALLBACK_RECHECK_MS);
+    expect(pauseHoldUntilMs(retryAt, null, NOW)).toBe(NOW + PAUSE_NO_FALLBACK_RECHECK_MS);
+    expect(pauseHoldUntilMs(retryAt, true, NOW)).toBe(retryAt);
+    expect(pauseHoldUntilMs(NOW + 5000, false, NOW)).toBe(NOW + 5000);
   });
 });

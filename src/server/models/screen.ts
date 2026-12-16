@@ -114,12 +114,21 @@ function cataloguedOrder(rows: AiModelView[]): AiModelView[] {
   });
 }
 
+// What a provider's catalog models can do, with text before speech because the
+// person reads the common case first. Empty when no catalog model names it.
+function providerServes(id: string): string {
+  const tasks = new Set(MODEL_CATALOG.filter((model) => model.provider === id).flatMap((model) => model.tasks));
+  const text = tasks.has("Writing") || tasks.has("Practice");
+  return [text ? "Text" : "", tasks.has("Dictation") ? "Dictation" : ""].filter(Boolean).join(" · ");
+}
+
 function providerViews(added: ReadonlySet<string>, custom: StoredKeyInfo | undefined): AiProviderView[] {
   const views = SCREEN_PROVIDERS.map((provider): AiProviderView => ({
     id: provider.id,
     name: provider.name,
     group: provider.group,
     recommended: provider.recommended,
+    serves: providerServes(provider.id),
     phrase: provider.phrase,
     tooltip: provider.tooltip,
     keyAdded: added.has(provider.id),
@@ -131,6 +140,7 @@ function providerViews(added: ReadonlySet<string>, custom: StoredKeyInfo | undef
     name: custom?.label || "OpenAI-compatible",
     group: "Text",
     recommended: false,
+    serves: "Text",
     phrase: "Your own address",
     tooltip: "Your own address and its models.",
     keyAdded: Boolean(custom),
