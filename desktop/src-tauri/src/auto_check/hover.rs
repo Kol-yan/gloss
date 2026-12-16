@@ -66,9 +66,7 @@ impl Hover {
                 vec![Effect::StartOpenTimer(OPEN_DELAY)]
             }
             (Some(token), Phase::Open { token: current }) if token == current => Vec::new(),
-            (Some(token), Phase::Closing { token: current, .. }) if token == current => {
-                self.pointer_entered_card()
-            }
+            (Some(token), Phase::Closing { token: current, .. }) if token == current => self.pointer_entered_card(),
             (_, Phase::Open { token }) => {
                 self.phase = Phase::Closing { token, close_at: now + CLOSE_GRACE };
                 vec![Effect::StartCloseTimer(CLOSE_GRACE)]
@@ -224,10 +222,7 @@ mod tests {
         hover.pointer_moved(Some(7), start);
         hover.poll(start + OPEN_DELAY);
         // Leaving the word starts the grace period, not a close.
-        assert_eq!(
-            hover.pointer_moved(None, start + OPEN_DELAY),
-            vec![Effect::StartCloseTimer(CLOSE_GRACE)]
-        );
+        assert_eq!(hover.pointer_moved(None, start + OPEN_DELAY), vec![Effect::StartCloseTimer(CLOSE_GRACE)]);
         // Entering the card inside the grace period keeps it open.
         assert_eq!(hover.pointer_entered_card(), vec![Effect::CancelTimer]);
         assert_eq!(hover.open_token(), Some(7));
@@ -243,10 +238,7 @@ mod tests {
         hover.pointer_moved(None, opened);
         hover.pointer_entered_card();
         let left = opened + Duration::from_millis(50);
-        assert_eq!(
-            hover.pointer_moved(None, left),
-            vec![Effect::StartCloseTimer(CLOSE_GRACE)]
-        );
+        assert_eq!(hover.pointer_moved(None, left), vec![Effect::StartCloseTimer(CLOSE_GRACE)]);
         assert_eq!(hover.poll(left + Duration::from_millis(199)), None);
         assert_eq!(hover.poll(left + CLOSE_GRACE), Some(Effect::CloseCard));
         assert_eq!(hover.open_token(), None);
@@ -269,11 +261,7 @@ mod tests {
 
     #[test]
     fn escape_typing_and_app_switch_close_at_once() {
-        for close in [
-            Hover::escaped as fn(&mut Hover) -> Vec<Effect>,
-            Hover::typed,
-            Hover::app_deactivated,
-        ] {
+        for close in [Hover::escaped as fn(&mut Hover) -> Vec<Effect>, Hover::typed, Hover::app_deactivated] {
             let mut hover = Hover::default();
             let start = t0();
             hover.pointer_moved(Some(7), start);

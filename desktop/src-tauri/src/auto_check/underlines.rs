@@ -385,16 +385,14 @@ mod tests {
         // The local "go" fix and the model "go" fix share one word: two
         // fixes, one identical rect, one drawn line.
         let fixes = [Fix::new(3, 5).unwrap(), Fix::new(3, 5).unwrap()];
-        let doubled = layout(&fixes, 26, Some(visible()), |_| {
-            vec![Rect { x: 100.0, y: 200.0, width: 18.0, height: 20.0 }]
-        });
+        let doubled =
+            layout(&fixes, 26, Some(visible()), |_| vec![Rect { x: 100.0, y: 200.0, width: 18.0, height: 20.0 }]);
         assert_eq!(doubled.lines.len(), 1, "no doubled red lines under one word");
         // One layer per word whatever the tone: the error red wins over the
         // style blue on the same geometry.
         let mixed = [Fix::new(3, 5).unwrap().with_tone(Tone::Style), Fix::new(3, 5).unwrap()];
-        let single = layout(&mixed, 26, Some(visible()), |_| {
-            vec![Rect { x: 100.0, y: 200.0, width: 18.0, height: 20.0 }]
-        });
+        let single =
+            layout(&mixed, 26, Some(visible()), |_| vec![Rect { x: 100.0, y: 200.0, width: 18.0, height: 20.0 }]);
         assert_eq!(single.lines.len(), 1, "one layer for one word");
         assert_eq!(single.lines[0].tone, Tone::Error, "the error red wins");
     }

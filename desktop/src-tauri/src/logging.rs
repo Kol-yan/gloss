@@ -15,14 +15,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 
 use tauri_plugin_log::RotationStrategy;
 
@@ -135,14 +135,7 @@ impl EngineOutputLog {
         let file = open_private_append(&path)?;
         let size = file.metadata()?.len();
         drop(file);
-        Ok(Self {
-            state: Arc::new(Mutex::new(EngineLogState {
-                path,
-                size,
-                max_bytes,
-                files_kept,
-            })),
-        })
+        Ok(Self { state: Arc::new(Mutex::new(EngineLogState { path, size, max_bytes, files_kept })) })
     }
 
     fn write_output(&self, stream: &str, raw: &[u8], truncated: bool) -> io::Result<()> {
@@ -247,10 +240,11 @@ fn engine_log_directory(app_data_dir: &Path) -> PathBuf {
 
 fn macos_engine_log_directory(app_data_dir: &Path) -> PathBuf {
     let app_id = app_data_dir.file_name().unwrap_or_else(|| std::ffi::OsStr::new("gloss.desktop"));
-    let library_dir = app_data_dir.parent().and_then(Path::parent)
+    let library_dir = app_data_dir
+        .parent()
+        .and_then(Path::parent)
         .filter(|path| path.file_name().and_then(|name| name.to_str()) == Some("Library"));
-    library_dir.map(|library| library.join("Logs").join(app_id))
-        .unwrap_or_else(|| app_data_dir.join("logs"))
+    library_dir.map(|library| library.join("Logs").join(app_id)).unwrap_or_else(|| app_data_dir.join("logs"))
 }
 
 /// Strict full form of a counted model request, the only accepted shape:
@@ -291,9 +285,9 @@ fn safe_model_request_line(raw: &str) -> Option<String> {
     let (model, rest) = take_request_field(rest, " model=")?;
     if model.is_empty()
         || model.len() > 160
-        || !model.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'@' | b'.' | b'_' | b':' | b'/' | b'-')
-        })
+        || !model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'@' | b'.' | b'_' | b':' | b'/' | b'-'))
     {
         return None;
     }
@@ -350,7 +344,9 @@ fn safe_engine_line(line: &str) -> Option<String> {
     if let Some(raw) = line.strip_prefix("[gloss] sentence reuse ") {
         let (role, rest) = take_request_field(raw, "role=")?;
         let (cached, rest) = take_request_field(rest, " cached=")?;
-        let Some(sent) = rest.strip_prefix(" sent=") else { return None; };
+        let Some(sent) = rest.strip_prefix(" sent=") else {
+            return None;
+        };
         if !matches!(role, "proofread" | "detect" | "learning") {
             return None;
         }
@@ -377,8 +373,9 @@ fn safe_engine_line(line: &str) -> Option<String> {
             let task = fields[0].strip_prefix("task=")?;
             let provider = fields[1].strip_prefix("provider=")?;
             let reason = fields[2].strip_prefix("reason=")?;
-            if ["writing", "practice", "dictation"].contains(&task) && safe_component(provider, 32) &&
-                safe_component(reason, 32)
+            if ["writing", "practice", "dictation"].contains(&task)
+                && safe_component(provider, 32)
+                && safe_component(reason, 32)
             {
                 return Some(format!("[gloss] model fallback task={task} provider={provider} reason={reason}"));
             }
@@ -413,8 +410,9 @@ fn safe_engine_line(line: &str) -> Option<String> {
 }
 
 fn safe_component(value: &str, max_len: usize) -> bool {
-    !value.is_empty() && value.len() <= max_len &&
-        value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    !value.is_empty()
+        && value.len() <= max_len
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 fn rotate_engine_files(path: &Path, files_kept: usize) -> io::Result<()> {
@@ -487,7 +485,12 @@ impl ReportGate {
     }
 }
 
-fn report_without_blocking(gate: &ReportGate, report: &Arc<dyn Fn(String) + Send + Sync>, line: String, wait: Duration) {
+fn report_without_blocking(
+    gate: &ReportGate,
+    report: &Arc<dyn Fn(String) + Send + Sync>,
+    line: String,
+    wait: Duration,
+) {
     if gate.0.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -800,10 +803,7 @@ mod tests {
     #[test]
     fn mac_engine_log_sits_beside_the_gloss_log_directory() {
         let app_data = Path::new("test-home/Library/Application Support/gloss.desktop");
-        assert_eq!(
-            macos_engine_log_directory(app_data),
-            PathBuf::from("test-home/Library/Logs/gloss.desktop"),
-        );
+        assert_eq!(macos_engine_log_directory(app_data), PathBuf::from("test-home/Library/Logs/gloss.desktop"),);
     }
 
     #[test]
@@ -825,7 +825,10 @@ mod tests {
         let contents = fs::read_to_string(directory.join(ENGINE_LOG_NAME)).expect("read engine log");
         assert!(contents.contains("[gloss] model provider status: 401"), "{contents}");
         assert!(contents.contains("[gloss] engine output omitted"), "{contents}");
-        assert!(contents.contains("[gloss] model fallback task=writing provider=openrouter reason=http_503"), "{contents}");
+        assert!(
+            contents.contains("[gloss] model fallback task=writing provider=openrouter reason=http_503"),
+            "{contents}"
+        );
         assert!(!contents.contains(&key), "provider key reached the log: {contents}");
         assert!(!contents.contains("request_body"), "request body reached the log: {contents}");
         assert!(!contents.contains("written words"), "written text reached the log: {contents}");
@@ -837,7 +840,8 @@ mod tests {
         let directory = test_log_directory("rotation");
         let output = EngineOutputLog::new_at(directory.clone(), 128, 3).expect("open private engine log");
         for status in 500..520 {
-            output.write_output("stderr", format!("[gloss] model provider status: {status}").as_bytes(), false)
+            output
+                .write_output("stderr", format!("[gloss] model provider status: {status}").as_bytes(), false)
                 .expect("append safe provider status");
         }
         drop(output);
@@ -845,7 +849,9 @@ mod tests {
         let files: Vec<_> = fs::read_dir(&directory)
             .expect("read engine log directory")
             .map(|entry| entry.expect("read log entry").path())
-            .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(ENGINE_LOG_NAME)))
+            .filter(|path| {
+                path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(ENGINE_LOG_NAME))
+            })
             .collect();
         assert_eq!(files.len(), 3, "the active log and two archives are kept");
         for path in files {
@@ -868,10 +874,7 @@ mod tests {
 
     #[test]
     fn sentence_reuse_and_erase_logs_accept_only_bounded_labels_and_counts() {
-        for line in [
-            "[gloss] sentence reuse role=proofread cached=2 sent=1",
-            "[gloss] text erase pending minutes=61",
-        ] {
+        for line in ["[gloss] sentence reuse role=proofread cached=2 sent=1", "[gloss] text erase pending minutes=61"] {
             assert_eq!(safe_engine_line(line).as_deref(), Some(line));
             assert_eq!(safe_engine_line(&format!("{line} private text")), None);
         }
@@ -900,7 +903,9 @@ mod tests {
         }
         // Model names with spaces or quotes never pass; keys and text stay out.
         assert_eq!(
-            safe_engine_line("[gloss] model request role=proofread client=desktop sentences=1 provider=groq model=\"evil model\" fallback=0 input_tokens=0 cached_tokens=0 output_tokens=0 status=ok retry_after_s=-"),
+            safe_engine_line(
+                "[gloss] model request role=proofread client=desktop sentences=1 provider=groq model=\"evil model\" fallback=0 input_tokens=0 cached_tokens=0 output_tokens=0 status=ok retry_after_s=-"
+            ),
             None
         );
         // Separated junk between fields, plus signs, newlines and a

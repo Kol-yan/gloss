@@ -88,9 +88,7 @@ pub fn prompt_on_first_launch(backend: &dyn PermissionBackend, first_launch: boo
 pub fn permission_state(permission: crate::platform::Permission) -> PermissionState {
     match permission {
         crate::platform::Permission::Granted => PermissionState::Granted,
-        crate::platform::Permission::Missing | crate::platform::Permission::NotRequired => {
-            PermissionState::Missing
-        }
+        crate::platform::Permission::Missing | crate::platform::Permission::NotRequired => PermissionState::Missing,
     }
 }
 

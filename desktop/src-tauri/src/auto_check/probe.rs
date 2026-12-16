@@ -194,17 +194,9 @@ pub fn parameterized_attribute_names_line(names: &[String]) -> String {
     let names = names
         .iter()
         .map(String::as_str)
-        .filter(|name| {
-            name.starts_with("AX")
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        })
+        .filter(|name| name.starts_with("AX") && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
         .collect::<BTreeSet<_>>();
-    format!(
-        "[gloss] probe-parameterized-attributes names={}",
-        names.into_iter().collect::<Vec<_>>().join(",")
-    )
+    format!("[gloss] probe-parameterized-attributes names={}", names.into_iter().collect::<Vec<_>>().join(","))
 }
 
 /// Claims the one parameterized-attribute diagnostic for this field token.
@@ -662,12 +654,7 @@ mod tests {
 
     #[test]
     fn without_a_seed_warmup_reads_and_garbage_stay_unchanged() {
-        for current in [
-            Verdict::Retry,
-            Verdict::Level(Level::A),
-            Verdict::Level(Level::B),
-            Verdict::Level(Level::C),
-        ] {
+        for current in [Verdict::Retry, Verdict::Level(Level::A), Verdict::Level(Level::B), Verdict::Level(Level::C)] {
             assert_eq!(warmup_verdict(None, current), current);
         }
     }
@@ -677,10 +664,7 @@ mod tests {
         let mut b = reading();
         b.word = Asked::Missing;
         assert_eq!(judge(&b), Verdict::Level(Level::B));
-        assert_eq!(
-            reason_for(&b),
-            Some("reason=word-bounds-missing attribute=AXBoundsForRange mode=badge-only")
-        );
+        assert_eq!(reason_for(&b), Some("reason=word-bounds-missing attribute=AXBoundsForRange mode=badge-only"));
     }
 
     #[test]

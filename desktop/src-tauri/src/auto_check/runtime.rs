@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::api::{Suggestion, SuggestionCategory};
-use crate::logging::{HideContext, guarded_step};
 #[cfg(test)]
 use crate::logging::guarded;
+use crate::logging::{HideContext, guarded_step};
 use crate::platform::observer::{self, Notice, NoticeElement};
 use crate::platform::text_geometry::{self as geometry, AppIdentity, Focus};
 use crate::platform::{self, TextField, events, overlay};
@@ -28,15 +28,15 @@ use crate::windows;
 
 use super::accept;
 use super::after_edit::{self, Dismissals};
-use super::compact_policy::{self, ActivationKind, CompactHideReason, CompactSnapshot, NoticeKind};
 #[cfg(test)]
 use super::ai_schedule::{self, ModelSchedule};
 use super::cardview::{CardView, SentenceGroup};
 #[cfg(test)]
 use super::cardview::{group_dismissal_indices, group_tab, group_tab_counts, sentence_groups};
-use super::check_projection::{CheckProjection, CheckRow, ResolvedRow};
 #[cfg(not(test))]
 use super::check_projection::ModelFence as ModelSchedule;
+use super::check_projection::{CheckProjection, CheckRow, ResolvedRow};
+use super::compact_policy::{self, ActivationKind, CompactHideReason, CompactSnapshot, NoticeKind};
 use super::hover::{Effect as HoverEffect, Hover};
 use super::lines::{LineAction, Lines};
 use super::positions::PositionMap;
@@ -63,7 +63,9 @@ enum Event {
         suggestions: Vec<Suggestion>,
         projection: CheckProjection,
     },
-    CheckReset { generation: u64 },
+    CheckReset {
+        generation: u64,
+    },
     RetryCheck,
     #[cfg(test)]
     Answer {
@@ -79,30 +81,49 @@ enum Event {
         provider_status: ProviderStatus,
     },
     /// A proofread route learned or enforced the shared provider pause.
-    ProviderPauseChanged { fallback_configured: Option<bool> },
+    ProviderPauseChanged {
+        fallback_configured: Option<bool>,
+    },
     /// The pointer moved (AppKit screen points, origin bottom-left).
-    MouseMoved { x: f64, y: f64 },
-    CardPointerMoved { x: f64, y: f64 },
+    MouseMoved {
+        x: f64,
+        y: f64,
+    },
+    CardPointerMoved {
+        x: f64,
+        y: f64,
+    },
     /// Position-only press signals (no key text): a mouse down or a key
     /// down while a field is retained. The front pid and the capture moment
     /// are taken at the callback moment: a queued event must not be
     /// re-gated against a front that moved on meanwhile, and a queued older
     /// event must never erase a newer press.
-    SourcePressed { pid: Option<i32>, at: Instant },
+    SourcePressed {
+        pid: Option<i32>,
+        at: Instant,
+    },
     /// The main thread answered a draw request: `shown` is false when the
     /// native gate refused it and the window stayed off screen. Fenced by
     /// the request's revision and field token, so a stale answer never
     /// revives lines the reader already took down.
-    OverlayDrawn { token: u64, revision: u64, shown: bool },
+    OverlayDrawn {
+        token: u64,
+        revision: u64,
+        shown: bool,
+    },
     /// The panel asked to dismiss (parent wires the native hide).
     PanelDismiss,
     /// The extension claimed or released one browser pid. Handled even on
     /// a denied surface: an affected pid resets drawn state before any
     /// further read, a released one resumes with a refresh.
-    BrowserOwnershipChanged { pid: i32 },
+    BrowserOwnershipChanged {
+        pid: i32,
+    },
     /// The login screen locked or unlocked, or a system security prompt
     /// appeared. Locked clears everything drawn and every pending check.
-    SecurityTransition { locked: bool },
+    SecurityTransition {
+        locked: bool,
+    },
     /// A card intent arrived from a Tauri command.
     CardIntent(CardIntent),
     #[cfg(debug_assertions)]
@@ -151,7 +172,14 @@ impl Event {
     /// were already gated. Anything they show (badge, card, underlines) is
     /// gated where it is drawn, so an idle pointer never asks the gate.
     fn needs_privacy_check(&self) -> bool {
-        !matches!(self, Event::MouseMoved { .. } | Event::CardPointerMoved { .. } | Event::Scrolled | Event::PanelDismiss | Event::BrowserOwnershipChanged { .. })
+        !matches!(
+            self,
+            Event::MouseMoved { .. }
+                | Event::CardPointerMoved { .. }
+                | Event::Scrolled
+                | Event::PanelDismiss
+                | Event::BrowserOwnershipChanged { .. }
+        )
     }
 }
 
@@ -199,13 +227,7 @@ mod log_capture {
 
     /// Records delivered to this sink whose text starts with `prefix`.
     pub(super) fn matching(prefix: &str) -> Vec<String> {
-        LINES
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|line| line.starts_with(prefix))
-            .cloned()
-            .collect()
+        LINES.lock().unwrap().iter().filter(|line| line.starts_with(prefix)).cloned().collect()
     }
 }
 
@@ -227,9 +249,7 @@ fn enter_log_capture_with(test: &str, debug_rows: Option<&str>) -> bool {
     }
     let exe = std::env::current_exe().expect("test executable path");
     let mut command = std::process::Command::new(exe);
-    command
-        .args(["--exact", "--nocapture", "--test-threads=1", test])
-        .env(LOG_CAPTURE_CHILD, "1");
+    command.args(["--exact", "--nocapture", "--test-threads=1", test]).env(LOG_CAPTURE_CHILD, "1");
     match debug_rows {
         Some(value) => command.env("GLOSS_DEBUG_ROWS", value),
         None => command.env_remove("GLOSS_DEBUG_ROWS"),
@@ -288,8 +308,7 @@ static FRONT_PLACE: Mutex<Option<(String, String)>> = Mutex::new(None);
 static BADGE_DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A completed drag or open suggestions session is waiting for a confirmed
 /// click back into its source app.
-static BADGE_RETURN_ARMED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static BADGE_RETURN_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A confirmed source click after a badge interaction can produce transient
 /// empty focus reads. The time limit prevents retaining an abandoned field.
 static BADGE_FOCUS_RETURN_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
@@ -305,8 +324,7 @@ static LEVELS: LazyLock<Mutex<LevelStore>> = LazyLock::new(|| Mutex::new(LevelSt
 /// Field tokens whose parameterized attribute names have been logged after a
 /// level-B probe. The names-only diagnostic is useful once per field, not on
 /// every subsequent reader wake.
-static PARAMETERIZED_ATTRIBUTE_FIELDS: LazyLock<Mutex<HashSet<u64>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+static PARAMETERIZED_ATTRIBUTE_FIELDS: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 /// When changed sentences last went to the model, per field; fed on every
 /// keystroke, read after each local check answered.
 static MODEL: LazyLock<Mutex<ModelSchedule>> = LazyLock::new(|| Mutex::new(ModelSchedule::default()));
@@ -325,18 +343,32 @@ enum CardIntent {
     HoverEnter,
     HoverLeave,
     Escape,
-    Accept { token: u64, replacement: Option<String> },
-    Dismiss { token: u64 },
-    FixAll { field_token: u64, ids: Vec<String> },
+    Accept {
+        token: u64,
+        replacement: Option<String>,
+    },
+    Dismiss {
+        token: u64,
+    },
+    FixAll {
+        field_token: u64,
+        ids: Vec<String>,
+    },
     /// Take back the last Accept or Dismiss made from the card or the
     /// compact window (the quiet "Undo" link).
     Undo,
-    SeeMore { token: u64 },
+    SeeMore {
+        token: u64,
+    },
     /// The learner asked for the corrected sentence on the clipboard after
     /// a refused write ("Copy fix").
-    CopyFix { token: u64 },
+    CopyFix {
+        token: u64,
+    },
     /// The compact window shows another sentence: move the highlight there.
-    Preview { token: u64 },
+    Preview {
+        token: u64,
+    },
 }
 
 /// What the Undo link takes back: the field text around an accepted fix, or
@@ -402,10 +434,8 @@ fn suggestion_json(
         let rewrite = super::cardview::group_is_rewrite(suggestions, group);
         // A sentence with a model answer is ready even while other sentences
         // in the same field are still being checked.
-        model["checking"] = serde_json::Value::Bool(super::cardview::sentence_checking(
-            checking,
-            group_tab(suggestions, group),
-        ));
+        model["checking"] =
+            serde_json::Value::Bool(super::cardview::sentence_checking(checking, group_tab(suggestions, group)));
         let meaning = super::cardview::group_meaning_change(suggestions, group);
         model["includesModelRewrite"] = serde_json::Value::Bool(rewrite);
         // A mixed grammar+style sentence flags the whole row once.
@@ -452,7 +482,7 @@ fn card_json_with_pause(
         "providerPauseFallbackConfigured": provider_pause_fallback_configured,
         "problem": crate::problem::json(),
     })
-        .to_string()
+    .to_string()
 }
 
 /// JSON view model the compact window renders (`compact-view` event): one
@@ -600,7 +630,9 @@ pub fn start(app: &AppHandle) {
             &mut subscriptions,
             events::subscribe_presses(
                 move |_, _| {
-                    if lock(&LAST_FIELD).is_none() { return; }
+                    if lock(&LAST_FIELD).is_none() {
+                        return;
+                    }
                     let at = Instant::now();
                     let pid = press_app
                         .try_state::<AppState>()
@@ -609,7 +641,9 @@ pub fn start(app: &AppHandle) {
                     let _ = pressed.send(Event::SourcePressed { pid, at });
                 },
                 move || {
-                    if lock(&LAST_FIELD).is_none() { return; }
+                    if lock(&LAST_FIELD).is_none() {
+                        return;
+                    }
                     let at = Instant::now();
                     let pid = type_app
                         .try_state::<AppState>()
@@ -662,7 +696,8 @@ fn run_model_queue(app: &AppHandle, field: &TextField, generation: u64, raw: &st
             &raw,
         ))
     });
-    let provider_pause = if let Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured }) = &result {
+    let provider_pause = if let Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured }) = &result
+    {
         let (_, suggested_deadline) = clamp_provider_deadline(*retry_at_ms, Instant::now());
         let deadline = {
             let mut model = lock(&MODEL);
@@ -670,7 +705,9 @@ fn run_model_queue(app: &AppHandle, field: &TextField, generation: u64, raw: &st
             model.provider_pause_until().unwrap_or(suggested_deadline)
         };
         Some(ProviderStatus::Paused {
-            until_ms: unix_deadline_for_monotonic(deadline), deadline, fallback_configured: *fallback_configured,
+            until_ms: unix_deadline_for_monotonic(deadline),
+            deadline,
+            fallback_configured: *fallback_configured,
         })
     } else {
         None
@@ -703,21 +740,24 @@ fn run_model_queue(app: &AppHandle, field: &TextField, generation: u64, raw: &st
                 &request_text,
                 &request_sentences,
                 response.suggestions,
-            ).is_none() {
+            )
+            .is_none()
+            {
                 return;
             }
             provider_status_after_success(&mut model, pause_revision, Instant::now())
         }
-        Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured }) => {
-            provider_pause.unwrap_or_else(|| {
+        Err(crate::api::ApiError::ProviderPaused { retry_at_ms, fallback_configured }) => provider_pause
+            .unwrap_or_else(|| {
                 let (_, deadline) = clamp_provider_deadline(retry_at_ms, Instant::now());
                 model.park_after_provider_pause(&slices, deadline);
                 let deadline = model.provider_pause_until().unwrap_or(deadline);
                 ProviderStatus::Paused {
-                    until_ms: unix_deadline_for_monotonic(deadline), deadline, fallback_configured,
+                    until_ms: unix_deadline_for_monotonic(deadline),
+                    deadline,
+                    fallback_configured,
                 }
-            })
-        }
+            }),
         Err(error) => {
             log::info!("[gloss] as-you-type: model proofread unavailable");
             crate::problem::note(&error);
@@ -801,16 +841,24 @@ fn provider_status_after_success(
 /// Rebase a combined proofread response into the sentence-local cache. The
 /// API's ranges are UTF-16 offsets into the normalized request text.
 #[cfg(test)]
-fn group_model_hunks(text: &str, sentences: &[String], suggestions: Vec<Suggestion>) -> Vec<Vec<ai_schedule::CachedHunk>> {
+fn group_model_hunks(
+    text: &str,
+    sentences: &[String],
+    suggestions: Vec<Suggestion>,
+) -> Vec<Vec<ai_schedule::CachedHunk>> {
     debug_assert_eq!(text, sentences.join(" "));
     let mut groups = vec![Vec::new(); sentences.len()];
     let mut base = 0usize;
-    let ranges = sentences.iter().enumerate().map(|(index, sentence)| {
-        let end = base + sentence.encode_utf16().count();
-        let range = (index, base, end);
-        base = end + usize::from(index + 1 < sentences.len());
-        range
-    }).collect::<Vec<_>>();
+    let ranges = sentences
+        .iter()
+        .enumerate()
+        .map(|(index, sentence)| {
+            let end = base + sentence.encode_utf16().count();
+            let range = (index, base, end);
+            base = end + usize::from(index + 1 < sentences.len());
+            range
+        })
+        .collect::<Vec<_>>();
     for suggestion in suggestions {
         let Some((index, base, _)) = ranges.iter().copied().find(|(_, base, end)| {
             suggestion.start >= *base && suggestion.end <= *end && suggestion.start <= suggestion.end
@@ -1307,10 +1355,21 @@ impl Reader {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        [with_watcher(|watcher| watcher.due_at()), self.lines.next_deadline(), self.second_probe.as_ref().map(|p| p.at), self.hover.due_at(), self.privacy_retry.due_at(), self.ownership_retry.due_at(), self.provider_pause_deadline, self.test_model_deadline(), self.source_watch_at, self.badge_return_recheck_at]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            with_watcher(|watcher| watcher.due_at()),
+            self.lines.next_deadline(),
+            self.second_probe.as_ref().map(|p| p.at),
+            self.hover.due_at(),
+            self.privacy_retry.due_at(),
+            self.ownership_retry.due_at(),
+            self.provider_pause_deadline,
+            self.test_model_deadline(),
+            self.source_watch_at,
+            self.badge_return_recheck_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// The privacy verdict for this event: asked at most once and shared by
@@ -1320,11 +1379,7 @@ impl Reader {
     /// below takes `&mut`, so the gate inputs are snapshotted as owned data
     /// first and the state is read through them, never through `&self`.
     fn gate_inputs(&self) -> (Option<AppHandle>, Option<String>, Option<i32>) {
-        (
-            self.app(),
-            self.front.as_ref().map(|front| front.identity.name.clone()),
-            self.field_pid,
-        )
+        (self.app(), self.front.as_ref().map(|front| front.identity.name.clone()), self.field_pid)
     }
 
     fn writing_access_allowed(&mut self) -> bool {
@@ -1398,9 +1453,9 @@ impl Reader {
     /// A missing frontmost app gives us no target. Keep the sentence cache
     /// unless a separate protection (such as secure input) actually denies.
     fn clear_blocked_surface(&mut self) {
-        let no_target = self.with_state(|state| {
-            state.platform.focused_app().is_none() && Self::surface_allowed(state, "")
-        }).unwrap_or(false);
+        let no_target = self
+            .with_state(|state| state.platform.focused_app().is_none() && Self::surface_allowed(state, ""))
+            .unwrap_or(false);
         if no_target {
             self.privacy_retry.refreshed();
             self.clear_drawn(CompactHideReason::FocusLost);
@@ -1426,10 +1481,11 @@ impl Reader {
     /// armed by the clear resumes it. An unrelated pid is a no-op.
     fn on_browser_ownership_changed(&mut self, pid: i32) {
         let app = platform::FocusedApp { pid };
-        let (frontmost, owned) = self.with_state(|state| {
-            (state.platform.focused_app(), state.platform.writing_app_owned(app))
-        }).unwrap_or_default();
-        let affected = frontmost == Some(app) || self.observed_pid() == Some(pid)
+        let (frontmost, owned) = self
+            .with_state(|state| (state.platform.focused_app(), state.platform.writing_app_owned(app)))
+            .unwrap_or_default();
+        let affected = frontmost == Some(app)
+            || self.observed_pid() == Some(pid)
             || self.front.as_ref().is_some_and(|front| front.pid == pid)
             || self.field_pid == Some(pid)
             || self.compact_source_pid == Some(pid);
@@ -1442,7 +1498,8 @@ impl Reader {
             // release refreshes at once through the normal path below.
             if self.observed.as_ref().is_some_and(|(observed, _)| *observed == pid) {
                 if let Some((_, old)) = self.observed.take()
-                    && let Some(app) = self.app() {
+                    && let Some(app) = self.app()
+                {
                     drop_on_main(&app, old);
                 }
             }
@@ -1499,42 +1556,44 @@ impl Reader {
     /// denial is an extension-owned or learner-disabled surface, and taking
     /// the hard path otherwise. Metadata only, never the retained text.
     fn denied_clear(&mut self) {
-        let soft = self.with_state(|state| {
-            // A lock screen, a secure prompt or secure input denies at the
-            // platform: hard, whatever app is in front.
-            if !state.platform.writing_access_allowed() {
-                return false;
-            }
-            if state.platform.accessibility() != platform::Permission::Granted {
-                return false;
-            }
-            let settings = state.settings();
-            let suppressed = |name: &str| {
-                !name.is_empty() && (crate::settings::checking_suppressed(name, &settings) || !settings.check_as_you_type)
-            };
-            let Some(frontmost) = state.platform.focused_app() else {
-                return false;
-            };
-            if state.platform.is_own_app(frontmost) {
-                // Gloss in front: the retained source decides. An
-                // extension-owned retained pid denies softly even though the
-                // frontmost pid is gloss itself.
-                if self.field_pid.is_some_and(|pid| state.platform.writing_app_owned(platform::FocusedApp { pid })) {
-                    return true;
+        let soft = self
+            .with_state(|state| {
+                // A lock screen, a secure prompt or secure input denies at the
+                // platform: hard, whatever app is in front.
+                if !state.platform.writing_access_allowed() {
+                    return false;
                 }
-                return self.front.as_ref().is_some_and(|front| suppressed(&front.identity.name));
-            }
-            state.platform.writing_app_owned(frontmost)
-                || state.platform.app_name(frontmost).is_some_and(|name| suppressed(&name))
-        })
-        .unwrap_or(false);
+                if state.platform.accessibility() != platform::Permission::Granted {
+                    return false;
+                }
+                let settings = state.settings();
+                let suppressed = |name: &str| {
+                    !name.is_empty()
+                        && (crate::settings::checking_suppressed(name, &settings) || !settings.check_as_you_type)
+                };
+                let Some(frontmost) = state.platform.focused_app() else {
+                    return false;
+                };
+                if state.platform.is_own_app(frontmost) {
+                    // Gloss in front: the retained source decides. An
+                    // extension-owned retained pid denies softly even though the
+                    // frontmost pid is gloss itself.
+                    if self.field_pid.is_some_and(|pid| state.platform.writing_app_owned(platform::FocusedApp { pid }))
+                    {
+                        return true;
+                    }
+                    return self.front.as_ref().is_some_and(|front| suppressed(&front.identity.name));
+                }
+                state.platform.writing_app_owned(frontmost)
+                    || state.platform.app_name(frontmost).is_some_and(|name| suppressed(&name))
+            })
+            .unwrap_or(false);
         if soft {
             self.soft_detach();
         } else {
             self.security_clear();
         }
     }
-
 
     fn handle(&mut self, event: Event) {
         self.hide_context = HideContext::at(event.trigger());
@@ -1575,7 +1634,8 @@ impl Reader {
                         // The badge press that brought gloss forward posts
                         // this for the source app: a validated press keeps
                         // the lines, anything else steps them down.
-                        let keep = self.validated_badge_press(now) || self.preserve_missing_focus()
+                        let keep = self.validated_badge_press(now)
+                            || self.preserve_missing_focus()
                             || self.badge_return_deadline(now).is_some();
                         if !keep {
                             let fx = self.hover.app_deactivated();
@@ -1589,12 +1649,7 @@ impl Reader {
                         // path with `other-app`. The same production policy
                         // helper decides (always None for deactivation).
                         let snap = self.compact_snapshot(pid);
-                        debug_assert!(compact_policy::notice_closes(
-                            NoticeKind::AppDeactivated,
-                            snap
-                        )
-                        .is_none());
-
+                        debug_assert!(compact_policy::notice_closes(NoticeKind::AppDeactivated, snap).is_none());
                     }
                 }
             }
@@ -1608,7 +1663,15 @@ impl Reader {
                     self.apply(actions, "source-scrolled");
                 }
             }
-            Event::CheckProjection { token, generation, sequence, text, local_suggestions, suggestions, projection } => {
+            Event::CheckProjection {
+                token,
+                generation,
+                sequence,
+                text,
+                local_suggestions,
+                suggestions,
+                projection,
+            } => {
                 self.project_check(token, generation, sequence, &text, local_suggestions, suggestions, projection);
             }
             Event::CheckReset { generation } => {
@@ -1734,8 +1797,9 @@ impl Reader {
             // Never hold the MODEL guard across `run_action`: the temporary
             // would live for the whole `if let` body and deadlock.
             let has_current = current.is_some();
-            let due_request = current
-                .and_then(|(token, raw)| lock(&MODEL).after_local_check(token, &raw, now).map(|sentences| (token, sentences)));
+            let due_request = current.and_then(|(token, raw)| {
+                lock(&MODEL).after_local_check(token, &raw, now).map(|sentences| (token, sentences))
+            });
             if let Some((token, sentences)) = due_request {
                 self.run_action(Action::CheckModel { token, sentences });
             } else {
@@ -1764,7 +1828,8 @@ impl Reader {
     fn refresh_with_probe(&mut self, activated: bool) {
         // The metadata gates run through `with_state`, so headless tests take
         // the same branches as the app. Only the tray refresh needs the app.
-        let Some(granted) = self.with_state(|state| state.platform.accessibility() == platform::Permission::Granted) else {
+        let Some(granted) = self.with_state(|state| state.platform.accessibility() == platform::Permission::Granted)
+        else {
             return;
         };
         if !granted {
@@ -1950,14 +2015,20 @@ impl Reader {
         if self.non_suggestion_focused() {
             return false;
         }
-        self.with_state(|state| state.platform.focused_app().is_some_and(|app| {
-            state.platform.is_own_app(app) || self.field_pid == Some(app.pid)
-        })).unwrap_or(false)
+        self.with_state(|state| {
+            state
+                .platform
+                .focused_app()
+                .is_some_and(|app| state.platform.is_own_app(app) || self.field_pid == Some(app.pid))
+        })
+        .unwrap_or(false)
     }
 
     fn non_suggestion_focused(&self) -> bool {
         #[cfg(test)]
-        if self.test_non_suggestion_focused { return true; }
+        if self.test_non_suggestion_focused {
+            return true;
+        }
         self.app().is_some_and(|app| windows::own_non_suggestion_window_focused(&app))
     }
 
@@ -1987,12 +2058,9 @@ impl Reader {
             .or_else(|| visible.map(|rect| Rect { height: 20.0, ..rect }))
             .map(|rect| (rect.x, rect.y, rect.width, rect.height))
             .unwrap_or(badge);
-        let screen = geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
-        CompactPlacement {
-            badge,
-            caret,
-            screen: (screen.x, screen.y, screen.width, screen.height),
-        }
+        let screen =
+            geometry::screens().into_iter().next().unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
+        CompactPlacement { badge, caret, screen: (screen.x, screen.y, screen.width, screen.height) }
     }
 
     /// Scripted focus input for headless tests, the live accessibility read
@@ -2023,8 +2091,7 @@ impl Reader {
     /// switched-off check or a switched-off source app. Reads metadata only,
     /// never the retained text.
     fn fresh_writing_allowed(&self, app_name: &str) -> bool {
-        self.with_state(|state| Self::surface_allowed(state, app_name))
-            .unwrap_or(false)
+        self.with_state(|state| Self::surface_allowed(state, app_name)).unwrap_or(false)
     }
 
     /// Whether an empty, unreadable or nil focus must keep the saved field,
@@ -2040,8 +2107,7 @@ impl Reader {
             return false;
         }
         let session = self.compact_open || self.hover.open_token().is_some() || self.cards.open_token().is_some();
-        let pending =
-            badge_dragging() || self.badge_press_at.is_some_and(|at| at.elapsed() <= BADGE_PRESS_WINDOW);
+        let pending = badge_dragging() || self.badge_press_at.is_some_and(|at| at.elapsed() <= BADGE_PRESS_WINDOW);
         self.with_state(|state| {
             let Some(frontmost) = state.platform.focused_app() else { return false };
             let own_front = state.platform.is_own_app(frontmost);
@@ -2050,7 +2116,8 @@ impl Reader {
                 && ((self.own_key_now() && session)
                     || (own_front && (self.compact_open || pending))
                     || (source_front && pending))
-        }).unwrap_or(false)
+        })
+        .unwrap_or(false)
     }
 
     /// Whether a source-side empty focus is the transient read after a badge
@@ -2059,25 +2126,20 @@ impl Reader {
     /// unverified source, or a different frontmost app.
     fn badge_return_deadline(&self, now: Instant) -> Option<Instant> {
         let until = badge_focus_return_until().filter(|until| now < *until)?;
-        if self.field.is_none()
-            || self.source_check() != Some(true)
-            || self.non_suggestion_focused()
-        {
+        if self.field.is_none() || self.source_check() != Some(true) || self.non_suggestion_focused() {
             return None;
         }
         self.with_state(|state| {
             let frontmost = state.platform.focused_app()?;
-            (!state.platform.is_own_app(frontmost) && self.field_pid == Some(frontmost.pid))
-                .then_some(until)
-        }).flatten()
+            (!state.platform.is_own_app(frontmost) && self.field_pid == Some(frontmost.pid)).then_some(until)
+        })
+        .flatten()
     }
 
     fn take_focus(&mut self, focus: Focus, app_name: &str) {
         match focus {
             Focus::Field(field) => self.take_field(field, app_name),
-            Focus::Unreadable { frame, text_role } => {
-                self.take_missing_focus(app_name, Some((frame, text_role)))
-            }
+            Focus::Unreadable { frame, text_role } => self.take_missing_focus(app_name, Some((frame, text_role))),
             Focus::Nothing => self.take_missing_focus(app_name, None),
         }
     }
@@ -2142,7 +2204,12 @@ impl Reader {
             self.second_probe = None;
             self.front = Some(FrontApp {
                 pid,
-                identity: AppIdentity { name, bundle: key.bundle.clone(), version: key.version.clone(), electron: false },
+                identity: AppIdentity {
+                    name,
+                    bundle: key.bundle.clone(),
+                    version: key.version.clone(),
+                    electron: false,
+                },
                 key,
             });
             return;
@@ -2154,7 +2221,8 @@ impl Reader {
             return;
         }
         if let Some((_, old)) = self.observed.take()
-            && let Some(app) = self.app() {
+            && let Some(app) = self.app()
+        {
             drop_on_main(&app, old);
         }
         let sender = self.sender.clone();
@@ -2219,11 +2287,12 @@ impl Reader {
         }
         let Some(front) = self.front.as_ref() else { return };
         let stored = lock(&LEVELS).get(&front.key);
-        let due = (activated && front.identity.electron) || match stored {
-            None => true,
-            Some(Level::C) => matches!(focus, Focus::Field(_)),
-            Some(_) => false,
-        };
+        let due = (activated && front.identity.electron)
+            || match stored {
+                None => true,
+                Some(Level::C) => matches!(focus, Focus::Field(_)),
+                Some(_) => false,
+            };
         if !due || self.second_probe.as_ref().is_some_and(|pending| pending.pid == front.pid) {
             return;
         }
@@ -2254,12 +2323,8 @@ impl Reader {
         }
         // Reader history does not establish current focus. A timer must
         // never read gloss's own window or a different foreground app.
-        let current_pid = self
-            .with_state(|state| state.platform.focused_app().map(|app| app.pid))
-            .flatten();
-        if self.front.as_ref().map(|front| front.pid) != Some(pending.pid)
-            || current_pid != Some(pending.pid)
-        {
+        let current_pid = self.with_state(|state| state.platform.focused_app().map(|app| app.pid)).flatten();
+        if self.front.as_ref().map(|front| front.pid) != Some(pending.pid) || current_pid != Some(pending.pid) {
             return;
         }
         let started = Instant::now();
@@ -2316,8 +2381,13 @@ impl Reader {
         // seen on the first read after a return.
         let previous = self.field.as_ref().filter(|_| same_field).map(|current| {
             with_watcher(|watcher| {
-                watcher.field.as_ref().filter(|watched| watched.token == current.token).map(|watched| watched.value.clone())
-            }).unwrap_or_else(|| current.value.clone())
+                watcher
+                    .field
+                    .as_ref()
+                    .filter(|watched| watched.token == current.token)
+                    .map(|watched| watched.value.clone())
+            })
+            .unwrap_or_else(|| current.value.clone())
         });
         let text_changed = previous.as_ref().is_some_and(|previous| previous != &field.value);
         // A read of the same, unchanged field is not a change: the badge
@@ -2344,7 +2414,15 @@ impl Reader {
         #[cfg(test)]
         if self.app.is_none() {
             let previous_token = (!same_field).then(|| self.field.as_ref().map(|field| field.token)).flatten();
-            apply_focus_pause(&mut lock(&MODEL), previous_token, same_field, text_changed, field.token, &field.value, now);
+            apply_focus_pause(
+                &mut lock(&MODEL),
+                previous_token,
+                same_field,
+                text_changed,
+                field.token,
+                &field.value,
+                now,
+            );
         }
         let lease_changed = self.field.as_ref().is_some_and(|current| current.token != field.token);
         if text_changed {
@@ -2368,9 +2446,14 @@ impl Reader {
         }
         if let Some(previous) = previous.as_ref().filter(|_| text_changed) {
             let can_rebase = self.field.as_ref().is_some_and(|current| current.slice == field.slice)
-                && !field.value.trim().is_empty() && field.value.chars().count() <= MAX_CHARS;
+                && !field.value.trim().is_empty()
+                && field.value.chars().count() <= MAX_CHARS;
             if let Some(projection) = self.projection.as_mut().filter(|_| can_rebase) {
-                projection.retain_after_edit(&crate::text::normalize(previous), &crate::text::normalize(&field.value), &mut self.suggestions);
+                projection.retain_after_edit(
+                    &crate::text::normalize(previous),
+                    &crate::text::normalize(&field.value),
+                    &mut self.suggestions,
+                );
                 // Bulk verification belongs to the full previous document.
                 projection.fixable_ids.clear();
             } else {
@@ -2409,7 +2492,10 @@ impl Reader {
         } else if text_changed {
             self.marks = marks_for(&self.field.as_ref().expect("retained field").value, &self.suggestions);
             self.layout = Layout::default();
-            { let fx = self.hover.typed(); self.apply_hover_with_reason(&fx, "source-edited"); }
+            {
+                let fx = self.hover.typed();
+                self.apply_hover_with_reason(&fx, "source-edited");
+            }
             self.close_card_state(CompactHideReason::SourceEdited);
             if !self.lines.is_front() {
                 let _ = self.lines.back();
@@ -2447,9 +2533,9 @@ impl Reader {
         let effects = if self.hover.open_token().is_some() {
             let inside = self.hover_word.is_some_and(|word| {
                 underlines::word_contains(word, x, y)
-                    || self.visible_card_frame(word).is_some_and(|card| {
-                        super::hover::over_card_or_gap(word, card, x, y)
-                    })
+                    || self
+                        .visible_card_frame(word)
+                        .is_some_and(|card| super::hover::over_card_or_gap(word, card, x, y))
             });
             if inside {
                 self.hover_exit_point = None;
@@ -2459,8 +2545,7 @@ impl Reader {
                 self.hover.pointer_moved(None, now)
             }
         } else {
-            let target = underlines::hit_test(&self.layout, x, y)
-                .filter(|line| line.fix < self.suggestions.len());
+            let target = underlines::hit_test(&self.layout, x, y).filter(|line| line.fix < self.suggestions.len());
             self.hover_word = target.map(|line| line.word);
             self.hover.pointer_moved(target.map(|line| line.fix as u64), now)
         };
@@ -2483,7 +2568,9 @@ impl Reader {
         if let Some(effect) = self.hover.poll(now) {
             let next = self.hover_exit_point;
             self.apply_hover(&[effect]);
-            if effect == HoverEffect::CloseCard && let Some((x, y)) = next {
+            if effect == HoverEffect::CloseCard
+                && let Some((x, y)) = next
+            {
                 self.pointer_moved_at(x, y, now);
             }
         }
@@ -2494,9 +2581,7 @@ impl Reader {
             match effect {
                 HoverEffect::OpenCard(token) => self.open_card(*token),
                 HoverEffect::CloseCard => self.close_card(reason),
-                HoverEffect::StartOpenTimer(_)
-                | HoverEffect::StartCloseTimer(_)
-                | HoverEffect::CancelTimer => {}
+                HoverEffect::StartOpenTimer(_) | HoverEffect::StartCloseTimer(_) | HoverEffect::CancelTimer => {}
             }
         }
     }
@@ -2520,20 +2605,29 @@ impl Reader {
             let _ = effect;
         }
         let groups = self.sentence_groups();
-        let highlight = groups.iter().find(|group| group.fixes.contains(&index))
-            .and_then(|group| self.sentence_overlay(group));
+        let highlight =
+            groups.iter().find(|group| group.fixes.contains(&index)).and_then(|group| self.sentence_overlay(group));
         if let Some(app) = self.app() {
             let screens = geometry::screens();
-            let screen = screens.iter().copied().find(|screen| {
-                let x = word.x + word.width / 2.0;
-                let y = word.y + word.height / 2.0;
-                x >= screen.x && x < screen.x + screen.width
-                    && y >= screen.y && y < screen.y + screen.height
-            }).or_else(|| screens.first().copied())
+            let screen = screens
+                .iter()
+                .copied()
+                .find(|screen| {
+                    let x = word.x + word.width / 2.0;
+                    let y = word.y + word.height / 2.0;
+                    x >= screen.x && x < screen.x + screen.width && y >= screen.y && y < screen.y + screen.height
+                })
+                .or_else(|| screens.first().copied())
                 .unwrap_or(Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 });
             let show = self.window_show("card-open");
             self.run_on_main(move || {
-                windows::show_card(&app, &view, (word.x, word.y, word.width, word.height), (screen.x, screen.y, screen.width, screen.height), show);
+                windows::show_card(
+                    &app,
+                    &view,
+                    (word.x, word.y, word.width, word.height),
+                    (screen.x, screen.y, screen.width, screen.height),
+                    show,
+                );
             });
         }
         // The hovered sentence gets the soft pink background; the underlines
@@ -2548,15 +2642,22 @@ impl Reader {
     /// (normalized) text, without the dismissed ones.
     fn sentence_groups(&self) -> Vec<SentenceGroup> {
         if self.projection.is_some() {
-            return self.resolved_rows().into_iter().map(|row| SentenceGroup {
-                start: row.start,
-                end: row.end,
-                fixes: row.members,
-                #[cfg(test)]
-                parts: Vec::new(),
-                corrected: row.row.suggestion["sentenceCorrected"].as_str()
-                    .or_else(|| row.row.suggestion["replacement"].as_str()).unwrap_or("").to_owned(),
-            }).collect();
+            return self
+                .resolved_rows()
+                .into_iter()
+                .map(|row| SentenceGroup {
+                    start: row.start,
+                    end: row.end,
+                    fixes: row.members,
+                    #[cfg(test)]
+                    parts: Vec::new(),
+                    corrected: row.row.suggestion["sentenceCorrected"]
+                        .as_str()
+                        .or_else(|| row.row.suggestion["replacement"].as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                })
+                .collect();
         }
         #[cfg(test)]
         if self.app.is_none() {
@@ -2573,9 +2674,11 @@ impl Reader {
             return Vec::new();
         };
         let text = crate::text::normalize(&field.value);
-        projection.resolve(&text, &self.suggestions).into_iter().filter(|row| {
-            row.members.iter().all(|index| !self.cards.is_dismissed(&self.suggestions[*index].id))
-        }).collect()
+        projection
+            .resolve(&text, &self.suggestions)
+            .into_iter()
+            .filter(|row| row.members.iter().all(|index| !self.cards.is_dismissed(&self.suggestions[*index].id)))
+            .collect()
     }
 
     fn check_pending(&self) -> bool {
@@ -2591,21 +2694,29 @@ impl Reader {
 
     fn card_model(&self, index: usize, token: u64) -> Option<String> {
         if let Some(row) = self.resolved_rows().into_iter().find(|row| row.members.contains(&index)) {
-            return Some(serde_json::json!({
-                "token": token,
-                "suggestion": row.view(index),
-                "providerPauseUntil": self.provider_pause_until_ms,
-                "providerPauseFallbackConfigured": self.provider_pause_fallback_configured,
-                "problem": crate::problem::json(),
-            }).to_string());
+            return Some(
+                serde_json::json!({
+                    "token": token,
+                    "suggestion": row.view(index),
+                    "providerPauseUntil": self.provider_pause_until_ms,
+                    "providerPauseFallbackConfigured": self.provider_pause_fallback_configured,
+                    "problem": crate::problem::json(),
+                })
+                .to_string(),
+            );
         }
         #[cfg(test)]
         if self.app.is_none() && self.projection.is_none() {
             let groups = self.sentence_groups();
             let group = groups.iter().find(|group| group.fixes.contains(&index));
             return Some(card_json_with_pause(
-                &self.suggestions, self.suggestions.get(index)?, token, group, self.check_pending(),
-                self.provider_pause_until_ms, self.provider_pause_fallback_configured,
+                &self.suggestions,
+                self.suggestions.get(index)?,
+                token,
+                group,
+                self.check_pending(),
+                self.provider_pause_until_ms,
+                self.provider_pause_fallback_configured,
             ));
         }
         None
@@ -2623,13 +2734,16 @@ impl Reader {
         let count = rows.len();
         if std::env::var("GLOSS_DEBUG_ROWS").as_deref() == Ok("1") {
             let whole_field = text.trim();
-            let pairs: Vec<serde_json::Value> = rows.iter().map(|row| {
-                let suggestion = &row.row.suggestion;
-                serde_json::json!({
-                    "old": published_pair_value(suggestion["original"].as_str().unwrap_or(""), whole_field),
-                    "new": published_pair_value(suggestion["replacement"].as_str().unwrap_or(""), whole_field),
+            let pairs: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|row| {
+                    let suggestion = &row.row.suggestion;
+                    serde_json::json!({
+                        "old": published_pair_value(suggestion["original"].as_str().unwrap_or(""), whole_field),
+                        "new": published_pair_value(suggestion["replacement"].as_str().unwrap_or(""), whole_field),
+                    })
                 })
-            }).collect();
+                .collect();
             let pairs = serde_json::json!(pairs);
             log::info!("[gloss] suggestions-published rows={count} fix_all={fix_all} titles={titles} pairs={pairs}");
         } else {
@@ -2641,7 +2755,9 @@ impl Reader {
     /// checking row. The compact list and the publish log share this exact
     /// predicate so their `fix_all` never disagree.
     fn fixable_row_ids(&self, rows: &[ResolvedRow<'_>]) -> Vec<&String> {
-        self.projection.iter().flat_map(|projection| projection.fixable_ids.iter())
+        self.projection
+            .iter()
+            .flat_map(|projection| projection.fixable_ids.iter())
             .filter(|id| rows.iter().any(|row| row.row.id == **id && !row.checking()))
             .collect()
     }
@@ -2651,8 +2767,14 @@ impl Reader {
         #[cfg(test)]
         if self.app.is_none() && self.projection.is_none() {
             return compact_json_with_pause(
-                &self.suggestions, &self.sentence_groups(), 0, token, failed, self.check_pending(),
-                self.provider_pause_until_ms, self.provider_pause_fallback_configured,
+                &self.suggestions,
+                &self.sentence_groups(),
+                0,
+                token,
+                failed,
+                self.check_pending(),
+                self.provider_pause_until_ms,
+                self.provider_pause_fallback_configured,
             );
         }
         let rows = self.resolved_rows();
@@ -2669,7 +2791,8 @@ impl Reader {
             "providerPauseUntil": self.provider_pause_until_ms,
             "providerPauseFallbackConfigured": self.provider_pause_fallback_configured,
             "problem": crate::problem::json(),
-        }).to_string()
+        })
+        .to_string()
     }
 
     /// The overlay frame, the pink rectangles of `group`'s sentence (one per
@@ -2713,7 +2836,9 @@ impl Reader {
         self.hover_word = None;
         self.hover_exit_point = None;
         #[cfg(test)]
-        { self.last_card_hide = Some(reason); }
+        {
+            self.last_card_hide = Some(reason);
+        }
         for effect in self.cards.closed() {
             let _ = effect;
         }
@@ -2741,13 +2866,12 @@ impl Reader {
             return;
         }
         let own_key = self.own_key_now();
-        let Some((frontmost, own_app)) = self.with_state(|state| {
-            state
-                .platform
-                .focused_app()
-                .map(|frontmost| (frontmost, state.platform.is_own_app(frontmost)))
-        })
-        .flatten() else {
+        let Some((frontmost, own_app)) = self
+            .with_state(|state| {
+                state.platform.focused_app().map(|frontmost| (frontmost, state.platform.is_own_app(frontmost)))
+            })
+            .flatten()
+        else {
             return;
         };
         // An own key window counts as own activation only while the front is
@@ -2793,9 +2917,7 @@ impl Reader {
         CompactSnapshot {
             compact_open: self.compact_open,
             observed_pid: self.observed_pid(),
-            front_pid: self
-                .with_state(|state| state.platform.focused_app().map(|frontmost| frontmost.pid))
-                .flatten(),
+            front_pid: self.with_state(|state| state.platform.focused_app().map(|frontmost| frontmost.pid)).flatten(),
             own_pid: None,
             source_token: self.compact_source_token.or_else(|| self.field.as_ref().map(|field| field.token)),
             event_token: self.field.as_ref().map(|field| field.token),
@@ -2937,12 +3059,7 @@ impl Reader {
         // must not leave a badge or underlines over another app. Only the
         // front's metadata is read, never gloss's own accessibility tree.
         let front = self
-            .with_state(|state| {
-                state
-                    .platform
-                    .focused_app()
-                    .map(|app| (app.pid, state.platform.is_own_app(app)))
-            })
+            .with_state(|state| state.platform.focused_app().map(|app| (app.pid, state.platform.is_own_app(app))))
             .flatten();
         let left_behind = match front {
             Some((pid, false)) if self.field_pid != Some(pid) => Some(CompactHideReason::OtherApp),
@@ -2950,11 +3067,7 @@ impl Reader {
                 // Discover a fresh native local press before deciding: the
                 // timer must not race the local monitor event behind it.
                 self.badge_press_pending(now);
-                if !self.preserve_missing_focus() {
-                    Some(CompactHideReason::FocusLost)
-                } else {
-                    None
-                }
+                if !self.preserve_missing_focus() { Some(CompactHideReason::FocusLost) } else { None }
             }
             None => Some(CompactHideReason::FocusLost),
             _ => None,
@@ -3129,7 +3242,10 @@ impl Reader {
                 }
             }
             CardIntent::Escape => {
-                if self.hover.due_at().is_some() || self.hover.open_token().is_some() || self.cards.open_token().is_some() {
+                if self.hover.due_at().is_some()
+                    || self.hover.open_token().is_some()
+                    || self.cards.open_token().is_some()
+                {
                     self.close_card("escape");
                 }
                 // Explicit Escape in the compact closes it too.
@@ -3176,21 +3292,37 @@ impl Reader {
         self.write_pending(field, pending, Some(index))
     }
 
-    fn pending_row_write(&self, field: &TextField, index: usize, replacement: Option<&str>) -> Option<accept::PendingAccept> {
+    fn pending_row_write(
+        &self,
+        field: &TextField,
+        index: usize,
+        replacement: Option<&str>,
+    ) -> Option<accept::PendingAccept> {
         if let Some(row) = self.resolved_rows().into_iter().find(|row| row.members.contains(&index)) {
             if row.checking() {
                 return None;
             }
-            let corrected = row.row.suggestion["sentenceCorrected"].as_str()
-                .or_else(|| row.row.suggestion["replacement"].as_str())?.to_owned();
+            let corrected = row.row.suggestion["sentenceCorrected"]
+                .as_str()
+                .or_else(|| row.row.suggestion["replacement"].as_str())?
+                .to_owned();
             let alternate = replacement.filter(|value| *value != corrected);
             if let Some(value) = alternate {
                 let candidates = row.row.suggestion["candidates"].as_array()?;
-                if row.row.group || row.members.len() != 1 || !candidates.iter().any(|candidate| candidate.as_str() == Some(value)) {
+                if row.row.group
+                    || row.members.len() != 1
+                    || !candidates.iter().any(|candidate| candidate.as_str() == Some(value))
+                {
                     return None;
                 }
             }
-            let mut pending = accept::request_for_members(&field.value, &self.suggestions, row.members, (row.start, row.end), corrected)?;
+            let mut pending = accept::request_for_members(
+                &field.value,
+                &self.suggestions,
+                row.members,
+                (row.start, row.end),
+                corrected,
+            )?;
             if let Some(value) = alternate {
                 pending.request.fixes[0].replacement = value.to_owned();
                 pending.replacements[0] = value.to_owned();
@@ -3205,7 +3337,9 @@ impl Reader {
             if super::cardview::sentence_checking(self.check_pending(), group_tab(&self.suggestions, group)) {
                 return None;
             }
-            return accept::request_for(&field.value, &self.suggestions, index, |suggestion| self.cards.is_dismissed(&suggestion.id));
+            return accept::request_for(&field.value, &self.suggestions, index, |suggestion| {
+                self.cards.is_dismissed(&suggestion.id)
+            });
         }
         None
     }
@@ -3216,7 +3350,9 @@ impl Reader {
         let rows = self.resolved_rows();
         let mut members = Vec::new();
         for id in ids {
-            if !projection.fixable_ids.contains(id) { return false; }
+            if !projection.fixable_ids.contains(id) {
+                return false;
+            }
             let Some(row) = rows.iter().find(|row| row.row.id == *id && !row.checking()) else { return false };
             let [index] = row.members.as_slice() else { return false };
             let suggestion = &self.suggestions[*index];
@@ -3228,18 +3364,23 @@ impl Reader {
         members.sort_by_key(|index| self.suggestions[*index].start);
         let (Some(first), Some(last)) = (members.first(), members.last()) else { return false };
         let scope = (self.suggestions[*first].start, self.suggestions[*last].end);
-        let Some(pending) = accept::request_for_members(&field.value, &self.suggestions, members, scope, String::new()) else {
+        let Some(pending) = accept::request_for_members(&field.value, &self.suggestions, members, scope, String::new())
+        else {
             return false;
         };
         self.write_pending(field, pending, None)
     }
 
-    fn write_pending(&mut self, field: TextField, pending: accept::PendingAccept, refused_index: Option<usize>) -> bool {
-        let Some(platform) =
-            self.with_state(|state| state.platform.clone()) else {
-                self.close_card("no-platform");
-                return false;
-            };
+    fn write_pending(
+        &mut self,
+        field: TextField,
+        pending: accept::PendingAccept,
+        refused_index: Option<usize>,
+    ) -> bool {
+        let Some(platform) = self.with_state(|state| state.platform.clone()) else {
+            self.close_card("no-platform");
+            return false;
+        };
         let program = self.front.as_ref().map(|front| front.identity.name.clone()).unwrap_or_default();
         match accept::apply(platform.as_ref(), &field, &pending) {
             accept::Applied::Written { text, before: live_before, replacements, .. } => {
@@ -3251,8 +3392,7 @@ impl Reader {
                     Some(Decision::Accepted { token: field.token, before: live_before, after: text.clone() });
                 let before = crate::text::normalize(&field.value);
                 let after = crate::text::normalize(&text);
-                self.suggestions =
-                    after_edit::shift_after_write(&before, &after, &self.suggestions, &pending.indices);
+                self.suggestions = after_edit::shift_after_write(&before, &after, &self.suggestions, &pending.indices);
                 if let Some(current) = self.field.as_mut() {
                     current.value = text.clone();
                 }
@@ -3267,7 +3407,9 @@ impl Reader {
                 // Only an app that took neither the Accessibility write nor
                 // the clipboard paste gets the notice with Copy fix; a stale
                 // or unverified write is answered by the next check instead.
-                if matches!(refusal, Refusal::AppRefused) && let Some(index) = refused_index {
+                if matches!(refusal, Refusal::AppRefused)
+                    && let Some(index) = refused_index
+                {
                     self.show_refusal(index);
                 } else {
                     self.close_card("refused-write");
@@ -3281,10 +3423,12 @@ impl Reader {
     /// behind the compact row leaves the badge, the lines and the card, and
     /// never comes back for the same sentence.
     fn dismiss_card(&mut self, index: usize) -> bool {
-        let dismissed: Vec<Suggestion> = self.sentence_groups().into_iter()
-            .find(|row| row.fixes.contains(&index)).map(|row| {
-                row.fixes.into_iter().filter_map(|fix| self.suggestions.get(fix).cloned()).collect()
-            }).unwrap_or_default();
+        let dismissed: Vec<Suggestion> = self
+            .sentence_groups()
+            .into_iter()
+            .find(|row| row.fixes.contains(&index))
+            .map(|row| row.fixes.into_iter().filter_map(|fix| self.suggestions.get(fix).cloned()).collect())
+            .unwrap_or_default();
         let did = !dismissed.is_empty();
         if did {
             if let Some(field) = self.field.as_ref() {
@@ -3315,7 +3459,9 @@ impl Reader {
                     // Text-keyed: a model answer landing later carries new
                     // ids, so only the sentence text suppresses it.
                     #[cfg(test)]
-                    if self.projection.is_none() && let Some(sentence) = sentence_of(suggestion.start) {
+                    if self.projection.is_none()
+                        && let Some(sentence) = sentence_of(suggestion.start)
+                    {
                         lock(&MODEL).dismiss_sentence(&sentence);
                     }
                 }
@@ -3373,7 +3519,9 @@ impl Reader {
                     self.cards.undismissed(&suggestion.id);
                     self.dismissals.forget(&normalized, suggestion);
                     #[cfg(test)]
-                    if self.projection.is_none() && let Some(sentence) = ModelSchedule::sentence_text_at(&normalized, suggestion.start) {
+                    if self.projection.is_none()
+                        && let Some(sentence) = ModelSchedule::sentence_text_at(&normalized, suggestion.start)
+                    {
                         lock(&MODEL).undismiss_sentence(&sentence);
                     }
                 }
@@ -3409,10 +3557,7 @@ impl Reader {
         let pending = self.pending_row_write(&field, index, None);
         let Some(pending) = pending else { return };
         let Some(platform) = self.with_state(|state| state.platform.clone()) else { return };
-        let copied = platform
-            .clipboard()
-            .map(|mut board| board.write_text(&pending.corrected, false))
-            .unwrap_or(false);
+        let copied = platform.clipboard().map(|mut board| board.write_text(&pending.corrected, false)).unwrap_or(false);
         log::info!("[gloss] as-you-type: copy fix {}", if copied { "copied" } else { "failed" });
     }
 
@@ -3444,8 +3589,7 @@ impl Reader {
         }
         let remaining = self.sentence_groups().len();
         if let Some((token, raw)) = current {
-            let badge_actions =
-                with_watcher(|watcher| refresh_watcher_after_write(watcher, token, &raw, remaining));
+            let badge_actions = with_watcher(|watcher| refresh_watcher_after_write(watcher, token, &raw, remaining));
             for action in badge_actions {
                 self.run_action(action);
             }
@@ -3545,7 +3689,9 @@ impl Reader {
         if crate::text::normalize(&field.value) != text || !watched_text_is(token, text) {
             return;
         }
-        if self.projection_sequence == 0 && let Some(app) = self.app() {
+        if self.projection_sequence == 0
+            && let Some(app) = self.app()
+        {
             if let Some(state) = app.try_state::<AppState>() {
                 crate::check::remember_local_field(&field, text, locals.clone(), &state);
             }
@@ -3573,7 +3719,9 @@ impl Reader {
         let actions = self.lines.counted(self.level() == Some(Level::A) && !self.marks.is_empty());
         self.apply(actions, "check-result");
         if let Some((start, end)) = open_anchor {
-            if let Some(index) = self.suggestions.iter().position(|suggestion| suggestion.start == start && suggestion.end == end) {
+            if let Some(index) =
+                self.suggestions.iter().position(|suggestion| suggestion.start == start && suggestion.end == end)
+            {
                 self.open_card(index as u64);
             } else {
                 self.close_card("check-rebased");
@@ -3661,10 +3809,8 @@ impl Reader {
     }
 
     fn window_show(&self, fallback: &'static str) -> windows::WindowShow {
-        self.check_show.unwrap_or(windows::WindowShow {
-            trigger: self.hide_context.trigger.unwrap_or(fallback),
-            check: None,
-        })
+        self.check_show
+            .unwrap_or(windows::WindowShow { trigger: self.hide_context.trigger.unwrap_or(fallback), check: None })
     }
 
     /// The single way the underlines and sentence highlights reach the
@@ -3969,7 +4115,9 @@ impl Reader {
         let spawned = std::thread::Builder::new().name("gloss-model-check".into()).spawn(move || {
             // A panic ends this run only; the in-flight sentences are released
             // by dropping the generation, so the next pause sends them again.
-            if guarded("as-you-type: model check", move || run_model_queue(&app, &field, generation, &raw, &sentences)).is_none() {
+            if guarded("as-you-type: model check", move || run_model_queue(&app, &field, generation, &raw, &sentences))
+                .is_none()
+            {
                 lock(&MODEL).invalidate();
             }
         });
@@ -4027,11 +4175,13 @@ impl Reader {
             model.cached_suggestions(&raw)
         };
         let open_sentence = self.cards.open_token().and_then(|open| {
-            self.sentence_groups().into_iter()
+            self.sentence_groups()
+                .into_iter()
                 .find(|group| group.fixes.contains(&(open as usize)))
                 .map(|group| (group.start, group.end))
         });
-        let local = self.suggestions.iter().filter(|suggestion| suggestion.source == "local").cloned().collect::<Vec<_>>();
+        let local =
+            self.suggestions.iter().filter(|suggestion| suggestion.source == "local").cloned().collect::<Vec<_>>();
         self.suggestions = super::cardview::merge_model_answer(&local, &cached);
         self.marks = marks_for(&raw, &self.suggestions);
         let total = self.sentence_groups().len();
@@ -4165,15 +4315,20 @@ impl Reader {
         if self.own_key_now() {
             return;
         }
-        let Some((pid, own_front, app_name, settings)) = self.with_state(|state| {
-            let frontmost = state.platform.focused_app()?;
-            Some((
-                frontmost.pid,
-                state.platform.is_own_app(frontmost),
-                state.platform.app_name(frontmost).unwrap_or_default(),
-                state.settings(),
-            ))
-        }).flatten() else { return };
+        let Some((pid, own_front, app_name, settings)) = self
+            .with_state(|state| {
+                let frontmost = state.platform.focused_app()?;
+                Some((
+                    frontmost.pid,
+                    state.platform.is_own_app(frontmost),
+                    state.platform.app_name(frontmost).unwrap_or_default(),
+                    state.settings(),
+                ))
+            })
+            .flatten()
+        else {
+            return;
+        };
         if own_front {
             return;
         }
@@ -4196,8 +4351,8 @@ impl Reader {
             self.take_field(field, &app_name);
             return;
         }
-        let Some(request) = self.app().and_then(|app| local_check_request(&app, &field, self.check_started.elapsed()))
-            .or_else(|| {
+        let Some(request) =
+            self.app().and_then(|app| local_check_request(&app, &field, self.check_started.elapsed())).or_else(|| {
                 // Headless tests run without an app: same request with no
                 // synced epoch, so the dispatch shape stays covered.
                 #[cfg(test)]
@@ -4257,7 +4412,10 @@ impl Reader {
                 log::info!("[gloss] overlay-clear reason={reason}");
             }
         }
-        { let fx = self.hover.escaped(); self.apply_hover_with_reason(&fx, reason.as_str()); }
+        {
+            let fx = self.hover.escaped();
+            self.apply_hover_with_reason(&fx, reason.as_str());
+        }
         self.close_card_state(reason);
         // No field, no model wait: an expired pause with no text to check
         // would otherwise spin the event loop on privacy checks.
@@ -4324,7 +4482,8 @@ impl Reader {
         }
         self.dismissals = Dismissals::default();
         if let Some((_, old)) = self.observed.take()
-            && let Some(app) = self.app() {
+            && let Some(app) = self.app()
+        {
             drop_on_main(&app, old);
         }
         self.front = None;
@@ -4374,7 +4533,8 @@ impl Reader {
             windows::hide_panel(&app, "shutdown");
         });
         if let Some((_, old)) = self.observed.take()
-            && let Some(app) = self.app() {
+            && let Some(app) = self.app()
+        {
             drop_on_main(&app, old);
         }
     }
@@ -4447,9 +4607,7 @@ fn probe_focus(focus: &Focus, read_time: Duration) -> (Verdict, Vec<(&'static st
         log::info!("[gloss] probe-reading {code}");
         if let Focus::Field(field) = focus {
             let already_reported = lock(&PARAMETERIZED_ATTRIBUTE_FIELDS).contains(&field.token);
-            if !already_reported
-                && let Some(names) = geometry::parameterized_attribute_names(field)
-            {
+            if !already_reported && let Some(names) = geometry::parameterized_attribute_names(field) {
                 log_parameterized_attribute_names_once(field.token, &names);
             }
         }
@@ -4493,9 +4651,8 @@ fn visible_fixes(marks: &[Fix], offset: usize, visible_range: Option<(usize, usi
         .collect()
 }
 
-
-    /// Whether a slice read at `start` still holds the text on screen.
-    fn slice_covers(start: usize, length: usize, visible_range: Option<(usize, usize)>) -> bool {
+/// Whether a slice read at `start` still holds the text on screen.
+fn slice_covers(start: usize, length: usize, visible_range: Option<(usize, usize)>) -> bool {
     visible_range.is_none_or(|(location, visible)| location >= start && location + visible <= start + length)
 }
 
@@ -4528,9 +4685,12 @@ fn same_field_element(current: &TextField, next: &TextField) -> Option<bool> {
 }
 
 fn watched_text_is(token: u64, normalized: &str) -> bool {
-    with_watcher(|watcher| watcher.field.as_ref().is_some_and(|field| {
-        field.token == token && crate::text::normalize(&field.value) == normalized
-    }))
+    with_watcher(|watcher| {
+        watcher
+            .field
+            .as_ref()
+            .is_some_and(|field| field.token == token && crate::text::normalize(&field.value) == normalized)
+    })
 }
 
 /// The fixed public name of one published row type. The projection carries no
@@ -4549,11 +4709,7 @@ fn published_row_title(row: &CheckRow) -> &'static str {
 /// A correction can span the entire field, including a rewrite that only
 /// adds text. Hide any pair value that contains the complete source.
 fn published_pair_value<'a>(value: &'a str, whole_field: &str) -> &'a str {
-    if !whole_field.is_empty() && crate::text::normalize(value).contains(whole_field) {
-        "<hidden>"
-    } else {
-        value
-    }
+    if !whole_field.is_empty() && crate::text::normalize(value).contains(whole_field) { "<hidden>" } else { value }
 }
 
 fn emit_check_reset(app: &AppHandle, generation: u64) {
@@ -4591,17 +4747,20 @@ pub async fn proofread_auto_check(
 ) -> serde_json::Value {
     let deferred = || serde_json::json!({ "status": "deferred" });
     let reason = canonical_auto_reason(reason);
-    if sentences.is_empty() || sentences.len() > 8 || batch_text.encode_utf16().count() > 6000
+    if sentences.is_empty()
+        || sentences.len() > 8
+        || batch_text.encode_utf16().count() > 6000
         || batch_text != sentences.join(" ")
-        || sentences.iter().any(|sentence| sentence.is_empty() || sentence.trim() != sentence || !text.contains(sentence))
+        || sentences
+            .iter()
+            .any(|sentence| sentence.is_empty() || sentence.trim() != sentence || !text.contains(sentence))
     {
         return serde_json::json!({ "status": "failed" });
     }
     let Some(field) = last_field().filter(|field| field.token == token) else { return deferred() };
     let same_session = || lock(&MODEL).generation() == generation && state.settings().check_as_you_type;
-    let allowed = || same_session()
-        && state.platform.writing_access_allowed()
-        && state.platform.writing_target_allowed(&field);
+    let allowed =
+        || same_session() && state.platform.writing_access_allowed() && state.platform.writing_target_allowed(&field);
     let current = || allowed() && watched_text_is(token, text);
     if !current() {
         return deferred();
@@ -4630,9 +4789,10 @@ pub async fn proofread_auto_check(
     }
     let model_generation = lock(&MODEL).generation();
     let sent_session = state.session().map(|session| (session.token, session.cookie_name));
-    let result =
-        crate::check::proofread_sentences_with_trigger(state, batch_text, sentences, current, reason, unfinished, cache_hits, fresh, token, text)
-            .await;
+    let result = crate::check::proofread_sentences_with_trigger(
+        state, batch_text, sentences, current, reason, unfinished, cache_hits, fresh, token, text,
+    )
+    .await;
     // No stale replies, even on a 409: the session may have been replaced
     // while the request was in flight, and a conflict for another session
     // must not teach this one a new epoch.
@@ -4690,8 +4850,7 @@ pub fn note_auto_cache_hit(token: u64, generation: u64, hits: u32) {
     if hits == 0 {
         return;
     }
-    let current = lock(&MODEL).generation() == generation
-        && last_field().is_some_and(|field| field.token == token);
+    let current = lock(&MODEL).generation() == generation && last_field().is_some_and(|field| field.token == token);
     if !current {
         return;
     }
@@ -4920,7 +5079,6 @@ pub fn dismiss_compact() {
     send(Event::PanelDismiss);
 }
 
-
 pub fn last_field() -> Option<TextField> {
     lock(&LAST_FIELD).clone()
 }
@@ -4944,10 +5102,7 @@ pub struct BadgeSurroundings {
 /// the key falls back to the app the reader watches.
 pub fn badge_surroundings() -> BadgeSurroundings {
     let frame = badge_frame();
-    let recorded = lock(&BADGE_AROUND)
-        .as_ref()
-        .filter(|(at, _)| Some(*at) == frame)
-        .map(|(_, around)| around.clone());
+    let recorded = lock(&BADGE_AROUND).as_ref().filter(|(at, _)| Some(*at) == frame).map(|(_, around)| around.clone());
     let mut around = recorded.unwrap_or_default();
     if around.key.is_none() {
         around.key = lock(&FRONT_PLACE).as_ref().map(|(_, key)| key.clone());
@@ -5081,18 +5236,16 @@ mod tests {
 
     #[test]
     fn three_sentence_edit_uses_one_request_and_rebases_recorded_hunks() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../../tests/fixtures/sentence-proofread-response.json"))
-            .expect("recorded sentence fixture parses");
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/sentence-proofread-response.json"))
+                .expect("recorded sentence fixture parses");
         let sentences = fixture["sentences"].as_array().expect("recorded sentences");
         let text = fixture["text"].as_str().expect("recorded text");
         let mut schedule = ModelSchedule::default();
         let start = Instant::now();
         schedule.typed(7, text, start - ai_schedule::MODEL_PAUSE - Duration::from_millis(10));
         let queued = schedule.after_local_check(7, text, start).expect("production scheduler queues the edit");
-        let slices: Vec<String> = queued
-            .iter()
-            .map(|sentence| sentence.text.clone())
-            .collect();
+        let slices: Vec<String> = queued.iter().map(|sentence| sentence.text.clone()).collect();
         assert_eq!(slices.len(), 3, "fixture is one field edit with three changed sentences");
 
         // Replay the previous per-sentence dispatch policy against these same
@@ -5157,7 +5310,12 @@ mod tests {
         let queued = slices
             .iter()
             .scan(0usize, |start, sentence| {
-                let item = ai_schedule::Sentence { text: sentence.clone(), start: *start, end: *start + sentence.len(), hash: 0 };
+                let item = ai_schedule::Sentence {
+                    text: sentence.clone(),
+                    start: *start,
+                    end: *start + sentence.len(),
+                    hash: 0,
+                };
                 *start = item.end + 1;
                 Some(item)
             })
@@ -5191,7 +5349,8 @@ mod tests {
         assert_eq!(observed, Some((text.clone(), sentences.clone())));
         let byte = text.rfind("has").expect("second sentence has the recorded correction");
         let start = crate::text::utf16_len(&text[..byte]);
-        let grouped = group_model_hunks(&text, &sentences, vec![suggestion(start, start + 3, SuggestionCategory::Error)]);
+        let grouped =
+            group_model_hunks(&text, &sentences, vec![suggestion(start, start + 3, SuggestionCategory::Error)]);
         assert_eq!(grouped[1][0].start, 3);
         assert_eq!(grouped[1][0].end, 6);
     }
@@ -5229,7 +5388,8 @@ mod tests {
         let request_revision = model.provider_pause_revision();
         let next_text = "She go. We has a dog.";
         model.typed(7, next_text, start + Duration::from_millis(1));
-        let second = model.after_local_check(7, next_text, start + Duration::from_secs(1))
+        let second = model
+            .after_local_check(7, next_text, start + Duration::from_secs(1))
             .expect("request B dispatches while A remains in flight");
         assert_eq!(second.len(), 1);
         let deadline = start + Duration::from_secs(60 * 60);
@@ -5279,17 +5439,9 @@ mod tests {
             Some(false),
         ))
         .unwrap();
-        let cleared_compact: serde_json::Value = serde_json::from_str(&compact_json_with_pause(
-            &suggestions,
-            &groups,
-            0,
-            1,
-            None,
-            false,
-            None,
-            None,
-        ))
-        .unwrap();
+        let cleared_compact: serde_json::Value =
+            serde_json::from_str(&compact_json_with_pause(&suggestions, &groups, 0, 1, None, false, None, None))
+                .unwrap();
         assert_eq!(card["providerPauseUntil"], until);
         assert_eq!(card["providerPauseFallbackConfigured"], false);
         assert_eq!(compact["providerPauseUntil"], until);
@@ -5305,14 +5457,10 @@ mod tests {
     /// and dismissals stay in session memory.
     #[test]
     fn focus_mutation_detaches_uncheckable_text_and_keeps_session_memory() {
-        let uncheckable =
-            ["".to_owned(), "   \n\t".to_owned(), "a".repeat(MAX_CHARS + 1)];
+        let uncheckable = ["".to_owned(), "   \n\t".to_owned(), "a".repeat(MAX_CHARS + 1)];
         for value in uncheckable {
             let mut schedule = ai_schedule::ModelSchedule::default();
-            schedule.cache.insert(
-                "She go to school.",
-                ai_schedule::CachedAnswer::Ready(vec![answered_hunk()]),
-            );
+            schedule.cache.insert("She go to school.", ai_schedule::CachedAnswer::Ready(vec![answered_hunk()]));
             schedule.dismiss_sentence("Dogs are friendly.");
             let start = Instant::now();
             schedule.typed(7, "She go to school.", start);
@@ -5353,10 +5501,8 @@ mod tests {
     /// Recorded fixture answers (no live model), not constructed hunks.
     #[test]
     fn hard_boundary_invalidate_empties_session_and_fences_late_answers() {
-        const SENTENCE_FIXTURE: &str =
-            include_str!("../../../../tests/fixtures/sentence-proofread-response.json");
-        let fixture: serde_json::Value =
-            serde_json::from_str(SENTENCE_FIXTURE).expect("fixture parses");
+        const SENTENCE_FIXTURE: &str = include_str!("../../../../tests/fixtures/sentence-proofread-response.json");
+        let fixture: serde_json::Value = serde_json::from_str(SENTENCE_FIXTURE).expect("fixture parses");
         let entry = fixture["sentences"].as_array().expect("fixture sentences")[0].clone();
         let sentence = entry["sentence"].as_str().expect("fixture sentence").to_owned();
         let hunks: Vec<ai_schedule::CachedHunk> = entry["model"]
@@ -5399,7 +5545,6 @@ mod tests {
         // and `focus_mutation_rearms_restored_text_without_resending`.
     }
 
-
     #[test]
     fn privacy_retry_wakes_once_after_the_surface_is_allowed() {
         let start = Instant::now();
@@ -5412,11 +5557,7 @@ mod tests {
         // Still blocked at the deadline: the recheck re-arms instead of
         // reading, and the production gate keeps denying reads and probes.
         assert!(retry.take_due(start + PRIVACY_RETRY));
-        let denied = crate::platform::privacy_gate::decide(
-            None,
-            true,
-            || false,
-        );
+        let denied = crate::platform::privacy_gate::decide(None, true, || false);
         assert!(matches!(denied, crate::platform::privacy_gate::Gate::Denied(_)));
         retry.blocked(start + PRIVACY_RETRY);
         assert!(!retry.take_due(start + PRIVACY_RETRY));
@@ -5425,10 +5566,7 @@ mod tests {
         retry.refreshed();
         assert_eq!(retry.due_at(), None);
         let allowed = crate::platform::privacy_gate::decide(
-            Some(&crate::platform::privacy_gate::ProcessIdentity {
-                process_name: "TextEdit".into(),
-                bundle_id: None,
-            }),
+            Some(&crate::platform::privacy_gate::ProcessIdentity { process_name: "TextEdit".into(), bundle_id: None }),
             false,
             || false,
         );
@@ -5522,10 +5660,7 @@ mod tests {
         assert_eq!(actions, vec![Action::ShowBadge { fixes: 2, token: 7 }]);
         assert_eq!(watcher.badge_text().as_deref(), Some("2"));
         assert!(watcher.due(now + DEBOUNCE), "syncing is not a learner edit");
-        assert!(
-            refresh_watcher_after_write(&mut watcher, 8, new, 2).is_empty(),
-            "another field is never relabeled"
-        );
+        assert!(refresh_watcher_after_write(&mut watcher, 8, new, 2).is_empty(), "another field is never relabeled");
         assert_eq!(watcher.badge_text().as_deref(), Some("2"));
     }
 
@@ -5548,16 +5683,24 @@ mod tests {
     fn card_target_resolves_a_fix_index_to_its_word_rect() {
         let layout = underlines::Layout {
             lines: vec![
-                crate::auto_check::underlines::Line { fix: 0, tone: Tone::Error, rect: Rect { x: 10.0, y: 20.0, width: 30.0, height: 2.0 }, word: Rect { x: 10.0, y: 4.0, width: 30.0, height: 18.0 } },
-                crate::auto_check::underlines::Line { fix: 1, tone: Tone::Style, rect: Rect { x: 50.0, y: 20.0, width: 30.0, height: 2.0 }, word: Rect { x: 50.0, y: 4.0, width: 30.0, height: 18.0 } },
+                crate::auto_check::underlines::Line {
+                    fix: 0,
+                    tone: Tone::Error,
+                    rect: Rect { x: 10.0, y: 20.0, width: 30.0, height: 2.0 },
+                    word: Rect { x: 10.0, y: 4.0, width: 30.0, height: 18.0 },
+                },
+                crate::auto_check::underlines::Line {
+                    fix: 1,
+                    tone: Tone::Style,
+                    rect: Rect { x: 50.0, y: 20.0, width: 30.0, height: 2.0 },
+                    word: Rect { x: 50.0, y: 4.0, width: 30.0, height: 18.0 },
+                },
             ],
             bounds: None,
             rejected: 0,
         };
-        let suggestions = vec![
-            suggestion(0, 2, SuggestionCategory::Error),
-            suggestion(3, 5, SuggestionCategory::Style),
-        ];
+        let suggestions =
+            vec![suggestion(0, 2, SuggestionCategory::Error), suggestion(3, 5, SuggestionCategory::Style)];
         let (index, rect) = card_target(&layout, &suggestions, 1).expect("second fix resolves");
         assert_eq!(index, 1);
         assert_eq!(rect.x, 50.0);
@@ -5599,14 +5742,23 @@ mod tests {
                 assert!(suggestion[key].is_boolean(), "{key} is a boolean");
             }
             assert!(view["providerPauseUntil"].is_null() || view["providerPauseUntil"].is_u64());
-            assert!(view["providerPauseFallbackConfigured"].is_null() || view["providerPauseFallbackConfigured"].is_boolean());
+            assert!(
+                view["providerPauseFallbackConfigured"].is_null()
+                    || view["providerPauseFallbackConfigured"].is_boolean()
+            );
         }
 
-        let export = |name: &str, text: &str, suggestions: &[Suggestion], checking: bool, pause: Option<u64>, fallback_configured: Option<bool>| {
+        let export = |name: &str,
+                      text: &str,
+                      suggestions: &[Suggestion],
+                      checking: bool,
+                      pause: Option<u64>,
+                      fallback_configured: Option<bool>| {
             let text = crate::text::normalize(text);
             let groups = sentence_groups(&text, suggestions, |_| false);
             let group = groups.iter().find(|group| group.fixes.contains(&0));
-            let json = card_json_with_pause(suggestions, &suggestions[0], 0, group, checking, pause, fallback_configured);
+            let json =
+                card_json_with_pause(suggestions, &suggestions[0], 0, group, checking, pause, fallback_configured);
             let view: serde_json::Value = serde_json::from_str(&json).expect("card model is JSON");
             assert_card_schema(&view);
             if let Some(dir) = &dir {
@@ -5701,8 +5853,8 @@ mod tests {
         ];
         let groups = sentence_groups(text, &suggestions, |_| false);
         let group = groups.iter().find(|group| group.fixes.contains(&0));
-        let view: serde_json::Value =
-            serde_json::from_str(&card_json(&suggestions, &suggestions[0], 0, group, false)).expect("card model is JSON");
+        let view: serde_json::Value = serde_json::from_str(&card_json(&suggestions, &suggestions[0], 0, group, false))
+            .expect("card model is JSON");
         let card = &view["suggestion"];
         assert_eq!(card["sentenceCorrected"], "She went to work yesterday and bought an apple.");
         assert_eq!(card["sentenceGroup"]["fixes"], serde_json::json!([0, 1]));
@@ -5732,10 +5884,9 @@ mod tests {
         assert_eq!(answer_field(&mut watcher, 7, text, groups.len()), vec![Action::ShowBadge { fixes: 3, token: 7 }]);
         assert_eq!(watcher.badge_text().as_deref(), Some("3"));
 
-        let full: serde_json::Value = serde_json::from_str(
-            &compact_json(&suggestions, &groups, 9, 7, Some("buyed a-local"), false),
-        )
-        .expect("compact model is JSON");
+        let full: serde_json::Value =
+            serde_json::from_str(&compact_json(&suggestions, &groups, 9, 7, Some("buyed a-local"), false))
+                .expect("compact model is JSON");
         assert_eq!(full["token"], 7);
         assert_eq!(full["total"], 3, "badge, header and list agree on three actions");
         assert_eq!(full["index"], 2, "an index past the end stays on the last item");
@@ -5743,30 +5894,33 @@ mod tests {
         assert_eq!(full["items"][1]["sentenceCorrected"], "There is an issue.");
         let rows = full["rows"].as_array().expect("rows");
         assert_eq!(rows.len(), 3, "the full list keeps one actionable row per sentence");
-        let tabs: Vec<(&str, &str)> = rows
-            .iter()
-            .map(|row| (row["id"].as_str().unwrap_or(""), row["tab"].as_str().unwrap_or("")))
-            .collect();
+        let tabs: Vec<(&str, &str)> =
+            rows.iter().map(|row| (row["id"].as_str().unwrap_or(""), row["tab"].as_str().unwrap_or(""))).collect();
         assert_eq!(
             tabs,
-            [
-                ("sentence-0", "checks"),
-                ("sentence-44", "ai"),
-                ("sentence-64", "checks"),
-            ],
+            [("sentence-0", "checks"), ("sentence-44", "ai"), ("sentence-64", "checks"),],
             "a mixed local/model sentence is an AI suggestion, counted once"
         );
         assert_eq!(full["counts"], serde_json::json!({ "checks": 2, "ai": 1, "learning": 0 }));
-        let local: Vec<Suggestion> = suggestions.iter().cloned().map(|mut suggestion| {
-            suggestion.source = "local".into();
-            suggestion
-        }).collect();
+        let local: Vec<Suggestion> = suggestions
+            .iter()
+            .cloned()
+            .map(|mut suggestion| {
+                suggestion.source = "local".into();
+                suggestion
+            })
+            .collect();
         let local_groups = sentence_groups(text, &local, |_| false);
-        let local_model: serde_json::Value = serde_json::from_str(&compact_json(&local, &local_groups, 0, 7, None, true)).unwrap();
+        let local_model: serde_json::Value =
+            serde_json::from_str(&compact_json(&local, &local_groups, 0, 7, None, true)).unwrap();
         assert_eq!(local_model["rows"][0]["checking"], true, "local-only rows show Checking while the model is due");
         assert_eq!(local_model["total"], 3);
         assert_eq!(local_model["counts"], serde_json::json!({ "checks": 3, "ai": 0, "learning": 0 }));
-        assert_eq!(watcher.badge_text().as_deref(), Some("3"), "the local-only badge, header and Checks tab all show 3");
+        assert_eq!(
+            watcher.badge_text().as_deref(),
+            Some("3"),
+            "the local-only badge, header and Checks tab all show 3"
+        );
 
         assert_eq!(full["failed"], "buyed a-local", "the refused suggestion carries the Copy fix notice");
     }
@@ -5788,19 +5942,12 @@ Their is many reasons why we should of left earlier.";
         let local_list = [local.clone()];
         let groups = sentence_groups(CHECK_TEXT, &local_list, |_| false);
         let group = groups.iter().find(|group| group.fixes.contains(&0)).expect("local group");
-        let waiting: serde_json::Value = serde_json::from_str(
-            &card_json(&local_list, &local, 0, Some(group), true),
-        )
-        .expect("card model is JSON");
+        let waiting: serde_json::Value =
+            serde_json::from_str(&card_json(&local_list, &local, 0, Some(group), true)).expect("card model is JSON");
         assert_eq!(waiting["suggestion"]["checking"], true, "local-only rows show Checking while due");
-        assert_eq!(
-            waiting["suggestion"]["includesModelRewrite"], false,
-            "a plain local fix is no rewrite"
-        );
-        let answered: serde_json::Value = serde_json::from_str(
-            &card_json(&local_list, &local, 0, Some(group), false),
-        )
-        .expect("card model is JSON");
+        assert_eq!(waiting["suggestion"]["includesModelRewrite"], false, "a plain local fix is no rewrite");
+        let answered: serde_json::Value =
+            serde_json::from_str(&card_json(&local_list, &local, 0, Some(group), false)).expect("card model is JSON");
         assert_eq!(answered["suggestion"]["checking"], false, "nothing pending, nothing checking");
     }
 
@@ -5815,10 +5962,8 @@ Their is many reasons why we should of left earlier.";
         let suggestions = [grammar, style];
         let groups = sentence_groups(text, &suggestions, |_| false);
         assert_eq!(groups.len(), 1, "one actionable sentence, not two rows");
-        let row: serde_json::Value = serde_json::from_str(
-            &compact_json(&suggestions, &groups, 0, 7, None, false),
-        )
-        .expect("compact model is JSON");
+        let row: serde_json::Value = serde_json::from_str(&compact_json(&suggestions, &groups, 0, 7, None, false))
+            .expect("compact model is JSON");
         assert_eq!(row["rows"][0]["includesModelRewrite"], false, "local style is no model rewrite");
         assert_eq!(row["rows"][0]["meaningChange"], true, "one meaning-changing fix flags the row");
         assert_eq!(row["rows"][0]["tab"], "checks", "local fixes stay in Checks");
@@ -5837,10 +5982,8 @@ Their is many reasons why we should of left earlier.";
         assert_eq!(merged.len(), existing.len(), "the local fix remains");
         assert_eq!(merged[0].replacement, existing[0].replacement, "an empty model answer keeps the local fix");
         let groups = sentence_groups(CHECK_TEXT, &merged, |_| false);
-        let compact: serde_json::Value = serde_json::from_str(
-            &compact_json(&merged, &groups, 0, 7, None, false),
-        )
-        .expect("compact model is JSON");
+        let compact: serde_json::Value =
+            serde_json::from_str(&compact_json(&merged, &groups, 0, 7, None, false)).expect("compact model is JSON");
         let rows = compact["rows"].as_array().expect("rows");
         assert!(!rows.is_empty(), "the local fix stays without a model");
         for row in rows {
@@ -5911,11 +6054,9 @@ Their is many reasons why we should of left earlier.";
         }
         // A lock or unlock and Stop clear or stop without a gate; an unlock
         // re-reads through refresh, which asks its own verdict.
-        for event in [
-            Event::SecurityTransition { locked: true },
-            Event::SecurityTransition { locked: false },
-            Event::Stop,
-        ] {
+        for event in
+            [Event::SecurityTransition { locked: true }, Event::SecurityTransition { locked: false }, Event::Stop]
+        {
             assert!(!handle_needs_gate(&event));
         }
     }
@@ -6068,8 +6209,8 @@ mod reader_key_window_tests {
     use crate::platform::{Clipboard, EditKey, FocusedApp, Permission, Platform, PlatformError, PrivacyPane};
     use std::collections::HashMap;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::MutexGuard;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -6105,10 +6246,7 @@ mod reader_key_window_tests {
                 secure: AtomicBool::new(false),
                 secure_input: AtomicBool::new(false),
                 permission: AtomicBool::new(true),
-                names: Mutex::new(HashMap::from([
-                    (100, "Dia".to_owned()),
-                    (300, "Other".to_owned()),
-                ])),
+                names: Mutex::new(HashMap::from([(100, "Dia".to_owned()), (300, "Other".to_owned())])),
                 owned: Mutex::new(HashSet::new()),
                 fake_text: Mutex::new(None),
                 fake_selection: Mutex::new(None),
@@ -6142,13 +6280,14 @@ mod reader_key_window_tests {
         }
         fn writing_access_allowed(&self) -> bool {
             use crate::platform::privacy_gate::{self, Gate, ProcessIdentity};
-            let identity = self.focused_app().and_then(|app| self.app_name(app))
+            let identity = self
+                .focused_app()
+                .and_then(|app| self.app_name(app))
                 .map(|process_name| ProcessIdentity { process_name, bundle_id: None });
-            self.allowed.load(Ordering::SeqCst) && privacy_gate::decide(
-                identity.as_ref(),
-                self.secure_input.load(Ordering::SeqCst),
-                || self.secure.load(Ordering::SeqCst),
-            ) == Gate::Allowed
+            self.allowed.load(Ordering::SeqCst)
+                && privacy_gate::decide(identity.as_ref(), self.secure_input.load(Ordering::SeqCst), || {
+                    self.secure.load(Ordering::SeqCst)
+                }) == Gate::Allowed
         }
         fn writing_app_owned(&self, app: FocusedApp) -> bool {
             self.owned.lock().unwrap().contains(&app.pid)
@@ -6418,12 +6557,7 @@ mod reader_key_window_tests {
         let word = Rect { x: 120.0, y: 200.0, width: 36.0, height: 18.0 };
         let screen = Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 };
         fix.reader.cards = CardView::default();
-        fix.reader.layout = underlines::layout(
-            &[Fix::new(4, 6).unwrap()],
-            16,
-            Some(screen),
-            |_| vec![word],
-        );
+        fix.reader.layout = underlines::layout(&[Fix::new(4, 6).unwrap()], 16, Some(screen), |_| vec![word]);
         fix.reader.test_sentence_frame = Some(screen);
         fix.reader.test_card_frame = Some(super::super::place::card_frame_on_side(
             word,
@@ -6534,19 +6668,13 @@ mod reader_key_window_tests {
     #[test]
     fn hover_card_accept_writes_mock_text_and_keeps_remaining_red_underline() {
         let mut fix = two_sentence_session();
-        fix.reader.handle(Event::CardIntent(CardIntent::Accept {
-            token: 0,
-            replacement: Some("went".into()),
-        }));
+        fix.reader.handle(Event::CardIntent(CardIntent::Accept { token: 0, replacement: Some("went".into()) }));
         assert_eq!(
             fix.stub.fake_writes(),
             vec!["She went to school. I seen it.".to_owned()],
             "only one verified mock write happens for the accepted sentence"
         );
-        assert_eq!(
-            fix.reader.field.as_ref().expect("the session has a field").value,
-            "She went to school. I seen it."
-        );
+        assert_eq!(fix.reader.field.as_ref().expect("the session has a field").value, "She went to school. I seen it.");
         assert_eq!(fix.reader.marks.len(), 1, "the accepted sentence loses its underline");
         assert_eq!(
             (fix.reader.marks[0].start, fix.reader.marks[0].end),
@@ -6567,10 +6695,7 @@ mod reader_key_window_tests {
         let mut fix = two_sentence_session();
         fix.reader.handle(Event::CardIntent(CardIntent::Dismiss { token: 0 }));
         assert!(fix.stub.fake_writes().is_empty(), "a dismiss never writes the field");
-        assert_eq!(
-            fix.reader.field.as_ref().expect("the session has a field").value,
-            "She go to school. I seen it."
-        );
+        assert_eq!(fix.reader.field.as_ref().expect("the session has a field").value, "She go to school. I seen it.");
         assert_eq!(fix.reader.marks.len(), 1, "the dismissed sentence loses its underline");
         assert_eq!(
             (fix.reader.marks[0].start, fix.reader.marks[0].end),
@@ -6585,10 +6710,9 @@ mod reader_key_window_tests {
 
     #[test]
     fn ordinary_app_focus_loss_reuses_recorded_sentence_answer() {
-        const SENTENCE_FIXTURE: &str =
-            include_str!("../../../../tests/fixtures/sentence-proofread-response.json");
-        let fixture: serde_json::Value = serde_json::from_str(SENTENCE_FIXTURE)
-            .expect("recorded sentence fixture parses");
+        const SENTENCE_FIXTURE: &str = include_str!("../../../../tests/fixtures/sentence-proofread-response.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(SENTENCE_FIXTURE).expect("recorded sentence fixture parses");
         let entry = fixture["sentences"].as_array().expect("recorded sentences")[0].clone();
         let text = entry["sentence"].as_str().expect("recorded sentence").to_owned();
         let hunks: Vec<ai_schedule::CachedHunk> = entry["model"]
@@ -6633,8 +6757,8 @@ mod reader_key_window_tests {
             let mut schedule = lock(&MODEL);
             schedule.cache.clear();
             schedule.typed(7, &text, typed_at - ai_schedule::MODEL_PAUSE - Duration::from_millis(10));
-            let queued = schedule.after_local_check(7, &text, typed_at)
-                .expect("the first focus sends the changed sentence");
+            let queued =
+                schedule.after_local_check(7, &text, typed_at).expect("the first focus sends the changed sentence");
             (schedule.generation(), queued)
         };
         let mut calls = 0;
@@ -6645,11 +6769,7 @@ mod reader_key_window_tests {
         {
             let mut schedule = lock(&MODEL);
             for sentence in &request_sentences {
-                assert!(schedule.finish(
-                    generation,
-                    sentence,
-                    ai_schedule::CachedAnswer::Ready(hunks.clone()),
-                ));
+                assert!(schedule.finish(generation, sentence, ai_schedule::CachedAnswer::Ready(hunks.clone()),));
             }
             schedule.dismiss_sentence("Dogs are friendly.");
         }
@@ -6664,20 +6784,14 @@ mod reader_key_window_tests {
             assert!(schedule.is_dismissed("Dogs are friendly."), "ordinary app focus loss keeps dismissals");
             let returned_at = Instant::now();
             apply_focus_pause(&mut schedule, Some(7), false, false, 8, &text, returned_at);
-            if let Some(queued) = schedule.after_local_check(
-                8,
-                &text,
-                returned_at + ai_schedule::MODEL_PAUSE + Duration::from_millis(10),
-            ) {
+            if let Some(queued) =
+                schedule.after_local_check(8, &text, returned_at + ai_schedule::MODEL_PAUSE + Duration::from_millis(10))
+            {
                 let (_, _, requested) = request_model_batch(&queued, |_, sentences| {
                     calls += sentences.len();
                 });
                 for sentence in requested {
-                    assert!(schedule.finish(
-                        generation,
-                        &sentence,
-                        ai_schedule::CachedAnswer::Ready(hunks.clone()),
-                    ));
+                    assert!(schedule.finish(generation, &sentence, ai_schedule::CachedAnswer::Ready(hunks.clone()),));
                 }
             }
         }
@@ -6696,8 +6810,16 @@ mod reader_key_window_tests {
 
         assert_eq!(fix.reader.test_badge_fixes, Some(0), "the zero-fix badge makes the notice reachable");
         let paused: serde_json::Value = serde_json::from_str(&compact_json_with_pause(
-            &[], &[], 0, 7, None, false, Some(unix_deadline_for_monotonic(until)), Some(false),
-        )).unwrap();
+            &[],
+            &[],
+            0,
+            7,
+            None,
+            false,
+            Some(unix_deadline_for_monotonic(until)),
+            Some(false),
+        ))
+        .unwrap();
         assert_eq!(paused["total"], 0, "the notice does not fabricate a correction");
         assert!(paused["providerPauseUntil"].as_u64().is_some());
 
@@ -6712,7 +6834,8 @@ mod reader_key_window_tests {
         assert!(fix.reader.sync_provider_pause(until + Duration::from_millis(1)));
         fix.reader.refresh_pause_notices();
         assert_eq!(fix.reader.test_badge_fixes, None, "the pause badge disappears when checks resume");
-        let cleared: serde_json::Value = serde_json::from_str(&compact_json_with_pause(&[], &[], 0, 7, None, false, None, None)).unwrap();
+        let cleared: serde_json::Value =
+            serde_json::from_str(&compact_json_with_pause(&[], &[], 0, 7, None, false, None, None)).unwrap();
         assert!(cleared["providerPauseUntil"].is_null());
     }
 
@@ -6732,7 +6855,10 @@ mod reader_key_window_tests {
         assert_eq!(fix.reader.provider_pause_deadline, None);
         assert_eq!(fix.reader.provider_pause_until_ms, None);
         assert!(fix.reader.field.is_none(), "the privacy boundary still clears the field");
-        assert!(fix.reader.next_deadline().is_none_or(|deadline| deadline > now), "only a future metadata retry remains");
+        assert!(
+            fix.reader.next_deadline().is_none_or(|deadline| deadline > now),
+            "only a future metadata retry remains"
+        );
     }
 
     /// The Dia sequence from the live log: the panel holds the key while the
@@ -6767,11 +6893,7 @@ mod reader_key_window_tests {
         assert!(fix.reader.front.is_none() && fix.reader.observed.is_none());
         assert_ne!(lock(&MODEL).generation(), fix.generation);
         assert!(lock(&MODEL).cache.get("She go to school.").is_none());
-        assert!(!lock(&MODEL).finish(
-            fix.generation,
-            "She go to school.",
-            ai_schedule::CachedAnswer::Ready(vec![]),
-        ));
+        assert!(!lock(&MODEL).finish(fix.generation, "She go to school.", ai_schedule::CachedAnswer::Ready(vec![]),));
     }
 
     /// A plain loss with the key elsewhere hides with `focus-lost` while
@@ -6850,7 +6972,10 @@ mod reader_key_window_tests {
         *lock(&LAST_TEXT_CHANGE) = Some((7, now));
         let retry = caret_hold_retry_at_ms(7).expect("a fresh edit holds the caret sentence");
         let wait_ms = retry.saturating_sub(
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
                 .min(u64::MAX as u128) as u64,
         );
         assert!(wait_ms <= 2500, "the hold ends 2.5s after the edit, got {wait_ms}ms");
@@ -7126,10 +7251,7 @@ mod reader_key_window_tests {
             assert_eq!(pending.attempt, 0);
             assert!(pending.at <= Instant::now() + Duration::from_secs(30));
             assert_eq!(pending.first, Verdict::Level(Level::A));
-            assert_eq!(
-                probe::combine(pending.first, Verdict::Level(Level::C)),
-                Verdict::Level(Level::A),
-            );
+            assert_eq!(probe::combine(pending.first, Verdict::Level(Level::C)), Verdict::Level(Level::A),);
         }
         // The honest end of the series: scripted C, Nothing and C reads
         // through the real finish path until the bounded retries stop.
@@ -7241,11 +7363,7 @@ mod reader_key_window_tests {
         assert!(lock(&BADGE_FRAME).is_some());
         for _ in 0..3 {
             fix.reader.verdict.reset();
-            fix.reader.handle(Event::Notice(
-                100,
-                Notice::ElementDestroyed,
-                Some(NoticeElement::TestField(8)),
-            ));
+            fix.reader.handle(Event::Notice(100, Notice::ElementDestroyed, Some(NoticeElement::TestField(8))));
             assert_eq!(
                 fix.reader.field.as_ref().map(|field| field.token),
                 Some(7),
@@ -7259,11 +7377,7 @@ mod reader_key_window_tests {
 
             fix.reader.test_focus_queue.push_back(Focus::Field(same.clone()));
             fix.reader.verdict.reset();
-            fix.reader.handle(Event::Notice(
-                100,
-                Notice::FocusChanged,
-                Some(NoticeElement::TestField(7)),
-            ));
+            fix.reader.handle(Event::Notice(100, Notice::FocusChanged, Some(NoticeElement::TestField(7))));
             assert_eq!(
                 fix.reader.field.as_ref().map(|field| field.token),
                 Some(7),
@@ -7294,11 +7408,7 @@ mod reader_key_window_tests {
         for notice in [Notice::WindowMoved, Notice::WindowResized] {
             fix.reader.verdict.reset();
             fix.reader.handle(Event::Notice(100, notice, None));
-            assert_eq!(
-                fix.reader.field.as_ref().map(|field| field.token),
-                Some(7),
-                "the field stays on {notice:?}"
-            );
+            assert_eq!(fix.reader.field.as_ref().map(|field| field.token), Some(7), "the field stays on {notice:?}");
             assert!(fix.reader.compact_open && compact_is_open());
             assert!(fix.reader.overlay_shown, "no underline hide on a valid source");
             assert_eq!(fix.reader.overlay_log, ["show"]);
@@ -7327,17 +7437,12 @@ mod reader_key_window_tests {
         assert!(lock(&BADGE_FRAME).is_some());
         log_capture::clear();
         fix.reader.verdict.reset();
-        fix.reader.handle(Event::Notice(
-            100,
-            Notice::ElementDestroyed,
-            Some(NoticeElement::TestField(7)),
-        ));
+        fix.reader.handle(Event::Notice(100, Notice::ElementDestroyed, Some(NoticeElement::TestField(7))));
         let lines = log_capture::matching("[gloss] overlay-clear");
         assert_eq!(
             lines,
             vec![
-                "[gloss] overlay-clear reason=source-closed trigger=AXUIElementDestroyed same_element=true"
-                    .to_owned()
+                "[gloss] overlay-clear reason=source-closed trigger=AXUIElementDestroyed same_element=true".to_owned()
             ],
             "one exact source-closed line from the real logger: {lines:?}"
         );
@@ -7380,7 +7485,9 @@ mod reader_key_window_tests {
         let mut newest = intermediate.clone();
         newest.value = "She go to school. You is next.".into();
         fix.reader.test_focus_queue.extend([
-            Focus::Field(intermediate.clone()), Focus::Field(newest.clone()), Focus::Field(newest.clone()),
+            Focus::Field(intermediate.clone()),
+            Focus::Field(newest.clone()),
+            Focus::Field(newest.clone()),
         ]);
         fix.reader.handle(Event::Notice(100, Notice::ValueChanged, Some(NoticeElement::TestField(intermediate.token))));
         let due = with_watcher(|watcher| watcher.due_at().unwrap());
@@ -7404,13 +7511,20 @@ mod reader_key_window_tests {
             "id": suggestion.id, "tab": "checks", "group": false,
             "memberIds": [suggestion.id], "sentenceStart": 0,
             "suggestion": {"original": "go", "replacement": "went"}
-        }])).unwrap();
+        }]))
+        .unwrap();
         let _ = fix.reader.lines.focused();
-        fix.reader.test_measurement = Some((sentence_frame(), vec![overlay::Line {
-            rect: sentence_frame(), tone: Tone::Error,
-        }]));
-        fix.reader.project_check(old.token, fix.generation, 1, &old.value, vec![suggestion.clone()], vec![suggestion.clone()],
-            CheckProjection::new(rows, Vec::new(), false, &[suggestion]));
+        fix.reader.test_measurement =
+            Some((sentence_frame(), vec![overlay::Line { rect: sentence_frame(), tone: Tone::Error }]));
+        fix.reader.project_check(
+            old.token,
+            fix.generation,
+            1,
+            &old.value,
+            vec![suggestion.clone()],
+            vec![suggestion.clone()],
+            CheckProjection::new(rows, Vec::new(), false, &[suggestion]),
+        );
         assert_eq!(fix.reader.test_badge_fixes, Some(1));
         fix.reader.overlay_log.clear();
         let mut extended = old.clone();
@@ -8196,11 +8310,7 @@ mod reader_key_window_tests {
         let press_at = Instant::now();
         fix.reader.badge_press_at = Some(press_at);
         fix.reader.source_pressed(Some(300), Instant::now());
-        assert_eq!(
-            fix.reader.badge_press_at,
-            Some(press_at),
-            "a stale origin never clears a newer interaction"
-        );
+        assert_eq!(fix.reader.badge_press_at, Some(press_at), "a stale origin never clears a newer interaction");
     }
 
     /// A queued older source event from the same pid never erases a newer
@@ -8215,11 +8325,7 @@ mod reader_key_window_tests {
         fix.reader.badge_press_at = Some(press_at);
         // Same pid on both ends, but the event predates the press.
         fix.reader.source_pressed(Some(100), press_at - Duration::from_millis(10));
-        assert_eq!(
-            fix.reader.badge_press_at,
-            Some(press_at),
-            "an older same-pid event never erases a newer press"
-        );
+        assert_eq!(fix.reader.badge_press_at, Some(press_at), "an older same-pid event never erases a newer press");
     }
 
     /// A confirmed real input discards the raw local record, so an
@@ -8303,10 +8409,7 @@ mod reader_key_window_tests {
         fix.reader.badge_press_at = Some(Instant::now());
         fix.reader.card_intent(CardIntent::SeeMore { token: 7 });
         assert!(fix.reader.compact_open);
-        assert!(
-            fix.reader.badge_press_at.is_some(),
-            "the open keeps the click provenance for post-open focus reads"
-        );
+        assert!(fix.reader.badge_press_at.is_some(), "the open keeps the click provenance for post-open focus reads");
         fix.reader.badge_press_at = Some(Instant::now() - BADGE_PRESS_WINDOW - Duration::from_millis(1));
         fix.reader.test_own_key = Some(false);
         *fix.stub.front.lock().unwrap() = Some(100);
@@ -8439,7 +8542,8 @@ mod reader_key_window_tests {
     /// later clear with nothing on screen stays silent while still clearing.
     #[test]
     fn locked_screen_ticks_log_at_most_one_clear_line() {
-        const NAME: &str = "auto_check::runtime::reader_key_window_tests::locked_screen_ticks_log_at_most_one_clear_line";
+        const NAME: &str =
+            "auto_check::runtime::reader_key_window_tests::locked_screen_ticks_log_at_most_one_clear_line";
         if !enter_log_capture(NAME) {
             return;
         }
@@ -8463,7 +8567,8 @@ mod reader_key_window_tests {
     /// comes from an allowed surface, never from another denial.
     #[test]
     fn privacy_episode_resets_only_on_a_real_allowed_surface() {
-        const NAME: &str = "auto_check::runtime::reader_key_window_tests::privacy_episode_resets_only_on_a_real_allowed_surface";
+        const NAME: &str =
+            "auto_check::runtime::reader_key_window_tests::privacy_episode_resets_only_on_a_real_allowed_surface";
         if !enter_log_capture(NAME) {
             return;
         }
@@ -8495,7 +8600,8 @@ mod reader_key_window_tests {
     /// runs the clearing: a late answer after it finds no session to land in.
     #[test]
     fn privacy_clear_with_nothing_drawn_writes_no_line() {
-        const NAME: &str = "auto_check::runtime::reader_key_window_tests::privacy_clear_with_nothing_drawn_writes_no_line";
+        const NAME: &str =
+            "auto_check::runtime::reader_key_window_tests::privacy_clear_with_nothing_drawn_writes_no_line";
         if !enter_log_capture(NAME) {
             return;
         }
@@ -8514,7 +8620,8 @@ mod reader_key_window_tests {
     /// reason code, as wave 67 requires.
     #[test]
     fn real_clear_of_a_drawn_badge_logs_one_line_with_its_reason() {
-        const NAME: &str = "auto_check::runtime::reader_key_window_tests::real_clear_of_a_drawn_badge_logs_one_line_with_its_reason";
+        const NAME: &str =
+            "auto_check::runtime::reader_key_window_tests::real_clear_of_a_drawn_badge_logs_one_line_with_its_reason";
         if !enter_log_capture(NAME) {
             return;
         }
@@ -8544,7 +8651,8 @@ mod reader_key_window_tests {
     /// AX names, and is emitted once for the same field token.
     #[test]
     fn parameterized_attribute_diagnostic_logs_names_only_once() {
-        const NAME: &str = "auto_check::runtime::reader_key_window_tests::parameterized_attribute_diagnostic_logs_names_only_once";
+        const NAME: &str =
+            "auto_check::runtime::reader_key_window_tests::parameterized_attribute_diagnostic_logs_names_only_once";
         if !enter_log_capture(NAME) {
             return;
         }
@@ -8561,7 +8669,10 @@ mod reader_key_window_tests {
         let lines = log_capture::matching("[gloss] probe-parameterized-attributes");
         assert_eq!(
             lines,
-            vec!["[gloss] probe-parameterized-attributes names=AXBoundsForTextMarkerRange,AXTextMarkerForIndex".to_owned()],
+            vec![
+                "[gloss] probe-parameterized-attributes names=AXBoundsForTextMarkerRange,AXTextMarkerForIndex"
+                    .to_owned()
+            ],
             "one names-only record for the field: {lines:?}"
         );
     }
@@ -8590,9 +8701,12 @@ mod reader_key_window_tests {
         assert_eq!(
             visible,
             vec![
-                "[gloss] window-hide surface=panel reason=privacy trigger=AXFocusedUIElementChanged same_element=false".to_owned(),
-                "[gloss] window-hide surface=badge reason=privacy trigger=AXFocusedUIElementChanged same_element=false".to_owned(),
-                "[gloss] window-hide surface=card reason=privacy trigger=AXFocusedUIElementChanged same_element=false".to_owned(),
+                "[gloss] window-hide surface=panel reason=privacy trigger=AXFocusedUIElementChanged same_element=false"
+                    .to_owned(),
+                "[gloss] window-hide surface=badge reason=privacy trigger=AXFocusedUIElementChanged same_element=false"
+                    .to_owned(),
+                "[gloss] window-hide surface=card reason=privacy trigger=AXFocusedUIElementChanged same_element=false"
+                    .to_owned(),
             ],
             "each visible hide writes one exact line: {visible:?}"
         );
@@ -8628,30 +8742,34 @@ mod reader_key_window_tests {
         windows::log_window_show(true, true, "overlay", check, None);
         windows::log_window_show(false, true, "badge", check, Some(2));
         windows::log_window_show(false, true, "card", hover, None);
-        assert_eq!(log_capture::matching("[gloss] window-show"), [
-            "[gloss] window-show surface=overlay trigger=AXValueChanged check_id=42 chars=17",
-            "[gloss] window-show surface=badge trigger=AXValueChanged check_id=42 chars=17 fixes=2",
-            "[gloss] window-show surface=card trigger=pointer-moved",
-        ]);
+        assert_eq!(
+            log_capture::matching("[gloss] window-show"),
+            [
+                "[gloss] window-show surface=overlay trigger=AXValueChanged check_id=42 chars=17",
+                "[gloss] window-show surface=badge trigger=AXValueChanged check_id=42 chars=17 fixes=2",
+                "[gloss] window-show surface=card trigger=pointer-moved",
+            ]
+        );
     }
 
     /// Four published row types over the fixture's one-sentence field: a local
     /// correction, a model AI suggestion whose replacement spans a newline, a
     /// word to learn and a grouped rewrite of the whole field.
     fn published_fixture() -> (Vec<Suggestion>, CheckProjection) {
-        let finding = |id: &str, source: &str, start: usize, end: usize, original: &str, replacement: &str| Suggestion {
-            id: id.into(),
-            source: source.into(),
-            category: SuggestionCategory::Error,
-            start,
-            end,
-            original: original.into(),
-            replacement: replacement.into(),
-            reason: "provider reason that must stay out of the log".into(),
-            meaning_change: false,
-            meaning: None,
-            ipa: None,
-        };
+        let finding =
+            |id: &str, source: &str, start: usize, end: usize, original: &str, replacement: &str| Suggestion {
+                id: id.into(),
+                source: source.into(),
+                category: SuggestionCategory::Error,
+                start,
+                end,
+                original: original.into(),
+                replacement: replacement.into(),
+                reason: "provider reason that must stay out of the log".into(),
+                meaning_change: false,
+                meaning: None,
+                ipa: None,
+            };
         let suggestions = vec![
             finding("go-local", "local", 4, 6, "go", "went"),
             finding("to-ai", "ai", 7, 9, "to", "toward\nnow"),
@@ -8678,7 +8796,8 @@ mod reader_key_window_tests {
     /// repeated or older sequence. Debug pairs stay off without the variable.
     #[test]
     fn project_check_logs_one_published_line_per_accepted_list() {
-        const NAME: &str = "auto_check::runtime::reader_key_window_tests::project_check_logs_one_published_line_per_accepted_list";
+        const NAME: &str =
+            "auto_check::runtime::reader_key_window_tests::project_check_logs_one_published_line_per_accepted_list";
         if !enter_log_capture(NAME) {
             return;
         }
@@ -8731,10 +8850,7 @@ mod reader_key_window_tests {
             ],
             "one line per accepted list: {lines:?}"
         );
-        assert!(
-            lines.iter().all(|line| !line.contains("pairs=")),
-            "pairs need GLOSS_DEBUG_ROWS=1: {lines:?}"
-        );
+        assert!(lines.iter().all(|line| !line.contains("pairs=")), "pairs need GLOSS_DEBUG_ROWS=1: {lines:?}");
         assert!(
             lines.iter().all(|line| !line.contains("provider reason") && !line.contains("She go to school.")),
             "the base line carries no provider reason or field text: {lines:?}"
@@ -8764,9 +8880,9 @@ mod reader_key_window_tests {
         assert!(line.contains("\\n"), "the newline is escaped, not literal: {line:?}");
         assert!(!line.contains("provider reason"), "no provider reason: {line:?}");
         assert!(!line.contains("She go to school."), "the whole field is hidden: {line:?}");
-        let pairs: serde_json::Value = serde_json::from_str(
-            line.split(" pairs=").nth(1).expect("debug pairs follow the counters"),
-        ).expect("pairs are one JSON array");
+        let pairs: serde_json::Value =
+            serde_json::from_str(line.split(" pairs=").nth(1).expect("debug pairs follow the counters"))
+                .expect("pairs are one JSON array");
         let pairs = pairs.as_array().expect("pairs array");
         assert_eq!(pairs.len(), 4, "one pair per published row: {pairs:?}");
         assert_eq!(pairs[0], serde_json::json!({ "old": "go", "new": "went" }));

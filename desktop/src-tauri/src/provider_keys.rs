@@ -13,8 +13,17 @@ use crate::api::{self, ApiError, ApiResult, Session};
 #[allow(dead_code)]
 const KEYCHAIN_SERVICE: &str = "com.gloss.desktop.provider-keys";
 const PROVIDERS: &[&str] = &[
-    "groq", "soniox", "vercel", "openrouter", "meta", "gemini-compatible", "openai",
-    "cerebras", "mistral", "deepseek", "custom",
+    "groq",
+    "soniox",
+    "vercel",
+    "openrouter",
+    "meta",
+    "gemini-compatible",
+    "openai",
+    "cerebras",
+    "mistral",
+    "deepseek",
+    "custom",
 ];
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -40,11 +49,14 @@ pub trait ProviderKeyStore: Send + Sync {
     fn remove(&self, provider: &str) -> Result<(), ProviderKeyStoreError>;
 
     fn all(&self) -> Result<Vec<ProviderKeyCredential>, ProviderKeyStoreError> {
-        PROVIDERS.iter().filter_map(|provider| match self.get(provider) {
-            Ok(Some(credential)) => Some(Ok(credential)),
-            Ok(None) => None,
-            Err(error) => Some(Err(error)),
-        }).collect()
+        PROVIDERS
+            .iter()
+            .filter_map(|provider| match self.get(provider) {
+                Ok(Some(credential)) => Some(Ok(credential)),
+                Ok(None) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect()
     }
 }
 
@@ -127,7 +139,9 @@ impl ProviderKeyStore for MemoryProviderKeyStore {
         if !is_known_provider(&credential.provider) {
             return Err(ProviderKeyStoreError::InvalidData);
         }
-        self.entries.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(credential.provider.clone(), credential.clone());
         Ok(())
     }
@@ -156,15 +170,23 @@ pub fn save_and_sync(
     let previous = store.get(&credential.provider).map_err(|_| learner_safe_store_error())?;
     if store.set(credential).is_err() {
         match previous.as_ref() {
-            Some(previous) => { let _ = store.set(previous); }
-            None => { let _ = store.remove(&credential.provider); }
+            Some(previous) => {
+                let _ = store.set(previous);
+            }
+            None => {
+                let _ = store.remove(&credential.provider);
+            }
         }
         return Err(learner_safe_store_error());
     }
     if store.get(&credential.provider).map_err(|_| learner_safe_store_error())?.as_ref() != Some(credential) {
         match previous.as_ref() {
-            Some(previous) => { let _ = store.set(previous); }
-            None => { let _ = store.remove(&credential.provider); }
+            Some(previous) => {
+                let _ = store.set(previous);
+            }
+            None => {
+                let _ = store.remove(&credential.provider);
+            }
         }
         return Err(learner_safe_store_error());
     }
@@ -172,8 +194,12 @@ pub fn save_and_sync(
         Ok(credentials) => Ok(credentials),
         Err(_) => {
             match previous.as_ref() {
-                Some(previous) => { let _ = store.set(previous); }
-                None => { let _ = store.remove(&credential.provider); }
+                Some(previous) => {
+                    let _ = store.set(previous);
+                }
+                None => {
+                    let _ = store.remove(&credential.provider);
+                }
             }
             Err(learner_safe_store_error())
         }
@@ -186,20 +212,26 @@ pub fn remove_and_sync(
 ) -> Result<(Option<ProviderKeyCredential>, Vec<ProviderKeyCredential>), ApiError> {
     let previous = store.get(provider).map_err(|_| learner_safe_store_error())?;
     if store.remove(provider).is_err() {
-        if let Some(previous) = previous.clone() { let _ = store.set(&previous); }
+        if let Some(previous) = previous.clone() {
+            let _ = store.set(&previous);
+        }
         return Err(learner_safe_store_error());
     }
     match store.get(provider) {
         Ok(None) => {}
         _ => {
-            if let Some(previous) = previous.clone() { let _ = store.set(&previous); }
+            if let Some(previous) = previous.clone() {
+                let _ = store.set(&previous);
+            }
             return Err(learner_safe_store_error());
         }
     }
     let remaining = match store.all() {
         Ok(credentials) => credentials,
         Err(_) => {
-            if let Some(previous) = previous.clone() { let _ = store.set(&previous); }
+            if let Some(previous) = previous.clone() {
+                let _ = store.set(&previous);
+            }
             return Err(learner_safe_store_error());
         }
     };
@@ -223,7 +255,9 @@ pub async fn sync_from_keychain(
             Some(_) => return Err(learner_safe_store_error()),
             None => {
                 store.set(&credential).map_err(|_| learner_safe_store_error())?;
-                if store.get(&credential.provider).map_err(|_| learner_safe_store_error())?.as_ref() != Some(&credential) {
+                if store.get(&credential.provider).map_err(|_| learner_safe_store_error())?.as_ref()
+                    != Some(&credential)
+                {
                     return Err(learner_safe_store_error());
                 }
             }
@@ -243,8 +277,12 @@ mod tests {
 
     fn credential(provider: &str, key: &str) -> ProviderKeyCredential {
         ProviderKeyCredential {
-            provider: provider.into(), key: key.into(), label: Some("test account".into()), address: None,
-            models: Vec::new(), added_at: "2026-11-21T12:00:00.000Z".into(),
+            provider: provider.into(),
+            key: key.into(),
+            label: Some("test account".into()),
+            address: None,
+            models: Vec::new(),
+            added_at: "2026-11-21T12:00:00.000Z".into(),
         }
     }
 
@@ -255,7 +293,8 @@ mod tests {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.get("groq"))).is_err(),
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 store.set(&credential("groq", "test-only-key-value"))
-            })).is_err(),
+            }))
+            .is_err(),
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.remove("groq"))).is_err(),
         ] {
             assert!(probe, "system Keychain store must panic before IO in tests");

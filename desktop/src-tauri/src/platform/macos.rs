@@ -24,12 +24,12 @@ use objc2_core_foundation::{CGPoint, CGSize};
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation};
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSURL};
 
-use super::{
-    privacy_gate::{self, is_secure_field, Denial, Gate, ProcessIdentity},
-    AppPresentation, ClipItem, ClipSnapshot, Clipboard, DictationAccess, EditKey, FocusedApp, MicrophoneAccess, Permission, Platform,
-    PlatformError, PrivacyPane, TextField,
-};
 use super::writing_guard::{self, ReasonLog, SurfaceMeta};
+use super::{
+    AppPresentation, ClipItem, ClipSnapshot, Clipboard, DictationAccess, EditKey, FocusedApp, MicrophoneAccess,
+    Permission, Platform, PlatformError, PrivacyPane, TextField,
+    privacy_gate::{self, Denial, Gate, ProcessIdentity, is_secure_field},
+};
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -124,10 +124,7 @@ fn process_identity(running: &NSRunningApplication) -> ProcessIdentity {
         .map(|name| name.to_string())
         .or_else(|| running.localizedName().map(|name| name.to_string()))
         .unwrap_or_default();
-    ProcessIdentity {
-        process_name,
-        bundle_id: running.bundleIdentifier().map(|id| id.to_string()),
-    }
+    ProcessIdentity { process_name, bundle_id: running.bundleIdentifier().map(|id| id.to_string()) }
 }
 
 /// Whether one element's own role or subrole is the secure text field.
@@ -150,8 +147,8 @@ unsafe fn focused_element_is_secure(pid: i32) -> bool {
     unsafe {
         let application = AXUIElement::new_application(pid);
         let _ = application.set_messaging_timeout(0.4);
-        let Some(focused) = copy_attribute(&application, "AXFocusedUIElement")
-            .and_then(|value| value.downcast::<AXUIElement>().ok())
+        let Some(focused) =
+            copy_attribute(&application, "AXFocusedUIElement").and_then(|value| value.downcast::<AXUIElement>().ok())
         else {
             return false;
         };
@@ -288,12 +285,7 @@ unsafe fn live_meta(element: &AXUIElement) -> NodeMeta {
         if is_secure_field(&role, subrole.as_deref()) || is_plain_text_role(&role) {
             return NodeMeta { role, subrole, editable: false, value_settable: false };
         }
-        NodeMeta {
-            role,
-            subrole,
-            editable: is_true(element, "AXEditable"),
-            value_settable: value_is_settable(element),
-        }
+        NodeMeta { role, subrole, editable: is_true(element, "AXEditable"), value_settable: value_is_settable(element) }
     }
 }
 
@@ -322,14 +314,8 @@ unsafe fn ax_focus_root(application: &AXUIElement) -> Option<CFRetained<AXUIElem
     // reader and the fixture adapter.
     unsafe {
         select_focus(
-            || {
-                copy_attribute(application, "AXFocusedUIElement")
-                    .and_then(|value| value.downcast::<AXUIElement>().ok())
-            },
-            || {
-                copy_attribute(application, "AXFocusedWindow")
-                    .and_then(|value| value.downcast::<AXUIElement>().ok())
-            },
+            || copy_attribute(application, "AXFocusedUIElement").and_then(|value| value.downcast::<AXUIElement>().ok()),
+            || copy_attribute(application, "AXFocusedWindow").and_then(|value| value.downcast::<AXUIElement>().ok()),
         )
     }
 }
@@ -860,11 +846,7 @@ impl Platform for MacPlatform {
     fn accessibility(&self) -> Permission {
         // SAFETY: a plain query without arguments. The grant is logged once
         // per state change by the permission monitor, not on every poll.
-        if unsafe { AXIsProcessTrusted() } {
-            Permission::Granted
-        } else {
-            Permission::Missing
-        }
+        if unsafe { AXIsProcessTrusted() } { Permission::Granted } else { Permission::Missing }
     }
 
     fn microphone(&self) -> MicrophoneAccess {
@@ -1015,7 +997,11 @@ fn register(element: CFRetained<AXUIElement>, pid: Option<i32>) -> std::sync::Ar
     insert_registered(&mut registry, element, pid)
 }
 
-fn insert_registered(registry: &mut Registry, element: CFRetained<AXUIElement>, pid: Option<i32>) -> std::sync::Arc<FieldLease> {
+fn insert_registered(
+    registry: &mut Registry,
+    element: CFRetained<AXUIElement>,
+    pid: Option<i32>,
+) -> std::sync::Arc<FieldLease> {
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     let lease = std::sync::Arc::new(FieldLease { token });
     registry.elements.insert(
@@ -1266,8 +1252,7 @@ pub fn replace_selection(token: u64, text: &str) -> bool {
     let string = CFString::from_str(text);
     // SAFETY: the element is retained here; the string outlives the call.
     unsafe {
-        element.set_attribute_value(&CFString::from_static_str("AXSelectedText"), string.as_ref())
-            == AXError::Success
+        element.set_attribute_value(&CFString::from_static_str("AXSelectedText"), string.as_ref()) == AXError::Success
     }
 }
 
@@ -1312,17 +1297,18 @@ pub(crate) mod text_geometry {
 
     use objc2_app_kit::NSRunningApplication;
     use objc2_application_services::{AXError, AXTextMarkerRange, AXUIElement, AXValue, AXValueType};
-    use objc2_core_foundation::{CFArray, CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
+    use objc2_core_foundation::{
+        CFArray, CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize,
+    };
     use objc2_core_graphics::{CGDisplayBounds, CGGetActiveDisplayList, CGMainDisplayID};
     use objc2_foundation::{NSBundle, NSString};
     use std::ptr::NonNull;
 
     use super::{
         NodeMeta, ax_focus_root, ax_range, ax_range_value, copy_attribute, dom_class_list, element_for,
-        element_is_secure, extension_owns_focus_element, is_control_role, is_plain_text_role, is_true, live_meta,
-        foreign_frontmost_application, is_foreign_pid, node_is_secure, node_is_terminal,
-        read_if_text, register, root_is_self,
-        text_access_allowed_now, writing_fallback, writing_target_allowed_now,
+        element_is_secure, extension_owns_focus_element, foreign_frontmost_application, is_control_role,
+        is_foreign_pid, is_plain_text_role, is_true, live_meta, node_is_secure, node_is_terminal, read_if_text,
+        register, root_is_self, text_access_allowed_now, writing_fallback, writing_target_allowed_now,
     };
     use crate::auto_check::underlines::{Rect, intersect};
     use crate::platform::TextField;
@@ -1357,8 +1343,7 @@ pub(crate) mod text_geometry {
         // either endpoint, require both to round-trip exactly; marker ranges
         // still work on roles that omit this optional attribute entirely.
         match (index_for_marker(&start_marker), index_for_marker(&end_marker)) {
-            (Some(start_index), Some(end_index))
-                if start_index == document_start && end_index == document_end => {}
+            (Some(start_index), Some(end_index)) if start_index == document_start && end_index == document_end => {}
             (None, None) => {}
             _ => return None,
         }
@@ -1382,7 +1367,10 @@ pub(crate) mod text_geometry {
     pub enum Focus {
         Field(TextField),
         /// A focused target that cannot be used as a readable text field.
-        Unreadable { frame: Option<Rect>, text_role: bool },
+        Unreadable {
+            frame: Option<Rect>,
+            text_role: bool,
+        },
         /// No element, a password field, or the app does not answer.
         Nothing,
     }
@@ -1620,8 +1608,7 @@ pub(crate) mod text_geometry {
                     dom_backed,
                     lease: Some(lease),
                 })
-            })
-            else {
+            }) else {
                 return Focus::Nothing;
             };
             focus
@@ -1754,10 +1741,7 @@ pub(crate) mod text_geometry {
             let names = CFRetained::from_raw(names);
             let names: CFRetained<CFArray<CFType>> = CFRetained::cast_unchecked(names);
             Some(
-                names
-                    .iter()
-                    .filter_map(|name| name.downcast::<CFString>().ok().map(|name| name.to_string()))
-                    .collect(),
+                names.iter().filter_map(|name| name.downcast::<CFString>().ok().map(|name| name.to_string())).collect(),
             )
         }
     }
@@ -1848,7 +1832,12 @@ pub(crate) mod text_geometry {
             return None;
         }
         let rect = Rect { x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height };
-        (rect.x.is_finite() && rect.y.is_finite() && rect.width.is_finite() && rect.height.is_finite() && rect.width > 0.0 && rect.height > 0.0)
+        (rect.x.is_finite()
+            && rect.y.is_finite()
+            && rect.width.is_finite()
+            && rect.height.is_finite()
+            && rect.width > 0.0
+            && rect.height > 0.0)
             .then_some(rect)
     }
 
@@ -1969,11 +1958,16 @@ pub(crate) mod text_geometry {
         }
     }
 
-    unsafe fn parameterized(element: &AXUIElement, name: &'static str, parameter: &CFType) -> Option<CFRetained<CFType>> {
+    unsafe fn parameterized(
+        element: &AXUIElement,
+        name: &'static str,
+        parameter: &CFType,
+    ) -> Option<CFRetained<CFType>> {
         let attribute = CFString::from_static_str(name);
         let mut value: *const CFType = std::ptr::null();
         // SAFETY: `value` is a valid out pointer; on success it holds a +1 reference.
-        let status = unsafe { element.copy_parameterized_attribute_value(&attribute, parameter, NonNull::from(&mut value)) };
+        let status =
+            unsafe { element.copy_parameterized_attribute_value(&attribute, parameter, NonNull::from(&mut value)) };
         if status != AXError::Success {
             return None;
         }
@@ -1983,7 +1977,11 @@ pub(crate) mod text_geometry {
 
     unsafe fn string_attribute(element: &AXUIElement, name: &'static str) -> Option<String> {
         // SAFETY: attribute read on a retained element.
-        unsafe { copy_attribute(element, name).and_then(|value| value.downcast::<CFString>().ok()).map(|value| value.to_string()) }
+        unsafe {
+            copy_attribute(element, name)
+                .and_then(|value| value.downcast::<CFString>().ok())
+                .map(|value| value.to_string())
+        }
     }
 
     unsafe fn frame_of(element: &AXUIElement) -> Option<Rect> {
@@ -2234,10 +2232,7 @@ mod tests {
         let selected = focus.find("let selected = ax_focus_root").expect("the reader saves the selected root");
         let gate = focus.find("read_selected_focus").expect("the gate runs before reading");
         assert!(selected < gate, "selection comes before the saved-element gate");
-        assert!(
-            focus.contains("element_is_secure"),
-            "the saved root is classified by its own role and subrole"
-        );
+        assert!(focus.contains("element_is_secure"), "the saved root is classified by its own role and subrole");
         let saved = fn_body(source, "pub fn read_selected_focus<T: Clone, R>");
         let secure = saved.find("secure(&selected)").expect("secure check");
         let owned = saved.find("owned(&selected)").expect("ownership check");
@@ -2253,7 +2248,12 @@ mod tests {
             |_: &&str| false,
             "nothing",
             || "focused-without-field",
-            |_: &&str| NodeMeta { role: "AXTextField".into(), subrole: Some("AXSecureTextField".into()), editable: false, value_settable: false },
+            |_: &&str| NodeMeta {
+                role: "AXTextField".into(),
+                subrole: Some("AXSecureTextField".into()),
+                editable: false,
+                value_settable: false,
+            },
             |_: &str| {
                 reads.set(reads.get() + 1);
                 "field"
@@ -2580,7 +2580,15 @@ mod tests {
                 text_reads.set(text_reads.get() + 1);
             })
         };
-        for role in ["AXSlider", "AXIncrementor", "AXScrollBar", "AXColorWell", "AXDisclosureTriangle", "AXValueIndicator", "AXPopUpButton"] {
+        for role in [
+            "AXSlider",
+            "AXIncrementor",
+            "AXScrollBar",
+            "AXColorWell",
+            "AXDisclosureTriangle",
+            "AXValueIndicator",
+            "AXPopUpButton",
+        ] {
             assert!(probe(role, None).is_none(), "{role} records no read");
         }
         assert!(probe("AXSlider", None).is_none());
@@ -2607,7 +2615,10 @@ mod tests {
             assert!(root_is_self(&tree.meta), "{name}: the root decides itself");
             assert!(!node_is_secure(&tree.meta), "{name}: an ordinary editor is not secure");
             let reads = std::cell::Cell::new(0usize);
-            assert!(read_if_text(&tree.meta, || reads.set(reads.get() + 1)).is_some(), "{name}: the gate allows the read");
+            assert!(
+                read_if_text(&tree.meta, || reads.set(reads.get() + 1)).is_some(),
+                "{name}: the gate allows the read"
+            );
             assert_eq!(reads.get(), 1, "{name}: one gated read");
         }
         // A secure subrole always wins, even on an unusual editable role.
@@ -2615,7 +2626,10 @@ mod tests {
             let secure = meta(role, Some("AXSecureTextField"), true, true);
             assert!(!node_is_terminal(&secure), "{role}: secure is never terminal");
             let reads = std::cell::Cell::new(0usize);
-            assert!(read_if_text(&secure, || reads.set(reads.get() + 1)).is_none(), "{role}: secure records zero reads");
+            assert!(
+                read_if_text(&secure, || reads.set(reads.get() + 1)).is_none(),
+                "{role}: secure records zero reads"
+            );
             assert_eq!(reads.get(), 0, "{role}: secure never runs the value callback");
         }
         let unusual = fixture_tree("unusual_secure");
@@ -2713,7 +2727,9 @@ mod tests {
             ("claude_b_nogeom", "reason=word-bounds-missing attribute=AXBoundsForRange mode=badge-only"),
         ] {
             let text = match name {
-                "claude_b_2000" => include_str!("../../tests/fixtures/accessibility/claude_axgroup_textarea_b_2000.json"),
+                "claude_b_2000" => {
+                    include_str!("../../tests/fixtures/accessibility/claude_axgroup_textarea_b_2000.json")
+                }
                 _ => include_str!("../../tests/fixtures/accessibility/claude_axgroup_textarea_b_nogeom.json"),
             };
             let value: serde_json::Value = serde_json::from_str(text).expect("fixture parses");
@@ -2840,14 +2856,8 @@ mod tests {
         let run = |role: &str, node: &'static str| {
             reads.set(0);
             fallbacks.set(0);
-            let verdict = read_focus_from(
-                &meta(role, None, false, false),
-                node,
-                Verdict::Nothing,
-                read,
-                fallback,
-                is_unreadable,
-            );
+            let verdict =
+                read_focus_from(&meta(role, None, false, false), node, Verdict::Nothing, read, fallback, is_unreadable);
             (verdict, reads.get(), fallbacks.get())
         };
         // Every plain role keeps its whole root string with no child scan.

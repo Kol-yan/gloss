@@ -30,7 +30,9 @@ pub async fn export_learning_journal(app: AppHandle) -> CommandResult<Option<Str
             return Err(LEARNING_JOURNAL_EXPORT_FAILURE.into());
         }
     };
-    let path = match crate::learning_journal::choose_save_path(&app, export.file_name).map_err(|_| LEARNING_JOURNAL_EXPORT_FAILURE)? {
+    let path = match crate::learning_journal::choose_save_path(&app, export.file_name)
+        .map_err(|_| LEARNING_JOURNAL_EXPORT_FAILURE)?
+    {
         Some(path) => path,
         None => return Ok(None),
     };
@@ -43,14 +45,15 @@ pub async fn export_learning_journal(app: AppHandle) -> CommandResult<Option<Str
 pub async fn choose_learning_journal(app: AppHandle) -> CommandResult<Option<String>> {
     let path = crate::learning_journal::choose_open_path(&app).map_err(|_| LEARNING_JOURNAL_IMPORT_FAILURE)?;
     let Some(path) = path else { return Ok(None) };
-    crate::learning_journal::read_journal_file(&path)
-        .map(Some)
-        .map_err(|_| LEARNING_JOURNAL_IMPORT_FAILURE.into())
+    crate::learning_journal::read_journal_file(&path).map(Some).map_err(|_| LEARNING_JOURNAL_IMPORT_FAILURE.into())
 }
 
 #[cfg(target_os = "macos")]
 #[tauri::command]
-pub async fn import_learning_journal(app: AppHandle, contents: String) -> CommandResult<crate::api::LearningJournalImportResult> {
+pub async fn import_learning_journal(
+    app: AppHandle,
+    contents: String,
+) -> CommandResult<crate::api::LearningJournalImportResult> {
     if contents.len() as u64 > crate::learning_journal::MAX_LEARNING_JOURNAL_BYTES {
         return Err(LEARNING_JOURNAL_IMPORT_FAILURE.into());
     }
@@ -263,9 +266,16 @@ pub fn complete_auto_check(
     pending: bool,
 ) {
     if window.label() == "settings" {
-        let projection = crate::auto_check::check_projection::CheckProjection::new(rows, fixable_ids, pending, &suggestions);
+        let projection =
+            crate::auto_check::check_projection::CheckProjection::new(rows, fixable_ids, pending, &suggestions);
         crate::auto_check::runtime::complete_check_projection(
-            token, generation, sequence, text, local_suggestions, suggestions, projection,
+            token,
+            generation,
+            sequence,
+            text,
+            local_suggestions,
+            suggestions,
+            projection,
         );
     }
 }
@@ -364,12 +374,7 @@ pub async fn forget_texts(
 /// numeric only; the reader still validates the field and session.
 #[cfg(target_os = "macos")]
 #[tauri::command]
-pub fn note_auto_cache_hit(
-    window: tauri::WebviewWindow,
-    token: u64,
-    generation: u64,
-    hits: u32,
-) {
+pub fn note_auto_cache_hit(window: tauri::WebviewWindow, token: u64, generation: u64, hits: u32) {
     if window.label() != "settings" {
         return;
     }
@@ -595,7 +600,9 @@ pub async fn ai_settings_request(
     };
     let launch_secret = if crate::api::is_embedded_local_server(&session.server) {
         lock(&state.embedded_local_secret).clone()
-    } else { None };
+    } else {
+        None
+    };
     let embedded = launch_secret.is_some();
     let mut removed_key: Option<(String, Option<crate::provider_keys::ProviderKeyCredential>)> = None;
     if embedded && method == "DELETE" {
@@ -609,11 +616,15 @@ pub async fn ai_settings_request(
                     return Err(key_store_message());
                 }
             };
-            if state.client.replace_embedded_provider_keys(
-                &session, launch_secret.as_deref().unwrap_or_default(), &remaining,
-            ).await.is_err() {
+            if state
+                .client
+                .replace_embedded_provider_keys(&session, launch_secret.as_deref().unwrap_or_default(), &remaining)
+                .await
+                .is_err()
+            {
                 restore_provider_key(&store, &provider, previous.as_ref());
-                resync_provider_keys(&state.client, &session, launch_secret.as_deref().unwrap_or_default(), &store).await;
+                resync_provider_keys(&state.client, &session, launch_secret.as_deref().unwrap_or_default(), &store)
+                    .await;
                 return Err(key_store_message());
             }
             removed_key = Some((provider, previous));
@@ -626,8 +637,15 @@ pub async fn ai_settings_request(
             if embedded && method == "PUT" {
                 if let Some(provider) = provider_key_provider(&path) {
                     match save_embedded_provider_key(
-                        &state.client, &session, launch_secret.as_deref().unwrap_or_default(), &provider, body.as_deref(), &text,
-                    ).await {
+                        &state.client,
+                        &session,
+                        launch_secret.as_deref().unwrap_or_default(),
+                        &provider,
+                        body.as_deref(),
+                        &text,
+                    )
+                    .await
+                    {
                         Ok(()) => {}
                         Err(()) => return Err(key_store_message()),
                     }
@@ -644,7 +662,8 @@ pub async fn ai_settings_request(
                 if let Some((provider, previous)) = removed_key.as_ref() {
                     let store = crate::provider_keys::SystemProviderKeyStore;
                     restore_provider_key(&store, provider, previous.as_ref());
-                    resync_provider_keys(&state.client, &session, launch_secret.as_deref().unwrap_or_default(), &store).await;
+                    resync_provider_keys(&state.client, &session, launch_secret.as_deref().unwrap_or_default(), &store)
+                        .await;
                 }
             }
             state::forget_session_if_unauthorized(&app, &error);
@@ -687,8 +706,12 @@ fn restore_provider_key(
     previous: Option<&crate::provider_keys::ProviderKeyCredential>,
 ) {
     match previous {
-        Some(credential) => { let _ = store.set(credential); }
-        None => { let _ = store.remove(provider); }
+        Some(credential) => {
+            let _ = store.set(credential);
+        }
+        None => {
+            let _ = store.remove(provider);
+        }
     }
 }
 
@@ -712,17 +735,23 @@ async fn save_embedded_provider_key(
     response_body: &str,
 ) -> Result<(), ()> {
     let value: serde_json::Value = serde_json::from_str(response_body).map_err(|_| ())?;
-    if value.get("ok").and_then(serde_json::Value::as_bool) != Some(true) { return Ok(()); }
+    if value.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Ok(());
+    }
     let Some(metadata) = value.get("storedKey") else {
         return Err(());
     };
-    let key = request_body.and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+    let key = request_body
+        .and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
         .and_then(|body| body.get("key").and_then(serde_json::Value::as_str).map(str::to_owned))
         .ok_or(())?;
     let mut credential_value = metadata.clone();
     credential_value.as_object_mut().ok_or(())?.insert("key".into(), key.into());
-    let credential: crate::provider_keys::ProviderKeyCredential = serde_json::from_value(credential_value).map_err(|_| ())?;
-    if credential.provider != provider { return Err(()); }
+    let credential: crate::provider_keys::ProviderKeyCredential =
+        serde_json::from_value(credential_value).map_err(|_| ())?;
+    if credential.provider != provider {
+        return Err(());
+    }
 
     let store = crate::provider_keys::SystemProviderKeyStore;
     let previous = store.get(provider).map_err(|_| ())?;

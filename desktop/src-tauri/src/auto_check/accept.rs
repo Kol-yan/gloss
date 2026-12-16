@@ -61,10 +61,13 @@ pub fn request_for_members(
     if indices.is_empty() {
         return None;
     }
-    let fixes: Vec<Fix> = indices.iter().map(|index| {
-        let suggestion = suggestions.get(*index)?;
-        Some(Fix { start: suggestion.start, end: suggestion.end, replacement: suggestion.replacement.clone() })
-    }).collect::<Option<_>>()?;
+    let fixes: Vec<Fix> = indices
+        .iter()
+        .map(|index| {
+            let suggestion = suggestions.get(*index)?;
+            Some(Fix { start: suggestion.start, end: suggestion.end, replacement: suggestion.replacement.clone() })
+        })
+        .collect::<Option<_>>()?;
     let replacements = fixes.iter().map(|fix| fix.replacement.clone()).collect();
     Some(PendingAccept {
         request: Request { checked: checked.to_owned(), sentence: scope, fixes },
@@ -84,9 +87,8 @@ pub fn undo_request(before: &str, after: &str) -> Option<PendingAccept> {
     let after_n: Vec<char> = crate::text::normalize(after).chars().collect();
     let max = before_n.len().min(after_n.len());
     let prefix = (0..max).take_while(|&i| before_n[i] == after_n[i]).count();
-    let suffix = (0..max - prefix)
-        .take_while(|&i| before_n[before_n.len() - 1 - i] == after_n[after_n.len() - 1 - i])
-        .count();
+    let suffix =
+        (0..max - prefix).take_while(|&i| before_n[before_n.len() - 1 - i] == after_n[after_n.len() - 1 - i]).count();
     if prefix == before_n.len() && prefix == after_n.len() {
         return None;
     }
@@ -197,7 +199,12 @@ pub fn apply(platform: &dyn Platform, field: &TextField, pending: &PendingAccept
     match write_back::write(&mut live, &pending.request) {
         Outcome::Written { text, spans, .. } => {
             let before = preimage(&text, &spans);
-            Applied::Written { text, before, corrected: pending.corrected.clone(), replacements: pending.replacements.clone() }
+            Applied::Written {
+                text,
+                before,
+                corrected: pending.corrected.clone(),
+                replacements: pending.replacements.clone(),
+            }
         }
         Outcome::Refused(refusal) => Applied::Refused(refusal),
     }
@@ -250,12 +257,7 @@ mod tests {
     fn undo_keeps_a_neighbouring_edit_made_before_the_accept_write() {
         // Checked "Alice", but the person already typed "Bob" in sentence two.
         let live = "She go home. Bob is here.";
-        let span = write_back::Span {
-            start: 4,
-            end: 6,
-            expected: "go".into(),
-            replacement: "went".into(),
-        };
+        let span = write_back::Span { start: 4, end: 6, expected: "go".into(), replacement: "went".into() };
         let after = "She went home. Bob is here.";
         let before = preimage(after, &[span]);
         assert_eq!(before, live);

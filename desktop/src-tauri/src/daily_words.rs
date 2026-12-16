@@ -41,13 +41,7 @@ pub(crate) struct DailyCache {
 impl DailyCache {
     /// A snapshot is usable only for the same origin, session and UTC day.
     /// `None` also covers the empty cache, so the menu and island stay quiet.
-    fn snapshot(
-        &self,
-        origin: &str,
-        token: &str,
-        cookie_name: &str,
-        today: &str,
-    ) -> Option<Vec<CachedWord>> {
+    fn snapshot(&self, origin: &str, token: &str, cookie_name: &str, today: &str) -> Option<Vec<CachedWord>> {
         if self.origin.as_deref() == Some(origin)
             && self.token.as_deref() == Some(token)
             && self.cookie_name.as_deref() == Some(cookie_name)
@@ -307,10 +301,11 @@ fn snapshot_for(app: &AppHandle) -> Vec<CachedWord> {
 /// Latest cache injected into a fresh publish/view without reopening or
 /// repositioning the island.
 pub fn inject_today_words(words: Vec<CachedWord>) -> Vec<crate::island::TodayWord> {
-    words.into_iter().take(3).map(|word| crate::island::TodayWord {
-        text: word.text,
-        used_today: word.used_today,
-    }).collect()
+    words
+        .into_iter()
+        .take(3)
+        .map(|word| crate::island::TodayWord { text: word.text, used_today: word.used_today })
+        .collect()
 }
 
 pub fn current_snapshot(app: &AppHandle) -> Vec<crate::island::TodayWord> {
@@ -427,12 +422,14 @@ pub fn start_day_timer(app: &AppHandle) {
         return;
     }
     let app = app.clone();
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_secs(60));
-        if app.try_state::<AppState>().is_none() {
-            return;
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_secs(60));
+            if app.try_state::<AppState>().is_none() {
+                return;
+            }
+            request_refresh(&app);
         }
-        request_refresh(&app);
     });
 }
 
@@ -564,10 +561,54 @@ mod tests {
         let mut cache = seeded();
         let ticket = cache.begin_or_queue().expect("idle starts a fetch");
         let words = vec![word("new", false)];
-        assert!(!cache.accept(ticket, "o1", "t1", "c", "2026-11-29", "o2", Some("t1"), Some("c"), "2026-11-29", words.clone()));
-        assert!(!cache.accept(ticket, "o1", "t1", "c", "2026-11-29", "o1", Some("t2"), Some("c"), "2026-11-29", words.clone()));
-        assert!(!cache.accept(ticket, "o1", "t1", "c", "2026-11-29", "o1", Some("t1"), Some("other"), "2026-11-29", words.clone()));
-        assert!(!cache.accept(ticket, "o1", "t1", "c", "2026-11-29", "o1", Some("t1"), Some("c"), "2026-11-30", words.clone()));
+        assert!(!cache.accept(
+            ticket,
+            "o1",
+            "t1",
+            "c",
+            "2026-11-29",
+            "o2",
+            Some("t1"),
+            Some("c"),
+            "2026-11-29",
+            words.clone()
+        ));
+        assert!(!cache.accept(
+            ticket,
+            "o1",
+            "t1",
+            "c",
+            "2026-11-29",
+            "o1",
+            Some("t2"),
+            Some("c"),
+            "2026-11-29",
+            words.clone()
+        ));
+        assert!(!cache.accept(
+            ticket,
+            "o1",
+            "t1",
+            "c",
+            "2026-11-29",
+            "o1",
+            Some("t1"),
+            Some("other"),
+            "2026-11-29",
+            words.clone()
+        ));
+        assert!(!cache.accept(
+            ticket,
+            "o1",
+            "t1",
+            "c",
+            "2026-11-29",
+            "o1",
+            Some("t1"),
+            Some("c"),
+            "2026-11-30",
+            words.clone()
+        ));
         assert!(!cache.accept(ticket, "o1", "t1", "c", "2026-11-29", "o1", None, None, "2026-11-29", words.clone()));
         assert_eq!(cache.snapshot("o1", "t1", "c", "2026-11-29"), None);
         assert!(cache.accept(ticket, "o1", "t1", "c", "2026-11-29", "o1", Some("t1"), Some("c"), "2026-11-29", words));
@@ -583,17 +624,33 @@ mod tests {
         assert_ne!(first, second);
         // The late first response is rejected even with matching identity.
         assert!(!cache.accept(
-            first, "http://127.0.0.1:1", "token", "glossy_session", "2026-11-29",
-            "http://127.0.0.1:1", Some("token"), Some("glossy_session"), "2026-11-29",
+            first,
+            "http://127.0.0.1:1",
+            "token",
+            "glossy_session",
+            "2026-11-29",
+            "http://127.0.0.1:1",
+            Some("token"),
+            Some("glossy_session"),
+            "2026-11-29",
             vec![word("late", false)],
         ));
         // Its error path cannot wipe the newer fetch either.
         cache.clear_if_ticket(first);
-        assert_eq!(cache.snapshot("http://127.0.0.1:1", "token", "glossy_session", "2026-11-29"),
-            Some(vec![word("delay", false)]));
+        assert_eq!(
+            cache.snapshot("http://127.0.0.1:1", "token", "glossy_session", "2026-11-29"),
+            Some(vec![word("delay", false)])
+        );
         assert!(cache.accept(
-            second, "http://127.0.0.1:1", "token", "glossy_session", "2026-11-29",
-            "http://127.0.0.1:1", Some("token"), Some("glossy_session"), "2026-11-29",
+            second,
+            "http://127.0.0.1:1",
+            "token",
+            "glossy_session",
+            "2026-11-29",
+            "http://127.0.0.1:1",
+            Some("token"),
+            Some("glossy_session"),
+            "2026-11-29",
             vec![word("fresh", true)],
         ));
     }
@@ -605,8 +662,15 @@ mod tests {
         cache.clear_silent();
         assert!(cache.snapshot("http://127.0.0.1:1", "token", "glossy_session", "2026-11-29").is_none());
         assert!(!cache.accept(
-            ticket, "http://127.0.0.1:1", "token", "glossy_session", "2026-11-29",
-            "http://127.0.0.1:1", Some("token"), Some("glossy_session"), "2026-11-29",
+            ticket,
+            "http://127.0.0.1:1",
+            "token",
+            "glossy_session",
+            "2026-11-29",
+            "http://127.0.0.1:1",
+            Some("token"),
+            Some("glossy_session"),
+            "2026-11-29",
             vec![word("late", false)],
         ));
         // A request during the old flight still gets one fresh follow-up.
@@ -614,12 +678,21 @@ mod tests {
         cache.finish();
         let next = cache.take_queued().unwrap();
         assert!(cache.accept(
-            next, "http://127.0.0.1:1", "token", "glossy_session", "2026-11-29",
-            "http://127.0.0.1:1", Some("token"), Some("glossy_session"), "2026-11-29",
+            next,
+            "http://127.0.0.1:1",
+            "token",
+            "glossy_session",
+            "2026-11-29",
+            "http://127.0.0.1:1",
+            Some("token"),
+            Some("glossy_session"),
+            "2026-11-29",
             vec![word("delay", true)],
         ));
-        assert_eq!(cache.snapshot("http://127.0.0.1:1", "token", "glossy_session", "2026-11-29"),
-            Some(vec![word("delay", true)]));
+        assert_eq!(
+            cache.snapshot("http://127.0.0.1:1", "token", "glossy_session", "2026-11-29"),
+            Some(vec![word("delay", true)])
+        );
     }
 
     #[test]
@@ -647,8 +720,15 @@ mod tests {
         cache.finish();
         let next = cache.begin_or_queue().expect("retry after error");
         assert!(cache.accept(
-            next, "http://127.0.0.1:1", "token", "glossy_session", "2026-11-30",
-            "http://127.0.0.1:1", Some("token"), Some("glossy_session"), "2026-11-30",
+            next,
+            "http://127.0.0.1:1",
+            "token",
+            "glossy_session",
+            "2026-11-30",
+            "http://127.0.0.1:1",
+            Some("token"),
+            Some("glossy_session"),
+            "2026-11-30",
             vec![word("delay", false)],
         ));
     }
@@ -782,7 +862,9 @@ mod tests {
         *failed.fetched.borrow_mut() = Err(());
         assert!(fetch_once_with(&failed, ticket).is_none());
         assert_eq!(failed.publishes.get(), 1);
-        assert!(failed.cache.borrow().snapshot("http://127.0.0.1:1", "token", "glossy_session", "2026-11-29").is_none());
+        assert!(
+            failed.cache.borrow().snapshot("http://127.0.0.1:1", "token", "glossy_session", "2026-11-29").is_none()
+        );
 
         // Availability revoked while the HTTP answer is in flight: the words
         // are dropped even though the fetch itself succeeded.
@@ -793,6 +875,8 @@ mod tests {
         }));
         assert!(fetch_once_with(&revoked, ticket).is_none());
         assert_eq!(revoked.publishes.get(), 1);
-        assert!(revoked.cache.borrow().snapshot("http://127.0.0.1:1", "token", "glossy_session", "2026-11-29").is_none());
+        assert!(
+            revoked.cache.borrow().snapshot("http://127.0.0.1:1", "token", "glossy_session", "2026-11-29").is_none()
+        );
     }
 }

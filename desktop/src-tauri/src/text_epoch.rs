@@ -21,7 +21,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::api::Session;
-use crate::state::{lock, AppState};
+use crate::state::{AppState, lock};
 
 /// An explicit scope without a tracked field (clipboard selection): stored,
 /// so deliberate checks keep working, but never matched by a field request.
@@ -249,12 +249,7 @@ pub fn clear_authorizations(state: &AppState) {
 /// or sentences a verified human edit produced in the live field. Entries
 /// name the field, the sentence and which twin it is; a different field,
 /// session or epoch never matches them.
-pub fn authorize_occurrences(
-    state: &AppState,
-    session: &Session,
-    token: u64,
-    items: &[(String, u32)],
-) {
+pub fn authorize_occurrences(state: &AppState, session: &Session, token: u64, items: &[(String, u32)]) {
     ensure_bound(state, session);
     let mut gate = lock(&state.text_epoch);
     if !bound(&gate, session) || gate.forgetting {
@@ -277,11 +272,7 @@ pub fn authorize_occurrences(
 /// stays small; the reader enforces the same rule again before any HTTP
 /// attempt. A stranger session or an unknown epoch travels as zero with no
 /// authorizations.
-pub fn request_view(
-    state: &AppState,
-    session: &Session,
-    field_token: u64,
-) -> (u64, Vec<AuthorizedSentence>) {
+pub fn request_view(state: &AppState, session: &Session, field_token: u64) -> (u64, Vec<AuthorizedSentence>) {
     let gate = lock(&state.text_epoch);
     if !bound(&gate, session) || gate.forgetting {
         return (0, Vec::new());

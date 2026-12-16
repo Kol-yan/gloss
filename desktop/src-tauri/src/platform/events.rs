@@ -77,8 +77,7 @@ pub fn subscribe(
 /// global monitor never fires for gloss's own windows, so a badge press is
 /// only visible here. The monitor never intercepts: the event is returned
 /// unmodified.
-static LAST_LOCAL_PRESS: std::sync::Mutex<Option<(std::time::Instant, f64, f64, i64)>> =
-    std::sync::Mutex::new(None);
+static LAST_LOCAL_PRESS: std::sync::Mutex<Option<(std::time::Instant, f64, f64, i64)>> = std::sync::Mutex::new(None);
 
 /// Records one local mousedown. Pure seam for the reader and its tests.
 pub fn note_local_press(x: f64, y: f64, window_number: i64) {
@@ -115,9 +114,7 @@ pub fn discard_local_press_through(at: std::time::Instant) {
 /// re-checks the pointer against the visible badge frame when an own
 /// activation arrives. The handler only records position, window number
 /// and time, never content.
-pub fn subscribe_local_presses(
-    on_local_down: impl Fn(f64, f64, i64) + 'static,
-) -> Option<Retained<AnyObject>> {
+pub fn subscribe_local_presses(on_local_down: impl Fn(f64, f64, i64) + 'static) -> Option<Retained<AnyObject>> {
     let down = RcBlock::new(move |event: NonNull<NSEvent>| {
         let point = NSEvent::mouseLocation();
         // SAFETY: the event is valid for the duration of the monitor
@@ -275,10 +272,7 @@ impl Drop for EscapeWatch {
 }
 
 /// Keeps press monitors alive with the other subscriptions.
-pub fn attach_presses(
-    subscriptions: &mut Subscriptions,
-    monitors: Option<(Retained<AnyObject>, Retained<AnyObject>)>,
-) {
+pub fn attach_presses(subscriptions: &mut Subscriptions, monitors: Option<(Retained<AnyObject>, Retained<AnyObject>)>) {
     subscriptions.presses = monitors;
 }
 

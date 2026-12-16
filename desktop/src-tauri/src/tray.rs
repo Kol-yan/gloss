@@ -166,10 +166,7 @@ fn build_any_root(app: &AppHandle, content: &MenuContent) -> (Option<Menu<tauri:
             match Menu::with_items(app, &refs) {
                 Ok(root) => (Some(root), true),
                 Err(_) => {
-                    warn_once(
-                        &WARNED_ROOT_BUILD,
-                        "[gloss] menu: menu root could not be attached; trying minimal menu",
-                    );
+                    warn_once(&WARNED_ROOT_BUILD, "[gloss] menu: menu root could not be attached; trying minimal menu");
                     (build_minimal_root(app), false)
                 }
             }
@@ -227,10 +224,7 @@ pub fn front_app_menu(front: Option<&str>, stored: &settings::Settings) -> Optio
 pub fn refresh(app: &AppHandle) {
     let owner = app.clone();
     if app.clone().run_on_main_thread(move || refresh_on_main(&owner)).is_err() {
-        warn_once(
-            &WARNED_DISPATCH,
-            "[gloss] menu: menu refresh could not be scheduled; keeping the current menu",
-        );
+        warn_once(&WARNED_DISPATCH, "[gloss] menu: menu refresh could not be scheduled; keeping the current menu");
     }
 }
 
@@ -372,10 +366,7 @@ fn publish_menu(app: &AppHandle, handles: &TrayHandles, content: &MenuContent) -
     let before = match root.items() {
         Ok(before) => before,
         Err(_) => {
-            warn_once(
-                &WARNED_SNAPSHOT,
-                "[gloss] menu: menu rows could not be read; keeping the current menu",
-            );
+            warn_once(&WARNED_SNAPSHOT, "[gloss] menu: menu rows could not be read; keeping the current menu");
             return false;
         }
     };
@@ -383,10 +374,7 @@ fn publish_menu(app: &AppHandle, handles: &TrayHandles, content: &MenuContent) -
     let built = match build_items(app, content) {
         Ok(built) => built,
         Err(_) => {
-            warn_once(
-                &WARNED_REFRESH_BUILD,
-                "[gloss] menu: menu update could not be built; keeping the current menu",
-            );
+            warn_once(&WARNED_REFRESH_BUILD, "[gloss] menu: menu update could not be built; keeping the current menu");
             return false;
         }
     };
@@ -400,17 +388,11 @@ fn publish_menu(app: &AppHandle, handles: &TrayHandles, content: &MenuContent) -
     ) {
         Ok(()) => true,
         Err(PublishFailure::Append) => {
-            warn_once(
-                &WARNED_APPEND,
-                "[gloss] menu: menu rows could not be added; keeping the current menu",
-            );
+            warn_once(&WARNED_APPEND, "[gloss] menu: menu rows could not be added; keeping the current menu");
             false
         }
         Err(PublishFailure::Remove) => {
-            warn_once(
-                &WARNED_REMOVE,
-                "[gloss] menu: menu rows could not be removed; keeping the current menu",
-            );
+            warn_once(&WARNED_REMOVE, "[gloss] menu: menu rows could not be removed; keeping the current menu");
             false
         }
     }
@@ -867,10 +849,7 @@ mod tests {
         let stored = stored_with(&[], &[]);
         assert_eq!(
             front_app_menu(Some("TextEdit"), &stored),
-            Some((
-                "Turn off gloss in TextEdit".into(),
-                "Turn off gloss in TextEdit for 1 hour".into(),
-            ))
+            Some(("Turn off gloss in TextEdit".into(), "Turn off gloss in TextEdit for 1 hour".into(),))
         );
     }
 

@@ -195,11 +195,8 @@ pub fn deliver_to_target_cancellable(
 
     // Context belongs to the caret after the modifier wait, not to the field
     // captured when recording began. Unreadable web fields keep the transcript.
-    let paste_text = if target_is_current(platform, target) {
-        dictation_text_at_caret(platform, text)
-    } else {
-        Cow::Borrowed(text)
-    };
+    let paste_text =
+        if target_is_current(platform, target) { dictation_text_at_caret(platform, text) } else { Cow::Borrowed(text) };
     let mut clipboard = match platform.clipboard() {
         Ok(clipboard) => clipboard,
         Err(_) => return copy_fallback(platform, Some(target), cancelled, text, CopyReason::PasteFailed),
@@ -820,10 +817,7 @@ mod tests {
         let mut secure_input = FakePlatform::new("kept", None);
         secure_input.text_access = false;
         secure_input.set_target(FocusedApp { pid: 40 }, target_field("", None, false, 1));
-        assert_eq!(
-            capture_delivery_decision(&secure_input).err(),
-            Some(NoTarget::PrivacyDenied("secure input"))
-        );
+        assert_eq!(capture_delivery_decision(&secure_input).err(), Some(NoTarget::PrivacyDenied("secure input")));
     }
 
     #[test]
@@ -1218,5 +1212,4 @@ mod tests {
         assert_eq!(platform.selection_reads.load(Ordering::SeqCst), 0);
         assert_eq!(platform.board.lock().unwrap().count, 0);
     }
-
 }

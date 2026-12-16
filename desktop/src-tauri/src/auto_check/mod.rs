@@ -13,27 +13,27 @@
 //! macOS module feeds them notifications and timers and performs the side
 //! effects.
 
-#[cfg(all(target_os = "macos", debug_assertions))]
-pub mod harness;
-pub mod lines;
-pub mod cardview;
-pub mod compact_policy;
 pub mod accept;
 pub mod after_edit;
+pub mod ai_schedule;
 pub mod badge_anchor;
+pub mod cardview;
+#[cfg(target_os = "macos")]
+pub mod check_projection;
+pub mod compact_policy;
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub mod harness;
 pub mod hover;
+pub mod lines;
 pub mod place;
 pub mod positions;
 pub mod probe;
-pub mod write_back;
 #[cfg(target_os = "macos")]
 pub mod runtime;
-#[cfg(target_os = "macos")]
-pub mod check_projection;
-pub mod ai_schedule;
-pub mod underlines;
 #[cfg(test)]
 mod text_safety_tests;
+pub mod underlines;
+pub mod write_back;
 
 use std::time::{Duration, Instant};
 

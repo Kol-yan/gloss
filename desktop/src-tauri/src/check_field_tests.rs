@@ -111,7 +111,7 @@ impl MockApi {
                 // On macOS an accepted socket inherits the listener's
                 // non-blocking mode, which would make reads fail at once.
                 let _ = stream.set_nonblocking(false);
-                if setup(&stream,std::time::Duration::from_secs(2)).is_err() {
+                if setup(&stream, std::time::Duration::from_secs(2)).is_err() {
                     // A connection whose timeout cannot be configured is dropped
                     // without stopping the accept loop or counting a call.
                     continue;
@@ -155,21 +155,28 @@ impl MockApi {
                     captured_bodies.lock().unwrap().push(input.clone());
                     if fail_epoch_worker.load(Ordering::SeqCst) > 0 {
                         let epoch = fail_epoch_worker.load(Ordering::SeqCst);
-                        ("409 Conflict", serde_json::json!({
-                            "error": {"code": "texts_forgotten", "message": "Gone.", "textEpoch": epoch}
-                        }).to_string())
+                        (
+                            "409 Conflict",
+                            serde_json::json!({
+                                "error": {"code": "texts_forgotten", "message": "Gone.", "textEpoch": epoch}
+                            })
+                            .to_string(),
+                        )
                     } else {
                         let start = text.find("go").unwrap();
-                        ("200 OK", serde_json::json!({
-                            "textHash": format!("{n:064x}"),
-                            "quota": {"used": n, "limit": 30},
-                            "suggestions": [{
-                                "id": format!("s{n}"), "source": "ai", "category": "error",
-                                "start": start, "end": start + 2, "original": "go", "replacement": "went",
-                                "reason": "Past tense.", "meaningChange": false, "meaning": null
-                            }]
-                        })
-                        .to_string())
+                        (
+                            "200 OK",
+                            serde_json::json!({
+                                "textHash": format!("{n:064x}"),
+                                "quota": {"used": n, "limit": 30},
+                                "suggestions": [{
+                                    "id": format!("s{n}"), "source": "ai", "category": "error",
+                                    "start": start, "end": start + 2, "original": "go", "replacement": "went",
+                                    "reason": "Past tense.", "meaningChange": false, "meaning": null
+                                }]
+                            })
+                            .to_string(),
+                        )
                     }
                 } else {
                     assert!(request.starts_with("GET /api/me "), "unexpected mock request: {request}");
@@ -183,11 +190,26 @@ impl MockApi {
                     ("200 OK", me.to_string())
                 };
                 // A disconnected peer must not kill the test server.
-                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
             }
         });
         let directory = std::path::Path::new("/tmp").join(format!("gloss-field-check-{}", uuid::Uuid::new_v4()));
-        Self { origin, calls, empty, proofread_texts, proofread_bodies, me_epoch, fail_epoch, stopped, thread: Some(thread), directory }
+        Self {
+            origin,
+            calls,
+            empty,
+            proofread_texts,
+            proofread_bodies,
+            me_epoch,
+            fail_epoch,
+            stopped,
+            thread: Some(thread),
+            directory,
+        }
     }
 
     fn state(&self, platform: Arc<dyn Platform>) -> AppState {
@@ -238,13 +260,35 @@ fn the_proofread_stub_is_not_called_until_the_panel_opens_and_receives_only_its_
     let (paragraph, _) = paragraph_at_caret(&normalized, Some((normalized_caret(raw, Some((caret, 0))), 0)));
 
     let automatic = crate::auto_check::request_ai_if_panel_opened(false, || {
-        tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || true, "panel", 0, 0, true, 5, paragraph))
+        tauri::async_runtime::block_on(proofread_with_session(
+            &state,
+            paragraph,
+            None,
+            || true,
+            "panel",
+            0,
+            0,
+            true,
+            5,
+            paragraph,
+        ))
     });
     assert!(automatic.is_none());
     assert_eq!(api.calls.load(Ordering::SeqCst), 0, "automatic local checking must not reach proofread");
 
     let opened = crate::auto_check::request_ai_if_panel_opened(true, || {
-        tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || true, "panel", 0, 0, true, 5, paragraph))
+        tauri::async_runtime::block_on(proofread_with_session(
+            &state,
+            paragraph,
+            None,
+            || true,
+            "panel",
+            0,
+            0,
+            true,
+            5,
+            paragraph,
+        ))
     });
     let opened = opened.unwrap();
     assert!(opened.is_ok(), "proofread request failed: {:?}", opened.err());
@@ -256,7 +300,18 @@ fn denied_writing_sends_zero_proofread_calls() {
     let api = MockApi::new();
     let state = api.state(Arc::new(TestPlatform::writing_denied()));
     let paragraph = "She go to school.";
-    let result = tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || true, "panel", 0, 0, true, 5, paragraph));
+    let result = tauri::async_runtime::block_on(proofread_with_session(
+        &state,
+        paragraph,
+        None,
+        || true,
+        "panel",
+        0,
+        0,
+        true,
+        5,
+        paragraph,
+    ));
     let error = match result {
         Err(error) => error,
         Ok(_) => panic!("denied writing must not dispatch"),
@@ -275,7 +330,18 @@ fn extension_owned_source_sends_zero_proofread_calls_while_another_app_allows_wr
     let api = MockApi::new();
     let state = api.state(Arc::new(TestPlatform::allowed()));
     state.engine_ready.store(true, Ordering::Release);
-    let result = tauri::async_runtime::block_on(proofread_with_session(&state, "She go home.", None, || false, "panel", 0, 0, true, 0, "She go home."));
+    let result = tauri::async_runtime::block_on(proofread_with_session(
+        &state,
+        "She go home.",
+        None,
+        || false,
+        "panel",
+        0,
+        0,
+        true,
+        0,
+        "She go home.",
+    ));
     assert!(matches!(result, Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused"));
     assert_eq!(api.calls.load(Ordering::SeqCst), 0);
 }
@@ -294,13 +360,29 @@ fn proofread_reports_known_epoch_and_fresh_only_for_deliberate_checks() {
     state.engine_ready.store(true, Ordering::Release);
     // Ambient: known epoch zero, no fresh flag.
     let ambient = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+        &state,
+        "She go home.",
+        &["She go home.".into()],
+        || true,
+        5,
+        "She go home.",
     ));
     assert!(ambient.is_ok(), "ambient proofread failed: {:?}", ambient.err());
     assert_eq!(last_body(&api)["knownEpoch"], serde_json::json!(0));
     assert!(last_body(&api).get("fresh").is_none(), "ambient sends never claim fresh");
     // Deliberate: the panel scope goes out with fresh:true.
-    let panel = tauri::async_runtime::block_on(proofread_with_session(&state, "She go home.", None, || true, "panel", 0, 0, true, 5, "She go home."));
+    let panel = tauri::async_runtime::block_on(proofread_with_session(
+        &state,
+        "She go home.",
+        None,
+        || true,
+        "panel",
+        0,
+        0,
+        true,
+        5,
+        "She go home.",
+    ));
     assert!(panel.is_ok(), "panel proofread failed: {:?}", panel.err());
     assert_eq!(last_body(&api)["knownEpoch"], serde_json::json!(0));
     assert_eq!(last_body(&api)["fresh"], serde_json::json!(true));
@@ -320,19 +402,40 @@ fn ambient_waits_for_authorization_at_a_positive_epoch_while_explicit_goes_out()
     let session = state.session().expect("stored session");
     // Ambient without authorization: held, zero HTTP attempts.
     let held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+        &state,
+        "She go home.",
+        &["She go home.".into()],
+        || true,
+        5,
+        "She go home.",
     ));
     assert!(matches!(held, Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused"));
     assert_eq!(api.calls.load(Ordering::SeqCst), 0, "a held ambient send makes no attempt");
     // An unrelated sentence is not authorized by the forgotten one.
     crate::text_epoch::authorize_occurrences(&state, &session, 5, &[("We was there.".into(), 0)]);
     let still_held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+        &state,
+        "She go home.",
+        &["She go home.".into()],
+        || true,
+        5,
+        "She go home.",
     ));
     assert!(matches!(still_held, Err(crate::api::ApiError::Server { .. })));
     assert_eq!(api.calls.load(Ordering::SeqCst), 0);
     // The deliberate check authorizes its exact scope and reports it.
-    let explicit = tauri::async_runtime::block_on(proofread_with_session(&state, "She go home.", None, || true, "panel", 0, 0, true, 5, "She go home."));
+    let explicit = tauri::async_runtime::block_on(proofread_with_session(
+        &state,
+        "She go home.",
+        None,
+        || true,
+        "panel",
+        0,
+        0,
+        true,
+        5,
+        "She go home.",
+    ));
     assert!(explicit.is_ok(), "explicit proofread failed: {:?}", explicit.err());
     assert_eq!(last_body(&api)["knownEpoch"], serde_json::json!(3));
     assert_eq!(last_body(&api)["fresh"], serde_json::json!(true));
@@ -350,7 +453,12 @@ fn unknown_epoch_holds_ambient_until_fresh_reconciliation() {
     // The first ambient attempt reconciles through `/api/me`, learns 4 and
     // holds: no authorization yet, zero proofread attempts.
     let held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+        &state,
+        "She go home.",
+        &["She go home.".into()],
+        || true,
+        5,
+        "She go home.",
     ));
     assert!(matches!(held, Err(crate::api::ApiError::Server { .. })));
     assert_eq!(api.calls.load(Ordering::SeqCst), 0);
@@ -359,18 +467,39 @@ fn unknown_epoch_holds_ambient_until_fresh_reconciliation() {
     // still go out (reconciling again), ambient waits for authorization.
     crate::text_epoch::reset_unknown(&state, &state.origin());
     let held_again = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+        &state,
+        "She go home.",
+        &["She go home.".into()],
+        || true,
+        5,
+        "She go home.",
     ));
     assert!(matches!(held_again, Err(crate::api::ApiError::Server { .. })));
     assert_eq!(api.calls.load(Ordering::SeqCst), 0);
-    let explicit = tauri::async_runtime::block_on(proofread_with_session(&state, "She go home.", None, || true, "panel", 0, 0, true, 7, "She go home."));
+    let explicit = tauri::async_runtime::block_on(proofread_with_session(
+        &state,
+        "She go home.",
+        None,
+        || true,
+        "panel",
+        0,
+        0,
+        true,
+        7,
+        "She go home.",
+    ));
     assert!(explicit.is_ok(), "explicit proofread failed: {:?}", explicit.err());
     assert_eq!(last_body(&api)["knownEpoch"], serde_json::json!(4));
     // A verified edit authorizes occurrence 0 for its field: ambient resumes
     // for exactly that occurrence.
     crate::text_epoch::authorize_occurrences(&state, &session, 5, &[("She go home.".into(), 0)]);
     let resumed = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+        &state,
+        "She go home.",
+        &["She go home.".into()],
+        || true,
+        5,
+        "She go home.",
     ));
     assert!(resumed.is_ok(), "authorized ambient failed: {:?}", resumed.err());
     assert_eq!(api.calls.load(Ordering::SeqCst), 2);
@@ -386,7 +515,12 @@ fn conflict_advances_the_epoch_and_never_retries_the_interrupted_request() {
     let state = api.state(Arc::new(TestPlatform::allowed()));
     state.engine_ready.store(true, Ordering::Release);
     let conflicted = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+        &state,
+        "She go home.",
+        &["She go home.".into()],
+        || true,
+        5,
+        "She go home.",
     ));
     assert!(matches!(conflicted, Err(crate::api::ApiError::TextsForgotten { epoch: 7 })));
     assert_eq!(api.calls.load(Ordering::SeqCst), 1, "the interrupted request goes out once");
@@ -394,7 +528,12 @@ fn conflict_advances_the_epoch_and_never_retries_the_interrupted_request() {
     assert_eq!(crate::text_epoch::known_epoch(&state, &session), 7, "the 409 teaches the new epoch");
     // The next ambient send waits for a fresh qualifying action: no retry.
     let held = tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-        &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+        &state,
+        "She go home.",
+        &["She go home.".into()],
+        || true,
+        5,
+        "She go home.",
     ));
     assert!(matches!(held, Err(crate::api::ApiError::Server { .. })));
     assert_eq!(api.calls.load(Ordering::SeqCst), 1, "no automatic retry after a 409");
@@ -429,11 +568,18 @@ fn stale_session_mid_flight_is_dropped_instead_of_shown() {
             );
         });
         tauri::async_runtime::block_on(proofread_sentences_with_recovery(
-            &state, "She go home.", &["She go home.".into()], || true, 5, "She go home.",
+            &state,
+            "She go home.",
+            &["She go home.".into()],
+            || true,
+            5,
+            "She go home.",
         ))
     });
-    assert!(matches!(&result, Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused"),
-        "a stale reply is dropped, got {result:?}");
+    assert!(
+        matches!(&result, Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused"),
+        "a stale reply is dropped, got {result:?}"
+    );
 }
 
 #[test]
@@ -603,16 +749,9 @@ fn http_response_reader_stops_at_content_length_and_rejects_truncated_bodies() {
         .expect("a complete response followed by a reset must still be accepted");
     assert!(response.contains("hosted"), "unexpected body: {response}");
 
-    let truncated = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
-        body.len(),
-        &body[..body.len() - 4]
-    );
+    let truncated = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), &body[..body.len() - 4]);
     let mut truncated_then_reset = ResponseThenReset { bytes: truncated.into_bytes(), offset: 0 };
-    assert!(
-        read_http_response(&mut truncated_then_reset).is_err(),
-        "a truncated body must not be accepted"
-    );
+    assert!(read_http_response(&mut truncated_then_reset).is_err(), "a truncated body must not be accepted");
 
     let mut empty = ResponseThenReset { bytes: Vec::new(), offset: 0 };
     assert!(read_http_response(&mut empty).is_err(), "an empty response must not be accepted");

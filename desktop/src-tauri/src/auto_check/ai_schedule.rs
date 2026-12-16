@@ -28,12 +28,8 @@ pub const MAX_MODEL_SENTENCE_CHARS: usize = 6000;
 /// at the last step. Index is the consecutive failure count minus one, so the
 /// first retry waits 5s, then 15s, 60s, then 300s forever.
 #[cfg(test)]
-pub const MODEL_RETRY_BACKOFF: [Duration; 4] = [
-    Duration::from_secs(5),
-    Duration::from_secs(15),
-    Duration::from_secs(60),
-    Duration::from_secs(300),
-];
+pub const MODEL_RETRY_BACKOFF: [Duration; 4] =
+    [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(60), Duration::from_secs(300)];
 
 /// Backoff delay after `failures` consecutive outages (1-based), saturating
 /// at the last step.
@@ -183,13 +179,7 @@ impl CachedHunk {
     /// The hunk as a suggestion over the full text, rebased onto the
     /// sentence at `base` (UTF-16 units). `None` when the sentence no longer
     /// contains the original at that spot.
-    pub fn suggestion_at(
-        &self,
-        sentence: &str,
-        base: usize,
-        id: &str,
-        source: &str,
-    ) -> Option<crate::api::Suggestion> {
+    pub fn suggestion_at(&self, sentence: &str, base: usize, id: &str, source: &str) -> Option<crate::api::Suggestion> {
         let units: Vec<u16> = sentence.encode_utf16().collect();
         if self.end > units.len() || self.start > self.end {
             return None;
@@ -269,7 +259,6 @@ impl ModelCache {
     pub fn clear(&mut self) {
         self.entries.clear();
     }
-
 }
 
 /// Schedules model requests for one field: remembers what the model last saw
@@ -333,9 +322,7 @@ impl ModelSchedule {
     pub fn pending_for_at(&self, token: u64, value: &str, now: Instant) -> bool {
         let text = crate::text::normalize(value);
         let sentences = split_sentences(&text);
-        if sentences.iter().any(|sentence| {
-            self.in_flight.contains(&crate::text::normalize(&sentence.text))
-        }) {
+        if sentences.iter().any(|sentence| self.in_flight.contains(&crate::text::normalize(&sentence.text))) {
             return true;
         }
         if !self.last_typed.as_ref().is_some_and(|(current, _, _)| *current == token) {
@@ -398,8 +385,7 @@ impl ModelSchedule {
     /// The request for these sentences left: Checking covers them until the
     /// answer (or the error) lands, whichever field shows the text next.
     pub fn mark_in_flight(&mut self, sentences: &[Sentence]) {
-        self.in_flight
-            .extend(sentences.iter().map(|sentence| crate::text::normalize(&sentence.text)));
+        self.in_flight.extend(sentences.iter().map(|sentence| crate::text::normalize(&sentence.text)));
     }
 
     /// The answer (or error) landed, or the request will never be sent:
@@ -420,13 +406,7 @@ impl ModelSchedule {
     }
 
     /// Deterministic `finish` for tests: same rule with an explicit clock.
-    pub fn finish_at(
-        &mut self,
-        generation: u64,
-        sentence: &str,
-        answer: CachedAnswer,
-        now: Instant,
-    ) -> bool {
+    pub fn finish_at(&mut self, generation: u64, sentence: &str, answer: CachedAnswer, now: Instant) -> bool {
         if generation != self.generation {
             return false;
         }
@@ -504,8 +484,7 @@ impl ModelSchedule {
         suggestions
             .into_iter()
             .filter(|suggestion| {
-                Self::sentence_text_at(value, suggestion.start)
-                    .is_none_or(|text| !self.is_dismissed(&text))
+                Self::sentence_text_at(value, suggestion.start).is_none_or(|text| !self.is_dismissed(&text))
             })
             .collect()
     }
@@ -629,11 +608,7 @@ impl ModelSchedule {
     /// armed pause belongs to no current field either, so its wake source is
     /// dropped too; a live field re-arms through `typed`/`resume_pending`.
     pub fn expire(&mut self, now: Instant) {
-        if self
-            .last_typed
-            .as_ref()
-            .is_some_and(|(_, _, at)| now >= *at + MODEL_PAUSE)
-        {
+        if self.last_typed.as_ref().is_some_and(|(_, _, at)| now >= *at + MODEL_PAUSE) {
             self.last_typed = None;
         }
         if self.last_typed.is_none() && self.active_retry_due().is_some_and(|at| now >= at) {
@@ -734,20 +709,14 @@ impl ModelSchedule {
         // or another field's answer never sends, so no deadline can spin the
         // loop from anywhere else. Typed and resume maintain the active
         // field; this only reads it.
-        if !self
-            .active
-            .as_ref()
-            .is_some_and(|(current, text)| *current == token && text == value)
-        {
+        if !self.active.as_ref().is_some_and(|(current, text)| *current == token && text == value) {
             return None;
         }
         if self.provider_paused_at(now) {
             return None;
         }
         let paused = match self.last_typed.as_ref() {
-            Some((current_token, typed_text, last_at))
-                if *current_token == token && typed_text == value =>
-            {
+            Some((current_token, typed_text, last_at)) if *current_token == token && typed_text == value => {
                 if now.duration_since(*last_at) < MODEL_PAUSE {
                     return None;
                 }
@@ -779,9 +748,7 @@ impl ModelSchedule {
             // A request already on its way is not sent twice either, and a
             // sentence inside its backoff wait is skipped until its retry
             // deadline: at most one send per sentence per backoff step.
-            if self.cache.get(&sentence.text).is_some()
-                || self.in_flight.contains(&key)
-            {
+            if self.cache.get(&sentence.text).is_some() || self.in_flight.contains(&key) {
                 continue;
             }
             if let Some((_, next)) = self.retry.get(&key) {
@@ -1063,10 +1030,7 @@ mod tests {
                 start
             ));
         }
-        assert!(
-            !retry.pending_for_at(7, &text, start),
-            "the backoff wait after an outage is not Checking"
-        );
+        assert!(!retry.pending_for_at(7, &text, start), "the backoff wait after an outage is not Checking");
         assert_eq!(retry.due_at(), Some(start + MODEL_RETRY_BACKOFF[0]));
         let at_due = start + MODEL_RETRY_BACKOFF[0] + Duration::from_millis(50);
         let again = retry.after_local_check(7, &text, at_due).expect("the due retry sends");
@@ -1249,10 +1213,7 @@ mod tests {
         assert!(schedule.finish_at(generation, &picked[1].text, CachedAnswer::Ready(Vec::new()), now));
         // Outage is never cached: nothing eligible until the backoff elapses.
         assert!(schedule.cache.get(&picked[0].text).is_none(), "outages are not cached");
-        assert!(
-            !schedule.pending_for_at(7, text, now),
-            "backoff wait is not Checking and never spins the loop"
-        );
+        assert!(!schedule.pending_for_at(7, text, now), "backoff wait is not Checking and never spins the loop");
         // The retry is scheduled automatically: resume arms it once due.
         let retry_at = now + MODEL_RETRY_BACKOFF[0];
         assert!(schedule.due_at().is_some_and(|at| at <= retry_at), "retry has a deadline");
@@ -1299,11 +1260,7 @@ mod tests {
         schedule.park_after_provider_pause(&sent_text, pause_until);
         assert_eq!(schedule.provider_pause_until(), Some(pause_until));
         assert!(!schedule.pending_for_at(7, text, start), "parked work is not Checking");
-        assert_eq!(
-            schedule.due_at_at(start),
-            Some(pause_until),
-            "the retry is parked on the provider deadline"
-        );
+        assert_eq!(schedule.due_at_at(start), Some(pause_until), "the retry is parked on the provider deadline");
         assert_eq!(schedule.after_local_check(7, text, start), None, "no second send while paused");
         assert_eq!(
             schedule.after_local_check(7, text, pause_until - Duration::from_millis(1)),
@@ -1322,11 +1279,7 @@ mod tests {
             "the same three changed sentences resume together"
         );
         assert!(schedule.pending_for_at(7, text, pause_until), "the resumed request is now in flight");
-        assert_eq!(
-            schedule.after_local_check(7, text, pause_until),
-            None,
-            "the same flight is never sent twice"
-        );
+        assert_eq!(schedule.after_local_check(7, text, pause_until), None, "the same flight is never sent twice");
         let generation = schedule.generation();
         for sentence in &picked {
             assert!(schedule.finish_at(generation, &sentence.text, CachedAnswer::Ready(Vec::new()), pause_until));
@@ -1389,10 +1342,18 @@ mod tests {
         let mut schedule = ModelSchedule::default();
         let decomposed = "e\u{301} She go.";
         let composed = "\u{e9} She go.";
-        schedule.cache.insert(decomposed, CachedAnswer::Ready(vec![CachedHunk {
-            start: 6, end: 8, original: "go".into(), replacement: "went".into(),
-            reason: "Past tense.".into(), category: "error".into(), meaning_change: false,
-        }]));
+        schedule.cache.insert(
+            decomposed,
+            CachedAnswer::Ready(vec![CachedHunk {
+                start: 6,
+                end: 8,
+                original: "go".into(),
+                replacement: "went".into(),
+                reason: "Past tense.".into(),
+                category: "error".into(),
+                meaning_change: false,
+            }]),
+        );
         assert!(schedule.cache.get(composed).is_some(), "canonical text shares the cache");
         let raw = format!("Done. {decomposed}");
         let suggestions = schedule.cached_suggestions(&raw);
@@ -1439,9 +1400,7 @@ mod tests {
         schedule.typed(7, "She go to school.", start);
         assert!(schedule.pending_for(7, "She go to school."), "the pause is pending");
         assert!(!schedule.pending_for(8, ""), "another field is not pending");
-        let picked = schedule
-            .after_local_check(7, "She go to school.", start + MODEL_PAUSE)
-            .expect("pause fired");
+        let picked = schedule.after_local_check(7, "She go to school.", start + MODEL_PAUSE).expect("pause fired");
         assert!(schedule.pending_for(7, "She go to school."), "the flight keeps Checking until it lands");
         schedule.mark_landed(&picked.iter().map(|sentence| sentence.text.clone()).collect::<Vec<_>>());
         schedule.cache.insert("She go to school.", CachedAnswer::Ready(Vec::new()));
@@ -1465,9 +1424,9 @@ mod tests {
         schedule.typed(7, "She go to school.", start);
         schedule.typed(7, "She go to school today.", start + Duration::from_millis(700));
         assert_eq!(schedule.after_local_check(7, "She go to school today.", start + Duration::from_millis(750)), None);
-        assert!(schedule
-            .after_local_check(7, "She go to school today.", start + Duration::from_millis(1600))
-            .is_some());
+        assert!(
+            schedule.after_local_check(7, "She go to school today.", start + Duration::from_millis(1600)).is_some()
+        );
     }
 
     #[test]
@@ -1527,10 +1486,7 @@ mod tests {
         schedule.dismiss_sentence("She go to school.");
         let (typed_at, now) = paused();
         schedule.typed(7, "She go to school!", typed_at);
-        assert!(
-            schedule.after_local_check(7, "She go to school!", now).is_some(),
-            "different text is still sent"
-        );
+        assert!(schedule.after_local_check(7, "She go to school!", now).is_some(), "different text is still sent");
     }
 
     #[test]
@@ -1550,12 +1506,7 @@ mod tests {
     fn outage_retries_once_per_backoff_step_and_saturates() {
         assert_eq!(
             MODEL_RETRY_BACKOFF,
-            [
-                Duration::from_secs(5),
-                Duration::from_secs(15),
-                Duration::from_secs(60),
-                Duration::from_secs(300)
-            ]
+            [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(60), Duration::from_secs(300)]
         );
         let mut schedule = ModelSchedule::default();
         let generation = schedule.generation();
@@ -1565,10 +1516,7 @@ mod tests {
         let mut now = start;
         for (failures, wait) in [1u32, 2, 3, 4, 5, 6].iter().zip([5u64, 15, 60, 300, 300, 300]) {
             schedule.typed(7, sentence, now - MODEL_PAUSE - Duration::from_millis(10));
-            assert!(
-                schedule.after_local_check(7, sentence, now).is_some(),
-                "due retry sends (failure {failures})"
-            );
+            assert!(schedule.after_local_check(7, sentence, now).is_some(), "due retry sends (failure {failures})");
             assert!(schedule.finish_at(generation, sentence, CachedAnswer::Unavailable, now));
             assert_eq!(schedule.retry_count(sentence), *failures);
             assert_eq!(retry_delay(*failures), Duration::from_secs(wait));
@@ -1747,10 +1695,7 @@ mod tests {
         schedule.typed(7, mixed, now - MODEL_PAUSE - Duration::from_millis(10));
         assert!(schedule.pending_for_at(7, mixed, now), "the new sentence pends");
         let picked = schedule.after_local_check(7, mixed, now).expect("new sentence due");
-        assert_eq!(
-            picked.iter().map(|sentence| sentence.text.as_str()).collect::<Vec<_>>(),
-            ["Dogs are friendly."]
-        );
+        assert_eq!(picked.iter().map(|sentence| sentence.text.as_str()).collect::<Vec<_>>(), ["Dogs are friendly."]);
         assert!(schedule.finish_at(generation, "Dogs are friendly.", CachedAnswer::Ready(Vec::new()), now));
         // Dismissed and oversized: never pending.
         schedule.dismiss_sentence(cached);
@@ -1769,15 +1714,19 @@ mod tests {
         schedule.typed(7, value, typed_at);
         let picked = schedule.after_local_check(7, value, now).expect("pause fired");
         assert_eq!(picked.len(), 1, "identical text goes out once per batch");
-        schedule.finish(schedule.generation(), &picked[0].text, CachedAnswer::Ready(vec![CachedHunk {
-            start: 4,
-            end: 6,
-            original: "go".into(),
-            replacement: "went".into(),
-            reason: "Past simple.".into(),
-            category: "error".into(),
-            meaning_change: false,
-        }]));
+        schedule.finish(
+            schedule.generation(),
+            &picked[0].text,
+            CachedAnswer::Ready(vec![CachedHunk {
+                start: 4,
+                end: 6,
+                original: "go".into(),
+                replacement: "went".into(),
+                reason: "Past simple.".into(),
+                category: "error".into(),
+                meaning_change: false,
+            }]),
+        );
         let cached = schedule.cached_suggestions(value);
         assert_eq!(cached.len(), 2, "the same result maps at both positions");
         assert!(cached.iter().all(|suggestion| suggestion.replacement == "went"));
@@ -1843,7 +1792,11 @@ mod tests {
         let picked = schedule.after_local_check(7, value, now).expect("sent");
         assert_eq!(picked.len(), 2);
         schedule.dismiss_sentence("She go to school.");
-        schedule.finish(schedule.generation(), "She go to school.", CachedAnswer::Ready(vec![error_hunk("go", "went")]));
+        schedule.finish(
+            schedule.generation(),
+            "She go to school.",
+            CachedAnswer::Ready(vec![error_hunk("go", "went")]),
+        );
         schedule.finish(schedule.generation(), "Dogs are friendly.", CachedAnswer::Ready(Vec::new()));
         let cached = schedule.cached_suggestions(value);
         assert!(cached.is_empty(), "the dismissed sentence stays dismissed, the other is clean");

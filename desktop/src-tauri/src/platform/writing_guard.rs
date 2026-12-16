@@ -44,10 +44,7 @@ pub(crate) enum CandidateVerdict {
 /// [`MAX_FALLBACK_CANDIDATES`] is `Unverified` without inspecting a single
 /// candidate, so a marker beyond the budget can never let a value be read.
 /// `owned` returns `None` for a candidate whose metadata could not be read.
-pub(crate) fn candidates_verdict(
-    count: usize,
-    mut owned: impl FnMut(usize) -> Option<bool>,
-) -> CandidateVerdict {
+pub(crate) fn candidates_verdict(count: usize, mut owned: impl FnMut(usize) -> Option<bool>) -> CandidateVerdict {
     if count > MAX_FALLBACK_CANDIDATES {
         return CandidateVerdict::Unverified;
     }
@@ -124,10 +121,7 @@ pub(crate) fn ownership_blocks<T>(
 
 /// Applies the privacy decision before reading ownership metadata. An owned
 /// browser is left to the extension.
-pub(crate) fn writing_allowed(
-    privacy_denied: impl FnOnce() -> bool,
-    extension_owned: impl FnOnce() -> bool,
-) -> bool {
+pub(crate) fn writing_allowed(privacy_denied: impl FnOnce() -> bool, extension_owned: impl FnOnce() -> bool) -> bool {
     if privacy_denied() {
         return false;
     }
@@ -182,7 +176,9 @@ mod tests {
             "secure_marked" => include_str!("../../tests/fixtures/accessibility/ownership_secure_marked.json"),
             "secure_unmarked" => include_str!("../../tests/fixtures/accessibility/ownership_secure_unmarked.json"),
             "native_unmarked" => include_str!("../../tests/fixtures/accessibility/ownership_native_unmarked.json"),
-            "focused_window_only" => include_str!("../../tests/fixtures/accessibility/ownership_focused_window_only.json"),
+            "focused_window_only" => {
+                include_str!("../../tests/fixtures/accessibility/ownership_focused_window_only.json")
+            }
             _ => panic!("unknown ownership fixture"),
         };
         let value: serde_json::Value = serde_json::from_str(text).expect("fixture parses");

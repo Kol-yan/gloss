@@ -3,8 +3,8 @@
 //! and combining marks without a panic. A panic there used to quit the app.
 
 use crate::api::{Suggestion, SuggestionCategory};
-use crate::auto_check::ai_schedule::{ModelSchedule, split_sentences};
 use crate::auto_check::after_edit::Dismissals;
+use crate::auto_check::ai_schedule::{ModelSchedule, split_sentences};
 use crate::auto_check::cardview::sentence_groups;
 use crate::auto_check::positions::PositionMap;
 use crate::text::corpus::texts;

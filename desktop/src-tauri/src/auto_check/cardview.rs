@@ -66,11 +66,8 @@ fn utf16_at(text: &str, byte: usize) -> usize {
 /// add up to the compact total.
 #[cfg(test)]
 pub fn group_tab(suggestions: &[Suggestion], group: &SentenceGroup) -> &'static str {
-    let has_model_fix = group
-        .fixes
-        .iter()
-        .filter_map(|&fix| suggestions.get(fix))
-        .any(|suggestion| suggestion.source != "local");
+    let has_model_fix =
+        group.fixes.iter().filter_map(|&fix| suggestions.get(fix)).any(|suggestion| suggestion.source != "local");
     if has_model_fix { "ai" } else { "checks" }
 }
 
@@ -92,20 +89,16 @@ pub fn group_is_rewrite(suggestions: &[Suggestion], group: &SentenceGroup) -> bo
     if fixes.is_empty() {
         return false;
     }
-    let model_restyle = fixes.iter().any(|suggestion| {
-        suggestion.source != "local" && suggestion.category != crate::api::SuggestionCategory::Error
-    });
+    let model_restyle = fixes
+        .iter()
+        .any(|suggestion| suggestion.source != "local" && suggestion.category != crate::api::SuggestionCategory::Error);
     model_restyle
 }
 
 /// Whether accepting the group changes the meaning: any fix in it says so.
 #[cfg(test)]
 pub fn group_meaning_change(suggestions: &[Suggestion], group: &SentenceGroup) -> bool {
-    group
-        .fixes
-        .iter()
-        .filter_map(|&fix| suggestions.get(fix))
-        .any(|suggestion| suggestion.meaning_change)
+    group.fixes.iter().filter_map(|&fix| suggestions.get(fix)).any(|suggestion| suggestion.meaning_change)
 }
 
 /// Actionable-group counts for the Checks and AI tabs, in that order.
@@ -128,20 +121,14 @@ pub fn group_tab_counts(suggestions: &[Suggestion], groups: &[SentenceGroup]) ->
 /// starts in the same sentence, including an overlapping fix that grouping
 /// suppressed. Returns an empty list for a stale fix.
 #[cfg(test)]
-pub fn group_dismissal_indices(
-    suggestions: &[Suggestion],
-    groups: &[SentenceGroup],
-    index: usize,
-) -> Vec<usize> {
+pub fn group_dismissal_indices(suggestions: &[Suggestion], groups: &[SentenceGroup], index: usize) -> Vec<usize> {
     let Some(group) = groups.iter().find(|group| group.fixes.contains(&index)) else {
         return Vec::new();
     };
     (0..suggestions.len())
         .filter(|&candidate| {
             let suggestion = &suggestions[candidate];
-            suggestion.start <= suggestion.end
-                && suggestion.start >= group.start
-                && suggestion.start < group.end
+            suggestion.start <= suggestion.end && suggestion.start >= group.start && suggestion.start < group.end
         })
         .collect()
 }
@@ -151,14 +138,17 @@ pub fn group_dismissal_indices(
 /// leaves out dismissed suggestions. Overlapping fixes keep the first one,
 /// and a fix that runs past the end of its sentence keeps its whole range.
 #[cfg(test)]
-pub fn sentence_groups(text: &str, suggestions: &[Suggestion], skip: impl Fn(&Suggestion) -> bool) -> Vec<SentenceGroup> {
+pub fn sentence_groups(
+    text: &str,
+    suggestions: &[Suggestion],
+    skip: impl Fn(&Suggestion) -> bool,
+) -> Vec<SentenceGroup> {
     let units: Vec<u16> = text.encode_utf16().collect();
     let sentences = split_sentences(text);
-    let bounds: Vec<(usize, usize)> = sentences
-        .iter()
-        .map(|sentence| (utf16_at(text, sentence.start), utf16_at(text, sentence.end)))
-        .collect();
-    let trailing_context = sentences.last()
+    let bounds: Vec<(usize, usize)> =
+        sentences.iter().map(|sentence| (utf16_at(text, sentence.start), utf16_at(text, sentence.end))).collect();
+    let trailing_context = sentences
+        .last()
         .filter(|sentence| text[sentence.end..].chars().all(char::is_whitespace))
         .and_then(|_| bounds.last().copied());
     let mut order: Vec<usize> = (0..suggestions.len())
@@ -177,11 +167,13 @@ pub fn sentence_groups(text: &str, suggestions: &[Suggestion], skip: impl Fn(&Su
             .find(|&(_, end)| suggestion.start < end)
             // Sentence boundaries omit trailing spaces. Give a spacing
             // fix there the last sentence as context for its preview.
-            .or_else(|| trailing_context.filter(|&(_, end)| {
-                end <= suggestion.start
-                    && suggestion.original.chars().all(char::is_whitespace)
-                    && suggestion.replacement.chars().all(char::is_whitespace)
-            }))
+            .or_else(|| {
+                trailing_context.filter(|&(_, end)| {
+                    end <= suggestion.start
+                        && suggestion.original.chars().all(char::is_whitespace)
+                        && suggestion.replacement.chars().all(char::is_whitespace)
+                })
+            })
             .map(|(start, end)| (start.min(suggestion.start), end.max(suggestion.end)))
             .unwrap_or((suggestion.start, suggestion.end));
         match groups.last_mut() {
@@ -193,7 +185,13 @@ pub fn sentence_groups(text: &str, suggestions: &[Suggestion], skip: impl Fn(&Su
                 group.end = group.end.max(end);
                 group.fixes.push(index);
             }
-            _ => groups.push(SentenceGroup { start, end, fixes: vec![index], parts: Vec::new(), corrected: String::new() }),
+            _ => groups.push(SentenceGroup {
+                start,
+                end,
+                fixes: vec![index],
+                parts: Vec::new(),
+                corrected: String::new(),
+            }),
         }
     }
     for group in &mut groups {
@@ -217,11 +215,8 @@ pub fn sentence_groups(text: &str, suggestions: &[Suggestion], skip: impl Fn(&Su
         if group.end > cursor {
             parts.push(SentencePart { kind: PartKind::Same, text: slice(cursor, group.end) });
         }
-        group.corrected = parts
-            .iter()
-            .filter(|part| part.kind != PartKind::Removed)
-            .map(|part| part.text.as_str())
-            .collect();
+        group.corrected =
+            parts.iter().filter(|part| part.kind != PartKind::Removed).map(|part| part.text.as_str()).collect();
         group.parts = parts;
     }
     groups
@@ -236,11 +231,8 @@ pub fn merge_model_answer(existing: &[Suggestion], model: &[Suggestion]) -> Vec<
     let overlaps = |known: &Suggestion| {
         model.iter().any(|fix| fix.id != known.id && known.start < fix.end && fix.start < known.end)
     };
-    let mut merged: Vec<Suggestion> = existing
-        .iter()
-        .filter(|known| known.source != "local" || !overlaps(known))
-        .cloned()
-        .collect();
+    let mut merged: Vec<Suggestion> =
+        existing.iter().filter(|known| known.source != "local" || !overlaps(known)).cloned().collect();
     for suggestion in model {
         if !merged.iter().any(|known| known.id == suggestion.id) {
             merged.push(suggestion.clone());
@@ -426,10 +418,8 @@ mod tests {
         assert_eq!((group.start, group.end), ("First. ".len(), text.len()));
         assert_eq!(group.fixes, vec![0]);
         assert_eq!(group.corrected, "We are done. ");
-        let original: String = group.parts.iter()
-            .filter(|part| part.kind != PartKind::Inserted)
-            .map(|part| part.text.as_str())
-            .collect();
+        let original: String =
+            group.parts.iter().filter(|part| part.kind != PartKind::Inserted).map(|part| part.text.as_str()).collect();
         assert_eq!(original, "We are done.  ");
     }
 
@@ -460,8 +450,7 @@ mod tests {
     const TEXT: &str = "She go to work yesterday and buyed a apple. I want to explain you the situation. \
 Their is many reasons why we should of left earlier.";
 
-    const COUNT_TEXT: &str =
-        "I go to school yesterday and buyed a apple. Their is a problem. We should of known.";
+    const COUNT_TEXT: &str = "I go to school yesterday and buyed a apple. Their is a problem. We should of known.";
 
     #[test]
     fn rewrite_means_model_style_only() {
@@ -526,13 +515,8 @@ Their is many reasons why we should of left earlier.";
         assert_eq!(group_tab(&suggestions, &groups[2]), "checks");
         assert_eq!(group_tab_counts(&suggestions, &groups), (2, 1));
         let dismissed = group_dismissal_indices(&suggestions, &groups, 0);
-        assert_eq!(
-            dismissed,
-            vec![0, 1, 2],
-            "dismissing the visible sentence also forgets its suppressed overlap"
-        );
-        let dismissed: Vec<String> =
-            dismissed.into_iter().map(|fix| suggestions[fix].id.clone()).collect();
+        assert_eq!(dismissed, vec![0, 1, 2], "dismissing the visible sentence also forgets its suppressed overlap");
+        let dismissed: Vec<String> = dismissed.into_iter().map(|fix| suggestions[fix].id.clone()).collect();
         let groups =
             sentence_groups(COUNT_TEXT, &suggestions, |suggestion| dismissed.iter().any(|id| id == &suggestion.id));
         assert_eq!(groups.len(), 2, "dismissing the whole first sentence removes one action");
@@ -551,7 +535,8 @@ Their is many reasons why we should of left earlier.";
         assert_eq!(groups.len(), 3, "one group per sentence with fixes");
         let first = &groups[0];
         assert_eq!(first.fixes, vec![1, 2], "text order, not answer order");
-        let parts: Vec<(&str, &str)> = first.parts.iter().map(|part| (part.kind.as_str(), part.text.as_str())).collect();
+        let parts: Vec<(&str, &str)> =
+            first.parts.iter().map(|part| (part.kind.as_str(), part.text.as_str())).collect();
         assert_eq!(
             parts,
             vec![
@@ -571,7 +556,8 @@ Their is many reasons why we should of left earlier.";
 
     #[test]
     fn dismissed_and_overlapping_fixes_stay_out_of_the_sentence() {
-        let suggestions = vec![fix(TEXT, "go", 0, "went"), fix(TEXT, "go to", 0, "went to"), fix(TEXT, "buyed a", 0, "bought an")];
+        let suggestions =
+            vec![fix(TEXT, "go", 0, "went"), fix(TEXT, "go to", 0, "went to"), fix(TEXT, "buyed a", 0, "bought an")];
         let groups = sentence_groups(TEXT, &suggestions, |suggestion| suggestion.original == "buyed a");
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].fixes, vec![0], "the overlapping second fix and the dismissed one are left out");
@@ -678,10 +664,7 @@ Their is many reasons why we should of left earlier.";
         assert_eq!(regrouped.len(), 3);
         for (nth, group) in regrouped.iter().enumerate() {
             assert_eq!(group.corrected, corrected[nth], "no `goes` comes back over `went`");
-            assert!(
-                !group.corrected.contains("goes"),
-                "the wrong local fix stays replaced"
-            );
+            assert!(!group.corrected.contains("goes"), "the wrong local fix stays replaced");
         }
         // Meaning change aggregates per group.
         assert!(!groups.iter().any(|group| group_meaning_change(&merged, group)));

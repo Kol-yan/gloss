@@ -151,7 +151,9 @@ pub mod corpus {
         for space in ['\u{a0}', '\u{2009}', '\u{202f}', '\u{200a}', '\u{2003}', '\u{3000}'] {
             texts.push(format!("She go home.{space}It is late.{space}{space}Then we eat!{space}"));
             texts.push(format!("{space}\u{1F600}{space}Teh end.{space}\u{1F469}\u{200D}\u{1F4BB}{space}ok?"));
-            texts.push(format!("\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}.{space}\u{41a}\u{443}\u{301}\u{43f}\u{438}.{space}"));
+            texts.push(format!(
+                "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}.{space}\u{41a}\u{443}\u{301}\u{43f}\u{438}.{space}"
+            ));
         }
         texts.push("Cafe\u{301} is nice.\u{a0}Cafe\u{301}\u{2026}\u{a0}".to_owned());
         texts.push("one.\r\ntwo.\r\n\r\nthree\u{a0}\u{202f}".to_owned());

@@ -72,11 +72,8 @@ pub fn badge_window_frame(
         return None;
     }
     let vertical_inset = (height - dot_height) / 2.0;
-    let dot_left = clamp(
-        field.x + field.width - horizontal_inset - dot_width,
-        screen.x,
-        screen.x + screen.width - dot_width,
-    );
+    let dot_left =
+        clamp(field.x + field.width - horizontal_inset - dot_width, screen.x, screen.x + screen.width - dot_width);
     let dot_top = if field.height < TWO_LINE_HEIGHT {
         field.y + (field.height - dot_height) / 2.0
     } else {

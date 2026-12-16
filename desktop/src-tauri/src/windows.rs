@@ -285,9 +285,8 @@ pub fn show_settings<R: Runtime>(app: &AppHandle<R>) {
     if let Some(focused) = state.platform.focused_app()
         && !state.platform.is_own_app(focused)
     {
-        *crate::state::lock(&state.current_program) = state.platform.app_name(focused)
-            .map(|name| name.trim().to_owned())
-            .filter(|name| !name.is_empty());
+        *crate::state::lock(&state.current_program) =
+            state.platform.app_name(focused).map(|name| name.trim().to_owned()).filter(|name| !name.is_empty());
     }
     // A menu-bar app's windows cannot take keyboard focus from another app
     // while it stays an accessory, so the settings window brings the app
@@ -447,7 +446,10 @@ fn island_frame(origin: (i32, i32), work_size: (u32, u32), scale: f64) -> Island
 
 fn island_logical_size(work_size: (u32, u32), scale: f64) -> (f64, f64) {
     let scale = scale.max(0.1);
-    ((f64::from(work_size.0) / scale).min(ISLAND_WINDOW_WIDTH).max(1.0), (f64::from(work_size.1) / scale).min(ISLAND_WINDOW_HEIGHT).max(1.0))
+    (
+        (f64::from(work_size.0) / scale).min(ISLAND_WINDOW_WIDTH).max(1.0),
+        (f64::from(work_size.1) / scale).min(ISLAND_WINDOW_HEIGHT).max(1.0),
+    )
 }
 
 pub fn hide_dictation_island(app: &AppHandle) {
@@ -579,15 +581,15 @@ fn spawn_island_pointer_watch(app: &AppHandle) {
 
 fn pointer_now_on_pill(app: &AppHandle, pill: PillRect) -> bool {
     let Some(window) = app.get_webview_window("dictation") else { return false };
-    let (Ok(cursor), Ok(origin), Ok(window_scale)) = (app.cursor_position(), window.outer_position(), window.scale_factor())
+    let (Ok(cursor), Ok(origin), Ok(window_scale)) =
+        (app.cursor_position(), window.outer_position(), window.scale_factor())
     else {
         return false;
     };
     // On macOS the cursor position is scaled by the main display's factor
     // and the window position by the window's own display.
     #[cfg(target_os = "macos")]
-    let cursor_scale =
-        app.primary_monitor().ok().flatten().map_or(window_scale, |monitor| monitor.scale_factor());
+    let cursor_scale = app.primary_monitor().ok().flatten().map_or(window_scale, |monitor| monitor.scale_factor());
     #[cfg(not(target_os = "macos"))]
     let cursor_scale = window_scale;
     pointer_on_pill((cursor.x, cursor.y), cursor_scale, (origin.x, origin.y), window_scale, pill)
@@ -645,9 +647,8 @@ pub fn settings_closed(app: &AppHandle) {
 /// window reads as not focused, never as focused.
 pub fn suggestion_window_focused(app: &AppHandle) -> bool {
     [PANEL, CARD].iter().any(|name| {
-        app.get_webview_window(*name).is_some_and(|window| {
-            window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
-        })
+        app.get_webview_window(*name)
+            .is_some_and(|window| window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false))
     })
 }
 
@@ -678,8 +679,12 @@ pub(crate) fn log_window_show(was_visible: bool, visible: bool, surface: &str, s
     }
     let trigger = show.trigger;
     match (show.check, fixes) {
-        (Some((id, chars)), Some(fixes)) => log::info!("[gloss] window-show surface={surface} trigger={trigger} check_id={id} chars={chars} fixes={fixes}"),
-        (Some((id, chars)), None) => log::info!("[gloss] window-show surface={surface} trigger={trigger} check_id={id} chars={chars}"),
+        (Some((id, chars)), Some(fixes)) => log::info!(
+            "[gloss] window-show surface={surface} trigger={trigger} check_id={id} chars={chars} fixes={fixes}"
+        ),
+        (Some((id, chars)), None) => {
+            log::info!("[gloss] window-show surface={surface} trigger={trigger} check_id={id} chars={chars}")
+        }
         (None, Some(fixes)) => log::info!("[gloss] window-show surface={surface} trigger={trigger} fixes={fixes}"),
         (None, None) => log::info!("[gloss] window-show surface={surface} trigger={trigger}"),
     }
@@ -714,9 +719,9 @@ pub fn hide_badge_with(app: &AppHandle, reason: impl Into<HideReason>) {
 /// those. Focus, not visibility: a background settings window must not
 /// block the badge press.
 pub fn own_non_suggestion_window_focused(app: &AppHandle) -> bool {
-    ["settings", "dictation", "dictation-island"].iter().any(|label| {
-        app.get_webview_window(*label).is_some_and(|window| window.is_focused().unwrap_or(false))
-    })
+    ["settings", "dictation", "dictation-island"]
+        .iter()
+        .any(|label| app.get_webview_window(*label).is_some_and(|window| window.is_focused().unwrap_or(false)))
 }
 
 /// Snapshot of a badge press taken at an own activation, before any async
@@ -741,13 +746,14 @@ pub fn capture_badge_press_at_activation(app: &AppHandle) -> Option<(f64, f64, i
         return None;
     }
     let badge_window = app.get_webview_window(BADGE)?;
-    if !badge_window.is_visible().unwrap_or(false) { return None; }
+    if !badge_window.is_visible().unwrap_or(false) {
+        return None;
+    }
     let badge = recorded_badge_window_number()?;
     let point = NSEvent::mouseLocation();
     // SAFETY: class method, main-thread marker held, metadata only. Zero
     // excludes nothing: the top window under the point is wanted.
-    let top: i64 =
-        NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, 0, mtm) as i64;
+    let top: i64 = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, 0, mtm) as i64;
     (top == badge).then_some((point.x, point.y, badge))
 }
 
@@ -762,7 +768,13 @@ fn showing_is_allowed(app: &AppHandle) -> bool {
 /// Shows the one-suggestion card under `word` (Accessibility points, top-left
 /// origin). The panel webview is NOT used: the card is its own window so the
 /// compact/full list can stay open separately.
-pub(crate) fn show_card(app: &AppHandle, view_json: &str, word: (f64, f64, f64, f64), screen: (f64, f64, f64, f64), show: WindowShow) {
+pub(crate) fn show_card(
+    app: &AppHandle,
+    view_json: &str,
+    word: (f64, f64, f64, f64),
+    screen: (f64, f64, f64, f64),
+    show: WindowShow,
+) {
     #[cfg(target_os = "macos")]
     if !showing_is_allowed(app) {
         return;
@@ -792,9 +804,9 @@ pub(crate) fn show_card(app: &AppHandle, view_json: &str, word: (f64, f64, f64, 
     show_floating_without_activation_logged(app, CARD, Some((show, None)));
     #[cfg(target_os = "macos")]
     CARD_ESCAPE_WATCH.with(|watch| {
-        watch.borrow_mut().get_or_insert_with(|| {
-            crate::platform::events::watch_escape(crate::auto_check::runtime::card_escape)
-        });
+        watch
+            .borrow_mut()
+            .get_or_insert_with(|| crate::platform::events::watch_escape(crate::auto_check::runtime::card_escape));
     });
 }
 
@@ -896,7 +908,8 @@ fn fit_card_on_main(app: &AppHandle, content: f64) {
     let Some(window) = app.get_webview_window(CARD) else { return };
     let Some(current) = *crate::state::lock(&CARD_PLACEMENT) else { return };
     let height = card_height(content);
-    let frame = crate::auto_check::place::card_frame_on_side(current.word, (CARD_WIDTH, height), current.side, current.screen);
+    let frame =
+        crate::auto_check::place::card_frame_on_side(current.word, (CARD_WIDTH, height), current.side, current.screen);
     if height == current.frame.height {
         return;
     }
@@ -932,12 +945,8 @@ pub fn show_compact(
     }
     use tauri::Emitter;
     let Some(window) = app.get_webview_window(PANEL) else { return };
-    let rect = |t: (f64, f64, f64, f64)| crate::auto_check::underlines::Rect {
-        x: t.0,
-        y: t.1,
-        width: t.2,
-        height: t.3,
-    };
+    let rect =
+        |t: (f64, f64, f64, f64)| crate::auto_check::underlines::Rect { x: t.0, y: t.1, width: t.2, height: t.3 };
     let (badge, caret, screen) = (rect(badge), rect(caret), rect(screen));
     *crate::state::lock(&COMPACT_ANCHOR) = Some((badge, caret, screen));
     let frame = crate::auto_check::place::compact_frame(badge, (COMPACT_WIDTH, PANEL_MIN_HEIGHT), caret, screen);
@@ -1116,7 +1125,11 @@ pub fn show_floating_without_activation(app: &AppHandle, label: &'static str) {
     show_floating_without_activation_logged(app, label, None);
 }
 
-fn show_floating_without_activation_logged(app: &AppHandle, label: &'static str, diagnostics: Option<(WindowShow, Option<usize>)>) {
+fn show_floating_without_activation_logged(
+    app: &AppHandle,
+    label: &'static str,
+    diagnostics: Option<(WindowShow, Option<usize>)>,
+) {
     let Some(window) = app.get_webview_window(label) else { return };
     #[cfg(target_os = "macos")]
     {
@@ -1171,7 +1184,12 @@ fn order_badge_floating(set_level: impl FnOnce(), configure: impl FnOnce(), orde
 /// front without making it key. Main thread only: the caller owns dispatch.
 /// The native window number is recorded for exact press identity.
 #[cfg(target_os = "macos")]
-fn order_front_non_activating(label: &'static str, window: &tauri::WebviewWindow, mtm: objc2::MainThreadMarker, diagnostics: Option<(WindowShow, Option<usize>)>) {
+fn order_front_non_activating(
+    label: &'static str,
+    window: &tauri::WebviewWindow,
+    mtm: objc2::MainThreadMarker,
+    diagnostics: Option<(WindowShow, Option<usize>)>,
+) {
     if !browser_allows_window_order(window, label) {
         return;
     }
@@ -1203,10 +1221,9 @@ fn browser_allows_window_order(window: &tauri::WebviewWindow, label: &str) -> bo
         return false;
     }
     let automatic = label != PANEL || crate::state::lock(&COMPACT_ANCHOR).is_some();
-    !automatic || (
-        !state.platform.focused_app().is_some_and(|app| state.platform.writing_app_owned(app))
-            && !crate::auto_check::runtime::last_field_app_owned(state.platform.as_ref())
-    )
+    !automatic
+        || (!state.platform.focused_app().is_some_and(|app| state.platform.writing_app_owned(app))
+            && !crate::auto_check::runtime::last_field_app_owned(state.platform.as_ref()))
 }
 
 /// Orders one Tauri window's native window front without making it key.
@@ -1748,8 +1765,9 @@ mod dictation_island_tests {
 #[cfg(test)]
 mod card_tests {
     use super::{
-        BADGE_DOT, BADGE_SIZE, BADGE_TIP_SIZE, CARD_MAX_HEIGHT, CARD_MIN_HEIGHT, CARD_WIDTH, PANEL_MAX_HEIGHT, PANEL_MIN_HEIGHT,
-        badge_dot_at, badge_drag_landing, badge_drag_layout, badge_tip_frame, card_height, compact_height,
+        BADGE_DOT, BADGE_SIZE, BADGE_TIP_SIZE, CARD_MAX_HEIGHT, CARD_MIN_HEIGHT, CARD_WIDTH, PANEL_MAX_HEIGHT,
+        PANEL_MIN_HEIGHT, badge_dot_at, badge_drag_landing, badge_drag_layout, badge_tip_frame, card_height,
+        compact_height,
     };
     use crate::auto_check::badge_anchor::{SNAP_RADIUS, Scene, Spot};
     use crate::auto_check::underlines::Rect;
@@ -1804,7 +1822,10 @@ mod card_tests {
         let (_, anchors) = badge_drag_layout(&scene(), home).unwrap();
         let corner = anchors.iter().find(|anchor| anchor.spot == Spot::WindowBottomRight).unwrap();
         let (x, y) = corner.center();
-        assert_eq!(badge_drag_landing(&anchors, home, Some((x - 10.0, y + 6.0))), (corner.dot, Some(Spot::WindowBottomRight)));
+        assert_eq!(
+            badge_drag_landing(&anchors, home, Some((x - 10.0, y + 6.0))),
+            (corner.dot, Some(Spot::WindowBottomRight))
+        );
         assert_eq!(badge_drag_landing(&anchors, home, Some((650.0, 300.0))), (home, None), "far from every anchor");
         assert_eq!(badge_drag_landing(&anchors, home, None), (home, None), "Escape");
     }
@@ -1832,7 +1853,11 @@ mod card_tests {
         assert_eq!((width, height), BADGE_TIP_SIZE);
         assert_eq!(left + width, 800.0 + BADGE_SIZE.0, "the right edge stays on the field corner");
         assert_eq!(top, 500.0);
-        assert_eq!(badge_tip_frame(left, top, false), (800.0, 500.0, BADGE_SIZE.0, BADGE_SIZE.1), "closing restores it");
+        assert_eq!(
+            badge_tip_frame(left, top, false),
+            (800.0, 500.0, BADGE_SIZE.0, BADGE_SIZE.1),
+            "closing restores it"
+        );
     }
 
     #[test]
@@ -1858,7 +1883,6 @@ mod suggestion_identity_tests {
         assert!(!matches_recorded_suggestion_number(42, &[]));
         assert!(!matches_recorded_suggestion_number(0, &[0, 0, 0]));
     }
-
 }
 
 #[cfg(test)]

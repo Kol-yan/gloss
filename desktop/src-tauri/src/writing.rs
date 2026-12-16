@@ -9,8 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 use crate::api::{
-    OwnWord, ProgramKind, Suggestion, SuggestionCategory, WritingEvent, WritingEventKind,
-    WritingEventsResponse,
+    OwnWord, ProgramKind, Suggestion, SuggestionCategory, WritingEvent, WritingEventKind, WritingEventsResponse,
 };
 use crate::state::{self, AppState, lock};
 
@@ -110,7 +109,13 @@ pub fn suppress_program_write(token: u64) {
 }
 
 /// Called only after an Accessibility value change in an enabled app.
-pub fn observe_text_change(token: u64, before: &str, after: &str, program_name: &str, settings: &crate::settings::Settings) {
+pub fn observe_text_change(
+    token: u64,
+    before: &str,
+    after: &str,
+    program_name: &str,
+    settings: &crate::settings::Settings,
+) {
     let now = Instant::now();
     let event_time = utc_event_time(SystemTime::now());
     let suppressed = {
@@ -671,7 +676,9 @@ fn forms(word: &str) -> HashSet<String> {
     if ["ch", "sh", "x", "z", "o"].iter().any(|ending| word.ends_with(ending)) {
         result.insert(format!("{word}es"));
     }
-    if word.ends_with('y') && word.chars().rev().nth(1).is_some_and(|letter| !matches!(letter, 'a' | 'e' | 'i' | 'o' | 'u')) {
+    if word.ends_with('y')
+        && word.chars().rev().nth(1).is_some_and(|letter| !matches!(letter, 'a' | 'e' | 'i' | 'o' | 'u'))
+    {
         result.insert(format!("{}ies", &word[..word.len() - 1]));
         result.insert(format!("{}ied", &word[..word.len() - 1]));
     }
@@ -782,7 +789,15 @@ mod tests {
     fn word_forms_never_cut_inside_a_multi_byte_character() {
         // Own words are matched through ASCII-only tokens, but `forms` takes
         // any string and must not depend on that.
-        for word in ["\u{e9}y", "\u{e9}\u{e9}ed", "\u{e9}\u{e9}ing", "\u{43f}\u{440}\u{438}y", "caf\u{e9}ly", "\u{1F600}y", "\u{1F600}\u{1F600}ed"] {
+        for word in [
+            "\u{e9}y",
+            "\u{e9}\u{e9}ed",
+            "\u{e9}\u{e9}ing",
+            "\u{43f}\u{440}\u{438}y",
+            "caf\u{e9}ly",
+            "\u{1F600}y",
+            "\u{1F600}\u{1F600}ed",
+        ] {
             let forms = forms(word);
             assert!(forms.contains(&word.to_ascii_lowercase()), "{word:?}");
         }
@@ -951,7 +966,13 @@ mod tests {
             )
             .is_empty()
         );
-        observe_text_change(79, repeated_has_before, repeated_has_after, "Pages", &crate::settings::Settings::default());
+        observe_text_change(
+            79,
+            repeated_has_before,
+            repeated_has_after,
+            "Pages",
+            &crate::settings::Settings::default(),
+        );
         assert!(lock(&OBSERVATIONS).remove(&79).is_none());
 
         let english_before = "We have booked the hote";

@@ -2,20 +2,20 @@
 //! each platform can be filled in separately. macOS has a native
 //! implementation; Windows and Linux use the portable fallback for now.
 
-pub mod privacy_gate;
-pub mod writing_guard;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(target_os = "macos")]
 pub mod events;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "macos")]
 pub mod observer;
 #[cfg(target_os = "macos")]
 pub mod overlay;
 #[cfg(target_os = "macos")]
 pub mod panel;
+pub mod privacy_gate;
 #[cfg(target_os = "macos")]
 pub(crate) mod window_list;
+pub mod writing_guard;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::text_geometry;
 #[cfg(not(target_os = "macos"))]

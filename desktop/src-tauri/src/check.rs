@@ -189,16 +189,26 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             normalized_insertion_point(&current)
                 .filter(|at| range.contains(at) || *at == range.end)
                 .and_then(|at| unfinished_sentence_at_caret(paragraph, at - range.start))
-                .is_some()
+                .is_some(),
         );
         let model_result = crate::auto_check::request_ai_if_panel_opened(
             windows::panel_visible(&app) && !paragraph.trim().is_empty(),
-            || tauri::async_runtime::block_on(proofread_with_session(&state, paragraph, None, || {
-                state.platform.writing_target_allowed(&current)
-            }, "panel", unfinished, 0,
-                // A panel opening refreshes the current paragraph without
-                // granting it new authorization.
-                false, current.token, &normalized)),
+            || {
+                tauri::async_runtime::block_on(proofread_with_session(
+                    &state,
+                    paragraph,
+                    None,
+                    || state.platform.writing_target_allowed(&current),
+                    "panel",
+                    unfinished,
+                    0,
+                    // A panel opening refreshes the current paragraph without
+                    // granting it new authorization.
+                    false,
+                    current.token,
+                    &normalized,
+                ))
+            },
         );
         let (response, session) = match model_result {
             Some(Ok(result)) => result,
@@ -285,14 +295,12 @@ fn unfinished_sentence_at_caret(text: &str, caret_utf16: usize) -> Option<crate:
 
 /// A batch can omit cached neighbors or join sentences separated by line breaks.
 /// Use the caret's occurrence in the field and match its text to the sent set.
-pub(crate) fn unfinished_in_batch_at_caret(
-    text: &str,
-    batch: &[String],
-    caret_utf16: Option<usize>,
-) -> u32 {
-    u32::from(caret_utf16
-        .and_then(|caret| unfinished_sentence_at_caret(text, caret))
-        .is_some_and(|sentence| batch.contains(&sentence.text)))
+pub(crate) fn unfinished_in_batch_at_caret(text: &str, batch: &[String], caret_utf16: Option<usize>) -> u32 {
+    u32::from(
+        caret_utf16
+            .and_then(|caret| unfinished_sentence_at_caret(text, caret))
+            .is_some_and(|sentence| batch.contains(&sentence.text)),
+    )
 }
 
 pub(crate) fn normalized_insertion_point(field: &TextField) -> Option<usize> {
@@ -382,7 +390,19 @@ pub(crate) async fn proofread_sentences_with_recovery(
     field_token: u64,
     full_text: &str,
 ) -> Result<ProofreadResponse, crate::api::ApiError> {
-    proofread_sentences_with_trigger(state, text, sentences, target_allowed, "auto", 0, 0, false, field_token, full_text).await
+    proofread_sentences_with_trigger(
+        state,
+        text,
+        sentences,
+        target_allowed,
+        "auto",
+        0,
+        0,
+        false,
+        field_token,
+        full_text,
+    )
+    .await
 }
 
 pub(crate) async fn proofread_sentences_with_trigger(
@@ -397,19 +417,27 @@ pub(crate) async fn proofread_sentences_with_trigger(
     field_token: u64,
     full_text: &str,
 ) -> Result<ProofreadResponse, crate::api::ApiError> {
-    proofread_with_session(state, text, Some(sentences), target_allowed, trigger, unfinished, cache_hits, deliberate, field_token, full_text)
-        .await
-        .map(|response| response.0)
+    proofread_with_session(
+        state,
+        text,
+        Some(sentences),
+        target_allowed,
+        trigger,
+        unfinished,
+        cache_hits,
+        deliberate,
+        field_token,
+        full_text,
+    )
+    .await
+    .map(|response| response.0)
 }
 
 /// A local writing pause never reaches the network or revokes the session.
 /// A private or extension-owned surface may appear while the session resolves;
 /// both must stop dispatch without treating the session as invalid.
 fn proofread_writing_paused() -> crate::api::ApiError {
-    crate::api::ApiError::Server {
-        code: "writing_paused".into(),
-        message: "Writing checks are paused here.".into(),
-    }
+    crate::api::ApiError::Server { code: "writing_paused".into(), message: "Writing checks are paused here.".into() }
 }
 
 async fn proofread_with_session(
@@ -448,10 +476,9 @@ async fn proofread_with_session(
     let full_norm = crate::text::normalize(full_text);
     let scope: Vec<String> = match sentences {
         Some(sentences) => sentences.to_vec(),
-        None => crate::auto_check::ai_schedule::split_sentences(text)
-            .into_iter()
-            .map(|sentence| sentence.text)
-            .collect(),
+        None => {
+            crate::auto_check::ai_schedule::split_sentences(text).into_iter().map(|sentence| sentence.text).collect()
+        }
     };
     if deliberate {
         // The deliberate scope is authorized as occurrences in the full
@@ -465,7 +492,11 @@ async fn proofread_with_session(
         return Err(proofread_writing_paused());
     }
     let fresh = deliberate && trigger != "manual";
-    match send_proofread_request(state, &session, text, sentences, trigger, unfinished, cache_hits, deliberate, fresh, epoch).await {
+    match send_proofread_request(
+        state, &session, text, sentences, trigger, unfinished, cache_hits, deliberate, fresh, epoch,
+    )
+    .await
+    {
         Err(error) if error.is_unauthorized() && epoch == 0 => {
             log::info!("[gloss] proofread refused the session; starting a new local session and retrying once");
             state.credentials.delete(&state.origin());
@@ -476,7 +507,8 @@ async fn proofread_with_session(
                 return Err(proofread_writing_paused());
             }
             if crate::text_epoch::sync_epoch(state, &fresh_session).await != Some(0)
-                || !target_allowed() || !crate::text_epoch::session_is_current(state, &fresh_session)
+                || !target_allowed()
+                || !crate::text_epoch::session_is_current(state, &fresh_session)
             {
                 return Err(proofread_writing_paused());
             }
@@ -484,13 +516,25 @@ async fn proofread_with_session(
                 if let Some(indexed) = crate::text_epoch::occurrence_indices(&full_norm, &scope) {
                     crate::text_epoch::authorize_occurrences(state, &fresh_session, field_token, &indexed);
                 }
-            } else if !crate::text_epoch::ambient_batch_allowed(state, &fresh_session, field_token, &full_norm, &scope) {
+            } else if !crate::text_epoch::ambient_batch_allowed(state, &fresh_session, field_token, &full_norm, &scope)
+            {
                 return Err(proofread_writing_paused());
             }
             // The retry is a second real attempt: it gets its own line.
-            send_proofread_request(state, &fresh_session, text, sentences, "retry", unfinished, cache_hits, deliberate, fresh, epoch)
-                .await
-                .map(|response| (response, fresh_session))
+            send_proofread_request(
+                state,
+                &fresh_session,
+                text,
+                sentences,
+                "retry",
+                unfinished,
+                cache_hits,
+                deliberate,
+                fresh,
+                epoch,
+            )
+            .await
+            .map(|response| (response, fresh_session))
         }
         Err(crate::api::ApiError::TextsForgotten { epoch }) => {
             // Never retry the interrupted request: the next send needs a
@@ -507,9 +551,7 @@ async fn proofread_with_session(
             // for another session is dropped, never shown or cached.
             let current = state.session();
             let same = current.as_ref().is_some_and(|live| {
-                live.token == session.token
-                    && live.cookie_name == session.cookie_name
-                    && live.server == session.server
+                live.token == session.token && live.cookie_name == session.cookie_name && live.server == session.server
             });
             if !same {
                 log::info!("[gloss] check: session changed mid-flight; dropping a stale reply");
@@ -716,8 +758,18 @@ fn run(app: AppHandle, generation: u64, source_app: Option<FocusedApp>) {
     // singled out, so unfinished stays zero and the sentence count comes
     // from the shared splitter.
     let manual_token = field.as_ref().map(|fixed| fixed.token).unwrap_or(crate::text_epoch::NO_FIELD);
-    let result =
-        tauri::async_runtime::block_on(proofread_with_session(&state, &text, None, source_allowed, "manual", 0, 0, true, manual_token, &text));
+    let result = tauri::async_runtime::block_on(proofread_with_session(
+        &state,
+        &text,
+        None,
+        source_allowed,
+        "manual",
+        0,
+        0,
+        true,
+        manual_token,
+        &text,
+    ));
     if !source_allowed() {
         return;
     }
@@ -1012,12 +1064,7 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
             } else {
                 "Couldn't return to your app or copy the corrected text. Nothing was changed."
             };
-            standalone_notice(
-                &app,
-                "Couldn't return to your app",
-                detail,
-                None,
-            );
+            standalone_notice(&app, "Couldn't return to your app", detail, None);
             return;
         }
         // When the app exposes its whole value, make sure nothing changed in
@@ -1063,12 +1110,7 @@ pub fn apply(app: &AppHandle, chosen: Vec<String>) -> Result<(), String> {
             } else {
                 "Couldn't paste or copy the corrected text. Nothing was changed."
             };
-            standalone_notice(
-                &app,
-                "Couldn't paste the text",
-                detail,
-                None,
-            );
+            standalone_notice(&app, "Couldn't paste the text", detail, None);
             return;
         }
         log::info!("[gloss] apply: pasted the corrected text");
@@ -1170,9 +1212,7 @@ pub fn run_action<R: tauri::Runtime>(app: &AppHandle<R>, action: PanelAction) {
         PanelAction::OpenSettings => windows::show_settings(app),
         PanelAction::GrantAccessibility => {
             crate::accessibility::open_accessibility_settings(
-                crate::accessibility::permission_state(
-                    app.state::<AppState>().platform.accessibility(),
-                ),
+                crate::accessibility::permission_state(app.state::<AppState>().platform.accessibility()),
                 || app.state::<AppState>().platform.request_accessibility(),
                 || app.state::<AppState>().platform.open_privacy_settings(PrivacyPane::Accessibility),
             );
@@ -1194,8 +1234,10 @@ mod tests {
             assert_eq!(super::automatic_send_wait(), std::time::Duration::ZERO);
         }
         let wait = super::automatic_send_wait();
-        assert!(wait > std::time::Duration::ZERO && wait <= std::time::Duration::from_secs(60),
-            "over the cap the caller waits, got {wait:?}");
+        assert!(
+            wait > std::time::Duration::ZERO && wait <= std::time::Duration::from_secs(60),
+            "over the cap the caller waits, got {wait:?}"
+        );
     }
 
     #[test]
@@ -1234,9 +1276,14 @@ mod tests {
         let done = ["She go to work.".to_owned(), "He went home.".to_owned()];
         assert_eq!(unfinished_in_batch_at_caret(&done.join(" "), &done, Some(20)), 0);
         let with_cached_neighbor = "She go to work.\nAlready checked.\nThis is unfinished";
-        assert_eq!(unfinished_in_batch_at_caret(
-            with_cached_neighbor, &batch, Some(crate::text::utf16_len(with_cached_neighbor)),
-        ), 1);
+        assert_eq!(
+            unfinished_in_batch_at_caret(
+                with_cached_neighbor,
+                &batch,
+                Some(crate::text::utf16_len(with_cached_neighbor)),
+            ),
+            1
+        );
     }
 
     pub(super) fn suggestion(id: &str, start: usize, end: usize, original: &str, replacement: &str) -> Suggestion {

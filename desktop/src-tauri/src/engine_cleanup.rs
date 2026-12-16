@@ -110,7 +110,8 @@ mod tests {
         make_copy(&root, "server-current", 10);
         make_copy(&root, "server-old1", 2048);
         make_copy(&root, "server-old2", 2048);
-        let report = prune_old_server_copies(&root, "server-current", later(Duration::from_secs(3 * 86_400)), KEEP_YOUNGER_THAN);
+        let report =
+            prune_old_server_copies(&root, "server-current", later(Duration::from_secs(3 * 86_400)), KEEP_YOUNGER_THAN);
         assert_eq!(report.removed, 2);
         assert_eq!(report.bytes, 2 * 4096);
         assert!(root.join("server-current").join("server.js").is_file());
@@ -124,7 +125,8 @@ mod tests {
         let root = temp_root("young");
         make_copy(&root, "server-current", 10);
         make_copy(&root, "server-fresh", 10);
-        let report = prune_old_server_copies(&root, "server-current", later(Duration::from_secs(3600)), KEEP_YOUNGER_THAN);
+        let report =
+            prune_old_server_copies(&root, "server-current", later(Duration::from_secs(3600)), KEEP_YOUNGER_THAN);
         assert_eq!(report, PruneReport::default());
         assert!(root.join("server-fresh").is_dir());
         fs::remove_dir_all(&root).unwrap();
@@ -138,7 +140,8 @@ mod tests {
         make_copy(&root, "other-folder", 10);
         fs::write(root.join("gloss.sqlite"), b"data").unwrap();
         fs::write(root.join("server-note.txt"), b"a file, not a folder").unwrap();
-        let report = prune_old_server_copies(&root, "server-current", later(Duration::from_secs(3 * 86_400)), KEEP_YOUNGER_THAN);
+        let report =
+            prune_old_server_copies(&root, "server-current", later(Duration::from_secs(3 * 86_400)), KEEP_YOUNGER_THAN);
         assert_eq!(report.removed, 1);
         assert!(root.join("other-folder").join("server.js").is_file());
         assert!(root.join("gloss.sqlite").is_file());

@@ -6,10 +6,10 @@
 //! Tauri calls, so the same supervisor can run on every desktop target and,
 //! later, move into a portable core.
 
+use crate::logging::{self, EngineOutputLog};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ring::hmac;
-use crate::logging::{self, EngineOutputLog};
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -279,9 +279,11 @@ impl EmbeddedEngine {
         if self.output_log.is_none() {
             self.output_log = Some(EngineOutputLog::for_app_data(&self.paths.app_data_dir).map_err(EngineError::Log)?);
         }
-        let output_log = self.output_log.as_ref().cloned().ok_or_else(|| {
-            EngineError::Log(io::Error::other("engine output log was not initialized"))
-        })?;
+        let output_log = self
+            .output_log
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| EngineError::Log(io::Error::other("engine output log was not initialized")))?;
         let mut child = command.spawn().map_err(EngineError::Spawn)?;
         if let Some(stdout) = child.stdout.take() {
             let _ = logging::capture_engine_output(stdout, output_log.clone(), "stdout");
@@ -1166,7 +1168,8 @@ mod production_path_tests {
             };
         }
         let path_var = path_var.ok_or_else(|| "the test process has no PATH to locate Node".to_owned())?;
-        let current_dir = env::current_dir().map_err(|error| format!("could not read the working directory for PATH: {error}"))?;
+        let current_dir =
+            env::current_dir().map_err(|error| format!("could not read the working directory for PATH: {error}"))?;
         for dir in env::split_paths(path_var) {
             if dir.as_os_str().is_empty() {
                 continue;

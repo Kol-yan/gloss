@@ -599,8 +599,7 @@ mod tests {
         fs::create_dir_all(dir.path()).unwrap();
         // Every browser the extension owns, saved with surrounding spaces,
         // plus two apps the Mac build keeps on the Block list.
-        let mut legacy_names: Vec<String> =
-            EXTENSION_BROWSER_NAMES.iter().map(|name| format!("  {name} ")).collect();
+        let mut legacy_names: Vec<String> = EXTENSION_BROWSER_NAMES.iter().map(|name| format!("  {name} ")).collect();
         legacy_names.extend(["Dia".to_owned(), " TextEdit ".to_owned()]);
         let legacy = serde_json::json!({
             "disabledPrograms": legacy_names,

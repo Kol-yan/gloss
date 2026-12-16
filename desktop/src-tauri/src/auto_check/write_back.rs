@@ -70,7 +70,12 @@ pub enum Outcome {
     /// The fix is in the field and was read back: `text` is the field text
     /// now, `spans` were written in this order (in the coordinates of the
     /// text at the time of each write), `selection` is where the caret went.
-    Written { route: Route, text: String, spans: Vec<Span>, selection: Option<(usize, usize)> },
+    Written {
+        route: Route,
+        text: String,
+        spans: Vec<Span>,
+        selection: Option<(usize, usize)>,
+    },
     Refused(Refusal),
 }
 
@@ -263,10 +268,8 @@ pub fn plan(request: &Request, current: &str) -> Result<Plan, Refusal> {
         let replacement_units = units(&fix.replacement);
         let prefix = common_prefix(&expected_units, &replacement_units);
         let suffix = common_suffix(&expected_units, &replacement_units, prefix);
-        let trimmed_expected =
-            slice_units(&expected_units, prefix, expected_units.len() - suffix);
-        let trimmed_replacement =
-            slice_units(&replacement_units, prefix, replacement_units.len() - suffix);
+        let trimmed_expected = slice_units(&expected_units, prefix, expected_units.len() - suffix);
+        let trimmed_replacement = slice_units(&replacement_units, prefix, replacement_units.len() - suffix);
         if trimmed_expected == trimmed_replacement {
             continue;
         }
@@ -295,11 +298,7 @@ pub fn plan(request: &Request, current: &str) -> Result<Plan, Refusal> {
 }
 
 fn refuse(written: &[Span]) -> Outcome {
-    if written.is_empty() {
-        Outcome::Refused(Refusal::AppRefused)
-    } else {
-        Outcome::Refused(Refusal::Unverified)
-    }
+    if written.is_empty() { Outcome::Refused(Refusal::AppRefused) } else { Outcome::Refused(Refusal::Unverified) }
 }
 
 fn selection_matches(access: &mut dyn FieldAccess, start: usize, length: usize) -> bool {
@@ -329,10 +328,7 @@ pub fn write(access: &mut dyn FieldAccess, request: &Request) -> Outcome {
     let mut moved = selection_before;
 
     let pieces_last_first = plan.pieces.len() > 1
-        && plan
-            .merged
-            .as_ref()
-            .is_some_and(|merged| access.uniform_format(merged.start, merged.end) == Some(false));
+        && plan.merged.as_ref().is_some_and(|merged| access.uniform_format(merged.start, merged.end) == Some(false));
 
     let spans: Vec<Span> = if pieces_last_first {
         plan.pieces.iter().rev().cloned().collect()
@@ -485,11 +481,7 @@ mod tests {
         }
 
         fn selection(&mut self) -> Option<(usize, usize)> {
-            if self.wrong_readback {
-                Some((self.selection.0, self.selection.1 + 1))
-            } else {
-                Some(self.selection)
-            }
+            if self.wrong_readback { Some((self.selection.0, self.selection.1 + 1)) } else { Some(self.selection) }
         }
 
         fn select(&mut self, start: usize, length: usize) -> bool {

@@ -70,7 +70,8 @@ pub fn cwd_is_engine_server(cwd: &Path, engine_dir: &Path) -> bool {
 /// Stops every orphan of this app found in the table and waits for each to exit.
 pub fn stop_orphans(table: &mut dyn ProcessTable, engine_dir: &Path, own_pid: u32, grace: Duration) -> OrphanReport {
     let mut report = OrphanReport::default();
-    let candidates: Vec<u32> = table.rows().iter().filter(|row| is_candidate(row, own_pid)).map(|row| row.pid).collect();
+    let candidates: Vec<u32> =
+        table.rows().iter().filter(|row| is_candidate(row, own_pid)).map(|row| row.pid).collect();
     let victims: Vec<u32> = candidates
         .into_iter()
         .filter(|pid| table.cwd(*pid).is_some_and(|cwd| cwd_is_engine_server(&cwd, engine_dir)))
@@ -126,12 +127,17 @@ impl ProcessTable for SystemTable {
     }
 
     fn cwd(&mut self, pid: u32) -> Option<PathBuf> {
-        let output = Command::new("/usr/sbin/lsof").args(["-a", "-d", "cwd", "-Fn", "-p", &pid.to_string()]).output().ok()?;
+        let output =
+            Command::new("/usr/sbin/lsof").args(["-a", "-d", "cwd", "-Fn", "-p", &pid.to_string()]).output().ok()?;
         String::from_utf8_lossy(&output.stdout).lines().find_map(|line| line.strip_prefix('n').map(PathBuf::from))
     }
 
     fn alive(&mut self, pid: u32) -> bool {
-        Command::new("/bin/kill").args(["-0", &pid.to_string()]).output().map(|out| out.status.success()).unwrap_or(false)
+        Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false)
     }
 
     fn signal(&mut self, pid: u32, force: bool) {

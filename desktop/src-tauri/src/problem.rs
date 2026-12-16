@@ -121,7 +121,8 @@ mod tests {
     fn a_rejected_key_names_the_provider_only_when_the_name_is_short() {
         let named = classify(&server("provider_key_rejected", "Groq")).unwrap();
         assert_eq!(named.provider.as_deref(), Some("Groq"));
-        let plain = classify(&server("provider_key_rejected", "Check the provider key in gloss Settings, Providers.")).unwrap();
+        let plain =
+            classify(&server("provider_key_rejected", "Check the provider key in gloss Settings, Providers.")).unwrap();
         assert_eq!(plain.provider, None);
     }
 

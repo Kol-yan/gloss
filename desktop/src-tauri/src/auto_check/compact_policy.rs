@@ -81,11 +81,7 @@ pub fn notice_closes(notice: NoticeKind, snap: CompactSnapshot) -> Option<Compac
                 (Some(a), Some(b)) => a == b,
                 _ => false,
             };
-            if same && !snap.text_changed {
-                None
-            } else {
-                Some(CompactHideReason::SourceFieldChanged)
-            }
+            if same && !snap.text_changed { None } else { Some(CompactHideReason::SourceFieldChanged) }
         }
         // Same-field caret/selection refresh while the notice carries no new
         // text must not close: Chromium reposts selection on focus return.
@@ -146,12 +142,12 @@ pub fn activation_closes(kind: ActivationKind, compact_open: bool) -> Option<Com
 
 /// Position-only click/typing signals (no key text) close the compact only
 /// when they target the still-front source app and never gloss's own window.
-pub fn pointer_closes_source_click(compact_open: bool, source_front: bool, own_window: bool) -> Option<CompactHideReason> {
-    if compact_open && source_front && !own_window {
-        Some(CompactHideReason::SourceClickedOrTyped)
-    } else {
-        None
-    }
+pub fn pointer_closes_source_click(
+    compact_open: bool,
+    source_front: bool,
+    own_window: bool,
+) -> Option<CompactHideReason> {
+    if compact_open && source_front && !own_window { Some(CompactHideReason::SourceClickedOrTyped) } else { None }
 }
 
 /// Snapshot for one position-only press: the origin pid captured at the
@@ -218,10 +214,7 @@ mod tests {
         assert_eq!(notice_closes(NoticeKind::SelectionChanged, open()), None);
         assert_eq!(activation_closes(ActivationKind::OwnFront, true), None);
         // Returning to the source after own focus (click back) closes.
-        assert_eq!(
-            activation_closes(ActivationKind::SourceFront, true),
-            Some(CompactHideReason::SourceClickedOrTyped)
-        );
+        assert_eq!(activation_closes(ActivationKind::SourceFront, true), Some(CompactHideReason::SourceClickedOrTyped));
         // Stale notice after the front moved on never closes.
         let stale = CompactSnapshot { front_pid: Some(300), ..open() };
         assert_eq!(notice_closes(NoticeKind::ValueChanged, stale), None);
@@ -238,20 +231,11 @@ mod tests {
 
     #[test]
     fn real_source_edits_clicks_and_other_apps_close() {
-        assert_eq!(
-            notice_closes(NoticeKind::ValueChanged, open()),
-            Some(CompactHideReason::SourceEdited)
-        );
+        assert_eq!(notice_closes(NoticeKind::ValueChanged, open()), Some(CompactHideReason::SourceEdited));
         let edited = CompactSnapshot { text_changed: true, ..open() };
-        assert_eq!(
-            notice_closes(NoticeKind::SelectionChanged, edited),
-            Some(CompactHideReason::SourceEdited)
-        );
+        assert_eq!(notice_closes(NoticeKind::SelectionChanged, edited), Some(CompactHideReason::SourceEdited));
         let other_field = CompactSnapshot { event_token: Some(9), ..open() };
-        assert_eq!(
-            notice_closes(NoticeKind::FocusChanged, other_field),
-            Some(CompactHideReason::SourceFieldChanged)
-        );
+        assert_eq!(notice_closes(NoticeKind::FocusChanged, other_field), Some(CompactHideReason::SourceFieldChanged));
         assert_eq!(activation_closes(ActivationKind::OtherFront, true), Some(CompactHideReason::OtherApp));
         assert_eq!(pointer_closes_source_click(true, true, false), Some(CompactHideReason::SourceClickedOrTyped));
         assert_eq!(pointer_closes_source_click(true, true, true), None, "own window clicks never close");

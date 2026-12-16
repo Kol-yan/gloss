@@ -417,8 +417,7 @@ mod macos {
         let flags = event.modifierFlags().0 as u64;
         let key_down = super::modifier_down(keycode, flags);
         let other_down = target.is_some_and(|target| super::other_modifier_down(target, flags));
-        let (transition, next_down) =
-            modifier_transition(target, keycode, key_down, other_down, super::target_down());
+        let (transition, next_down) = modifier_transition(target, keycode, key_down, other_down, super::target_down());
         super::set_target_down(next_down);
         if target == Some(keycode) {
             log::info!("[gloss] dictation key event: down {key_down}, flags {flags:#x}, {transition:?}");
@@ -549,7 +548,10 @@ mod tests {
     fn events_without_device_bits_fall_back_to_the_family_flag() {
         let family_only = (1 << 18) | 0x100;
         assert!(modifier_down(RIGHT_CONTROL_KEYCODE, family_only));
-        assert!(!other_modifier_down(RIGHT_CONTROL_KEYCODE, family_only), "the target's own family is not a second key");
+        assert!(
+            !other_modifier_down(RIGHT_CONTROL_KEYCODE, family_only),
+            "the target's own family is not a second key"
+        );
         assert!(other_modifier_down(RIGHT_CONTROL_KEYCODE, family_only | (1 << 17)), "Shift held is a chord");
     }
 
@@ -596,9 +598,7 @@ mod tests {
     fn target_stored_off_thread_reaches_the_main_thread_handler() {
         let _guard = TARGET_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         set_target(None);
-        std::thread::spawn(|| set_target(Some(RIGHT_CONTROL_KEYCODE)))
-            .join()
-            .expect("worker thread stores the target");
+        std::thread::spawn(|| set_target(Some(RIGHT_CONTROL_KEYCODE))).join().expect("worker thread stores the target");
         assert_eq!(target(), Some(RIGHT_CONTROL_KEYCODE));
         let (transition, _) = modifier_transition(target(), RIGHT_CONTROL_KEYCODE, true, false, false);
         assert_eq!(transition, Transition::Pressed);

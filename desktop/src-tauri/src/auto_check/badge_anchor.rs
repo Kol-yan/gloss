@@ -285,13 +285,8 @@ pub fn snap(anchors: &[Anchor], released: (f64, f64), radius: f64) -> Option<Anc
 /// the right end, vertically centred in a one-line field and just above
 /// the bottom edge in a multi-line one, kept on screen.
 pub fn inside_dot(scene: &Scene, badge: BadgeGeometry) -> Option<Rect> {
-    let frame = super::place::badge_window_frame(
-        scene.field,
-        badge.window,
-        (badge.dot, badge.dot),
-        scene.screen,
-        badge.gap,
-    )?;
+    let frame =
+        super::place::badge_window_frame(scene.field, badge.window, (badge.dot, badge.dot), scene.screen, badge.gap)?;
     Some(badge.dot_in_window(frame.x, frame.y))
 }
 
@@ -340,7 +335,8 @@ fn below_right_dot(scene: &Scene, dot: f64) -> Option<Rect> {
         return None;
     }
     let field = scene.field;
-    let placed = Rect { x: field.x + field.width - dot, y: field.y + field.height + FIELD_GAP, width: dot, height: dot };
+    let placed =
+        Rect { x: field.x + field.width - dot, y: field.y + field.height + FIELD_GAP, width: dot, height: dot };
     let kept = clamp_into(placed, area(scene));
     (kept.y >= field.y + field.height).then_some(kept)
 }
@@ -644,7 +640,10 @@ mod tests {
     #[test]
     fn places_are_keyed_by_bundle_id_and_by_site_when_known() {
         assert_eq!(place_key("com.apple.TextEdit", None).as_deref(), Some("com.apple.TextEdit"));
-        assert_eq!(place_key(" com.example.browser ", Some("Docs.Example.com")).as_deref(), Some("com.example.browser|docs.example.com"));
+        assert_eq!(
+            place_key(" com.example.browser ", Some("Docs.Example.com")).as_deref(),
+            Some("com.example.browser|docs.example.com")
+        );
         assert_eq!(place_key("com.example.browser", Some("  ")).as_deref(), Some("com.example.browser"));
         assert_ne!(place_key("com.apple.TextEdit", None), place_key("com.apple.Notes", None));
         assert_eq!(place_key("", None), None);
@@ -688,12 +687,7 @@ mod tests {
     }
 
     fn rect_of(value: &serde_json::Value) -> Option<Rect> {
-        Some(rect(
-            value["x"].as_f64()?,
-            value["y"].as_f64()?,
-            value["width"].as_f64()?,
-            value["height"].as_f64()?,
-        ))
+        Some(rect(value["x"].as_f64()?, value["y"].as_f64()?, value["width"].as_f64()?, value["height"].as_f64()?))
     }
 
     const RECORDED: [&str; 5] = ["chat-multiline", "chat-narrow-window", "textedit-short", "textedit-full", "one-line"];

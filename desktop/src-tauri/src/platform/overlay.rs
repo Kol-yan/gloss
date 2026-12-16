@@ -86,7 +86,13 @@ pub fn show_with_highlights(frame: Rect, highlights: &[Highlight], lines: &[Line
     show_with_context(frame, highlights, lines, HideContext::at(show.trigger), show)
 }
 
-pub(crate) fn show_with_context(frame: Rect, highlights: &[Highlight], lines: &[Line], context: HideContext, show: WindowShow) -> bool {
+pub(crate) fn show_with_context(
+    frame: Rect,
+    highlights: &[Highlight],
+    lines: &[Line],
+    context: HideContext,
+    show: WindowShow,
+) -> bool {
     if !super::macos::writing_access_allowed_now() {
         hide_with_reason(context.reason("privacy"));
         return false;
@@ -155,7 +161,15 @@ impl Overlay {
     /// Draws the layers and orders the window front. Returns true only when the
     /// window was ordered front; an empty layout, an unusable frame or a window
     /// without content view is not drawn and reports false.
-    fn draw(&mut self, mtm: MainThreadMarker, frame: Rect, highlights: &[Highlight], lines: &[Line], context: HideContext, show: WindowShow) -> bool {
+    fn draw(
+        &mut self,
+        mtm: MainThreadMarker,
+        frame: Rect,
+        highlights: &[Highlight],
+        lines: &[Line],
+        context: HideContext,
+        show: WindowShow,
+    ) -> bool {
         if (lines.is_empty() && highlights.is_empty()) || frame.width <= 0.0 || frame.height <= 0.0 {
             self.hide(context.reason("empty-layout"));
             return false;

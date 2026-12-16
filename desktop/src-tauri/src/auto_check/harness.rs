@@ -31,8 +31,7 @@ pub const TEST_TEXT: &str = "She go to work yesterday and buyed a apple. I want 
 Their is many reasons why we should of left earlier.";
 
 /// The text after Accept fixes the first sentence; the rest is unchanged.
-const AFTER_ACCEPT_TEXT: &str =
-    "She went to work yesterday and bought an apple. I want to explain you the situation. \
+const AFTER_ACCEPT_TEXT: &str = "She went to work yesterday and bought an apple. I want to explain you the situation. \
 Their is many reasons why we should of left earlier.";
 
 /// Far outside every display, so nothing flashes on screen.
@@ -72,12 +71,7 @@ fn reference_marks() -> Vec<(&'static str, usize, Tone)> {
 /// The marks left after Accept fixes the first sentence: "go" and "buyed a"
 /// are gone; offsets are resolved against AFTER_ACCEPT_TEXT at render time.
 fn after_accept_marks() -> Vec<(&'static str, usize, Tone)> {
-    vec![
-        ("you", 0, Tone::Error),
-        (".", 1, Tone::Error),
-        ("Their is", 0, Tone::Error),
-        ("of", 0, Tone::Error),
-    ]
+    vec![("you", 0, Tone::Error), (".", 1, Tone::Error), ("Their is", 0, Tone::Error), ("of", 0, Tone::Error)]
 }
 
 /// Renders the scenes into `dir` and returns the written files.
@@ -89,7 +83,16 @@ pub fn run(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let scenes = [
         // The marks of the reference picture: "go", "buyed a", "you", the
         // period after "situation", "Their is", "of".
-        Scene { name: "overlay-harness-one-line", width: 900.0, height: 120.0, marks: reference_marks(), hover: None, accept: false, undo: false, bold: None },
+        Scene {
+            name: "overlay-harness-one-line",
+            width: 900.0,
+            height: 120.0,
+            marks: reference_marks(),
+            hover: None,
+            accept: false,
+            undo: false,
+            bold: None,
+        },
         // A narrow window: a style mark that wraps gets one line per row.
         Scene {
             name: "overlay-harness-wrapped",
@@ -104,18 +107,108 @@ pub fn run(dir: &Path) -> Result<Vec<PathBuf>, String> {
         // Document windows for the card, compact window and badge pictures:
         // a wide one and a phone-width one, with and without the pointer
         // over "go" (first sentence highlighted).
-        Scene { name: "document-wide", width: 900.0, height: 420.0, marks: reference_marks(), hover: None, accept: false, undo: false, bold: None },
-        Scene { name: "document-wide-hover-go", width: 900.0, height: 420.0, marks: reference_marks(), hover: Some(0), accept: false, undo: false, bold: None },
-        Scene { name: "document-narrow", width: 390.0, height: 560.0, marks: reference_marks(), hover: None, accept: false, undo: false, bold: None },
-        Scene { name: "document-narrow-hover-go", width: 390.0, height: 560.0, marks: reference_marks(), hover: Some(0), accept: false, undo: false, bold: None },
+        Scene {
+            name: "document-wide",
+            width: 900.0,
+            height: 420.0,
+            marks: reference_marks(),
+            hover: None,
+            accept: false,
+            undo: false,
+            bold: None,
+        },
+        Scene {
+            name: "document-wide-hover-go",
+            width: 900.0,
+            height: 420.0,
+            marks: reference_marks(),
+            hover: Some(0),
+            accept: false,
+            undo: false,
+            bold: None,
+        },
+        Scene {
+            name: "document-narrow",
+            width: 390.0,
+            height: 560.0,
+            marks: reference_marks(),
+            hover: None,
+            accept: false,
+            undo: false,
+            bold: None,
+        },
+        Scene {
+            name: "document-narrow-hover-go",
+            width: 390.0,
+            height: 560.0,
+            marks: reference_marks(),
+            hover: Some(0),
+            accept: false,
+            undo: false,
+            bold: None,
+        },
         // Accept write-back proofs: before, after, and after undo, each wide
         // and phone-narrow. "many" stays bold in all three states.
-        Scene { name: "A-before-accept-wide", width: 900.0, height: 420.0, marks: reference_marks(), hover: None, accept: false, undo: false, bold: Some(("many", 0)) },
-        Scene { name: "A-after-accept-wide", width: 900.0, height: 420.0, marks: after_accept_marks(), hover: None, accept: true, undo: false, bold: Some(("many", 0)) },
-        Scene { name: "A-after-undo-wide", width: 900.0, height: 420.0, marks: reference_marks(), hover: None, accept: true, undo: true, bold: Some(("many", 0)) },
-        Scene { name: "A-before-accept-narrow", width: 390.0, height: 560.0, marks: reference_marks(), hover: None, accept: false, undo: false, bold: Some(("many", 0)) },
-        Scene { name: "A-after-accept-narrow", width: 390.0, height: 560.0, marks: after_accept_marks(), hover: None, accept: true, undo: false, bold: Some(("many", 0)) },
-        Scene { name: "A-after-undo-narrow", width: 390.0, height: 560.0, marks: reference_marks(), hover: None, accept: true, undo: true, bold: Some(("many", 0)) },
+        Scene {
+            name: "A-before-accept-wide",
+            width: 900.0,
+            height: 420.0,
+            marks: reference_marks(),
+            hover: None,
+            accept: false,
+            undo: false,
+            bold: Some(("many", 0)),
+        },
+        Scene {
+            name: "A-after-accept-wide",
+            width: 900.0,
+            height: 420.0,
+            marks: after_accept_marks(),
+            hover: None,
+            accept: true,
+            undo: false,
+            bold: Some(("many", 0)),
+        },
+        Scene {
+            name: "A-after-undo-wide",
+            width: 900.0,
+            height: 420.0,
+            marks: reference_marks(),
+            hover: None,
+            accept: true,
+            undo: true,
+            bold: Some(("many", 0)),
+        },
+        Scene {
+            name: "A-before-accept-narrow",
+            width: 390.0,
+            height: 560.0,
+            marks: reference_marks(),
+            hover: None,
+            accept: false,
+            undo: false,
+            bold: Some(("many", 0)),
+        },
+        Scene {
+            name: "A-after-accept-narrow",
+            width: 390.0,
+            height: 560.0,
+            marks: after_accept_marks(),
+            hover: None,
+            accept: true,
+            undo: false,
+            bold: Some(("many", 0)),
+        },
+        Scene {
+            name: "A-after-undo-narrow",
+            width: 390.0,
+            height: 560.0,
+            marks: reference_marks(),
+            hover: None,
+            accept: true,
+            undo: true,
+            bold: Some(("many", 0)),
+        },
     ];
     let mut written = Vec::new();
     for scene in &scenes {
@@ -215,8 +308,7 @@ fn render(mtm: MainThreadMarker, scene: &Scene, dir: &Path) -> Result<PathBuf, S
     // Bold one word (NSText range font; same NSFont attribute the storage
     // would carry, without needing the NSTextStorage binding feature).
     if let Some((word, nth)) = scene.bold {
-        let start =
-            nth_utf16(TEST_TEXT, word, nth).ok_or_else(|| format!("{word:?} is not in the text"))?;
+        let start = nth_utf16(TEST_TEXT, word, nth).ok_or_else(|| format!("{word:?} is not in the text"))?;
         let bold = NSFont::fontWithName_size(&NSString::from_str("Helvetica-Bold"), 12.0)
             .ok_or("Helvetica-Bold 12 is not available")?;
         text_view.setFont_range(&bold, NSRange::new(start, word.encode_utf16().count()));

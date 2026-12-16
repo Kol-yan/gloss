@@ -176,11 +176,7 @@ mod tests {
     fn keep_path_syncs_true_after_the_mask() {
         assert_eq!(
             record_order(true, true),
-            vec![
-                ("style-mask", None),
-                ("sync-prevents", Some(true)),
-                ("keep-visible", None),
-            ]
+            vec![("style-mask", None), ("sync-prevents", Some(true)), ("keep-visible", None),]
         );
     }
 
@@ -190,11 +186,7 @@ mod tests {
         // leave a stale true behind, so the focused path writes false.
         assert_eq!(
             record_order(true, false),
-            vec![
-                ("style-mask", None),
-                ("sync-prevents", Some(false)),
-                ("keep-visible", None),
-            ]
+            vec![("style-mask", None), ("sync-prevents", Some(false)), ("keep-visible", None),]
         );
     }
 
@@ -214,14 +206,8 @@ mod tests {
 
     #[test]
     fn sync_step_is_skipped_without_capability() {
-        assert_eq!(
-            record_order(false, true),
-            vec![("style-mask", None), ("keep-visible", None)]
-        );
-        assert_eq!(
-            record_order(false, false),
-            vec![("style-mask", None), ("keep-visible", None)]
-        );
+        assert_eq!(record_order(false, true), vec![("style-mask", None), ("keep-visible", None)]);
+        assert_eq!(record_order(false, false), vec![("style-mask", None), ("keep-visible", None)]);
     }
 
     #[test]

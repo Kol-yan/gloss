@@ -227,7 +227,8 @@ pub fn on_press_with_chord(app: &AppHandle, modifier_chord: bool) {
             Phase::Pending { generation, suppressed: false, .. } => Some(generation),
             _ => None,
         };
-        let stale = generation.and_then(|generation| session.early_audio.replace(EarlyAudio::open(generation, pressed, limit)));
+        let stale =
+            generation.and_then(|generation| session.early_audio.replace(EarlyAudio::open(generation, pressed, limit)));
         (effect, generation, stale)
     };
     if let Some(stale) = stale {
@@ -372,7 +373,8 @@ fn start(app: &AppHandle, generation: u64) {
         }
         // Times in the log count from the key press when the early
         // microphone knows it.
-        let pressed = session.early_audio.as_ref().filter(|early| early.generation == generation).map(|early| early.pressed);
+        let pressed =
+            session.early_audio.as_ref().filter(|early| early.generation == generation).map(|early| early.pressed);
         let trace = Arc::new(DictationTrace::new(generation, pressed.unwrap_or_else(Instant::now)));
         session.trace = Some((generation, trace.clone()));
         let stale = if session.early_audio.as_ref().is_some_and(|early| early.generation == generation) {
@@ -415,7 +417,8 @@ fn start_worker(app: &AppHandle, generation: u64, cancellation: Arc<AtomicBool>,
     let decision = selection::capture_delivery_decision(state.platform.as_ref());
     if let Err(reason) = &decision {
         // Kind of reason and app name only, never field text.
-        let app_name = source_app.and_then(|source| state.platform.app_name(source)).unwrap_or_else(|| "unknown".into());
+        let app_name =
+            source_app.and_then(|source| state.platform.app_name(source)).unwrap_or_else(|| "unknown".into());
         log::info!("[gloss] dictation copy only: {} (app: {app_name})", reason.describe());
     }
     let mut target = decision.ok();
@@ -752,7 +755,8 @@ fn stop_generation(app: &AppHandle, generation: u64) {
 fn cancel_generation(app: &AppHandle, generation: u64) {
     crate::island::invalidate(app, generation);
     let state = app.state::<AppState>();
-    let trace = lock(&state.dictation).trace.as_ref().filter(|(current, _)| *current == generation).map(|(_, t)| t.clone());
+    let trace =
+        lock(&state.dictation).trace.as_ref().filter(|(current, _)| *current == generation).map(|(_, t)| t.clone());
     if let Some(trace) = trace {
         trace.cancelled();
     }
@@ -1056,7 +1060,8 @@ mod tests {
     }
 
     #[test]
-    fn island_dismiss_cancels_only_the_matching_active_take() {        let now = Instant::now();
+    fn island_dismiss_cancels_only_the_matching_active_take() {
+        let now = Instant::now();
         let mut machine = DictationMachine::default();
         machine.key_down(now, false);
         let first = machine.status(now).generation;

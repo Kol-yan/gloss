@@ -163,7 +163,11 @@ Their is many reasons why we should of left earlier.";
     fn accepting_the_first_sentence_moves_the_others_and_drops_the_count() {
         let suggestions = reference(TEXT);
         assert_eq!(count(TEXT, &suggestions), 3);
-        let after = TEXT.replacen("She go to work yesterday and buyed a apple.", "She went to work yesterday and bought an apple.", 1);
+        let after = TEXT.replacen(
+            "She go to work yesterday and buyed a apple.",
+            "She went to work yesterday and bought an apple.",
+            1,
+        );
         let left = shift_after_write(TEXT, &after, &suggestions, &[0, 1]);
         assert_eq!(left.len(), 3);
         for suggestion in &left {

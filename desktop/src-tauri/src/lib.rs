@@ -1,9 +1,8 @@
 //! gloss desktop: a tray app that checks the text selected in any app and
 //! dictates into any text field, using a gloss server for both.
 
-mod api;
-mod daily_words;
 mod accessibility;
+mod api;
 mod audio;
 mod auto_check;
 #[cfg(target_os = "macos")]
@@ -13,6 +12,7 @@ mod browser_peer;
 mod check;
 mod commands;
 mod credentials;
+mod daily_words;
 mod dictation;
 mod dictation_state;
 mod engine;
@@ -257,7 +257,6 @@ impl accessibility::PermissionBackend for AppAccessibilityBackend {
     fn request_accessibility_prompt(&self) {
         self.app.state::<AppState>().platform.request_accessibility();
     }
-
 }
 
 #[cfg(target_os = "macos")]
@@ -272,16 +271,18 @@ fn start_accessibility_monitor(app: &AppHandle, first_launch: bool) {
 
     let handle = app.clone();
     let monitor_for_thread = monitor.clone();
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_secs(2));
-        if handle.try_state::<AppState>().is_none() {
-            return;
-        }
-        let monitor = monitor_for_thread.clone();
-        if let Err(error) = handle.run_on_main_thread(move || {
-            lock(&monitor).refresh();
-        }) {
-            log::debug!("[gloss] Accessibility refresh could not be scheduled: {error}");
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_secs(2));
+            if handle.try_state::<AppState>().is_none() {
+                return;
+            }
+            let monitor = monitor_for_thread.clone();
+            if let Err(error) = handle.run_on_main_thread(move || {
+                lock(&monitor).refresh();
+            }) {
+                log::debug!("[gloss] Accessibility refresh could not be scheduled: {error}");
+            }
         }
     });
 }
@@ -303,8 +304,13 @@ fn connect_local_session(app: &AppHandle) {
         if let (Some(session), Some(secret)) = (session, secret) {
             if crate::api::is_embedded_local_server(&session.server)
                 && crate::provider_keys::sync_from_keychain(
-                    &state.client, &session, &secret, &crate::provider_keys::SystemProviderKeyStore,
-                ).await.is_err()
+                    &state.client,
+                    &session,
+                    &secret,
+                    &crate::provider_keys::SystemProviderKeyStore,
+                )
+                .await
+                .is_err()
             {
                 log::warn!("[gloss] provider keys could not be restored from the Mac Keychain");
             }

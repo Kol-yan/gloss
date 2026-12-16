@@ -492,9 +492,7 @@ impl ApiError {
             ApiError::Server { code, .. } if code == "provider_key_rejected" => {
                 "Check the provider key in gloss Settings, Providers.".into()
             }
-            ApiError::TextsForgotten { .. } => {
-                "Writing checks were cleared. Choose text to check again.".into()
-            }
+            ApiError::TextsForgotten { .. } => "Writing checks were cleared. Choose text to check again.".into(),
             ApiError::Server { message, .. } => message.clone(),
             ApiError::Network => format!("Can't reach gloss at {origin}. Check that the server is running."),
             ApiError::BadResponse => {
@@ -703,7 +701,9 @@ impl Client {
         if !response.status().is_success() {
             return Err(error_from_response(response).await);
         }
-        let file_name = response.headers().get(CONTENT_DISPOSITION)
+        let file_name = response
+            .headers()
+            .get(CONTENT_DISPOSITION)
             .and_then(|value| value.to_str().ok())
             .and_then(learning_journal_file_name)
             .ok_or(ApiError::BadResponse)?;
@@ -825,12 +825,21 @@ impl Client {
         session: &Session,
         launch_secret: &str,
     ) -> ApiResult<Vec<ProviderKeyCredential>> {
-        let bytes = self.embedded_provider_key_request(
-            session, launch_secret, Method::GET, "api/desktop/provider-keys/migration", None,
-        ).await?;
+        let bytes = self
+            .embedded_provider_key_request(
+                session,
+                launch_secret,
+                Method::GET,
+                "api/desktop/provider-keys/migration",
+                None,
+            )
+            .await?;
         #[derive(Deserialize)]
-        struct LegacyResponse { credentials: Vec<ProviderKeyCredential> }
-        serde_json::from_slice::<LegacyResponse>(&bytes).map(|response| response.credentials)
+        struct LegacyResponse {
+            credentials: Vec<ProviderKeyCredential>,
+        }
+        serde_json::from_slice::<LegacyResponse>(&bytes)
+            .map(|response| response.credentials)
             .map_err(|_| ApiError::BadResponse)
     }
 
@@ -840,11 +849,17 @@ impl Client {
         launch_secret: &str,
         providers: &[String],
     ) -> ApiResult<()> {
-        let body = serde_json::to_vec(&serde_json::json!({ "providers": providers }))
-            .map_err(|_| ApiError::BadResponse)?;
+        let body =
+            serde_json::to_vec(&serde_json::json!({ "providers": providers })).map_err(|_| ApiError::BadResponse)?;
         self.embedded_provider_key_request(
-            session, launch_secret, Method::PUT, "api/desktop/provider-keys/migration", Some(body),
-        ).await.map(|_| ())
+            session,
+            launch_secret,
+            Method::PUT,
+            "api/desktop/provider-keys/migration",
+            Some(body),
+        )
+        .await
+        .map(|_| ())
     }
 
     pub async fn replace_embedded_provider_keys(
@@ -855,9 +870,9 @@ impl Client {
     ) -> ApiResult<()> {
         let body = serde_json::to_vec(&serde_json::json!({ "credentials": credentials }))
             .map_err(|_| ApiError::BadResponse)?;
-        self.embedded_provider_key_request(
-            session, launch_secret, Method::PUT, "api/desktop/provider-keys", Some(body),
-        ).await.map(|_| ())
+        self.embedded_provider_key_request(session, launch_secret, Method::PUT, "api/desktop/provider-keys", Some(body))
+            .await
+            .map(|_| ())
     }
 
     async fn embedded_provider_key_request(
@@ -871,7 +886,9 @@ impl Client {
         if !is_embedded_local_server(&session.server) || !(16..=512).contains(&launch_secret.len()) {
             return Err(ApiError::BadResponse);
         }
-        let mut request = self.http.request(method, session.url(path)?)
+        let mut request = self
+            .http
+            .request(method, session.url(path)?)
             .header(COOKIE, session.cookie()?)
             .header("X-Gloss-Local-Secret", launch_secret)
             .header("Cache-Control", "no-store")
@@ -884,7 +901,9 @@ impl Client {
             return Err(error_from_response(response).await);
         }
         let bytes = response.bytes().await.map_err(|_| ApiError::Network)?;
-        if bytes.len() > 256 * 1024 { return Err(ApiError::BadResponse); }
+        if bytes.len() > 256 * 1024 {
+            return Err(ApiError::BadResponse);
+        }
         Ok(bytes.to_vec())
     }
 
@@ -969,13 +988,10 @@ impl Client {
             meta.unfinished
         );
         log::info!("[gloss] cache hits={} sent={}", meta.cache_hits, meta.sentences);
-        let response = request
-            .send()
-            .await
-            .map_err(|_| {
-                log::info!("[gloss] proofread: HTTP status=unavailable elapsed_ms={}", started.elapsed().as_millis());
-                ApiError::Network
-            })?;
+        let response = request.send().await.map_err(|_| {
+            log::info!("[gloss] proofread: HTTP status=unavailable elapsed_ms={}", started.elapsed().as_millis());
+            ApiError::Network
+        })?;
         let status = response.status().as_u16();
         let result = parse(response).await;
         log::info!("[gloss] proofread: HTTP status={status} elapsed_ms={}", started.elapsed().as_millis());
@@ -1353,9 +1369,11 @@ fn learning_journal_file_name(header: &str) -> Option<String> {
     let file_name = file_name.strip_prefix('"').and_then(|value| value.strip_suffix('"')).unwrap_or(file_name);
     let date = file_name.strip_prefix("gloss-learning-")?.strip_suffix(".json")?;
     let bytes = date.as_bytes();
-    (bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' &&
-        bytes.iter().enumerate().all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit()))
-        .then(|| file_name.to_owned())
+    (bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes.iter().enumerate().all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit()))
+    .then(|| file_name.to_owned())
 }
 
 async fn read_bounded_body(mut response: reqwest::Response, maximum: usize) -> ApiResult<Vec<u8>> {
@@ -1479,7 +1497,10 @@ mod tests {
         let long = ApiError::Server { code: "a".repeat(41), message: String::new() };
         assert_eq!(long.log_code(), "server_error");
         assert_eq!(ApiError::Network.log_code(), "network");
-        assert_eq!(ApiError::ProviderPaused { retry_at_ms: 5, fallback_configured: None }.log_code(), "provider_paused");
+        assert_eq!(
+            ApiError::ProviderPaused { retry_at_ms: 5, fallback_configured: None }.log_code(),
+            "provider_paused"
+        );
         assert_eq!(ApiError::TextsForgotten { epoch: 2 }.log_code(), "texts_forgotten");
     }
 
@@ -1551,7 +1572,10 @@ mod tests {
             let request = read_stub_request(&mut stream);
             assert_eq!(request.line, "GET /api/words/today HTTP/1.1");
             assert_eq!(request.headers.get("cookie"), Some(&format!("{SESSION_COOKIE}={TOKEN}")));
-            write_stub_response(&mut stream, "200 OK", r#"{
+            write_stub_response(
+                &mut stream,
+                "200 OK",
+                r#"{
                 "day":"2026-11-29",
                 "words":[
                     {"id":"first","text":"delay","usedToday":false},
@@ -1559,13 +1583,16 @@ mod tests {
                     {"id":"third","text":"hotel","usedToday":false}
                 ],
                 "ownWords":[{"id":"first","text":"delay"}]
-            }"#);
+            }"#,
+            );
         });
         let result = tauri::async_runtime::block_on(Client::new().words_today(&test_session(server))).unwrap();
         worker.join().unwrap();
         assert_eq!(result.day, "2026-11-29");
-        assert_eq!(result.words.iter().map(|word| (word.text.as_str(), word.used_today)).collect::<Vec<_>>(),
-            vec![("delay", false), ("receive", true), ("hotel", false)]);
+        assert_eq!(
+            result.words.iter().map(|word| (word.text.as_str(), word.used_today)).collect::<Vec<_>>(),
+            vec![("delay", false), ("receive", true), ("hotel", false)]
+        );
         assert_eq!(result.own_words.len(), 1);
     }
 
@@ -1580,14 +1607,18 @@ mod tests {
             let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
             assert_eq!(body["events"][0]["wordId"], "delay-id");
             assert_eq!(body["events"][0]["kind"], "assisted_use");
-            write_stub_response(&mut stream, "200 OK", r#"{
+            write_stub_response(
+                &mut stream,
+                "200 OK",
+                r#"{
                 "recorded":[
                     {"wordId":"delay-id","kind":"assisted_use","day":"2026-11-29",
                      "occurredAt":"2026-11-29T08:00:00.000Z","programKind":"documents"},
                     {"wordId":"receive-id","kind":"independent_writing","day":"2026-11-29",
                      "occurredAt":"2026-11-29T08:01:00.000Z","programKind":"mail"}
                 ]
-            }"#);
+            }"#,
+            );
         });
         let event = WritingEvent {
             word_id: "delay-id".into(),
@@ -1609,8 +1640,10 @@ mod tests {
 
     #[test]
     fn accepts_only_engine_learning_journal_export_names() {
-        assert_eq!(learning_journal_file_name("attachment; filename=\"gloss-learning-2026-11-23.json\""),
-            Some("gloss-learning-2026-11-23.json".into()));
+        assert_eq!(
+            learning_journal_file_name("attachment; filename=\"gloss-learning-2026-11-23.json\""),
+            Some("gloss-learning-2026-11-23.json".into())
+        );
         assert_eq!(learning_journal_file_name("attachment; filename=../journal.json"), None);
         assert_eq!(learning_journal_file_name("attachment; filename=gloss-learning-today.json"), None);
         assert_eq!(learning_journal_file_name("attachment; filename*=UTF-8''gloss-learning-2026-11-23.json"), None);
@@ -1712,7 +1745,8 @@ mod tests {
             "type": "Error",
             "code": "provider_key_rejected",
             "message": "Check the provider key in gloss Settings, Providers."
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(matches!(
             event,
             SpeechStreamEvent::Error {
@@ -1739,7 +1773,8 @@ mod tests {
 
     #[test]
     fn maps_only_safe_rate_limit_deadlines_to_provider_pause() {
-        let body = br#"{"error":{"code":"rate_limited","message":"Do not show provider text","retryAt":1796500000000}}"#;
+        let body =
+            br#"{"error":{"code":"rate_limited","message":"Do not show provider text","retryAt":1796500000000}}"#;
         let error = error_from_body(StatusCode::TOO_MANY_REQUESTS, Some(body));
         assert!(matches!(error, ApiError::ProviderPaused { retry_at_ms: 1796500000000, fallback_configured: None }));
         assert_eq!(
@@ -1757,7 +1792,8 @@ mod tests {
             ));
         }
 
-        let other_code = br#"{"error":{"code":"provider_key_rejected","message":"Safe server message","retryAt":1796500000000}}"#;
+        let other_code =
+            br#"{"error":{"code":"provider_key_rejected","message":"Safe server message","retryAt":1796500000000}}"#;
         assert!(matches!(
             error_from_body(StatusCode::TOO_MANY_REQUESTS, Some(other_code)),
             ApiError::Server { code, .. } if code == "provider_key_rejected"
@@ -1791,7 +1827,10 @@ mod tests {
             Err(error) => error,
             Ok(_) => panic!("a remembered pause must stop before opening a connection"),
         };
-        assert!(matches!(error, ApiError::ProviderPaused { retry_at_ms: 1_796_500_000_000, fallback_configured: None }));
+        assert!(matches!(
+            error,
+            ApiError::ProviderPaused { retry_at_ms: 1_796_500_000_000, fallback_configured: None }
+        ));
         assert_eq!(
             error.learner_message("http://127.0.0.1"),
             "AI checks are paused for now. Spelling and grammar checks still work."
@@ -1799,7 +1838,15 @@ mod tests {
     }
 
     fn test_meta() -> ProofreadMeta {
-        ProofreadMeta { reason: "manual", sentences: 1, chars: 12, unfinished: 0, cache_hits: 0, known_epoch: 0, fresh: true }
+        ProofreadMeta {
+            reason: "manual",
+            sentences: 1,
+            chars: 12,
+            unfinished: 0,
+            cache_hits: 0,
+            known_epoch: 0,
+            fresh: true,
+        }
     }
 
     #[test]
@@ -1860,10 +1907,8 @@ mod tests {
                     continue;
                 }
                 if status == "200 OK" {
-                    let sent: serde_json::Value = serde_json::from_slice(
-                        &request[header_end..header_end + content_length],
-                    )
-                    .unwrap();
+                    let sent: serde_json::Value =
+                        serde_json::from_slice(&request[header_end..header_end + content_length]).unwrap();
                     assert_eq!(sent["text"], "private-request-text");
                     assert_eq!(sent["sentences"], serde_json::json!(["private-request-text"]));
                 }
@@ -1882,9 +1927,25 @@ mod tests {
         let session = Session { server, token: TOKEN.into(), cookie_name: SESSION_COOKIE.into(), owned: true };
         tauri::async_runtime::block_on(async {
             let client = Client::new();
-            assert!(client.proofread_sentences(&session, "private-request-text", &["private-request-text".into()], test_meta()).await.is_ok());
-            assert!(matches!(client.proofread(&session, "private-request-text", test_meta()).await, Err(ApiError::Server { .. })));
-            assert!(matches!(client.proofread(&session, "private-request-text", test_meta()).await, Err(ApiError::Network)));
+            assert!(
+                client
+                    .proofread_sentences(
+                        &session,
+                        "private-request-text",
+                        &["private-request-text".into()],
+                        test_meta()
+                    )
+                    .await
+                    .is_ok()
+            );
+            assert!(matches!(
+                client.proofread(&session, "private-request-text", test_meta()).await,
+                Err(ApiError::Server { .. })
+            ));
+            assert!(matches!(
+                client.proofread(&session, "private-request-text", test_meta()).await,
+                Err(ApiError::Network)
+            ));
         });
         worker.join().unwrap();
         let entries = LOG.0.lock().unwrap();
@@ -2420,7 +2481,9 @@ mod tests {
         let hosted = test_session(Url::parse("https://gloss.example").unwrap());
         assert!(matches!(
             tauri::async_runtime::block_on(client.replace_embedded_provider_keys(
-                &hosted, "test-only-launch-secret", &[],
+                &hosted,
+                "test-only-launch-secret",
+                &[],
             )),
             Err(ApiError::BadResponse),
         ));

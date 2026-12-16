@@ -114,8 +114,7 @@ impl SourceWindow {
             }
             let application = AXUIElement::new_application(pid);
             let _ = application.set_messaging_timeout(0.4);
-            let focused: CFRetained<AXUIElement> =
-                copy_attribute(&application, "AXFocusedWindow")?.downcast().ok()?;
+            let focused: CFRetained<AXUIElement> = copy_attribute(&application, "AXFocusedWindow")?.downcast().ok()?;
             if read_minimized(&focused) != Some(false) {
                 return None;
             }
@@ -150,8 +149,7 @@ impl SourceWindow {
                 // answer means no comparison: ordinary focus moves are the
                 // reader's tokens and notices to handle, and capture already
                 // required the source before opening.
-                let same_handle =
-                    focused.as_ref().is_none_or(|window| same_ax_element(window, &self.element));
+                let same_handle = focused.as_ref().is_none_or(|window| same_ax_element(window, &self.element));
                 let retained = WindowState {
                     app_alive: true,
                     same_handle,
@@ -248,14 +246,18 @@ mod snapshot_tests {
         // The source closed and another window opened exactly where it was:
         // the frame matches but the handle does not.
         let captured = (100.0, 200.0, 800.0, 600.0);
-        let replaced = WindowState { app_alive: true, same_handle: false, minimized: Some(false), frame: Some(captured) };
+        let replaced =
+            WindowState { app_alive: true, same_handle: false, minimized: Some(false), frame: Some(captured) };
         assert!(!window_unchanged(captured, &replaced));
     }
 
     #[test]
     fn hidden_app_minimized_unknown_or_missing_state_counts_as_changed() {
         let captured = (100.0, 200.0, 800.0, 600.0);
-        assert!(!window_unchanged(captured, &WindowState { app_alive: false, same_handle: true, minimized: Some(false), frame: Some(captured) }));
+        assert!(!window_unchanged(
+            captured,
+            &WindowState { app_alive: false, same_handle: true, minimized: Some(false), frame: Some(captured) }
+        ));
         assert!(!window_unchanged(
             captured,
             &WindowState { app_alive: true, same_handle: true, minimized: Some(true), frame: Some(captured) }

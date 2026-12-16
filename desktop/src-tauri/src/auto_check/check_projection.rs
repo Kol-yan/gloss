@@ -8,8 +8,8 @@ use std::time::Instant;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::api::Suggestion;
 use super::write_back::changed_span;
+use crate::api::Suggestion;
 
 /// Fences transport at the native permission/configuration boundary. A
 /// service pause survives that boundary, independently of editor text.
@@ -106,8 +106,8 @@ impl CheckProjection {
         }
         // A grouped rewrite depends on the whole original sentence. The
         // member ranges alone do not establish that the rewrite is current.
-        let retained: std::collections::HashSet<_> = self.resolve(after, suggestions)
-            .into_iter().flat_map(|row| row.members).collect();
+        let retained: std::collections::HashSet<_> =
+            self.resolve(after, suggestions).into_iter().flat_map(|row| row.members).collect();
         let mut index = 0;
         suggestions.retain(|_| {
             let keep = retained.contains(&index);
@@ -121,30 +121,35 @@ impl CheckProjection {
     /// while its entire sentence matches the one prepared by the webview.
     pub fn resolve<'a>(&'a self, text: &str, suggestions: &[Suggestion]) -> Vec<ResolvedRow<'a>> {
         let units: Vec<u16> = text.encode_utf16().collect();
-        self.rows.iter().filter_map(|row| {
-            let view = row.suggestion.as_object()?;
-            let original = view.get("original")?.as_str()?;
-            let members = row.member_ids.iter().map(|id| {
-                suggestions.iter().position(|suggestion| suggestion.id == *id)
-            }).collect::<Option<Vec<_>>>()?;
-            let anchor = suggestions.get(*members.first()?)?;
-            let (start, end) = if row.group {
-                let original_start = *self.original_starts.get(&anchor.id)?;
-                let start = anchor.start.checked_sub(original_start.checked_sub(row.sentence_start)?)?;
-                (start, start.checked_add(original.encode_utf16().count())?)
-            } else {
-                (anchor.start, anchor.end)
-            };
-            if !units.get(start..end)?.iter().copied().eq(original.encode_utf16())
-                || members.iter().any(|index| {
-                    let suggestion = &suggestions[*index];
-                    suggestion.start < start || suggestion.end > end
-                })
-            {
-                return None;
-            }
-            Some(ResolvedRow { row, members, start, end })
-        }).collect()
+        self.rows
+            .iter()
+            .filter_map(|row| {
+                let view = row.suggestion.as_object()?;
+                let original = view.get("original")?.as_str()?;
+                let members = row
+                    .member_ids
+                    .iter()
+                    .map(|id| suggestions.iter().position(|suggestion| suggestion.id == *id))
+                    .collect::<Option<Vec<_>>>()?;
+                let anchor = suggestions.get(*members.first()?)?;
+                let (start, end) = if row.group {
+                    let original_start = *self.original_starts.get(&anchor.id)?;
+                    let start = anchor.start.checked_sub(original_start.checked_sub(row.sentence_start)?)?;
+                    (start, start.checked_add(original.encode_utf16().count())?)
+                } else {
+                    (anchor.start, anchor.end)
+                };
+                if !units.get(start..end)?.iter().copied().eq(original.encode_utf16())
+                    || members.iter().any(|index| {
+                        let suggestion = &suggestions[*index];
+                        suggestion.start < start || suggestion.end > end
+                    })
+                {
+                    return None;
+                }
+                Some(ResolvedRow { row, members, start, end })
+            })
+            .collect()
     }
 }
 
@@ -159,12 +164,24 @@ mod tests {
         let finding = |id: &str, original: &str, replacement: &str| {
             let start = text.find(original).unwrap();
             Suggestion {
-                id: id.into(), source: "ai".into(), category: SuggestionCategory::Error,
-                start, end: start + original.len(), original: original.into(), replacement: replacement.into(),
-                reason: String::new(), meaning_change: false, meaning: None, ipa: None,
+                id: id.into(),
+                source: "ai".into(),
+                category: SuggestionCategory::Error,
+                start,
+                end: start + original.len(),
+                original: original.into(),
+                replacement: replacement.into(),
+                reason: String::new(),
+                meaning_change: false,
+                meaning: None,
+                ipa: None,
             }
         };
-        let mut suggestions = vec![finding("tense", "go", "went"), finding("rewrite", "you the situation", "the situation to you"), finding("space", "  ", "")];
+        let mut suggestions = vec![
+            finding("tense", "go", "went"),
+            finding("rewrite", "you the situation", "the situation to you"),
+            finding("space", "  ", ""),
+        ];
         suggestions[2].source = "local".into();
         let rows = serde_json::from_value(serde_json::json!([
             { "id": "tense", "tab": "checks", "group": false, "memberIds": ["tense"], "sentenceStart": 0,
