@@ -28,6 +28,9 @@ export interface AiProviderView {
   name: string;
   group: AiGroup;
   recommended: boolean;
+  // What the provider's catalog models can do, e.g. "Text", "Dictation" or
+  // "Text · Dictation"; empty when the catalog lists no model for it.
+  serves: string;
   // A few words shown next to the name; empty when there is nothing to say.
   phrase: string;
   tooltip: string;

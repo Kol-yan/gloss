@@ -51,18 +51,18 @@ function buildFixtures(fix) {
   const mk = (provider, providerName, model, name, o) => Object.assign(
     { provider, providerName, model, name, recommended: false, phrase: "", tooltip: "", preview: false, mode: null }, o || {});
   const providers = fix.noKeys ? [
-    { id: "groq", name: "Groq", group: "Text", recommended: true, phrase: "Fast", tooltip: "t", keyAdded: false, more: false },
-    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, phrase: "Many", tooltip: "t", keyAdded: false, more: false },
+    { id: "groq", name: "Groq", group: "Text", recommended: true, serves: "Text", phrase: "Fast", tooltip: "t", keyAdded: false, more: false },
+    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, serves: "Text \u00b7 Dictation", phrase: "Many", tooltip: "t", keyAdded: false, more: false },
   ] : fix.needsProvider ? [
-    { id: "groq", name: "Groq", group: "Text", recommended: true, phrase: "Fast and cheap", tooltip: "t", keyAdded: true, more: false },
-    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, phrase: "Many models, one key", tooltip: "t", keyAdded: false, more: false },
+    { id: "groq", name: "Groq", group: "Text", recommended: true, serves: "Text", phrase: "Fast and cheap", tooltip: "t", keyAdded: true, more: false },
+    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, serves: "Text \u00b7 Dictation", phrase: "Many models, one key", tooltip: "t", keyAdded: false, more: false },
   ] : [
-    { id: "groq", name: "Groq", group: "Text", recommended: true, phrase: "Fast and cheap", tooltip: "Example", keyAdded: true, more: false },
-    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, phrase: "Many models, one key", tooltip: "Example", keyAdded: true, more: false },
-    { id: "vercel", name: "Vercel AI Gateway", group: "Text", recommended: false, phrase: "Fast", tooltip: "Example", keyAdded: true, more: false },
-    { id: "soniox", name: "Soniox", group: "Dictation", recommended: true, phrase: "Live", tooltip: "Example", keyAdded: true, more: false },
-    { id: "elevenlabs", name: "ElevenLabs", group: "Dictation", recommended: false, phrase: "Live", tooltip: "Example", keyAdded: false, more: false },
-    { id: "meta", name: "Meta", group: "Text", recommended: false, phrase: "Muse models", tooltip: "Example", keyAdded: false, more: true },
+    { id: "groq", name: "Groq", group: "Text", recommended: true, serves: "Text", phrase: "Fast and cheap", tooltip: "Example", keyAdded: true, more: false },
+    { id: "openrouter", name: "OpenRouter", group: "Text", recommended: false, serves: "Text \u00b7 Dictation", phrase: "Many models, one key", tooltip: "Example", keyAdded: true, more: false },
+    { id: "vercel", name: "Vercel AI Gateway", group: "Text", recommended: false, serves: "Text \u00b7 Dictation", phrase: "Fast", tooltip: "Example", keyAdded: true, more: false },
+    { id: "soniox", name: "Soniox", group: "Dictation", recommended: true, serves: "Dictation", phrase: "Live", tooltip: "Example", keyAdded: true, more: false },
+    { id: "elevenlabs", name: "ElevenLabs", group: "Dictation", recommended: false, serves: "Dictation", phrase: "Live", tooltip: "Example", keyAdded: false, more: false },
+    { id: "meta", name: "Meta", group: "Text", recommended: false, serves: "Text \u00b7 Dictation", phrase: "Muse models", tooltip: "Example", keyAdded: false, more: true },
   ];
   const overview = {
     os: "macos", version: "1.0.0",
@@ -413,7 +413,7 @@ async function main(): Promise<void> {
       "picker-dictation", "fallback-set", "fallback-open", "fallback-tip", "fallback-needs-provider", "models-empty",
       "general", "general-accessibility-off", "general-microphone-off", "general-microphone-not-asked", "general-advanced", "general-advanced-tip", "general-tip",
       "usage", "usage-tip", "usage-ops-partial", "usage-ops-none", "usage-ops-tip", "usage-ops-none-tip",
-      "usage-ops-measured-tip", "usage-ops-reasoning-tip",
+      "usage-ops-measured-tip", "usage-ops-reasoning-tip", "providers",
     ].filter((s) => !args.only || args.only.has(s));
 
     const viewports = [{ w: 920, h: 680 }, { w: 390, h: 844 }];
@@ -487,6 +487,10 @@ async function interact(page: import("playwright").Page, state: string): Promise
     await page.waitForTimeout(150);
   };
   switch (state) {
+    case "providers":
+      await page.locator('[data-nav="providers"]').click();
+      await page.locator(".prow").first().waitFor();
+      break;
     case "models-writing": await models("writing"); break;
     case "models-practice": await models("practice"); break;
     case "models-dictation": await models("dictation"); break;

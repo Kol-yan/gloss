@@ -18,7 +18,7 @@ import { readSettings } from "../extension/lib/settings.mjs";
 import { statusLineFor } from "../src/shared/suggestions/ui/status-line";
 
 const provider = (over: Partial<AiSettingsView["providers"][number]>) => ({
-  id: "x", name: "X", group: "Text" as const, recommended: false, phrase: "", tooltip: "Tip.",
+  id: "x", name: "X", group: "Text" as const, recommended: false, serves: "", phrase: "", tooltip: "Tip.",
   keyAdded: false, more: false, keyPage: "example.test/keys", ...over,
 });
 const view = (keyAdded = false): AiSettingsView => ({

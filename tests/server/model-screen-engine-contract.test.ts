@@ -64,6 +64,10 @@ describe("models screen to engine contract", () => {
       expect(new Set(ids).size).toBe(ids.length);
       const more = view.providers.filter((provider) => provider.more);
       expect(more.map((provider) => provider.id)).toContain("openai");
+      // One OpenRouter row names both task kinds its catalog models serve.
+      expect(view.providers.find((provider) => provider.id === "openrouter")?.serves).toBe("Text · Dictation");
+      expect(view.providers.find((provider) => provider.id === "groq")?.serves).toBe("Text · Dictation");
+      expect(view.providers.find((provider) => provider.id === "soniox")?.serves).toBe("Dictation");
     } finally {
       temp.cleanup();
     }
