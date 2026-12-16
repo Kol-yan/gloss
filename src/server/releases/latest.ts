@@ -12,6 +12,8 @@ const TIMEOUT_MS = 4_000;
 const FRESH_MS = 5 * 60_000;
 // After a failure the last good list may serve for a while; then the visitor sees the fallback page.
 const STALE_MS = 60 * 60_000;
+// A failed lookup is remembered briefly so a busy page does not hammer GitHub or wait on the timeout again.
+const FAILURE_MS = 60_000;
 
 export type Product = "mac" | "extension";
 
@@ -38,13 +40,19 @@ export function isProduct(value: string): value is Product {
 }
 
 let cache: { at: number; releases: Release[] } | null = null;
+let failedAt: number | null = null;
 
 export function resetReleaseCache(): void {
   cache = null;
+  failedAt = null;
 }
 
 async function loadReleases(now: number): Promise<Release[]> {
   if (cache && now - cache.at < FRESH_MS) return cache.releases;
+  if (failedAt !== null && now - failedAt < FAILURE_MS) {
+    if (cache && now - cache.at < STALE_MS) return cache.releases;
+    throw new Error("github_recent_failure");
+  }
   try {
     const response = await fetch(RELEASES_URL, {
       headers: { Accept: "application/vnd.github+json", "User-Agent": "gloss-site" },
@@ -55,8 +63,10 @@ async function loadReleases(now: number): Promise<Release[]> {
     const body: unknown = await response.json();
     if (!Array.isArray(body)) throw new Error("github_shape");
     cache = { at: now, releases: body as Release[] };
+    failedAt = null;
     return cache.releases;
   } catch (error) {
+    failedAt = now;
     if (cache && now - cache.at < STALE_MS) return cache.releases;
     throw error;
   }

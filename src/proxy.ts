@@ -3,9 +3,23 @@ import { isEmbeddedLocalRequestAllowed } from "@/server/auth/origin";
 import { getConfig, isDemoEnabled, isEmbeddedLocalModeActive } from "@/server/config";
 import { isHiddenDemoPath } from "@/server/public-site";
 
-// Next rejects a relative Location here, so the address is built from the host the visitor used
-// (behind a proxy or tunnel that is the forwarded host, not the internal one).
+// The configured public address, only when the operator set one (the config default is a local address).
+function configuredHomeUrl(): string | null {
+  const value = process.env.GLOSSY_PUBLIC_URL?.trim();
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:" ? new URL("/", url.origin).toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+// Next rejects a relative Location here, so the address is absolute: the configured public
+// address when there is one, else the host the visitor used (the forwarded host behind a proxy).
 function homeUrl(request: NextRequest): string {
+  const configured = configuredHomeUrl();
+  if (configured) return configured;
   const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
   const host = forwardedHost || request.headers.get("host") || request.nextUrl.host;
   const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();

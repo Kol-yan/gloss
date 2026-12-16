@@ -63,6 +63,15 @@ describe("route hiding switch", () => {
     }
   });
 
+  it("builds the redirect from GLOSSY_PUBLIC_URL when it is set, ignoring a forwarded host", () => {
+    process.env.GLOSSY_PUBLIC_URL = "https://gloss.li/";
+    const spoofed = proxy(new NextRequest("http://127.0.0.1:3000/editor", { headers: { "x-forwarded-host": "evil.example", "host": "other.example" } }));
+    expect(spoofed?.headers.get("location")).toBe("https://gloss.li/");
+    process.env.GLOSSY_PUBLIC_URL = "   ";
+    const blank = proxy(new NextRequest("http://127.0.0.1:3000/editor", { headers: { "x-forwarded-host": "gloss.li", "x-forwarded-proto": "https" } }));
+    expect(blank?.headers.get("location")).toBe("https://gloss.li/");
+  });
+
   it("keeps the demo pages when the switch is on", () => {
     process.env.GLOSS_DEMO_ROUTES = "true";
     expect(proxy(new NextRequest("https://gloss.li/onboarding"))).toBeUndefined();
@@ -128,6 +137,20 @@ describe("download routes", () => {
     expect(init.signal).toBeInstanceOf(AbortSignal);
     await latestDownloadUrl("mac", Date.now() + 6 * 60_000);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("remembers a failed lookup for about a minute", async () => {
+    const failing = vi.fn(async () => new Response("{}", { status: 503 }));
+    vi.stubGlobal("fetch", failing);
+    const start = Date.now();
+    expect(await latestDownloadUrl("mac", start)).toBeNull();
+    expect(await latestDownloadUrl("extension", start + 30_000)).toBeNull();
+    expect(failing).toHaveBeenCalledTimes(1);
+    expect(await latestDownloadUrl("mac", start + 61_000)).toBeNull();
+    expect(failing).toHaveBeenCalledTimes(2);
+    const recovered = mockGithub([release("desktop-v0.2.0", ["gloss-0.2.0-macos-arm64.dmg"])]);
+    expect(await latestDownloadUrl("mac", start + 125_000)).toContain("desktop-v0.2.0");
+    expect(recovered).toHaveBeenCalledTimes(1);
   });
 
   it("serves the last good list for a while when GitHub then fails", async () => {
