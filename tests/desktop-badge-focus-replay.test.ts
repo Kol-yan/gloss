@@ -47,7 +47,8 @@ it("captures real source input before the compact has opened", () => {
   expect(from).toBeGreaterThanOrEqual(0);
   const start = source.slice(from, source.indexOf("\n}\n", from));
   // A source click must cancel our pending press even in a badge-only session.
-  expect(start.match(/if lock\(&LAST_FIELD\)\.is_none\(\) \{ return; \}/gu)).toHaveLength(2);
+  // rustfmt may put the early return on its own lines.
+  expect(start.match(/if lock\(&LAST_FIELD\)\.is_none\(\)\s*\{\s*return;\s*\}/gu)).toHaveLength(2);
   expect(start).not.toContain("if !compact_is_open()");
   expect(start.match(/Event::SourcePressed \{ pid, at \}/gu)).toHaveLength(2);
 });
