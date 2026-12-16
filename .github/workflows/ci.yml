@@ -31,6 +31,7 @@ jobs:
 
       - run: npm ci
       - run: npm run lint
+      - run: npm run check:docs
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
@@ -56,3 +57,30 @@ jobs:
       - uses: wagoid/commitlint-github-action@v6
         with:
           configFile: commitlint.config.mjs
+
+  # A push lints only the commits it brings in, and never the history that was
+  # published before the rules applied (see scripts/commitlint-push.sh).
+  commitlint-push:
+    name: Commit messages (push)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install commitlint
+        run: npm install --no-save --no-package-lock --no-audit --no-fund @commitlint/cli@19 @commitlint/config-conventional@19
+
+      - name: Lint the pushed commits
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          # The newest commit of the history that was already published.
+          BASELINE: 8dc35fcaaec6fa170c57f401988d4792047a477e
+        run: scripts/commitlint-push.sh "$BEFORE" "$AFTER" "$BASELINE"

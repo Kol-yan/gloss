@@ -26,7 +26,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 The website (`web`, the repository root), the browser extension (`extension/`)
 and the desktop app (`desktop/`) are versioned and released separately, with
 tags `web-vX.Y.Z`, `extension-vX.Y.Z` and `desktop-vX.Y.Z`. Release-please
-reads Conventional Commits (checked by commitlint on pull requests) to bump
+reads Conventional Commits (checked by commitlint on pull requests and on the commits of each push) to bump
 versions and write each product's `CHANGELOG.md`.
 
 - One commit changes one product, or one concern shared by all of them (CI,
