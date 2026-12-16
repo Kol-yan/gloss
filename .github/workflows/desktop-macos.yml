@@ -1,7 +1,7 @@
 # Builds the desktop app for the runner's native macOS architecture and
 # uploads the .app and .dmg as workflow artifacts. When the release workflow
 # calls it with a release tag, it builds that tag and attaches the files to
-# the GitHub Release.
+# the (still draft) GitHub Release.
 #
 # Without signing secrets the bundle is ad-hoc signed, which is enough to run
 # it on the Mac that downloads it (see desktop/README.md). With the secrets
@@ -181,9 +181,7 @@ jobs:
           (cd release && sha256sum -- *.dmg *.app.zip > SHA256SUMS.txt)
           cat release/SHA256SUMS.txt
 
-      # The desktop download is what most visitors look for, so its release is
-      # the one GitHub shows as latest.
+      # The release stays a draft; the release workflow publishes it once
+      # every download is attached.
       - name: Attach the files to the release
-        run: |
-          gh release upload "$TAG" release/* --clobber
-          gh release edit "$TAG" --latest
+        run: gh release upload "$TAG" release/* --clobber

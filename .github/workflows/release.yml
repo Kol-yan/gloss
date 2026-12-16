@@ -2,15 +2,17 @@
 # the browser extension (extension-vX.Y.Z) and the desktop app
 # (desktop-vX.Y.Z).
 #
-# Every push to main updates one combined release pull request from the
-# Conventional Commits since each product's last release. Merging it tags the
-# products whose version changed, creates their GitHub Releases and attaches
-# the downloads: the macOS .dmg and .app.zip for the desktop app and a zip of
-# the extension.
+# Automatic releases are off until the repository variable RELEASES_ENABLED is
+# set to "true". Then every push to main updates one combined release pull
+# request from the Conventional Commits since each product's last release.
+# Merging it tags the products whose version changed and creates their GitHub
+# Releases as drafts, attaches the downloads (the macOS .dmg and .app.zip for
+# the desktop app, a zip of the extension built by the real packager) and only
+# then publishes them, so a release is never visible without its files.
 #
 # Run it by hand with a tag to publish a release that already has its version
 # and changelog entry on the chosen branch (the first 1.0.0 releases), or to
-# attach the downloads again.
+# attach the downloads again. Manual runs do not need the variable.
 name: Release
 
 on:
@@ -32,6 +34,8 @@ concurrency:
 
 jobs:
   plan:
+    # Without RELEASES_ENABLED a push to main skips this whole workflow.
+    if: github.event_name == 'workflow_dispatch' || vars.RELEASES_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -39,6 +43,7 @@ jobs:
       pull-requests: write
     outputs:
       released: ${{ steps.release.outputs.releases_created || steps.manual.outputs.released }}
+      web_tag: ${{ steps.release.outputs['tag_name'] || steps.manual.outputs.web_tag }}
       desktop_tag: ${{ steps.release.outputs['desktop--tag_name'] || steps.manual.outputs.desktop_tag }}
       extension_tag: ${{ steps.release.outputs['extension--tag_name'] || steps.manual.outputs.extension_tag }}
     steps:
@@ -95,11 +100,13 @@ jobs:
               echo "::error::$dir/CHANGELOG.md has no entry for $version"
               exit 1
             fi
-            if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then
-              gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
-            else
-              gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md
+            # A draft release creates no tag, but the jobs below check the tag
+            # out, so the tag is pushed first.
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then
+              git tag "$TAG" "$GITHUB_SHA"
+              git push origin "refs/tags/$TAG"
             fi
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file notes.md
           fi
 
           echo "released=true" >> "$GITHUB_OUTPUT"
@@ -130,21 +137,37 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.extension_tag }}
 
-      # The zip is what a browser loads or a store reviews: the extension
-      # files only, with manifest.json at its root.
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      # The zip is what a browser loads or a store reviews. It comes from the
+      # real packager (the bundled Harper checker and the licence files), never
+      # from zipping the source folder, which holds a test stub of the checker.
       - name: Package the extension
         run: |
           version="${TAG#extension-v}"
           test "$(jq -r .version extension/manifest.json)" = "$version"
-          (cd extension && zip -r -X "../gloss-extension-${version}.zip" . -x README.md CHANGELOG.md version.txt '*.DS_Store')
-          unzip -l "gloss-extension-${version}.zip"
-          gh release upload "$TAG" "gloss-extension-${version}.zip" --clobber
+          zip_path="$RUNNER_TEMP/gloss-extension-${version}.zip"
+          GLOSS_EXTENSION_ZIP_OUT="$zip_path" npm run extension:zip
+          unzip -l "$zip_path"
+          if unzip -l "$zip_path" | grep -q 'writing-local-checker'; then
+            echo "::error::The zip holds the test stub of the checker"
+            exit 1
+          fi
+          unzip -l "$zip_path" | grep -q 'harper_wasm_bg.wasm'
+          mkdir release
+          cp "$zip_path" release/
+          gh release upload "$TAG" "release/gloss-extension-${version}.zip" --clobber
 
-  # A website or extension release becomes GitHub's latest release when it is
-  # created; give that place back to the newest desktop release.
-  keep-desktop-latest:
-    needs: plan
-    if: needs.plan.outputs.released == 'true' && needs.plan.outputs.desktop_tag == ''
+  # Every release was created as a draft. It becomes visible only after all
+  # downloads are attached; if a job above failed, the draft stays hidden.
+  publish:
+    needs: [plan, desktop, extension]
+    if: always() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -153,7 +176,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - run: |
-          tag=$(gh release list --limit 100 --exclude-drafts --exclude-pre-releases --json tagName \
-            --jq '[.[] | select(.tagName | startswith("desktop-v"))][0].tagName // empty')
-          if [ -n "$tag" ]; then gh release edit "$tag" --latest; fi
+      # Downloads are linked per product from the website, so no release is
+      # marked as GitHub's latest one.
+      - name: Publish the releases
+        env:
+          TAGS: ${{ needs.plan.outputs.web_tag }} ${{ needs.plan.outputs.extension_tag }} ${{ needs.plan.outputs.desktop_tag }}
+        run: |
+          for tag in $TAGS; do
+            gh release edit "$tag" --draft=false --latest=false
+          done
