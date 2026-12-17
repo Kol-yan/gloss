@@ -81,6 +81,6 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
-          # The newest commit of the history that was already published.
+          # Enforce commitlint on new work after this cutoff, including on the initial push.
           BASELINE: 8dc35fcaaec6fa170c57f401988d4792047a477e
         run: scripts/commitlint-push.sh "$BEFORE" "$AFTER" "$BASELINE"

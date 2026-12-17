@@ -51,9 +51,9 @@ You need macOS 11 or later, the Xcode command line tools
    separate server process or terminal stays open. The settings
    window opens after the engine answers its health check.
 
-3. **Connect the extension on this computer.** Copy the address under
-   **Local engine** into the extension's server settings. The extension does
-   not discover the app's port automatically yet.
+3. **Connect the extension on this computer.** With its default server
+   setting, the extension looks for the running Mac app automatically.
+   See the [extension setup guide](../extension/README.md#set-up).
 
 4. **Allow Accessibility.** Allow gloss to control your computer for checks
    and the dictation key. The settings window opens the right place; the
@@ -69,10 +69,9 @@ You need macOS 11 or later, the Xcode command line tools
    start or stop, or hold it while speaking and let go to finish. macOS asks
    for microphone access the first time.
 
-The engine starts with a clean environment; it does not read `.env.local` or
-inherit provider keys from the build terminal. Model-backed actions remain
-unavailable until a supported provider-key setup is added. Local rule checks
-and curated practice content stay on the computer.
+The engine starts with a clean environment. It does not load provider
+keys from `.env.local` or the build terminal. Configure your provider in the
+app for model-backed features. macOS Keychain stores provider keys.
 
 ### Build a bundle
 
@@ -136,7 +135,7 @@ or inherited, and the desktop app does not yet send browser-held keys.
 - Local session tokens are stored per server in `guest-sessions.json` in the
   app config directory, atomically replaced with Unix permissions `0600`.
   macOS attempts one silent migration of each old Keychain session, skipping
-  anything that requires a prompt. Normal use never reads or writes Keychain.
+  anything that requires a prompt. Provider keys are stored separately in Keychain.
   If the file cannot be saved, the workspace lasts only until the app quits.
 - With **Check as I type** enabled, the focused editable field is sent to
   your gloss server after a typing pause. The check shortcut sends the selected

@@ -10,16 +10,16 @@ of you, later from memory.
 The app supports learners from A2 to C1. Its Word Check is a self-report used
 to choose practice words, not a formal CEFR assessment.
 
-**Try it:** open [gloss.li](https://gloss.li) (no sign-in; a guest workspace
-starts on your first visit), or run it on your own computer with no API key:
-see [Run it locally](#run-it-locally). Planned work is in the
-[roadmap](ROADMAP.md).
+[Run the editor](#run-it-locally) to check your writing
+without an API key. [gloss.li](https://gloss.li) has installation guides
+and download status. The hosted editor and guest sign-up are currently
+unavailable. See the [roadmap](ROADMAP.md) for upcoming work.
 
 | Surface | Status |
 |---|---|
-| Web app | Built and tested. Landing page at `/`, editor at `/editor`, no sign-in, guest workspace, optional provider keys of your own. |
+| Web app | Run the editor and practice on your own computer or server. |
 | Browser extension ([`extension/`](extension/README.md)) | Beta. Chromium build from source with device-local Harper checks; Firefox 140 or newer as an unsigned preview. No store listing yet. |
-| macOS app ([`desktop/`](desktop/README.md)) | Beta. Build from source; signed downloads are coming. |
+| macOS app ([`desktop/`](desktop/README.md)) | Beta. Build from source. The app runs its own local engine. |
 
 Built with Next.js, TypeScript, SQLite (`node:sqlite`), the Harper grammar
 checker (WebAssembly), Tauri for the macOS app and a Manifest V3 extension.
@@ -99,26 +99,19 @@ identity rules.
 
 ## Run it locally
 
-You need Node 26.
+Use Node 26. For a fresh checkout on your own computer, run the following
+from the repository root in a POSIX shell. This example enables private
+guest access and listens only on the loopback interface. Never expose this
+setup through a proxy or tunnel.
 
 ```bash
 npm ci
+GLOSS_LOCAL_GUEST_ACCESS=true GLOSSY_PUBLIC_URL=http://127.0.0.1:3000 npm run dev -- --hostname 127.0.0.1 --port 3000
 ```
 
-```bash
-cp .env.example .env.local
-```
-
-```bash
-npm run dev
-```
-
-In development the first visit starts a guest session automatically. For a
-larger allowance, create an invite and open the printed `/join/…` link:
-
-```bash
-npm run invite -- --label dev --uses 1 --profile pilot
-```
+Open [the editor](http://127.0.0.1:3000/editor) in your browser. The root
+page is the landing page. For a local production build or a server shared
+with others, see [self-hosting](SELF_HOSTING.md).
 
 Without any key, the editor and its local checks work. To try the cloud
 features without a key, run the app with simulated model answers; the steps are
@@ -141,24 +134,16 @@ backups are in [SELF_HOSTING.md](SELF_HOSTING.md).
 
 Until a store listing is available, install the unpacked extension:
 
-1. Run `npm run extension:package` from the repository root and note the
-   generated package folder printed by the command.
-2. Open gloss in the same browser to create a guest workspace, or open an invite
-   link and press **Continue**.
-3. Open `chrome://extensions` in Chrome and turn on **Developer mode**.
-4. Choose **Load unpacked** and select the generated package folder.
-5. Open the extension settings and choose **Check connection**. The default
-   gloss server is `https://gloss.li`; set a different origin only when using a
-   self-hosted server.
+1. After `npm ci`, run `npm run extension:package` from the repository root.
+2. Open `chrome://extensions`, enable **Developer mode** and choose
+   **Load unpacked**. Select the generated Chrome folder.
+3. Try a supported text field. Local checks work without a server.
+   For AI suggestions and My words, run the Mac app or
+   [connect your own server](extension/README.md#set-up).
 
-Local checks run on the device. Detection and proofreading send eligible text
-to the configured gloss server. A captured selection opens in the editor and
-can enter its normal cloud detection flow; if it matches a saved expression,
-the editor can also send it for independent-use evidence. Opening Learning can
-send qualifying typed text and assisted ranges for independent-use evidence,
-and request expression suggestions. Extension requests use the current gloss
-session and do not include the page address, title, or referrer. The extension
-stores no provider keys and does not support visitor BYOK workspaces. See
+With a connected workspace, eligible text can be sent for checking after
+you type. **Add to My words** can also send the surrounding sentence.
+See [extension privacy](extension/README.md#privacy) and
 [what the learning features send](docs/learning-loop.md#7-text-sent-for-learning-features).
 
 Chrome and other Chromium browsers are supported. Firefox is in preview: it
@@ -168,13 +153,10 @@ loads as an unsigned temporary add-on and has the limits listed under
 
 ## Desktop app
 
-Until a signed download is available, use the macOS build from the
-**Desktop app (macOS)** GitHub Actions workflow or build it from source.
-Move `gloss.app` to Applications and allow Accessibility and microphone
-access when macOS asks. There is no sign-in: on first launch the app creates
-its own guest workspace on the server and keeps it.
-
-See the [Mac installation and build guide](desktop/README.md#run-it-on-macos).
+Follow the [Mac installation and build guide](desktop/README.md#run-it-on-macos).
+The app starts a local engine and keeps the workspace on this Mac.
+Accessibility enables system-wide checks. Dictation also needs microphone
+access. Features that use a model require a provider configured in the app.
 
 ## Releases
 
@@ -186,8 +168,8 @@ numbers and changelogs:
   `extension-v…`
 - Desktop app: [desktop/CHANGELOG.md](desktop/CHANGELOG.md), tags `desktop-v…`
 
-Downloads (the macOS `.dmg` and the extension zip) are attached to
-[GitHub Releases](https://github.com/Kol-yan/gloss/releases).
+For published builds, check [GitHub Releases](https://github.com/Kol-yan/gloss/releases).
+If no build is listed for your platform, use the source instructions above.
 
 ## Tests and checks
 

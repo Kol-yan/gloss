@@ -19,6 +19,9 @@ describe("privacy page", () => {
     expect(html).toContain("kept in the macOS Keychain");
     expect(html).toContain("It is not written to disk");
     expect(html).toContain("erased after 24 hours");
+    expect(html).toContain("up to seven days");
+    expect(html).toContain("surrounding sentence (up to 200 characters)");
+    expect(html).toContain("saved server address, which defaults to gloss.li");
     expect(html).toContain("github.com/Kol-yan/gloss/issues");
   });
 

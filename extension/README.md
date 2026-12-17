@@ -11,19 +11,14 @@ the fields you write in:
   see its meaning.
 - **Access**: HTTP and HTTPS sites are enabled at installation. No extra
   permission prompt is needed per site. Turn checks off for a site in the popup.
-- **Writing panel**: focus a supported field to show the gloss button.
-  Device-local checks run on focus and edits. The **AI** tab works with eligible
-  changed sentences; **Learning** matches My words and can send eligible typed-writing
-  evidence as described below.
-- **Check with gloss**: opens the selected text in
-  the gloss editor.
-
-Cloud features talk only to the configured gloss server. Its built-in default
-is `https://gloss.li`, including unpacked installations.
+- **Writing suggestions**: focus a supported field to see local corrections.
+  When connected, gloss can request AI suggestions as you type.
+- **Check with gloss**: opens the selection in the editor when the server
+  provides one.
 
 ## Install
 
-Load the extension, then visit `https://gloss.li` to start your workspace.
+Run `npm ci` at the repository root before packaging the extension.
 
 **Chrome, Edge and other Chromium browsers**
 
@@ -49,26 +44,23 @@ Load the extension, then visit `https://gloss.li` to start your workspace.
 
 ## Set up
 
-1. **Open gloss**: click the toolbar button and choose **Open gloss**, or
-   visit [gloss.li](https://gloss.li). For a local server, open its invite link
-   in this browser and choose **Continue** so the browser has a session. The
-   site starts a workspace automatically when guest enrollment is available;
-   there is no sign-in screen. The popup shows "Open gloss" whenever this
-   browser has no gloss session yet.
-2. **Server address** (only for a self-hosted server): open the extension's
-   settings (popup → **Settings**) → **Advanced**. The default is
-   `https://gloss.li` for every installation. To use a local server, explicitly
-   enter its origin (for the local server command, use
-   `http://127.0.0.1:4173`) and choose **Save address**. Web access is already
-   granted at installation.
-3. Choose **Check connection** under the same panel. It should say
-   "Connected to gloss" with the number of checks left today.
+On-device checks work without a workspace. For AI suggestions or My words,
+choose one of these options.
 
-The server address defaults to `https://gloss.li`, including for local
-installations. To use a self-hosted server, save its origin in the extension
-settings and open that server once in the same browser so it can start your
-session. If AI or Learning cannot reach or use the server, the tab shows one
-short next step; device-local checks remain available.
+- **Mac app.** Start gloss. With the default server setting, the extension
+  looks for the app's local engine automatically.
+- **Your own server.** Open the editor in the same browser to start a session.
+  In the extension, go to **Settings** → **Advanced**, enter your server
+  address, choose **Save address**, then **Check connection**. For the
+  [quick start](../README.md#run-it-locally) use `http://127.0.0.1:3000`.
+  For `npm run start:local` use `http://127.0.0.1:4173` with private
+  guest access enabled.
+
+With the default or a loopback address, the extension looks for the Mac
+engine first. If it cannot find the engine, requests can go to the saved
+address, which defaults to `https://gloss.li`. The public site does not
+create new guest workspaces. An explicit non-loopback custom address
+disables automatic discovery.
 
 Pages that were open before the extension was installed or updated need a
 reload before highlighting and checks work there.
@@ -78,33 +70,22 @@ reload before highlighting and checks work there.
 **Add to My words.** The selection is trimmed to one line without surrounding
 punctuation ("serendipity," becomes "serendipity") and may be up to 80
 characters. Saving the same word again, in any case, does not create a
-duplicate. A word saved from a page starts without a meaning; choose
-**Add a meaning** in the toast to give it one. Chromium browsers show the two
-gloss menu items under a "gloss" submenu.
+duplicate. When possible, the extension sends the surrounding sentence
+(up to 200 characters). The server can save that context and use it to
+request a meaning from a model provider. You can also add a meaning yourself.
 
 **Highlight My words.** The switch applies to the current page until it is
 switched off or the page is reloaded. Text in inputs, editable areas, scripts,
 styles, code blocks and similar elements is never marked. A word added while
 highlighting is on appears right away.
 
-**Writing panel.** Focus a supported field to show the gloss button, then open
-the panel to see **Checks**, **AI** and **Learning** tabs. The device-local
-**Checks** tab runs Harper on a focused or edited field after a short pause.
-It checks up to 6,000 characters; in a longer field it checks a window around
-a collapsed caret and skips the check if no caret position is available. A local
-checker failure is reported as unavailable and never sends that text to the cloud.
-
-The detector sends eligible changed sentences after about 800 ms, even while
-the AI tab is closed. Opening the **AI** tab lets gloss request proofreading
-for flagged changed sentences; it does not send the whole field for
-proofreading. Requests are capped at six per minute. The **Learning** tab
-matches My words locally and can ask gloss for
-suggestions on eligible changed sentences. Opening that tab is required for
-remote Learning requests; typed-writing evidence is sent only under the
-conditions described in Privacy.
+**Writing suggestions.** Focus or edit a supported field to run Harper
+locally. Open a marked word or the gloss button to review suggestions.
+When a workspace and provider are available, eligible text can also be
+sent for proofreading automatically after typing pauses.
 
 Only trusted in-field typing and composition edits make a sentence eligible
-for remote detection and proofreading. Initial field text, paste, drop,
+for remote proofreading. Initial field text, paste, drop,
 **Apply** and **Undo** do not trigger remote analysis by themselves and never
 count as your own-use. Existing or assisted text may still appear as context in
 a sentence changed by qualifying typing or in qualifying Learning evidence;
@@ -113,11 +94,10 @@ supported fields in matching HTTP and HTTPS frames; site settings follow the
 top-level tab. Password, read-only, disabled and opted-out fields are
 excluded. The gloss app's own pages use their own checks.
 
-Suggestions appear in the panel and as inline marks. **Apply** uses the field's
-editing command and is accepted only if the field still matches the checked
-text; **Dismiss** hides a suggestion. AI **Apply** and **Dismiss** decisions
-are sent to your configured gloss server. Device-local checks and dismissals
-stay on your device.
+Suggestions appear in the panel and as inline marks. Accepting a suggestion
+uses the field's editing command if the text still matches the check.
+The server receives decisions on AI suggestions. Device-local checks and
+dismissals stay on your device.
 
 ## Permissions
 
@@ -137,15 +117,14 @@ exposed to web pages.
 - **Stored on this device**: the gloss server address, whether writing checks
   are enabled, and the host names where you turned them off. Field text and
   word lists are not stored in extension settings.
-- **Checked on this device**: on focus and after edits, the local Checks tab
+- **Checked on this device**: on focus and after edits, the extension
   sends a text window to Harper in the extension's service worker after a short
   pause. It makes no network request. A local checker error stays local and
   never falls back to a cloud request.
 - **Sent to your configured gloss server**: identity and word-list requests;
-  the word you explicitly add; up to eight eligible changed sentences for
-  detection after trusted typing; flagged changed sentences for AI only while
-  the AI tab is open; Learning requests while Learning is open; and AI
-  suggestion decisions. A Learning evidence request may include up to 6,000
+  the word you add and an optional surrounding sentence of up to 200
+  characters, eligible sentences for proofreading, learning requests and
+  AI suggestion decisions. A learning evidence request may include up to 6,000
   characters with assisted-range offsets, only when the field contains a fully
   typed token. Longer fields use eligible changed sentences instead of the
   whole field. Initial text, paste, drop, **Apply** and **Undo** do not qualify
@@ -185,10 +164,10 @@ returned to the panel and are never retried through a cloud route.
 | `GET /api/me` | Connection status and the learner/origin identity used to bind later requests. |
 | `GET /api/expressions` | My words for highlighting and Learning matches. |
 | `POST /api/expressions/capture` | **Add to My words** and **Add a meaning**. |
-| `POST /api/detect` | Eligible changed sentences after typing, to find sentences for AI checks. |
-| `POST /api/proofread` | Flagged changed sentences when the AI panel is open. |
+| `POST /api/detect` | Kept for older builds; the current writing suggestions do not send it. |
+| `POST /api/proofread` | Eligible sentences for proofreading after typing. |
 | `POST /api/learning` | Learning suggestions for eligible changed sentences. |
-| `POST /api/expressions/writing` | Typed-writing evidence requested from the Learning tab. |
+| `POST /api/expressions/writing` | Evidence of independent word use. |
 | `POST /api/suggestions/{id}` | Apply (`accepted`) and Dismiss (`rejected`) for AI suggestions. |
 
 Files:

@@ -74,15 +74,18 @@ export default function PrivacyPage() {
       <Section id="extension" title="Browser extension">
         <List>
           <li>Grammar and punctuation checks run inside the extension. They make no network request.</li>
-          <li>Other checks send the text of the field you are typing in, after you pause, to the gloss server set in the
-            extension&apos;s settings. Page addresses and titles are not sent.</li>
+          <li>Other checks can send eligible text after you pause typing. With the default or a loopback
+            address, the extension looks for the Mac app first. If it cannot find the app, requests can
+            go to the saved server address, which defaults to gloss.li. Page addresses and titles are not sent.</li>
           <li>The extension skips a field when its name, id, aria-label or placeholder attribute marks it as a password,
             token, secret, API key, one-time or verification code, card number, CVV, IBAN, SSN or PIN. It does not read
             the visible label text next to a field. It also skips a field with any autocomplete hint other than on or off
             (names and emails, for example), read-only and disabled fields, fields that carry a data-gloss, data-gramm or
             data-enable-grammarly opt-out, and every input that is not plain text, such as email, number or search.
             A plain text input with spellcheck off is skipped too; a text area or an editable block with spellcheck off is not.</li>
-          <li><strong>Add to My words</strong> sends the word you selected. Apply and Dismiss send your choice.</li>
+          <li><strong>Add to My words</strong> sends the word or phrase you selected and, when available,
+            the surrounding sentence (up to 200 characters). The server can save that sentence with the
+            word and send both to a model provider to suggest a meaning. Apply and Dismiss send your choice.</li>
           <li>The extension stores only its settings and your local dictionary on your device: the server address, whether
             checks are on and the sites where you turned them off.</li>
           <li><strong>Check with gloss</strong> puts the selected text in the address of a new tab, so your browser
@@ -99,6 +102,8 @@ export default function PrivacyPage() {
           <li>For each writing check: a hash and the length of the text, the model used, the time and cost, and each
             suggestion with your choice to apply or dismiss it.</li>
           <li>The readable text of a suggestion (the original fragment, the replacement and the reason) is erased after 24 hours.</li>
+          <li>A separate encrypted cache can reuse sentence check results for up to seven days.
+            Expired entries are removed during cleanup.</li>
           <li>Your words and phrases, their meanings and your practice progress stay until you delete them.</li>
           <li>A guest session lasts 365 days. To limit new guest sessions, a server keeps a one-way hash of the
             visitor&apos;s network address and the time.</li>
