@@ -1,4 +1,4 @@
-import { isEmbeddedLocalModeActive, isLocalGuestAccessActive, type AppConfig } from "../config";
+import { isDemoEnabled, isEmbeddedLocalModeActive, isLocalGuestAccessActive, type AppConfig } from "../config";
 import { guestClientIp } from "./guest";
 
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
@@ -15,6 +15,8 @@ export function guestAccessAvailability(config: AppConfig): {
   action?: string;
 } {
   if (isEmbeddedLocalModeActive(config)) return { siteKey: null, available: true };
+  // With the demo hidden nobody can enroll, so anonymous traffic cannot fill the caps.
+  if (!isDemoEnabled(config)) return { siteKey: null, available: false };
   const hasSiteKey = Boolean(config.turnstile.siteKey);
   const hasSecretKey = Boolean(config.turnstile.secretKey);
   const unconfiguredAllowed = !hasSiteKey && !hasSecretKey && turnstileCanBeUnconfigured(config);

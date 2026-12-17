@@ -9,22 +9,45 @@ describe("privacy page", () => {
 
   it("covers the website, the extension and the desktop app", () => {
     expect(metadata.title).toBe("Privacy");
-    for (const heading of ["In short", "Your workspace", "AI models and your own key", "Website", "Browser extension", "Desktop app", "Your choices"]) {
+    for (const heading of ["In short", "Website", "Mac app", "Browser extension", "What a gloss server keeps", "Your choices"]) {
       expect(html).toContain(`>${heading}</h2>`);
     }
   });
 
-  it("names model providers in general terms and explains guest and own-key access", () => {
-    expect(html).toContain("Third-party AI model providers process the text to return suggestions");
-    expect(html).toContain("Free guest access:");
-    expect(html).toContain("Your own OpenRouter key:");
-    expect(html).toContain("never saved on the server");
+  it("states what the code proves about keys, audio and retention", () => {
+    expect(html).toContain("no sign-in, sets no cookies");
+    expect(html).toContain("kept in the macOS Keychain");
+    expect(html).toContain("It is not written to disk");
+    expect(html).toContain("erased after 24 hours");
+    expect(html).toContain("up to seven days");
+    expect(html).toContain("surrounding sentence (up to 200 characters)");
+    expect(html).toContain("saved server address, which defaults to gloss.li");
+    expect(html).toContain("github.com/Kol-yan/gloss/issues");
+  });
+
+  it("names exactly what the extension skips, as the field policy decides", () => {
+    expect(html).toContain("autocomplete hint other than on or off");
+    expect(html).toContain("one-time or verification code");
+    expect(html).toContain("every input that is not plain text");
+    expect(html).toContain("name, id, aria-label or placeholder attribute");
+    expect(html).toContain("does not read the visible label text");
+    expect(html).toContain("A plain text input with spellcheck off is skipped too");
+    expect(html).not.toMatch(/id, label or placeholder/);
+    expect(html).not.toContain("never read");
+  });
+
+  it("makes no claim about the hosted demo and links nowhere into it", () => {
+    expect(html).not.toMatch(/guest workspace|Free guest access|glossy_session|Turnstile/);
+    expect(html).not.toMatch(/href="\/(onboarding|editor|practice|settings)/);
   });
 
   it("does not start a guest workspace for a reader of the policy", () => {
     expect(startsNoSession("/privacy")).toBe(true);
     expect(startsNoSession("/join/abc")).toBe(true);
-    expect(startsNoSession("/")).toBe(false);
+    expect(startsNoSession("/")).toBe(true);
+    expect(startsNoSession("/install")).toBe(true);
+    expect(startsNoSession("/download/not-ready/mac")).toBe(true);
     expect(startsNoSession("/editor")).toBe(false);
+    expect(startsNoSession("/pricing")).toBe(true);
   });
 });

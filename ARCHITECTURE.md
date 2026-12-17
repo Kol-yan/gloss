@@ -234,6 +234,17 @@ models eligible for Writing even when a role override selects the Practice
 task. The original speech path remains available; no speech provider is added
 by this change.
 
+When both routes of a BYOK task refuse, the answer is `rate_limited` with
+`retryAt`, the task and `fallbackConfigured`. `retryAt` is the earliest time
+either route could answer again; a route that gave no delay counts as one
+minute. Clients treat it as an upper bound: the extension asks again after one
+minute (no fallback saved) or three minutes (fallback saved and refused too),
+and the server answers from its remembered pause without calling a provider
+while both routes still wait. A failed model call also leaves one engine log
+line, `[gloss] model failed task=... route=... provider=... status=... code=...
+retry_after_s=... suppressed=...`, written at most once a minute per distinct
+failure and carrying no text, prompt or key.
+
 ### Settings screen routes and the key store
 
 The Mac settings window reads and writes through `/api/ai-settings`: `GET` lists

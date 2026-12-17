@@ -130,7 +130,7 @@ async function firstUnderlineBox(cdp: CDPSession): Promise<ViewBox | null> {
   const { root } = (await cdp.send("DOM.getDocument", { depth: -1, pierce: true })) as { root: CdpNode };
   const host = descendants(root).find((node) => node.nodeName === "GLOSS-UI");
   if (!host) return null;
-  const lines = descendants(host).filter((node) => attr(node, "class")?.split(/\s+/u).includes("line")
+  const lines = descendants(host).filter((node) => attr(node, "class")?.split(/\s+/u).includes("gs-line")
     && node.backendNodeId);
   if (!lines.length) return null;
   const boxes: ViewBox[] = [];
@@ -146,6 +146,13 @@ async function axNodes(cdp: CDPSession): Promise<AxNode[]> {
   await cdp.send("Accessibility.enable");
   const result = (await cdp.send("Accessibility.getFullAXTree")) as { nodes: AxNode[] };
   return result.nodes.filter((node) => node.ignored !== true);
+}
+
+// "Open gloss writing suggestions, N open" with at least the three sentence
+// fixes the engine answers with; device-local findings may add more.
+function badgeShowsAtLeastThree(name: string): boolean {
+  const match = /^Open gloss writing suggestions, (\d+) open$/u.exec(name);
+  return match !== null && Number(match[1]) >= 3;
 }
 
 async function waitAx(cdp: CDPSession, role: string, matches: (name: string) => boolean, timeout = 30_000): Promise<AxNode> {
@@ -363,7 +370,7 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
     if (profileParent) await rm(profileParent, { recursive: true, force: true });
   });
 
-  test("typing reaches the engine through the bridge and shows badge 3 with a sentence card", async () => {
+  test("typing reaches the engine through the bridge and shows the badge with a sentence card", async () => {
     test.setTimeout(180_000);
     const origins = (globalThis as { __glossEngineOrigins?: { engine: string; fixture: string } }).__glossEngineOrigins;
     if (!origins) throw new Error("Engine fixture did not start");
@@ -391,18 +398,6 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
       // The sentence check must reach the engine on its own: opening the
       // panel first would re-probe the bridge through an unrelated request
       // and hide the stale-cache failure this test guards against.
-      {
-        const deadline = Date.now() + 15_000;
-        for (;;) {
-          if (apiRequests.some((request) => request.path === "/api/detect")) break;
-          if (Date.now() > deadline) {
-            throw new Error(
-              `No /api/detect reached the engine; requests so far: ${JSON.stringify(apiRequests.map((request) => request.path))}`,
-            );
-          }
-          await page.waitForTimeout(200);
-        }
-      }
       // A flagged sentence is proofread without opening anything: typing
       // alone must reach /api/proofread, light the badge and offer the card.
       // On the owner's machine only detect arrived and the screen stayed empty.
@@ -418,8 +413,9 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
           await page.waitForTimeout(200);
         }
       }
-      // The badge counts the sentence fixes while the panel stays closed.
-      await waitAx(cdp, "button", (name) => name === "Open gloss writing suggestions, 3 open", 30_000);
+      // The badge counts the open suggestions while the panel stays closed: the
+      // three sentence fixes, plus any device-local findings in the same text.
+      await waitAx(cdp, "button", badgeShowsAtLeastThree, 30_000);
       // Hover the first underline: the sentence card offers the correction.
       {
         const underline = await firstUnderlineBox(cdp);
@@ -431,8 +427,9 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
         await page.mouse.move(60, 60);
         await page.waitForTimeout(500);
       }
-      // Each panel step is retried until its visible effect sticks: analyses
-      // landing mid-click re-render the panel and a single click can miss.
+      // The compact window opens from the badge and closes again. Analyses
+      // landing mid-click re-render it and a single click can miss, so each
+      // step is retried until its visible effect sticks.
       for (let attempt = 0; attempt < 6; attempt += 1) {
         try {
           await pressAx(cdp, page, "button", (name) => name.startsWith("Open gloss writing suggestions"));
@@ -443,49 +440,23 @@ test.describe("sentence suggestions through the Mac app connection path", () => 
         } catch { /* Missed a re-render; try again. */ }
         if (attempt === 5) throw new Error("The writing dialog did not open");
       }
-      let expanded = false;
-      for (let attempt = 0; attempt < 6 && !expanded; attempt += 1) {
-        try {
-          await pressAx(cdp, page, "button", (name) => name === "Show more");
-        } catch { /* The compact window re-rendered under the click; try again. */ }
-        await page.waitForTimeout(1000);
-        expanded = (await axNames(cdp)).some((name) => name.startsWith("tab:AI"));
-      }
-      if (!expanded) throw new Error("The panel did not expand");
-      let aiOpen = false;
-      for (let attempt = 0; attempt < 6 && !aiOpen; attempt += 1) {
-        await clickAxMouse(cdp, "tab", (name) => name === "AI" || name.startsWith("AI "));
-        try {
-          await waitAx(cdp, "tabpanel", (name) => name === "AI suggestions", 5_000);
-          aiOpen = true;
-        } catch { /* The tab click missed a re-render; try again. */ }
-      }
-      if (!aiOpen) throw new Error("The AI tab did not open");
-      // Wait for every sentence analysis so the panel no longer re-renders
-      // under the close click.
-      await waitAx(cdp, "button", (name) => name === "Replace go with went");
-      await waitAx(cdp, "button", (name) => name === "Replace buyed a with bought an");
-      await waitAx(cdp, "button", (name) => name === "Replace of with have");
       let closed = false;
       for (let attempt = 0; attempt < 6 && !closed; attempt += 1) {
-        await clickAxMouse(cdp, "button", (name) => name === "Close writing suggestions");
+        try {
+          await clickAxMouse(cdp, "button", (name) => name === "Close writing suggestions");
+        } catch { /* The window re-rendered under the click; try again. */ }
         await page.waitForTimeout(1500);
         closed = !(await axNames(cdp)).some((name) => name === "dialog:Writing suggestions");
       }
       if (!closed) throw new Error("The panel did not close");
 
-      const badge = await waitAx(cdp, "button", (name) => name === "Open gloss writing suggestions, 3 open");
+      const badge = await waitAx(cdp, "button", badgeShowsAtLeastThree);
       expect(badge.backendDOMNodeId).toBeDefined();
 
-      // Hover the first underline: the sentence card offers the correction.
-      const underline = await firstUnderlineBox(cdp);
-      if (!underline) throw new Error("No underline to hover");
-      await page.mouse.move(underline.x + Math.max(1, underline.width / 2), underline.y + 1);
-      await waitAx(cdp, "dialog", (name) => name === "Writing suggestion", 15_000);
-
+      // Sentence checks reach the engine through /api/proofread alone; the
+      // separate /api/detect pass is no longer sent while typing.
       const detectCalls = apiRequests.filter((request) => request.path === "/api/detect");
       const proofreadCalls = apiRequests.filter((request) => request.path === "/api/proofread");
-      expect(detectCalls.length).toBeGreaterThan(0);
       expect(proofreadCalls.length).toBeGreaterThan(0);
       // Every engine request carried the bridge session token: the answers
       // came through the Mac app connection path, not a stubbed API.

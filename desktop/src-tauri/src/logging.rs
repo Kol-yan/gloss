@@ -382,6 +382,9 @@ fn safe_engine_line(line: &str) -> Option<String> {
         }
         return None;
     }
+    if let Some(raw) = line.strip_prefix("[gloss] model failed ") {
+        return safe_model_failed_line(raw);
+    }
     if let Some(raw) = line.strip_prefix("[gloss] model request incomplete: ") {
         let fields: Vec<&str> = raw.split_whitespace().collect();
         if fields.len() == 2 && safe_component(fields[0], 32) && fields[1].bytes().all(|byte| byte.is_ascii_digit()) {
@@ -407,6 +410,45 @@ fn safe_engine_line(line: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// `[gloss] model failed task=<task> route=<primary|fallback> provider=<id>
+/// status=<http|-> code=<code> retry_after_s=<n|-> suppressed=<n>`: one line
+/// per failed model call. Fixed labels and numbers only, never text or keys.
+fn safe_model_failed_line(raw: &str) -> Option<String> {
+    let fields: Vec<&str> = raw.split(' ').collect();
+    if fields.len() != 7 {
+        return None;
+    }
+    let task = fields[0].strip_prefix("task=")?;
+    let route = fields[1].strip_prefix("route=")?;
+    let provider = fields[2].strip_prefix("provider=")?;
+    let status = fields[3].strip_prefix("status=")?;
+    let code = fields[4].strip_prefix("code=")?;
+    let retry = fields[5].strip_prefix("retry_after_s=")?;
+    let suppressed = fields[6].strip_prefix("suppressed=")?;
+    if !["writing", "practice", "dictation"].contains(&task)
+        || !["primary", "fallback"].contains(&route)
+        || !(provider == "-" || safe_component(provider, 32))
+        || !safe_component(code, 40)
+    {
+        return None;
+    }
+    if status != "-" {
+        exact_request_digits(status)?;
+        if !(100..=599).contains(&status.parse::<u16>().ok()?) {
+            return None;
+        }
+    }
+    if retry != "-" {
+        exact_request_digits(retry)?;
+        retry.parse::<u32>().ok()?;
+    }
+    exact_request_digits(suppressed)?;
+    suppressed.parse::<u32>().ok()?;
+    Some(format!(
+        "[gloss] model failed task={task} route={route} provider={provider} status={status} code={code} retry_after_s={retry} suppressed={suppressed}"
+    ))
 }
 
 fn safe_component(value: &str, max_len: usize) -> bool {
@@ -833,6 +875,26 @@ mod tests {
         assert!(!contents.contains("request_body"), "request body reached the log: {contents}");
         assert!(!contents.contains("written words"), "written text reached the log: {contents}");
         let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn engine_output_keeps_only_well_formed_model_failure_lines() {
+        let good = "[gloss] model failed task=writing route=fallback provider=openrouter status=429 code=http_429 retry_after_s=60 suppressed=3";
+        assert_eq!(safe_engine_line(good).as_deref(), Some(good));
+        let dash = "[gloss] model failed task=writing route=primary provider=groq status=- code=timeout retry_after_s=- suppressed=0";
+        assert_eq!(safe_engine_line(dash).as_deref(), Some(dash));
+        for bad in [
+            "[gloss] model failed task=writing route=primary provider=groq status=429 code=http_429 retry_after_s=60",
+            "[gloss] model failed task=writing route=primary provider=groq status=429 code=http_429 retry_after_s=60 suppressed=0 extra words",
+            "[gloss] model failed task=essay route=primary provider=groq status=429 code=http_429 retry_after_s=60 suppressed=0",
+            "[gloss] model failed task=writing route=other provider=groq status=429 code=http_429 retry_after_s=60 suppressed=0",
+            "[gloss] model failed task=writing route=primary provider=groq status=999 code=http_429 retry_after_s=60 suppressed=0",
+            "[gloss] model failed task=writing route=primary provider=groq status=429 code=bad code retry_after_s=60 suppressed=0",
+            "[gloss] model failed task=writing route=primary provider=groq status=429 code=http_429 retry_after_s=soon suppressed=0",
+            "[gloss] model failed task=writing route=primary provider=groq status=429 code=http_429 retry_after_s=60 suppressed=-1",
+        ] {
+            assert_eq!(safe_engine_line(bad), None, "{bad}");
+        }
     }
 
     #[test]

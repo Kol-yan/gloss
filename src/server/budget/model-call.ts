@@ -14,8 +14,8 @@ import { elevenLabsTranscribe } from "../models/elevenlabs-asr";
 import { vercelTranscribe } from "../models/vercel-asr";
 import { asrPrice } from "../models/prices";
 import {
-  ModelHttpError, ModelNotConfiguredError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError, ModelUnavailableError,
-  TaskModelUnavailableError,
+  ModelHttpError, ModelNotConfiguredError, ModelOutputError, ModelProviderPausedError, ModelQuotaError, ModelTimeoutError,
+  ModelUnavailableError, TaskModelUnavailableError,
 } from "../models/errors";
 import { getModelDescriptor, getProviderDescriptor, type ProviderId } from "../models/catalog";
 import { listStoredKeys } from "../models/key-store";
@@ -72,7 +72,11 @@ export async function chatWithRoute(
       config,
       providerCall,
       dispatchKind,
-    }, () => openAiCompatibleChat({ ...input, model: candidate.model }, candidate, config));
+    }, () => openAiCompatibleChat({ ...input, model: candidate.model }, candidate, config))
+      .catch((error: unknown) => {
+        logModelFailure(selection.task, dispatchKind, candidate.provider, error);
+        throw error;
+      });
   };
 
   try {
@@ -89,7 +93,7 @@ export async function chatWithRoute(
       return result;
     } catch (fallbackError) {
       if (fallbackError instanceof TextsForgottenError) throw fallbackError;
-      throw pausedTaskError(selection.task, true, fallbackError);
+      throw pausedTaskError(selection.task, true, fallbackError, error);
     }
   }
 }
@@ -218,6 +222,9 @@ export function transcribeWithAccess(
       priceKnown: access.apiKey === undefined,
       dispatchKind,
       ...(candidate.provider === "meta" && access.apiKey ? { baseUrl: getProviderDescriptor("meta")?.baseUrl } : {}),
+    }).catch((error: unknown) => {
+      logModelFailure(task, dispatchKind, candidate.provider, error);
+      throw error;
     });
   };
   return invoke(primary, "primary").catch(async (error: unknown) => {
@@ -231,7 +238,7 @@ export function transcribeWithAccess(
       logFallback(task, fallback.provider, fallbackReason(error));
       return result;
     } catch (fallbackError) {
-      throw pausedTaskError(task, true, fallbackError);
+      throw pausedTaskError(task, true, fallbackError, error);
     }
   });
 }
@@ -242,11 +249,30 @@ function isFallbackFailure(error: unknown): boolean {
   return error instanceof ModelHttpError && (error.status === 429 || error.status >= 500 && error.status < 600);
 }
 
-function pausedTaskError(task: ModelTask, fallbackConfigured: boolean, error: unknown): TaskModelUnavailableError {
-  const retryAtMs = error instanceof ModelProviderPausedError ? error.retryAtMs
-    : error instanceof ModelQuotaError ? error.retryAtMs : undefined;
-  return new TaskModelUnavailableError(task, fallbackConfigured, retryAtMs ?? Date.now() + 60_000);
+// How long a route that just failed will keep refusing, when it said so.
+function routeRetryAtMs(error: unknown): number | undefined {
+  return error instanceof ModelProviderPausedError || error instanceof ModelQuotaError ? error.retryAtMs : undefined;
 }
+
+// Both routes refused. Clients wait only until the first route that could
+// answer again: a route with no stated delay may answer within a minute, so
+// one long pause on the other route must not hold the task back for hours.
+function pausedTaskError(
+  task: ModelTask,
+  fallbackConfigured: boolean,
+  error: unknown,
+  primaryError?: unknown,
+): TaskModelUnavailableError {
+  const now = Date.now();
+  const unknownDelay = now + UNKNOWN_RETRY_DELAY_MS;
+  const candidates = [error, ...(primaryError === undefined ? [] : [primaryError])]
+    .map((candidate) => routeRetryAtMs(candidate) ?? unknownDelay);
+  const retryAtMs = Math.max(Math.min(...candidates), now + MIN_RETRY_DELAY_MS);
+  return new TaskModelUnavailableError(task, fallbackConfigured, retryAtMs);
+}
+
+const UNKNOWN_RETRY_DELAY_MS = 60_000;
+const MIN_RETRY_DELAY_MS = 1_000;
 
 function fallbackReason(error: unknown): string {
   if (error instanceof ModelProviderPausedError) return "rate_limited";
@@ -259,6 +285,63 @@ function fallbackReason(error: unknown): string {
 
 function logFallback(task: ModelTask, provider: string, reason: string): void {
   console.info(`[gloss] model fallback task=${task} provider=${provider} reason=${reason}`);
+}
+
+// One line per failed model call, for diagnosis without content: the task,
+// which route and provider failed, the HTTP status, a fixed error code and the
+// retry delay. A busy day cannot flood the log: the same failure is written at
+// most once a minute and the next line counts what was held back.
+export const MODEL_FAILURE_LOG_WINDOW_MS = 60_000;
+const MODEL_FAILURE_LOG_KEYS = 64;
+const failureLog = new Map<string, { at: number; suppressed: number }>();
+
+export function resetModelFailureLog(): void {
+  failureLog.clear();
+}
+
+const SAFE_LABEL = /^[a-z][a-z0-9_-]{0,31}$/;
+const safeLabel = (value: string, fallback: string) => SAFE_LABEL.test(value) ? value : fallback;
+
+function failureCode(error: unknown): string | null {
+  if (error instanceof ModelQuotaError || error instanceof ModelUnavailableError) return safeLabel(error.answerCode, "provider_answer");
+  if (error instanceof ModelProviderPausedError) return error.status === undefined ? "paused" : `http_${error.status}`;
+  if (error instanceof ModelTimeoutError) return error.reason;
+  if (error instanceof ModelHttpError) return `http_${error.status}`;
+  if (error instanceof ModelOutputError) return safeLabel(`output_${error.reason}`, "output_rejected");
+  return null;
+}
+
+function logModelFailure(
+  task: ModelTask,
+  route: "primary" | "fallback",
+  provider: string,
+  error: unknown,
+  now = Date.now(),
+): void {
+  const code = failureCode(error);
+  if (code === null) return;
+  // A remembered pause on the primary only repeats a failure logged when it began.
+  if (error instanceof ModelProviderPausedError && error.status === undefined && route === "primary") return;
+  const status = error instanceof ModelHttpError || error instanceof ModelProviderPausedError
+    ? (error.status === undefined ? "-" : String(error.status)) : "-";
+  const retryAtMs = routeRetryAtMs(error);
+  const retry = retryAtMs === undefined ? "-" : String(Math.max(0, Math.ceil((retryAtMs - now) / 1000)));
+  const label = getProviderDescriptor(provider)?.id ?? "-";
+  const key = `${task}|${route}|${label}|${status}|${code}`;
+  const seen = failureLog.get(key);
+  if (seen && now - seen.at < MODEL_FAILURE_LOG_WINDOW_MS) {
+    seen.suppressed += 1;
+    return;
+  }
+  if (!seen && failureLog.size >= MODEL_FAILURE_LOG_KEYS) {
+    const oldest = failureLog.keys().next().value;
+    if (oldest !== undefined) failureLog.delete(oldest);
+  }
+  failureLog.set(key, { at: now, suppressed: 0 });
+  console.warn(
+    `[gloss] model failed task=${task} route=${route} provider=${label} status=${status} code=${code} ` +
+      `retry_after_s=${retry} suppressed=${seen?.suppressed ?? 0}`,
+  );
 }
 
 export function transcribeWithRoute(

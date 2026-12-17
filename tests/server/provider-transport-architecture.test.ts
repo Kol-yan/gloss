@@ -21,7 +21,7 @@ describe("provider budget architecture", () => {
     const files = sourceFiles(serverRoot);
     const directFetch = files.filter((file) => {
       const name = relative(file);
-      return !["src/server/budget/provider-request.ts", "src/server/budget/alerts.ts", "src/server/auth/turnstile.ts"].includes(name) &&
+      return !["src/server/budget/provider-request.ts", "src/server/budget/alerts.ts", "src/server/auth/turnstile.ts", "src/server/releases/latest.ts"].includes(name) &&
         /\bfetch\s*\(/.test(readFileSync(file, "utf8"));
     });
     expect(directFetch).toEqual([]);

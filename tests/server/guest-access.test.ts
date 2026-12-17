@@ -18,6 +18,9 @@ import { getDb } from "@/server/db";
 import { TODAY_FREE_CHECKS_USED_UP } from "@/shared/quota-messages";
 import { fetchMock, installApp, session } from "./helpers/app";
 
+// Guest enrollment is off on a public site unless the demo switch is on; these tests cover the enrolling server.
+process.env.GLOSS_DEMO_ROUTES = "true";
+
 installApp();
 
 function request(body: unknown = {}, port = 3000, ip?: string): Request {

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { isPublicPath } from "@/lib/public-paths";
 import { BrandLockup } from "./brand";
 import { buttonClasses } from "./ui/button";
 
@@ -15,6 +16,19 @@ export function AppHeader() {
   const pathname = usePathname();
 
   if (pathname === "/" || pathname === "/onboarding") return null;
+
+  // Public pages stay clear of the demo: the lockup is the only link in their header.
+  if (isPublicPath(pathname)) {
+    return (
+      <header className="relative z-40 shrink-0 border-b border-line bg-paper/90 backdrop-blur">
+        <div className="mx-auto flex min-h-13 w-full max-w-6xl items-center px-4">
+          <Link href="/" className="text-lg font-bold tracking-tight text-ink" aria-label="gloss, home">
+            <BrandLockup />
+          </Link>
+        </div>
+      </header>
+    );
+  }
 
   if (pathname === "/practice") {
     return (

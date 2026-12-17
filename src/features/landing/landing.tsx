@@ -6,46 +6,47 @@ import { buttonClasses } from "@/components/ui/button";
 import { CaptureHandoff } from "./capture-handoff";
 import "./landing.css";
 
-
 const GITHUB = "https://github.com/Kol-yan/gloss";
+
+const BLOCKS = [
+  { title: "Check as you write", text: "Grammar and punctuation, in any text field or app." },
+  { title: "Dictate", text: "Hold a key, speak, and clean text lands where you were typing." },
+  { title: "Keep your words", text: "Save words and phrases. gloss marks them again when you write." },
+] as const;
 
 const TOOLS = [
   {
-    icon: "browser",
-    title: "Chrome extension",
-    line: "checks every text field",
-    href: `${GITHUB}#browser-extension`,
-    label: "Install the extension",
-  },
-  {
     icon: "laptop",
     title: "Mac app",
-    line: "dictate and check in any app",
-    href: `${GITHUB}#desktop-app`,
-    label: "Get the Mac app",
+    line: "beta — dictate and check in any app",
+    href: "/download/mac",
+    label: "Download the Mac app",
+    action: "Download",
+  },
+  {
+    icon: "browser",
+    title: "Chrome extension",
+    line: "beta — checks every text field",
+    href: "/download/extension",
+    label: "Download the Chrome extension",
+    action: "Download",
   },
   {
     icon: "highlighter",
-    title: "Editor",
-    line: "paste text and check it",
-    href: "/editor",
-    label: "Open the editor",
+    title: "Source code",
+    line: "open source on GitHub",
+    href: GITHUB,
+    label: "Open the source code on GitHub",
+    action: "GitHub",
   },
 ] as const;
 
-export type TodayPlanLine = { words: number; minutes: number; note: string | null };
-
-// "Today: 6 words, about 5 min" next to the practice button.
-export function todayLineText(today: TodayPlanLine): string {
-  const words = `${today.words} ${today.words === 1 ? "word" : "words"}`;
-  return `Today: ${words}, about ${today.minutes} min`;
-}
-
 // The landing page is one quiet column of type; the living word line carries the brand.
-export function Landing({ startPracticeHref, today = null }: { startPracticeHref: string; today?: TodayPlanLine | null }) {
+// Nothing here needs a session: every link is a download, a guide or the source code.
+export function Landing({ demo = false }: { demo?: boolean }) {
   return (
     <div className="landing">
-      <CaptureHandoff />
+      {demo ? <CaptureHandoff /> : null}
       <section className="landing-hero" aria-labelledby="landing-headline">
         <div className="landing-inner">
           <Link href="/" className="landing-lockup" aria-label="gloss home">
@@ -56,24 +57,32 @@ export function Landing({ startPracticeHref, today = null }: { startPracticeHref
             <BrandedText text="gloss checks your English as you type, everywhere, and turns the words you understand into words you use." />
           </p>
           <div className="landing-actions">
-            <Link href={startPracticeHref} className={buttonClasses("primary", "md")}>Start practising</Link>
-            <a href="#tools" className={buttonClasses("quiet", "md", "landing-scroll")}>Get the tools</a>
+            <a href="/download/mac" className={buttonClasses("primary", "md")}>Download for Mac</a>
+            <a href="#tools" className={buttonClasses("quiet", "md", "landing-scroll")}>All downloads</a>
           </div>
-          {today ? (
-            <p className="landing-today">
-              {todayLineText(today)}
-              {today.note ? <span className="landing-today-note"> · {today.note}</span> : null}
-            </p>
-          ) : null}
         </div>
         <div className="landing-river">
           <WordLine mode="welcome" />
         </div>
       </section>
 
+      <section aria-labelledby="landing-about-title" className="landing-about">
+        <div className="landing-inner">
+          <h2 id="landing-about-title">What it does</h2>
+          <ul>
+            {BLOCKS.map((block) => (
+              <li key={block.title}>
+                <b>{block.title}</b>
+                <span><BrandedText text={block.text} /></span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
       <section id="tools" aria-labelledby="landing-tools-title" className="landing-tools">
         <div className="landing-inner">
-          <h2 id="landing-tools-title">Where to use it</h2>
+          <h2 id="landing-tools-title">Get gloss</h2>
           <ul>
             {TOOLS.map((tool) => (
               <li key={tool.title}>
@@ -81,12 +90,11 @@ export function Landing({ startPracticeHref, today = null }: { startPracticeHref
                 <span className="landing-tool-text">
                   <b>{tool.title}</b> — {tool.line}
                 </span>
-                <Link href={tool.href} aria-label={tool.label} className="landing-tool-link">
-                  {tool.href.startsWith("/") ? "Open" : "Get"}
-                </Link>
+                <a href={tool.href} aria-label={tool.label} className="landing-tool-link">{tool.action}</a>
               </li>
             ))}
           </ul>
+          <p className="landing-install-link"><Link href="/install">How to install</Link></p>
         </div>
       </section>
 
@@ -94,6 +102,7 @@ export function Landing({ startPracticeHref, today = null }: { startPracticeHref
         <div className="landing-inner">
           <span><BrandedText text="Made to make your words your own." /></span>
           <span className="landing-footer-links">
+            <Link href="/install">Install</Link>
             <Link href="/privacy">Privacy</Link>
             <a href={GITHUB}>GitHub</a>
           </span>

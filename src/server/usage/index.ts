@@ -178,6 +178,32 @@ export function reportedUsageCostMicros(format: UsageFormat, response: unknown):
 }
 
 function parseOpenAiUsage(format: "openai" | "openrouter" | "mock", envelope: RecordValue): UsageRecord | null {
+  const strict = parseStrictOpenAiUsage(format, envelope);
+  if (strict || format !== "openrouter") return strict;
+  return parseCoarseOpenRouterUsage(envelope);
+}
+
+// OpenRouter routes one model through many upstream hosts, and some of them
+// report a total, a cache bucket or a reasoning count that does not reconcile
+// with the prompt and completion counts. The counts of the two main buckets
+// are still what the host billed, so they are kept (without a breakdown)
+// instead of dropping the whole answer from the learner's usage.
+function parseCoarseOpenRouterUsage(envelope: RecordValue): UsageRecord | null {
+  const usage = isRecord(envelope.usage) ? envelope.usage : null;
+  if (!usage) return null;
+  const prompt = safeCount(usage.prompt_tokens ?? usage.input_tokens);
+  const completion = safeCount(usage.completion_tokens ?? usage.output_tokens);
+  if (prompt === null || completion === null) return null;
+  return makeRecord("openrouter", {
+    freshInputTokens: prompt,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: completion,
+    reasoningTokens: 0,
+  }, recordReportedCost("openrouter", usage));
+}
+
+function parseStrictOpenAiUsage(format: "openai" | "openrouter" | "mock", envelope: RecordValue): UsageRecord | null {
   const usage = isRecord(envelope.usage) ? envelope.usage : null;
   if (!usage) return null;
   const prompt = safeCount(usage.prompt_tokens ?? usage.input_tokens);

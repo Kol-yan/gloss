@@ -41,16 +41,23 @@ export type StatusProblem =
  * the provider, so the extra ask is cheap. */
 export const PAUSE_NO_FALLBACK_RECHECK_MS = 60_000;
 
-/** When a host may send the next check after a provider pause. A pause that
- * says a fallback was tried and failed holds until the provider's own time. */
+/** When both the model and its saved fallback asked to wait, a host still
+ * asks again after this long, never after the whole wait. The server answers
+ * from its own pause record without calling a provider while both are still
+ * paused, so the extra ask is cheap, and a model that recovered early is used
+ * at once. */
+export const PAUSE_BOTH_FAILED_RECHECK_MS = 3 * 60_000;
+
+/** When a host may send the next check after a provider pause. The server's
+ * deadline is only an upper bound: the host asks again after one to three
+ * minutes, whichever comes first, so a pause never outlives the refusal. */
 export function pauseHoldUntilMs(
   retryAtMs: number,
   fallbackConfigured: boolean | null | undefined,
   nowMs: number = Date.now(),
 ): number {
-  return fallbackConfigured === true
-    ? retryAtMs
-    : Math.min(retryAtMs, nowMs + PAUSE_NO_FALLBACK_RECHECK_MS);
+  const recheckMs = fallbackConfigured === true ? PAUSE_BOTH_FAILED_RECHECK_MS : PAUSE_NO_FALLBACK_RECHECK_MS;
+  return Math.min(retryAtMs, nowMs + recheckMs);
 }
 
 /** How long good news such as "Copied" stays visible. */
@@ -93,7 +100,8 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
     case "paused": {
       const until = resumeTime(problem.retryAtMs, nowMs);
       if (problem.retryAtMs !== undefined && problem.retryAtMs !== null && until === null) return null;
-      const when = until ? `AI checks resume at ${until}.` : "AI checks resume soon.";
+      const bothAsked = problem.fallbackConfigured === true;
+      const when = until ? `AI checks resume ${bothAsked ? "by" : "at"} ${until}.` : "AI checks resume soon.";
       const needsFallback = problem.fallbackConfigured === false;
       return {
         severity: "warn",
@@ -101,7 +109,9 @@ export function statusLineFor(problem: StatusProblem, nowMs: number = Date.now()
         action: needsFallback ? { id: "fallback", label: "Set a fallback" } : null,
         reason: needsFallback
           ? `${when} No fallback is set. Spelling and grammar checks still work.`
-          : `${when} Spelling and grammar checks still work.`,
+          : bothAsked
+            ? `${when} Your model and its fallback both asked to wait. Spelling and grammar checks still work.`
+            : `${when} Spelling and grammar checks still work.`,
         autoHideMs: null,
       };
     }

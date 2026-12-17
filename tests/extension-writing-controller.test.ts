@@ -1100,8 +1100,43 @@ describe("active writing controller", () => {
     expect(h.panel.model?.statusLine ?? null).toBeNull();
   });
 
-  it("keeps a pause for its whole window when a fallback is already set and failed too", async () => {
-    const retryAt = 1_800_000_000_000 + 3_600_000;
+  it("asks again within three minutes when a fallback is set and failed too, then recovers by itself", async () => {
+    const retryAt = 1_800_000_000_000 + 5 * 3_600_000;
+    let refusing = true;
+    const h = harness({ handler: (message) => message.type === "check" ? (refusing ? {
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: true,
+    } : {
+      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
+      textHash: "text-hash", contextToken: "context-token", suggestions: [],
+    }) : undefined });
+    const input = h.field("A typed sentence.");
+    await h.flush();
+    h.change(input, "A typed sentence changed.");
+    await h.advance(2500);
+    h.panel.openRail();
+    h.panel.tab("ai");
+    await h.flush();
+    await h.advance(16);
+    const checks = () => h.messages.filter((message) => message.type === "check").length;
+    const before = checks();
+    expect(h.panel.model?.statusLine?.text).toBe("AI paused");
+    expect(h.panel.model?.statusLine?.reason).toMatch(/both asked to wait/i);
+
+    // The pause is held for a short while, never for the server's whole five hours.
+    await h.advance(65_000);
+    await h.flush();
+    expect(checks()).toBe(before);
+
+    refusing = false;
+    await h.advance(3 * 60_000);
+    await h.flush();
+    expect(checks()).toBeGreaterThan(before);
+    expect(h.panel.model?.statusLine ?? null).toBeNull();
+    expect(h.panel.model?.problem).toBe(false);
+  });
+
+  it("keeps asking every few minutes while both models keep refusing, without a flood", async () => {
+    const retryAt = 1_800_000_000_000 + 5 * 3_600_000;
     const h = harness({ handler: (message) => message.type === "check" ? {
       ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: true,
     } : undefined });
@@ -1112,9 +1147,11 @@ describe("active writing controller", () => {
     await h.flush();
     const checks = () => h.messages.filter((message) => message.type === "check").length;
     const before = checks();
-    await h.advance(65_000);
+    await h.advance(10 * 60_000);
     await h.flush();
-    expect(checks()).toBe(before);
+    // About one ask every three minutes over ten minutes.
+    expect(checks() - before).toBeGreaterThanOrEqual(2);
+    expect(checks() - before).toBeLessThanOrEqual(5);
   });
 
   it("does not show a pause notice when a fallback returns an AI check", async () => {
