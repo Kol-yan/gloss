@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   checks:
-    name: Lint, typecheck, test, build, extension E2E
+    name: Lint, typecheck, test, build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -36,9 +36,28 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  # The extension E2E measures underline geometry against rendered text, so it
+  # runs on macOS, the platform the extension is tuned and tested on. Linux
+  # font rendering moves those measurements and needs its own baseline.
+  extension-e2e:
+    name: Extension E2E (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
       # The local server E2E starts the standalone app created by the build.
+      - run: npm run build
       - name: Install Chromium for extension E2E
-        run: npx playwright install chromium --with-deps
+        run: npx playwright install chromium
       - name: Extension end-to-end tests
         run: npm run test:extension:e2e
 
