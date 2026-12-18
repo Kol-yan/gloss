@@ -118,6 +118,9 @@ export interface AiUsageView {
   month: string;
   rows: AiUsageRow[];
   operations?: AiUsageOperationRow[];
+  // Sentences answered from writing-check memory this month (engine reuse,
+  // not provider requests). Absent on older servers; treat as unknown.
+  answeredFromMemory?: number;
 }
 
 export interface AiStoredKeyInfo {

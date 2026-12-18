@@ -157,18 +157,42 @@ export interface RoleModelUsageTotal {
   averageTokens: number | null;
 }
 
-// One UTC month (YYYY-MM) of one learner, per operation and provider. Models
-// are summed into their provider, so a fallback model adds to its own provider.
+function monthRange(month: string): [string, string] {
+  if (!MONTH_PATTERN.test(month)) throw new TypeError("month must be YYYY-MM");
+  const start = `${month}-01`;
+  const end = new Date(`${start}T00:00:00.000Z`);
+  end.setUTCMonth(end.getUTCMonth() + 1);
+  return [start, end.toISOString().split("T")[0]!];
+}
+
+// Sentences answered from engine writing memory in one UTC month. Only
+// successful runs count. This number survives Forget my texts like the
+// rest of the usage totals.
+export function readMonthlyAnsweredFromMemory(
+  learnerId: string,
+  month: string,
+  options: { db?: DatabaseSync } = {},
+): number {
+  if (!learnerId) throw new TypeError("learnerId is required");
+  const [start, end] = monthRange(month);
+  const row = (options.db ?? getDb()).prepare(`SELECT
+      (SELECT COALESCE(SUM(cached_sentences), 0) FROM check_runs
+        WHERE learner_id = ? AND status = 'ok' AND created_at >= ? AND created_at < ?)
+      + (SELECT COALESCE(SUM(cached_sentences), 0) FROM detect_runs
+        WHERE learner_id = ? AND status = 'ok' AND created_at >= ? AND created_at < ?)
+      AS total`).get(learnerId, start, end, learnerId, start, end);
+  return Number(row?.total ?? 0);
+}
+
+// One UTC month of one learner, per operation and provider. Models are
+// summed into their provider, so a fallback model adds to its own provider.
 export function readMonthlyRoleModelUsage(
   learnerId: string,
   month: string,
   options: { db?: DatabaseSync } = {},
 ): RoleModelUsageTotal[] {
   if (!learnerId) throw new TypeError("learnerId is required");
-  if (!MONTH_PATTERN.test(month)) throw new TypeError("month must be YYYY-MM");
-  const [year, monthNumber] = month.split("-").map(Number) as [number, number];
-  // Date.UTC takes a zero-based month, so monthNumber is the next month.
-  const nextMonth = new Date(Date.UTC(year, monthNumber, 1)).toISOString().slice(0, 10);
+  const [start, end] = monthRange(month);
   const rows = (options.db ?? getDb()).prepare(`SELECT role, provider,
       SUM(requests) AS requests,
       SUM(answers) AS answers,
@@ -181,7 +205,7 @@ export function readMonthlyRoleModelUsage(
     FROM model_usage_role_daily
     WHERE learner_id = ? AND day >= ? AND day < ?
     GROUP BY role, provider
-    ORDER BY SUM(requests) DESC, role, provider`).all(learnerId, `${month}-01`, nextMonth);
+    ORDER BY SUM(requests) DESC, role, provider`).all(learnerId, start, end);
   return rows.map((row) => {
     const measuredResponses = Number(row.measured_responses);
     const inputTokens = Number(row.input_tokens);

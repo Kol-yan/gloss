@@ -6,7 +6,7 @@ import {
   type AiChoice, type AiModelView, type AiProviderView, type AiSettingsView, type AiTask, type AiUsageView,
 } from "@/shared/ai-settings";
 import { getDb } from "../db";
-import { readDailyModelUsage, readMonthlyRoleModelUsage } from "../usage/counter";
+import { readDailyModelUsage, readMonthlyAnsweredFromMemory, readMonthlyRoleModelUsage } from "../usage/counter";
 import { getModelScreenInfo, MODEL_CATALOG, PROVIDER_CATALOG } from "./catalog";
 import {
   KEY_CHECK_SPEECH_ROLE_NAME, KEY_CHECK_TEXT_ROLE_NAME, MODEL_CHECK_ROLE_NAME, MODEL_CHECK_SPEECH_ROLE_NAME,
@@ -476,6 +476,7 @@ export function buildUsageView(learnerId: string, now: Date = new Date(), db: Da
     totals.set(row.provider, entry);
   }
   return {
+    answeredFromMemory: readMonthlyAnsweredFromMemory(learnerId, month, { db }),
     month,
     rows: [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([provider, entry]) => ({
       provider,
