@@ -944,13 +944,23 @@ generation token fences late workers after a stale claim is recovered. Explicit
 retries after a failed generation get a new paid reservation; previous unknown
 charges remain counted. Saving the task and completing the claim is atomic.
 
-Proofreading and detection reuse successful sentence results for seven days
-from writing, with at most 5,000 entries per learner. The key covers the
-normalized sentence, the checking mode, prompt, schema and resolver versions,
-and the selected provider and model. Detector keys also cover sorted, merged
-local UTF-16 ranges. A fully cached check reserves no budget. Proofreading
-revalidates each answer against the current text and issues fresh suggestion
-IDs. A deliberate fresh check refreshes the saved result.
+Proofreading and detection keep checked sentences until the learner uses
+**Forget my texts** or deletes their account. Each learner keeps the 50,000
+most recently used full answers. Older answers are compacted to keyed marks
+that remember a check without preserving its fixes. The key covers the
+normalized sentence, checking mode, prompt and schema, and the selected
+provider and model. Detector keys also cover sorted, merged local UTF-16
+ranges. Changing model settings preserves earlier answers. Hits and checked
+marks reserve no budget. Proofreading revalidates fixes and issues fresh
+suggestion IDs on a new check run.
+
+After a verified application, the client derives the new sentence's answer
+from the previous one and tells the engine which exact ranges changed. The
+engine rebases surviving fixes if it holds the source answer. A dismissal uses
+a keyed identity for the fix and exact sentence, independent of settings.
+Dismissals have no age or count limit. Open clients hiding or showing fixes
+share a revision and read only changed keys to synchronize their display.
+These operations require neither model calls nor budget reservations.
 
 The database holds keyed identifiers and AES-GCM ciphertext. Each row's
 encryption key also depends on the input sentence. The separate cache key is
@@ -960,9 +970,10 @@ the rows unusable, and startup removes them.
 
 Readable proofreading fragments and request replay data expire after 24
 hours. A running server sweeps at startup, on writes and every 15 minutes.
-The server keeps decisions, usage counts and deliberately saved practice
-expressions. **Forget my texts** clears the learner's writing check storage
-and advances an epoch. Earlier requests cannot dispatch, return cached
+The server keeps usage counts and deliberately saved practice expressions.
+**Forget my texts** clears the learner's writing fragments, full answers
+(including derived answers), checked marks and dismissals, and advances an
+epoch. Earlier requests cannot dispatch, return cached
 suggestions or add writing results under the new epoch. Already admitted
 provider calls still settle. A positive epoch requires a fresh edit with
 known provenance or an explicit check before a client can send editor text.

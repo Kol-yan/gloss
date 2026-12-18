@@ -160,12 +160,12 @@ function legacySeal(payload: unknown, key: Buffer, id: string, ctx: string, nonc
 
 // Opens a database file the way openDatabase did at b7af8d8, applying only the
 // migrations up to LAST_LEGACY_MIGRATION.
-export function openLegacyDatabase(file: string): DatabaseSync {
+export function openLegacyDatabase(file: string, lastMigration = LAST_LEGACY_MIGRATION): DatabaseSync {
   const migrations = mkdtempSync(path.join(tmpdir(), "glossy-legacy-migrations-"));
   try {
     const source = path.resolve(process.cwd(), "db/migrations");
     for (const name of readdirSync(source).filter((entry) => entry.endsWith(".sql"))) {
-      if (Number.parseInt(name, 10) <= LAST_LEGACY_MIGRATION) copyFileSync(path.join(source, name), path.join(migrations, name));
+      if (Number.parseInt(name, 10) <= lastMigration) copyFileSync(path.join(source, name), path.join(migrations, name));
     }
     mkdirSync(path.dirname(file), { recursive: true });
     const db = new DatabaseSync(file);

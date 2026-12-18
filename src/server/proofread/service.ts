@@ -30,6 +30,8 @@ import { settledTextCostMicros, type TextPrice } from "../models/prices";
 import { PROOFREAD_ROLE } from "../models/roles";
 import { planSentenceResults } from "../sentence-cache";
 import { sentenceContexts } from "../sentence-cache/context";
+import { filterDismissedFixes } from "../sentence-cache/decisions";
+import { checkMemoryState, memoryRevisions } from "../sentence-cache/proofread-memory";
 import { missMessages, readProofreadMisses, resolveSentenceAnswers } from "./sentence-results";
 import { buildProofreadMessages, PROOFREAD_PROMPT_VERSION } from "./prompt";
 import { resolveProofread, type ProofreadMode } from "./edits";
@@ -43,6 +45,16 @@ export interface ProofreadDeps extends ServerDeps {
   mode?: ProofreadMode;
   // The client that sent the request, from the X-Gloss-Client header.
   client?: ModelRequestClient;
+}
+
+const emptyProofreadAnswer = (): ProofreadOutput => ({ corrections: [], improvements: [] });
+
+function sentenceMemory(sentences: readonly Sentence[], answers: readonly (ProofreadOutput | null)[], facts?: ReadonlySet<string>) {
+  return sentences.flatMap<{ index: number; source: "fact" | "derived" }>(({ text }, index) => {
+    if (facts?.has(text)) return [{ index, source: "fact" as const }];
+    if (answers[index]?.rebased) return [{ index, source: "derived" as const }];
+    return [];
+  });
 }
 
 export async function proofread(
@@ -124,7 +136,7 @@ async function memoryOnlyProofread(
   let contexts: ReturnType<typeof sentenceContexts> | undefined;
   try {
     const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
-    const route = resolveTextRoute(access, config, PROOFREAD_ROLE.tier);
+    const route = resolveTextRoute(access, config, PROOFREAD_ROLE.tier, db);
     const selection = selectTextModelRoute(route, "proofread", access.apiKey === undefined ? "hosted" : "byok", db);
     planned = selection.primary;
     contexts = sentenceContexts(db, learner.id, "proofread", access.apiKey !== undefined, {
@@ -136,7 +148,7 @@ async function memoryOnlyProofread(
 
   const started = performance.now();
   const reuse = contexts && planSentenceResults<ProofreadOutput>({
-    db, learnerId: learner.id, epoch, ...contexts, now, readOnly: true,
+    db, learnerId: learner.id, epoch, ...contexts, now, readOnly: true, factAnswer: emptyProofreadAnswer,
   }, sentences.map((sentence) => sentence.text));
   const results = reuse ? await reuse.results() : sentences.map(() => null);
   requireTextEpoch(learner.id, epoch, db);
@@ -144,15 +156,15 @@ async function memoryOnlyProofread(
 
   const cached = results.filter((answer) => answer !== null).length;
   const unknown = results.flatMap((answer, index) => (answer === null ? [index] : []));
-  const suggestions = resolveSentenceAnswers(
+  const resolved = resolveSentenceAnswers(
     sentences,
-    results.map((answer) => answer ?? { corrections: [], improvements: [] }),
+    results.map((answer) => answer ?? emptyProofreadAnswer()),
     mode,
   );
   const runId = newId();
   const latencyMs = Math.round(performance.now() - started);
   const client = deps.client ?? "unknown";
-  immediate((tx) => {
+  const reply = immediate((tx) => {
     requireTextEpoch(learner.id, epoch, tx);
     if (contexts && !contexts.stillCurrent()) throw new ConflictError();
     if (tx.prepare("SELECT 1 FROM check_runs WHERE learner_id = ? AND request_id = ?").get(learner.id, requestKey)) {
@@ -165,7 +177,9 @@ async function memoryOnlyProofread(
       runId, learner.id, requestKey, replayDigest, text.length, planned?.provider ?? "-", planned?.model ?? "-",
       now.toISOString(), client === "unknown" ? null : client, epoch, cached, latencyMs,
     );
+    const suggestions = filterDismissedFixes(tx, learner.id, sentences, resolved);
     insertSuggestions(tx, runId, learner.id, suggestions);
+    return { suggestions, ...memoryRevisions(tx, learner.id, epoch, contexts?.context) };
   }, db);
 
   if (reuse && reuse.migrated > 0) {
@@ -173,7 +187,8 @@ async function memoryOnlyProofread(
   }
   console.info(`[gloss] sentence reuse role=proofread client=${client} cached=${cached} sent=0`);
   return {
-    checkRunId: runId, textHash, suggestions, unknown,
+    checkRunId: runId, textHash, unknown, ...reply,
+    sentenceMemory: sentenceMemory(sentences, results, reuse ? reuse.facts : undefined),
     quota: getQuotaUsage(learner, { db, now }).proofread,
   };
 }
@@ -232,11 +247,14 @@ export async function runCheckJob(
     }
     if (existing.text_hash !== replayDigest || existing.status !== "ok") throw new ConflictError();
     const checkRunId = String(existing.id);
+    const stored = storedSuggestions(db, learner.id, checkRunId);
     return {
       checkRunId,
       textHash,
-      suggestions: storedSuggestions(db, learner.id, checkRunId).map((suggestion) =>
-        job.purpose === "learning" ? { ...suggestion, origin: "learning" as const } : suggestion),
+      suggestions: job.reuse
+        ? filterDismissedFixes(db, learner.id, job.reuse.sentences, stored)
+        : stored.map((suggestion) => ({ ...suggestion, origin: "learning" as const })),
+      ...(job.reuse ? checkMemoryState(learner, { ...deps, db }) : {}),
       quota: getQuotaUsage(learner, { db, now })[job.quotaKind],
     };
   }
@@ -244,7 +262,7 @@ export async function runCheckJob(
   // Routine job: the fast tier. Throws before any reservation when it cannot
   // be served (no key, or a model without a cost bound).
   const access = resolveProviderAccess(learner.id, deps.providerAccess, db);
-  const route = resolveTextRoute(access, config, job.role.tier);
+  const route = resolveTextRoute(access, config, job.role.tier, db);
   // An opaque preset cannot guarantee that this operation never uses Spark.
   if (job.purpose === "learning" && (/spark/i.test(route.model) || route.model.startsWith("@preset/"))) {
     throw new ModelNotConfiguredError("model_not_selected");
@@ -258,7 +276,7 @@ export async function runCheckJob(
     mode: job.reuse.mode,
   }, [job.purpose, PROOFREAD_PROMPT_VERSION, job.jsonSchema, planned.baseUrl]);
   const reuse = job.reuse && contexts && planSentenceResults<ProofreadOutput>({
-    db, learnerId: learner.id, epoch, ...contexts, forceFresh: input.fresh, now: deps.now,
+    db, learnerId: learner.id, epoch, ...contexts, forceFresh: input.fresh, now: deps.now, factAnswer: emptyProofreadAnswer,
   }, job.reuse.sentences.map((sentence) => sentence.text));
   const sent = reuse ? reuse.misses.length : job.sentenceCount ?? sentences.length;
   const cached = (job.sentenceCount ?? sentences.length) - sent;
@@ -328,22 +346,29 @@ export async function runCheckJob(
       }
     }
 
+    let memory: ReturnType<typeof sentenceMemory> | undefined;
     if (reuse && job.reuse) {
       const answers = await reuse.results();
       requireTextEpoch(learner.id, epoch, db);
       if (!contexts?.stillCurrent() || answers.some((answer) => answer === null)) throw new ConflictError();
       parsed = resolveSentenceAnswers(job.reuse.sentences, answers as ProofreadOutput[], job.reuse.mode);
+      memory = sentenceMemory(job.reuse.sentences, answers, reuse.facts);
     }
 
-    const suggestions = (parsed ?? []).map((suggestion) =>
-      job.purpose === "learning" ? { ...suggestion, origin: "learning" as const } : suggestion);
     const latencyMs = result?.latencyMs ?? Math.round(performance.now() - started);
-    immediate((tx) => {
+    const reply = immediate((tx) => {
       requireTextEpoch(learner.id, epoch, tx);
+      const suggestions = job.reuse
+        ? filterDismissedFixes(tx, learner.id, job.reuse.sentences, parsed ?? [])
+        : (parsed ?? []).map((suggestion) => ({ ...suggestion, origin: "learning" as const }));
       insertSuggestions(tx, runId, learner.id, suggestions);
       updateRun(tx, runId, learner.id, "ok", latencyMs, result?.servingProvider, settledCostMicros,
         result?.usage?.cacheReadTokens ?? null);
       if (reservation) settle(reservation.id, settledCostMicros, { db: tx, now });
+      return {
+        suggestions,
+        ...(job.reuse ? memoryRevisions(tx, learner.id, epoch, contexts ? contexts.context : undefined) : {}),
+      };
     }, db);
 
     console.info("[gloss] check served", JSON.stringify({
@@ -353,7 +378,8 @@ export async function runCheckJob(
       latencyMs, settledCostMicros,
     }));
     console.info(`[gloss] sentence reuse role=${job.purpose} client=${telemetry.client} cached=${cached} sent=${sent}`);
-    return { checkRunId: runId, textHash, suggestions, quota: getQuotaUsage(learner, { db, now })[job.quotaKind] };
+    return { checkRunId: runId, textHash, ...reply, ...(memory?.length ? { sentenceMemory: memory } : {}),
+      quota: getQuotaUsage(learner, { db, now })[job.quotaKind] };
   } catch (error) {
     const latencyMs = result?.latencyMs ?? Math.round(performance.now() - started);
     if (runStarted) {

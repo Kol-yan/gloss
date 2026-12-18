@@ -96,6 +96,8 @@ describe("Word check migrations", () => {
         "0038_text_erasure.sql",
         "0039_sentence_results.sql",
         "0040_sentence_key_upgrade.sql",
+        "0041_sentence_facts.sql",
+        "0042_fix_decisions.sql",
       ]);
       expect(db.prepare("SELECT level FROM learners WHERE id = ?").get(learner)).toEqual({ level: null });
       expect(

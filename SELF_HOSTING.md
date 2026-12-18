@@ -114,9 +114,15 @@ readable fragments from recent writing checks, deliberately saved expressions,
 and practice history.
 
 Exclude `sentence-cache.key` from database backups. This separate server key
-protects reusable writing checks. Restoring the database without it clears
-that cache when the server starts. Anyone who has both files can test guesses
-at exact sentences and decrypt their results. **Forget my texts** covers the
+protects writing answers, checked marks and dismissals. Restoring the database
+without it clears this memory when the server starts. Anyone who has both
+files can test guesses at exact sentences and decrypt their results.
+
+The engine retains the 50,000 most recently used full answers per learner,
+including answers checked under earlier model settings. Older answers become
+keyed marks that remember the check without storing its fixes. Marks and
+dismissals have no time or count limit. **Forget my texts** clears full and
+derived answers, checked marks, dismissals and writing fragments in the
 running database and its journal after the server reports completion. Older
 backups and provider copies need their own retention policy.
 

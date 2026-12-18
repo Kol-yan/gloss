@@ -86,6 +86,7 @@ export async function detect(
   const inputs = new Map(sentences.map((sentence) => [JSON.stringify([sentence.text, sentence.localRanges]), sentence]));
   const reuse = planSentenceResults<Omit<DetectDecision, "sentence_index">>({
     db, learnerId: learner.id, epoch, ...contexts, now: deps.now,
+    factAnswer: () => ({ needs_correction: 0, needs_clarity: 0, needs_word_choice: 0 }),
   }, [...inputs.keys()]);
   const sent = reuse.misses.length;
   const cached = sentences.length - sent;

@@ -3,7 +3,7 @@ import { getBudgetStatus, getQuotaUsage, isAiEnabled, type BudgetDeps } from "..
 import { getConfig } from "../config";
 import { fundingSource, providerKey } from "../models/access";
 import type { Learner } from "./sessions";
-import { textEpoch } from "../privacy/text-storage";
+import { checkMemoryState } from "../sentence-cache/proofread-memory";
 
 export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeResponse {
   const accessMode = fundingSource(learner.id, deps.db);
@@ -17,7 +17,7 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeRespon
       translationLanguage: learner.translationLanguage ?? null,
     },
     accessMode,
-    textEpoch: textEpoch(learner.id, deps.db),
+    ...checkMemoryState(learner, statusDeps),
     aiEnabled: accessMode === "byok"
       ? isAiEnabled(statusDeps)
       : getBudgetStatus(statusDeps).aiAvailable && hasValidHostedKey(config.openRouter.apiKey),
