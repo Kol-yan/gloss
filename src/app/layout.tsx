@@ -1,9 +1,11 @@
 import type { Metadata, Viewport } from "next";
 import { AppHeader } from "@/components/app-header";
 import { AccessBootstrap } from "@/components/invite-required";
+import { resolveMetadataBase } from "@/lib/public-url";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: resolveMetadataBase(),
   title: { default: "gloss", template: "%s · gloss" },
   description: "Check your English writing, then practice the words you want to use.",
 };
