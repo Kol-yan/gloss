@@ -17,12 +17,29 @@ import type { SentenceRange } from "./types";
 import { suggestionKind, type SuggestionKind } from "../suggestions/kinds";
 
 /** The host waits this long after the last edit before it calls take(). */
-export const CHECK_MODEL_PAUSE_MS = 800;
-export const CHECK_SETTLE_IDLE_MS = 2500;
+export const CHECK_PAUSE_MS = 1500;
+/**
+ * An unfinished sentence under the caret waits for this longer pause; finished
+ * sentences and sentences the caret left go out at `CHECK_PAUSE_MS`.
+ */
+export const UNFINISHED_PAUSE_MS = 4000;
+/** Sentences shorter than this are never sent to the model; local checks still run. */
+export const MIN_MODEL_WORDS = 3;
 
-/** A typing pause releases other sentences while the caret sentence settles. */
-export function sentenceSettled(sentence: SentenceRange, caret: number | null, idleMs: number): boolean {
-  return caret === null || caret < sentence.start || caret > sentence.end || idleMs >= CHECK_SETTLE_IDLE_MS;
+// The ending of a sentence as the conservative segmenter in text.ts sees it:
+// terminal punctuation with optional closing quotes or brackets after it.
+const TERMINAL_PUNCTUATION = /[.!?]+["')\]]*$/u;
+
+/**
+ * Whether a sentence may join the model dispatch at this pause. `position.text`
+ * is the sentence as `splitSentences` returned it, `caret` is the caret offset
+ * (null outside the field) and `idleMs` is the time since the last edit.
+ */
+export function sentenceReady(position: Sentence, caret: number | null, idleMs: number): boolean {
+  if (wordTokens(position.text).length < MIN_MODEL_WORDS) return false;
+  if (caret === null || caret < position.start || caret > position.end) return true;
+  if (TERMINAL_PUNCTUATION.test(position.text)) return true;
+  return idleMs >= UNFINISHED_PAUSE_MS;
 }
 
 // Same limits as MAX_DETECT_SENTENCES and MAX_DETECT_TOTAL_TEXT_LENGTH in
@@ -30,6 +47,9 @@ export function sentenceSettled(sentence: SentenceRange, caret: number | null, i
 // tests/shared-check-pipeline.test.ts pins both pairs together.
 export const CHECK_BATCH_MAX_SENTENCES = 8;
 export const CHECK_BATCH_MAX_TEXT_LENGTH = 6000;
+// A cache-only lookup asks about many sentences in one request; keep it within
+// the server and Rust request limits.
+export const CHECK_MEMORY_MAX_SENTENCES = 256;
 
 // A model change that swaps at most this many words per side, in place, is a
 // word correction and keeps its own row. Longer swaps read as a rewrite.
@@ -97,9 +117,10 @@ const TAB_BY_KIND: Record<SuggestionKind, CheckRowTab> = {
 export class SentenceCheckSession {
   private readonly answers = new Map<string, SentenceAnswer>();
   private readonly inFlight = new Set<string>();
+  private readonly reading = new Set<string>();
   private readonly failed = new Set<string>();
   // Batches handed out and not settled yet. Matched by identity: a copy is stale.
-  private readonly outstanding = new Map<CheckBatch, string[]>();
+  private readonly outstanding = new Map<CheckBatch, { keys: string[]; memoryOnly: boolean }>();
 
   /** Reserves the next batch of unchecked sentences, or returns null when none is left.
    * When `isAllowed` is given, sentences it rejects are skipped: they are
@@ -109,20 +130,41 @@ export class SentenceCheckSession {
    * other. The Mac webview passes it at a positive text epoch, where only
    * exact occurrences a fresh action authorized may go out. */
   take(text: string, isAllowed?: (sentence: string, occurrence: number, position: Sentence) => boolean): CheckBatch | null {
+    return this.reserve(text, false, isAllowed);
+  }
+
+  /**
+   * Reserves one cache-only lookup: sentences with no answer, no failure and
+   * no lookup already in flight. It does not apply the model minimum or the
+   * unfinished-sentence pause, because the engine answers from memory and
+   * never calls a model. The occurrence predicate is the same one `take`
+   * uses. The batch fits one request: at most `CHECK_MEMORY_MAX_SENTENCES`
+   * sentences and `CHECK_BATCH_MAX_TEXT_LENGTH` UTF-16 units.
+   */
+  takeMemory(text: string, isAllowed?: (sentence: string, occurrence: number, position: Sentence) => boolean): CheckBatch | null {
+    return this.reserve(text, true, isAllowed);
+  }
+
+  private reserve(
+    text: string,
+    memoryOnly: boolean,
+    isAllowed?: (sentence: string, occurrence: number, position: Sentence) => boolean,
+  ): CheckBatch | null {
     const picked: string[] = [];
     const seen = new Set<string>();
     const occurrences = new Map<string, number>();
+    const maximum = memoryOnly ? CHECK_MEMORY_MAX_SENTENCES : CHECK_BATCH_MAX_SENTENCES;
+    const checkable = memoryOnly ? isCheckable : isModelCheckable;
     let length = 0;
     for (const position of splitSentences(text)) {
       const { text: sentence } = position;
-      // Document order among the identical sentences, counted before any
-      // skip: Rust authorizes on the same base, including sentences that
-      // never go out.
+      // Count every occurrence, including those the reader cannot send.
       const occurrence = occurrences.get(sentence) ?? 0;
       occurrences.set(sentence, occurrence + 1);
-      if (!isCheckable(sentence) || seen.has(sentence) || this.busyOrSettled(sentence)) continue;
+      if (!checkable(sentence) || seen.has(sentence) || this.busyOrSettled(sentence)) continue;
+      if (memoryOnly && this.reading.has(sentence)) continue;
       if (isAllowed && !isAllowed(sentence, occurrence, position)) continue;
-      if (picked.length >= CHECK_BATCH_MAX_SENTENCES) break;
+      if (picked.length >= maximum) break;
       const next = length + (picked.length > 0 ? 1 : 0) + sentence.length;
       if (next > CHECK_BATCH_MAX_TEXT_LENGTH) continue;
       seen.add(sentence);
@@ -131,19 +173,33 @@ export class SentenceCheckSession {
     }
     if (picked.length === 0) return null;
     const batch: CheckBatch = { text: picked.join(" "), sentences: picked };
-    this.outstanding.set(batch, picked);
-    for (const sentence of picked) this.inFlight.add(sentence);
+    this.outstanding.set(batch, { keys: picked, memoryOnly });
+    const busy = memoryOnly ? this.reading : this.inFlight;
+    for (const sentence of picked) busy.add(sentence);
     return batch;
   }
 
   /**
    * Stores the answer for a batch. Suggestions must be ranges into `batch.text`;
    * each one is kept only when it is valid and lies inside one sentence, and is
-   * rebased to that sentence. Returns false when the batch is stale.
+   * rebased to that sentence. `unknown` holds zero-based indices of sentences
+   * the engine did not know (a cache-only lookup): they leave the in-flight set,
+   * no answer is stored for them, and a later text change may send them.
+   * Returns false when the batch is stale.
    */
-  complete(batch: CheckBatch, suggestions: readonly Suggestion[], textHash?: string): boolean {
-    const keys = this.outstanding.get(batch);
-    if (!keys) return false;
+  complete(
+    batch: CheckBatch,
+    suggestions: readonly Suggestion[],
+    textHash?: string,
+    unknown: readonly number[] = [],
+  ): boolean {
+    const reservation = this.outstanding.get(batch);
+    if (!reservation) return false;
+    const { keys, memoryOnly } = reservation;
+    const unknownIndices = new Set<number>();
+    for (const index of unknown) {
+      if (Number.isInteger(index) && index >= 0 && index < keys.length) unknownIndices.add(index);
+    }
     const joined = keys.join(" ");
     const offsets = sentenceOffsets(keys);
     const fixes: CachedFix[][] = keys.map(() => []);
@@ -154,7 +210,7 @@ export class SentenceCheckSession {
       const index = offsets.findIndex(
         (offset, i) => suggestion.start >= offset && suggestion.end <= offset + keys[i].length,
       );
-      if (index === -1) continue;
+      if (index === -1 || unknownIndices.has(index)) continue;
       const offset = offsets[index];
       fixes[index].push({
         remoteId: suggestion.id,
@@ -162,9 +218,19 @@ export class SentenceCheckSession {
       });
     }
     keys.forEach((key, index) => {
+      if (memoryOnly) {
+        this.reading.delete(key);
+        // Typing can progress while the memory read is in flight. A late
+        // read cannot replace a newer answer and its action IDs.
+        if (this.answers.has(key)) return;
+      } else {
+        this.inFlight.delete(key);
+      }
+      // An unknown sentence stays new: no answer, no failure, so a later
+      // text change can send it to the model.
+      if (unknownIndices.has(index)) return;
       // A sentence with no fix is still an answer: it is not sent again.
       this.answers.set(key, { fixes: fixes[index], textHash });
-      this.inFlight.delete(key);
       this.failed.delete(key);
     });
     this.outstanding.delete(batch);
@@ -191,6 +257,7 @@ export class SentenceCheckSession {
   reset(): void {
     this.answers.clear();
     this.inFlight.clear();
+    this.reading.clear();
     this.failed.clear();
     this.outstanding.clear();
   }
@@ -246,11 +313,13 @@ export class SentenceCheckSession {
   }
 
   private release(batch: CheckBatch, failed: boolean): void {
-    const keys = this.outstanding.get(batch);
-    if (!keys) return;
+    const reservation = this.outstanding.get(batch);
+    if (!reservation) return;
+    const { keys, memoryOnly } = reservation;
+    const busy = memoryOnly ? this.reading : this.inFlight;
     for (const key of keys) {
-      this.inFlight.delete(key);
-      if (failed) this.failed.add(key);
+      busy.delete(key);
+      if (failed && !memoryOnly && !this.answers.has(key)) this.failed.add(key);
     }
     this.outstanding.delete(batch);
   }
@@ -335,6 +404,11 @@ export function buildCheckRows(text: string, suggestions: readonly Suggestion[])
 
 function isCheckable(sentence: string): boolean {
   return HAS_WORD.test(sentence) && sentence.length <= CHECK_BATCH_MAX_TEXT_LENGTH;
+}
+
+// A model check also needs enough words; cache-only lookups do not.
+function isModelCheckable(sentence: string): boolean {
+  return isCheckable(sentence) && wordTokens(sentence).length >= MIN_MODEL_WORDS;
 }
 
 function sentenceOffsets(sentences: readonly string[]): number[] {
