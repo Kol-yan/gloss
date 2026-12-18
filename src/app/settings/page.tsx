@@ -3,6 +3,7 @@ import { SettingsPanel } from "@/components/provider-access";
 import { ToolsSection } from "@/features/settings/tools-section";
 import { TranslationLanguageSettings } from "@/features/settings/translation-language";
 import { TextPrivacySettings } from "@/features/settings/text-privacy";
+import { UsageSettings } from "@/features/settings/usage-section";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -14,6 +15,7 @@ export default function SettingsPage() {
         <div className="flex min-w-0 flex-col gap-6">
           <SettingsPanel />
           <TranslationLanguageSettings />
+          <UsageSettings />
           <TextPrivacySettings />
         </div>
       </div>
