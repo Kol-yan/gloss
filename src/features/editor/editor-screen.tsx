@@ -33,7 +33,7 @@ import {
 } from "@/shared/writing/personal-dictionary";
 import { SamplePicker } from "./sample-picker";
 import type { CheckLocal, CheckStatus, CheckWithAi, Dictate, ProofreadOutcome, ProviderPause, RecheckSentences } from "./types";
-import { sentencesTouchedBy, useAutoCheck, type AutoCheck, type AutoCheckSender } from "./use-auto-check";
+import { sentencesTouchedBy, useAutoCheck, type AutoCheck, type AutoCheckSender, type CheckMemoryHooks } from "./use-auto-check";
 import { WritingSurface, type WritingSurfaceHandle } from "./writing-surface";
 import type { LocalCheckStatus } from "./local-checker";
 import {
@@ -69,6 +69,9 @@ export type EditorScreenProps = {
   // Sentence-batch auto-check. When given (and AI is available) changed sentences
   // are sent automatically after a typing pause and the detector stays off.
   checkSentences?: AutoCheckSender;
+  // Cache-only sender and check-memory hooks, wired by the session owner.
+  sendMemory?: AutoCheckSender;
+  checkMemory?: CheckMemoryHooks;
   // In-browser rule checker. Runs shortly after the learner stops typing.
   checkLocal?: CheckLocal;
   localCheckStatus?: LocalCheckStatus;
@@ -113,6 +116,8 @@ export function EditorScreen({
   initialCheckStatus = "idle",
   checkWithAi,
   checkSentences,
+  sendMemory,
+  checkMemory,
   checkLocal,
   localCheckStatus,
   onStartPractice,
@@ -409,6 +414,13 @@ export function EditorScreen({
   // exactly what it undoes. Typing after a fix makes Undo impossible, and the
   // list is cleared with it.
   const mistakeBatches = useRef<string[][]>([]);
+  // The last verified write-back (apply/Fix all), so Undo can derive back
+  // with the inverse edits instead of re-checking the restored sentence.
+  const lastAppliedRef = useRef<{
+    before: string; after: string;
+    edits: Array<{ start: number; end: number; replacement: string }>;
+    inverseEdits: Array<{ start: number; end: number; replacement: string }>;
+  } | null>(null);
   const reportMistakes = (suggestions: Suggestion[], text: string) => {
     if (!onMistake) return;
     const ids: string[] = [];
@@ -422,7 +434,14 @@ export function EditorScreen({
   };
   const undo = useCallback(() => {
     autoCheckRef.current?.disarm();
+    const stored = lastAppliedRef.current;
     dispatch({ type: "undo" });
+    // Deriving back keeps the restored sentence known: its fix shows again
+    // with no dispatch for it (T16). Falls back to the reducer's restore.
+    if (stored && docRef.current.text === stored.after) {
+      autoCheckRef.current?.recordApplied(stored.after, stored.before, stored.inverseEdits);
+      lastAppliedRef.current = null;
+    }
     setPopover(null);
     showNotice("Undone.");
     const undone = mistakeBatches.current.pop();
@@ -549,7 +568,18 @@ export function EditorScreen({
     dispatch({ type: "apply", id, ...(replacement === undefined ? {} : { replacement }) });
     if (applicable) {
       const fixed = doc.text.slice(0, suggestion.start) + suggestion.replacement + doc.text.slice(suggestion.end);
-      autoCheckRef.current?.recordChecked(fixed, sentencesTouchedBy(fixed, [{ start: suggestion.start, end: suggestion.start + suggestion.replacement.length }]));
+      const derived = autoCheckRef.current?.recordApplied(doc.text, fixed, [
+        { start: suggestion.start, end: suggestion.end, replacement: suggestion.replacement },
+      ]);
+      if (!derived) {
+        autoCheckRef.current?.recordChecked(fixed, sentencesTouchedBy(fixed, [{ start: suggestion.start, end: suggestion.start + suggestion.replacement.length }]));
+      }
+      lastAppliedRef.current = {
+        before: doc.text,
+        after: fixed,
+        edits: [{ start: suggestion.start, end: suggestion.end, replacement: suggestion.replacement }],
+        inverseEdits: [{ start: suggestion.start, end: suggestion.start + suggestion.replacement.length, replacement: suggestion.original }],
+      };
     }
     setActiveId(null);
     if (!applicable) return;
@@ -576,6 +606,16 @@ export function EditorScreen({
   const dismiss = (id: string) => {
     const suggestion = doc.suggestions.find((s) => s.id === id);
     dispatch({ type: "dismiss", id });
+    // Remember the dismissal by decision key, in this session at once and on
+    // the server for every client.
+    const keys = new Set<string>();
+    if (suggestion?.decisionKey) keys.add(suggestion.decisionKey);
+    const memberIds = (suggestion as { memberIds?: string[] } | undefined)?.memberIds;
+    for (const memberId of memberIds ?? []) {
+      const member = doc.suggestions.find((s) => s.id === memberId);
+      if (member?.decisionKey) keys.add(member.decisionKey);
+    }
+    for (const key of keys) autoCheckRef.current?.dismiss(key);
     setActiveId(null);
     if (suggestion) {
       showNotice("Dismissed.");
@@ -602,7 +642,19 @@ export function EditorScreen({
       for (const fix of [...plan].sort((a, b) => b.start - a.start)) {
         fixed = fixed.slice(0, fix.start) + fix.replacement + fixed.slice(fix.end);
       }
-      autoCheckRef.current?.recordChecked(fixed, sentencesTouchedBy(fixed, touched));
+      const sortedPlan = [...plan].sort((a, b) => a.start - b.start);
+      const edits = sortedPlan.map((fix) => ({ start: fix.start, end: fix.end, replacement: fix.replacement }));
+      let inverseShift = 0;
+      const inverseEdits = sortedPlan.map((fix) => {
+        const inverse = { start: fix.start + inverseShift, end: fix.start + inverseShift + fix.replacement.length, replacement: fix.original };
+        inverseShift += fix.replacement.length - (fix.end - fix.start);
+        return inverse;
+      });
+      const derived = autoCheckRef.current?.recordApplied(doc.text, fixed, edits);
+      if (!derived) {
+        autoCheckRef.current?.recordChecked(fixed, sentencesTouchedBy(fixed, touched));
+      }
+      lastAppliedRef.current = { before: doc.text, after: fixed, edits, inverseEdits };
     }
     setActiveId(null);
     setPopover(null);
@@ -693,6 +745,8 @@ export function EditorScreen({
     onChecksLeft: (n) => { if (n !== undefined) noteChecksUsed(n); },
     onFailure: (reason) => { setStatus(reason === "quota" ? "quota" : reason === "unavailable" ? "unavailable" : "failed"); },
     resolveAllowed,
+    sendMemory,
+    checkMemory,
   });
   useEffect(() => { autoCheckRef.current = autoCheck; });
 

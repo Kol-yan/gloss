@@ -270,3 +270,160 @@ describe("useAutoCheck", () => {
     expect(h.batches[1].sentences).toEqual(["My brother have two"]);
   });
 });
+
+describe("check memory in the editor (T33c, dismiss, applied derive)", () => {
+  const KEY1 = "1".padStart(64, "0");
+  const KEY2 = "2".padStart(64, "0");
+  const KEY3 = "3".padStart(64, "0");
+  const KEY4 = "4".padStart(64, "0");
+
+  function useMemoryHarness() {
+    (ReactMock as unknown as { __resetReactMock(): void }).__resetReactMock();
+    (ReactMock as unknown as { __beginRender(): void }).__beginRender();
+    const state = { text: "", caret: 0 };
+    const batches: CheckBatch[] = [];
+    const memoryBatches: CheckBatch[] = [];
+    const suggested: Array<{ text: string; replacements: string[] }> = [];
+    const postedDismissed: string[] = [];
+    const postedApplied: Array<{ before: string; edits: Array<{ start: number; end: number; replacement: string }>; settingsRevision?: string }> = [];
+    const revisions = { decisions: 4, settings: "settings-a", keys: [] as string[] };
+    const at = (word: string) => FULL.indexOf(word);
+    const send = async (batch: CheckBatch) => {
+      batches.push({ text: batch.text, sentences: [...batch.sentences] });
+      const fix = (id: string, word: string, replacement: string, decisionKey: string) => ({
+        id, source: "ai" as const, category: "error" as const,
+        start: at(word), end: at(word) + word.length,
+        original: word, replacement, reason: "t", meaningChange: false, meaning: null, decisionKey,
+      });
+      return {
+        ok: true as const,
+        suggestions: batch.sentences.includes("I has a cat.")
+          ? [
+              fix("m-has", "has", "have", KEY1),
+              fix("m-go", "go", "goes", KEY2),
+              fix("m-school", "school", "schools", KEY3),
+              fix("m-was", "was", "were", KEY4),
+            ]
+          : [],
+        decisionsRevision: revisions.decisions,
+        settingsRevision: revisions.settings,
+      };
+    };
+    const auto = useAutoCheck({
+      enabled: true,
+      getText: () => state.text,
+      getCaret: () => state.caret,
+      send,
+      sendMemory: async (batch) => {
+        memoryBatches.push({ text: batch.text, sentences: [...batch.sentences] });
+        return { ok: true as const, suggestions: [], unknown: batch.sentences.map((_, i) => i) };
+      },
+      onSuggestions: (text, suggestions) => {
+        suggested.push({ text, replacements: suggestions.map((s) => s.replacement) });
+      },
+      checkMemory: {
+        knownEpoch: () => 0,
+        getState: async () => {
+          states.push(1);
+          return { textEpoch: 0, decisionsRevision: revisions.decisions, settingsRevision: revisions.settings };
+        },
+        getDismissed: async (since) => {
+          dismissedReads.push(since);
+          return { textEpoch: 0, decisionsRevision: revisions.decisions, keys: revisions.keys };
+        },
+        postDismissed: async (key) => { postedDismissed.push(key); },
+        postApplied: async (before, edits, settingsRevision) => { postedApplied.push({ before, edits, settingsRevision }); },
+        onEpochConflict: () => undefined,
+      },
+    });
+    const states: number[] = [];
+    const dismissedReads: number[] = [];
+    return {
+      auto, batches, memoryBatches, suggested, postedDismissed, postedApplied, states, dismissedReads, state,
+      setDecisions(revision: number, keys: string[]) { revisions.decisions = revision; revisions.keys = keys; },
+      setSettings(revision: string) { revisions.settings = revision; },
+      type(text: string) { state.text = text; state.caret = text.length; auto.arm(); },
+    };
+  }
+
+  it("T33c: one state read and one dismissed read hide the remote dismissal, with no proofread or detect traffic", async () => {
+    const h = useMemoryHarness();
+    h.type(FULL);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.batches).toHaveLength(1);
+    expect(h.suggested.at(-1)?.replacements).toContain("have");
+
+    // The Mac dismisses the sentence-1 fix (revision 4 -> 5) right after.
+    h.setDecisions(5, [KEY1]);
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(h.states).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.states).toHaveLength(1);
+    expect(h.dismissedReads).toEqual([4]);
+    expect(h.suggested.at(-1)?.replacements).not.toContain("have");
+    expect(h.suggested.at(-1)?.replacements).toEqual(expect.arrayContaining(["goes", "were"]));
+    expect(h.batches).toHaveLength(1); // the poll sent no proofread batch
+    h.auto.reset();
+  });
+
+  it("dismiss hides the fix at once and posts the decision key, with no new dispatch", async () => {
+    const h = useMemoryHarness();
+    h.type(FULL);
+    await vi.advanceTimersByTimeAsync(1500);
+    h.auto.dismiss(KEY1);
+    expect(h.postedDismissed).toEqual([KEY1]);
+    expect(h.suggested.at(-1)?.replacements).not.toContain("have");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.batches).toHaveLength(1);
+    h.auto.reset();
+  });
+
+  it("recordApplied derives the checked sentence, posts applied once, and undo derives back", async () => {
+    const h = useMemoryHarness();
+    h.type(FULL);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.batches).toHaveLength(1);
+
+    const after = FULL.replace("She go ", "She goes ");
+    const start = FULL.indexOf("go");
+    expect(h.auto.recordApplied(FULL, after, [{ start, end: start + 2, replacement: "goes" }])).toBe(true);
+    expect(h.postedApplied).toEqual([
+      { before: "She go to school.", edits: [{ start: 4, end: 6, replacement: "goes" }], settingsRevision: "settings-a" },
+    ]);
+    const replacements = h.suggested.at(-1)?.replacements ?? [];
+    expect(replacements).not.toContain("goes");
+    expect(replacements).toEqual(expect.arrayContaining(["have", "schools", "were"]));
+
+    h.state.text = after;
+    h.auto.arm();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.batches).toHaveLength(1); // derived sentences are never re-sent
+
+    const undoStart = after.indexOf("goes");
+    expect(h.auto.recordApplied(after, FULL, [{ start: undoStart, end: undoStart + 4, replacement: "go" }])).toBe(true);
+    expect(h.suggested.at(-1)?.replacements).toContain("goes");
+    h.auto.reset();
+  });
+
+  it("recordApplied never uploads a sentence that was not previously checked", async () => {
+    const h = useMemoryHarness();
+    const other = "They plays football every day now.";
+    const changed = other.replace("plays", "play");
+    const start = other.indexOf("plays");
+    expect(h.auto.recordApplied(other, changed, [{ start, end: start + 5, replacement: "play" }])).toBe(false);
+    expect(h.postedApplied).toEqual([]);
+    h.auto.reset();
+  });
+
+  it("a settings revision change drops answers into a cache-only lookup, never a model batch", async () => {
+    const h = useMemoryHarness();
+    h.type(FULL);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.batches).toHaveLength(1);
+    h.setSettings("settings-b");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.memoryBatches).toHaveLength(1);
+    expect(h.batches).toHaveLength(1);
+    h.auto.reset();
+  });
+});

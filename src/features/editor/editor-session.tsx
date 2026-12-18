@@ -13,6 +13,10 @@ import {
   isUnauthorized,
   learnExpressionsGated,
   proofreadGated,
+  checkMemoryDismissedGated,
+  checkMemoryStateGated,
+  postCheckMemoryAppliedGated,
+  postCheckMemoryDismissedGated,
   recordDecision,
   recordMistake,
   forgetMistake,
@@ -35,7 +39,7 @@ import { hashText } from "@/lib/text";
 import type { GrammarNotice, Suggestion } from "@/shared/contracts";
 import type { WritingRange } from "@/lib/expression-matches";
 import { EditorScreen } from "./editor-screen";
-import type { AutoCheckSender } from "./use-auto-check";
+import type { AutoCheckSender, CheckMemoryHooks } from "./use-auto-check";
 import { mistakeContext } from "./mistake-context";
 import { checkLocal, getLocalCheckerStatus, getServerLocalCheckerStatus, subscribeLocalChecker } from "./local-checker";
 import { bindToLearner, type DetectOutcome, type DetectSentences } from "./sentence-detect";
@@ -179,6 +183,89 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
     return { ok: false, reason: "failed" };
   }, [intentGate, writingRequest]);
+
+  // Cache-only twin of the batch sender: the same gated proofread with
+  // memoryOnly, used after a settings change so known sentences come back
+  // from engine memory and unknown ones stay unsent (never the provider).
+  const checkSentencesMemory: AutoCheckSender = useCallback(async (batch) => {
+    const request = writingRequest();
+    if (!request) return { ok: false, reason: "unavailable" };
+    const result = await proofreadGated(batch.text, { ...request, sentences: batch.sentences, memoryOnly: true });
+    if (!request.current()) return { ok: false, reason: "unavailable" };
+    if (result.ok) {
+      setProviderPause(null);
+      return {
+        ok: true,
+        suggestions: result.data.suggestions,
+        checksLeft: checksRemaining(result.data.quota) ?? undefined,
+        ...(result.data.unknown ? { unknown: result.data.unknown } : {}),
+      };
+    }
+    if (isUnauthorized(result)) void getMe();
+    if (isTextsForgotten(result)) {
+      intentGate.observeConflict(result.textEpoch);
+      if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
+      return { ok: false, reason: "unavailable" };
+    }
+    if (isQuota(result)) return { ok: false, reason: "quota" };
+    if (isAiOff(result)) return { ok: false, reason: "unavailable" };
+    return { ok: false, reason: "failed" };
+  }, [intentGate, writingRequest]);
+
+  // Check-memory hooks: every call re-reads the writing scope (authentic
+  // learner + epoch fence) and re-checks currency after the await, exactly
+  // like the proofread senders above.
+  const checkMemory = useCallback((): CheckMemoryHooks | undefined => {
+    if (!learnerId) return undefined;
+    return {
+      knownEpoch: () => intentGate.scopeEpoch(),
+      getState: async () => {
+        const request = writingRequest();
+        if (!request) return null;
+        const result = await checkMemoryStateGated(request);
+        if (!request.current()) return null;
+        if (result.ok) return result.data;
+        if (isUnauthorized(result)) void getMe();
+        if (isTextsForgotten(result)) {
+          intentGate.observeConflict(result.textEpoch);
+          if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
+        }
+        return null;
+      },
+      getDismissed: async (since) => {
+        const request = writingRequest();
+        if (!request) return null;
+        const result = await checkMemoryDismissedGated(since, request);
+        if (!request.current()) return null;
+        if (result.ok) return result.data;
+        if (isUnauthorized(result)) void getMe();
+        if (isTextsForgotten(result)) {
+          intentGate.observeConflict(result.textEpoch);
+          if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
+        }
+        return null;
+      },
+      postDismissed: async (decisionKey) => {
+        const request = writingRequest();
+        if (!request) return null;
+        const result = await postCheckMemoryDismissedGated(decisionKey, request);
+        return request.current() && result.ok ? result.data : null;
+      },
+      postApplied: async (before, edits, settingsRevision) => {
+        const request = writingRequest();
+        if (!request) return null;
+        const result = await postCheckMemoryAppliedGated(before, edits, {
+          ...request,
+          ...(settingsRevision === undefined ? {} : { settingsRevision }),
+        });
+        return request.current() && result.ok ? result.data : null;
+      },
+      onEpochConflict: (epoch) => {
+        intentGate.observeConflict(epoch);
+        publishTextPrivacy(learnerId, epoch);
+      },
+    };
+  }, [intentGate, learnerId, writingRequest])();
 
   const dictateSpeech: Dictate = useCallback(async (audio, signal): Promise<DictationOutcome> => {
     const result = await dictate(audio, signal);
@@ -348,6 +435,8 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           aiAvailable={me?.ok ? me.data.aiEnabled && (me.data.accessMode !== "byok" || access.hasKey) : false}
           checkWithAi={checkWithAi}
           checkSentences={checkSentences}
+          sendMemory={checkSentencesMemory}
+          checkMemory={checkMemory}
           dictate={dictateSpeech}
           detectSentences={detectSentences}
           textIntent={intentGate}

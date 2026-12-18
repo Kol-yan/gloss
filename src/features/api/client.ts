@@ -26,6 +26,8 @@ import {
   ProofreadResponse,
   SuggestionDecisionResponse,
   TranscribeResponse,
+  CheckMemoryState,
+  CheckMemoryDismissed,
   WordsResponse,
   WordStatusResponse,
   type ApiErrorCode,
@@ -325,6 +327,57 @@ export function detectGated(
       sentences,
     }),
     DetectResponse,
+  );
+}
+
+// Check-memory endpoints (wave 4): revisions and dismissal keys travel
+// without any text except the applied post, whose `before` is one sentence
+// the learner's own applied fix touched. Every call is learner-gated the
+// same way as proofread: the epoch fence travels, and the caller re-checks
+// currency after the await.
+
+/** `GET /api/check-memory/state`: both revisions and the epoch, no text. */
+export function checkMemoryStateGated(options: CloudCheckOptions) {
+  const headers = new Headers();
+  headers.set("x-gloss-learner", options.learnerId);
+  return call("/api/check-memory/state", { method: "GET", headers }, CheckMemoryState);
+}
+
+/** `GET /api/check-memory/dismissed?since=N`: keys dismissed since a revision. */
+export function checkMemoryDismissedGated(since: number, options: CloudCheckOptions) {
+  const headers = new Headers();
+  headers.set("x-gloss-learner", options.learnerId);
+  return call(`/api/check-memory/dismissed?since=${encodeURIComponent(String(since))}`, { method: "GET", headers }, CheckMemoryDismissed);
+}
+
+/** `POST /api/check-memory/dismissed`: remember one dismissal by decision key. */
+export function postCheckMemoryDismissedGated(decisionKey: string, options: CloudCheckOptions) {
+  return paidCall(
+    "/api/check-memory/dismissed",
+    learnerPostJson(options.learnerId, {
+      knownEpoch: options.knownEpoch ?? 0,
+      decisionKey,
+    }),
+    CheckMemoryState,
+  );
+}
+
+/** `POST /api/check-memory/applied`: one previously checked sentence changed
+ * by applied fixes; ranges are relative to that sentence. */
+export function postCheckMemoryAppliedGated(
+  before: string,
+  edits: Array<{ start: number; end: number; replacement: string }>,
+  options: CloudCheckOptions & { settingsRevision?: string },
+) {
+  return paidCall(
+    "/api/check-memory/applied",
+    learnerPostJson(options.learnerId, {
+      knownEpoch: options.knownEpoch ?? 0,
+      ...(options.settingsRevision === undefined ? {} : { settingsRevision: options.settingsRevision }),
+      before,
+      edits,
+    }),
+    z.object({ derived: z.boolean() }),
   );
 }
 
