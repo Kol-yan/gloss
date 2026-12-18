@@ -92,8 +92,10 @@ describe("X-Gloss-Client on model-backed routes", () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
       const statuses: number[] = [];
+      // The web route treats its legacy fresh bit as a no-op, so attempts that
+      // must reach the provider again come from another client.
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        statuses.push((await send(proofreadRoute, "/api/proofread", { ...proofreadBody(), fresh: true }, "web")).status);
+        statuses.push((await send(proofreadRoute, "/api/proofread", { ...proofreadBody(), fresh: true }, "desktop")).status);
       }
       // The public route reports an unavailable model for the provider's 429.
       expect(statuses).toEqual([200, 503, 200]);

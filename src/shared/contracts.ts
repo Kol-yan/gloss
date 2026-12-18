@@ -6,6 +6,9 @@ import { MAX_IPA_LENGTH } from "@/lib/pronunciation";
 
 export const MAX_TEXT_LENGTH = 6000;
 export const MAX_DETECT_SENTENCES = 8;
+// A memory-only lookup sends only sentences and never reaches the model, so
+// one request can carry a larger ready batch than a model-checked request.
+export const MAX_MEMORY_ONLY_SENTENCES = 256;
 export const MAX_DETECT_TOTAL_TEXT_LENGTH = 6000;
 export const MAX_DETECT_LOCAL_RANGES = 32;
 
@@ -46,23 +49,69 @@ export type Suggestion = z.infer<typeof Suggestion>;
 
 const TextEpoch = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 
-export const ProofreadRequest = z.object({
+const ProofreadRequestFields = {
   // Client-generated idempotency key: a retried request with the same id
   // returns the stored result instead of calling the model again.
   requestId: z.uuid(),
   knownEpoch: TextEpoch.optional(),
   fresh: z.boolean().optional(),
-  text: z.string().min(1).max(MAX_TEXT_LENGTH),
   // The desktop can supply the exact changed sentences it selected. This
   // keeps server sentence numbering aligned with the desktop sentence cache.
   sentences: z.array(z.string().min(1).max(MAX_TEXT_LENGTH).refine((sentence) => sentence.trim() === sentence))
-    .min(1).max(MAX_DETECT_SENTENCES).optional(),
-}).superRefine((request, context) => {
-  if (request.sentences && request.text !== request.sentences.join(" ")) {
-    context.addIssue({ code: "custom", path: ["sentences"], message: "Sentences must match the request text." });
+    .min(1).max(MAX_MEMORY_ONLY_SENTENCES).optional(),
+  text: z.string().min(1).max(MAX_TEXT_LENGTH).optional(),
+};
+const ProofreadRequestBase = z.object({ ...ProofreadRequestFields, memoryOnly: z.boolean().optional() });
+const LearningRequestBase = z.object(ProofreadRequestFields).strict();
+
+function normalRequestProblems(request: {
+  text?: string;
+  sentences?: string[];
+}): { path: "text" | "sentences"; message: string }[] {
+  if (request.text === undefined) return [{ path: "text", message: "Text is required." }];
+  if (!request.sentences) return [];
+  if (request.sentences.length > MAX_DETECT_SENTENCES) {
+    return [{ path: "sentences", message: `At most ${MAX_DETECT_SENTENCES} sentences can be sent to the model.` }];
   }
-});
+  if (request.text !== request.sentences.join(" ")) {
+    return [{ path: "sentences", message: "Sentences must match the request text." }];
+  }
+  return [];
+}
+
+// Memory-only lookups may omit text: the sentences are the whole request and
+// their joined text is derived here. Older servers require text and reject
+// them safely. A normal request keeps its text and explicit sentence limit.
+export const ProofreadRequest = ProofreadRequestBase.superRefine((request, context) => {
+  if (request.memoryOnly) {
+    if (request.fresh) {
+      context.addIssue({ code: "custom", path: ["fresh"], message: "fresh cannot be combined with memoryOnly." });
+    }
+    if (!request.sentences) {
+      context.addIssue({ code: "custom", path: ["sentences"], message: "Sentences are required for a memory-only lookup." });
+      return;
+    }
+    const joined = request.sentences.join(" ");
+    if (joined.length > MAX_TEXT_LENGTH) {
+      context.addIssue({ code: "custom", path: ["sentences"], message: "Memory-only sentences exceed the text limit." });
+    }
+    if (request.text !== undefined && request.text !== joined) {
+      context.addIssue({ code: "custom", path: ["sentences"], message: "Sentences must match the request text." });
+    }
+    return;
+  }
+  for (const issue of normalRequestProblems(request)) {
+    context.addIssue({ code: "custom", path: [issue.path], message: issue.message });
+  }
+}).transform((request) => ({ ...request, text: request.text ?? request.sentences?.join(" ") ?? "" }));
 export type ProofreadRequest = z.infer<typeof ProofreadRequest>;
+// Learning has no memory-only lookup.
+export const LearningRequest = LearningRequestBase.superRefine((request, context) => {
+  for (const issue of normalRequestProblems(request)) {
+    context.addIssue({ code: "custom", path: [issue.path], message: issue.message });
+  }
+}).transform((request) => ({ ...request, text: request.text ?? request.sentences?.join(" ") ?? "" }));
+export type LearningRequest = z.infer<typeof LearningRequest>;
 
 export const DetectLocalRange = z.object({
   start: z.number().int().nonnegative(),
@@ -99,6 +148,10 @@ export const ProofreadResponse = z.object({
   checkRunId: z.string(),
   textHash: z.string(),
   suggestions: z.array(Suggestion),
+  // Zero-based positions, in request sentence order, of sentences a
+  // memory-only lookup could not answer from memory. Present on every
+  // memory-only answer and absent otherwise.
+  unknown: z.array(z.number().int().nonnegative()).optional(),
   // Proofread quota after this check, so the editor can show checks left.
   quota: QuotaState,
 });
@@ -640,8 +693,6 @@ export const PracticeSessionFinishResponse = z.object({
 export type PracticeSessionFinishResponse = z.infer<typeof PracticeSessionFinishResponse>;
 
 export const MAX_LEARNING_EXPRESSIONS = 30;
-export const LearningRequest = ProofreadRequest.strict();
-export type LearningRequest = z.infer<typeof LearningRequest>;
 export const LearningResponse = z.object({ suggestions: z.array(Suggestion).max(2), quota: QuotaState }).strict();
 export type LearningResponse = z.infer<typeof LearningResponse>;
 

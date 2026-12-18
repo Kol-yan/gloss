@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashText } from "@/lib/text";
 import { createByokSession } from "@/server/auth/byok";
 import { detect } from "@/server/detect/service";
+import { ProofreadRequest, ProofreadResponse } from "@/shared/contracts";
 import { closeDb } from "@/server/db";
 import { decideSuggestion } from "@/server/proofread/decisions";
 import { proofread } from "@/server/proofread/service";
@@ -607,5 +608,286 @@ describe("sentence reuse log names the client", () => {
     expect(engineLog().filter((line) => line.startsWith("[gloss] sentence reuse"))).toEqual([
       "[gloss] sentence reuse role=detect client=web cached=0 sent=1",
     ]);
+  });
+});
+
+describe("memory-only proofread lookups", () => {
+  const engineLog = captureInfo();
+  function browserLogin() {
+    const result = login();
+    sessionCookie = result.sessionToken;
+    return result;
+  }
+
+  const fixSentence = "She go to school.";
+  const cleanSentence = "We keep the door open.";
+  const unknownSentence = "Clean start here.";
+  const sheFix = {
+    sentence_index: 0,
+    corrected: "She goes to school.",
+    changes: [{ original: "go", replacement: "goes", reason: "Use the third-person verb form." }],
+  };
+
+  function postProofread(body: unknown, client?: string) {
+    return proofreadRoute(new Request("http://localhost/api/proofread", {
+      method: "POST",
+      headers: client === undefined ? {} : { "x-gloss-client": client },
+      body: JSON.stringify(body),
+    }));
+  }
+
+  async function warm(text: string, corrections: unknown[]) {
+    fetchMock.mockResolvedValueOnce(proofreadReply(corrections));
+    const response = await postProofread({ requestId: requestId(), text }, "desktop");
+    expect(response.status).toBe(200);
+    return ProofreadResponse.parse(await response.json());
+  }
+
+  it("parses memory-only requests and keeps the normal explicit sentence limit", () => {
+    const id = requestId();
+    const parsed = ProofreadRequest.parse({ requestId: id, memoryOnly: true, sentences: [fixSentence] });
+    expect(parsed).toMatchObject({ requestId: id, memoryOnly: true, sentences: [fixSentence], text: fixSentence });
+    expect(() => ProofreadRequest.parse({ requestId: id, memoryOnly: true, fresh: true, sentences: [fixSentence] })).toThrow();
+    expect(() => ProofreadRequest.parse({ requestId: id, memoryOnly: true, sentences: [] })).toThrow();
+    expect(() => ProofreadRequest.parse({ requestId: id, memoryOnly: true })).toThrow();
+    expect(() => ProofreadRequest.parse({
+      requestId: id, memoryOnly: true, sentences: Array.from({ length: 257 }, (_, index) => `Item ${index} works.`),
+    })).toThrow();
+    expect(() => ProofreadRequest.parse({
+      requestId: id, memoryOnly: true, sentences: ["a".repeat(4000), "b".repeat(4000)],
+    })).toThrow();
+    expect(() => ProofreadRequest.parse({
+      requestId: id, memoryOnly: true, sentences: [fixSentence], text: cleanSentence,
+    })).toThrow();
+    expect(() => ProofreadRequest.parse({ requestId: id, sentences: [fixSentence] })).toThrow();
+    const nine = Array.from({ length: 9 }, (_, index) => `Item ${index} works.`);
+    expect(() => ProofreadRequest.parse({ requestId: id, text: nine.join(" "), sentences: nine })).toThrow();
+  });
+
+  it("answers known clean and fixed sentences with UTF-16 ranges and lists unknown positions", async () => {
+    const { learner } = browserLogin();
+    await warm(`${fixSentence} ${cleanSentence}`, [sheFix]);
+    const reservations = db().prepare("SELECT COUNT(*) AS n FROM usage_reservations").get();
+    const id = requestId();
+    const response = await postProofread({
+      requestId: id, memoryOnly: true, knownEpoch: 0, sentences: [unknownSentence, fixSentence, cleanSentence],
+    }, "desktop");
+    expect(response.status).toBe(200);
+    const body = ProofreadResponse.parse(await response.json());
+    expect(body.unknown).toEqual([0]);
+    expect(body.suggestions).toEqual([expect.objectContaining({
+      start: 22, end: 24, original: "go", replacement: "goes", category: "error", source: "ai",
+    })]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations").get()).toEqual(reservations);
+    expect(db().prepare(
+      "SELECT purpose, client, status, cached_sentences, sent_sentences FROM check_runs WHERE id = ?",
+    ).get(body.checkRunId)).toEqual({
+      purpose: "proofread", client: "desktop", status: "ok", cached_sentences: 2, sent_sentences: 0,
+    });
+    expect(engineLog().at(-1)).toBe("[gloss] sentence reuse role=proofread client=desktop cached=2 sent=0");
+    expect(decideSuggestion(learner, body.suggestions[0].id, "accepted").status).toBe("accepted");
+
+    const replay = await postProofread({
+      requestId: id, memoryOnly: true, sentences: [unknownSentence, fixSentence, cleanSentence],
+    }, "desktop");
+    expect(replay.status).toBe(409);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a full miss with every position unknown and no model call or reservation", async () => {
+    const { learner } = browserLogin();
+    const response = await postProofread({
+      requestId: requestId(), memoryOnly: true, sentences: ["Alpha one works.", "Beta two works."],
+    }, "extension");
+    expect(response.status).toBe(200);
+    const body = ProofreadResponse.parse(await response.json());
+    expect(body.suggestions).toEqual([]);
+    expect(body.unknown).toEqual([0, 1]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ?").get(learner.id))
+      .toEqual({ n: 0 });
+    expect(db().prepare(
+      "SELECT purpose, client, status, cached_sentences, sent_sentences FROM check_runs WHERE id = ?",
+    ).get(body.checkRunId)).toEqual({
+      purpose: "proofread", client: "extension", status: "ok", cached_sentences: 0, sent_sentences: 0,
+    });
+  });
+
+  it("accepts twelve sentences in one memory-only lookup and caps memory-only at 256", async () => {
+    browserLogin();
+    await warm(fixSentence, [sheFix]);
+    const unknown = Array.from({ length: 11 }, (_, index) => `Thing number ${index + 1} happens.`);
+    const sentences = [...unknown.slice(0, 3), fixSentence, ...unknown.slice(3)];
+    const response = await postProofread({ requestId: requestId(), memoryOnly: true, sentences }, "extension");
+    expect(response.status).toBe(200);
+    const body = ProofreadResponse.parse(await response.json());
+    expect(body.unknown).toEqual([0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11]);
+    expect(body.suggestions).toHaveLength(1);
+    const prefix = sentences.slice(0, 3).join(" ").length + 1;
+    expect(body.suggestions[0]).toMatchObject({ start: prefix + 4, end: prefix + 6, original: "go", replacement: "goes" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const normal = await postProofread({
+      requestId: requestId(), text: sentences.join(" "), sentences,
+    }, "desktop");
+    expect(normal.status).toBe(400);
+    const tooMany = await postProofread({
+      requestId: requestId(), memoryOnly: true,
+      sentences: Array.from({ length: 257 }, (_, index) => `Item ${index} works.`),
+    }, "extension");
+    expect(tooMany.status).toBe(400);
+    const tooLong = await postProofread({
+      requestId: requestId(), memoryOnly: true, sentences: ["a".repeat(4000), "b".repeat(4000)],
+    }, "extension");
+    expect(tooLong.status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not join or wait for an in-flight model call", async () => {
+    const { learner } = browserLogin();
+    const pending = Promise.withResolvers<Response>();
+    let admitted!: () => void;
+    const started = new Promise<void>((resolve) => { admitted = resolve; });
+    fetchMock.mockImplementationOnce(() => {
+      admitted();
+      return pending.promise;
+    });
+    const inFlight = postProofread({ requestId: requestId(), text: fixSentence }, "desktop");
+    await started;
+    const response = await postProofread({
+      requestId: requestId(), memoryOnly: true, sentences: [fixSentence, cleanSentence],
+    }, "desktop");
+    expect(response.status).toBe(200);
+    const body = ProofreadResponse.parse(await response.json());
+    expect(body.suggestions).toEqual([]);
+    expect(body.unknown).toEqual([0, 1]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(db().prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ?").get(learner.id))
+      .toEqual({ n: 1 });
+    expect(db().prepare(
+      "SELECT cached_sentences, sent_sentences FROM check_runs WHERE id = ?",
+    ).get(body.checkRunId)).toEqual({ cached_sentences: 0, sent_sentences: 0 });
+
+    pending.resolve(proofreadReply([sheFix]));
+    const answered = await inFlight;
+    expect(answered.status).toBe(200);
+    const after = await postProofread({
+      requestId: requestId(), memoryOnly: true, sentences: [fixSentence],
+    }, "desktop");
+    expect(after.status).toBe(200);
+    const afterBody = ProofreadResponse.parse(await after.json());
+    expect(afterBody.unknown).toEqual([]);
+    expect(afterBody.suggestions).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a stale epoch and returns unknown after texts were forgotten", async () => {
+    const { learner } = browserLogin();
+    await warm(fixSentence, [sheFix]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const erased = forgetTexts(learner.id);
+    expect(erased.status).toBe("done");
+    const stale = await postProofread({
+      requestId: requestId(), memoryOnly: true, knownEpoch: 0, sentences: [fixSentence],
+    }, "desktop");
+    expect(stale.status).toBe(409);
+    const legacy = await postProofread({
+      requestId: requestId(), memoryOnly: true, sentences: [fixSentence],
+    }, "desktop");
+    expect(legacy.status).toBe(409);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const current = await postProofread({
+      requestId: requestId(), memoryOnly: true, knownEpoch: erased.epoch, sentences: [fixSentence],
+    }, "desktop");
+    expect(current.status).toBe(200);
+    const body = ProofreadResponse.parse(await current.json());
+    expect(body.unknown).toEqual([0]);
+    expect(body.suggestions).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(db().prepare("SELECT COUNT(*) AS n FROM check_runs WHERE learner_id = ?").get(learner.id)).toEqual({ n: 2 });
+  });
+
+  it("treats an unconfigured model route as an empty lookup, not a failure", async () => {
+    browserLogin();
+    await warm(fixSentence, [sheFix]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const saved = process.env.OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+    try {
+      const response = await postProofread({
+        requestId: requestId(), memoryOnly: true, knownEpoch: 0, sentences: [fixSentence],
+      }, "desktop");
+      expect(response.status).toBe(200);
+      const body = ProofreadResponse.parse(await response.json());
+      expect(body.unknown).toEqual([0]);
+      expect(body.suggestions).toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(db().prepare(
+        "SELECT provider, model, cached_sentences, sent_sentences FROM check_runs WHERE id = ?",
+      ).get(body.checkRunId)).toEqual({ provider: "-", model: "-", cached_sentences: 0, sent_sentences: 0 });
+    } finally {
+      if (saved === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = saved;
+    }
+    const restored = await postProofread({
+      requestId: requestId(), memoryOnly: true, knownEpoch: 0, sentences: [fixSentence],
+    }, "desktop");
+    expect(restored.status).toBe(200);
+    const body = ProofreadResponse.parse(await restored.json());
+    expect(body.unknown).toEqual([]);
+    expect(body.suggestions).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("web Check with AI retries only missing sentences even with the legacy fresh bit", async () => {
+    browserLogin();
+    const phrases = ["She go to school.", "We was happy.", "They has two cats."];
+    const text = phrases.join(" ");
+    await warm(phrases[0], [sheFix]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockResolvedValueOnce(new Response("provider down", { status: 500 }));
+    const first = await postProofread({ requestId: requestId(), text, fresh: true }, "web");
+    expect(first.status).toBe(503);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sentMessages(1)[1].content).toContain(phrases[1]);
+    expect(sentMessages(1)[1].content).toContain(phrases[2]);
+    expect(sentMessages(1)[1].content).not.toContain(phrases[0]);
+
+    fetchMock.mockResolvedValueOnce(proofreadReply([
+      { sentence_index: 0, corrected: "We were happy.", changes: [] },
+      { sentence_index: 1, corrected: "They have two cats.", changes: [] },
+    ]));
+    const retry = await postProofread({ requestId: requestId(), text, fresh: true }, "web");
+    expect(retry.status).toBe(200);
+    const body = ProofreadResponse.parse(await retry.json());
+    expect(body.suggestions.map(({ start, end, original, replacement }) => ({
+      start, end, original, replacement,
+    }))).toEqual([
+      { start: 4, end: 6, original: "go", replacement: "goes" },
+      { start: 21, end: 24, original: "was", replacement: "were" },
+      { start: 37, end: 40, original: "has", replacement: "have" },
+    ]);
+    expect(body.unknown).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(sentMessages(2)[1].content).toContain(phrases[1]);
+    expect(sentMessages(2)[1].content).toContain(phrases[2]);
+    expect(sentMessages(2)[1].content).not.toContain(phrases[0]);
+    expect(db().prepare(
+      "SELECT cached_sentences, sent_sentences, status FROM check_runs WHERE id = ?",
+    ).get(body.checkRunId)).toEqual({ cached_sentences: 1, sent_sentences: 2, status: "ok" });
+  });
+
+  it("keeps fresh for non-web callers", async () => {
+    browserLogin();
+    await warm(fixSentence, [sheFix]);
+    fetchMock.mockResolvedValueOnce(proofreadReply([]));
+    const response = await postProofread({
+      requestId: requestId(), text: fixSentence, fresh: true,
+    }, "desktop");
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sentMessages(1)[1].content).toContain(fixSentence);
   });
 });

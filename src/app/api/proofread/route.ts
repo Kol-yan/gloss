@@ -5,6 +5,7 @@ import { requireLearner } from "@/server/auth/request";
 import { errorResponse, jsonError, jsonOk, requestBodyErrorResponse } from "@/server/http";
 import { proofread } from "@/server/proofread/service";
 import { providerAccessForLearner } from "@/server/models/access";
+import { ModelNotConfiguredError } from "@/server/models/errors";
 import { modelRequestClient } from "@/server/usage/request-telemetry";
 
 // The text is capped at 6000 UTF-16 units; this also caps its JSON envelope.
@@ -22,10 +23,29 @@ export async function POST(request: Request) {
       return requestBodyErrorResponse(error);
     }
 
+    const client = modelRequestClient(request.headers.get("x-gloss-client"));
+    // The web editor's "Check with AI" used to send fresh on the whole text.
+    // It now means "check what memory does not know", so the legacy bit is a
+    // no-op for web; other callers keep their explicit fresh semantics.
+    if (client === "web" && input.fresh) input = { ...input, fresh: undefined };
+
     requireTextEpoch(learner.id, input.knownEpoch);
+    let providerAccess: ReturnType<typeof providerAccessForLearner> | undefined;
+    if (input.memoryOnly) {
+      // A memory-only lookup does not need a model route; missing provider
+      // credentials make it an empty lookup, not a failed request.
+      try {
+        providerAccess = providerAccessForLearner(learner);
+      } catch (error) {
+        if (!(error instanceof ModelNotConfiguredError)) throw error;
+      }
+    } else {
+      providerAccess = providerAccessForLearner(learner);
+    }
+
     return jsonOk(ProofreadResponse.parse(await proofread(learner, input, {
-      providerAccess: providerAccessForLearner(learner),
-      client: modelRequestClient(request.headers.get("x-gloss-client")),
+      providerAccess,
+      client,
     })));
   } catch (error) {
     return errorResponse(error);

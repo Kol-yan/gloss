@@ -63,6 +63,9 @@ export interface SentenceCachePlanOptions {
    * settings match the learner's frozen snapshot; enables the legacy probe. */
   legacyContext?: string;
   forceFresh?: boolean;
+  /** Answers stored hits and returns misses as unknown without claiming or
+   * waiting on a flight, so a memory-only lookup never blocks a model call. */
+  readOnly?: boolean;
   waitMs?: number;
   now?: Date;
   stillCurrent?: () => boolean;
@@ -100,7 +103,7 @@ export function planSentenceResults<T>(options: SentenceCachePlanOptions, inputs
   const misses: string[] = [];
   const hits = new Map<string, T[]>();
   const owned = new Map<string, { id: string; flight: Flight; flightKey: string }>();
-  const answers = new Map<string, T | Promise<T | null>>();
+  const answers = new Map<string, T | Promise<T | null> | null>();
   const lookup = db.prepare(`SELECT nonce, ciphertext FROM sentence_results
     WHERE id = ? AND learner_id = ? AND key_version = 2 AND created_at > ?`);
   const legacyLookup = !options.forceFresh && options.legacyContext
@@ -163,6 +166,17 @@ export function planSentenceResults<T>(options: SentenceCachePlanOptions, inputs
 
   const claim = (input: string) => {
     const id = sentenceCacheId(learnerId, ctx, input, kId);
+    if (options.readOnly) {
+      const answer = readCurrent(input, id) ?? migrateLegacy(input, id);
+      if (answer !== null) {
+        hits.set(input, [...(hits.get(input) ?? []), answer]);
+        answers.set(input, answer);
+      } else {
+        answers.set(input, null);
+        misses.push(input);
+      }
+      return { mustSend: false, waiter: null };
+    }
     const flightKey = JSON.stringify([database, epoch, id]);
     const existing = owned.get(input)?.flight ?? (options.forceFresh ? undefined : flights.get(flightKey));
     if (existing) {
