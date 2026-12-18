@@ -853,6 +853,7 @@ mod tests {
             reason: "Spelling".into(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         }
     }

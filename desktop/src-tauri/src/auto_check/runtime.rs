@@ -3382,6 +3382,21 @@ impl Reader {
                     Some(Decision::Accepted { token: field.token, before: live_before, after: text.clone() });
                 let before = crate::text::normalize(&field.value);
                 let after = crate::text::normalize(&text);
+                // The exact applied edits (UTF-16 units into `before`): the
+                // server stores the derived answer per sentence after this
+                // verified write, and the webview derives its session answers
+                // from them instead of arming a model dispatch.
+                let mut applied_edits: Vec<crate::api::CheckMemoryAppliedEdit> = pending
+                    .indices
+                    .iter()
+                    .filter_map(|index| self.suggestions.get(*index))
+                    .map(|suggestion| crate::api::CheckMemoryAppliedEdit {
+                        start: suggestion.start,
+                        end: suggestion.end,
+                        replacement: suggestion.replacement.clone(),
+                    })
+                    .collect();
+                applied_edits.sort_by_key(|edit| edit.start);
                 self.suggestions = after_edit::shift_after_write(&before, &after, &self.suggestions, &pending.indices);
                 if let Some(current) = self.field.as_mut() {
                     current.value = text.clone();
@@ -3389,7 +3404,47 @@ impl Reader {
                 *lock(&LAST_FIELD) = self.field.clone();
                 self.marks = marks_for(&text, &self.suggestions);
                 self.refresh_after_edit();
-                self.refresh_current_check();
+                if let Some(app) = self.app() {
+                    // Bound at the proven write: session, epoch, revision,
+                    // generation and this field's grants. At a positive epoch
+                    // only exact authorized occurrences are posted (the
+                    // thread re-checks); twins are enumerated by occurrence.
+                    let mut per_sentence: Vec<(String, u32, Vec<crate::api::CheckMemoryAppliedEdit>)> = Vec::new();
+                    let mut occurrences: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+                    for sentence in super::ai_schedule::split_sentences(&before) {
+                        let occurrence = {
+                            let entry = occurrences.entry(sentence.text.clone()).or_insert(0);
+                            let value = *entry;
+                            *entry += 1;
+                            value
+                        };
+                        let sentence_start = utf16_offset(&before, sentence.start);
+                        let sentence_end = utf16_offset(&before, sentence.end);
+                        let edits: Vec<crate::api::CheckMemoryAppliedEdit> = applied_edits
+                            .iter()
+                            .filter(|edit| edit.start >= sentence_start && edit.end <= sentence_end)
+                            .map(|edit| crate::api::CheckMemoryAppliedEdit {
+                                start: edit.start - sentence_start,
+                                end: edit.end - sentence_start,
+                                replacement: edit.replacement.clone(),
+                            })
+                            .collect();
+                        if !edits.is_empty() {
+                            per_sentence.push((sentence.text.clone(), occurrence, edits));
+                        }
+                    }
+                    if let Some(bound) = capture_bound_check_memory_posts(&app, field.token) {
+                        spawn_check_memory_posts(app.clone(), bound, per_sentence, Vec::new());
+                    }
+                    if let Some(current) = self.field.as_ref() {
+                        dispatch_local_check_with_applied(
+                            &app,
+                            current,
+                            self.check_started.elapsed(),
+                            LocalCheckApplied { before: before.clone(), edits: applied_edits },
+                        );
+                    }
+                }
                 true
             }
             accept::Applied::Refused(refusal) => {
@@ -3462,6 +3517,16 @@ impl Reader {
                     }
                 }
             }
+            // Remember the dismissals server-side too (by decision key only),
+            // so the same fixes stay hidden in every client. Fire-and-forget:
+            // the local dismissal above already stands on its own.
+            let keys: Vec<String> = dismissed.iter().filter_map(|suggestion| suggestion.decision_key.clone()).collect();
+            if !keys.is_empty()
+                && let (Some(app), Some(field)) = (self.app(), self.field.as_ref())
+                && let Some(bound) = capture_bound_check_memory_posts(&app, field.token)
+            {
+                spawn_check_memory_posts(app, bound, Vec::new(), keys);
+            }
             log::info!("[gloss] as-you-type: card dismissed {} fixes in group {index}", dismissed.len());
         }
         self.refresh_after_edit();
@@ -3483,15 +3548,33 @@ impl Reader {
                 let Some(platform) = self.with_state(|state| state.platform.clone()) else {
                     return false;
                 };
+                let before_undo = crate::text::normalize(&field.value);
                 match accept::apply(platform.as_ref(), &field, &pending) {
                     accept::Applied::Written { text, .. } => {
                         log::info!("[gloss] as-you-type: accepted fix taken back");
+                        let after_undo = crate::text::normalize(&text);
+                        let edits = diff_edit(&before_undo, &after_undo);
                         if let Some(current) = self.field.as_mut() {
                             current.value = text;
                         }
                         *lock(&LAST_FIELD) = self.field.clone();
-                        // The restored sentence is checked again like any edit.
-                        self.refresh();
+                        // Undo derives like an apply (T16): the restored
+                        // sentence answer is already known, so no dispatch
+                        // goes to the model for it and no applied post goes
+                        // to the server (its source is already known there).
+                        // Local checks still run.
+                        if let Some(app) = self.app() {
+                            if let Some(current) = self.field.as_ref() {
+                                dispatch_local_check_with_applied(
+                                    &app,
+                                    current,
+                                    self.check_started.elapsed(),
+                                    LocalCheckApplied { before: before_undo, edits },
+                                );
+                            }
+                        } else {
+                            self.refresh();
+                        }
                         true
                     }
                     accept::Applied::Refused(refusal) => {
@@ -4805,7 +4888,24 @@ pub async fn proofread_auto_check(
         return deferred();
     }
     match result {
-        Ok(response) => {
+        Ok(mut response) => {
+            // Check-memory revisions ride on every ready reply when the
+            // server sends them: the webview adopts the epoch and settings
+            // revision, and learns the dismissal revision without a poll.
+            let revisions =
+                (response.text_epoch.take(), response.decisions_revision.take(), response.settings_revision.take());
+            let with_revisions = |mut value: serde_json::Value| {
+                if let Some(epoch) = revisions.0 {
+                    value["textEpoch"] = serde_json::json!(epoch);
+                }
+                if let Some(revision) = revisions.1 {
+                    value["decisionsRevision"] = serde_json::json!(revision);
+                }
+                if let Some(revision) = &revisions.2 {
+                    value["settingsRevision"] = serde_json::json!(revision);
+                }
+                value
+            };
             if memory_only {
                 let Some(unknown) = response.unknown.as_ref() else {
                     log::info!("[gloss] as-you-type: memory lookup answer missing unknown");
@@ -4815,15 +4915,17 @@ pub async fn proofread_auto_check(
                     log::info!("[gloss] as-you-type: memory lookup answer out of range");
                     return serde_json::json!({ "status": "failed" });
                 }
-                serde_json::json!({
+                with_revisions(serde_json::json!({
                     "status": "ready",
                     "suggestions": response.suggestions,
                     "textHash": response.text_hash,
                     "unknown": unknown,
-                })
+                }))
             } else {
                 crate::problem::clear();
-                serde_json::json!({ "status": "ready", "suggestions": response.suggestions, "textHash": response.text_hash })
+                with_revisions(
+                    serde_json::json!({ "status": "ready", "suggestions": response.suggestions, "textHash": response.text_hash }),
+                )
             }
         }
         Err(crate::api::ApiError::TextsForgotten { epoch }) => {
@@ -4866,6 +4968,146 @@ fn dispatch_local_check(app: &AppHandle, field: &TextField, elapsed: Duration, o
     }
 }
 
+/// The post-write-back twin: the local check runs as on a focus request (it
+/// never arms a model dispatch by itself) and carries the applied edits so
+/// the webview derives the changed sentences instead of re-checking them.
+fn dispatch_local_check_with_applied(
+    app: &AppHandle,
+    field: &TextField,
+    elapsed: Duration,
+    applied: LocalCheckApplied,
+) {
+    if let Some(mut request) = local_check_request(app, field, elapsed, CheckOrigin::Focus) {
+        request.applied = Some(applied);
+        emit_local_check(app, field, request);
+    }
+}
+
+/// UTF-16 offset of a byte offset inside `text` (the unit every range on the
+/// wire uses, like the webview and the server).
+fn utf16_offset(text: &str, byte_offset: usize) -> usize {
+    text[..byte_offset.min(text.len())].encode_utf16().count()
+}
+
+/// The single edit that turns `before` into `after` (common prefix/suffix),
+/// in UTF-16 units into `before`; empty when the texts are equal. Used for
+/// undo, where the exact applied span is one changed region.
+fn diff_edit(before: &str, after: &str) -> Vec<crate::api::CheckMemoryAppliedEdit> {
+    if before == after {
+        return Vec::new();
+    }
+    let before_chars: Vec<(usize, char)> = before.char_indices().collect();
+    let after_chars: Vec<(usize, char)> = after.char_indices().collect();
+    let mut prefix = 0;
+    while prefix < before_chars.len() && prefix < after_chars.len() && before_chars[prefix].1 == after_chars[prefix].1 {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < before_chars.len() - prefix
+        && suffix < after_chars.len() - prefix
+        && before_chars[before_chars.len() - 1 - suffix].1 == after_chars[after_chars.len() - 1 - suffix].1
+    {
+        suffix += 1;
+    }
+    let start_byte = before_chars.get(prefix).map(|(at, _)| *at).unwrap_or(before.len());
+    let end_byte = before_chars.get(before_chars.len() - suffix).map(|(at, _)| *at).unwrap_or(before.len());
+    let replacement_end_byte = after_chars.get(after_chars.len() - suffix).map(|(at, _)| *at).unwrap_or(after.len());
+    vec![crate::api::CheckMemoryAppliedEdit {
+        start: utf16_offset(before, start_byte),
+        end: utf16_offset(before, end_byte),
+        replacement: after[start_byte.min(after.len())..replacement_end_byte].to_string(),
+    }]
+}
+
+/// Identity and epoch fenced at the proven action (successful write-back or
+/// dismissal): the exact session, its epoch and gate revision, the model
+/// generation, and the field token the grants were captured for. The post
+/// thread re-verifies all of it before sending anything, so a forget, a
+/// sign-out or a learner switch between capture and thread start drops the
+/// posts instead of uploading pre-forget text under the new identity.
+struct BoundCheckMemoryPosts {
+    session: crate::api::Session,
+    epoch: u64,
+    revision: u64,
+    generation: u64,
+    field_token: u64,
+}
+
+fn capture_bound_check_memory_posts(app: &AppHandle, field_token: u64) -> Option<BoundCheckMemoryPosts> {
+    let state = app.state::<AppState>();
+    let session = state.session()?;
+    if !crate::text_epoch::session_is_current(&state, &session) {
+        return None;
+    }
+    let (epoch, _authorized, revision) = crate::text_epoch::bound_view(&state, &session, field_token)?;
+    Some(BoundCheckMemoryPosts { session, epoch, revision, generation: lock(&MODEL).generation(), field_token })
+}
+
+/// Fire-and-forget check-memory posts (applied/dismissed) on a named thread.
+/// `bound` was captured at the proven action; the thread aborts unless the
+/// live session, epoch, gate revision and generation all still match, and
+/// re-checks each applied occurrence against the live grants at a positive
+/// epoch. Failures are logged by counts only.
+fn spawn_check_memory_posts(
+    app: AppHandle,
+    bound: BoundCheckMemoryPosts,
+    applied: Vec<(String, u32, Vec<crate::api::CheckMemoryAppliedEdit>)>,
+    dismissed_keys: Vec<String>,
+) {
+    if applied.is_empty() && dismissed_keys.is_empty() {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("gloss-check-memory".into()).spawn(move || {
+        let state = app.state::<AppState>();
+        if !crate::text_epoch::session_is_current(&state, &bound.session) {
+            return;
+        }
+        if lock(&MODEL).generation() != bound.generation {
+            return;
+        }
+        let Some((epoch, authorized, revision)) =
+            crate::text_epoch::bound_view(&state, &bound.session, bound.field_token)
+        else {
+            return;
+        };
+        if epoch != bound.epoch || revision != bound.revision {
+            return;
+        }
+        let mut derived = 0u32;
+        for (before, occurrence, edits) in &applied {
+            if epoch > 0 && !authorized.iter().any(|entry| entry.sentence == *before && entry.occurrence == *occurrence)
+            {
+                continue;
+            }
+            if tauri::async_runtime::block_on(state.client.post_check_memory_applied(
+                &bound.session,
+                epoch,
+                None,
+                before,
+                edits,
+            ))
+            .unwrap_or(false)
+            {
+                derived += 1;
+            }
+        }
+        let mut posted = 0u32;
+        for key in &dismissed_keys {
+            if tauri::async_runtime::block_on(state.client.post_check_memory_dismissed(&bound.session, epoch, key))
+                .is_ok()
+            {
+                posted += 1;
+            }
+        }
+        if derived > 0 || posted > 0 {
+            log::info!("[gloss] check memory: applied derived={derived} dismissed posted={posted}");
+        }
+    });
+    if spawned.is_err() {
+        log::warn!("[gloss] check memory: post thread could not start");
+    }
+}
+
 fn local_check_request(
     app: &AppHandle,
     field: &TextField,
@@ -4900,6 +5142,7 @@ fn local_check_request(
         text_epoch,
         authorized,
         origin,
+        applied: None,
     })
 }
 
@@ -4933,6 +5176,7 @@ fn headless_local_check_request(
         text_epoch: 0,
         authorized: Vec::new(),
         origin,
+        applied: None,
     })
 }
 
@@ -4966,6 +5210,21 @@ struct LocalCheckRequest {
     /// Why this check was asked for, as decided by the reader that knows
     /// whether the field or its text changed.
     origin: CheckOrigin,
+    /// Present only right after a verified write-back (accept or undo): the
+    /// exact normalized text before the write and the applied edits in
+    /// document coordinates, so the webview derives its session answers
+    /// instead of arming a new model dispatch. Local checks still run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applied: Option<LocalCheckApplied>,
+}
+
+/// The write-back behind a local check request: `before` is the whole
+/// normalized field text before the write; edits are in UTF-16 units into it.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalCheckApplied {
+    before: String,
+    edits: Vec<crate::api::CheckMemoryAppliedEdit>,
 }
 
 /// Why a local check was requested. Serialized in the wire labels the
@@ -5309,6 +5568,7 @@ mod tests {
                     reason: hunk["reason"].as_str().expect("reason").into(),
                     meaning_change: hunk["meaningChange"].as_bool().unwrap_or(false),
                     meaning: None,
+                    decision_key: None,
                     ipa: None,
                 });
             }
@@ -5617,6 +5877,7 @@ mod tests {
             reason: String::new(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         }
     }
@@ -5862,6 +6123,7 @@ mod tests {
             reason: "Correct the sentence".into(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         }
     }
@@ -6520,6 +6782,7 @@ mod reader_key_window_tests {
                 reason: "Past simple.".into(),
                 meaning_change: false,
                 meaning: None,
+                decision_key: None,
                 ipa: None,
             };
             reader.field = Some(field.clone());
@@ -6669,6 +6932,7 @@ mod reader_key_window_tests {
                 reason: "Past simple.".into(),
                 meaning_change: false,
                 meaning: None,
+                decision_key: None,
                 ipa: None,
             },
             Suggestion {
@@ -6682,6 +6946,7 @@ mod reader_key_window_tests {
                 reason: "Past simple.".into(),
                 meaning_change: false,
                 meaning: None,
+                decision_key: None,
                 ipa: None,
             },
         ];
@@ -6781,6 +7046,7 @@ mod reader_key_window_tests {
             reason: hunks[0].reason.clone(),
             meaning_change: hunks[0].meaning_change,
             meaning: None,
+            decision_key: None,
             ipa: None,
         };
         fix.reader.dismissals.dismiss(&text, &dismissible);
@@ -8819,6 +9085,7 @@ mod reader_key_window_tests {
                 reason: "provider reason that must stay out of the log".into(),
                 meaning_change: false,
                 meaning: None,
+                decision_key: None,
                 ipa: None,
             };
         let suggestions = vec![

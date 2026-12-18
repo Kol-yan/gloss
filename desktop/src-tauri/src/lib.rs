@@ -588,6 +588,10 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             commands::proofread_auto_check,
             #[cfg(target_os = "macos")]
+            commands::check_memory_state,
+            #[cfg(target_os = "macos")]
+            commands::check_memory_dismissed,
+            #[cfg(target_os = "macos")]
             commands::note_auto_cache_hit,
             #[cfg(target_os = "macos")]
             commands::forget_texts,

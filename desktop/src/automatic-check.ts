@@ -37,11 +37,20 @@ export const CHECK_RETRY_EVENT = "automatic-check-retry";
 export type AuthorizedSentence = { sentence: string; occurrence: number };
 export type CheckOrigin = "focus" | "typing";
 
+/** The verified write-back behind a local request (accept or undo): the
+ * whole normalized text before the write and the applied edits in its
+ * coordinates. The session derives the changed sentences from it. */
+export type LocalCheckApplied = {
+  before: string;
+  edits: { start: number; end: number; replacement: string }[];
+};
+
 export type LocalCheckRequest = {
   token: number;
   generation: number;
   text: string;
   elapsedMs: number;
+  applied?: LocalCheckApplied;
   /** Why Rust asked for this check, decided where the field and text
    * change are known. Absent on older readers: the scope then falls back
    * to telling a refocus from a text change itself. */
@@ -55,7 +64,7 @@ export type LocalCheckRequest = {
 export function parseLocalCheckRequest(payload: unknown): LocalCheckRequest | null {
   if (typeof payload !== "object" || payload === null) return null;
   const request = payload as Record<string, unknown>;
-  const { token, generation, text, elapsedMs, caret, textEpoch, authorized, origin } = request;
+  const { token, generation, text, elapsedMs, caret, textEpoch, authorized, origin, applied } = request;
   if (!Number.isSafeInteger(token) || !Number.isSafeInteger(generation)) return null;
   if (typeof text !== "string" || typeof elapsedMs !== "number" || !Number.isFinite(elapsedMs) || elapsedMs < 0) return null;
   if (origin !== undefined && origin !== "focus" && origin !== "typing") return null;
@@ -69,16 +78,35 @@ export function parseLocalCheckRequest(payload: unknown): LocalCheckRequest | nu
         || !Number.isSafeInteger(candidate.occurrence)
         || (candidate.occurrence as number) < 0;
     }))) return null;
+  if (applied !== undefined && !parseApplied(applied, text)) return null;
   return {
     token: token as number,
     generation: generation as number,
     text,
     elapsedMs,
+    ...(applied === undefined ? {} : { applied: applied as LocalCheckApplied }),
     ...(origin === undefined ? {} : { origin: origin as CheckOrigin }),
     ...(caret === undefined ? {} : { caret }),
     ...(textEpoch === undefined ? {} : { textEpoch: textEpoch as number }),
     ...(authorized === undefined ? {} : { authorized: authorized as AuthorizedSentence[] }),
   };
+}
+
+function parseApplied(value: unknown, text: string): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const applied = value as Partial<LocalCheckApplied>;
+  if (typeof applied.before !== "string" || !Array.isArray(applied.edits) || applied.edits.length === 0) return false;
+  let previousEnd = 0;
+  for (const edit of applied.edits) {
+    if (typeof edit !== "object" || edit === null) return false;
+    const { start, end, replacement } = edit as { start?: unknown; end?: unknown; replacement?: unknown };
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return false;
+    if ((start as number) < previousEnd || (end as number) < (start as number) || (end as number) > applied.before.length) return false;
+    if (typeof replacement !== "string") return false;
+    previousEnd = end as number;
+  }
+  void text;
+  return true;
 }
 
 export type GenerationGate = {
@@ -192,7 +220,10 @@ export function createLocalChecker(createWorker: () => CheckWorker): LocalChecke
 }
 
 export type ProofreadOutcome =
-  | { status: "ready"; suggestions: Suggestion[]; textHash: string; unknown?: number[] }
+  | {
+      status: "ready"; suggestions: Suggestion[]; textHash: string; unknown?: number[];
+      textEpoch?: number; decisionsRevision?: number; settingsRevision?: string;
+    }
   | { status: "deferred"; retryAtMs?: number }
   | { status: "failed"; epoch?: number };
 
@@ -210,11 +241,22 @@ export function parseProofreadOutcome(value: unknown): ProofreadOutcome {
       && (!Array.isArray(unknown) || unknown.some((index) => !Number.isSafeInteger(index) || (index as number) < 0))) {
       return { status: "failed" };
     }
+    const revision = (value: unknown): number | undefined =>
+      typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+    const { textEpoch, decisionsRevision, settingsRevision } = answer;
+    if ((textEpoch !== undefined && revision(textEpoch) === undefined)
+      || (decisionsRevision !== undefined && revision(decisionsRevision) === undefined)
+      || (settingsRevision !== undefined && typeof settingsRevision !== "string")) {
+      return { status: "failed" };
+    }
     return {
       status: "ready",
       suggestions: answer.suggestions as Suggestion[],
       textHash: answer.textHash,
       ...(unknown === undefined ? {} : { unknown: unknown as number[] }),
+      ...(textEpoch === undefined ? {} : { textEpoch: textEpoch as number }),
+      ...(decisionsRevision === undefined ? {} : { decisionsRevision: decisionsRevision as number }),
+      ...(settingsRevision === undefined ? {} : { settingsRevision: settingsRevision as string }),
     };
   }
   if (answer.status === "deferred") {
@@ -226,6 +268,41 @@ export function parseProofreadOutcome(value: unknown): ProofreadOutcome {
   return epoch === undefined || (typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch >= 0)
     ? { status: "failed", ...(epoch === undefined ? {} : { epoch }) }
     : { status: "failed" };
+}
+
+/** How often the attached field re-reads the check-memory state while it
+ * shows model fixes, so a dismissal made elsewhere hides within this long. */
+export const DECISIONS_POLL_MS = 10_000;
+
+export type CheckMemoryStateAnswer = { textEpoch: number; decisionsRevision: number; settingsRevision?: string };
+export type CheckMemoryDismissedAnswer = CheckMemoryStateAnswer & { keys: string[] };
+
+function parseRevisionState(value: unknown): CheckMemoryStateAnswer | null {
+  if (typeof value !== "object" || value === null) return null;
+  const answer = value as Record<string, unknown>;
+  const { textEpoch, decisionsRevision, settingsRevision } = answer;
+  if (typeof textEpoch !== "number" || !Number.isSafeInteger(textEpoch) || textEpoch < 0) return null;
+  if (typeof decisionsRevision !== "number" || !Number.isSafeInteger(decisionsRevision) || decisionsRevision < 0) return null;
+  if (settingsRevision !== undefined && typeof settingsRevision !== "string") return null;
+  return {
+    textEpoch,
+    decisionsRevision,
+    ...(settingsRevision === undefined ? {} : { settingsRevision }),
+  };
+}
+
+/** Reads the answer of `check_memory_state`; null for anything else. */
+export function parseCheckMemoryState(value: unknown): CheckMemoryStateAnswer | null {
+  return parseRevisionState(value);
+}
+
+/** Reads the answer of `check_memory_dismissed`; null for anything else. */
+export function parseCheckMemoryDismissed(value: unknown): CheckMemoryDismissedAnswer | null {
+  const state = parseRevisionState(value);
+  if (!state || typeof value !== "object" || value === null) return null;
+  const keys = (value as Record<string, unknown>).keys;
+  if (!Array.isArray(keys) || keys.some((key) => typeof key !== "string")) return null;
+  return { ...state, keys: keys as string[] };
 }
 
 /** A counter that only goes up. Rust refuses a `complete_auto_check` whose
@@ -354,6 +431,17 @@ type Scope = {
   // sentences mapped to their indices among the identical sentences.
   epoch: number;
   authorized: Map<string, Set<number>>;
+  // Check-memory revisions last adopted by this scope: the dismissal
+  // revision the poll starts from, the settings revision answers were
+  // computed under, and when the state was last read (null: never).
+  decisionsRevision: number | null;
+  // Highest reply/state revision seen but not yet applied: dismissed keys
+  // between decisionsRevision and this are still owed a fetch.
+  seenDecisionsRevision: number | null;
+  settingsRevision: string | null;
+  lastDecisionsReadAt: number | null;
+  decisionsTimer: unknown;
+  decisionsBusy: boolean;
 };
 
 /** Starts the Mac check in the settings webview. Returns a handle whose
@@ -384,9 +472,112 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     target.timer = null;
   }
 
+  function stopDecisionsTimer(target: Scope): void {
+    if (target.decisionsTimer !== null) timers.clearTimer(target.decisionsTimer);
+    target.decisionsTimer = null;
+  }
+
+  /** Adopts revisions carried on a proofread reply or a state read. A changed
+   * settings revision drops the session answers (dismissals stay) so the
+   * next lookup asks memory under the new settings and never the model. */
+  function noteRevisions(
+    target: Scope,
+    answer: { textEpoch?: number; decisionsRevision?: number; settingsRevision?: string },
+  ): boolean {
+    let settingsChanged = false;
+    if (answer.textEpoch !== undefined && answer.textEpoch > target.epoch) adoptEpoch(target, answer.textEpoch);
+    if (answer.decisionsRevision !== undefined) {
+      // A reply revision is authoritative only as the first baseline (the
+      // server filtered that reply itself). Once fixes are on screen, a
+      // newer revision is merely seen: the keys behind it are fetched by
+      // the poll before the applied revision may advance.
+      if (target.decisionsRevision === null) target.decisionsRevision = answer.decisionsRevision;
+      target.seenDecisionsRevision = Math.max(target.seenDecisionsRevision ?? 0, answer.decisionsRevision);
+      target.lastDecisionsReadAt = timers.now();
+    }
+    if (answer.settingsRevision !== undefined) {
+      if (target.settingsRevision !== null && target.settingsRevision !== answer.settingsRevision) {
+        settingsChanged = true;
+        session.reset({ keepDismissals: true });
+        memoryLookups.delete(target.token);
+        target.cacheCounted = false;
+      }
+      target.settingsRevision = answer.settingsRevision;
+    }
+    return settingsChanged;
+  }
+
+  function showsModelFixes(target: Scope): boolean {
+    if (target.text === null) return false;
+    return session.results(target.text, eligibleFor(target, target.text) ?? (() => true))
+      .some(({ suggestion }) => suggestion.source === "ai");
+  }
+
+  /** Arms the next state read one poll interval after the last one, while the
+   * attached field shows model fixes. Stopped as soon as none are shown. */
+  function updateDecisionsPolling(target: Scope): void {
+    if (scope !== target || !target.attached || target.decisionsBusy) return;
+    if (!showsModelFixes(target)) {
+      stopDecisionsTimer(target);
+      return;
+    }
+    if (target.decisionsTimer !== null) return;
+    const pending = target.seenDecisionsRevision !== null
+      && target.seenDecisionsRevision > (target.decisionsRevision ?? 0);
+    const last = target.lastDecisionsReadAt;
+    const delay = last === null ? 0 : pending
+      ? Math.max(0, last + 1000 - timers.now())
+      : Math.max(0, last + DECISIONS_POLL_MS - timers.now());
+    target.decisionsTimer = timers.setTimer(() => {
+      target.decisionsTimer = null;
+      void pollDecisions(target);
+    }, delay);
+  }
+
+  async function pollDecisions(target: Scope): Promise<void> {
+    if (disposed || target.decisionsBusy || scope !== target || !target.attached || !showsModelFixes(target)) return;
+    target.decisionsBusy = true;
+    target.lastDecisionsReadAt = timers.now();
+    const epochAtStart = target.epoch;
+    try {
+      const state = parseCheckMemoryState(await call("check_memory_state", {}).catch(() => null));
+      // A forget/epoch change during the read discards the late answer:
+      // its revision belongs to the forgotten texts.
+      if (!state || scope !== target || !target.attached || target.epoch !== epochAtStart) return;
+      const text = target.text;
+      const knownBefore = target.decisionsRevision ?? 0;
+      const settingsChanged = noteRevisions(target, state);
+      const wanted = Math.max(state.decisionsRevision, target.seenDecisionsRevision ?? 0);
+      if (wanted > knownBefore) {
+        const dismissed = parseCheckMemoryDismissed(
+          await call("check_memory_dismissed", { since: knownBefore }).catch(() => null),
+        );
+        if (scope !== target || !target.attached || target.epoch !== epochAtStart) return;
+        if (dismissed) {
+          session.applyDismissed(dismissed.keys);
+          target.decisionsRevision = dismissed.decisionsRevision;
+          target.seenDecisionsRevision = Math.max(target.seenDecisionsRevision ?? dismissed.decisionsRevision, dismissed.decisionsRevision);
+          noteRevisions(target, { settingsRevision: dismissed.settingsRevision });
+        }
+        // On failure the applied revision stays at knownBefore: the next
+        // poll retries the same since instead of skipping the keys.
+      }
+      if (settingsChanged && text !== null && scope === target && target.text === text) {
+        await lookupMemory(target, text);
+      }
+    } finally {
+      target.decisionsBusy = false;
+      if (scope === target && target.attached) publish(target);
+    }
+  }
+
   function open(token: number, generation: number): Scope {
     if (scope && scope.token === token && scope.generation === generation) return scope;
-    if (scope) stopTimer(scope);
+    const previous = scope?.generation === generation ? scope : null;
+    if (scope) {
+      stopTimer(scope);
+      stopDecisionsTimer(scope);
+    }
     scope = {
       token,
       generation,
@@ -403,8 +594,14 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
       timer: null,
       modelReason: "focus",
       cacheCounted: false,
-      epoch: 0,
+      epoch: previous?.epoch ?? 0,
       authorized: new Map(),
+      decisionsRevision: previous?.decisionsRevision ?? null,
+      seenDecisionsRevision: previous?.seenDecisionsRevision ?? null,
+      settingsRevision: previous?.settingsRevision ?? null,
+      lastDecisionsReadAt: previous?.lastDecisionsReadAt ?? null,
+      decisionsTimer: null,
+      decisionsBusy: false,
     };
     return scope;
   }
@@ -443,6 +640,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
       pendingRanges,
     }, nextPublishSequence());
     void call("complete_auto_check", { ...args }).catch(() => undefined);
+    updateDecisionsPolling(target);
   }
 
   async function askModel(target: Scope, text: string, batch: CheckBatch, cacheHits: number): Promise<ProofreadOutcome> {
@@ -563,6 +761,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
         || outcome.unknown.some((index) => index >= batch.sentences.length)) {
         session.defer(batch);
       } else {
+        noteRevisions(target, outcome);
         session.complete(batch, outcome.suggestions, outcome.textHash, outcome.unknown);
       }
     } else if (outcome.status === "deferred") {
@@ -632,6 +831,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
           if (sentEpoch !== target.epoch || (sentEpoch > 0 && (scope !== target || !target.attached || target.text !== text))) {
             session.defer(batch);
           } else {
+            noteRevisions(target, outcome);
             session.complete(batch, outcome.suggestions, outcome.textHash);
           }
         } else if (outcome.status === "deferred") {
@@ -681,7 +881,10 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
 
   function resetSession(next: number): void {
     if (generation === next) return;
-    if (scope) stopTimer(scope);
+    if (scope) {
+      stopTimer(scope);
+      stopDecisionsTimer(scope);
+    }
     scope = null;
     session.reset();
     memoryLookups.clear();
@@ -723,8 +926,14 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     const newGrant = (request.textEpoch ?? 0) > 0 && request.authorized?.some(
       ({ sentence, occurrence }) => !target.authorized.get(sentence)?.has(occurrence),
     );
-    const typing = request.origin === "typing" ? textChanged || newGrant : request.origin === undefined && !focused && textChanged;
-    const focus = !typing && (request.origin === "focus" || (request.origin === undefined && focused));
+    // A verified write-back (accept or undo) derives the changed sentences
+    // from the applied edits: no model dispatch is armed for them, while the
+    // local check below still runs for the new text.
+    const epoch = request.textEpoch ?? 0;
+    if (epoch > target.epoch) adoptEpoch(target, epoch);
+    if (request.applied && epoch === target.epoch) session.derive(request.applied.before, request.text, request.applied.edits);
+    const typing = !request.applied && (request.origin === "typing" ? textChanged || newGrant : request.origin === undefined && !focused && textChanged);
+    const focus = !typing && (request.applied !== undefined || request.origin === "focus" || (request.origin === undefined && focused));
     if (focus) {
       target.modelReason = "focus";
       target.dueAt = null;
@@ -737,8 +946,6 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     // The epoch travels with every request: an advance drops every answer
     // from the forgotten texts, and the authorization set is always the
     // reader's current one for this field.
-    const epoch = request.textEpoch ?? 0;
-    if (epoch > target.epoch) adoptEpoch(target, epoch);
     adoptAuthorized(target, epoch === target.epoch ? request.authorized ?? [] : []);
     target.attached = true;
     target.ticket += 1;
@@ -793,6 +1000,7 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     const target = scope;
     if (disposed || typeof payload !== "number" || !target || target.token !== payload) return;
     stopTimer(target);
+    stopDecisionsTimer(target);
     target.attached = false;
   }
 
@@ -829,7 +1037,10 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     dispose() {
       if (disposed) return;
       disposed = true;
-      if (scope) stopTimer(scope);
+      if (scope) {
+        stopTimer(scope);
+        stopDecisionsTimer(scope);
+      }
       scope = null;
       session.reset();
       memoryLookups.clear();

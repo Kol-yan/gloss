@@ -174,6 +174,7 @@ mod tests {
                 reason: String::new(),
                 meaning_change: false,
                 meaning: None,
+                decision_key: None,
                 ipa: None,
             }
         };

@@ -160,6 +160,9 @@ pub fn open_field(app: &AppHandle, field: TextField) {
             suggestions: local.clone(),
             quota: QuotaState { used: 0.0, limit: 0.0 },
             unknown: None,
+            text_epoch: None,
+            decisions_revision: None,
+            settings_revision: None,
         };
         {
             let mut panel = lock(&state.panel);
@@ -980,6 +983,9 @@ pub fn apply_default_fixes(app: &AppHandle) -> Result<String, String> {
         suggestions: suggestions.clone(),
         quota: QuotaState { used: 0.0, limit: 0.0 },
         unknown: None,
+        text_epoch: None,
+        decisions_revision: None,
+        settings_revision: None,
     };
     {
         let mut panel = lock(&state.panel);
@@ -1374,6 +1380,7 @@ mod tests {
             reason: String::new(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         }
     }

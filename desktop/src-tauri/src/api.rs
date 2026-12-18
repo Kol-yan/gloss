@@ -57,6 +57,10 @@ pub struct Suggestion {
     pub meaning: Option<String>,
     #[serde(default)]
     pub ipa: Option<String>,
+    /// The server decision key of a model fix: dismissals are remembered by
+    /// it across clients and restarts. Absent on older servers and local fixes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -76,6 +80,45 @@ pub struct ProofreadResponse {
     /// memory-only answer and absent otherwise.
     #[serde(default)]
     pub unknown: Option<Vec<usize>>,
+    /// Check-memory revisions carried on newer proofread replies: the text
+    /// epoch, the dismissal revision and the settings revision. Optional so
+    /// older servers keep working unchanged.
+    #[serde(default)]
+    pub text_epoch: Option<u64>,
+    #[serde(default)]
+    pub decisions_revision: Option<u64>,
+    #[serde(default)]
+    pub settings_revision: Option<String>,
+}
+
+/// `GET /api/check-memory/state`: both revisions and the epoch, no text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckMemoryState {
+    pub text_epoch: u64,
+    pub decisions_revision: u64,
+    #[serde(default)]
+    pub settings_revision: Option<String>,
+}
+
+/// `GET /api/check-memory/dismissed?since=N`: dismissal keys added since the
+/// caller's known revision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckMemoryDismissed {
+    pub text_epoch: u64,
+    pub decisions_revision: u64,
+    #[serde(default)]
+    pub keys: Vec<String>,
+}
+
+/// One applied edit relative to its sentence, for `POST /api/check-memory/applied`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckMemoryAppliedEdit {
+    pub start: usize,
+    pub end: usize,
+    pub replacement: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -695,6 +738,94 @@ impl Client {
             .await
             .map_err(|_| ApiError::Network)?;
         parse(response).await
+    }
+
+    /// `GET /api/check-memory/state` for the polling webview. Numbers and the
+    /// settings revision label only; no text ever travels here.
+    pub async fn check_memory_state(&self, session: &Session) -> ApiResult<CheckMemoryState> {
+        let response = self
+            .http
+            .get(session.url("api/check-memory/state")?)
+            .header(COOKIE, session.cookie()?)
+            .header("X-Gloss-Client", GLOSS_CLIENT)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        parse(response).await
+    }
+
+    /// `GET /api/check-memory/dismissed?since=N`: keys dismissed since the
+    /// caller's known decisions revision.
+    pub async fn check_memory_dismissed(&self, session: &Session, since: u64) -> ApiResult<CheckMemoryDismissed> {
+        let response = self
+            .http
+            .get(session.url(&format!("api/check-memory/dismissed?since={since}"))?)
+            .header(COOKIE, session.cookie()?)
+            .header("X-Gloss-Client", GLOSS_CLIENT)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        parse(response).await
+    }
+
+    /// `POST /api/check-memory/dismissed`: remember one dismissal server-side
+    /// so it stays hidden in every client until "Forget my texts". The body
+    /// carries only the epoch fence and the decision key, never text.
+    pub async fn post_check_memory_dismissed(
+        &self,
+        session: &Session,
+        known_epoch: u64,
+        decision_key: &str,
+    ) -> ApiResult<CheckMemoryState> {
+        let body = serde_json::json!({ "knownEpoch": known_epoch, "decisionKey": decision_key });
+        let response = self
+            .http
+            .post(session.url("api/check-memory/dismissed")?)
+            .header(COOKIE, session.cookie()?)
+            .header("X-Gloss-Client", GLOSS_CLIENT)
+            .json(&body)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        parse(response).await
+    }
+
+    /// `POST /api/check-memory/applied`: tell the server that one normalized
+    /// sentence was changed by applying fixes, so the derived answer is
+    /// stored engine-side and no client re-checks it with the model. Called
+    /// only after the write into the user's field succeeded. `before` is a
+    /// single normalized sentence; edit ranges are relative to it.
+    pub async fn post_check_memory_applied(
+        &self,
+        session: &Session,
+        known_epoch: u64,
+        settings_revision: Option<&str>,
+        before: &str,
+        edits: &[CheckMemoryAppliedEdit],
+    ) -> ApiResult<bool> {
+        let mut body = serde_json::json!({
+            "knownEpoch": known_epoch,
+            "before": before,
+            "edits": edits,
+        });
+        if let Some(revision) = settings_revision {
+            body["settingsRevision"] = serde_json::Value::String(revision.to_string());
+        }
+        let response = self
+            .http
+            .post(session.url("api/check-memory/applied")?)
+            .header(COOKIE, session.cookie()?)
+            .header("X-Gloss-Client", GLOSS_CLIENT)
+            .json(&body)
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        let parsed: serde_json::Value = parse(response).await?;
+        Ok(parsed.get("derived").and_then(serde_json::Value::as_bool).unwrap_or(false))
     }
 
     pub async fn export_learning_journal(&self, session: &Session) -> ApiResult<LearningJournalDownload> {

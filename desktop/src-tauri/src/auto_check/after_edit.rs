@@ -130,6 +130,7 @@ Their is many reasons why we should of left earlier.";
             reason: String::new(),
             meaning_change: false,
             meaning: None,
+            decision_key: None,
             ipa: None,
         }
     }

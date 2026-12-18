@@ -372,6 +372,53 @@ pub async fn forget_texts(
     }
 }
 
+/// Check-memory state for the settings webview's dismissal poll: revisions
+/// and the epoch only, never text. Settings window only.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn check_memory_state(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    if window.label() != "settings" {
+        return Err("unavailable".into());
+    }
+    let Some(session) = crate::state::working_session(&state).await else {
+        return Err("unavailable".into());
+    };
+    match state.client.check_memory_state(&session).await {
+        Ok(result) if crate::text_epoch::session_is_current(&state, &session) => {
+            serde_json::to_value(&result).map_err(|_| "unavailable".to_owned())
+        }
+        Ok(_) => Err("unavailable".into()),
+        Err(_) => Err("unavailable".into()),
+    }
+}
+
+/// Dismissal keys added since `since`, for the polling webview. Settings
+/// window only; the body carries no text.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn check_memory_dismissed(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    since: u64,
+) -> Result<serde_json::Value, String> {
+    if window.label() != "settings" {
+        return Err("unavailable".into());
+    }
+    let Some(session) = crate::state::working_session(&state).await else {
+        return Err("unavailable".into());
+    };
+    match state.client.check_memory_dismissed(&session, since).await {
+        Ok(result) if crate::text_epoch::session_is_current(&state, &session) => {
+            serde_json::to_value(&result).map_err(|_| "unavailable".to_owned())
+        }
+        Ok(_) => Err("unavailable".into()),
+        Err(_) => Err("unavailable".into()),
+    }
+}
+
 /// A full cache hit for one capture: no HTTP attempt went out. Bounded and
 /// numeric only; the reader still validates the field and session.
 #[cfg(target_os = "macos")]
