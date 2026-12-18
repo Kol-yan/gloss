@@ -294,6 +294,7 @@ pub async fn proofread_auto_check(
     cache_hits: Option<u32>,
     known_epoch: Option<u64>,
     fresh: Option<bool>,
+    memory_only: Option<bool>,
 ) -> Result<serde_json::Value, ()> {
     if window.label() != "settings" {
         return Err(());
@@ -317,6 +318,7 @@ pub async fn proofread_auto_check(
         clamp(cache_hits),
         known_epoch.unwrap_or(0),
         fresh.unwrap_or(false),
+        memory_only.unwrap_or(false),
     )
     .await)
 }

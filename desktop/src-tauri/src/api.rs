@@ -71,6 +71,11 @@ pub struct ProofreadResponse {
     pub text_hash: String,
     pub suggestions: Vec<Suggestion>,
     pub quota: QuotaState,
+    /// Zero-based positions, in request sentence order, of sentences a
+    /// memory-only lookup could not answer from memory. Required on every
+    /// memory-only answer and absent otherwise.
+    #[serde(default)]
+    pub unknown: Option<Vec<usize>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -530,6 +535,9 @@ pub struct ProofreadMeta {
     /// True only for a deliberate check (manual selection, panel scope,
     /// Check again): the one case that may re-authorize an exact scope.
     pub fresh: bool,
+    /// True for a cache-only sentence lookup: no model, no budget, no
+    /// provider pause or automatic-send throttle, and no `fresh` on the wire.
+    pub memory_only: bool,
 }
 
 /// Where requests go and who makes them.
@@ -946,27 +954,43 @@ impl Client {
         meta: ProofreadMeta,
         provider_pause_until_ms: Option<u64>,
     ) -> ApiResult<ProofreadResponse> {
-        if let Some(retry_at_ms) = provider_pause_until_ms {
-            return Err(ApiError::ProviderPaused { retry_at_ms, fallback_configured: None });
+        // A memory-only lookup never reaches the model provider, so a model
+        // pause must not stop it.
+        if !meta.memory_only {
+            if let Some(retry_at_ms) = provider_pause_until_ms {
+                return Err(ApiError::ProviderPaused { retry_at_ms, fallback_configured: None });
+            }
         }
+        let memory_sentences = if meta.memory_only { Some(sentences.ok_or(ApiError::BadResponse)?) } else { None };
         // The id lets the server answer a retried request from its record.
         // `knownEpoch` travels on every proofread so the server can fence
         // forgotten texts before any reservation; `fresh` only on a
         // deliberate check (manual selection, panel scope, Check again).
-        let mut body = match sentences {
-            Some(sentences) => serde_json::json!({
+        // A memory-only lookup carries its sentences, knownEpoch and flag,
+        // and deliberately omits text.
+        let mut body = if let Some(sentences) = memory_sentences {
+            serde_json::json!({
                 "requestId": uuid::Uuid::new_v4().to_string(),
-                "text": text,
+                "memoryOnly": true,
                 "sentences": sentences,
                 "knownEpoch": meta.known_epoch,
-            }),
-            None => serde_json::json!({
-                "requestId": uuid::Uuid::new_v4().to_string(),
-                "text": text,
-                "knownEpoch": meta.known_epoch,
-            }),
+            })
+        } else {
+            match sentences {
+                Some(sentences) => serde_json::json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "text": text,
+                    "sentences": sentences,
+                    "knownEpoch": meta.known_epoch,
+                }),
+                None => serde_json::json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "text": text,
+                    "knownEpoch": meta.known_epoch,
+                }),
+            }
         };
-        if meta.fresh {
+        if meta.fresh && !meta.memory_only {
             body["fresh"] = serde_json::json!(true);
         }
         let started = Instant::now();
@@ -980,20 +1004,42 @@ impl Client {
         // One numeric line per real HTTP attempt, after the pause, session,
         // URL and cookie checks above and immediately before `.send()`.
         // Retries get their own line. Counts only, never text.
-        log::info!(
-            "[gloss] model request reason={} sentences={} chars={} unfinished={}",
-            meta.reason,
-            meta.sentences,
-            meta.chars,
-            meta.unfinished
-        );
-        log::info!("[gloss] cache hits={} sent={}", meta.cache_hits, meta.sentences);
+        if meta.memory_only {
+            log::info!(
+                "[gloss] memory lookup reason={} sentences={} chars={}",
+                meta.reason,
+                meta.sentences,
+                meta.chars
+            );
+        } else {
+            log::info!(
+                "[gloss] model request reason={} sentences={} chars={} unfinished={}",
+                meta.reason,
+                meta.sentences,
+                meta.chars,
+                meta.unfinished
+            );
+            log::info!("[gloss] cache hits={} sent={}", meta.cache_hits, meta.sentences);
+        }
         let response = request.send().await.map_err(|_| {
             log::info!("[gloss] proofread: HTTP status=unavailable elapsed_ms={}", started.elapsed().as_millis());
             ApiError::Network
         })?;
         let status = response.status().as_u16();
-        let result = parse(response).await;
+        let parsed = parse::<ProofreadResponse>(response).await;
+        // A memory-only answer must carry `unknown` (possibly empty) with
+        // every index inside the requested sentences.
+        let result = match parsed {
+            Ok(response)
+                if meta.memory_only
+                    && !response.unknown.as_ref().is_some_and(|unknown| {
+                        unknown.iter().all(|&index| index < memory_sentences.map_or(0, |sentences| sentences.len()))
+                    }) =>
+            {
+                Err(ApiError::BadResponse)
+            }
+            other => other,
+        };
         log::info!("[gloss] proofread: HTTP status={status} elapsed_ms={}", started.elapsed().as_millis());
         if let Err(ApiError::ProviderPaused { retry_at_ms, fallback_configured }) = &result {
             crate::auto_check::runtime::note_provider_pause(*retry_at_ms, *fallback_configured);
@@ -1837,6 +1883,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn memory_lookup_is_safe_for_an_older_engine_and_bypasses_the_model_pause() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let sentences = vec!["She went home.".to_string(), "We might go.".to_string()];
+        let expected = sentences.clone();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_stub_request(&mut stream);
+            assert!(request.line.starts_with("POST /api/proofread "));
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["memoryOnly"], true);
+            assert_eq!(body["knownEpoch"], 3);
+            assert_eq!(body["sentences"], serde_json::json!(expected));
+            assert!(body.get("text").is_none());
+            assert!(body.get("fresh").is_none());
+            write_stub_response(
+                &mut stream,
+                "200 OK",
+                r#"{"textHash":"h","suggestions":[],"unknown":[1],"quota":{"used":0,"limit":20}}"#,
+            );
+        });
+        let session = test_session(server);
+        let meta = ProofreadMeta { memory_only: true, fresh: false, known_epoch: 3, ..test_meta() };
+        let client = Client::new();
+        let response = tauri::async_runtime::block_on(client.proofread_request_with_pause(
+            &session,
+            &sentences.join(" "),
+            Some(&sentences),
+            meta,
+            Some(1_796_500_000_000),
+        ))
+        .unwrap();
+        assert_eq!(response.unknown, Some(vec![1]));
+        worker.join().unwrap();
+    }
+
     fn test_meta() -> ProofreadMeta {
         ProofreadMeta {
             reason: "manual",
@@ -1846,6 +1929,7 @@ mod tests {
             cache_hits: 0,
             known_epoch: 0,
             fresh: true,
+            memory_only: false,
         }
     }
 

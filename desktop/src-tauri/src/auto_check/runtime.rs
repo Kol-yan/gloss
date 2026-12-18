@@ -328,10 +328,6 @@ static PARAMETERIZED_ATTRIBUTE_FIELDS: LazyLock<Mutex<HashSet<u64>>> = LazyLock:
 /// When changed sentences last went to the model, per field; fed on every
 /// keystroke, read after each local check answered.
 static MODEL: LazyLock<Mutex<ModelSchedule>> = LazyLock::new(|| Mutex::new(ModelSchedule::default()));
-/// Last text change per field token (monotonic time). An unfinished sentence
-/// under the caret waits 2.5s of inactivity before it may go out; anything
-/// else goes after the 800ms pause.
-static LAST_TEXT_CHANGE: LazyLock<Mutex<Option<(u64, Instant)>>> = LazyLock::new(|| Mutex::new(None));
 thread_local! {
     // Main thread only: the AppKit subscriptions of the running reader.
     static SUBSCRIPTIONS: RefCell<Option<events::Subscriptions>> = const { RefCell::new(None) };
@@ -2441,12 +2437,6 @@ impl Reader {
             }
         }
         let lease_changed = self.field.as_ref().is_some_and(|current| current.token != field.token);
-        if text_changed {
-            // AX value changes also come from automation. They settle the
-            // typing timer, but post-forget authorization needs an explicit
-            // check until the source provides trusted input provenance.
-            *lock(&LAST_TEXT_CHANGE) = Some((field.token, now));
-        }
         if check_focus_changed || text_changed || lease_changed {
             self.with_state(|state| crate::text_epoch::clear_authorizations(state));
             if let (Some(app), Some(current)) = (self.app(), self.field.as_ref()) {
@@ -4729,6 +4719,9 @@ fn canonical_auto_reason(raw: Option<&str>) -> &'static str {
     }
 }
 
+const MAX_AUTO_CHECK_SENTENCES: usize = 8;
+const MAX_MEMORY_ONLY_SENTENCES: usize = 256;
+
 pub async fn proofread_auto_check(
     state: &AppState,
     token: u64,
@@ -4740,11 +4733,13 @@ pub async fn proofread_auto_check(
     cache_hits: u32,
     known_epoch: u64,
     fresh: bool,
+    memory_only: bool,
 ) -> serde_json::Value {
     let deferred = || serde_json::json!({ "status": "deferred" });
     let reason = canonical_auto_reason(reason);
+    let max_sentences = if memory_only { MAX_MEMORY_ONLY_SENTENCES } else { MAX_AUTO_CHECK_SENTENCES };
     if sentences.is_empty()
-        || sentences.len() > 8
+        || sentences.len() > max_sentences
         || batch_text.encode_utf16().count() > 6000
         || batch_text != sentences.join(" ")
         || sentences
@@ -4753,7 +4748,7 @@ pub async fn proofread_auto_check(
     {
         return serde_json::json!({ "status": "failed" });
     }
-    let Some(field) = last_field().filter(|field| field.token == token) else { return deferred() };
+    let Some(field) = last_field().filter(|field| field.token == token && field.editable) else { return deferred() };
     let same_session = || lock(&MODEL).generation() == generation && state.settings().check_as_you_type;
     let allowed =
         || same_session() && state.platform.writing_access_allowed() && state.platform.writing_target_allowed(&field);
@@ -4770,25 +4765,30 @@ pub async fn proofread_auto_check(
             return serde_json::json!({ "status": "failed", "epoch": epoch });
         }
     }
-    let caret = (crate::text::normalize(&field.value) == text)
-        .then(|| crate::check::normalized_insertion_point(&field))
-        .flatten();
-    let unfinished = crate::check::unfinished_in_batch_at_caret(text, sentences, caret);
-    // An unfinished sentence under the caret waits 2.5s of inactivity;
-    // finished sentences go after the 800ms pause the webview already
-    // waited. The wait comes back as a retry hint, so the batch resumes
-    // without a new keystroke and without any HTTP attempt now.
-    if unfinished > 0 {
-        if let Some(retry_at_ms) = caret_hold_retry_at_ms(token) {
-            return serde_json::json!({ "status": "deferred", "retryAtMs": retry_at_ms });
-        }
-    }
+    let caret = if memory_only {
+        None
+    } else {
+        (crate::text::normalize(&field.value) == text)
+            .then(|| crate::check::normalized_insertion_point(&field))
+            .flatten()
+    };
+    let unfinished = if memory_only { 0 } else { crate::check::unfinished_in_batch_at_caret(text, sentences, caret) };
     let model_generation = lock(&MODEL).generation();
     let sent_session = state.session().map(|session| (session.token, session.cookie_name));
-    let result = crate::check::proofread_sentences_with_trigger(
-        state, batch_text, sentences, current, reason, unfinished, cache_hits, fresh, token, text,
-    )
-    .await;
+    let result = if memory_only {
+        crate::check::proofread_memory_sentences_with_trigger(
+            state, batch_text, sentences, current, reason, cache_hits, token, text,
+        )
+        .await
+    } else {
+        // A retry authorizes its exact scope like a deliberate check, but
+        // the fresh flag is reserved for explicit actions that request it.
+        let deliberate = fresh || reason == "retry";
+        crate::check::proofread_sentences_with_trigger(
+            state, batch_text, sentences, current, reason, unfinished, cache_hits, deliberate, token, text,
+        )
+        .await
+    };
     // No stale replies, even on a 409: the session may have been replaced
     // while the request was in flight, and a conflict for another session
     // must not teach this one a new epoch.
@@ -4806,8 +4806,25 @@ pub async fn proofread_auto_check(
     }
     match result {
         Ok(response) => {
-            crate::problem::clear();
-            serde_json::json!({ "status": "ready", "suggestions": response.suggestions, "textHash": response.text_hash })
+            if memory_only {
+                let Some(unknown) = response.unknown.as_ref() else {
+                    log::info!("[gloss] as-you-type: memory lookup answer missing unknown");
+                    return serde_json::json!({ "status": "failed" });
+                };
+                if unknown.iter().any(|&index| index >= sentences.len()) {
+                    log::info!("[gloss] as-you-type: memory lookup answer out of range");
+                    return serde_json::json!({ "status": "failed" });
+                }
+                serde_json::json!({
+                    "status": "ready",
+                    "suggestions": response.suggestions,
+                    "textHash": response.text_hash,
+                    "unknown": unknown,
+                })
+            } else {
+                crate::problem::clear();
+                serde_json::json!({ "status": "ready", "suggestions": response.suggestions, "textHash": response.text_hash })
+            }
         }
         Err(crate::api::ApiError::TextsForgotten { epoch }) => {
             serde_json::json!({ "status": "failed", "epoch": epoch })
@@ -4817,25 +4834,15 @@ pub async fn proofread_auto_check(
         }
         Err(crate::api::ApiError::Server { code, .. }) if code == "writing_paused" => deferred(),
         Err(error) => {
-            log::info!("[gloss] as-you-type: model proofread unavailable");
-            crate::problem::note(&error);
+            if memory_only {
+                log::info!("[gloss] as-you-type: memory lookup unavailable");
+            } else {
+                log::info!("[gloss] as-you-type: model proofread unavailable");
+                crate::problem::note(&error);
+            }
             serde_json::json!({ "status": "failed" })
         }
     }
-}
-
-/// When an unfinished sentence under the caret may go out: 2.5s after the
-/// last text change of this field. None when the text is older than that
-/// (or predates this run): a caret that just arrived is a focus, not typing.
-fn caret_hold_retry_at_ms(token: u64) -> Option<u64> {
-    const HOLD_MS: u128 = 2500;
-    let (_, changed_at) = lock(&LAST_TEXT_CHANGE).filter(|(changed_token, _)| *changed_token == token)?;
-    let elapsed = changed_at.elapsed();
-    if elapsed.as_millis() >= HOLD_MS {
-        return None;
-    }
-    let wait = Duration::from_millis(HOLD_MS.min(u64::MAX as u128) as u64).saturating_sub(elapsed);
-    Some(unix_deadline_for_monotonic(Instant::now() + wait))
 }
 
 /// A full cache hit serves a new capture without any HTTP attempt. The
@@ -6987,28 +6994,6 @@ mod reader_key_window_tests {
         fix.nothing();
         assert!(fix.reader.field.is_none());
         assert_ne!(lock(&MODEL).generation(), before, "a lock-class denial resets the session");
-    }
-
-    #[test]
-    fn caret_hold_waits_for_two_and_a_half_seconds_of_inactivity() {
-        let _serial = lock(&SERIAL);
-        let now = Instant::now();
-        *lock(&LAST_TEXT_CHANGE) = None;
-        assert_eq!(caret_hold_retry_at_ms(7), None, "no record means no typing to wait for");
-        *lock(&LAST_TEXT_CHANGE) = Some((7, now));
-        let retry = caret_hold_retry_at_ms(7).expect("a fresh edit holds the caret sentence");
-        let wait_ms = retry.saturating_sub(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-                .min(u64::MAX as u128) as u64,
-        );
-        assert!(wait_ms <= 2500, "the hold ends 2.5s after the edit, got {wait_ms}ms");
-        assert_eq!(caret_hold_retry_at_ms(8), None, "another field is not held");
-        *lock(&LAST_TEXT_CHANGE) = Some((7, now - Duration::from_secs(3)));
-        assert_eq!(caret_hold_retry_at_ms(7), None, "a settled edit goes out");
-        *lock(&LAST_TEXT_CHANGE) = None;
     }
 
     #[test]
