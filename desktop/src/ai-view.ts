@@ -389,9 +389,19 @@ export function usageCost(row: AiUsageView["rows"][number]): { text: string; why
 
 const ESTIMATE_ABOUT = "Counted from each provider's published prices. Your provider's bill is the real charge.";
 
+function memoryLine(view: AiUsageView): string {
+  if (view.answeredFromMemory === undefined) return "";
+  const requests = view.rows.reduce((sum, row) => sum + row.requests, 0);
+  return `<div class="row usage-memory"><span>${times(requests, "request", "requests")}</span>` +
+    `<span>Answered from memory <span>${times(view.answeredFromMemory, "sentence", "sentences")}</span></span></div>`;
+}
+
 export function renderUsage(view: AiUsageView): string {
+  const memory = memoryLine(view);
   if (view.rows.length === 0) {
-    return `<h2 class="title">Usage</h2><div class="card usage-card"><div class="empty"><b>No usage this month yet</b></div></div>`;
+    return `<h2 class="title">Usage</h2><div class="card usage-card">${memory
+      ? `<div class="ghead">${esc(usageMonth(view.month))}</div>${memory}`
+      : '<div class="empty"><b>No usage this month yet</b></div>'}</div>`;
   }
   const rows = view.rows.map((row) => {
     const cost = usageCost(row);
@@ -402,7 +412,7 @@ export function renderUsage(view: AiUsageView): string {
   const operations = view.operations && view.operations.length > 0 ? renderOperations(view.operations) : "";
   return `<h2 class="title">Usage</h2>
     <div class="card usage-card"><div class="thead urow"><span>${esc(usageMonth(view.month))}</span>` +
-    `<span class="amount">Estimated cost${tip(ESTIMATE_ABOUT, true)}</span><span class="amount">Requests</span></div>${rows}${operations}</div>`;
+    `<span class="amount">Estimated cost${tip(ESTIMATE_ABOUT, true)}</span><span class="amount">Requests</span></div>${rows}${memory}${operations}</div>`;
 }
 
 // ------------------------------------------------- Usage: operations block
