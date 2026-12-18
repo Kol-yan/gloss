@@ -288,11 +288,11 @@ describe("extension session and context safety", () => {
     expect(thirdList).toEqual(secondList);
   });
 
-  it("isolates identical text by field and rejects decisions from another document or learner", async () => {
+  it("shares identical text across fields (T23) with per-field tokens and rejects decisions from another document or learner", async () => {
     const { router, api, setLearner } = setup();
     const first = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-a" }, makeSender());
     const second = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-a", origin: ORIGIN }, text: "Same text.", fieldId: "field-b" }, makeSender());
-    expect(api.check).toHaveBeenCalledTimes(2);
+    expect(api.check).toHaveBeenCalledTimes(1);
     expect(first.contextToken).not.toBe(second.contextToken);
 
     const staleDecision = {
@@ -305,7 +305,7 @@ describe("extension session and context safety", () => {
     setLearner("learner-b");
     await expect(router.handle({ type: "status" }, makeSender())).resolves.toMatchObject({ ok: true, learnerId: "learner-b" });
     const third = await router.handle({ type: "analyze", expectedIdentity: { learnerId: "learner-b", origin: ORIGIN }, text: "Same text.", fieldId: "field-a" }, makeSender());
-    expect(api.check).toHaveBeenCalledTimes(3);
+    expect(api.check).toHaveBeenCalledTimes(2);
     await expect(router.handle(staleDecision, makeSender())).resolves.toMatchObject({ ok: false });
     expect(api.decide).not.toHaveBeenCalled();
     expect(third.contextToken).not.toBe(first.contextToken);

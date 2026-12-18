@@ -10,10 +10,8 @@ import { pageChecks } from "./settings.mjs";
 
 const WORDS_TTL_MS = 2 * 60_000;
 const TODAY_WORDS_TTL_MS = 30_000;
-// Each cached result retains one decision context for its lifetime. Keeping
-// these limits equal means old handles disappear exactly when their result is
-// evicted, while delayed Apply remains valid for as long as the result is kept.
 const CHECK_CACHE_SIZE = 200;
+const MAX_CONTEXT_TOKENS = 400;
 const AUX_CACHE_TTL_MS = 2 * 60_000;
 const MAX_DETECT_SENTENCES = 8;
 const MAX_MEMORY_SENTENCES = 256;
@@ -107,15 +105,20 @@ export function createRouter({
   const wordsPending = new Map();
   let todayWordsCache = null;
   const todayWordsPending = new Map();
-  const checks = new Map();
+  // One answer cache across pages and fields (D-plan 5.8): an entry is the
+  // checked answer itself; action authority lives in per-binding context
+  // tokens minted from it. Paid and memory-only in-flight requests stay in
+  // separate maps so a memory-only miss can never serve a paid check.
+  const answers = new Map();
   const inflight = new Map();
-  // Memory-only lookups have their own cache and in-flight map: a cache read
-  // never blocks, resumes or consumes a model check's slot or pause.
-  const memoryChecks = new Map();
   const memoryInflight = new Map();
   const auxiliaryCache = new Map();
   const auxiliaryPending = new Map();
   const contexts = new Map();
+  // Decision calls serialize per reused suggestion so a concurrent opposite
+  // decision from another field observes the confirmed first record instead
+  // of sending a predictable conflicting POST.
+  const decisionChains = new Map();
   const sent = [];
   let pause = null;
   const notified = new Map();
@@ -166,13 +169,13 @@ export function createRouter({
     wordsPending.clear();
     todayWordsCache = null;
     todayWordsPending.clear();
-    checks.clear();
+    answers.clear();
     inflight.clear();
-    memoryChecks.clear();
     memoryInflight.clear();
     auxiliaryCache.clear();
     auxiliaryPending.clear();
     contexts.clear();
+    decisionChains.clear();
     pause = null;
     if (clearNotices) notified.clear();
     stopWatchTimer();
@@ -264,9 +267,8 @@ export function createRouter({
   function dropCloudCaches() {
     cacheGeneration += 1;
     watchSettingsFence += 1;
-    checks.clear();
+    answers.clear();
     inflight.clear();
-    memoryChecks.clear();
     memoryInflight.clear();
     auxiliaryCache.clear();
     auxiliaryPending.clear();
@@ -274,8 +276,8 @@ export function createRouter({
   }
 
   // Adopts a reported epoch. An increase drops every cached cloud answer and
-  // retires in-flight ones; anything older never wins. Only numbers: the
-  // caches never hold text.
+  // retires in-flight ones; anything older never wins. Only the epoch number
+  // is persisted. The answer cache lives in the worker.
   function adoptEpoch(identity, reported) {
     const key = identityKey(identity);
     const epoch = Number.isInteger(reported) && reported >= 0 ? reported : 0;
@@ -350,11 +352,12 @@ export function createRouter({
   function applyDismissedKeys(keys) {
     for (const key of keys) dismissedKeys.add(key);
     if (!dismissedKeys.size) return;
-    for (const entries of [checks, memoryChecks]) {
-      for (const entry of entries.values()) {
-        entry.suggestions = entry.suggestions.filter((sug) => !sug?.decisionKey || !dismissedKeys.has(sug.decisionKey));
-        const ctx = contexts.get(entry.contextToken);
-        if (ctx) ctx.suggestionIds = new Set(entry.suggestions.map((x) => x?.id).filter((id) => typeof id === "string"));
+    for (const entry of answers.values()) {
+      entry.suggestions = entry.suggestions.filter((sug) => !sug?.decisionKey || !dismissedKeys.has(sug.decisionKey));
+    }
+    for (const ctx of contexts.values()) {
+      for (const [id, decisionKey] of ctx.suggestionIds) {
+        if (dismissedKeys.has(decisionKey)) ctx.suggestionIds.delete(id);
       }
     }
   }
@@ -417,10 +420,10 @@ export function createRouter({
     });
   }
 
-  function observeRevisions(identity, rev) {
+  function observeRevisions(identity, rev, adoptSettings = true) {
     if (!identity || !rev) return;
     watchIdentity = { origin: identity.origin, learnerId: identity.learnerId, generation: identity.generation ?? generation };
-    if (typeof rev.settingsRevision === "string" && rev.settingsRevision.length <= 64) {
+    if (adoptSettings && typeof rev.settingsRevision === "string" && rev.settingsRevision.length <= 64) {
       if (knownSettingsRevision !== null && rev.settingsRevision !== knownSettingsRevision) {
         dropCloudCaches();
       }
@@ -432,7 +435,7 @@ export function createRouter({
       if (rose && rev.decisionsRevision > knownKeysRevision) {
         if (watchRegs.size) {
           void fetchAndBroadcast(knownKeysRevision, null);
-        } else if (knownDecisionsRevision === rev.decisionsRevision && !checks.size && !memoryChecks.size) {
+        } else if (knownDecisionsRevision === rev.decisionsRevision && !answers.size) {
           knownKeysRevision = rev.decisionsRevision;
         }
       }
@@ -687,21 +690,86 @@ export function createRouter({
     return { ok: true, ...result, ...identity, textEpoch: epochFor(identity), generation: nextGeneration };
   }
 
-  function checkKey(identity, page, fieldId, text, channel = "ai") {
-    // The epoch scopes the entry: answers from before a forget never match.
-    return JSON.stringify([identity.origin, identity.learnerId, epochFor(identity), page.key, fieldId, channel, text]);
+  function answerKeyFor(identity, settingsRevision, channel, textKey) {
+    // Epoch and settings revision scope the entry: answers from before a
+    // forget or a settings change never match. Page and field are binding
+    // concerns (context tokens), not part of the answer key.
+    return JSON.stringify([identity.origin, identity.learnerId, epochFor(identity), settingsRevision, channel, textKey]);
   }
 
-  function removeCheck(key, memoryOnly = false) {
-    const entries = memoryOnly ? memoryChecks : checks;
-    const entry = entries.get(key);
-    if (!entry) return;
-    entries.delete(key);
-    contexts.delete(entry.contextToken);
+  function removeAnswer(key) {
+    if (!answers.delete(key)) return;
+    for (const [token, ctx] of contexts) {
+      if (ctx.answerKey === key) contexts.delete(token);
+    }
   }
 
-  function rememberCheck(key, identity, page, fieldId, text, result, memoryOnly = false, servedSentences = undefined) {
-    const entries = memoryOnly ? memoryChecks : checks;
+  function storeAnswer(key, identity, result, memoryOnly = false) {
+    const previous = answers.get(key);
+    // A late memory-only reply must never downgrade a complete paid answer
+    // that landed while it was in flight.
+    if (memoryOnly && previous && previous.unknown === undefined) return previous;
+    const entry = {
+      ok: true,
+      identity: { learnerId: identity.learnerId, origin: identity.origin },
+      textEpoch: epochFor(identity),
+      textHash: result.textHash,
+      suggestions: (Array.isArray(result.suggestions) ? result.suggestions : [])
+        .filter((suggestion) => !suggestion?.decisionKey || !dismissedKeys.has(suggestion.decisionKey)),
+      decisionKeys: new Set((Array.isArray(result.suggestions) ? result.suggestions : [])
+        .map((x) => x?.decisionKey).filter((k) => typeof k === "string" && k.length > 0)),
+      // Decisions the server already recorded for this answer's suggestion
+      // ids, whichever field binding made them.
+      decisions: new Map(),
+      ...(memoryOnly ? { unknown: Array.isArray(result.unknown) ? [...result.unknown] : [] } : {}),
+    };
+    // A new field can refresh a partial lookup while the original field is
+    // still showing actionable fixes. Keep its binding until the LRU evicts
+    // this key. Replacing a completed answer retires the old bindings.
+    if (previous?.unknown?.length) answers.delete(key);
+    else removeAnswer(key);
+    answers.set(key, entry);
+    while (answers.size > CHECK_CACHE_SIZE) removeAnswer(answers.keys().next().value);
+    return entry;
+  }
+
+  function canServe(entry, memoryOnly) {
+    if (memoryOnly) return true;
+    // A paid check is served only by a complete answer: a paid entry (no
+    // unknown) or a full memory-only hit. A partial memory entry never
+    // satisfies a paid check.
+    return entry.unknown === undefined || entry.unknown.length === 0;
+  }
+
+  function hasFieldBinding(key, page, fieldId) {
+    return [...contexts.values()].some((context) =>
+      context.answerKey === key && context.pageKey === page.key && context.fieldId === fieldId);
+  }
+
+  function publicAnswer(entry, token, memoryOnly) {
+    const unknown = entry.unknown !== undefined ? [...entry.unknown] : (memoryOnly ? [] : undefined);
+    return {
+      ok: true,
+      identity: entry.identity,
+      textEpoch: entry.textEpoch,
+      textHash: entry.textHash,
+      suggestions: entry.suggestions.filter((sug) => !sug?.decisionKey || !dismissedKeys.has(sug.decisionKey)),
+      contextToken: token,
+      ...(unknown !== undefined ? { unknown } : {}),
+    };
+  }
+
+  // Mints (or reuses, for the same binding) a context token authorizing
+  // actions from one page field on one cached answer.
+  function mintBinding(entry, key, identity, page, fieldId, memoryOnly, servedSentences = undefined) {
+    for (const [token, ctx] of contexts) {
+      if (ctx.answerKey === key && ctx.pageKey === page.key && ctx.fieldId === fieldId
+        && ctx.generation === identity.generation && ctx.answerDecisions === entry.decisions) {
+        contexts.delete(token);
+        contexts.set(token, ctx);
+        return publicAnswer(entry, token, memoryOnly);
+      }
+    }
     let token = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const candidate = typeof randomToken === "function"
@@ -713,19 +781,8 @@ export function createRouter({
       }
     }
     if (!token) return fail("unavailable");
-    const entry = {
-      ok: true,
-      identity: { learnerId: identity.learnerId, origin: identity.origin },
-      textEpoch: epochFor(identity),
-      textHash: result.textHash,
-      suggestions: (Array.isArray(result.suggestions) ? result.suggestions : [])
-        .filter((suggestion) => !suggestion?.decisionKey || !dismissedKeys.has(suggestion.decisionKey)),
-      contextToken: token,
-      ...(memoryOnly ? { unknown: Array.isArray(result.unknown) ? [...result.unknown] : [] } : {}),
-    };
-    const suggestionIds = new Set(entry.suggestions.map((suggestion) => suggestion?.id).filter((id) => typeof id === "string"));
     contexts.set(token, {
-      cacheKey: key,
+      answerKey: key,
       origin: identity.origin,
       learnerId: identity.learnerId,
       identityKey: identityKey(identity),
@@ -733,18 +790,18 @@ export function createRouter({
       pageKey: page.key,
       fieldId,
       textHash: entry.textHash,
-      suggestionIds,
-      decisionKeys: new Set((Array.isArray(result.suggestions) ? result.suggestions : [])
-        .map((x) => x?.decisionKey).filter((k) => typeof k === "string" && k.length > 0)),
+      suggestionIds: new Map(entry.suggestions
+        .filter((suggestion) => typeof suggestion?.id === "string")
+        .map((suggestion) => [suggestion.id, suggestion.decisionKey])),
+      decisionKeys: entry.decisionKeys,
       sentences: Array.isArray(servedSentences)
         ? servedSentences.filter((x, index) => typeof x === "string" && !entry.unknown?.includes(index)).slice(0, MAX_MEMORY_SENTENCES)
         : [],
       decisions: new Map(),
-      memoryOnly,
+      answerDecisions: entry.decisions,
     });
-    entries.set(key, entry);
-    while (entries.size > CHECK_CACHE_SIZE) removeCheck(entries.keys().next().value, memoryOnly);
-    return entry;
+    while (contexts.size > MAX_CONTEXT_TOKENS) contexts.delete(contexts.keys().next().value);
+    return publicAnswer(entry, token, memoryOnly);
   }
 
   function stale() {
@@ -1016,23 +1073,47 @@ export function createRouter({
     const denied = intentFailure(message, identity);
     if (denied) return denied;
     const page = access.page;
-    // Unknown positions use the exact sentence boundaries of the lookup.
-    const key = checkKey(identity, page, message.fieldId,
-      memoryOnly ? JSON.stringify(message.sentences) : message.text, channel);
-    const entries = memoryOnly ? memoryChecks : checks;
+    // Unknown positions use the exact boundaries of the lookup. A legacy
+    // text-only request and a sentence batch have distinct payloads.
+    const textKey = [message.text, channel === "ai" ? message.sentences ?? null : null];
+    const settingsRevision = typeof identity.settingsRevision === "string"
+      ? identity.settingsRevision
+      : (knownSettingsRevision ?? "");
+    const key = answerKeyFor(identity, settingsRevision, channel, textKey);
     const pendingEntries = memoryOnly ? memoryInflight : inflight;
 
     const fresh = !memoryOnly && channel === "ai" && message.intent?.kind === "explicit" && message.fresh === true;
-    const cached = entries.get(key);
-    if (!fresh && cached && contexts.has(cached.contextToken)) {
-      entries.delete(key);
-      entries.set(key, cached);
-      return { ...cached, suggestions: cached.suggestions.filter((sug) => !sug?.decisionKey || !dismissedKeys.has(sug.decisionKey)) };
+    const cacheGenAtStart = cacheGeneration;
+    const cached = answers.get(key);
+    // Unknown sentences can become known on another client. Keep partial
+    // lookups for actions and repeats in the same field, and let a new field
+    // ask the engine again.
+    if (!fresh && cached && (canServe(cached, false)
+      || (memoryOnly && hasFieldBinding(key, page, message.fieldId)))) {
+      answers.delete(key);
+      answers.set(key, cached);
+      return mintBinding(cached, key, identity, page, message.fieldId, memoryOnly, message.sentences);
     }
-    if (cached) removeCheck(key, memoryOnly);
+    // A partial memory-only entry does not satisfy a paid check and is not
+    // poison: it stays for later memory-only lookups while this check pays.
+    const finishFromEntry = async () => {
+      if (cacheGenAtStart !== cacheGeneration || !isCurrent(identity)) return stale();
+      const reAccess = await authorizePage(sender, identity.origin, identity);
+      if (generation !== identity.generation) return stale();
+      if (!reAccess.ok) return fail(reAccess.error, identity);
+      if (cacheGenAtStart !== cacheGeneration || !isCurrent(identity)) return stale();
+      const entry = answers.get(key);
+      if (!entry || !canServe(entry, memoryOnly)) return stale();
+      answers.delete(key);
+      answers.set(key, entry);
+      return mintBinding(entry, key, identity, reAccess.page, message.fieldId, memoryOnly, message.sentences);
+    };
+    // Coalescing is by identical effective payload (same answer key in the
+    // same paid/memory-only lane). Each waiter revalidates its own
+    // page/identity/cache generation above before minting its own token.
     if (!fresh && pendingEntries.has(key)) {
       const answer = await pendingEntries.get(key);
-      return isCurrent(identity) && answer?.contextToken && contexts.has(answer.contextToken) ? answer : answer?.ok ? stale() : answer;
+      return answer?.ok ? finishFromEntry() : answer;
     }
     if (!memoryOnly) {
       if (pause && now() < pause.until) return { ok: false, error: pause.error, notice: null, ...(pause.providerPause ?? {}) };
@@ -1072,20 +1153,26 @@ export function createRouter({
       if (generation !== identity.generation) return stale();
       if (!currentAccess.ok) return fail(currentAccess.error, identity);
       if (!HASH.test(result.textHash ?? "")) return fail("unavailable", identity);
-      observeRevisions(identity, result);
+      // A versioned result produced under an older settings revision than
+      // the latest /api/me is discarded, never stored.
+      const latestRevision = typeof confirmation.settingsRevision === "string"
+        ? confirmation.settingsRevision
+        : (knownSettingsRevision ?? settingsRevision);
+      if (typeof result.settingsRevision === "string" && result.settingsRevision !== latestRevision) return stale();
+      // The fresh /api/me just confirmed the current revisions; a proofread
+      // answer produced earlier must not roll the settings revision back.
+      observeRevisions(identity, result, false);
       if (memoryOnly) {
         const unknown = readUnknown(result.unknown, message.sentences?.length);
         if (!unknown) return { ok: false, error: "unavailable" };
-        return rememberCheck(key, identity, currentAccess.page, message.fieldId, message.text, { ...result, unknown }, true, message.sentences);
+        return storeAnswer(key, identity, { ...result, unknown }, true);
       }
-      return rememberCheck(key, identity, currentAccess.page, message.fieldId, message.text, result, false, message.sentences);
+      return storeAnswer(key, identity, result, false);
     })();
-    pendingEntries.set(key, pending);
+    if (!fresh) pendingEntries.set(key, pending);
     try {
       const answer = await pending;
-      return isCurrent(identity) && answer?.contextToken && contexts.has(answer.contextToken)
-        ? answer
-        : answer?.ok ? stale() : answer;
+      return answer?.ok ? finishFromEntry() : answer;
     } finally {
       if (pendingEntries.get(key) === pending) pendingEntries.delete(key);
     }
@@ -1227,13 +1314,14 @@ export function createRouter({
       || !HASH.test(message.textHash ?? "") || !isText(message.fieldId, 100)
       || !isText(message.contextToken, 200)) return { ok: false, error: "invalid" };
     const context = contexts.get(message.contextToken);
-    const entries = context?.memoryOnly ? memoryChecks : checks;
-    if (!context || entries.get(context.cacheKey)?.contextToken !== message.contextToken
+    if (!context || !answers.has(context.answerKey)
       || context.fieldId !== message.fieldId
       || context.textHash !== message.textHash
       || !context.suggestionIds.has(message.id)) return { ok: false, error: "invalid" };
 
     const identity = { origin: context.origin, learnerId: context.learnerId, generation: context.generation };
+    const stillBound = () => isCurrent(identity) && contexts.get(message.contextToken) === context
+      && answers.has(context.answerKey) && context.suggestionIds.has(message.id);
     const initialAccess = await authorizePage(sender, identity.origin, identity);
     if (!initialAccess.ok) return fail(initialAccess.error);
     if (initialAccess.page.key !== context.pageKey || !isCurrent(identity)) return { ok: false, error: "invalid" };
@@ -1242,29 +1330,55 @@ export function createRouter({
     const access = await authorizePage(sender, identity.origin, identity);
     if (generation !== identity.generation) return stale();
     if (!access.ok) return fail(access.error);
-    if (access.page.key !== context.pageKey || !isCurrent(identity)
-      || contexts.get(message.contextToken) !== context
-      || entries.get(context.cacheKey)?.contextToken !== message.contextToken) return { ok: false, error: "invalid" };
+    if (access.page.key !== context.pageKey || !stillBound()) return { ok: false, error: "invalid" };
 
-    const previous = context.decisions.get(message.id);
-    if (previous) return previous === message.decision ? { ok: true } : { ok: false, error: "invalid" };
-    context.decisions.set(message.id, message.decision);
-
-    let result;
+    const runDecision = async () => {
+      const authorized = await authorizePage(sender, identity.origin, identity);
+      if (!authorized.ok) return fail(authorized.error);
+      if (authorized.page.key !== context.pageKey || !stillBound()) return { ok: false, error: "invalid" };
+      const previous = context.decisions.get(message.id);
+      if (previous) return previous === message.decision ? { ok: true } : { ok: false, error: "invalid" };
+      // Another trusted field binding already recorded a decision for this
+      // reused suggestion id. The server keeps its first record (a second,
+      // different decision is a 409 there, which api.decide reports only as
+      // "unavailable"), so this field's local action stands without a call.
+      // The same binding keeps the strict same-field semantics above. An
+      // unrelated failure never reaches this branch: entry.decisions is set
+      // only after a confirmed successful first decision.
+      if (context.answerDecisions.has(message.id)) {
+        context.decisions.set(message.id, message.decision);
+        return { ok: true };
+      }
+      let result;
+      try {
+        result = await api.decide(message.id, message.decision, message.textHash, requestContext(identity, sender, true));
+      } catch {
+        result = { ok: false, error: "unavailable" };
+      }
+      if (!isCurrent(identity)) return stale();
+      const confirmation = await currentIdentity(identity, sender, true);
+      if (!confirmation.ok) return confirmation;
+      if (!isCurrent(identity) || confirmation.generation !== identity.generation) return stale();
+      const finalAccess = await authorizePage(sender, identity.origin, identity);
+      if (generation !== identity.generation) return stale();
+      if (!finalAccess.ok) return fail(finalAccess.error, identity);
+      if (finalAccess.page.key !== context.pageKey) return { ok: false, error: "invalid" };
+      if (!result?.ok) return fail(result?.error ?? "unavailable", identity);
+      if (!stillBound()) return stale();
+      context.decisions.set(message.id, message.decision);
+      context.answerDecisions.set(message.id, message.decision);
+      return { ok: true };
+    };
+    const chainKey = JSON.stringify([context.answerKey, message.id]);
+    const tail = decisionChains.get(chainKey) ?? Promise.resolve();
+    const outcome = tail.then(runDecision, runDecision);
+    const settled = outcome.then(() => undefined, () => undefined);
+    decisionChains.set(chainKey, settled);
     try {
-      result = await api.decide(message.id, message.decision, message.textHash, requestContext(identity, sender, true));
-    } catch {
-      result = { ok: false, error: "unavailable" };
+      return await outcome;
+    } finally {
+      if (decisionChains.get(chainKey) === settled) decisionChains.delete(chainKey);
     }
-    if (!isCurrent(identity)) return stale();
-    const confirmation = await currentIdentity(identity, sender, true);
-    if (!confirmation.ok) return confirmation;
-    if (!isCurrent(identity) || confirmation.generation !== identity.generation) return stale();
-    const finalAccess = await authorizePage(sender, identity.origin, identity);
-    if (generation !== identity.generation) return stale();
-    if (!finalAccess.ok) return fail(finalAccess.error, identity);
-    if (finalAccess.page.key !== context.pageKey) return { ok: false, error: "invalid" };
-    return result?.ok ? { ok: true } : fail(result?.error ?? "unavailable", identity);
   }
 
   async function forgetTexts(message, sender) {

@@ -143,4 +143,64 @@ test.describe("extension check timing on the virtual clock", () => {
     await page.clock.runFor(5_000);
     expect(modelRequests(instance!).length).toBe(1);
   });
+
+  test("T23: the same text typed in a second field and a second tab sends no further proofread HTTP", async () => {
+    test.setTimeout(60_000);
+    const standard = "The aquarium opens tomorrow. We can book seats online.";
+    const source = "tomorrow";
+    instance = await startHarness({
+      extensionPath: extensionPackage,
+      fixtureHtml: FIXTURE.replace("</body>", '<textarea id="field-b"></textarea></body>'),
+      fixturePages: {
+        "/other.html": FIXTURE.replace('<textarea id="field"></textarea>',
+          `<textarea id="field-c">${standard}</textarea>`),
+      },
+      onApiRequest(request) {
+        if (request.path !== "/api/proofread") return;
+        const body = bodyOf(request);
+        const start = standard.indexOf(source);
+        return { body: {
+          textHash: "a".repeat(64),
+          suggestions: [{
+            id: "same-fix", category: "error", start, end: start + source.length,
+            original: source, replacement: "on Friday", reason: "Use the exact day.",
+          }],
+          ...(body.memoryOnly ? { unknown: [] } : {}),
+        } };
+      },
+    });
+    const page = instance.page;
+    const expectFix = async (target: typeof page) => {
+      const cdp = await instance!.context.newCDPSession(target);
+      try {
+        await expect.poll(async () => {
+          const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+          return nodes.some((node) => node.role?.value === "button"
+            && node.name?.value === "Open gloss writing suggestions, 1 open");
+        }).toBe(true);
+      } finally {
+        await cdp.detach();
+      }
+    };
+
+    await page.locator("#field").pressSequentially(standard);
+    await expectFix(page);
+    expect(modelRequests(instance!)).toHaveLength(1);
+    expect(proofreadRequests(instance!)).toHaveLength(1);
+
+    await page.locator("#field-b").pressSequentially(standard);
+    await expectFix(page);
+    expect(proofreadRequests(instance!)).toHaveLength(1);
+
+    const other = await instance.context.newPage();
+    try {
+      await other.goto(`${instance.fixtureOrigin}/other.html`);
+      await other.bringToFront();
+      await other.locator("#field-c").click();
+      await expectFix(other);
+      expect(proofreadRequests(instance!)).toHaveLength(1);
+    } finally {
+      await other.close();
+    }
+  });
 });
