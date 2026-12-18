@@ -19,7 +19,6 @@ import { ConflictError, InvalidRequestError, RateLimitedError, TextsForgottenErr
 import { sanitizeModelRequestModel, type ModelRequestClient, type ModelRequestTelemetry } from "../usage/request-telemetry";
 import { requireRunEpoch, requireTextEpoch } from "../privacy/text-epoch";
 import { sweepExpiredText } from "../privacy/text-storage";
-import { modelSettingsSnapshot } from "../models/settings";
 import { replayHashForDb } from "../privacy/replay-crypto";
 import { newId } from "../ids";
 import { staleBefore } from "../stale";
@@ -29,7 +28,8 @@ import { resolveProviderAccess, resolveTextRoute } from "../models/access";
 import { chatWithRoute, selectTextModelRoute } from "../models/dispatch";
 import { settledTextCostMicros, type TextPrice } from "../models/prices";
 import { PROOFREAD_ROLE } from "../models/roles";
-import { planSentenceResults, sentenceContext } from "../sentence-cache";
+import { planSentenceResults } from "../sentence-cache";
+import { sentenceContexts } from "../sentence-cache/context";
 import { missMessages, readProofreadMisses, resolveSentenceAnswers } from "./sentence-results";
 import { buildProofreadMessages, PROOFREAD_PROMPT_VERSION } from "./prompt";
 import { resolveProofread, type ProofreadMode } from "./edits";
@@ -158,24 +158,22 @@ export async function runCheckJob(
   const selection = job.reuse ? selectTextModelRoute(route, job.purpose,
     access.apiKey === undefined ? "hosted" : "byok", db) : undefined;
   const planned = selection?.primary ?? route;
-  const contextFor = () => sentenceContext({
-    version: 1,
+  const contexts = job.reuse && sentenceContexts(db, learner.id, job.purpose, access.apiKey !== undefined, {
     provider: planned.provider,
     model: planned.model,
-    mode: job.reuse?.mode ?? "",
-    extra: JSON.stringify([job.purpose, PROOFREAD_PROMPT_VERSION, job.jsonSchema, planned.baseUrl,
-      access.apiKey === undefined ? null : modelSettingsSnapshot(db, learner.id)]),
-  });
-  const context = contextFor();
-  const reuse = job.reuse && planSentenceResults<ProofreadOutput>({
-    db, learnerId: learner.id, epoch, context, forceFresh: input.fresh, now: deps.now,
-    stillCurrent: () => contextFor() === context,
+    mode: job.reuse.mode,
+  }, [job.purpose, PROOFREAD_PROMPT_VERSION, job.jsonSchema, planned.baseUrl]);
+  const reuse = job.reuse && contexts && planSentenceResults<ProofreadOutput>({
+    db, learnerId: learner.id, epoch, ...contexts, forceFresh: input.fresh, now: deps.now,
   }, job.reuse.sentences.map((sentence) => sentence.text));
   const sent = reuse ? reuse.misses.length : job.sentenceCount ?? sentences.length;
   const cached = (job.sentenceCount ?? sentences.length) - sent;
   const messages = reuse && job.reuse ? missMessages(reuse.misses, job.reuse.mode) : job.messages;
   const runId = newId();
   const telemetry: ModelRequestTelemetry = { client: deps.client ?? "unknown", sentences: sent };
+  if (reuse && reuse.migrated > 0) {
+    console.info(`[gloss] sentence memory migrated=${reuse.migrated} role=${job.purpose} client=${telemetry.client}`);
+  }
   const started = performance.now();
   let reservation: Reservation | undefined;
   let result: MetaChatResult | undefined;
@@ -239,7 +237,7 @@ export async function runCheckJob(
     if (reuse && job.reuse) {
       const answers = await reuse.results();
       requireTextEpoch(learner.id, epoch, db);
-      if (contextFor() !== context || answers.some((answer) => answer === null)) throw new ConflictError();
+      if (!contexts?.stillCurrent() || answers.some((answer) => answer === null)) throw new ConflictError();
       parsed = resolveSentenceAnswers(job.reuse.sentences, answers as ProofreadOutput[], job.reuse.mode);
     }
 
@@ -256,11 +254,11 @@ export async function runCheckJob(
 
     console.info("[gloss] check served", JSON.stringify({
       purpose: job.purpose,
-      provider: result?.servingProvider ?? "unknown",
+      provider: result?.answeredBy.provider ?? planned.provider,
       model: sanitizeModelRequestModel(result?.answeredBy.provider ?? planned.provider, result?.answeredBy.model ?? planned.model),
       latencyMs, settledCostMicros,
     }));
-    console.info(`[gloss] sentence reuse role=${job.purpose} cached=${cached} sent=${sent}`);
+    console.info(`[gloss] sentence reuse role=${job.purpose} client=${telemetry.client} cached=${cached} sent=${sent}`);
     return { checkRunId: runId, textHash, suggestions, quota: getQuotaUsage(learner, { db, now })[job.quotaKind] };
   } catch (error) {
     const latencyMs = result?.latencyMs ?? Math.round(performance.now() - started);

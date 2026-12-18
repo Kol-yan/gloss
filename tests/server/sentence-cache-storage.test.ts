@@ -1,5 +1,5 @@
 import { readFileSync, unlinkSync } from "node:fs";
-import { createDecipheriv } from "node:crypto";
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   SENTENCE_CACHE_MAX_PER_LEARNER,
@@ -198,5 +198,105 @@ describe("sentence cache storage", () => {
     );
     expect(clearUnreadableSentenceResults(temp.db)).toBe(0);
     expect(clearLearnerSentenceResults(learnerId, temp.db)).toBe(1);
+  });
+
+  // Writes one readable key_version 1 row exactly as the earlier build did:
+  // id/context binding via the sentence-cache keys, payload encrypted under
+  // the legacy id and legacy context.
+  function insertLegacyRow(learnerId: string, input: string, payload: unknown, createdAt: string, corrupt = false): string {
+    const legacyCtx = sentenceContext(CONTEXT);
+    const { kId, kEnc } = cacheKeysForDb(temp!.db, temp!.path);
+    const id = sentenceCacheId(learnerId, legacyCtx, input, kId);
+    const key = Buffer.from(hkdfSync("sha256", kEnc, Buffer.from(id, "hex"),
+      JSON.stringify(["gloss sentence cache v1", legacyCtx, input]), 32));
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, nonce)
+      .setAAD(Buffer.from(JSON.stringify([id, legacyCtx])));
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(payload), "utf8"), cipher.final(), cipher.getAuthTag()]);
+    if (corrupt) ciphertext[ciphertext.length - 1] ^= 0xff;
+    temp!.db.prepare(`INSERT INTO sentence_results
+      (id, learner_id, ctx, created_at, used_at, key_generation, served_model, bytes, nonce, ciphertext, key_version)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`)
+      .run(id, learnerId, legacyCtx, createdAt, createdAt, "gen-legacy", "mock-model", ciphertext.length, nonce, ciphertext);
+    temp!.db.prepare(`INSERT INTO sentence_memory_legacy (learner_id, has_preferences, preferences_json, cache_revision)
+      VALUES (?, 0, NULL, 0) ON CONFLICT (learner_id) DO NOTHING`).run(learnerId);
+    return id;
+  }
+
+  const V2_CONTEXT: SentenceContextParts = { ...CONTEXT, version: 2 };
+  const LEGACY_CTX = () => sentenceContext(CONTEXT);
+
+  function rowVersions(learnerId: string) {
+    return (temp!.db.prepare("SELECT key_version, created_at, served_model, key_generation FROM sentence_results WHERE learner_id = ? ORDER BY created_at")
+      .all(learnerId) as { key_version: number; created_at: string; served_model: string; key_generation: string }[]);
+  }
+
+  it("re-keys eligible version-1 rows on first use and drops the frozen snapshot", () => {
+    temp = createTempDb();
+    const learnerId = insertLearner(temp.db);
+    const createdAt = new Date(Date.now() - 60_000).toISOString();
+    insertLegacyRow(learnerId, "Legacy one.", { text: "one" }, createdAt);
+    insertLegacyRow(learnerId, "Legacy two.", { text: "two" }, new Date(Date.now() - 30_000).toISOString());
+
+    const noLegacy = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { context: V2_CONTEXT }), ["Legacy one.", "Legacy two."]);
+    expect(noLegacy.misses).toEqual(["Legacy one.", "Legacy two."]);
+    expect(noLegacy.migrated).toBe(0);
+    expect(rowVersions(learnerId).every((r) => r.key_version === 1)).toBe(true);
+    noLegacy.commit(new Map()); // settle its flights without storing answers
+
+    const migratedPlan = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { context: V2_CONTEXT, legacyContext: LEGACY_CTX() }),
+      ["Legacy one.", "Legacy two."]);
+    expect(migratedPlan.misses).toEqual([]);
+    expect(migratedPlan.migrated).toBe(2);
+    expect(migratedPlan.hits.get("Legacy one.")).toEqual([{ text: "one" }]);
+    const rows = rowVersions(learnerId);
+    expect(rows.map((r) => r.key_version)).toEqual([2, 2]);
+    expect(rows[0].created_at).toBe(createdAt);
+    expect(rows[0].served_model).toBe("mock-model");
+    expect(rows[0].key_generation).toBe("gen-legacy");
+    expect(temp.db.prepare("SELECT COUNT(*) AS n FROM sentence_memory_legacy WHERE learner_id = ?")
+      .get(learnerId)).toEqual({ n: 0 });
+
+    const again = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { context: V2_CONTEXT, legacyContext: LEGACY_CTX() }), ["Legacy one."]);
+    expect(again.migrated).toBe(0);
+    expect(again.hits.get("Legacy one.")).toEqual([{ text: "one" }]);
+  });
+
+  it("never probes legacy rows when fresh or when the legacy row is unreadable", () => {
+    temp = createTempDb();
+    const learnerId = insertLearner(temp.db);
+    const now = new Date().toISOString();
+    insertLegacyRow(learnerId, "Fresh blocked.", { text: "f" }, now);
+    insertLegacyRow(learnerId, "Corrupt legacy.", { text: "c" }, now, true);
+
+    const fresh = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { context: V2_CONTEXT, legacyContext: LEGACY_CTX(), forceFresh: true }),
+      ["Fresh blocked."]);
+    expect(fresh.misses).toEqual(["Fresh blocked."]);
+    expect(fresh.migrated).toBe(0);
+
+    const corrupt = planSentenceResults<{ text: string }>(
+      planOptions(learnerId, { context: V2_CONTEXT, legacyContext: LEGACY_CTX() }), ["Corrupt legacy."]);
+    expect(corrupt.misses).toEqual(["Corrupt legacy."]);
+    expect(corrupt.migrated).toBe(0);
+    expect(rowVersions(learnerId).filter((r) => r.key_version === 1)).toHaveLength(2);
+  });
+
+  it("removes the frozen snapshot when legacy rows expire or are forgotten", () => {
+    temp = createTempDb();
+    const learnerId = insertLearner(temp.db);
+    const oldAt = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    insertLegacyRow(learnerId, "Expiring legacy.", { text: "x" }, oldAt);
+    expect(expireSentenceResults(temp.db, Date.now())).toBe(1);
+    expect(temp.db.prepare("SELECT COUNT(*) AS n FROM sentence_memory_legacy WHERE learner_id = ?")
+      .get(learnerId)).toEqual({ n: 0 });
+
+    insertLegacyRow(learnerId, "Forgotten legacy.", { text: "y" }, new Date().toISOString());
+    expect(clearLearnerSentenceResults(learnerId, temp.db)).toBe(1);
+    expect(temp.db.prepare("SELECT COUNT(*) AS n FROM sentence_memory_legacy WHERE learner_id = ?")
+      .get(learnerId)).toEqual({ n: 0 });
   });
 });

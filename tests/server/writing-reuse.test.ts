@@ -1,12 +1,34 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashText } from "@/lib/text";
+import { createByokSession } from "@/server/auth/byok";
 import { detect } from "@/server/detect/service";
 import { closeDb } from "@/server/db";
 import { decideSuggestion } from "@/server/proofread/decisions";
 import { proofread } from "@/server/proofread/service";
 import { forgetTexts } from "@/server/privacy/text-storage";
 import { SentenceDetector } from "@/shared/writing/sentence-detect";
-import { chatReply, db, fetchMock, installApp, login, proofreadReply, requestId, sentMessages } from "./helpers/app";
+import { PUT as saveChoiceRoute } from "@/app/api/ai-settings/choice/route";
+import { POST as detectRoute } from "@/app/api/detect/route";
+import { POST as proofreadRoute } from "@/app/api/proofread/route";
+import { chatReply, db, ENV, fetchMock, installApp, login, proofreadReply, requestId, sentMessages } from "./helpers/app";
+import {
+  insertLegacyLearner, insertLegacySentenceRows, LEGACY_LEARNER_ID, LEGACY_PREFERENCES_A,
+  LEGACY_PROOFREAD_REPLACEMENTS, LEGACY_STANDARD_TEXT, legacyDetectRow, legacyProofreadContext, legacyStandardRows,
+  legacySettingsSnapshot, openLegacyDatabase, PINS, LegacyRow, storeLegacyProviderKey, writeLegacyKeyFile,
+} from "./helpers/sentence-memory-legacy";
+
+// Route handlers read the session cookie through next/headers; each test sets it.
+let sessionCookie: string | undefined;
+vi.mock("next/headers", () => ({
+  cookies: async () => ({
+    get: (name: string) => name === "glossy_session_3000" && sessionCookie ? { name, value: sessionCookie } : undefined,
+  }),
+  headers: async () => new Headers({ host: "localhost:3000" }),
+}));
 
 installApp();
 
@@ -150,3 +172,440 @@ function scores(correction: number) {
 function viWaitForCalls(count: number) {
   return vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(count));
 }
+
+// --- settings saves and the upgrade from build b7af8d8 (wave 109 A) -----------
+
+const SITE = "http://localhost:3000";
+const KEY_SECRET = "wave109 legacy fixture secret 0001";
+const SENTENCE = "She go to school.";
+const MIGRATED_PROOFREAD = "[gloss] sentence memory migrated=3 role=proofread client=desktop";
+const goesFix = {
+  sentence_index: 0,
+  corrected: "She goes to school.",
+  changes: [{ original: "go", replacement: "goes", reason: "Use the third-person verb form." }],
+};
+const choice = (model: string) => ({ provider: "openrouter", model });
+// Save bodies as the choice route receives them. Settings A is the legacy fixture's.
+const SETTINGS = {
+  A: { task: "writing", primary: choice("test/model-a"), backup: choice("test/model-f1") },
+  B: { task: "writing", primary: choice("test/model-b"), backup: choice("test/model-f1") },
+  F: { task: "writing", primary: choice("test/model-a"), backup: choice("test/model-f2") },
+  D: { task: "dictation", primary: choice("test/model-d"), backup: null },
+};
+
+// Routes in use: the imports above, or fresh instances after an engine restart.
+let routes = { proofread: proofreadRoute, detect: detectRoute, choice: saveChoiceRoute };
+const legacyDirs: string[] = [];
+
+// Records each console.info line of the engine while a test runs.
+function captureInfo(): () => string[] {
+  let spy: { mock: { calls: unknown[][] }; mockRestore: () => void } | undefined;
+  beforeEach(() => {
+    spy = vi.spyOn(console, "info").mockImplementation(() => undefined);
+  });
+  afterEach(() => spy?.mockRestore());
+  return () => (spy?.mock.calls ?? []).map((args) => args.map(String).join(" "));
+}
+
+// Sets the key secret that seals provider keys, and restores the environment and
+// the database singleton after each test.
+function useFixtureEnvironment(): void {
+  let saved: { databasePath?: string; keySecret?: string } = {};
+  beforeEach(() => {
+    saved = { databasePath: process.env.GLOSSY_DATABASE_PATH, keySecret: process.env.GLOSSY_KEY_SECRET };
+    process.env.GLOSSY_KEY_SECRET = KEY_SECRET;
+  });
+  afterEach(() => {
+    closeDb();
+    restoreVariable("GLOSSY_DATABASE_PATH", saved.databasePath);
+    restoreVariable("GLOSSY_KEY_SECRET", saved.keySecret);
+    routes = { proofread: proofreadRoute, detect: detectRoute, choice: saveChoiceRoute };
+    sessionCookie = undefined;
+    for (const dir of legacyDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+}
+
+function restoreVariable(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+interface LegacyFixture {
+  file: string;
+  token: string;
+  learnerId: string;
+  rows: LegacyRow[];
+  lastMigration: string;
+  hasKeyVersion: boolean;
+}
+
+// A database as build b7af8d8 left it, written by the fixture helper. The learner
+// has a session the route handlers accept and, unless stored is false, an OpenRouter key.
+function seedLegacy(options: {
+  funding?: "byok" | "hosted";
+  preferences?: { json: string; cacheRevision: number };
+  storeKey?: boolean;
+  ctx: string;
+  items: { input: string; payload: unknown }[];
+}): LegacyFixture {
+  const dir = mkdtempSync(path.join(tmpdir(), "glossy-legacy-"));
+  legacyDirs.push(dir);
+  const file = path.join(dir, "test.db");
+  writeLegacyKeyFile(file);
+  const legacy: DatabaseSync = openLegacyDatabase(file);
+  try {
+    const createdAt = new Date().toISOString();
+    const token = insertLegacyLearner(legacy, {
+      id: LEGACY_LEARNER_ID, funding: options.funding ?? "byok", preferences: options.preferences ?? null, createdAt,
+    });
+    if (options.storeKey ?? true) storeLegacyProviderKey(legacy, LEGACY_LEARNER_ID);
+    const rows = insertLegacySentenceRows(legacy, LEGACY_LEARNER_ID, options.ctx, options.items, createdAt);
+    const last = legacy.prepare("SELECT name FROM schema_migrations ORDER BY name DESC LIMIT 1").get();
+    const columns = legacy.prepare("PRAGMA table_info(sentence_results)").all();
+    return {
+      file, token, learnerId: LEGACY_LEARNER_ID, rows,
+      lastMigration: String(last?.name),
+      hasKeyVersion: columns.some((column) => column.name === "key_version"),
+    };
+  } finally {
+    legacy.close();
+  }
+}
+
+// Settings A as the earlier build saved them, with the standard text answered under them.
+function seedSettingsA(cacheRevision = 0): LegacyFixture {
+  return seedLegacy({
+    preferences: { json: LEGACY_PREFERENCES_A, cacheRevision },
+    ctx: legacyProofreadContext("openrouter", "test/model-a", legacySettingsSnapshot(LEGACY_PREFERENCES_A, cacheRevision)),
+    items: legacyStandardRows(),
+  });
+}
+
+// Closes the database handle and opens the same file with the current engine, so
+// the migrations after 0039 run now. Route modules are imported again, as a restart does.
+async function restartEngine(legacy: LegacyFixture): Promise<void> {
+  closeDb();
+  sessionCookie = legacy.token;
+  process.env.GLOSSY_DATABASE_PATH = legacy.file;
+  vi.resetModules();
+  const database = await import("@/server/db");
+  database.getDb();
+  routes = {
+    proofread: (await import("@/app/api/proofread/route")).POST,
+    detect: (await import("@/app/api/detect/route")).POST,
+    choice: (await import("@/app/api/ai-settings/choice/route")).PUT,
+  };
+}
+
+async function saveSettings(body: unknown): Promise<void> {
+  const response = await routes.choice(new Request(`${SITE}/api/ai-settings/choice`, {
+    method: "PUT", body: JSON.stringify(body),
+  }));
+  expect(response.status).toBe(200);
+}
+
+async function checkText(text: string, client = "desktop") {
+  const id = requestId();
+  const response = await routes.proofread(new Request(`${SITE}/api/proofread`, {
+    method: "POST", headers: { "x-gloss-client": client }, body: JSON.stringify({ requestId: id, text }),
+  }));
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as { suggestions: { replacement: string }[] };
+  return { requestId: id, replacements: body.suggestions.map((suggestion) => suggestion.replacement) };
+}
+
+async function checkDetect(text: string) {
+  const id = requestId();
+  const response = await routes.detect(new Request(`${SITE}/api/detect`, {
+    method: "POST",
+    headers: { "x-gloss-client": "desktop" },
+    body: JSON.stringify({ requestId: id, sentences: [{ hash: await hashText(text), text }] }),
+  }));
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as { sentences: { needs_correction: number }[] };
+  return { requestId: id, needsCorrection: body.sentences.map((sentence) => sentence.needs_correction) };
+}
+
+function cacheRevision(learnerId: string): number {
+  return Number(db().prepare("SELECT cache_revision FROM learner_model_preferences WHERE learner_id = ?")
+    .get(learnerId)?.cache_revision);
+}
+
+function sentenceVersions(learnerId: string): number[][] {
+  return db().prepare("SELECT key_version, COUNT(*) AS n FROM sentence_results WHERE learner_id = ? GROUP BY key_version ORDER BY key_version")
+    .all(learnerId).map((row) => [Number(row.key_version), Number(row.n)]);
+}
+
+function sentenceRowCount(learnerId: string): number {
+  return Number(db().prepare("SELECT COUNT(*) AS n FROM sentence_results WHERE learner_id = ?").get(learnerId)?.n);
+}
+
+function legacyRowCount(learnerId: string): number {
+  return Number(db().prepare("SELECT COUNT(*) AS n FROM sentence_memory_legacy WHERE learner_id = ?").get(learnerId)?.n);
+}
+
+function reservationFor(requestIdValue: string) {
+  return db().prepare("SELECT 1 FROM usage_reservations WHERE request_id = ?").get(requestIdValue);
+}
+
+function checkRunCounts(requestIdValue: string) {
+  return db().prepare("SELECT cached_sentences, sent_sentences FROM check_runs WHERE request_id = ?").get(requestIdValue);
+}
+
+function detectRunCounts(requestIdValue: string) {
+  return db().prepare("SELECT cached_sentences, sent_sentences FROM detect_runs WHERE request_id = ?").get(requestIdValue);
+}
+
+async function withoutLegacyAnswerLookups<T>(check: () => Promise<T>): Promise<T> {
+  const prepare = vi.spyOn(db(), "prepare");
+  try {
+    const result = await check();
+    expect(prepare.mock.calls.map(([sql]) => sql).filter((sql) =>
+      /SELECT .* FROM sentence_results\s+WHERE .*key_version = 1/.test(sql))).toEqual([]);
+    return result;
+  } finally {
+    prepare.mockRestore();
+  }
+}
+
+describe("model settings saves keep sentence answers", () => {
+  useFixtureEnvironment();
+
+  // T31: saves with identical values change nothing; a real change sends its check once.
+  it("T31: identical saves keep the answer and a real change makes exactly one call", async () => {
+    const { learner, sessionToken } = createByokSession({ db: db() });
+    sessionCookie = sessionToken;
+    storeLegacyProviderKey(db(), learner.id);
+    await saveSettings(SETTINGS.A);
+    fetchMock.mockResolvedValueOnce(proofreadReply([goesFix]));
+    const answered = await checkText(SENTENCE);
+    expect(answered.replacements).toEqual(["goes"]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const originalTime = "2026-01-01T00:00:00.000Z";
+    db().prepare("UPDATE learner_model_preferences SET updated_at = ? WHERE learner_id = ?")
+      .run(originalTime, learner.id);
+    const revision = cacheRevision(learner.id);
+    await saveSettings(SETTINGS.A);
+    await saveSettings(SETTINGS.A);
+    expect(cacheRevision(learner.id)).toBe(revision);
+    expect(db().prepare("SELECT updated_at FROM learner_model_preferences WHERE learner_id = ?").get(learner.id))
+      .toEqual({ updated_at: originalTime });
+
+    const repeated = await checkText(SENTENCE);
+    expect(repeated.replacements).toEqual(["goes"]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(checkRunCounts(repeated.requestId)).toEqual({ cached_sentences: 1, sent_sentences: 0 });
+
+    await saveSettings(SETTINGS.B);
+    fetchMock.mockResolvedValueOnce(proofreadReply([goesFix]));
+    await checkText(SENTENCE);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("b7af8d8 sentence memory upgrade", () => {
+  useFixtureEnvironment();
+  const engineLog = captureInfo();
+
+  const memoryLines = () => engineLog().filter((line) => line.startsWith("[gloss] sentence memory"));
+
+  // Steps (1) and (2) of the replay: the first check after the upgrade and a second one.
+  // Nothing is sent, the three answers come from the fixture, and only one migration line appears.
+  async function expectReplayFromLegacyAnswers(legacy: LegacyFixture): Promise<void> {
+    await restartEngine(legacy);
+    const first = await checkText(LEGACY_STANDARD_TEXT);
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+    expect(first.replacements).toEqual(LEGACY_PROOFREAD_REPLACEMENTS);
+    expect(reservationFor(first.requestId)).toBeUndefined();
+    expect(checkRunCounts(first.requestId)).toEqual({ cached_sentences: 3, sent_sentences: 0 });
+    expect(memoryLines()).toEqual([MIGRATED_PROOFREAD]);
+    expect(sentenceVersions(legacy.learnerId)).toEqual([[2, 3]]);
+    expect(legacyRowCount(legacy.learnerId)).toBe(0);
+
+    const second = await withoutLegacyAnswerLookups(() => checkText(LEGACY_STANDARD_TEXT));
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+    expect(second.replacements).toEqual(LEGACY_PROOFREAD_REPLACEMENTS);
+    expect(checkRunCounts(second.requestId)).toEqual({ cached_sentences: 3, sent_sentences: 0 });
+    expect(memoryLines()).toEqual([MIGRATED_PROOFREAD]);
+  }
+
+  // T37 base: the full replay from the step table in D-plan section 7, wave 1.
+  it("T37: a b7af8d8 database answers the standard text after the upgrade and keeps them through saves", async () => {
+    const legacy = seedSettingsA(0);
+    // (0) before the upgrade: the fixture carries the golden ids and context of build b7af8d8.
+    expect(legacy.lastMigration).toBe("0039_sentence_results.sql");
+    expect(legacy.hasKeyVersion).toBe(false);
+    expect(legacyProofreadContext("openrouter", "test/model-a", legacySettingsSnapshot(LEGACY_PREFERENCES_A, 0)))
+      .toBe(PINS.proofreadContextA);
+    expect(legacy.rows.map((row) => row.id)).toEqual([
+      PINS.proofreadSentenceIdA1, PINS.proofreadSentenceIdA2, PINS.proofreadSentenceIdA3,
+    ]);
+
+    // (1) and (2): the upgrade, then the same check again.
+    await expectReplayFromLegacyAnswers(legacy);
+
+    // (3) save B, then check: the three sentences go out once.
+    await saveSettings(SETTINGS.B);
+    fetchMock.mockResolvedValueOnce(proofreadReply([]));
+    const third = await checkText(LEGACY_STANDARD_TEXT);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    for (const line of ["[0] I has a cat.", "[1] She go to school.", "[2] We was happy."]) {
+      expect(sentMessages(0)[1].content).toContain(line);
+    }
+    expect(checkRunCounts(third.requestId)).toEqual({ cached_sentences: 0, sent_sentences: 3 });
+    expect(sentenceRowCount(legacy.learnerId)).toBe(6);
+
+    // (4) save A again, then check: the A answers are still there.
+    await saveSettings(SETTINGS.A);
+    const fourth = await checkText(LEGACY_STANDARD_TEXT);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fourth.replacements).toEqual(LEGACY_PROOFREAD_REPLACEMENTS);
+
+    // (5) save A once more without a change: the revision stays, and the check is a hit.
+    const revision = cacheRevision(legacy.learnerId);
+    await saveSettings(SETTINGS.A);
+    expect(cacheRevision(legacy.learnerId)).toBe(revision);
+    const fifth = await checkText(LEGACY_STANDARD_TEXT);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fifth.replacements).toEqual(LEGACY_PROOFREAD_REPLACEMENTS);
+    expect(sentenceRowCount(legacy.learnerId)).toBe(6);
+  });
+
+  it("T37 a: a cache revision of 3 in the earlier row is upgraded the same way", async () => {
+    const legacy = seedLegacy({
+      preferences: { json: LEGACY_PREFERENCES_A, cacheRevision: 3 },
+      ctx: legacyProofreadContext("openrouter", "test/model-a", legacySettingsSnapshot(LEGACY_PREFERENCES_A, 3)),
+      items: legacyStandardRows(),
+    });
+    await expectReplayFromLegacyAnswers(legacy);
+  });
+
+  it("T37 b: a hosted learner without a key upgrades its answers", async () => {
+    const legacy = seedLegacy({
+      funding: "hosted",
+      storeKey: false,
+      ctx: legacyProofreadContext("openrouter", ENV.OPENROUTER_FAST_MODEL, null),
+      items: legacyStandardRows(),
+    });
+    expect(legacyProofreadContext("openrouter", ENV.OPENROUTER_FAST_MODEL, null)).toBe(PINS.proofreadContextHosted);
+    await expectReplayFromLegacyAnswers(legacy);
+  });
+
+  it("T37 c: a BYOK learner without a preferences row upgrades its answers", async () => {
+    const legacy = seedLegacy({
+      ctx: legacyProofreadContext("openrouter", ENV.OPENROUTER_FAST_MODEL, ""),
+      items: legacyStandardRows(),
+    });
+    expect(legacyProofreadContext("openrouter", ENV.OPENROUTER_FAST_MODEL, "")).toBe(PINS.proofreadContextNoPreferences);
+    await expectReplayFromLegacyAnswers(legacy);
+  });
+
+  it("T37 d: a b7af8d8 detect answer is reused on the first detect of the same sentence", async () => {
+    const legacy = seedLegacy({
+      preferences: { json: LEGACY_PREFERENCES_A, cacheRevision: 0 },
+      ctx: PINS.detectContextA,
+      items: [legacyDetectRow()],
+    });
+    expect(legacy.rows[0].id).toBe(PINS.detectSentenceIdA2);
+    await restartEngine(legacy);
+    const first = await checkDetect(SENTENCE);
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+    expect(first.needsCorrection).toEqual([1]);
+    expect(reservationFor(first.requestId)).toBeUndefined();
+    expect(detectRunCounts(first.requestId)).toEqual({ cached_sentences: 1, sent_sentences: 0 });
+    expect(memoryLines()).toEqual(["[gloss] sentence memory migrated=1 role=detect client=desktop"]);
+    expect(legacyRowCount(legacy.learnerId)).toBe(0);
+
+    const second = await withoutLegacyAnswerLookups(() => checkDetect(SENTENCE));
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+    expect(second.needsCorrection).toEqual([1]);
+    expect(detectRunCounts(second.requestId)).toEqual({ cached_sentences: 1, sent_sentences: 0 });
+    expect(memoryLines()).toHaveLength(1);
+  });
+
+  // Variant e: the snapshot is frozen at the upgrade, so later saves do not hide the earlier answers.
+  it("T37 e: saves after the upgrade do not hide the answers frozen at the upgrade", async () => {
+    const legacy = seedSettingsA(0);
+    await restartEngine(legacy);
+    await saveSettings(SETTINGS.B);
+    await saveSettings(SETTINGS.A);
+    const first = await checkText(LEGACY_STANDARD_TEXT);
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+    expect(first.replacements).toEqual(LEGACY_PROOFREAD_REPLACEMENTS);
+    expect(memoryLines()).toEqual([MIGRATED_PROOFREAD]);
+    expect(checkRunCounts(first.requestId)).toEqual({ cached_sentences: 3, sent_sentences: 0 });
+  });
+
+  // Variant f: only the fallback differs, so the earlier answers stay for A and F sends its own check.
+  it("T37 f: a fallback-only change sends the check once and A still finds its answers", async () => {
+    const legacy = seedSettingsA(0);
+    await restartEngine(legacy);
+    const frozen = db().prepare("SELECT * FROM sentence_memory_legacy WHERE learner_id = ?");
+    const before = frozen.get(legacy.learnerId);
+    const oldRows = db().prepare(`SELECT id, ctx, nonce, ciphertext FROM sentence_results
+      WHERE learner_id = ? AND key_version = 1 ORDER BY id`);
+    const beforeRows = oldRows.all(legacy.learnerId);
+    await saveSettings(SETTINGS.F);
+    fetchMock.mockResolvedValueOnce(proofreadReply([]));
+    const underF = await withoutLegacyAnswerLookups(() => checkText(LEGACY_STANDARD_TEXT));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    for (const line of ["[0] I has a cat.", "[1] She go to school.", "[2] We was happy."]) {
+      expect(sentMessages(0)[1].content).toContain(line);
+    }
+    expect(checkRunCounts(underF.requestId)).toEqual({ cached_sentences: 0, sent_sentences: 3 });
+    expect(memoryLines()).toEqual([]);
+    expect(frozen.get(legacy.learnerId)).toEqual(before);
+    expect(oldRows.all(legacy.learnerId)).toEqual(beforeRows);
+    expect(sentenceVersions(legacy.learnerId)).toEqual([[1, 3], [2, 3]]);
+
+    await saveSettings(SETTINGS.A);
+    const underA = await checkText(LEGACY_STANDARD_TEXT);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(underA.replacements).toEqual(LEGACY_PROOFREAD_REPLACEMENTS);
+    expect(memoryLines()).toEqual([MIGRATED_PROOFREAD]);
+    expect(checkRunCounts(underA.requestId)).toEqual({ cached_sentences: 3, sent_sentences: 0 });
+    expect(reservationFor(underA.requestId)).toBeUndefined();
+    expect(sentenceVersions(legacy.learnerId)).toEqual([[2, 6]]);
+    expect(legacyRowCount(legacy.learnerId)).toBe(0);
+  });
+
+  // Variant g: only dictation changes, and writing keeps its context, so the earlier answers apply.
+  it("T37 g: a change to another task keeps the writing answers", async () => {
+    const legacy = seedSettingsA(0);
+    await restartEngine(legacy);
+    await saveSettings(SETTINGS.D);
+    const first = await checkText(LEGACY_STANDARD_TEXT);
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+    expect(first.replacements).toEqual(LEGACY_PROOFREAD_REPLACEMENTS);
+    expect(memoryLines()).toEqual([MIGRATED_PROOFREAD]);
+    expect(checkRunCounts(first.requestId)).toEqual({ cached_sentences: 3, sent_sentences: 0 });
+  });
+});
+
+describe("sentence reuse log names the client", () => {
+  const engineLog = captureInfo();
+
+  it("[gloss] sentence reuse ends with the client that sent the check", async () => {
+    const { learner } = login();
+    fetchMock.mockResolvedValueOnce(proofreadReply([fix]));
+    await proofread(learner, { requestId: requestId(), text: past }, { client: "desktop" });
+    await proofread(learner, { requestId: requestId(), text: past }, { client: "extension" });
+    fetchMock.mockResolvedValueOnce(proofreadReply([]));
+    await proofread(learner, { requestId: requestId(), text: clean });
+    expect(engineLog().filter((line) => line.startsWith("[gloss] sentence reuse"))).toEqual([
+      "[gloss] sentence reuse role=proofread client=desktop cached=0 sent=1",
+      "[gloss] sentence reuse role=proofread client=extension cached=1 sent=0",
+      "[gloss] sentence reuse role=proofread client=unknown cached=0 sent=1",
+    ]);
+  });
+
+  it("[gloss] sentence reuse for detect names the client too", async () => {
+    const { learner } = login();
+    fetchMock.mockResolvedValueOnce(chatReply({ sentences: [scores(0)] }));
+    await detect(learner, { requestId: requestId(), sentences: [{ hash: await hashText(past), text: past }] }, { client: "web" });
+    expect(engineLog().filter((line) => line.startsWith("[gloss] sentence reuse"))).toEqual([
+      "[gloss] sentence reuse role=detect client=web cached=0 sent=1",
+    ]);
+  });
+});

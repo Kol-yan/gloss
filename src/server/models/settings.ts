@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { getDb, immediate } from "../db";
-import { clearLearnerSentenceResults } from "../sentence-cache";
+import { defaultTaskForRole } from "./roles";
 
 export const MODEL_TASKS = ["dictation", "writing", "practice"] as const;
 export type ModelTask = (typeof MODEL_TASKS)[number];
@@ -34,13 +35,21 @@ export function defaultModelPreferences(): LearnerModelPreferences {
 }
 
 export function readModelPreferences(learnerId: string, db: DatabaseSync = getDb()): LearnerModelPreferences {
+  return parseStoredPreferences(readPreferencesJson(db, learnerId)) ?? defaultModelPreferences();
+}
+
+export function readPreferencesJson(db: DatabaseSync, learnerId: string): string | null {
   const row = db.prepare("SELECT preferences_json FROM learner_model_preferences WHERE learner_id = ?")
     .get(learnerId);
-  if (!row || typeof row.preferences_json !== "string") return defaultModelPreferences();
+  return typeof row?.preferences_json === "string" ? row.preferences_json : null;
+}
+
+function parseStoredPreferences(preferencesJson: string | null): LearnerModelPreferences | null {
+  if (preferencesJson === null) return null;
   try {
-    return parsePreferences(JSON.parse(row.preferences_json));
+    return parsePreferences(JSON.parse(preferencesJson));
   } catch {
-    return defaultModelPreferences();
+    return null;
   }
 }
 
@@ -48,10 +57,23 @@ export function hasSavedModelPreferences(learnerId: string, db: DatabaseSync = g
   return Boolean(db.prepare("SELECT 1 FROM learner_model_preferences WHERE learner_id = ?").get(learnerId));
 }
 
-export function modelSettingsSnapshot(db: DatabaseSync, learnerId: string): string {
-  const row = db.prepare("SELECT preferences_json, cache_revision FROM learner_model_preferences WHERE learner_id = ?")
-    .get(learnerId);
-  return row ? JSON.stringify([row.preferences_json, row.cache_revision]) : "";
+export function taskSettingsSnapshot(preferencesJson: string | null, role: string): string {
+  const preferences = parseStoredPreferences(preferencesJson) ??
+    (preferencesJson === null ? null : defaultModelPreferences());
+  const override = preferences?.roleOverride;
+  const task = override?.role === role ? override.task : defaultTaskForRole(role);
+  const choice = preferences?.tasks[task];
+  return createHash("sha256")
+    .update(JSON.stringify([task, choice?.primary ?? null, choice?.fallback ?? null]))
+    .digest("hex");
+}
+
+export function legacyModelSettingsSnapshot(row: {
+  has_preferences: number;
+  preferences_json: string | null;
+  cache_revision: number | null;
+}): string {
+  return row.has_preferences === 1 ? JSON.stringify([row.preferences_json, row.cache_revision]) : "";
 }
 
 export function saveModelPreferences(
@@ -68,11 +90,11 @@ export function saveModelPreferences(
     if (!tx.prepare("SELECT 1 FROM learners WHERE id = ? AND deleted_at IS NULL").get(learnerId)) {
       throw new TypeError("Learner does not exist");
     }
-    clearLearnerSentenceResults(learnerId, tx);
+    const stored = parseStoredPreferences(readPreferencesJson(tx, learnerId));
+    if (stored && JSON.stringify(stored) === json) return;
     tx.prepare(`INSERT INTO learner_model_preferences (learner_id, preferences_json, updated_at)
       VALUES (?, ?, ?) ON CONFLICT (learner_id) DO UPDATE SET
-      preferences_json = excluded.preferences_json, updated_at = excluded.updated_at,
-      cache_revision = learner_model_preferences.cache_revision + 1`)
+      preferences_json = excluded.preferences_json, updated_at = excluded.updated_at`)
       .run(learnerId, json, updatedAt);
   }, db);
   return preferences;
