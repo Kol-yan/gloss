@@ -21,12 +21,14 @@ export type SuggestionCategory = z.infer<typeof SuggestionCategory>;
 // the device; "ai" suggestions come from a cloud model call.
 export const SuggestionSource = z.enum(["local", "ai"]);
 export type SuggestionSource = z.infer<typeof SuggestionSource>;
+const DecisionKey = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const Suggestion = z.object({
   id: z.string(),
   source: SuggestionSource,
   // Saved-list proposals come exclusively from the separate Learning call.
   origin: z.literal("learning").optional(),
+  decisionKey: DecisionKey.optional(),
   category: SuggestionCategory,
   // UTF-16 indices into the normalized text the suggestion was computed for.
   start: z.number().int().nonnegative(),
@@ -48,6 +50,31 @@ export const Suggestion = z.object({
 export type Suggestion = z.infer<typeof Suggestion>;
 
 const TextEpoch = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+
+export const CheckMemoryState = z.object({
+  textEpoch: TextEpoch,
+  decisionsRevision: TextEpoch,
+  settingsRevision: z.string(),
+});
+export type CheckMemoryState = z.infer<typeof CheckMemoryState>;
+
+export const CheckMemoryDismissed = CheckMemoryState.pick({ textEpoch: true, decisionsRevision: true }).extend({
+  keys: z.array(DecisionKey),
+});
+export type CheckMemoryDismissed = z.infer<typeof CheckMemoryDismissed>;
+
+export const CheckMemoryDismissRequest = z.object({ knownEpoch: TextEpoch, decisionKey: DecisionKey }).strict();
+export const CheckMemoryAppliedRequest = z.object({
+  knownEpoch: TextEpoch,
+  settingsRevision: z.string().max(64).optional(),
+  before: z.string().min(1).max(MAX_TEXT_LENGTH),
+  edits: z.array(z.object({
+    start: z.number().int().min(0).max(MAX_TEXT_LENGTH),
+    end: z.number().int().min(0).max(MAX_TEXT_LENGTH),
+    replacement: z.string().max(MAX_TEXT_LENGTH),
+  }).strict()).min(1).max(64),
+}).strict();
+export type CheckMemoryAppliedRequest = z.infer<typeof CheckMemoryAppliedRequest>;
 
 const ProofreadRequestFields = {
   // Client-generated idempotency key: a retried request with the same id
@@ -152,6 +179,11 @@ export const ProofreadResponse = z.object({
   // memory-only lookup could not answer from memory. Present on every
   // memory-only answer and absent otherwise.
   unknown: z.array(z.number().int().nonnegative()).optional(),
+  sentenceMemory: z.array(z.object({
+    index: z.number().int().nonnegative(),
+    source: z.enum(["fact", "derived"]),
+  })).optional(),
+  ...CheckMemoryState.partial().shape,
   // Proofread quota after this check, so the editor can show checks left.
   quota: QuotaState,
 });
@@ -197,6 +229,8 @@ export const MeResponse = z.object({
   }),
   accessMode: z.enum(["hosted", "byok"]),
   textEpoch: TextEpoch.optional(),
+  decisionsRevision: TextEpoch.optional(),
+  settingsRevision: z.string().optional(),
   // False when the kill switch is off, the hosted budget is spent or its
   // fast-tier key is unavailable. Local checking keeps working either way.
   aiEnabled: z.boolean(),

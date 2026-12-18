@@ -501,6 +501,152 @@ describe("dispatch counts with fake timers", () => {
   });
 });
 
+describe("check memory: dismissals and derive (T13-T16)", () => {
+  const STANDARD = "I has a cat. She go to school. We was happy.";
+  const key = (n: number) => n.toString(16).padStart(64, "0");
+  const at = (text: string, word: string) => text.indexOf(word);
+
+  function completeStandard(session: SentenceCheckSession): void {
+    const batch = take(session, STANDARD);
+    expect(batch.sentences).toEqual(["I has a cat.", "She go to school.", "We was happy."]);
+    const fixes = [
+      fix("m-has", "ai", at(STANDARD, "has"), "has", "have", { decisionKey: key(1) }),
+      fix("m-go", "ai", at(STANDARD, "go"), "go", "goes", { decisionKey: key(2) }),
+      fix("m-school", "ai", at(STANDARD, "school"), "school", "schools", { decisionKey: key(3) }),
+      fix("m-was", "ai", at(STANDARD, "was"), "was", "were", { decisionKey: key(4) }),
+    ];
+    expect(session.complete(batch, fixes, "hash-std")).toBe(true);
+  }
+
+  function dispatches(session: SentenceCheckSession, text: string): string[][] {
+    const sent: string[][] = [];
+    for (let batch = session.take(text); batch; batch = session.take(text)) {
+      sent.push(batch.sentences);
+      session.complete(batch, [], "h");
+    }
+    return sent;
+  }
+
+  it("T13 precise: one dispatch with only sentence 2, sentence 1 fix hidden, late answers filtered", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    session.dismiss(key(1));
+    const edited = STANDARD.replace("school.", "schools.");
+    const sent = dispatches(session, edited);
+    expect(sent).toEqual([["She go to schools."]]);
+    const results = session.results(edited).map(({ suggestion }) => suggestion.replacement);
+    expect(results).not.toContain("have");
+    expect(results).toContain("were");
+
+    // A late answer carrying a dismissed key never surfaces.
+    const session2 = new SentenceCheckSession();
+    const batch = take(session2, edited);
+    session2.dismiss(key(2));
+    expect(session2.complete(batch, [
+      fix("late-go", "ai", at(edited, "go"), "go", "goes", { decisionKey: key(2) }),
+    ], "h")).toBe(true);
+    expect(session2.results(edited)).toEqual([]);
+    session2.applyDismissed([key(4)]);
+    expect(session2.results(edited)).toEqual([]);
+  });
+
+  it("T14: applying a model fix derives with zero dispatches and the other fixes shifted", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    const after = STANDARD.replace("She go ", "She goes ");
+    const edit = { start: at(STANDARD, "go"), end: at(STANDARD, "go") + 2, replacement: "goes" };
+    expect(session.derive(STANDARD, after, [edit])).toBe(true);
+    expect(session.take(after)).toBeNull();
+    const results = session.results(after);
+    const replacements = results.map(({ suggestion }) => suggestion.replacement);
+    expect(replacements).not.toContain("goes"); // the applied fix is consumed in sentence 2
+    expect(replacements).toEqual(expect.arrayContaining(["have", "schools", "were"]));
+    const school = results.find(({ suggestion }) => suggestion.replacement === "schools")!;
+    expect(school.suggestion.start).toBe(at(after, "school"));
+    expect(school.remoteId).toBe("m-school");
+    expect(school.textHash).toBe("hash-std");
+    const was = results.find(({ suggestion }) => suggestion.replacement === "were")!;
+    expect(was.suggestion.start).toBe(at(after, "was"));
+  });
+
+  it("T15: applying a local fix in a model-checked sentence derives with zero dispatches", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    const after = STANDARD.replace("We was ", "We were ");
+    const edit = { start: at(STANDARD, "was"), end: at(STANDARD, "was") + 3, replacement: "were" };
+    expect(session.derive(STANDARD, after, [edit])).toBe(true);
+    expect(session.take(after)).toBeNull();
+    const replacements = session.results(after).map(({ suggestion }) => suggestion.replacement);
+    expect(replacements).toEqual(expect.arrayContaining(["have", "goes", "schools"]));
+    expect(replacements.filter((r) => r === "were")).toHaveLength(0); // the model was->were fix was consumed by the local apply
+  });
+
+  it("T16: undoing an applied fix derives back with zero dispatches and the fix shows again", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    const after = STANDARD.replace("She go ", "She goes ");
+    expect(session.derive(STANDARD, after, [
+      { start: at(STANDARD, "go"), end: at(STANDARD, "go") + 2, replacement: "goes" },
+    ])).toBe(true);
+    expect(session.take(after)).toBeNull();
+    expect(session.results(after).some(({ suggestion }) => suggestion.replacement === "goes" && suggestion.original === "go")).toBe(false);
+
+    const undo = [{ start: at(after, "goes"), end: at(after, "goes") + 4, replacement: "go" }];
+    expect(session.derive(after, STANDARD, undo)).toBe(true);
+    expect(session.take(STANDARD)).toBeNull();
+    const go = session.results(STANDARD).find(({ suggestion }) => suggestion.original === "go")!;
+    expect(go.suggestion.replacement).toBe("goes");
+    expect(go.suggestion.start).toBe(at(STANDARD, "go"));
+    expect(go.suggestion.decisionKey).toBe(key(2));
+  });
+
+  it("derive rejects edits that do not produce the after text and stores nothing", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    const after = STANDARD.replace("She go ", "She goes ");
+    expect(session.derive(STANDARD, after, [
+      { start: at(STANDARD, "go"), end: at(STANDARD, "go") + 2, replacement: "went" },
+    ])).toBe(false);
+    expect(session.derive(STANDARD, after, [
+      { start: at(STANDARD, "was"), end: at(STANDARD, "was") + 3, replacement: "were" },
+      { start: at(STANDARD, "go"), end: at(STANDARD, "go") + 2, replacement: "goes" },
+    ])).toBe(false);
+    expect(session.take(after)?.sentences).toEqual(["She goes to school."]);
+  });
+
+  it("derive handles several applied edits across sentences in one call", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    const after = STANDARD.replace("I has ", "I have ").replace("We was ", "We were ");
+    const first = at(STANDARD, "has");
+    const second = at(STANDARD, "was");
+    expect(session.derive(STANDARD, after, [
+      { start: first, end: first + 3, replacement: "have" },
+      { start: second, end: second + 3, replacement: "were" },
+    ])).toBe(true);
+    expect(session.take(after)).toBeNull();
+    const replacements = session.results(after).map(({ suggestion }) => suggestion.replacement);
+    expect(replacements).toEqual(expect.arrayContaining(["goes", "schools"]));
+    expect(replacements).not.toContain("have");
+  });
+
+  it("reset clears dismissals by default and keeps them with keepDismissals", () => {
+    const session = new SentenceCheckSession();
+    completeStandard(session);
+    session.applyDismissed([key(1), key(4)]);
+    expect(session.results(STANDARD).map(({ suggestion }) => suggestion.replacement)).not.toContain("have");
+    session.reset({ keepDismissals: true });
+    completeStandard(session);
+    const kept = session.results(STANDARD).map(({ suggestion }) => suggestion.replacement);
+    expect(kept).not.toContain("have");
+    expect(kept).not.toContain("were");
+    expect(kept).toContain("goes");
+    session.reset();
+    completeStandard(session);
+    expect(session.results(STANDARD).map(({ suggestion }) => suggestion.replacement)).toContain("have");
+  });
+});
+
 describe("merge of local and model fixes", () => {
   it("keeps a local fix that is the same edit as a model fix and drops the model copy", () => {
     const text = "She go to work.";

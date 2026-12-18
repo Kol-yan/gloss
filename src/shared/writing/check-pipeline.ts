@@ -114,11 +114,17 @@ const TAB_BY_KIND: Record<SuggestionKind, CheckRowTab> = {
  * A sentence is identified by its exact text: an unchanged sentence is never
  * sent again, and two copies of one sentence share one answer.
  */
+/** One applied edit in `derive`, in coordinates of the `before` text. */
+export type AppliedEdit = { start: number; end: number; replacement: string };
+
 export class SentenceCheckSession {
   private readonly answers = new Map<string, SentenceAnswer>();
   private readonly inFlight = new Set<string>();
   private readonly reading = new Set<string>();
   private readonly failed = new Set<string>();
+  // Decision keys the user dismissed. Session-wide: a dismissed fix stays
+  // hidden in every later result and in answers that arrive late.
+  private readonly dismissed = new Set<string>();
   // Batches handed out and not settled yet. Matched by identity: a copy is stale.
   private readonly outstanding = new Map<CheckBatch, { keys: string[]; memoryOnly: boolean }>();
 
@@ -206,6 +212,8 @@ export class SentenceCheckSession {
     for (const suggestion of suggestions) {
       // Learning items come only from the separate Learning call.
       if (suggestion.origin === "learning" || suggestion.original === suggestion.replacement) continue;
+      // A fix dismissed while this batch was in flight never surfaces.
+      if (suggestion.decisionKey && this.dismissed.has(suggestion.decisionKey)) continue;
       if (!isValidSuggestion(joined, suggestion)) continue;
       const index = offsets.findIndex(
         (offset, i) => suggestion.start >= offset && suggestion.end <= offset + keys[i].length,
@@ -253,13 +261,85 @@ export class SentenceCheckSession {
     for (const sentence of splitSentences(text)) this.failed.delete(sentence.text);
   }
 
-  /** Drops every answer and every outstanding batch, e.g. after an identity, configuration or security change. */
-  reset(): void {
+  /** Drops every answer and every outstanding batch, e.g. after an identity, configuration or security change.
+   * By default dismissals go too (a fresh session); pass `{ keepDismissals: true }`
+   * when only the answers are stale, e.g. after a settings change. */
+  reset(options: { keepDismissals?: boolean } = {}): void {
     this.answers.clear();
     this.inFlight.clear();
     this.reading.clear();
     this.failed.clear();
     this.outstanding.clear();
+    if (!options.keepDismissals) this.dismissed.clear();
+  }
+
+  /** Hides the fix with this decision key everywhere in the session, including answers already stored. */
+  dismiss(key: string): void {
+    if (!key) return;
+    this.dismissed.add(key);
+    for (const answer of this.answers.values()) {
+      answer.fixes = answer.fixes.filter((fix) => fix.suggestion.decisionKey !== key);
+    }
+  }
+
+  /** Applies dismissal keys learned elsewhere (revision sync). Same effect as dismissing each key. */
+  applyDismissed(keys: readonly string[]): void {
+    for (const key of keys) this.dismiss(key);
+  }
+
+  /**
+   * Stores answers for the whole `after` text derived from the answers of
+   * `before`, after `appliedEdits` (in `before` coordinates, sorted and
+   * non-overlapping) were applied to it. Works for one or several sentences:
+   * every `after` sentence that maps back to an answered `before` sentence
+   * gets that answer rebased through the edits — fixes that overlap an applied
+   * edit are dropped (the applied fix itself), the rest keep their spans
+   * shifted, their remoteId, textHash and decisionKey. Sentences already
+   * known under their `after` text keep their stored answer untouched, so an
+   * undo (derive back with the inverse edits) brings the original answer —
+   * and its fix — back with no new check. Sentences with no answered source
+   * stay unknown and go out with the next dispatch.
+   * Returns false when the edits are invalid, do not produce `after`, or no
+   * sentence could be derived or was already known; true otherwise.
+   */
+  derive(before: string, after: string, appliedEdits: readonly AppliedEdit[]): boolean {
+    const edits = validEdits(before, appliedEdits);
+    if (!edits || applyEdits(before, edits) !== after) return false;
+    const beforeSentences = splitSentences(before);
+    const afterSentences = splitSentences(after);
+    let derivedAny = false;
+    let knownAny = false;
+    for (const target of afterSentences) {
+      if (!isCheckable(target.text)) continue;
+      if (this.answers.has(target.text)) {
+        knownAny = true;
+        continue;
+      }
+      const fixes: CachedFix[] = [];
+      let textHash: string | undefined;
+      let sourced = false;
+      for (const source of beforeSentences) {
+        const answer = this.answers.get(source.text);
+        if (!answer) continue;
+        const span = mappedSentenceSpan(source, edits);
+        if (span.end <= target.start || span.start >= target.end) continue;
+        sourced = true;
+        textHash ??= answer.textHash;
+        for (const fix of answer.fixes) {
+          if (fix.suggestion.decisionKey && this.dismissed.has(fix.suggestion.decisionKey)) continue;
+          const rebased = rebaseFix(fix, source, target, edits, after);
+          if (rebased) fixes.push(rebased);
+        }
+      }
+      if (!sourced) continue;
+      this.answers.set(target.text, { fixes, textHash });
+      this.failed.delete(target.text);
+      this.inFlight.delete(target.text);
+      this.reading.delete(target.text);
+      derivedAny = true;
+      knownAny = true;
+    }
+    return knownAny || derivedAny;
   }
 
   /** Counts distinct checkable sentences and the answers already in memory. */
@@ -287,6 +367,7 @@ export class SentenceCheckSession {
       const answer = this.answers.get(sentence);
       if (!answer) continue;
       for (const fix of answer.fixes) {
+        if (fix.suggestion.decisionKey && this.dismissed.has(fix.suggestion.decisionKey)) continue;
         const suggestion: Suggestion = {
           ...fix.suggestion,
           id: occurrenceId(sentence, occurrence, fix.remoteId),
@@ -648,6 +729,106 @@ function fnv1a(text: string): string {
     hash = Math.imul(hash, 0x01000193);
   }
   return (hash >>> 0).toString(36);
+}
+
+// --- derive helpers ---------------------------------------------------------
+
+function validEdits(before: string, edits: readonly AppliedEdit[]): AppliedEdit[] | null {
+  let previousEnd = 0;
+  for (const edit of edits) {
+    if (!Number.isInteger(edit.start) || !Number.isInteger(edit.end)) return null;
+    if (edit.start < previousEnd || edit.end < edit.start || edit.end > before.length) return null;
+    if (typeof edit.replacement !== "string") return null;
+    if (!isCodeUnitBoundary(before, edit.start) || !isCodeUnitBoundary(before, edit.end)) return null;
+    previousEnd = edit.end;
+  }
+  return [...edits];
+}
+
+function applyEdits(before: string, edits: readonly AppliedEdit[]): string {
+  let out = "";
+  let at = 0;
+  for (const edit of edits) {
+    out += before.slice(at, edit.start) + edit.replacement;
+    at = edit.end;
+  }
+  return out + before.slice(at);
+}
+
+export function applyCheckMemoryEdits(before: string, edits: readonly AppliedEdit[]): string | null {
+  const validated = validEdits(before, edits);
+  return validated ? applyEdits(before, validated) : null;
+}
+
+export function rebaseCheckMemoryFix(
+  fix: Suggestion, before: string, after: string, edits: readonly AppliedEdit[],
+): Suggestion | null {
+  const from = { index: 0, start: 0, end: before.length, text: before };
+  const to = { index: 0, start: 0, end: after.length, text: after };
+  return rebaseFix({ remoteId: fix.id, suggestion: fix }, from, to, edits, after)?.suggestion ?? null;
+}
+
+// Maps a `before` offset to its `after` offset. A position strictly inside an
+// applied edit has no counterpart (null). `endBias` maps the end of an edit to
+// the end of its replacement; the start maps to the start of the replacement.
+function mapOffset(position: number, edits: readonly AppliedEdit[], endBias = false): number | null {
+  let delta = 0;
+  for (const edit of edits) {
+    if (position < edit.start) return position + delta;
+    if (position === edit.start) return position + delta;
+    if (position < edit.end) return null;
+    if (position === edit.end) {
+      delta += edit.replacement.length - (edit.end - edit.start);
+      if (endBias) return position + delta;
+      continue;
+    }
+    delta += edit.replacement.length - (edit.end - edit.start);
+  }
+  return position + delta;
+}
+
+function mappedSentenceSpan(sentence: Sentence, edits: readonly AppliedEdit[]): { start: number; end: number } {
+  const start = mapOffset(sentence.start, edits);
+  const end = mapOffset(sentence.end, edits, true);
+  // A sentence boundary inside an applied edit clamps to that edit's image.
+  let clampedStart = start;
+  let clampedEnd = end;
+  if (clampedStart === null || clampedEnd === null) {
+    for (const edit of edits) {
+      const imageStart = mapOffset(edit.start, edits);
+      const imageEnd = mapOffset(edit.end, edits, true);
+      if (imageStart === null || imageEnd === null) continue;
+      if (clampedStart === null && sentence.start > edit.start && sentence.start < edit.end) clampedStart = imageStart;
+      if (clampedEnd === null && sentence.end > edit.start && sentence.end < edit.end) clampedEnd = imageEnd;
+    }
+  }
+  return { start: clampedStart ?? sentence.start, end: clampedEnd ?? sentence.end };
+}
+
+function rebaseFix(
+  fix: CachedFix,
+  source: Sentence,
+  target: Sentence,
+  edits: readonly AppliedEdit[],
+  after: string,
+): CachedFix | null {
+  const start = source.start + fix.suggestion.start;
+  const end = source.start + fix.suggestion.end;
+  // The fix itself was applied (or its span was touched): it is consumed.
+  for (const edit of edits) {
+    if (spansConflict({ start, end }, edit)) return null;
+  }
+  const mappedStart = mapOffset(start, edits);
+  const mappedEnd = mapOffset(end, edits, true);
+  if (mappedStart === null || mappedEnd === null) return null;
+  if (mappedStart < target.start || mappedEnd > target.end) return null;
+  const suggestion: Suggestion = {
+    ...fix.suggestion,
+    start: mappedStart - target.start,
+    end: mappedEnd - target.start,
+  };
+  if (!isValidSuggestion(after.slice(target.start, target.end), suggestion)) return null;
+  return { remoteId: fix.remoteId, suggestion };
 }
 
 // Same sentence, same occurrence and same model id give the same id, so a
