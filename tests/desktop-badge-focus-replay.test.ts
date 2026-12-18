@@ -323,6 +323,7 @@ ${targetReader}
 struct TextField {
     token: u64,
     value: String,
+    editable: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -508,7 +509,7 @@ impl Reader {
         *lock(&BADGE_COUNT) = Some(3);
         Self {
             hide_context: HideContext::default(),
-            field: Some(TextField { token: 7, value: "She go to school.".to_owned() }),
+            field: Some(TextField { token: 7, value: "She go to school.".to_owned(), editable: true }),
             compact_open,
             hover: HoverShell { token: None },
             cards: CardShell { token: Some(3) },
@@ -884,7 +885,7 @@ function dragReturnScenario(fixture: DragReturnFixture): string {
     let drag_started = Instant::now();
     let mut returned = Reader::session(false);
     returned.cards.token = None;
-    returned.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned() });
+    returned.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned(), editable: true });
     returned.field_pid = Some(${fixture.sourcePid});
     returned.observed = Some(${fixture.sourcePid});
     *lock(&BADGE_COUNT) = Some(${fixture.badgeCount});
@@ -935,7 +936,7 @@ function badgeClickReturnScenario(
     let drawn_lines = lines.shown();
     let mut clicked = Reader::session(false);
     clicked.cards.token = Some(3);
-    clicked.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned() });
+    clicked.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned(), editable: true });
     clicked.field_pid = Some(${fixture.sourcePid});
     clicked.observed = Some(${fixture.sourcePid});
     *lock(&BADGE_COUNT) = Some(${fixture.badgeCount});
@@ -1069,7 +1070,7 @@ function sameWindowTargetChangeScenario(
     check("an absent AX target stays distinct from a known target", matches!(absent, Focus::Nothing));
     let mut changed = Reader::session(false);
     changed.cards.token = None;
-    changed.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned() });
+    changed.field = Some(TextField { token: ${fixture.fieldToken}, value: "She go to school.".to_owned(), editable: true });
     changed.field_pid = Some(${fixture.sourcePid});
     changed.observed = Some(${fixture.sourcePid});
     *lock(&BADGE_COUNT) = Some(${fixture.badgeCount});

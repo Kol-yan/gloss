@@ -1144,6 +1144,10 @@ struct Reader {
     projection_sequence: u64,
     check_started: Instant,
     check_trigger: &'static str,
+    /// Why the reader asked for the current local check: a real focus or a
+    /// text change in the same field. The webview labels model requests
+    /// from this instead of guessing from detach state.
+    check_origin: CheckOrigin,
     check_show: Option<windows::WindowShow>,
     overlay_check_show: Option<windows::WindowShow>,
     /// Dismissed suggestions, remembered by content so they do not come
@@ -1267,6 +1271,7 @@ impl Reader {
             projection_sequence: 0,
             check_started: Instant::now(),
             check_trigger: "check-start",
+            check_origin: CheckOrigin::Focus,
             check_show: None,
             overlay_check_show: None,
             dismissals: Dismissals::default(),
@@ -2375,25 +2380,29 @@ impl Reader {
         self.badge_return_recheck_at = None;
         let same_element = self.field.as_ref().and_then(|current| same_field_element(current, &field));
         let same_field = same_element == Some(true);
+        let editable_changed =
+            same_field && self.field.as_ref().is_some_and(|current| current.editable != field.editable);
+        let check_focus_changed = !same_field || editable_changed;
         self.hide_context.same_element = same_element;
         // The watcher holds the text it last checked; before any record exists
         // the retained field is the text the learner left, so an edit is still
         // seen on the first read after a return.
-        let previous = self.field.as_ref().filter(|_| same_field).map(|current| {
-            with_watcher(|watcher| {
-                watcher
-                    .field
-                    .as_ref()
-                    .filter(|watched| watched.token == current.token)
-                    .map(|watched| watched.value.clone())
-            })
-            .unwrap_or_else(|| current.value.clone())
-        });
+        let previous =
+            self.field.as_ref().filter(|_| same_field && field.editable && !editable_changed).map(|current| {
+                with_watcher(|watcher| {
+                    watcher
+                        .field
+                        .as_ref()
+                        .filter(|watched| watched.token == current.token)
+                        .map(|watched| watched.value.clone())
+                })
+                .unwrap_or_else(|| current.value.clone())
+            });
         let text_changed = previous.as_ref().is_some_and(|previous| previous != &field.value);
         // A read of the same, unchanged field is not a change: the badge
         // return must survive it, because the source's own activation read
         // can land before or after the confirmed source press.
-        if !same_field || text_changed {
+        if check_focus_changed || text_changed {
             BADGE_RETURN_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
             set_badge_focus_return(None);
         }
@@ -2405,7 +2414,9 @@ impl Reader {
                 field.slice.is_some()
             );
         }
-        let actions = with_watcher(|watcher| update_focus(watcher, Some((field.value.clone(), field.token)), now));
+        let actions = with_watcher(|watcher| {
+            update_focus(watcher, field.editable.then(|| (field.value.clone(), field.token)), now)
+        });
         // Every keystroke restarts the model pause; the schedule answers
         // after the local check for the same text completes. A fresh focus
         // on a nonempty field arms the model too, so the first text never
@@ -2413,16 +2424,21 @@ impl Reader {
         // only detach the pause: answers and requests in session memory stay.
         #[cfg(test)]
         if self.app.is_none() {
-            let previous_token = (!same_field).then(|| self.field.as_ref().map(|field| field.token)).flatten();
-            apply_focus_pause(
-                &mut lock(&MODEL),
-                previous_token,
-                same_field,
-                text_changed,
-                field.token,
-                &field.value,
-                now,
-            );
+            let mut schedule = lock(&MODEL);
+            let previous_token = self.field.as_ref().map(|field| field.token);
+            if field.editable {
+                apply_focus_pause(
+                    &mut schedule,
+                    previous_token.filter(|_| check_focus_changed),
+                    !check_focus_changed,
+                    text_changed,
+                    field.token,
+                    &field.value,
+                    now,
+                );
+            } else if let Some(token) = previous_token {
+                schedule.detach(token);
+            }
         }
         let lease_changed = self.field.as_ref().is_some_and(|current| current.token != field.token);
         if text_changed {
@@ -2431,17 +2447,18 @@ impl Reader {
             // check until the source provides trusted input provenance.
             *lock(&LAST_TEXT_CHANGE) = Some((field.token, now));
         }
-        if !same_field || text_changed || lease_changed {
+        if check_focus_changed || text_changed || lease_changed {
             self.with_state(|state| crate::text_epoch::clear_authorizations(state));
             if let (Some(app), Some(current)) = (self.app(), self.field.as_ref()) {
                 let _ = app.emit_to("settings", "automatic-check-detach", current.token);
             }
             self.check_started = now;
             self.check_trigger = self.hide_context.trigger.unwrap_or("field-read");
+            self.check_origin = if text_changed { CheckOrigin::Typing } else { CheckOrigin::Focus };
             self.projection_sequence = 0;
             self.overlay_check_show = None;
         }
-        if !same_field {
+        if check_focus_changed {
             self.projection = None;
         }
         if let Some(previous) = previous.as_ref().filter(|_| text_changed) {
@@ -2482,7 +2499,7 @@ impl Reader {
         } else {
             self.ownership_retry = PrivacyRetry::default();
         }
-        let line_actions = if !same_field {
+        let line_actions = if check_focus_changed {
             self.marks.clear();
             self.suggestions.clear();
             self.layout = Layout::default();
@@ -2510,7 +2527,7 @@ impl Reader {
         };
         self.apply(line_actions, if text_changed { "source-edited" } else { "source-field-changed" });
         for action in actions {
-            if same_field && action == Action::HideBadge {
+            if !check_focus_changed && action == Action::HideBadge {
                 let retained = self.sentence_groups().len();
                 if retained > 0 {
                     self.set_badge(Some(retained), "source-edited");
@@ -2723,32 +2740,15 @@ impl Reader {
     }
 
     /// One info line per accepted published list, including an empty one.
-    /// `titles` names only the fixed row types; `GLOSS_DEBUG_ROWS=1` appends
-    /// the replacement pairs as one JSON array on the same physical line. The
-    /// raw field text, provider reasons and context are never logged, and a
-    /// fragment containing the whole non-empty field is hidden.
-    fn log_published_suggestions(&self, rows: &[ResolvedRow<'_>], text: &str) {
+    /// `titles` names only the fixed row types. The raw field text, provider
+    /// reasons, context and replacement values are never logged, also with
+    /// `GLOSS_DEBUG_ROWS=1`.
+    fn log_published_suggestions(&self, rows: &[ResolvedRow<'_>]) {
         let fix_all = self.fixable_row_ids(rows).len();
         let titles: Vec<_> = rows.iter().map(|row| published_row_title(row.row)).collect();
         let titles = serde_json::json!(titles);
         let count = rows.len();
-        if std::env::var("GLOSS_DEBUG_ROWS").as_deref() == Ok("1") {
-            let whole_field = text.trim();
-            let pairs: Vec<serde_json::Value> = rows
-                .iter()
-                .map(|row| {
-                    let suggestion = &row.row.suggestion;
-                    serde_json::json!({
-                        "old": published_pair_value(suggestion["original"].as_str().unwrap_or(""), whole_field),
-                        "new": published_pair_value(suggestion["replacement"].as_str().unwrap_or(""), whole_field),
-                    })
-                })
-                .collect();
-            let pairs = serde_json::json!(pairs);
-            log::info!("[gloss] suggestions-published rows={count} fix_all={fix_all} titles={titles} pairs={pairs}");
-        } else {
-            log::info!("[gloss] suggestions-published rows={count} fix_all={fix_all} titles={titles}");
-        }
+        log::info!("[gloss] suggestions-published rows={count} fix_all={fix_all} titles={titles}");
     }
 
     /// The fixable projection ids that still resolve to a visible, not
@@ -3706,7 +3706,7 @@ impl Reader {
         self.suggestions = self.dismissals.keep(text, suggestions);
         self.marks = marks_for(&field.value, &self.suggestions);
         let rows = self.resolved_rows();
-        self.log_published_suggestions(&rows, text);
+        self.log_published_suggestions(&rows);
         let total = rows.len();
         self.check_show = Some(windows::WindowShow {
             trigger: self.check_trigger,
@@ -3740,7 +3740,7 @@ impl Reader {
             return;
         }
         if let (Some(app), Some(field)) = (self.app(), self.field.as_ref()) {
-            dispatch_local_check(&app, field, self.check_started.elapsed());
+            dispatch_local_check(&app, field, self.check_started.elapsed(), self.check_origin);
         }
     }
 
@@ -4312,7 +4312,7 @@ impl Reader {
         // The pending check timer must not read the source while gloss's own
         // key window sits on it: same guard as the activation path, before
         // any app handle or focus read.
-        if self.own_key_now() {
+        if self.own_key_now() || self.field.as_ref().is_some_and(|field| !field.editable) {
             return;
         }
         let Some((pid, own_front, app_name, settings)) = self
@@ -4351,14 +4351,16 @@ impl Reader {
             self.take_field(field, &app_name);
             return;
         }
-        let Some(request) =
-            self.app().and_then(|app| local_check_request(&app, &field, self.check_started.elapsed())).or_else(|| {
+        let Some(request) = self
+            .app()
+            .and_then(|app| local_check_request(&app, &field, self.check_started.elapsed(), self.check_origin))
+            .or_else(|| {
                 // Headless tests run without an app: same request with no
                 // synced epoch, so the dispatch shape stays covered.
                 #[cfg(test)]
                 if self.app.is_none() {
                     let elapsed = self.check_started.elapsed();
-                    return headless_local_check_request(&field, elapsed);
+                    return headless_local_check_request(&field, elapsed, self.check_origin);
                 }
                 None
             })
@@ -4514,7 +4516,7 @@ impl Reader {
         }
         self.field = Some(field.clone());
         if let Some(app) = self.app() {
-            dispatch_local_check(&app, &field, self.check_started.elapsed());
+            dispatch_local_check(&app, &field, self.check_started.elapsed(), self.check_origin);
         }
         keep_field(&field);
         for action in actions {
@@ -4706,12 +4708,6 @@ fn published_row_title(row: &CheckRow) -> &'static str {
     }
 }
 
-/// A correction can span the entire field, including a rewrite that only
-/// adds text. Hide any pair value that contains the complete source.
-fn published_pair_value<'a>(value: &'a str, whole_field: &str) -> &'a str {
-    if !whole_field.is_empty() && crate::text::normalize(value).contains(whole_field) { "<hidden>" } else { value }
-}
-
 fn emit_check_reset(app: &AppHandle, generation: u64) {
     let _ = app.emit_to("settings", "automatic-check-reset", generation);
 }
@@ -4857,13 +4853,21 @@ pub fn note_auto_cache_hit(token: u64, generation: u64, hits: u32) {
     log::info!("[gloss] cache hits={hits} sent=0");
 }
 
-fn dispatch_local_check(app: &AppHandle, field: &TextField, elapsed: Duration) {
-    if let Some(request) = local_check_request(app, field, elapsed) {
+fn dispatch_local_check(app: &AppHandle, field: &TextField, elapsed: Duration, origin: CheckOrigin) {
+    if let Some(request) = local_check_request(app, field, elapsed, origin) {
         emit_local_check(app, field, request);
     }
 }
 
-fn local_check_request(app: &AppHandle, field: &TextField, elapsed: Duration) -> Option<LocalCheckRequest> {
+fn local_check_request(
+    app: &AppHandle,
+    field: &TextField,
+    elapsed: Duration,
+    origin: CheckOrigin,
+) -> Option<LocalCheckRequest> {
+    if !field.editable {
+        return None;
+    }
     let text = &field.value;
     if text.trim().is_empty() || text.chars().count() > MAX_CHARS {
         return None;
@@ -4888,13 +4892,21 @@ fn local_check_request(app: &AppHandle, field: &TextField, elapsed: Duration) ->
         caret: crate::check::normalized_insertion_point(field),
         text_epoch,
         authorized,
+        origin,
     })
 }
 
 /// The headless-test twin of `local_check_request`: no app state to sync
 /// the epoch from, so the epoch travels as zero with no authorizations.
 #[cfg(test)]
-fn headless_local_check_request(field: &TextField, elapsed: Duration) -> Option<LocalCheckRequest> {
+fn headless_local_check_request(
+    field: &TextField,
+    elapsed: Duration,
+    origin: CheckOrigin,
+) -> Option<LocalCheckRequest> {
+    if !field.editable {
+        return None;
+    }
     let text = &field.value;
     if text.trim().is_empty() || text.chars().count() > MAX_CHARS {
         return None;
@@ -4913,14 +4925,15 @@ fn headless_local_check_request(field: &TextField, elapsed: Duration) -> Option<
         caret: crate::check::normalized_insertion_point(field),
         text_epoch: 0,
         authorized: Vec::new(),
+        origin,
     })
 }
 
 fn emit_local_check(app: &AppHandle, field: &TextField, request: LocalCheckRequest) {
     keep_field(field);
     log::info!("[gloss] as-you-type: local check for {} characters", field.value.chars().count());
-    if let Err(error) = app.emit_to("settings", "automatic-local-check", request) {
-        log::info!("[gloss] as-you-type: local checker is unavailable ({error})");
+    if app.emit_to("settings", "automatic-local-check", request).is_err() {
+        log::info!("[gloss] as-you-type: local checker is unavailable");
     }
 }
 
@@ -4943,6 +4956,18 @@ struct LocalCheckRequest {
     /// The scope of a deliberate check, or sentences a verified human edit
     /// produced here. Bounded, so the event stays small.
     authorized: Vec<crate::text_epoch::AuthorizedSentence>,
+    /// Why this check was asked for, as decided by the reader that knows
+    /// whether the field or its text changed.
+    origin: CheckOrigin,
+}
+
+/// Why a local check was requested. Serialized in the wire labels the
+/// webview uses for model requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum CheckOrigin {
+    Focus,
+    Typing,
 }
 
 pub fn complete_check_projection(
@@ -6441,6 +6466,7 @@ mod reader_key_window_tests {
                 projection_sequence: 0,
                 check_started: Instant::now(),
                 check_trigger: "check-start",
+                check_origin: CheckOrigin::Focus,
                 check_show: None,
                 overlay_check_show: None,
                 dismissals: Dismissals::default(),
@@ -7471,9 +7497,49 @@ mod reader_key_window_tests {
         fix.reader.run_due(due);
         assert_eq!(fix.reader.test_local_requests.len(), 1);
         assert_eq!(fix.reader.test_local_requests[0].text, edited.value);
+        assert_eq!(fix.reader.test_local_requests[0].origin, CheckOrigin::Typing);
         assert_eq!(fix.reader.check_trigger, "AXValueChanged");
         fix.reader.run_due(due);
         assert_eq!(fix.reader.test_local_requests.len(), 1);
+    }
+
+    /// Q3: a read-only field is never handed to the local checker, so it
+    /// can never reach the model either; the same text editable is checked
+    /// exactly once. Numbers only: the field text here is filler.
+    #[test]
+    fn readonly_6281_char_field_makes_no_local_or_model_request_editable_makes_one() {
+        let text: String = std::iter::repeat_n('a', 6279).chain(" a".chars()).collect();
+        assert_eq!(text.chars().count(), 6281);
+
+        let mut fix = Fixture::session(false);
+        let mut field = fix.reader.field.clone().unwrap();
+        field.value = text.clone();
+        field.token = 42;
+        field.editable = false;
+        fix.reader.test_focus_queue.push_back(Focus::Field(field.clone()));
+        fix.reader.verdict.reset();
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, Some(NoticeElement::TestField(42))));
+        assert_eq!(fix.reader.field.as_ref().map(|f| f.token), Some(42), "the reader still takes the field");
+        fix.reader.run_due(Instant::now() + Duration::from_secs(60));
+        assert!(fix.reader.test_local_requests.is_empty(), "read-only text makes no local request");
+        assert_eq!(lock(&MODEL).due_at(), None, "read-only text arms no model pause");
+        assert_eq!(fix.reader.check_origin, CheckOrigin::Focus);
+        drop(fix);
+
+        let mut fix = Fixture::session(false);
+        let mut field = fix.reader.field.clone().unwrap();
+        field.value = text;
+        field.token = 42;
+        field.editable = true;
+        fix.reader.test_focus_queue.extend([Focus::Field(field.clone()), Focus::Field(field)]);
+        fix.reader.verdict.reset();
+        fix.reader.handle(Event::Notice(100, Notice::FocusChanged, Some(NoticeElement::TestField(42))));
+        let due = with_watcher(|watcher| watcher.due_at().expect("editable text arms the debounce"));
+        fix.reader.run_due(due);
+        assert_eq!(fix.reader.test_local_requests.len(), 1);
+        assert_eq!(fix.reader.test_local_requests[0].origin, CheckOrigin::Focus);
+        fix.reader.run_due(due + Duration::from_secs(1));
+        assert_eq!(fix.reader.test_local_requests.len(), 1, "no second local request without a change");
     }
 
     #[test]
@@ -8793,7 +8859,7 @@ mod reader_key_window_tests {
     }
 
     /// One info line per accepted list, including an empty one, and none for a
-    /// repeated or older sequence. Debug pairs stay off without the variable.
+    /// repeated or older sequence.
     #[test]
     fn project_check_logs_one_published_line_per_accepted_list() {
         const NAME: &str =
@@ -8850,19 +8916,19 @@ mod reader_key_window_tests {
             ],
             "one line per accepted list: {lines:?}"
         );
-        assert!(lines.iter().all(|line| !line.contains("pairs=")), "pairs need GLOSS_DEBUG_ROWS=1: {lines:?}");
+        assert!(lines.iter().all(|line| !line.contains("pairs=")), "no pairs field: {lines:?}");
         assert!(
             lines.iter().all(|line| !line.contains("provider reason") && !line.contains("She go to school.")),
             "the base line carries no provider reason or field text: {lines:?}"
         );
     }
 
-    /// With the debug variable the line gains one JSON `pairs` array on the
-    /// same physical line: a newline stays escaped and the whole field value
-    /// is hidden instead of echoed.
+    /// With the debug variable the line stays exactly counters and fixed
+    /// titles: no row values, field text, provider reason or replacement.
     #[test]
-    fn project_check_debug_rows_logs_pairs_on_one_line_and_hides_the_whole_field() {
-        const NAME: &str = "auto_check::runtime::reader_key_window_tests::project_check_debug_rows_logs_pairs_on_one_line_and_hides_the_whole_field";
+    fn project_check_debug_rows_logs_only_counters_and_titles() {
+        const NAME: &str =
+            "auto_check::runtime::reader_key_window_tests::project_check_debug_rows_logs_only_counters_and_titles";
         if !enter_log_capture_with(NAME, Some("1")) {
             return;
         }
@@ -8874,20 +8940,29 @@ mod reader_key_window_tests {
         log_capture::clear();
         fix.reader.project_check(field.token, fix.generation, 1, &text, Vec::new(), suggestions, projection);
         let lines = log_capture::matching("[gloss] suggestions-published");
-        assert_eq!(lines.len(), 1, "one line: {lines:?}");
+        assert_eq!(
+            lines,
+            vec![
+                "[gloss] suggestions-published rows=4 fix_all=1 titles=[\"Correction\",\"AI suggestion\",\"Word to learn\",\"Sentence rewrite\"]".to_owned(),
+            ],
+            "debug mode keeps the exact counters-and-titles line: {lines:?}"
+        );
         let line = &lines[0];
         assert!(!line.contains('\n'), "the line stays physically one: {line:?}");
-        assert!(line.contains("\\n"), "the newline is escaped, not literal: {line:?}");
-        assert!(!line.contains("provider reason"), "no provider reason: {line:?}");
-        assert!(!line.contains("She go to school."), "the whole field is hidden: {line:?}");
-        let pairs: serde_json::Value =
-            serde_json::from_str(line.split(" pairs=").nth(1).expect("debug pairs follow the counters"))
-                .expect("pairs are one JSON array");
-        let pairs = pairs.as_array().expect("pairs array");
-        assert_eq!(pairs.len(), 4, "one pair per published row: {pairs:?}");
-        assert_eq!(pairs[0], serde_json::json!({ "old": "go", "new": "went" }));
-        assert_eq!(pairs[1]["new"], serde_json::json!("toward\nnow"));
-        assert_eq!(pairs[3]["old"], serde_json::json!("<hidden>"), "the whole field is hidden: {pairs:?}");
-        assert_eq!(pairs[3]["new"], serde_json::json!("<hidden>"), "the rewrite contains the field: {pairs:?}");
+        for value in [
+            "go",
+            "went",
+            "toward",
+            "now",
+            "schools",
+            "It matters.",
+            "provider reason",
+            "She go to school.",
+            "pairs=",
+            "old=",
+            "new=",
+        ] {
+            assert!(!line.contains(value), "the log line must not carry {value:?}: {line:?}");
+        }
     }
 }

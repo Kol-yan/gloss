@@ -174,7 +174,7 @@ function harness(proofread: (args: Record<string, unknown>) => unknown = () => (
   };
 }
 
-function localRequest(text: string, over: Partial<{ token: number; generation: number; elapsedMs: number }> = {}) {
+function localRequest(text: string, over: Partial<{ token: number; generation: number; elapsedMs: number; origin: "focus" | "typing" }> = {}) {
   return { token: 5, generation: 1, text, elapsedMs: 900, ...over };
 }
 
@@ -349,7 +349,7 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
     const unchanged = "She go to work yesterday and buyed a apple.";
     const added = "This is a brand new sentence.";
     const nextText = `${unchanged} ${added}`;
-    h.emit(LOCAL_CHECK_EVENT, localRequest(nextText, { elapsedMs: 220 }));
+    h.emit(LOCAL_CHECK_EVENT, localRequest(nextText, { elapsedMs: 220, origin: "typing" }));
     h.runTimers();
     await h.flush();
 
@@ -360,8 +360,37 @@ describe("the Mac check on the owner sample with four trailing spaces", () => {
     expect(fresh.args.text).toBe(nextText);
     expect(fresh.args.batchText).toBe(added);
     expect(fresh.args.sentences).not.toContain(unchanged);
+    // The detach before this request must not relabel typing as focus.
+    expect(fresh.args.reason).toBe("typing");
     // The cached answer for the unchanged sentence is still shown.
     expect(h.publishes().at(-1)?.suggestions.some((s) => s.id.startsWith("ai-"))).toBe(true);
+    h.stop.dispose();
+  });
+
+  it("labels a return to a field with unanswered text as focus", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { origin: "focus" }));
+    await h.flush();
+    h.emit(CHECK_DETACH_EVENT, 5);
+    await h.flush();
+    h.emit(LOCAL_CHECK_EVENT, localRequest("", { token: 6, origin: "focus" }));
+    await h.flush();
+    h.emit(CHECK_DETACH_EVENT, 6);
+    expect(h.proofreads()).toHaveLength(0);
+    h.emit(LOCAL_CHECK_EVENT, localRequest(TEXT, { token: 5, origin: "focus" }));
+    h.runTimers();
+    await h.flush();
+    expect(h.proofreads()).toHaveLength(1);
+    expect(h.proofreads().at(-1)?.args.reason).toBe("focus");
+    h.stop.dispose();
+  });
+
+  it("ignores a local request with an unknown origin", async () => {
+    const h = harness();
+    h.emit(LOCAL_CHECK_EVENT, { ...localRequest(TEXT), origin: "bogus" });
+    await h.flush();
+    expect(h.publishes()).toHaveLength(0);
+    expect(h.proofreads()).toHaveLength(0);
     h.stop.dispose();
   });
 

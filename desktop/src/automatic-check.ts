@@ -35,11 +35,17 @@ export const CHECK_RETRY_EVENT = "automatic-check-retry";
  * the identical sentences of the field. Both are absent on older readers, which
  * means the epoch-zero path. */
 export type AuthorizedSentence = { sentence: string; occurrence: number };
+export type CheckOrigin = "focus" | "typing";
+
 export type LocalCheckRequest = {
   token: number;
   generation: number;
   text: string;
   elapsedMs: number;
+  /** Why Rust asked for this check, decided where the field and text
+   * change are known. Absent on older readers: the scope then falls back
+   * to telling a refocus from a text change itself. */
+  origin?: CheckOrigin;
   caret?: number;
   textEpoch?: number;
   authorized?: AuthorizedSentence[];
@@ -49,9 +55,10 @@ export type LocalCheckRequest = {
 export function parseLocalCheckRequest(payload: unknown): LocalCheckRequest | null {
   if (typeof payload !== "object" || payload === null) return null;
   const request = payload as Record<string, unknown>;
-  const { token, generation, text, elapsedMs, caret, textEpoch, authorized } = request;
+  const { token, generation, text, elapsedMs, caret, textEpoch, authorized, origin } = request;
   if (!Number.isSafeInteger(token) || !Number.isSafeInteger(generation)) return null;
   if (typeof text !== "string" || typeof elapsedMs !== "number" || !Number.isFinite(elapsedMs) || elapsedMs < 0) return null;
+  if (origin !== undefined && origin !== "focus" && origin !== "typing") return null;
   if (caret !== undefined && (typeof caret !== "number" || !Number.isSafeInteger(caret) || caret < 0 || caret > text.length)) return null;
   if (textEpoch !== undefined && (!Number.isSafeInteger(textEpoch) || (textEpoch as number) < 0)) return null;
   if (authorized !== undefined
@@ -67,6 +74,7 @@ export function parseLocalCheckRequest(payload: unknown): LocalCheckRequest | nu
     generation: generation as number,
     text,
     elapsedMs,
+    ...(origin === undefined ? {} : { origin: origin as CheckOrigin }),
     ...(caret === undefined ? {} : { caret }),
     ...(textEpoch === undefined ? {} : { textEpoch: textEpoch as number }),
     ...(authorized === undefined ? {} : { authorized: authorized as AuthorizedSentence[] }),
@@ -591,7 +599,13 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
     const isNewScope = !scope || scope.token !== request.token || scope.generation !== request.generation;
     const target = open(request.token, request.generation);
     const focused = isNewScope || !target.attached;
-    if (focused) {
+    // An explicit origin from Rust wins: a text change in the same field
+    // arrives after a detach, and guessing from `attached` would mislabel
+    // it as a focus. Without one, a refocus keeps the focus label.
+    if (request.origin !== undefined) {
+      target.modelReason = request.origin === "typing" ? "typing" : "focus";
+      if (request.origin === "focus" && focused) target.cacheCounted = false;
+    } else if (focused) {
       target.modelReason = "focus";
       target.cacheCounted = false;
     }
@@ -617,7 +631,8 @@ export function startAutomaticCheck(deps: AutomaticCheckDeps): { dispose(): void
       target.verified.clear();
       target.cacheCounted = false;
       // Changed text in the same field is typing; a refocus keeps focus.
-      if (!focused) target.modelReason = "typing";
+      // An explicit origin already decided this above.
+      if (request.origin === undefined && !focused) target.modelReason = "typing";
     }
     scheduleModel(target);
     if (target.locals === null) {
