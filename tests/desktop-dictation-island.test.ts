@@ -113,7 +113,7 @@ function measureFakeWords(text: string): { width: number; height: number } {
 
 async function createIslandHarness() {
   const ids = [
-    "island", "app-icon", "app-icon-fallback", "island-status", "island-bottom", "island-recording-meta", "island-elapsed",
+    "island", "island-status", "island-bottom", "island-recording-meta", "island-elapsed",
     "island-limit", "island-today", "island-wave", "island-own-uses", "island-transcript", "island-actions", "island-stop",
     "island-cancel", "island-status-action", "island-status-why", "island-measure",
   ];
@@ -204,14 +204,36 @@ async function createIslandHarness() {
 }
 
 describe("dictation island states", () => {
-  it("D.1 shows only the receiving app icon, elapsed time, live level, and interim words while recording", async () => {
+  it("M.1 draws the gloss round mark in every phase and never the receiving app's icon", async () => {
+    // Cause of the wrong icon (a failed take showed another app's icon): the pill used to
+    // set an <img> to state.appIcon, the icon of the app receiving the text, which the
+    // backend sends in every phase, and to a Georgia pilcrow when there was none.
+    const html = readFileSync("desktop/dictation.html", "utf8");
+    expect(html).toContain('<img id="island-mark" class="island-mark" src="/brand/logo.svg"');
+    expect(html).not.toContain("app-icon");
+    expect(html).not.toContain("\u00b6");
+    expect(html).not.toMatch(/&para;/);
+    const source = readFileSync("desktop/src/island.ts", "utf8");
+    expect(source).not.toMatch(/appIcon|app-icon|\.src\s*=/);
+    expect(readFileSync("desktop/src/styles.css", "utf8")).not.toMatch(/island-app-icon|Georgia/);
+    const logo = readFileSync("desktop/public/brand/logo.svg", "utf8");
+    expect(logo).toContain("<circle");
+
+    const phases: IslandPhase[] = ["starting", "recording", "processing", "inserted", "copied", "error", "cancelled"];
+    const island = await createIslandHarness();
+    phases.forEach((phase, index) => {
+      island.receive(islandState(index + 1, phase, { appIcon: "data:image/png;base64,abc", text: "words" }));
+      expect(island.body.dataset.phase).toBe(phase);
+    });
+  });
+
+  it("D.1 shows only the elapsed time, live level, and interim words while recording", async () => {
     const island = await createIslandHarness();
     island.receive(islandState(1, "recording", {
-      appIcon: "data:image/png;base64,abc", text: "private partial transcript", level: 0.8, elapsedMs: 4000,
+      text: "private partial transcript", level: 0.8, elapsedMs: 4000,
     }));
 
     expect(island.body.dataset.phase).toBe("recording");
-    expect(island.elements.get("app-icon")?.hidden).toBe(false);
     expect(island.elements.get("island-elapsed")?.textContent).toBe("00:04");
     expect(island.elements.get("island-wave")?.hidden).toBe(false);
     expect(island.bars.some((bar) => bar.style.transform !== "scaleY(0.12)")).toBe(true);
@@ -350,7 +372,7 @@ describe("dictation island states", () => {
 
   it("P.1 keeps one bottom row with the mark, timer, level and hover buttons under the text", async () => {
     const html = readFileSync("desktop/dictation.html", "utf8");
-    const order = ["island-transcript", "island-bottom", "app-icon", "island-recording-meta", "island-actions", "island-stop", "island-cancel"];
+    const order = ["island-transcript", "island-bottom", "island-mark", "island-recording-meta", "island-actions", "island-stop", "island-cancel"];
     let last = -1;
     for (const id of order) {
       const at = html.indexOf(`id="${id}"`);
