@@ -240,7 +240,11 @@ async function underlineRects(cdp: CDPSession): Promise<Rect[]> {
   const lines = descendants(root).filter((node) => {
     const attrs = node.attributes ?? [];
     const index = attrs.indexOf("class");
-    return node.backendNodeId && index >= 0 && attrs[index + 1]?.split(/\s+/u).includes("gs-line");
+    const classes = index >= 0 ? attrs[index + 1]?.split(/\s+/u) ?? [] : [];
+    // A pending sentence marker spans the whole sentence and may overlap the
+    // target word while a fresh fixture response is still running. Compare
+    // geometry only after the resolved suggestion underline appears.
+    return node.backendNodeId && classes.includes("gs-line") && !classes.includes("is-waiting");
   });
   const boxes: Rect[] = [];
   for (const node of lines) {
