@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +35,26 @@ describe("landing", () => {
     expect(html).toContain('href="https://github.com/Kol-yan/gloss"');
     expect(html).toContain('href="/install"');
     expect(html).toContain('href="/privacy"');
+  });
+
+  it("carries the approved copy, the product stage with a poster and the learning heading", () => {
+    const html = renderToStaticMarkup(createElement(Landing));
+    expect(html).toContain("turns your everyday writing into practice.");
+    expect(html).toContain("Free grammar checks · Open source · Bring your own AI key");
+    expect(html).toContain("Turn the words you know into words you use.");
+    expect(html).toContain('src="/loop/gloss-hero-loop-poster.jpg"');
+    expect(html).toContain('width="1280" height="800"');
+    // The muted loop is mounted after hydration; the server markup holds the poster only.
+    expect(html).not.toContain("<video");
+    for (const name of ["tile-check.png", "tile-dictate.png", "tile-words.png"]) expect(html).toContain(`/landing/${name}`);
+  });
+
+  it("keeps the loop media under 3 MB in total", () => {
+    const dir = path.join(process.cwd(), "public/loop");
+    const total = ["gloss-hero-loop.mp4", "gloss-hero-loop.webm", "gloss-hero-loop-poster.jpg"]
+      .map((name) => statSync(path.join(dir, name)).size)
+      .reduce((sum, size) => sum + size, 0);
+    expect(total).toBeLessThan(3 * 1024 * 1024);
   });
 
   it("renders the same page when the demo switch is on", () => {

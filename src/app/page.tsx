@@ -7,7 +7,7 @@ import { getConfig, isDemoEnabled } from "@/server/config";
 export const metadata: Metadata = {
   title: { absolute: "gloss" },
   description:
-    "gloss checks your English as you type, everywhere, and turns the words you understand into words you use.",
+    "gloss checks your English as you type, everywhere, and turns your everyday writing into practice.",
 };
 
 // The switch is read at request time. With the demo on, "Check with gloss" links from the

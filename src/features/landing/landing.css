@@ -69,8 +69,109 @@
 }
 
 .landing-river {
-  margin-top: clamp(32px, 6vh, 64px);
+  margin-top: clamp(24px, 4vh, 40px);
   padding-bottom: 4px;
+}
+
+.landing-quiet {
+  margin: 16px 0 0;
+  color: var(--color-ink-muted);
+  font-size: 14px;
+  line-height: 1.5;
+  text-wrap: balance;
+}
+
+/* The product stage: its box is fixed by the 16:10 ratio, so the poster, the video and the
+   late-mounted pause button never move anything. */
+.landing-stage-wrap {
+  width: min(1152px, 100% - 32px);
+  margin: clamp(28px, 5vh, 44px) auto 0;
+}
+
+.landing-stage {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: clamp(18px, 2.4vw, 28px);
+  background: #fbfaf7;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-line) 70%, transparent), 0 22px 48px rgba(32, 49, 57, .08);
+}
+
+.landing-stage img,
+.landing-stage video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.landing-stage-pause {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 253, 249, .92);
+  box-shadow: 0 0 0 1px rgba(214, 206, 193, .8);
+  cursor: pointer;
+}
+
+.landing-stage-bars {
+  width: 11px;
+  height: 12px;
+  background: linear-gradient(90deg, var(--color-ink-muted) 0 3px, transparent 3px 8px, var(--color-ink-muted) 8px 11px);
+  border-radius: 1px;
+}
+
+.landing-stage-play {
+  width: 0;
+  height: 0;
+  margin-left: 2px;
+  border-left: 10px solid var(--color-ink-muted);
+  border-block: 6px solid transparent;
+}
+
+.landing-learn {
+  margin-top: clamp(56px, 10vh, 112px);
+}
+
+.landing-learn h2 {
+  margin: 0;
+  max-width: 24ch;
+  font-size: clamp(26px, 3.4vw, 38px);
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: -.03em;
+  text-wrap: balance;
+  color: var(--color-ink);
+}
+
+.landing-shot {
+  display: grid;
+  place-items: center;
+  height: 200px;
+  margin-bottom: 10px;
+  overflow: hidden;
+  border-radius: 18px;
+  background:
+    radial-gradient(80% 90% at 85% 0%, rgba(214, 239, 232, .9), transparent 65%),
+    linear-gradient(180deg, #fffdf9, #f4efe7);
+  box-shadow: inset 0 0 0 1px rgba(214, 206, 193, .55);
+}
+
+.landing-shot img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 92%;
+  max-height: 180px;
 }
 
 /* The river spans the viewport. Only the labels and the bed keep the page gutter. */
