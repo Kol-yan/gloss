@@ -282,6 +282,8 @@ export type CloudCheckOptions = {
   learnerId: string;
   knownEpoch?: number;
   fresh?: boolean;
+  sentences?: string[];
+  memoryOnly?: boolean;
 };
 
 export function proofreadGated(
@@ -296,6 +298,8 @@ export function proofreadGated(
       text,
       ...(options.knownEpoch !== undefined ? { knownEpoch: options.knownEpoch } : {}),
       ...(options.fresh ? { fresh: true } : {}),
+      ...(options.sentences && options.sentences.length > 0 ? { sentences: options.sentences } : {}),
+      ...(options.memoryOnly ? { memoryOnly: true } : {}),
     }),
     ProofreadResponse,
   );

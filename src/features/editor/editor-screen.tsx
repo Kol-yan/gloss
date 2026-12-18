@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { canApply, hashText, normalizeText } from "@/lib/text";
+import { canApply, hashText, normalizeText, splitSentences } from "@/lib/text";
 import { MAX_TEXT_LENGTH, type EdgeWord, type Expression, type GrammarNotice as GrammarNoticeState, type Suggestion } from "@/shared/contracts";
 import { GrammarNote } from "./grammar-note";
 import { EdgeWordsLine } from "./edge-words-line";
@@ -33,6 +33,7 @@ import {
 } from "@/shared/writing/personal-dictionary";
 import { SamplePicker } from "./sample-picker";
 import type { CheckLocal, CheckStatus, CheckWithAi, Dictate, ProofreadOutcome, ProviderPause, RecheckSentences } from "./types";
+import { sentencesTouchedBy, useAutoCheck, type AutoCheck, type AutoCheckSender } from "./use-auto-check";
 import { WritingSurface, type WritingSurfaceHandle } from "./writing-surface";
 import type { LocalCheckStatus } from "./local-checker";
 import {
@@ -65,6 +66,9 @@ export type EditorScreenProps = {
   initialCheckStatus?: CheckStatus;
   // Cloud check. When missing, the check button reports that AI checking is unavailable.
   checkWithAi?: CheckWithAi;
+  // Sentence-batch auto-check. When given (and AI is available) changed sentences
+  // are sent automatically after a typing pause and the detector stays off.
+  checkSentences?: AutoCheckSender;
   // In-browser rule checker. Runs shortly after the learner stops typing.
   checkLocal?: CheckLocal;
   localCheckStatus?: LocalCheckStatus;
@@ -108,6 +112,7 @@ export function EditorScreen({
   aiAvailable = true,
   initialCheckStatus = "idle",
   checkWithAi,
+  checkSentences,
   checkLocal,
   localCheckStatus,
   onStartPractice,
@@ -194,6 +199,12 @@ export function EditorScreen({
 
   // Latest values for callbacks that outlive a render (timers, finished requests).
   const docRef = useRef(doc);
+  const autoCheckRef = useRef<AutoCheck | null>(null);
+  const remoteIdsRef = useRef<Map<string, string>>(new Map());
+  const withServerId = useCallback((suggestion: Suggestion): Suggestion => {
+    const remote = remoteIdsRef.current.get(suggestion.id);
+    return remote && remote !== suggestion.id ? { ...suggestion, id: remote } : suggestion;
+  }, []);
   const checkWithAiRef = useRef(checkWithAi);
   const jobsRef = useRef(jobs);
   const detectInputRef = useRef<DetectInput>({ text: doc.text, localRanges: [], holdRanges: [] });
@@ -223,6 +234,7 @@ export function EditorScreen({
     if (!textIntent) return;
     return textIntent.subscribeDrops(() => {
       detector.forgetCloudResults();
+      autoCheckRef.current?.reset();
       reviewedFlags.current.clear();
       learningRequests.current.clear();
       lastManualCheck.current = null;
@@ -244,7 +256,18 @@ export function EditorScreen({
   useEffect(() => () => detector.stop(), [detector]);
   const detectVersion = useSyncExternalStore(detector.subscribe, detector.getVersion, detector.getVersion);
   const detectStatus = detector.getStatus();
-  const detectEnabled = detectSentences !== undefined && aiAvailable;
+  const autoCheckEnabled = checkSentences !== undefined && aiAvailable;
+  const detectEnabled = detectSentences !== undefined && aiAvailable && !autoCheckEnabled;
+  const resolveAllowed = useCallback(async (text: string) => {
+    const positions = splitSentences(text);
+    if (!textIntent) return new Set(positions.map((pos) => `${pos.start}:${pos.end}`));
+    const out = new Set<string>();
+    for (const pos of positions) {
+      const hash = await hashText(pos.text);
+      if (textIntent.isAllowed(intentOccurrenceKey(hash, pos.start, pos.end), text)) out.add(`${pos.start}:${pos.end}`);
+    }
+    return out;
+  }, [textIntent]);
 
   // Cloud suggestions that are still pending hold their sentence back from the
   // detector: the cards already say what is wrong there.
@@ -307,7 +330,7 @@ export function EditorScreen({
   useEffect(() => {
     const change = inputChange.current;
     inputChange.current = null;
-    if (!detectEnabled || doc.text === "") return;
+    if ((!detectEnabled && !autoCheckEnabled) || doc.text === "") return;
     let cancelled = false;
     void (async () => {
       if (textIntent && change?.after === doc.text && change.drop === textIntent.getDropVersion()) {
@@ -316,13 +339,19 @@ export function EditorScreen({
           textIntent.grant(doc.text, changedOccurrenceKeys(before, after, change.range));
         }
       }
-      if (!cancelled) detector.schedule(() => detectInputRef.current);
+      if (!cancelled) {
+        if (autoCheckEnabled) {
+          // Programmatic edits (Apply, Fix all, Undo) carry no typing input
+          // event, so they never start a new check; only typing arms it.
+          if (change && change.after === doc.text) autoCheckRef.current?.arm();
+        } else detector.schedule(() => detectInputRef.current);
+      }
     })().catch(() => undefined);
     return () => {
       cancelled = true;
       detector.cancel();
     };
-  }, [detector, detectEnabled, doc.text, textIntent]);
+  }, [detector, detectEnabled, autoCheckEnabled, doc.text, textIntent]);
 
   const flags = useMemo(
     () => (detectEnabled ? detector.flagsFor(doc.text, holdRanges, localRanges) : []),
@@ -346,7 +375,7 @@ export function EditorScreen({
   useEffect(() => {
     if (reportedStale.current === doc.stale) return;
     reportedStale.current = doc.stale;
-    for (const suggestion of doc.stale.items) onDecisionRef.current?.(suggestion, "stale", doc.stale.text);
+    for (const suggestion of doc.stale.items) onDecisionRef.current?.(withServerId(suggestion), "stale", doc.stale.text);
   }, [doc.stale]);
 
   // A cloud suggestion that was just applied is passed on once, so the sentences
@@ -392,6 +421,7 @@ export function EditorScreen({
     mistakeBatches.current.push(ids);
   };
   const undo = useCallback(() => {
+    autoCheckRef.current?.disarm();
     dispatch({ type: "undo" });
     setPopover(null);
     showNotice("Undone.");
@@ -514,14 +544,19 @@ export function EditorScreen({
     if (!found || (replacement !== undefined
       && (found.source !== "local" || !found.candidates?.includes(replacement)))) return;
     const suggestion = replacement === undefined ? found : { ...found, replacement };
+    autoCheckRef.current?.disarm();
     const applicable = canApply(doc.text, suggestion);
     dispatch({ type: "apply", id, ...(replacement === undefined ? {} : { replacement }) });
+    if (applicable) {
+      const fixed = doc.text.slice(0, suggestion.start) + suggestion.replacement + doc.text.slice(suggestion.end);
+      autoCheckRef.current?.recordChecked(fixed, sentencesTouchedBy(fixed, [{ start: suggestion.start, end: suggestion.start + suggestion.replacement.length }]));
+    }
     setActiveId(null);
     if (!applicable) return;
     showNotice(suggestion.replacement ? `Applied: ${suggestion.replacement}` : "Applied: removed");
-    onDecision?.(suggestion, "accepted", doc.text);
+    onDecision?.(withServerId(suggestion), "accepted", doc.text);
     reportMistakes([suggestion], doc.text);
-    const offer = suggestion.origin === "learning" ? null : offerFromSuggestion(suggestion);
+    const offer = suggestion.origin === "learning" ? null : offerFromSuggestion(withServerId(suggestion));
     if (offer) setOfferState({ phase: "ask", offer });
     if (sheetOpen && doc.suggestions.length <= 1 && !offer && !offerState) closeSheet();
   };
@@ -544,7 +579,7 @@ export function EditorScreen({
     setActiveId(null);
     if (suggestion) {
       showNotice("Dismissed.");
-      onDecision?.(suggestion, "rejected", doc.text);
+      onDecision?.(withServerId(suggestion), "rejected", doc.text);
     }
     if (sheetOpen && doc.suggestions.length <= 1 && !offerState) closeSheet();
   };
@@ -554,11 +589,25 @@ export function EditorScreen({
   const fixAllSafe = () => {
     const plan = planSafeFixes(doc.text, doc.suggestions);
     if (plan.length === 0) return;
+    autoCheckRef.current?.disarm();
     dispatch({ type: "applySafe" });
+    {
+      let fixed = doc.text;
+      const touched: Array<{ start: number; end: number }> = [];
+      let shift = 0;
+      for (const fix of [...plan].sort((a, b) => a.start - b.start)) {
+        touched.push({ start: fix.start + shift, end: fix.start + shift + fix.replacement.length });
+        shift += fix.replacement.length - (fix.end - fix.start);
+      }
+      for (const fix of [...plan].sort((a, b) => b.start - a.start)) {
+        fixed = fixed.slice(0, fix.start) + fix.replacement + fixed.slice(fix.end);
+      }
+      autoCheckRef.current?.recordChecked(fixed, sentencesTouchedBy(fixed, touched));
+    }
     setActiveId(null);
     setPopover(null);
     showNotice(`Fixed ${plan.length} ${plan.length === 1 ? "error" : "errors"}. Undo puts them back.`);
-    for (const fix of plan) onDecision?.(fix, "accepted", doc.text);
+    for (const fix of plan) onDecision?.(withServerId(fix), "accepted", doc.text);
     reportMistakes(plan, doc.text);
   };
 
@@ -631,6 +680,21 @@ export function EditorScreen({
     },
     [checksLeftProp],
   );
+
+  const autoCheck = useAutoCheck({
+    enabled: autoCheckEnabled,
+    getText: () => docRef.current.text,
+    getCaret: () => surfaceRef.current?.caret() ?? null,
+    send: checkSentences ?? (async () => ({ ok: false, reason: "unavailable" as const })),
+    onSuggestions: (text, suggestions, remoteIds) => {
+      if (remoteIds) for (const [local, remote] of remoteIds) remoteIdsRef.current.set(local, remote);
+      if (docRef.current.text === text) dispatch({ type: "receive", source: "ai", forText: text, suggestions });
+    },
+    onChecksLeft: (n) => { if (n !== undefined) noteChecksUsed(n); },
+    onFailure: (reason) => { setStatus(reason === "quota" ? "quota" : reason === "unavailable" ? "unavailable" : "failed"); },
+    resolveAllowed,
+  });
+  useEffect(() => { autoCheckRef.current = autoCheck; });
 
   const setJob = useCallback((id: string, state: SentenceJobState | null) => {
     const updated = { ...jobsRef.current };
@@ -773,7 +837,7 @@ export function EditorScreen({
   };
 
   const runCheck = async () => {
-    if (!checkWithAi || status === "pending") return;
+    if ((!checkWithAi && !autoCheckEnabled) || status === "pending") return;
     const document = normalizeText(doc.text);
     const selection = (textIntent?.scopeEpoch() ?? 0) > 0 && document === doc.text
       ? surfaceRef.current?.selection() : null;
@@ -793,9 +857,29 @@ export function EditorScreen({
       if (sentences) textIntent.grant(document, explicitOccurrenceKeys(selection
         ? sentences.filter(({ start, end }) => start >= selection.start && end <= selection.end) : sentences));
     }
+    if (autoCheckEnabled && !selection) {
+      const sent = await autoCheck.checkNow();
+      setStatus("idle");
+      if (!sent) setCheckedClean(false);
+      return;
+    }
+    if (autoCheckEnabled && selection) {
+      const words = text.trim().split(/\s+/).filter(Boolean).length;
+      if (words < 3) {
+        setStatus("idle");
+        return;
+      }
+      await autoCheck.checkSelection(selection.start, selection.end);
+      setStatus("idle");
+      return;
+    }
+    if (!checkWithAi) {
+      setStatus("idle");
+      return;
+    }
     let outcome: ProofreadOutcome;
     try {
-      outcome = await checkWithAi(text, lastManualCheck.current === text);
+      outcome = await checkWithAi(text, false);
     } catch {
       outcome = { ok: false, reason: "failed" };
     }
@@ -827,8 +911,9 @@ export function EditorScreen({
   };
 
   // Without a cloud checker wired in, the button explains instead of pretending.
-  let effectiveStatus: CheckStatus = checkWithAi && aiAvailable ? (unlimitedChecks && status === "quota" ? "idle" : status) : "unavailable";
+  let effectiveStatus: CheckStatus = (checkWithAi || checkSentences) && aiAvailable ? (unlimitedChecks && status === "quota" ? "idle" : status) : "unavailable";
   if (effectiveStatus === "idle" && checksLeft !== null && checksLeft <= 0) effectiveStatus = "quota";
+  if (autoCheck.checking && effectiveStatus === "idle") effectiveStatus = "pending";
 
   const textIsEmpty = doc.text.trim() === "";
   const hasContent = doc.text !== "";

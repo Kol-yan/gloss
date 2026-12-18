@@ -35,6 +35,7 @@ import { hashText } from "@/lib/text";
 import type { GrammarNotice, Suggestion } from "@/shared/contracts";
 import type { WritingRange } from "@/lib/expression-matches";
 import { EditorScreen } from "./editor-screen";
+import type { AutoCheckSender } from "./use-auto-check";
 import { mistakeContext } from "./mistake-context";
 import { checkLocal, getLocalCheckerStatus, getServerLocalCheckerStatus, subscribeLocalChecker } from "./local-checker";
 import { bindToLearner, type DetectOutcome, type DetectSentences } from "./sentence-detect";
@@ -133,6 +134,36 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       setProviderPause(null);
       const { quota, suggestions } = result.data;
       return { ok: true, suggestions, checksLeft: checksRemaining(quota) ?? undefined };
+    }
+    if (result.code === "rate_limited" && result.retryAt !== undefined
+      && result.task !== undefined && result.fallbackConfigured !== undefined) {
+      setProviderPause({ retryAt: result.retryAt, task: result.task, fallbackConfigured: result.fallbackConfigured });
+    }
+    if (isUnauthorized(result)) void getMe();
+    if (isTextsForgotten(result)) {
+      intentGate.observeConflict(result.textEpoch);
+      if (result.textEpoch !== undefined) publishTextPrivacy(request.learnerId, result.textEpoch);
+      return { ok: false, reason: "unavailable" };
+    }
+    if (isQuota(result)) return { ok: false, reason: "quota" };
+    if (isAiOff(result)) return { ok: false, reason: "unavailable" };
+    return { ok: false, reason: "failed" };
+  }, [intentGate, writingRequest]);
+
+  // Sentence-batch auto-check: the same gated proofread, one batch of sentences.
+  const checkSentences: AutoCheckSender = useCallback(async (batch) => {
+    const request = writingRequest();
+    if (!request) return { ok: false, reason: "unavailable" };
+    const result = await proofreadGated(batch.text, { ...request, sentences: batch.sentences });
+    if (!request.current()) return { ok: false, reason: "unavailable" };
+    if (result.ok) {
+      setProviderPause(null);
+      return {
+        ok: true,
+        suggestions: result.data.suggestions,
+        checksLeft: checksRemaining(result.data.quota) ?? undefined,
+        ...(result.data.unknown ? { unknown: result.data.unknown } : {}),
+      };
     }
     if (result.code === "rate_limited" && result.retryAt !== undefined
       && result.task !== undefined && result.fallbackConfigured !== undefined) {
@@ -316,6 +347,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           providerPause={providerPause}
           aiAvailable={me?.ok ? me.data.aiEnabled && (me.data.accessMode !== "byok" || access.hasKey) : false}
           checkWithAi={checkWithAi}
+          checkSentences={checkSentences}
           dictate={dictateSpeech}
           detectSentences={detectSentences}
           textIntent={intentGate}
