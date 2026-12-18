@@ -146,7 +146,11 @@ const api = createApi({
   resolveOrigin,
   randomId: () => crypto.randomUUID(),
 });
-const router = createRouter({ api, extensionId: ext.runtime.id, getSettings, randomToken: () => crypto.randomUUID(), epochStorage: ext.storage.local });
+const router = createRouter({
+  api, extensionId: ext.runtime.id, getSettings, randomToken: () => crypto.randomUUID(), epochStorage: ext.storage.local,
+  sessionStorage: ext.storage.session,
+  sendToTab: (tabId, frameId, message) => ext.tabs.sendMessage(tabId, message, { frameId }),
+});
 
 // The Mac app learns that this browser belongs to the extension from one local
 // socket, open only while the browser switch is on (see lib/browser-ownership.mjs).

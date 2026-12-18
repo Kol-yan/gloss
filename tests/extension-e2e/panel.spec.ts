@@ -3085,3 +3085,58 @@ quarantined("E screenshots capture the changed suggestion states on desktop and 
     }
   }
 });
+
+test("hides an engine-dismissed fix in an open field through the packaged worker", async () => {
+  const firstKey = "1".repeat(64);
+  const text = "We will send the draft tomorrow. They can review it later.";
+  let revision = 4;
+  const instance = await startHarness({
+    extensionPath: productionPackage,
+    fixtureHtml: `<!doctype html><textarea aria-label="Draft" style="width: 560px; height: 96px">${text}</textarea>`,
+    onApiRequest(request) {
+      if (request.path === "/api/me") {
+        const response = defaultPanelApi(request);
+        return { body: { ...(response.body as object), textEpoch: 0, decisionsRevision: revision, settingsRevision: "writing" } };
+      }
+      if (request.path === "/api/check-memory/state") {
+        return { body: { textEpoch: 0, decisionsRevision: revision, settingsRevision: "writing" } };
+      }
+      if (request.path === "/api/check-memory/dismissed") {
+        return { body: { textEpoch: 0, decisionsRevision: revision, keys: revision > 4 ? [firstKey] : [] } };
+      }
+      if (request.path === "/api/proofread") {
+        const body = request.body as { text?: string; sentences?: string[]; memoryOnly?: boolean };
+        const reply = { textHash: "a".repeat(64), decisionsRevision: revision, settingsRevision: "writing" };
+        const batch = body.text ?? body.sentences?.join(" ") ?? "";
+        const fixes = [
+          { id: "first", original: "tomorrow", replacement: "on Friday", decisionKey: firstKey },
+          { id: "second", original: "later", replacement: "soon", decisionKey: "2".repeat(64) },
+        ];
+        return { body: { ...reply, ...(body.memoryOnly ? { unknown: [] } : {}), suggestions: fixes.flatMap((fix) => {
+          const start = batch.indexOf(fix.original);
+          return start < 0 ? [] : [{ ...fix, start, end: start + fix.original.length, category: "error" }];
+        }) } };
+      }
+      return undefined;
+    },
+  });
+  const cdp = await instance.context.newCDPSession(instance.page);
+  try {
+    const field = instance.page.getByRole("textbox", { name: "Draft" });
+    await field.focus();
+    const badgeShows = (count: number) => expect.poll(async () => (await accessibilityNodes(cdp)).some((node) =>
+      node.role?.value === "button" && node.name?.value === `Open gloss writing suggestions, ${count} open`),
+    { timeout: 12_000 }).toBe(true);
+    await badgeShows(2);
+    revision = 5;
+    await badgeShows(1);
+    expect(instance.apiRequests.filter((request) => request.path === "/api/check-memory/dismissed")).toHaveLength(1);
+    const checks = instance.apiRequests.filter((request) => request.path === "/api/proofread");
+    expect(checks).toHaveLength(1);
+    expect(checks[0].body).toMatchObject({ memoryOnly: true });
+    await expect(field).toHaveValue(text);
+  } finally {
+    await cdp.detach();
+    await instance.close();
+  }
+});

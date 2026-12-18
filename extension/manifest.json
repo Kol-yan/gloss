@@ -47,6 +47,7 @@
         "content/adapters/contenteditable.js",
         "content/geometry.js",
         "content/panel.js",
+        "content/check-memory-watch.js",
         "content/writing-controller.js",
         "content/browser-ownership.js",
         "content/main.js"

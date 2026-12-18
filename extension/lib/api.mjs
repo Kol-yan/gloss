@@ -107,11 +107,13 @@ export function readSuggestions(text, list) {
       && isIndex(s.start) && isIndex(s.end) && s.end >= s.start && s.end <= text.length
       && isText(s.original) && isText(s.replacement)
       && (s.reason === undefined || isText(s.reason))
+      && (s.decisionKey === undefined || (isText(s.decisionKey) && s.decisionKey.length <= 200))
       && text.slice(s.start, s.end) === s.original,
     ).map((s, index) => ({
       id: isText(s.id) && s.id.length <= 100 ? s.id : `ai-${s.start}-${s.end}-${index}`,
       source: SOURCES.has(s.source) ? s.source : "ai",
       ...(s.origin === "learning" ? { origin: "learning" } : {}),
+      ...(s.decisionKey === undefined ? {} : { decisionKey: s.decisionKey }),
       category: CATEGORIES.has(s.category) ? s.category : "error",
       start: s.start,
       end: s.end,
@@ -164,6 +166,13 @@ function readTodayWords(body) {
     .map(({ id, text }) => ({ id, text }));
   if (words.length !== body.words.length || ownWords.length !== body.ownWords.length) return null;
   return { day: body.day, words, ownWords };
+}
+
+export function readRevisions(data) {
+  const out = {};
+  if (Number.isSafeInteger(data?.decisionsRevision) && data.decisionsRevision >= 0) out.decisionsRevision = data.decisionsRevision;
+  if (typeof data?.settingsRevision === "string" && data.settingsRevision.length <= 64) out.settingsRevision = data.settingsRevision;
+  return out;
 }
 
 // `resolveOrigin` answers { origin } or { error }, so a missing setting or
@@ -263,6 +272,7 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
         aiEnabled: result.data.aiEnabled === true,
         byok: result.data.accessMode === "byok",
         ...(Number.isInteger(epoch) && epoch >= 0 ? { textEpoch: epoch } : {}),
+        ...readRevisions(result.data),
         checks: quota && Number.isFinite(quota.used) && Number.isFinite(quota.limit)
           ? { used: quota.used, limit: quota.limit }
           : null,
@@ -371,12 +381,14 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
           textHash,
           suggestions: readSuggestions(text, result.data.suggestions),
           unknown,
+          ...readRevisions(result.data),
         };
       }
       return {
         ok: true,
         textHash,
         suggestions: readSuggestions(text, result.data.suggestions),
+        ...readRevisions(result.data),
       };
     },
 
@@ -418,6 +430,77 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       return Number.isInteger(epoch) && epoch >= 0 && (status === "pending" || status === "done")
         ? { ok: true, operationId, epoch, status }
         : { ok: false, error: "unavailable" };
+    },
+
+    async checkMemoryState(context) {
+      const result = await call("/api/check-memory/state", { context, learnerBound: true });
+      if (!result.ok) return result;
+      const rev = readRevisions(result.data);
+      const epoch = result.data?.textEpoch;
+      if (rev.decisionsRevision === undefined || rev.settingsRevision === undefined
+        || !(Number.isInteger(epoch) && epoch >= 0)) return { ok: false, error: "unavailable" };
+      return { ok: true, textEpoch: epoch, decisionsRevision: rev.decisionsRevision, settingsRevision: rev.settingsRevision };
+    },
+
+    // One dismissal learned by the extension, posted so every client hides
+    // the same fix. The engine bumps its decisions revision; `knownEpoch`
+    // fences the post to the text epoch the learner was verified under.
+    async checkMemoryDismissed(decisionKey, context) {
+      if (!isText(decisionKey) || decisionKey.length < 1 || decisionKey.length > 200) return { ok: false, error: "invalid" };
+      const epoch = Number.isInteger(context?.knownEpoch) && context.knownEpoch >= 0 ? context.knownEpoch : 0;
+      const result = await call("/api/check-memory/dismissed", {
+        method: "POST",
+        body: { knownEpoch: epoch, decisionKey },
+        context,
+        learnerBound: true,
+      });
+      if (!result.ok) return result;
+      return { ok: true, ...readRevisions(result.data) };
+    },
+
+    // One applied fix, posted so the engine can derive the stored answer for
+    // the corrected sentence in every client. Ranges are relative to the
+    // single `before` sentence. Never sends the field's whole text.
+    async checkMemoryApplied(payload, context) {
+      const before = payload?.before;
+      const edits = payload?.edits;
+      if (!isText(before) || before.length < 1 || before.length > MAX_CHECK_LENGTH
+        || !Array.isArray(edits) || edits.length < 1 || edits.length > 32
+        || edits.some((edit) => !edit || !isIndex(edit.start) || !isIndex(edit.end)
+          || edit.end < edit.start || edit.end > before.length
+          || !isText(edit.replacement) || edit.replacement.length > MAX_CHECK_LENGTH)) {
+        return { ok: false, error: "invalid" };
+      }
+      const epoch = Number.isInteger(context?.knownEpoch) && context.knownEpoch >= 0 ? context.knownEpoch : 0;
+      const result = await call("/api/check-memory/applied", {
+        method: "POST",
+        body: {
+          knownEpoch: epoch,
+          ...(typeof payload.settingsRevision === "string" && payload.settingsRevision.length <= 64
+            ? { settingsRevision: payload.settingsRevision } : {}),
+          before,
+          edits: edits.map(({ start, end, replacement }) => ({ start, end, replacement })),
+        },
+        context,
+        learnerBound: true,
+      });
+      if (!result.ok) return result;
+      return { ok: true, derived: result.data?.derived === true, ...readRevisions(result.data) };
+    },
+
+    async checkMemoryDismissals(since, context) {
+      if (!Number.isSafeInteger(since) || since < 0) return { ok: false, error: "invalid" };
+      const result = await call(`/api/check-memory/dismissed?since=${since}`, { context, learnerBound: true });
+      if (!result.ok) return result;
+      const rev = readRevisions(result.data);
+      const epoch = result.data?.textEpoch;
+      const keys = result.data?.keys;
+      if (rev.decisionsRevision === undefined || !(Number.isInteger(epoch) && epoch >= 0)
+        || !Array.isArray(keys)
+        || keys.some((k) => !isText(k) || k.length < 1 || k.length > 200)) {
+        return { ok: false, error: "unavailable" };
+      }
+      return { ok: true, textEpoch: epoch, ...rev, keys: [...keys] };
     },
 
     async detect(sentences, context) {

@@ -349,6 +349,7 @@
       checkTimer: 0,
       checkSession: new G.SentenceCheckSession(),
       checkAnswerMeta: new Map(),
+      checkSentenceTokens: new Map(),
       memoryLookupKey: null,
       focusText: null,
       intentRanges: [],
@@ -434,6 +435,98 @@
   // cloud request carries it as its intent epoch; an increase drops every
   // cloud answer and suggestion at once. Draft text and local checks stay.
   let textEpoch = 0;
+  // Check-memory watchdog: the router owns the read schedule; this tab only
+  // heartbeats while its active field shows model fixes. Settings revisions
+  // are tracked beside the text epoch: a change drops model answers but
+  // keeps dismissals learned in this session.
+  let checkWatch = null;
+  let watchListenerRegistered = false;
+  let lastSettingsRevision = null;
+
+  function watchIsActive() {
+    return enabled && !document.hidden && active !== null && fieldStillValid(active)
+      && active.doc.suggestions.some((item) => item.source === "ai" && item.origin !== "learning");
+  }
+
+  function updateWatch() {
+    if (!globalThis.glossCheckMemoryWatch?.createWatch) return;
+    if (!checkWatch) {
+      const extApi = globalThis.GlossExtensionApi?.api;
+      checkWatch = globalThis.glossCheckMemoryWatch.createWatch({
+        send: (message) => sender(message),
+        onResult: handleWatchResult,
+        onContextGone: handleWatchContextGone,
+        isActive: watchIsActive,
+        contextValid: () => {
+          const api = globalThis.GlossExtensionApi?.api;
+          return !api ? true : Boolean(api.runtime?.id);
+        },
+      });
+      if (!watchListenerRegistered && extApi?.runtime?.onMessage?.addListener) {
+        watchListenerRegistered = true;
+        extApi.runtime.onMessage.addListener((message, snd) => {
+          if (message?.type === "check-memory.result" && snd?.id === extApi.runtime.id) {
+            checkWatch?.handleResult(message);
+          }
+        });
+      }
+    }
+    checkWatch.setActive(watchIsActive());
+  }
+
+  function handleWatchContextGone() {
+    dropCloudWork();
+    for (const state of fields.values()) {
+      if (!fieldStillValid(state)) continue;
+      const locals = state.doc.suggestions.filter((item) => item.source === "local");
+      state.doc = { ...state.doc, suggestions: locals };
+      for (const [id, ctx] of state.suggestionsContext) {
+        if (ctx) state.suggestionsContext.delete(id);
+      }
+    }
+    closeCard();
+    requestRender();
+  }
+
+  function handleWatchResult(result) {
+    if (!result || typeof result !== "object") return;
+    if ((result.identity && !sameIdentity(identity, result.identity)) || result.textEpoch < textEpoch) return;
+    observeTextEpoch(result);
+    observeSettingsRevision(result);
+    const keys = Array.isArray(result.keys) ? result.keys.filter((k) => typeof k === "string" && k) : [];
+    if (keys.length) {
+      const keySet = new Set(keys);
+      for (const state of fields.values()) {
+        state.checkSession.applyDismissed?.(keys);
+        const kept = state.doc.suggestions.filter((item) => !item.decisionKey || !keySet.has(item.decisionKey));
+        if (kept.length !== state.doc.suggestions.length) {
+          state.doc = { ...state.doc, suggestions: kept };
+          for (const [id, entry] of state.dismissedSuggestions) {
+            if (entry?.suggestion?.decisionKey && keySet.has(entry.suggestion.decisionKey)) state.dismissedSuggestions.delete(id);
+          }
+          if (applyCard && keySet.has(applyCard.suggestion?.decisionKey)) closeCard();
+        }
+      }
+    }
+    updateWatch();
+    requestRender();
+  }
+
+  function observeSettingsRevision(answer) {
+    const rev = answer?.settingsRevision;
+    if (typeof rev !== "string" || !rev) return;
+    if (lastSettingsRevision !== null && rev !== lastSettingsRevision) {
+      for (const state of fields.values()) {
+        state.checkSession.reset({ keepDismissals: true });
+        state.checkAnswerMeta.clear();
+        state.checkSentenceTokens.clear();
+        state.suggestionsContext.clear();
+        const locals = state.doc.suggestions.filter((item) => item.source === "local" && item.origin !== "learning");
+        state.doc = G.createDoc(state.text, locals);
+      }
+    }
+    lastSettingsRevision = rev;
+  }
 
   function dropCloudWork() {
     dropCheckSessions();
@@ -486,6 +579,7 @@
     for (const state of fields.values()) {
       state.checkSession.reset();
       state.checkAnswerMeta.clear();
+      state.checkSentenceTokens.clear();
       state.memoryLookupKey = null;
       state.intentRanges = [];
       if (!preserveEdit) cancelModelCheck(state);
@@ -566,6 +660,10 @@
         return;
       }
       state.checkSession.complete(batch, answer.suggestions, answer.textHash, unknown);
+      const unknownSet = new Set(unknown);
+      batch.sentences.forEach((text, index) => {
+        if (!unknownSet.has(index) && answer.contextToken) state.checkSentenceTokens.set(text, answer.contextToken);
+      });
       for (const suggestion of answer.suggestions) {
         state.checkAnswerMeta.set(suggestion.id, { fieldId: state.fieldId, textHash: answer.textHash, contextToken: answer.contextToken });
       }
@@ -632,6 +730,7 @@
     }
     if (answer?.ok && responseIdentityMatches(answer, expected) && Array.isArray(answer.suggestions)) {
       state.checkSession.complete(batch, answer.suggestions, answer.textHash);
+      if (answer.contextToken) for (const text of batch.sentences) state.checkSentenceTokens.set(text, answer.contextToken);
       for (const suggestion of answer.suggestions) {
         state.checkAnswerMeta.set(suggestion.id, { fieldId: state.fieldId, textHash: answer.textHash, contextToken: answer.contextToken });
       }
@@ -1109,6 +1208,7 @@
       // The status answer carries the text epoch; a newer one drops every
       // cloud answer and suggestion synchronously.
       observeTextEpoch(answer);
+      observeSettingsRevision(answer);
       identityFresh = true;
       state.personalStatus = "ready";
       state.personalKey = identityKey(observed);
@@ -1552,6 +1652,7 @@
   }
 
   function requestRender() {
+    updateWatch();
     if (!enabled || document.hidden || renderFrame) return;
     renderFrame = requestAnimationFrame(render);
   }
@@ -1622,6 +1723,8 @@
     const before = readCurrent(state);
     if (!before || before.text !== state.doc.text) return false;
     if (before.text.slice(grouped.sentenceStart, grouped.sentenceEnd) !== grouped.original) return false;
+    const actionGeneration = identityGeneration;
+    const actionEpoch = textEpoch;
     state.applying = true;
     let result;
     try {
@@ -1644,6 +1747,7 @@
       requestRender();
       return false;
     }
+    const groupContextToken = members.map((member) => state.suggestionsContext.get(member.id)?.contextToken).find(Boolean) ?? null;
     let next = state.doc;
     for (const member of members) {
       next = G.editorReducer(next, { type: "dismiss", id: member.id });
@@ -1669,7 +1773,11 @@
     closeCard();
     refreshLearningMatches(state);
     scheduleLocal(state);
-    scheduleAutoCheck(state, true);
+    if (actionGeneration === identityGeneration && actionEpoch === textEpoch) {
+      const edits = members.map(({ start, end, replacement }) => ({ start, end, replacement })).sort((a, b) => a.start - b.start);
+      deriveAndPostApplied(state, before.text, after.text, edits, { post: "known", contextToken: groupContextToken });
+    }
+    scheduleAutoCheck(state);
     requestRender();
     return true;
   }
@@ -1925,6 +2033,84 @@
     if (mark) openCard(state, suggestion, mark.rects[0]);
   }
 
+  // After a successful write: derive the stored answers through the edit so
+  // the corrected sentence needs no model call. Send only previously checked
+  // and authorized source sentences so the engine can derive the same answer.
+  function deriveAndPostApplied(state, beforeText, afterText, edits, { post = "never", contextToken = null } = {}) {
+    let derived = false;
+    try { derived = state.checkSession.derive?.(beforeText, afterText, edits) === true; } catch { derived = false; }
+    if (derived) applySessionResults(state);
+    if (post !== "never") postAppliedFixes(state, beforeText, edits, { requireKnown: post === "known", contextToken });
+    return derived;
+  }
+
+  function sessionKnowsSentence(state, sentenceText) {
+    try { return state.checkSession.cacheSummary(sentenceText).hits > 0; } catch { return false; }
+  }
+
+  function postAppliedFixes(state, beforeText, edits, { requireKnown = false, contextToken = null } = {}) {
+    if (!identity || !identityFresh) return;
+    const sentences = G.splitSentences ? G.splitSentences(beforeText) : [];
+    const occurrences = new Map();
+    for (const sentence of sentences) {
+      const occurrence = occurrences.get(sentence.text) ?? 0;
+      occurrences.set(sentence.text, occurrence + 1);
+      const rel = [];
+      for (const edit of edits) {
+        if (edit.start < sentence.start || edit.end > sentence.end) continue;
+        rel.push({
+          start: edit.start - sentence.start,
+          end: edit.end - sentence.start,
+          replacement: edit.replacement,
+        });
+      }
+      if (!rel.length) continue;
+      // A local fix posts only when the session knows this exact source
+      // sentence and the epoch authorization still covers this occurrence;
+      // an unknown source sends no text at all.
+      if (!sentenceAuthorized(state, sentence) || (requireKnown && !sessionKnowsSentence(state, sentence.text))) continue;
+      const token = contextToken ?? state.checkSentenceTokens.get(sentence.text) ?? state.doc.suggestions
+        .filter((item) => item.source === "ai" && item.start < sentence.end && sentence.start < item.end)
+        .map((item) => state.suggestionsContext.get(item.id)?.contextToken)
+        .find(Boolean) ?? null;
+      const expected = { learnerId: identity.learnerId, origin: identity.origin };
+      const generationAtSend = identityGeneration;
+      void Promise.resolve(sender({
+        type: "check-memory.applied",
+        before: sentence.text,
+        edits: rel,
+        sourceOccurrence: occurrence,
+        fieldId: state.fieldId,
+        ...(token ? { contextToken: token } : {}),
+        knownEpoch: textEpoch,
+        ...(lastSettingsRevision ? { settingsRevision: lastSettingsRevision } : {}),
+        expectedIdentity: expected,
+      })).then((answer) => {
+        if (!fieldStillValid(state) || identityGeneration !== generationAtSend || !sameIdentity(identity, expected)) return;
+        observeTextEpoch(answer);
+        observeSettingsRevision(answer);
+      }, () => undefined);
+    }
+  }
+
+  function postDismissal(state, suggestion) {
+    const key = suggestion?.decisionKey;
+    if (typeof key !== "string" || !key || !identity || suggestion.source !== "ai") return;
+    state.checkSession.dismiss?.(key);
+    const expected = { learnerId: identity.learnerId, origin: identity.origin };
+    const generationAtSend = identityGeneration;
+    void Promise.resolve(sender({
+      type: "check-memory.dismiss",
+      decisionKey: key,
+      knownEpoch: textEpoch,
+      expectedIdentity: expected,
+    })).then((answer) => {
+      if (!fieldStillValid(state) || identityGeneration !== generationAtSend || !sameIdentity(identity, expected)) return;
+      observeTextEpoch(answer);
+      observeSettingsRevision(answer);
+    }, () => undefined);
+  }
+
   function sendDecision(state, suggestion, decision, context) {
     if (suggestion.source !== "ai" || !context || !fieldStillValid(state) || !identity
       || context.fieldId !== state.fieldId || context.identityKey !== identityKey(identity)
@@ -1999,6 +2185,7 @@
     state.doc = G.editorReducer(state.doc, { type: "dismiss", id });
     state.suggestionsContext.delete(id);
     if (applyCard?.suggestion.id === id) closeCard();
+    postDismissal(state, suggestion);
     sendDecision(state, suggestion, "rejected", context);
     requestRender();
   }
@@ -2035,6 +2222,7 @@
       cloudRanges: state.cloudRanges.map((range) => ({ ...range })),
       mutationObserved: false,
       identityGeneration,
+      textEpoch,
     };
     state.pendingApply = pendingApply;
     state.applying = true;
@@ -2099,7 +2287,14 @@
     refreshLearningMatches(state);
     if (context) sendDecision(state, suggestion, "accepted", context);
     scheduleLocal(state);
-    scheduleAutoCheck(state, true);
+    if (pendingApply.identityGeneration === identityGeneration && pendingApply.textEpoch === textEpoch) {
+      deriveAndPostApplied(state, before.text, after.text,
+        [{ start: suggestion.start, end: suggestion.end, replacement: suggestion.replacement }],
+        { post: "known", contextToken: context?.contextToken ?? null });
+    }
+    // An apply never schedules a model check: sentences the derive could not
+    // cover stay pending for the next natural typing pause.
+    scheduleAutoCheck(state);
     requestRender();
     if (state.activeTab === "learning") void loadLearning(state);
     return true;
@@ -2266,6 +2461,10 @@
       const after = readCurrent(state);
       if (after) rememberEdit(state, after, false);
       if (!result?.ok) return;
+      if (after) {
+        try { state.checkSession.derive?.(texts[step], after.text, [{ start: change.start, end: change.newEnd, replacement: texts[step - 1].slice(change.start, change.oldEnd) }]); } catch { /* local undo only */ }
+        applySessionResults(state);
+      }
     }
   }
 
@@ -2598,8 +2797,8 @@
 
   function onVisibilityChange() {
     if (!enabled) return;
-    if (document.hidden) suspendPage();
-    else resumePage();
+    if (document.hidden) { checkWatch?.setActive(false); suspendPage(); }
+    else { resumePage(); updateWatch(); }
   }
 
   function setEnabled(value, send, handlers) {
@@ -2611,6 +2810,8 @@
     generation += 1;
     statusRequest += 1;
     if (!enabled) {
+      checkWatch?.stop();
+      checkWatch = null;
       if (visibilityListening) document.removeEventListener("visibilitychange", onVisibilityChange);
       visibilityListening = false;
       resetPage();

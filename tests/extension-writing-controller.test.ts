@@ -175,7 +175,9 @@ function harness(options: {
       hideToast() {},
     },
     glossPanel: panel,
+    GlossExtensionApi: { api: { runtime: { id: "gloss-extension", onMessage: { addListener(fn: (...args: any[]) => void) { extMessageListeners.push(fn); } } } } },
   };
+  const extMessageListeners: ((...args: any[]) => void)[] = [];
   const handles = new WeakMap<FakeInput, any>();
   const versions = new WeakMap<FakeInput, { rawText: string; version: number }>();
   const fieldApi: Record<string, any> = {
@@ -282,6 +284,7 @@ function harness(options: {
   }
   context.GlossWriting = { ...shared, SentenceDetector: FakeDetector };
   context.panel = panel;
+  runInNewContext(readFileSync("extension/content/check-memory-watch.js", "utf8"), context);
   const source = readFileSync("extension/content/writing-controller.js", "utf8");
   runInNewContext(source, context);
   const controller = context.glossWritingChecks as {
@@ -381,7 +384,8 @@ function harness(options: {
   function mutate(records: any[]) { observers.at(-1)?.trigger(records); }
 
   return {
-    controller, context, document, field, focus, change, fire, fireDocument, advance, flush, send, messages, panel, lines, ownUseMarks, reminders, todayTips, toasts, observers, resizeObservers, detectors, timers, listeners, windowListeners,
+    controller, context, document, field, focus, change, fire, fireDocument, advance, flush, send, messages, panel, extMessageListeners,
+    deliverExt(message: Message) { for (const fn of [...extMessageListeners]) fn(message, { id: "gloss-extension" }, () => undefined); }, lines, ownUseMarks, reminders, todayTips, toasts, observers, resizeObservers, detectors, timers, listeners, windowListeners,
     time: () => now,
     setIdentity(value: Identity) { currentIdentity = value; },
     setHandler(value: Handler) { handler = value; },
@@ -3533,5 +3537,230 @@ describe("wave 2 memory lookup and pauses", () => {
     expect(modelChecks(h)[0].fieldId).not.toBe(modelChecks(h)[1].fieldId);
     expect(memoryChecks(h)).toHaveLength(0);
     expect(providerCalls).toEqual([[text]]);
+  });
+});
+
+describe("check memory guarantees T13-T18", () => {
+  const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+  type FixSpec = { sentence: string; find: string; replacement: string; key: string; id: string };
+  const aiHandler = (fixes: FixSpec[]) => (message: Message) => {
+    if (message.type !== "check" || message.memoryOnly) return undefined;
+    const text = String(message.text);
+    const suggestions = [];
+    for (const fix of fixes) {
+      const sentenceStart = text.indexOf(fix.sentence);
+      if (sentenceStart < 0) continue;
+      const at = text.indexOf(fix.find, sentenceStart);
+      if (at < 0 || at >= sentenceStart + fix.sentence.length) continue;
+      suggestions.push({
+        id: fix.id, category: "error", source: "ai", start: at, end: at + fix.find.length,
+        original: fix.find, replacement: fix.replacement, reason: "", meaningChange: false, decisionKey: fix.key,
+      });
+    }
+    return { ok: true, identity, textHash: `hash-${text.length}`, contextToken: "ctx-batch", suggestions };
+  };
+  const modelChecks = (h: ReturnType<typeof harness>) =>
+    h.messages.filter((m) => m.type === "check" && !m.memoryOnly);
+  const memoryChecks = (h: ReturnType<typeof harness>) =>
+    h.messages.filter((m) => m.type === "check" && m.memoryOnly);
+  const items = (h: ReturnType<typeof harness>) => (h.panel.model?.compactItems ?? []) as Message[];
+  const byKey = (h: ReturnType<typeof harness>, key: string) => {
+    const found = items(h).find((item) => (item.suggestion?.decisionKey ?? item.decisionKey) === key);
+    return found ? { ...found.suggestion, id: found.id } : undefined;
+  };
+  const threeSentences = "She go to school. He go home. They go now.";
+  const goFixes: FixSpec[] = [
+    { sentence: "She go to school.", find: "go", replacement: "goes", key: "k1", id: "ai-s1" },
+    { sentence: "He go home.", find: "go", replacement: "goes", key: "k2", id: "ai-s2" },
+    { sentence: "They go now.", find: "go", replacement: "goes", key: "k3", id: "ai-s3" },
+  ];
+
+  async function checkedThree() {
+    const h = harness({ geometryRects: true, handler: aiHandler(goFixes) });
+    const input = h.field("");
+    h.change(input, threeSentences);
+    await h.advance(3000);
+    await h.flush();
+    h.panel.openRail();
+    await h.advance(16);
+    return { h, input };
+  }
+
+  it("T13: a dismissed fix stays hidden; typing in sentence 2 checks only sentence 2", async () => {
+    const { h, input } = await checkedThree();
+    const first = byKey(h, "k1");
+    expect(first?.id).toBeTruthy();
+    h.panel.handlers.onDismiss(first!.id);
+    await h.flush();
+    await h.advance(16);
+    expect(h.messages).toContainEqual(expect.objectContaining({ type: "check-memory.dismiss", decisionKey: "k1" }));
+    expect(byKey(h, "k1")).toBeUndefined();
+    const before = modelChecks(h).length;
+    h.change(input, threeSentences.replace("home", "homes"));
+    await h.advance(4000);
+    await h.flush();
+    const sent = modelChecks(h).slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].sentences).toEqual(["He go homes."]);
+    h.panel.openRail();
+    await h.advance(16);
+    expect(byKey(h, "k1")).toBeUndefined();
+  });
+
+  it("T14: applying a model fix sends no model check and keeps the other fixes shifted", async () => {
+    const { h, input } = await checkedThree();
+    const second = byKey(h, "k2");
+    expect(second?.id).toBeTruthy();
+    const before = modelChecks(h).length;
+    h.panel.handlers.onApply(second!.id);
+    await h.flush();
+    await h.advance(4000);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(before);
+    expect(input.value).toContain("He goes home.");
+    const applied = h.messages.find((m) => m.type === "check-memory.applied");
+    expect(applied).toMatchObject({ before: "He go home.", edits: [{ start: 3, end: 5, replacement: "goes" }] });
+    h.panel.openRail();
+    await h.advance(16);
+    expect(byKey(h, "k2")).toBeUndefined();
+    const third = byKey(h, "k3");
+    expect(third).toBeTruthy();
+    expect(input.value.slice(Number(third!.start), Number(third!.end))).toBe("go");
+  });
+
+  it("T15: applying a local fix in a model-checked sentence posts the applied fix and sends no model check", async () => {
+    const text = "She goed to school. He go home.";
+    const h = harness({
+      geometryRects: true,
+      localSuggestions: (checked: string) => {
+        const start = checked.indexOf("goed");
+        return start < 0 ? [] : [{
+          id: "local-goed", category: "error", start, end: start + 4,
+          original: "goed", replacement: "good", reason: "", meaningChange: false,
+        }];
+      },
+      handler: aiHandler([
+        { sentence: "She goed to school.", find: "school", replacement: "the school", key: "k-school", id: "ai-school" },
+        { sentence: "He go home.", find: "go", replacement: "goes", key: "k-home", id: "ai-home" },
+      ]),
+    });
+    const input = h.field("");
+    h.change(input, text);
+    await h.advance(3000);
+    await h.flush();
+    h.panel.openRail();
+    await h.advance(16);
+    const local = items(h).find((item) => item.id === "local-goed");
+    expect(local).toBeTruthy();
+    const before = modelChecks(h).length;
+    h.panel.handlers.onApply("local-goed");
+    await h.flush();
+    await h.advance(4000);
+    await h.flush();
+    expect(input.value).toContain("She good to school.");
+    expect(modelChecks(h)).toHaveLength(before);
+    expect(h.messages).toContainEqual(expect.objectContaining({
+      type: "check-memory.applied", before: "She goed to school.",
+      edits: [{ start: 4, end: 8, replacement: "good" }], sourceOccurrence: 0,
+    }));
+  });
+
+  it("T15b: a local fix whose source sentence the session does not know sends no text and no model check from the apply", async () => {
+    const text = "She goed to school.";
+    const h = harness({
+      geometryRects: true,
+      localSuggestions: (checked: string) => {
+        const start = checked.indexOf("goed");
+        return start < 0 ? [] : [{
+          id: "local-goed", category: "error", start, end: start + 4,
+          original: "goed", replacement: "good", reason: "", meaningChange: false,
+        }];
+      },
+    });
+    const input = h.field("");
+    h.change(input, text);
+    await h.advance(300);
+    await h.flush();
+    h.panel.openRail();
+    await h.advance(16);
+    expect(items(h).some((item) => item.id === "local-goed" || item.suggestion?.id === "local-goed")).toBe(true);
+    const modelBefore = modelChecks(h).length;
+    h.panel.handlers.onApply("local-goed");
+    await h.flush();
+    expect(input.value).toBe("She good to school.");
+    expect(h.messages.some((m) => m.type === "check-memory.applied")).toBe(false);
+    await h.advance(300);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(modelBefore);
+  });
+
+  it("T16: undoing an applied model fix brings it back with no model call", async () => {
+    const { h, input } = await checkedThree();
+    const first = byKey(h, "k1");
+    h.panel.handlers.onApply(first!.id);
+    await h.flush();
+    expect(input.value).toContain("She goes to school.");
+    await h.advance(16);
+    const before = modelChecks(h).length;
+    h.panel.handlers.onUndo();
+    await h.advance(400);
+    await h.flush();
+    expect(input.value).toContain("She go to school.");
+    expect(modelChecks(h)).toHaveLength(before);
+    h.panel.openRail();
+    await h.advance(16);
+    expect(byKey(h, "k1")).toBeTruthy();
+  });
+
+  it("T17: dismissing in the extension posts the key the engine then withholds everywhere", async () => {
+    const { h } = await checkedThree();
+    const first = byKey(h, "k1");
+    h.panel.handlers.onDismiss(first!.id);
+    await h.flush();
+    expect(h.messages).toContainEqual(expect.objectContaining({
+      type: "check-memory.dismiss", decisionKey: "k1", expectedIdentity: identity,
+    }));
+    // The other client (empty session memory): the engine answer for the
+    // same sentence simply has no k1 fix, and the panel shows none.
+    const other = harness({ geometryRects: true, handler: aiHandler(goFixes.slice(1)) });
+    const otherInput = other.field("");
+    other.change(otherInput, threeSentences);
+    await other.advance(3000);
+    await other.flush();
+    other.panel.openRail();
+    await other.advance(16);
+    expect(modelChecks(other)).toHaveLength(1);
+    expect(byKey(other, "k1")).toBeUndefined();
+    expect(byKey(other, "k2")).toBeTruthy();
+  });
+
+  it("T18: after a restart the field costs one memory-only read and the dismissed fix stays hidden", async () => {
+    const h = harness({
+      geometryRects: true,
+      handler: (message: Message) => {
+        if (message.type !== "check") return undefined;
+        const text = (message.sentences as string[]).join(" ");
+        const suggestions = [{
+          id: "ai-s1", category: "error", source: "ai",
+          start: text.indexOf("go"), end: text.indexOf("go") + 2,
+          original: "go", replacement: "goes", reason: "", meaningChange: false, decisionKey: "k1",
+        }];
+        return message.memoryOnly
+          ? { ok: true, identity, textHash: "memory-hash", contextToken: "ctx-memory", suggestions, unknown: [] }
+          : { ok: true, identity, textHash: "model-hash", contextToken: "ctx-model", suggestions };
+      },
+    });
+    const input = h.field(threeSentences);
+    await h.flush();
+    h.deliverExt({ type: "check-memory.result", readAt: 1, nextReadAt: 8001, textEpoch: 0, decisionsRevision: 5, settingsRevision: "s1", keys: ["k1"] });
+    await h.flush();
+    h.change(input, `${threeSentences} `);
+    await h.advance(4000);
+    await h.flush();
+    expect(memoryChecks(h)).toHaveLength(1);
+    expect(modelChecks(h)).toHaveLength(0);
+    h.panel.openRail();
+    await h.advance(16);
+    expect(byKey(h, "k1")).toBeUndefined();
   });
 });
