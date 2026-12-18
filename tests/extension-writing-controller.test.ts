@@ -541,32 +541,32 @@ describe("active writing controller", () => {
     expect(suggested.messages.some((message) => message.type === "own-use")).toBe(false);
   });
 
-  it("checks other sentences after the short pause and holds the caret sentence until idle", async () => {
+  it("checks other sentences after the 1500 ms pause and holds the unfinished caret sentence until 4000 ms", async () => {
     const h = harness();
     const input = h.field("");
     await h.flush();
-    h.change(input, "First sentence. Second sentence. Third sentence.", "insertFromPaste");
-    await h.advance(799);
+    h.change(input, "First sentence here. Second sentence here. Third sentence here");
+    await h.advance(1499);
     expect(h.messages.filter((message) => message.type === "check")).toHaveLength(0);
     await h.advance(1);
-    const batches = () => h.messages.filter((message) => message.type === "check").map((message) => message.sentences);
-    expect(batches()).toEqual([["First sentence.", "Second sentence."]]);
-    await h.advance(1699);
+    const batches = () => h.messages.filter((message) => message.type === "check" && !message.memoryOnly).map((message) => message.sentences);
+    expect(batches()).toEqual([["First sentence here.", "Second sentence here."]]);
+    await h.advance(2499);
     expect(batches()).toHaveLength(1);
     await h.advance(1);
-    expect(batches()).toEqual([["First sentence.", "Second sentence."], ["Third sentence."]]);
+    expect(batches()).toEqual([["First sentence here.", "Second sentence here."], ["Third sentence here"]]);
 
-    h.change(input, "First sentence. Second sentence changed. Third sentence.");
-    await h.advance(800);
-    expect(batches()).toEqual([["First sentence.", "Second sentence."], ["Third sentence."], ["Second sentence changed."]]);
+    h.change(input, "First sentence here. Second sentence changed now. Third sentence here");
+    await h.advance(1500);
+    expect(batches()).toEqual([["First sentence here.", "Second sentence here."], ["Third sentence here"], ["Second sentence changed now."]]);
     expect(h.messages.some((message) => message.type === "analyze")).toBe(false);
   });
 
   it("holds an unseen large field after a conflict, including panel refresh and a new controller", async () => {
     const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
-    const sentences = Array.from({ length: 501 }, (_, index) => `W${index.toString().padStart(3, "0")} saw.`);
+    const sentences = Array.from({ length: 501 }, (_, index) => `W${index.toString().padStart(3, "0")} saw it.`);
     const hidden = sentences.join(" ");
-    expect(hidden.length).toBeLessThan(6000);
+    expect(hidden.length).toBeLessThan(6600);
     let epoch = 0;
     const handler = (message: Message) => {
       if (message.type === "status") return { ok: true, identity, textEpoch: epoch };
@@ -592,33 +592,37 @@ describe("active writing controller", () => {
     const restarted = harness({ handler });
     const input = restarted.field(hidden);
     await restarted.advance(30_000);
+    // At the adopted epoch an unseen field sends neither paid nor memory-only checks.
     expect(cloud(restarted)).toEqual([]);
     input.selectionStart = hidden.length;
     input.selectionEnd = hidden.length;
     restarted.fire("keydown", input, { key: "Enter", altKey: true, isTrusted: true });
     await restarted.advance(2500);
-    expect(cloud(restarted).filter(({ type }) => type === "check")).toMatchObject([
+    expect(cloud(restarted).filter(({ type }) => type === "check" && !type.memoryOnly)).toMatchObject([
       { text: sentences[500], sentences: [sentences[500]], intent: { kind: "explicit", epoch: 1 } },
     ]);
   });
 
   it("gets a separate decision context for the same sentence in another field", async () => {
-    const pending = new Deferred<unknown>();
-    const h = harness({ handler: (message) => message.type === "check" ? pending.promise : undefined });
+    const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || !message.memoryOnly) return undefined;
+      return {
+        ok: true, identity, textHash: "fixture-hash", contextToken: "fixture-context",
+        suggestions: [{ id: "model-tense", category: "error", start: 4, end: 6, original: "go", replacement: "went" }],
+        unknown: [],
+      };
+    } });
     h.field("She go to work yesterday.");
     await h.advance(2500);
     h.field("She go to work yesterday.");
     await h.advance(2500);
-    pending.resolve({
-      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-      textHash: "fixture-hash", contextToken: "fixture-context",
-      suggestions: [{ id: "model-tense", category: "error", start: 4, end: 6, original: "go", replacement: "went" }],
-    });
     await h.flush();
     await h.advance(16);
-    const requests = h.messages.filter((message) => message.type === "check");
+    const requests = h.messages.filter((message) => message.type === "check" && message.memoryOnly);
     expect(requests).toHaveLength(2);
     expect(requests[0].fieldId).not.toBe(requests[1].fieldId);
+    expect(h.messages.filter((message) => message.type === "check" && !message.memoryOnly)).toHaveLength(0);
     expect(h.panel.model?.compactItems?.map((row: Message) => row.suggestion.replacement)).toContain("went");
   });
 
@@ -650,7 +654,7 @@ describe("active writing controller", () => {
     });
     const input = h.field("");
     await h.flush();
-    h.change(input, text, "insertFromPaste");
+    h.change(input, text);
     await h.advance(2520);
     h.panel.openRail();
     await h.advance(16);
@@ -676,7 +680,9 @@ describe("active writing controller", () => {
         if (command === "complete_auto_check") macPublishes.push(args);
         if (command === "proofread_auto_check") {
           macRequests.push(args);
-          return { status: "ready", textHash: "fixture-hash", suggestions: model };
+          return args.memoryOnly
+            ? { status: "ready", textHash: "fixture-hash", suggestions: model, unknown: [] }
+            : { status: "ready", textHash: "fixture-hash", suggestions: model };
         }
       }) as AutomaticCheckDeps["invoke"],
       createWorker: () => worker,
@@ -708,7 +714,7 @@ describe("active writing controller", () => {
     expect(shown(extension).filter((row) => row[1])).toEqual([
       ["checks", true, "I want to explain you the situation.", "I want to explain the situation to you."],
     ]);
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(h.messages.filter((message) => message.type === "check" && !message.memoryOnly)).toHaveLength(1);
   });
 
   it("bounds local checks to 6,000 characters and reports local failure without cloud fallback", async () => {
@@ -815,12 +821,12 @@ describe("active writing controller", () => {
     expect(h.panel.model?.suggestions.some((item: Message) => item.id === "insert-comma")).toBe(true);
 
     const deletion = harness();
-    const second = deletion.field("Sentence with deletion.");
+    const second = deletion.field("Sentence with a deletion here.");
     await deletion.flush();
-    deletion.change(second, "Sentence with .", "deleteContentBackward");
+    deletion.change(second, "Sentence with a deletion.", "deleteContentBackward");
     await deletion.advance(2500);
-    const checked = deletion.messages.find((message) => message.type === "check");
-    expect(checked?.sentences).toEqual(["Sentence with ."]);
+    const checked = deletion.messages.find((message) => message.type === "check" && !message.memoryOnly);
+    expect(checked?.sentences).toEqual(["Sentence with a deletion."]);
   });
 
   it("keeps an applied-and-undone phrase excluded from Learning evidence", async () => {
@@ -921,14 +927,23 @@ describe("active writing controller", () => {
 
   it("sends one batch while checking and none after the panel closes", async () => {
     const firstBatch = new Deferred<Message>();
-    const h = harness({ handler: (message) => message.type === "check" ? firstBatch.promise : undefined });
-    const input = h.field("A sentence.");
+    const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check") return undefined;
+      if (message.memoryOnly) return {
+        ok: true, identity, textHash: "memory-hash", contextToken: "memory-token",
+        suggestions: [], unknown: message.sentences.map((_: unknown, index: number) => index),
+      };
+      return firstBatch.promise;
+    } });
+    const input = h.field("A sentence here.");
     await h.flush();
-    h.change(input, "A sentence changed.");
+    h.change(input, "A sentence changed here.");
     await h.advance(2500);
+    const paidChecks = () => h.messages.filter((message) => message.type === "check" && !message.memoryOnly);
     // The automatic path is one shared batch; nothing extra is sent with the panel closed.
     expect(h.panel.open).toBe(false);
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(paidChecks()).toHaveLength(1);
     h.panel.openRail();
     await h.flush();
     h.panel.close();
@@ -938,7 +953,7 @@ describe("active writing controller", () => {
     });
     await h.flush();
     await h.advance(2000);
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(paidChecks()).toHaveLength(1);
   });
 
   it("checks identity again before applying cached AI help and never accepts a rejected apply", async () => {
@@ -1618,20 +1633,37 @@ describe("active writing controller", () => {
   });
 
   it("keeps a finished batch through a focus loss and a hidden visit", async () => {
-    const h = harness({ handler: (message) => message.type === "check" ? {
-      ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
-      textHash: "text-hash", contextToken: "context-token",
-      suggestions: [{ id: `ai-${String(message.text).slice(0, 3)}`, category: "error", start: 0, end: 1,
-        original: String(message.text).slice(0, 1), replacement: "W", meaningChange: false }],
-    } : undefined });
+    const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check") return undefined;
+      if (message.memoryOnly) return {
+        ok: true, identity, textHash: "memory-hash", contextToken: "memory-token",
+        suggestions: [], unknown: message.sentences.map((_: unknown, index: number) => index),
+      };
+      const offsets: number[] = [];
+      let at = 0;
+      for (const sentence of message.sentences as string[]) { offsets.push(at); at += sentence.length + 1; }
+      return {
+        ok: true, identity,
+        textHash: "text-hash", contextToken: "context-token",
+        suggestions: (message.sentences as string[]).map((sentence, index) => ({
+          id: `ai-${sentence.slice(0, 3)}-${index}`, category: "error",
+          start: offsets[index], end: offsets[index] + 1,
+          original: sentence.slice(0, 1), replacement: "W", meaningChange: false,
+        })),
+      };
+    } });
     const input = h.field("The first sentence stays the same.");
     await h.flush();
     h.change(input, "The first sentence stays the same. A second sentence arrives.");
     await h.advance(2500);
     await h.flush();
 
-    const batches = h.messages.filter((message) => message.type === "check");
+    const batches = h.messages.filter((message) => message.type === "check" && !message.memoryOnly);
     expect(batches.map((batch) => batch.text)).toEqual([
+      "The first sentence stays the same. A second sentence arrives.",
+    ]);
+    expect(batches[0].sentences).toEqual([
       "The first sentence stays the same.", "A second sentence arrives.",
     ]);
 
@@ -1651,7 +1683,7 @@ describe("active writing controller", () => {
     await h.flush();
 
     // The exact sentences are cached for the page identity: nothing is re-sent.
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(batches.length);
+    expect(h.messages.filter((message) => message.type === "check" && !message.memoryOnly)).toHaveLength(batches.length);
 
     h.panel.openRail();
     await h.flush();
@@ -1661,18 +1693,27 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
     expect(h.panel.model?.suggestions?.some((item: Message) => item.source === "ai")).toBe(true);
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(batches.length);
+    expect(h.messages.filter((message) => message.type === "check" && !message.memoryOnly)).toHaveLength(batches.length);
   });
 
   it("keeps a pending batch through a hidden visit instead of asking twice", async () => {
     const reply = new Deferred<Message>();
-    const h = harness({ handler: (message) => message.type === "check" ? reply.promise : undefined });
-    const input = h.field("A sentence.");
+    const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check") return undefined;
+      if (message.memoryOnly) return {
+        ok: true, identity, textHash: "memory-hash", contextToken: "memory-token",
+        suggestions: [], unknown: message.sentences.map((_: unknown, index: number) => index),
+      };
+      return reply.promise;
+    } });
+    const input = h.field("A sentence here.");
     await h.flush();
-    h.change(input, "A sentence before hiding.");
+    h.change(input, "A sentence before hiding now.");
     await h.advance(2500);
     await h.flush();
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    const paidChecks = () => h.messages.filter((message) => message.type === "check" && !message.memoryOnly);
+    expect(paidChecks()).toHaveLength(1);
 
     h.document.hidden = true;
     h.fireDocument("visibilitychange");
@@ -1683,7 +1724,7 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
     // The in-flight batch was not forgotten: nothing is re-sent while it runs.
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(paidChecks()).toHaveLength(1);
 
     reply.resolve({
       ok: true,
@@ -1698,7 +1739,7 @@ describe("active writing controller", () => {
     await h.flush();
     await h.advance(16);
     expect(h.panel.model?.counts?.ai).toBe(1);
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(h.messages.filter((message) => message.type === "check" && !message.memoryOnly)).toHaveLength(1);
   });
 
   it("hides learner A's saved AI suggestions and My words meaning after a hidden-tab resume until identity is confirmed", async () => {
@@ -2185,7 +2226,7 @@ describe("active writing controller", () => {
       const input = h.field("");
       await h.flush();
       h.change(input, prefix + original);
-      await h.advance(2500);
+      await h.advance(4000);
       h.panel.openRail();
       h.panel.tab("ai");
       await h.flush();
@@ -2914,17 +2955,17 @@ describe("stale sentence replies", () => {
     });
     const input = h.field("");
     await h.flush();
-    h.change(input, "Very interest");
-    await h.advance(2500);
+    h.change(input, "Very interest here");
+    await h.advance(4000);
     await h.flush();
     await h.advance(16);
-    const checked = h.messages.filter((message) => message.type === "check");
+    const checked = h.messages.filter((message) => message.type === "check" && !message.memoryOnly);
     expect(checked).toHaveLength(1);
-    expect(checked[0].text).toBe("Very interest");
-    expect(checked[0].sentences).toEqual(["Very interest"]);
+    expect(checked[0].text).toBe("Very interest here");
+    expect(checked[0].sentences).toEqual(["Very interest here"]);
     // Trusted typing continues while the reply is in flight: the old batch
-    // sentence "Very interest" no longer matches the current first sentence.
-    h.change(input, "Very interesting. Thnks!");
+    // sentence "Very interest here" no longer matches the current first sentence.
+    h.change(input, "Very interesting here. Thnks a lot!");
     pending.resolve({
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
       textHash: "hash", contextToken: "token",
@@ -2935,7 +2976,7 @@ describe("stale sentence replies", () => {
     });
     await h.flush();
     await h.advance(16);
-    expect(input.value).toBe("Very interesting. Thnks!");
+    expect(input.value).toBe("Very interesting here. Thnks a lot!");
     h.panel.openRail();
     h.panel.tab("ai");
     await h.flush();
@@ -2944,9 +2985,9 @@ describe("stale sentence replies", () => {
   });
 
   it.each([
-    { name: "suffix punctuation", before: "Very interest", after: "Very interest!" },
-    { name: "last-word extension", before: "I like appl", after: "I like apple" },
-    { name: "repeated suffix", before: "Ha ha", after: "Ha ha ha" },
+    { name: "suffix punctuation", before: "Very interest here", after: "Very interest here!" },
+    { name: "last-word extension", before: "I like appl now", after: "I like apple now" },
+    { name: "repeated suffix", before: "Ha ha ha", after: "Ha ha ha ha" },
   ])("drops a stale reply for $name", async ({ before, after }) => {
     const pending = new Deferred<Message>();
     let checkedText: unknown;
@@ -2961,11 +3002,11 @@ describe("stale sentence replies", () => {
     const input = h.field("");
     await h.flush();
     h.change(input, before);
-    await h.advance(2500);
+    await h.advance(4000);
     await h.flush();
     await h.advance(16);
     // Every case must really execute: the batch sentence is checked once.
-    expect(h.messages.filter((message) => message.type === "check")).toHaveLength(1);
+    expect(h.messages.filter((message) => message.type === "check" && !message.memoryOnly)).toHaveLength(1);
     expect(checkedText).toBe(before);
     const batchText = String(checkedText);
     h.change(input, after);
@@ -3089,8 +3130,8 @@ describe("stale sentence replies", () => {
         if (message.type !== "check") return undefined;
         const batch = String(message.text);
         seen.push(batch);
-        if (batch === "Very interest") return stalePending.promise;
-        if (!batch.includes("Thnks!")) {
+        if (batch === "Very interest here") return stalePending.promise;
+        if (!batch.includes("Thnks a lot!")) {
           return {
             ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
             textHash: "clean-hash", contextToken: "clean-token", suggestions: [],
@@ -3110,14 +3151,14 @@ describe("stale sentence replies", () => {
     });
     const input = h.field("");
     await h.flush();
-    h.change(input, "Very interest");
-    await h.advance(2500);
+    h.change(input, "Very interest here");
+    await h.advance(4000);
     await h.flush();
     await h.advance(16);
-    expect(seen.some((text) => String(text).includes("Very interest"))).toBe(true);
+    expect(seen.some((text) => String(text).includes("Very interest here"))).toBe(true);
     // The suffix is typed while the first reply is still in flight: resolving
     // it now makes it stale, and the next batch answers the fresh text.
-    h.change(input, "Very interesting. Thnks!");
+    h.change(input, "Very interesting here. Thnks a lot!");
     stalePending.resolve({
       ok: true, identity: { learnerId: "learner-a", origin: "https://gloss.test" },
       textHash: "hash", contextToken: "token",
@@ -3132,7 +3173,7 @@ describe("stale sentence replies", () => {
     h.panel.tab("ai");
     await h.flush();
     await h.advance(16);
-    expect(seen.some((text) => String(text).includes("Thnks!"))).toBe(true);
+    expect(seen.some((text) => String(text).includes("Thnks a lot!"))).toBe(true);
     // No card may open over the first sentence once the stale hunk is gone.
     // On the buggy build the hover opens the grouped correction card whose
     // replacement is the duplicated "Very interesting.ing.".
@@ -3153,6 +3194,344 @@ describe("stale sentence replies", () => {
     (h.panel.handlers?.onApply as (id: string) => void)(String(thanks.id));
     await h.flush();
     expect(input.value).toBe(preview);
-    expect(input.value).toBe("Very interesting. Thanks!");
+    expect(input.value).toBe("Very interesting here. Thanks a lot!");
+  });
+});
+
+describe("wave 2 memory lookup and pauses", () => {
+  const identity = { learnerId: "learner-a", origin: "https://gloss.test" };
+  const modelChecks = (h: ReturnType<typeof harness>) => h.messages.filter((message) => message.type === "check" && !message.memoryOnly);
+  const memoryChecks = (h: ReturnType<typeof harness>) => h.messages.filter((message) => message.type === "check" && message.memoryOnly);
+  const unknownAll = (message: Message) => ({
+    ok: true, identity, textHash: "memory-hash", contextToken: `memory-${message.fieldId}`,
+    suggestions: [], unknown: message.sentences.map((_: unknown, index: number) => index),
+  });
+
+  it("never sends a model check or a second memory lookup when focus moves away and back without an edit", async () => {
+    let memoryRequests = 0;
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || !message.memoryOnly) return undefined;
+      memoryRequests += 1;
+      return unknownAll(message);
+    } });
+    const first = h.field("First sentence here.");
+    await h.flush();
+    expect(memoryRequests).toBe(1);
+    const second = h.field("Second sentence here.");
+    await h.flush();
+    expect(memoryRequests).toBe(2);
+    h.focus(first);
+    await h.flush();
+    h.focus(second);
+    await h.flush();
+    h.focus(first);
+    await h.flush();
+    await h.advance(10_000);
+    expect(modelChecks(h)).toHaveLength(0);
+    expect(memoryChecks(h).filter((message) => message.fieldId !== memoryChecks(h)[0]?.fieldId)).toHaveLength(1);
+    expect(memoryRequests).toBe(2);
+  });
+
+  it("never sends a short sentence to the model", async () => {
+    const h = harness();
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "Too short.");
+    await h.advance(5000);
+    expect(modelChecks(h)).toHaveLength(0);
+  });
+
+  it("asks memory once for a long prefilled field and sends ready edits in back-to-back batches", async () => {
+    const h = harness({ handler: (message) => message.type === "check" && message.memoryOnly ? unknownAll(message) : undefined });
+    const sentences = Array.from({ length: 12 }, (_, index) => `Sentence number ${index} is here.`);
+    const input = h.field(sentences.join(" "));
+    await h.flush();
+    await h.advance(10_000);
+    expect(modelChecks(h)).toHaveLength(0);
+    const memory = memoryChecks(h);
+    expect(memory).toHaveLength(1);
+    expect(memory[0].sentences).toEqual(sentences);
+    expect(memory[0].text).toBeUndefined();
+    expect(memory[0].fresh).toBeUndefined();
+    const edited = `${sentences.slice(0, 11).join(" ")} Sentence number 11 is here!`;
+    h.change(input, edited);
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h).map((message) => message.sentences.length)).toEqual([8, 4]);
+    expect(modelChecks(h)[0].sentences).toEqual(sentences.slice(0, 8));
+    expect(modelChecks(h)[1].sentences).toEqual([
+      ...sentences.slice(8, 11), "Sentence number 11 is here!",
+    ]);
+  });
+
+  it("retries only unanswered sentences without fresh", async () => {
+    let modelCall = 0;
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || message.memoryOnly) return undefined;
+      modelCall += 1;
+      if (modelCall === 1) return { ok: true, identity, textHash: "hash", contextToken: "token", suggestions: [] };
+      if (modelCall === 2) return { ok: false, error: "unavailable" };
+      return { ok: true, identity, textHash: "hash", contextToken: "token", suggestions: [] };
+    } });
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "First sentence here.");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(1);
+    h.change(input, "First sentence here. Second sentence here. Third sentence here.");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(2);
+    expect(modelChecks(h)[1].sentences).toEqual(["Second sentence here.", "Third sentence here."]);
+    await h.advance(16);
+    h.panel.openRail();
+    await h.flush();
+    await h.advance(16);
+    h.panel.handlers.onStatusAction();
+    await h.flush();
+    await h.advance(16);
+    expect(modelChecks(h)).toHaveLength(3);
+    expect(modelChecks(h)[2].sentences).toEqual(["Second sentence here.", "Third sentence here."]);
+    expect(modelChecks(h)[2].fresh).toBeUndefined();
+  });
+
+  it("shows known memory answers on activation without a model call and keeps unknown sentences unanswered", async () => {
+    const text = "First sentence here. Second sentence here. Third sentence here.";
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || !message.memoryOnly) return undefined;
+      return {
+        ok: true, identity, textHash: "memory-hash", contextToken: "memory-token",
+        suggestions: [{
+          id: "memory-fix", category: "error", start: 0, end: 5,
+          original: "First", replacement: "1st", reason: "Memory fix.", meaningChange: false,
+        }],
+        unknown: [1],
+      };
+    } });
+    const input = h.field(text);
+    await h.flush();
+    await h.advance(16);
+    expect(memoryChecks(h)).toHaveLength(1);
+    expect(memoryChecks(h)[0].sentences).toEqual([
+      "First sentence here.", "Second sentence here.", "Third sentence here.",
+    ]);
+    expect(memoryChecks(h)[0].text).toBeUndefined();
+    expect(modelChecks(h)).toHaveLength(0);
+    expect(h.panel.model?.compactItems?.map((row: Message) => row.suggestion?.replacement)).toContain("1st");
+    await h.advance(10_000);
+    expect(memoryChecks(h)).toHaveLength(1);
+    expect(modelChecks(h)).toHaveLength(0);
+    // The unknown sentence is still new: an edit that changes the last
+    // sentence sends it to the model, while the memory-known first sentence
+    // is not sent again.
+    h.change(input, "First sentence here. Second sentence here. Third sentence changed!");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(1);
+    expect(modelChecks(h)[0].sentences).toEqual(["Second sentence here.", "Third sentence changed!"]);
+  });
+
+  it("T24: a fresh controller reads three known sentences, shows a fix and makes no model call", async () => {
+    const text = "First sentence here. Second sentence here. Third sentence here.";
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || !message.memoryOnly) return undefined;
+      return {
+        ok: true, identity, textHash: "memory-hash", contextToken: "memory-token",
+        suggestions: [{
+          id: "memory-fix", category: "error", start: 0, end: 5,
+          original: "First", replacement: "1st", reason: "Memory fix.", meaningChange: false,
+        }],
+        unknown: [],
+      };
+    } });
+    h.field(text);
+    await h.flush();
+    await h.advance(16);
+    expect(memoryChecks(h)).toHaveLength(1);
+    expect(memoryChecks(h)[0].sentences).toEqual([
+      "First sentence here.", "Second sentence here.", "Third sentence here.",
+    ]);
+    expect(modelChecks(h)).toHaveLength(0);
+    expect(h.panel.model?.compactItems?.map((row: Message) => row.suggestion?.replacement)).toContain("1st");
+    await h.advance(10_000);
+    await h.flush();
+    expect(memoryChecks(h)).toHaveLength(1);
+    expect(modelChecks(h)).toHaveLength(0);
+  });
+
+  it("opens and closes the panel repeatedly without extra lookups, model calls or busy state", async () => {
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || !message.memoryOnly) return undefined;
+      return { ok: true, identity, textHash: "memory-hash", contextToken: "memory-token", suggestions: [], unknown: [0, 1] };
+    } });
+    h.field("First sentence here. Second sentence here.");
+    await h.flush();
+    expect(memoryChecks(h)).toHaveLength(1);
+    const statusBefore = h.messages.filter((message) => message.type === "status").length;
+    for (let index = 0; index < 3; index += 1) {
+      h.panel.openRail();
+      await h.flush();
+      await h.advance(16);
+      expect(h.panel.model?.scanning).toBe(false);
+      h.panel.close();
+      await h.flush();
+    }
+    expect(h.messages.filter((message) => message.type === "status").length - statusBefore).toBe(3);
+    expect(memoryChecks(h)).toHaveLength(1);
+    expect(modelChecks(h)).toHaveLength(0);
+  });
+
+  it("T1: editing one known-memory sentence sends exactly that sentence at 1500 ms and nothing more by 5000 ms", async () => {
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || !message.memoryOnly) return undefined;
+      // The engine knows the second sentence; the first stays unknown.
+      return {
+        ok: true, identity, textHash: "memory-hash", contextToken: "memory-token",
+        suggestions: [], unknown: [0],
+      };
+    } });
+    const input = h.field("She go to school. My brother have two cats.");
+    await h.flush();
+    expect(memoryChecks(h)).toHaveLength(1);
+    h.change(input, "She go to schools. My brother have two cats.");
+    await h.advance(1499);
+    expect(modelChecks(h)).toHaveLength(0);
+    await h.advance(1);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(1);
+    expect(modelChecks(h)[0].sentences).toEqual(["She go to schools."]);
+    await h.advance(3500);
+    expect(modelChecks(h)).toHaveLength(1);
+  });
+
+  it("T3: moving the caret only sends no model check and no extra proofread HTTP", async () => {
+    const h = harness({ handler: (message) => message.type === "check" && message.memoryOnly ? unknownAll(message) : undefined });
+    const input = h.field("First sentence here. Second sentence here.");
+    await h.flush();
+    expect(memoryChecks(h)).toHaveLength(1);
+    input.selectionStart = 3;
+    input.selectionEnd = 3;
+    h.fire("keydown", input, { key: "ArrowRight", isTrusted: true });
+    input.selectionStart = 20;
+    input.selectionEnd = 20;
+    h.fire("keydown", input, { key: "ArrowLeft", isTrusted: true });
+    h.fire("click", input, { isTrusted: true });
+    await h.advance(10_000);
+    expect(modelChecks(h)).toHaveLength(0);
+    expect(memoryChecks(h)).toHaveLength(1);
+  });
+
+  it("T4: hiding and showing the tab without an edit sends no model check and no extra proofread HTTP", async () => {
+    const h = harness({ handler: (message) => message.type === "check" && message.memoryOnly ? unknownAll(message) : undefined });
+    h.field("First sentence here. Second sentence here.");
+    await h.flush();
+    expect(memoryChecks(h)).toHaveLength(1);
+    h.document.hidden = true;
+    h.fireDocument("visibilitychange");
+    await h.advance(2000);
+    h.document.hidden = false;
+    h.fireDocument("visibilitychange");
+    await h.advance(10_000);
+    expect(modelChecks(h)).toHaveLength(0);
+    expect(memoryChecks(h)).toHaveLength(1);
+  });
+
+  it("T5: typing three sentences with 200 ms between keys sends exactly one model call with all three", async () => {
+    const h = harness();
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "I has a cat.");
+    await h.advance(200);
+    h.change(input, "I has a cat. She go to school.");
+    await h.advance(200);
+    h.change(input, "I has a cat. She go to school. We was happy.");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(1);
+    expect(modelChecks(h)[0].sentences).toEqual([
+      "I has a cat.", "She go to school.", "We was happy.",
+    ]);
+  });
+
+  it("T6: a finished sentence goes at 1500 ms and the unfinished caret sentence at 4000 ms", async () => {
+    const h = harness();
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "She go to school. My brother have two");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(1);
+    expect(modelChecks(h)[0].sentences).toEqual(["She go to school."]);
+    await h.advance(2499);
+    expect(modelChecks(h)).toHaveLength(1);
+    await h.advance(1);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(2);
+    expect(modelChecks(h)[1].sentences).toEqual(["My brother have two"]);
+  });
+
+  it("T6b: finishing the second sentence at 3000 ms sends it once after the next pause, never at 4000 ms", async () => {
+    const h = harness();
+    const input = h.field("");
+    await h.flush();
+    h.change(input, "She go to school. My brother have two");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(1);
+    await h.advance(1500);
+    h.change(input, "She go to school. My brother have two cats.");
+    await h.advance(1000);
+    expect(modelChecks(h)).toHaveLength(1);
+    await h.advance(500);
+    await h.flush();
+    expect(modelChecks(h)).toHaveLength(2);
+    expect(modelChecks(h)[1].sentences).toEqual(["My brother have two cats."]);
+  });
+
+  it("T8: pasting 41 sentences sends six paid batches of 8, 8, 8, 8, 8 and 1 sentences", async () => {
+    const h = harness();
+    const input = h.field("");
+    await h.flush();
+    const sentences = Array.from({ length: 40 }, (_, index) =>
+      `Sentence ${String(index).padStart(2, "0")} contains several ordinary English words.`);
+    const pasted = [...sentences, "Sentence 40 has ordinary text."].join(" ");
+    expect(pasted).toHaveLength(2150);
+    h.change(input, pasted, "insertFromPaste");
+    await h.advance(1500);
+    await h.flush();
+    expect(modelChecks(h).map((message) => message.sentences.length)).toEqual([8, 8, 8, 8, 8, 1]);
+    expect(modelChecks(h).flatMap((message) => message.sentences).join(" ")).toBe(pasted);
+  });
+
+  it("T12: the same text in a second field is answered from memory with no paid call", async () => {
+    const engineMemory = new Set<string>();
+    const providerCalls: string[][] = [];
+    const h = harness({ handler: (message) => {
+      if (message.type !== "check" || message.memoryOnly) return undefined;
+      const misses = message.sentences.filter((sentence: string) => !engineMemory.has(sentence));
+      if (misses.length) {
+        providerCalls.push(misses);
+        for (const sentence of misses) engineMemory.add(sentence);
+      }
+      return {
+        ok: true, identity, textHash: "memory-hash", contextToken: `context-${message.fieldId}`,
+        suggestions: [],
+      };
+    } });
+    const text = "She go to school yesterday.";
+    const first = h.field("");
+    await h.flush();
+    h.change(first, text);
+    await h.advance(1500);
+    expect(modelChecks(h)).toHaveLength(1);
+    const second = h.field("");
+    await h.flush();
+    h.change(second, text);
+    await h.advance(10_000);
+    expect(modelChecks(h).map(({ sentences }) => sentences)).toEqual([[text], [text]]);
+    expect(modelChecks(h)[0].fieldId).not.toBe(modelChecks(h)[1].fieldId);
+    expect(memoryChecks(h)).toHaveLength(0);
+    expect(providerCalls).toEqual([[text]]);
   });
 });

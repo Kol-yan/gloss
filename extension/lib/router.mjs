@@ -1,4 +1,4 @@
-import { MAX_CHECK_LENGTH } from "./api.mjs";
+import { MAX_CHECK_LENGTH, readUnknown } from "./api.mjs";
 import { pageChecks } from "./settings.mjs";
 
 // Messages from this extension's content scripts and pages, answered by the
@@ -13,6 +13,7 @@ const TODAY_WORDS_TTL_MS = 30_000;
 const CHECK_CACHE_SIZE = 200;
 const AUX_CACHE_TTL_MS = 2 * 60_000;
 const MAX_DETECT_SENTENCES = 8;
+const MAX_MEMORY_SENTENCES = 256;
 const MAX_LOCAL_RANGES = 32;
 const MAX_ASSISTED_RANGES = 500;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -100,6 +101,10 @@ export function createRouter({
   const todayWordsPending = new Map();
   const checks = new Map();
   const inflight = new Map();
+  // Memory-only lookups have their own cache and in-flight map: a cache read
+  // never blocks, resumes or consumes a model check's slot or pause.
+  const memoryChecks = new Map();
+  const memoryInflight = new Map();
   const auxiliaryCache = new Map();
   const auxiliaryPending = new Map();
   const contexts = new Map();
@@ -140,6 +145,8 @@ export function createRouter({
     todayWordsPending.clear();
     checks.clear();
     inflight.clear();
+    memoryChecks.clear();
+    memoryInflight.clear();
     auxiliaryCache.clear();
     auxiliaryPending.clear();
     contexts.clear();
@@ -223,6 +230,8 @@ export function createRouter({
     cacheGeneration += 1;
     checks.clear();
     inflight.clear();
+    memoryChecks.clear();
+    memoryInflight.clear();
     auxiliaryCache.clear();
     auxiliaryPending.clear();
     contexts.clear();
@@ -347,14 +356,16 @@ export function createRouter({
     return JSON.stringify([identity.origin, identity.learnerId, epochFor(identity), page.key, fieldId, channel, text]);
   }
 
-  function removeCheck(key) {
-    const entry = checks.get(key);
+  function removeCheck(key, memoryOnly = false) {
+    const entries = memoryOnly ? memoryChecks : checks;
+    const entry = entries.get(key);
     if (!entry) return;
-    checks.delete(key);
+    entries.delete(key);
     contexts.delete(entry.contextToken);
   }
 
-  function rememberCheck(key, identity, page, fieldId, text, result) {
+  function rememberCheck(key, identity, page, fieldId, text, result, memoryOnly = false) {
+    const entries = memoryOnly ? memoryChecks : checks;
     let token = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const candidate = typeof randomToken === "function"
@@ -373,6 +384,7 @@ export function createRouter({
       textHash: result.textHash,
       suggestions: Array.isArray(result.suggestions) ? result.suggestions : [],
       contextToken: token,
+      ...(memoryOnly ? { unknown: Array.isArray(result.unknown) ? [...result.unknown] : [] } : {}),
     };
     const suggestionIds = new Set(entry.suggestions.map((suggestion) => suggestion?.id).filter((id) => typeof id === "string"));
     contexts.set(token, {
@@ -386,9 +398,10 @@ export function createRouter({
       textHash: entry.textHash,
       suggestionIds,
       decisions: new Map(),
+      memoryOnly,
     });
-    checks.set(key, entry);
-    while (checks.size > CHECK_CACHE_SIZE) removeCheck(checks.keys().next().value);
+    entries.set(key, entry);
+    while (entries.size > CHECK_CACHE_SIZE) removeCheck(entries.keys().next().value, memoryOnly);
     return entry;
   }
 
@@ -641,6 +654,8 @@ export function createRouter({
   }
 
   async function check(message, sender, channel = "ai", requireExpectedIdentity = false) {
+    const memoryOnly = message.memoryOnly === true;
+    if (memoryOnly && (channel !== "ai" || message.fresh === true)) return { ok: false, error: "invalid" };
     if (!isText(message.text, MAX_CHECK_LENGTH) || !isText(message.fieldId, 100)) return { ok: false, error: "invalid" };
     const expected = message.expectedIdentity === undefined ? null : expectedIdentity(message.expectedIdentity);
     if ((message.expectedIdentity !== undefined && !expected) || (requireExpectedIdentity && !expected)) {
@@ -659,23 +674,29 @@ export function createRouter({
     const denied = intentFailure(message, identity);
     if (denied) return denied;
     const page = access.page;
-    const key = checkKey(identity, page, message.fieldId, message.text, channel);
+    // Unknown positions use the exact sentence boundaries of the lookup.
+    const key = checkKey(identity, page, message.fieldId,
+      memoryOnly ? JSON.stringify(message.sentences) : message.text, channel);
+    const entries = memoryOnly ? memoryChecks : checks;
+    const pendingEntries = memoryOnly ? memoryInflight : inflight;
 
-    const fresh = channel === "ai" && message.intent?.kind === "explicit" && message.fresh === true;
-    const cached = checks.get(key);
+    const fresh = !memoryOnly && channel === "ai" && message.intent?.kind === "explicit" && message.fresh === true;
+    const cached = entries.get(key);
     if (!fresh && cached && contexts.has(cached.contextToken)) {
-      checks.delete(key);
-      checks.set(key, cached);
+      entries.delete(key);
+      entries.set(key, cached);
       return cached;
     }
-    if (cached) removeCheck(key);
-    if (!fresh && inflight.has(key)) {
-      const answer = await inflight.get(key);
+    if (cached) removeCheck(key, memoryOnly);
+    if (!fresh && pendingEntries.has(key)) {
+      const answer = await pendingEntries.get(key);
       return isCurrent(identity) && answer?.contextToken && contexts.has(answer.contextToken) ? answer : answer?.ok ? stale() : answer;
     }
-    if (pause && now() < pause.until) return { ok: false, error: pause.error, notice: null, ...(pause.providerPause ?? {}) };
-    pause = null;
-    if (!takeCloudSlot()) return { ok: false, error: "busy", notice: null };
+    if (!memoryOnly) {
+      if (pause && now() < pause.until) return { ok: false, error: pause.error, notice: null, ...(pause.providerPause ?? {}) };
+      pause = null;
+      if (!takeCloudSlot()) return { ok: false, error: "busy", notice: null };
+    }
 
     const request = requestContext(identity, sender, true);
     const cacheGen = cacheGeneration;
@@ -685,7 +706,9 @@ export function createRouter({
       try {
         result = channel === "learning"
           ? await api.learning(message.text, request)
-          : await api.check(message.text, { ...request, fresh }, message.sentences);
+          : memoryOnly
+            ? await api.check(message.text, request, message.sentences, { memoryOnly: true })
+            : await api.check(message.text, { ...request, fresh }, message.sentences);
       } catch {
         result = { ok: false, error: "unavailable" };
       }
@@ -693,6 +716,10 @@ export function createRouter({
       if (!result?.ok) {
         if (result?.error === "texts_forgotten") return forgotten(identity, result);
         if (["signed_out", "settings"].includes(result?.error)) invalidateExpected(identity);
+        if (memoryOnly) {
+          const epoch = Number.isSafeInteger(result?.textEpoch) && result.textEpoch >= 0 ? { textEpoch: result.textEpoch } : {};
+          return { ok: false, error: result?.error ?? "unavailable", ...epoch };
+        }
         return fail(result?.error ?? "unavailable", identity, result);
       }
 
@@ -703,16 +730,21 @@ export function createRouter({
       if (generation !== identity.generation) return stale();
       if (!currentAccess.ok) return fail(currentAccess.error, identity);
       if (!HASH.test(result.textHash ?? "")) return fail("unavailable", identity);
+      if (memoryOnly) {
+        const unknown = readUnknown(result.unknown, message.sentences?.length);
+        if (!unknown) return { ok: false, error: "unavailable" };
+        return rememberCheck(key, identity, currentAccess.page, message.fieldId, message.text, { ...result, unknown }, true);
+      }
       return rememberCheck(key, identity, currentAccess.page, message.fieldId, message.text, result);
     })();
-    inflight.set(key, pending);
+    pendingEntries.set(key, pending);
     try {
       const answer = await pending;
       return isCurrent(identity) && answer?.contextToken && contexts.has(answer.contextToken)
         ? answer
         : answer?.ok ? stale() : answer;
     } finally {
-      if (inflight.get(key) === pending) inflight.delete(key);
+      if (pendingEntries.get(key) === pending) pendingEntries.delete(key);
     }
   }
 
@@ -852,7 +884,8 @@ export function createRouter({
       || !HASH.test(message.textHash ?? "") || !isText(message.fieldId, 100)
       || !isText(message.contextToken, 200)) return { ok: false, error: "invalid" };
     const context = contexts.get(message.contextToken);
-    if (!context || checks.get(context.cacheKey)?.contextToken !== message.contextToken
+    const entries = context?.memoryOnly ? memoryChecks : checks;
+    if (!context || entries.get(context.cacheKey)?.contextToken !== message.contextToken
       || context.fieldId !== message.fieldId
       || context.textHash !== message.textHash
       || !context.suggestionIds.has(message.id)) return { ok: false, error: "invalid" };
@@ -868,7 +901,7 @@ export function createRouter({
     if (!access.ok) return fail(access.error);
     if (access.page.key !== context.pageKey || !isCurrent(identity)
       || contexts.get(message.contextToken) !== context
-      || checks.get(context.cacheKey)?.contextToken !== message.contextToken) return { ok: false, error: "invalid" };
+      || entries.get(context.cacheKey)?.contextToken !== message.contextToken) return { ok: false, error: "invalid" };
 
     const previous = context.decisions.get(message.id);
     if (previous) return previous === message.decision ? { ok: true } : { ok: false, error: "invalid" };
@@ -978,16 +1011,25 @@ export function createRouter({
         return recordOwnUse(message, sender);
       case "analyze":
       case "check": {
+        if (message.memoryOnly !== undefined && typeof message.memoryOnly !== "boolean") {
+          return { ok: false, error: "invalid" };
+        }
+        const memoryOnly = message.memoryOnly === true;
+        if (memoryOnly && message.type !== "check") return { ok: false, error: "invalid" };
         if (message.sentences !== undefined) {
           if (!Array.isArray(message.sentences) || message.sentences.length < 1
-            || message.sentences.length > MAX_DETECT_SENTENCES
+            || message.sentences.length > (memoryOnly ? MAX_MEMORY_SENTENCES : MAX_DETECT_SENTENCES)
             || message.sentences.some((sentence) => !isText(sentence, MAX_CHECK_LENGTH) || sentence.trim() !== sentence)) {
             return { ok: false, error: "invalid" };
           }
           const joined = message.sentences.join(" ");
-          if (!isText(joined, MAX_CHECK_LENGTH) || message.text !== joined) return { ok: false, error: "invalid" };
+          if (!isText(joined, MAX_CHECK_LENGTH)) return { ok: false, error: "invalid" };
+          if (memoryOnly ? (message.text !== undefined && message.text !== joined) : message.text !== joined) {
+            return { ok: false, error: "invalid" };
+          }
           return check({ ...message, text: joined }, sender, "ai", true);
         }
+        if (memoryOnly) return { ok: false, error: "invalid" };
         return check(message, sender, "ai", true);
       }
       case "learning":

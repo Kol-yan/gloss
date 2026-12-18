@@ -75,6 +75,17 @@ function textOf(body: unknown): string {
     : "";
 }
 
+function memoryOnlyResult(sentences: string[]): ApiResponse {
+  const joined = sentences.join(" ");
+  const answered = proofreadResult(joined).body as SuggestionResponse;
+  return {
+    body: {
+      ...answered,
+      unknown: sentences.flatMap((sentence, index) => (sentence.includes("goed") ? [] : [index])),
+    } as SuggestionResponse & { unknown: number[] },
+  };
+}
+
 function proofreadResult(text: string, fieldLabel = "writing"): ApiResponse {
   const start = text.indexOf("goed");
   const replacement = text.includes("other") ? "fine" : "good";
@@ -119,7 +130,14 @@ function defaultPanelApi(request: ApiRequest): ApiResponse {
       needs_word_choice: 0,
     })) } };
   }
-  if (request.path === "/api/proofread") return proofreadResult(textOf(request.body));
+  if (request.path === "/api/proofread") {
+    const body = request.body as { sentences?: unknown; memoryOnly?: unknown } | null;
+    if (body?.memoryOnly === true && Array.isArray(body.sentences)
+      && body.sentences.every((sentence) => typeof sentence === "string")) {
+      return memoryOnlyResult(body.sentences);
+    }
+    return proofreadResult(textOf(request.body));
+  }
   if (request.path === "/api/learning") return { body: { suggestions: [] } };
   if (request.path === "/api/expressions/writing") return { body: { expressionIds: [] } };
   if (/^\/api\/suggestions\/[^/]+$/.test(request.path)) return { body: {} };
@@ -199,8 +217,21 @@ function countSuggestionDecisions(decision: "accepted" | "rejected"): number {
     && (request.body as { decision?: unknown } | null)?.decision === decision).length ?? 0;
 }
 
+function isMemoryOnlyProofread(request: ApiRequest): boolean {
+  return request.path === "/api/proofread"
+    && (request.body as { memoryOnly?: unknown } | null)?.memoryOnly === true;
+}
+
+// Paid model calls only: a memory-only lookup is a proofread HTTP request,
+// but it never reaches the model, so scenario counts keep them apart.
 function modelRequests(): ApiRequest[] {
-  return harness?.apiRequests.filter((request) => MODEL_PATHS.has(request.path)) ?? [];
+  return harness?.apiRequests.filter((request) =>
+    MODEL_PATHS.has(request.path) && !isMemoryOnlyProofread(request)) ?? [];
+}
+
+function countProofread(memoryOnly: boolean): number {
+  return harness?.apiRequests.filter((request) => request.path === "/api/proofread"
+    && isMemoryOnlyProofread(request) === memoryOnly).length ?? 0;
 }
 
 async function startPanelHarness(
@@ -847,7 +878,8 @@ async function detectCountFor(text: string): Promise<number> {
 }
 
 async function proofreadTexts(): Promise<string[]> {
-  return (harness?.apiRequests.filter((request) => request.path === "/api/proofread") ?? [])
+  return (harness?.apiRequests.filter((request) => request.path === "/api/proofread"
+    && !isMemoryOnlyProofread(request)) ?? [])
     .map((request) => textOf(request.body));
 }
 
@@ -867,8 +899,8 @@ async function expectAssistedEvidenceAfterApplyUndo(waitForApplyCommit: boolean)
   const field = page.locator("#apply");
   await field.focus();
   await pasteAtEnd(page, "#apply", " Pasted sentence.");
-  await typeAtEnd(page, "#apply", " I goed.");
-  await expect.poll(() => detectCountFor("I goed."), { timeout: 10_000 }).toBeGreaterThan(0);
+  await typeAtEnd(page, "#apply", " I goed home.");
+  await expect.poll(() => detectCountFor("I goed home."), { timeout: 10_000 }).toBeGreaterThan(0);
   expect(countRequests("/api/learning")).toBe(0);
 
   await openPanel(page, "#apply");
@@ -1256,32 +1288,42 @@ quarantined("keeps a ready document local, opens AI on demand, preserves keyboar
   const field = page.locator("#large-ready-document");
   await field.focus();
   await page.waitForTimeout(1_000);
+  // Cold focus on 64 unknown ready sentences: one memory-only lookup, no model call.
+  expect(countProofread(true)).toBe(1);
+  expect(countProofread(false)).toBe(0);
   expect(modelRequests()).toEqual([]);
 
   await field.evaluate((element) => {
     if (!(element instanceof HTMLTextAreaElement)) throw new Error("Expected the large textarea");
     element.setSelectionRange(element.value.length, element.value.length);
   });
-  await page.keyboard.press("Enter");
-  await page.keyboard.type("I goed.");
-  await expect.poll(() => detectCountFor("I goed."), { timeout: 10_000 }).toBeGreaterThan(0);
-  expect(countRequests("/api/proofread")).toBe(0);
-  expect(countRequests("/api/learning")).toBe(0);
-
+  // Hold the model reply from the start: under the shared dispatch policy the
+  // trusted edit itself arms the 1500 ms pause, so opening the AI tab no
+  // longer triggers the first paid call for this sentence.
   const held = deferred<ApiResponse>();
-  responder = (request) => request.path === "/api/proofread" && textOf(request.body) === "I goed."
+  responder = (request) => request.path === "/api/proofread" && !isMemoryOnlyProofread(request)
+    && textOf(request.body) === "I goed home."
     ? held.promise
     : undefined;
   try {
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("I goed home.");
+    await expect.poll(() => detectCountFor("I goed home."), { timeout: 10_000 }).toBeGreaterThan(0);
+    expect(countProofread(false)).toBe(0);
+    expect(countRequests("/api/learning")).toBe(0);
+
+    await expect.poll(() => countProofread(false), { timeout: 10_000 }).toBe(1);
+    expect(await proofreadTexts()).toEqual(["I goed home."]);
+    const modelCallsBeforePanel = countProofread(false);
     await openPanel(page, "#large-ready-document");
-    expect(countRequests("/api/proofread")).toBe(0);
+    expect(countProofread(false)).toBe(modelCallsBeforePanel);
     expect(countRequests("/api/learning")).toBe(0);
     await selectTab(page, "AI");
-    await expect.poll(() => countRequests("/api/proofread"), { timeout: 10_000 }).toBe(1);
+    await expect.poll(() => countProofread(false), { timeout: 10_000 }).toBe(1);
     const aiTab = page.getByRole("tab", { name: "AI" });
     await aiTab.focus();
-    held.resolve(proofreadResult("I goed.", "large document"));
-    const aiFinding = page.getByRole("listitem").filter({ hasText: "I goed." }).first();
+    held.resolve(proofreadResult("I goed home.", "large document"));
+    const aiFinding = page.getByRole("listitem").filter({ hasText: "I goed home." }).first();
     await expect(aiFinding).toBeVisible();
     // The list re-renders as AI data streams in, so the row can detach
     // between the visibility check and the measurement; poll for a box.
@@ -1357,7 +1399,7 @@ quarantined("keeps a ready document local, opens AI on demand, preserves keyboar
     expectNoExternalRequests(instance);
     expect(modelRequests().length).toBeLessThanOrEqual(6);
   } finally {
-    held.resolve(proofreadResult("I goed.", "large document"));
+    held.resolve(proofreadResult("I goed home.", "large document"));
   }
 });
 
@@ -1413,17 +1455,22 @@ quarantined("closing AI cancels its queued follow-up and a late result stays wit
   if (!instance) throw new Error("Panel harness did not start");
   const page = instance.page;
   const firstReply = deferred<ApiResponse>();
-  responder = (request) => request.path === "/api/proofread" && textOf(request.body).includes("first")
+  responder = (request) => request.path === "/api/proofread" && !isMemoryOnlyProofread(request)
+    && textOf(request.body).includes("first")
     ? firstReply.promise
     : undefined;
 
   await setInitialText(page, "#apply", "I ");
   await typeAtEnd(page, "#apply", "goed first. I goed second.");
   await expect.poll(() => detectCountFor("I goed second."), { timeout: 10_000 }).toBeGreaterThan(0);
+  // The trusted edit dispatches both finished sentences as one automatic
+  // batch at the pause; the caret sentence is no longer checked on its own
+  // first with a queued follow-up behind it.
+  await expect.poll(() => countProofread(false), { timeout: 10_000 }).toBe(1);
+  expect(await proofreadTexts()).toEqual(["I goed first. I goed second."]);
   await openPanel(page, "#apply");
   await selectTab(page, "AI");
-  await expect.poll(() => countRequests("/api/proofread"), { timeout: 10_000 }).toBe(1);
-  expect(await proofreadTexts()).toEqual(["I goed first."]);
+  await expect.poll(() => countProofread(false), { timeout: 10_000 }).toBe(1);
   await page.getByRole("button", { name: "Close writing suggestions" }).click();
   await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("apply");
 
@@ -1437,14 +1484,14 @@ quarantined("closing AI cancels its queued follow-up and a late result stays wit
   await expect(secondCorrection).toBeVisible();
   await secondCorrection.focus();
   await expect(page.getByRole("dialog").getByText("Correction for the other field.")).toBeVisible();
-  expect(await proofreadTexts()).toEqual(["I goed first.", "You goed other."]);
+  expect(await proofreadTexts()).toEqual(["I goed first. I goed second.", "You goed other."]);
 
   firstReply.resolve(proofreadResult("I goed first.", "first field"));
   await page.waitForTimeout(300);
   await secondCorrection.focus();
   await expect(page.getByRole("dialog").getByText("Correction for the other field.")).toBeVisible();
   await expect(page.getByRole("dialog").getByText("Correction for first field.")).toHaveCount(0);
-  expect(await proofreadTexts()).toEqual(["I goed first.", "You goed other."]);
+  expect(await proofreadTexts()).toEqual(["I goed first. I goed second.", "You goed other."]);
   expectNoExternalRequests(instance);
   expect(modelRequests().length).toBeLessThanOrEqual(6);
 });
@@ -1627,7 +1674,11 @@ quarantined("keeps local checks available after the detection request times out"
   await expect(page.locator("gloss-ui .gs-line")).toHaveCount(1);
   expect(await page.locator("body").innerText()).not.toContain("RAW PROVIDER DETAIL");
   expectNoExternalRequests(instance);
-  expect(instance.apiRequests.filter((request) => request.path === "/api/proofread")).toEqual([]);
+  // The trusted edit dispatched the paid check on its own at the shared
+  // pause long before the detection timeout; only the detect pass timed out.
+  expect(instance.apiRequests.filter((request) => request.path === "/api/proofread"
+    && !isMemoryOnlyProofread(request)).map((request) => textOf(request.body))).toEqual(["I goed home."]);
+  expect(instance.apiRequests.filter(isMemoryOnlyProofread)).toEqual([]);
 });
 
 quarantined("shows one plain message when the packaged local checker cannot load", async () => {
@@ -1718,7 +1769,8 @@ quarantined("opens the packaged closed-shadow panel without test hooks", async (
   } finally {
     await cdp.detach().catch(() => undefined);
   }
-  expect(countRequests("/api/proofread")).toBe(0);
+  expect(countProofread(true)).toBe(1);
+  expect(countProofread(false)).toBe(0);
   expect(countRequests("/api/detect")).toBe(0);
   expect(countRequests("/api/learning")).toBe(0);
   expect(countRequests("/api/expressions/writing")).toBe(0);
@@ -1796,7 +1848,7 @@ quarantined("captures the compact card and panel in both themes and at desktop a
         // on the AI tab), the local grammar row for "goed" stays suppressed
         // where it overlaps the AI error hunks, so its reason line is only
         // expected before that.
-        if (countRequests("/api/proofread") === 0) {
+        if (countProofread(false) === 0) {
           await expectAx(cdp, "StaticText", (name) => name.startsWith("Use the irregular form"));
         } else {
           await expectAx(cdp, "StaticText", (name) => name.startsWith("Use the irregular form"), false);
@@ -1820,7 +1872,7 @@ quarantined("captures the compact card and panel in both themes and at desktop a
         await captureC(page, `panel-${viewport.label}-${theme}-hover`);
 
         await clickPanelTabByMouse(page, cdp, "AI");
-        await expect.poll(() => countRequests("/api/proofread"), { timeout: 10_000 }).toBeGreaterThan(0);
+        await expect.poll(() => countProofread(false), { timeout: 10_000 }).toBeGreaterThan(0);
         await expectAx(cdp, "button", (name) => name === "Replace goed with good");
         await page.mouse.move(viewport.width - 4, viewport.height - 4);
         await expectAx(cdp, "button", (name) => name === "Dismiss suggestion for goed", false);

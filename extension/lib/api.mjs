@@ -124,6 +124,19 @@ export function readSuggestions(text, list) {
     }));
 }
 
+// Memory-only answers name the sentences the engine did not know by their
+// zero-based index in the request. Missing or malformed metadata is an
+// unavailable answer, never a guess that every sentence was known.
+export function readUnknown(value, count) {
+  if (!Array.isArray(value) || !Number.isInteger(count) || count < 1) return null;
+  const seen = new Set();
+  for (const index of value) {
+    if (!Number.isInteger(index) || index < 0 || index >= count || seen.has(index)) return null;
+    seen.add(index);
+  }
+  return [...value];
+}
+
 export function readWords(body) {
   const items = Array.isArray(body?.expressions) ? body.expressions : [];
   const words = [];
@@ -316,14 +329,21 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
       };
     },
 
-    async check(text, context, sentences) {
-      const body = withEpoch({ requestId: randomId(), text, ...(context?.fresh ? { fresh: true } : {}) }, context);
+    async check(text, context, sentences, options = {}) {
+      const memoryOnly = options?.memoryOnly === true;
+      if (memoryOnly && context?.fresh) return { ok: false, error: "invalid" };
       if (sentences !== undefined) {
         if (!Array.isArray(sentences) || !sentences.every((sentence) => typeof sentence === "string")) {
           return { ok: false, error: "invalid" };
         }
-        body.sentences = sentences;
       }
+      if (memoryOnly && (!Array.isArray(sentences) || sentences.length < 1)) {
+        return { ok: false, error: "invalid" };
+      }
+      const body = memoryOnly
+        ? withEpoch({ requestId: randomId(), memoryOnly: true, sentences: [...sentences], knownEpoch: 0 }, context)
+        : withEpoch({ requestId: randomId(), text, ...(context?.fresh ? { fresh: true } : {}) }, context);
+      if (!memoryOnly && sentences !== undefined) body.sentences = sentences;
       const result = await call("/api/proofread", {
         method: "POST",
         body,
@@ -342,6 +362,16 @@ export function createApi({ fetch, resolveOrigin, randomId }) {
         } catch {
           return { ok: false, error: "unavailable" };
         }
+      }
+      if (memoryOnly) {
+        const unknown = readUnknown(result.data.unknown, sentences.length);
+        if (!unknown) return { ok: false, error: "unavailable" };
+        return {
+          ok: true,
+          textHash,
+          suggestions: readSuggestions(text, result.data.suggestions),
+          unknown,
+        };
       }
       return {
         ok: true,

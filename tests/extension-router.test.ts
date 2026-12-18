@@ -392,7 +392,8 @@ describe("extension message router", () => {
         case "/api/expressions":
           return json({ expressions: [{ expression: { text: currentCookieLearner === "learner-a" ? "alpha" : "beta", meaning: "" } }] });
         case "/api/proofread":
-          return json({ textHash: HASH, suggestions: [] });
+          return json({ textHash: HASH, suggestions: [],
+            ...(body.memoryOnly ? { unknown: body.sentences.map((_sentence: string, index: number) => index) } : {}) });
         case "/api/detect":
           return json({
             sentences: (body as { sentences: { hash: string }[] }).sentences.map(({ hash }) => ({
@@ -438,6 +439,32 @@ describe("extension message router", () => {
     }
     expect(api.check).not.toHaveBeenCalled();
     expect(api.saveWord).not.toHaveBeenCalled();
+  });
+
+  it("sends one fenced memory-only request for twelve sentences after the model window is full", async () => {
+    const { router, requests } = setupRealApi();
+    const scope = {
+      type: "check",
+      expectedIdentity: { learnerId: "learner-a", origin: settings.appOrigin },
+      fieldId: "field-1",
+      intent: { kind: "automatic", epoch: 0 },
+    };
+    for (let index = 0; index < MAX_CHECKS_PER_MINUTE; index += 1) {
+      expect(await router.handle({ ...scope, text: `Sentence number ${index}.` }, me)).toMatchObject({ ok: true });
+    }
+    const sentences = Array.from({ length: 12 }, (_, index) => `This sentence is number ${index}.`);
+    const lookup = { ...scope, memoryOnly: true, sentences };
+    const unknown = sentences.map((_sentence, index) => index);
+    expect(await router.handle(lookup, me)).toMatchObject({ ok: true, unknown });
+    expect(await router.handle(lookup, me)).toMatchObject({ ok: true, unknown });
+    expect(await router.handle({ ...scope, text: sentences[0], sentences: [sentences[0]] }, me))
+      .toMatchObject({ ok: false, error: "busy" });
+    const checks = requests.filter(({ path }) => path === "/api/proofread");
+    expect(checks).toHaveLength(MAX_CHECKS_PER_MINUTE + 1);
+    expect(checks.at(-1)?.body).toEqual({
+      requestId: expect.any(String), memoryOnly: true, sentences, knownEpoch: 0,
+    });
+    expect(checks.at(-1)?.headers.get("X-Gloss-Learner")).toBe("learner-a");
   });
 
   it("does not confirm a learner meaning the server did not save", async () => {

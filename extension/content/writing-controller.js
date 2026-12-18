@@ -29,9 +29,7 @@
   const OWN_USE_BATCH_SIZE = 50;
   const LOCAL_PAUSE_MS = 280;
   // Always present in the packaged platform: no legacy automatic fallback.
-  const CHECK_MODEL_PAUSE_MS = G.CHECK_MODEL_PAUSE_MS;
-  const CHECK_SETTLE_IDLE_MS = G.CHECK_SETTLE_IDLE_MS ?? 2500;
-  const sentenceSettled = G.sentenceSettled ?? (() => true);
+  const { CHECK_PAUSE_MS, UNFINISHED_PAUSE_MS, sentenceReady } = G;
   const MAX_REMOTE_SENTENCES = 8;
   const MAX_LEARNING_SUGGESTIONS = 2;
   // How long the window offers one Undo after an Accept, a Dismiss or a whole
@@ -351,6 +349,8 @@
       checkTimer: 0,
       checkSession: new G.SentenceCheckSession(),
       checkAnswerMeta: new Map(),
+      memoryLookupKey: null,
+      focusText: null,
       intentRanges: [],
       editedAt: null,
       lastCaret: null,
@@ -428,7 +428,7 @@
 
   // Exact sentence answers last as long as the confirmed page identity.
   let checkPausedUntil = 0;
-  let checkingBatch = false;
+  let checkingField = null;
   let batchEpoch = 0;
   // Text epoch from /api/me (status answers) or a 409 texts_forgotten. Every
   // cloud request carries it as its intent epoch; an increase drops every
@@ -472,56 +472,138 @@
     return { kind, epoch: textEpoch };
   }
 
-  function dropCheckSessions() {
+  function cancelModelCheck(state) {
+    if (!state) return;
+    clearManagedTimeout(state.checkTimer);
+    state.checkDue = undefined;
+    state.explicitCheck = false;
+  }
+
+  function dropCheckSessions(preserveEdit = false) {
     checkPausedUntil = 0;
-    checkingBatch = false;
+    checkingField = null;
     batchEpoch += 1;
     for (const state of fields.values()) {
       state.checkSession.reset();
       state.checkAnswerMeta.clear();
+      state.memoryLookupKey = null;
       state.intentRanges = [];
-      state.explicitCheck = false;
-      clearManagedTimeout(state.checkTimer);
+      if (!preserveEdit) cancelModelCheck(state);
     }
   }
 
   function scheduleAutoCheck(state, changed = false) {
     if (!state || state !== active || !fieldStillValid(state)) return;
-    if (changed) state.editedAt = Date.now();
-    if (changed || state.checkDue === undefined) state.checkDue = Date.now() + CHECK_MODEL_PAUSE_MS;
+    if (changed) {
+      state.editedAt = Date.now();
+      state.checkDue = state.editedAt + CHECK_PAUSE_MS;
+    }
+    if (state.checkDue === undefined) return;
     clearManagedTimeout(state.checkTimer);
-    if (!identityFresh || !identity || state.personalKey !== identityKey(identity)) return;
+    if (checkingField || !identityFresh || !identity || state.personalKey !== identityKey(identity)) return;
     applySessionResults(state);
-    if (!state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence)).length) return;
-    const wait = Math.max(0, state.checkDue - Date.now(), checkPausedUntil - Date.now());
+    if (!state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence)).length) {
+      state.checkDue = undefined;
+      state.explicitCheck = false;
+      return;
+    }
+    const now = Date.now();
+    const wait = Math.max(0, state.checkDue - now, checkPausedUntil - now);
     state.checkTimer = scheduleManaged(() => {
       state.checkTimer = 0;
       void runAutoCheck(state);
     }, wait, () => { state.checkTimer = 0; });
   }
 
+  function unknownIndices(value, count) {
+    if (!Array.isArray(value) || !Number.isInteger(count) || count < 1) return null;
+    const seen = new Set();
+    for (const index of value) {
+      if (!Number.isInteger(index) || index < 0 || index >= count || seen.has(index)) return null;
+      seen.add(index);
+    }
+    return value;
+  }
+
+  async function requestMemoryLookup(state, textAtFocus) {
+    if (!state || state !== active || !fieldStillValid(state)) return;
+    if (!identityFresh || !identity || state.personalKey !== identityKey(identity)) return;
+    if (textAtFocus !== state.text || readCurrent(state)?.text !== textAtFocus) return;
+    const lookupKey = JSON.stringify([identityKey(identity), textEpoch, state.text]);
+    if (state.memoryLookupKey === lookupKey) return;
+    const permitted = (sentence) => sentenceAuthorized(state, sentence);
+    const batch = state.checkSession.takeMemory(state.text, (_text, _occurrence, sentence) => permitted(sentence));
+    if (!batch) return;
+    state.memoryLookupKey = lookupKey;
+    const textAtSend = state.text;
+    const epoch = batchEpoch;
+    const expected = { learnerId: identity.learnerId, origin: identity.origin };
+    const currentSession = () => batchEpoch === epoch && sameIdentity(identity, expected);
+    let answer;
+    try {
+      answer = await sender({
+        type: "check", fieldId: state.fieldId, sentences: batch.sentences, memoryOnly: true,
+        expectedIdentity: expected,
+        intent: intentFor(textEpoch > 0 ? "human-edit" : "automatic"),
+      });
+    } catch {
+      answer = EMPTY();
+    }
+    if (!currentSession()) return;
+    if (answer?.error === "texts_forgotten" || (Number.isSafeInteger(answer?.textEpoch) && answer.textEpoch > textEpoch)) {
+      observeTextEpoch(answer);
+      if (!Number.isInteger(answer?.textEpoch) || answer.textEpoch === textEpoch) dropCloudWork();
+      return;
+    }
+    if (textEpoch > 0 && (active !== state || state.text !== textAtSend)) {
+      state.checkSession.defer(batch);
+      return;
+    }
+    if (answer?.ok && responseIdentityMatches(answer, expected) && Array.isArray(answer.suggestions)) {
+      const unknown = unknownIndices(answer.unknown, batch.sentences.length);
+      if (!unknown) {
+        state.checkSession.defer(batch);
+        return;
+      }
+      state.checkSession.complete(batch, answer.suggestions, answer.textHash, unknown);
+      for (const suggestion of answer.suggestions) {
+        state.checkAnswerMeta.set(suggestion.id, { fieldId: state.fieldId, textHash: answer.textHash, contextToken: answer.contextToken });
+      }
+      applySessionResults(state);
+      requestRender();
+      return;
+    }
+    // A focus-only read never becomes a visible check error; the sentences
+    // stay new and a later edit can send them to the model.
+    state.checkSession.defer(batch);
+  }
+
   async function runAutoCheck(state) {
-    if (checkingBatch || state !== active || !identityFresh || !identity || !fieldStillValid(state)) return;
+    if (checkingField || state !== active || !identityFresh || !identity || !fieldStillValid(state)) return;
     if (readCurrent(state)?.text !== state.text) return;
     const textAtSend = state.text;
     const explicit = state.explicitCheck;
+    const dueAtSend = state.checkDue;
     const caret = F.selectionOffset(state.field, state.snapshot);
     const now = Date.now();
-    const idle = state.editedAt === null ? CHECK_SETTLE_IDLE_MS : now - state.editedAt;
+    const idle = state.editedAt === null ? UNFINISHED_PAUSE_MS : now - state.editedAt;
     const permitted = (sentence) => sentenceAuthorized(state, sentence);
     const batch = state.checkSession.take(state.text, (_text, _occurrence, sentence) =>
-      permitted(sentence) && (explicit || sentenceSettled(sentence, caret, idle)));
+      permitted(sentence) && (explicit || sentenceReady(sentence, caret, idle)));
     if (!batch) {
-      if (idle < CHECK_SETTLE_IDLE_MS && state.checkSession.pending(state.text, permitted).length) {
-        state.checkDue = now + CHECK_SETTLE_IDLE_MS - idle;
+      const pending = state.checkSession.pending(state.text, permitted);
+      if (!explicit && state.editedAt !== null && idle < UNFINISHED_PAUSE_MS && pending.length) {
+        state.checkDue = state.editedAt + UNFINISHED_PAUSE_MS;
         scheduleAutoCheck(state);
+        return;
       }
+      state.checkDue = undefined;
+      state.explicitCheck = false;
       return;
     }
-    state.explicitCheck = false;
     const intent = intentFor(explicit ? "explicit" : textEpoch > 0 ? "human-edit" : "automatic");
-    checkingBatch = true;
-    const epoch = ++batchEpoch;
+    checkingField = state;
+    const epoch = batchEpoch;
     const expected = { learnerId: identity.learnerId, origin: identity.origin };
     const currentSession = () => batchEpoch === epoch && sameIdentity(identity, expected);
     requestRender();
@@ -530,13 +612,13 @@
     try {
       answer = await sender({
         type: "check", fieldId: state.fieldId, text: batch.text, sentences: batch.sentences, expectedIdentity: expected,
-        intent, fresh: explicit?.fresh === true,
+        intent,
       });
     } catch {
       answer = EMPTY();
     }
     if (!currentSession()) return;
-    checkingBatch = false;
+    checkingField = null;
     if (answer?.error === "texts_forgotten" || (Number.isSafeInteger(answer?.textEpoch) && answer.textEpoch > textEpoch)) {
       // The scope moved on: drop every cloud answer at once and adopt the epoch.
       observeTextEpoch(answer);
@@ -567,7 +649,7 @@
         scheduleAutoCheck(active);
       } else if (error === "busy") {
         state.checkSession.defer(batch);
-        if (active) active.checkDue = Date.now() + CHECK_MODEL_PAUSE_MS;
+        if (active === state && state.checkDue === dueAtSend) state.checkDue = Date.now() + CHECK_PAUSE_MS;
         scheduleAutoCheck(active);
       } else {
         state.checkSession.fail(batch);
@@ -626,12 +708,11 @@
       state.intentRanges.some((range) => rangesOverlap(range, sentence));
   }
 
-  function explicitSentence(state, offset, fresh) {
+  function explicitSentence(state, offset) {
     const scope = G.detectableSentences(state.text).find((sentence) => sentence.start <= offset && offset <= sentence.end);
     if (!scope) return;
-    if (fresh) state.checkSession.reset();
     state.intentRanges = [{ start: scope.start, end: scope.end }];
-    state.explicitCheck = { scope, fresh };
+    state.explicitCheck = { scope };
     state.checkDue = Date.now();
     scheduleAutoCheck(state);
   }
@@ -767,7 +848,7 @@
     return fieldStillValid(state) && identityKey(identity) === key && state.personalKey === key;
   }
 
-  function rememberEdit(state, snapshot, trusted, authorized = null) {
+  function rememberEdit(state, snapshot, trusted, authorized = null, modelEdit = trusted) {
     const before = state.text;
     const after = snapshot.text;
     if (before === after) {
@@ -821,7 +902,8 @@
     void reportOwnUse(state, ownMatches);
     requestRender();
     scheduleLocal(state);
-    scheduleAutoCheck(state, true);
+    if (modelEdit) scheduleAutoCheck(state, true);
+    else cancelModelCheck(state);
     if (state.activeTab === "learning") void loadLearning(state);
     return true;
   }
@@ -965,6 +1047,7 @@
   }
 
   function clearPersonalState(nextIdentity) {
+    const firstIdentity = identity === null && !identityFresh && nextIdentity !== null;
     identityGeneration += 1;
     identity = nextIdentity;
     identityFresh = false;
@@ -972,7 +1055,7 @@
     todayWords = null;
     todayWordsKey = null;
     closeCard();
-    dropCheckSessions();
+    dropCheckSessions(firstIdentity);
     const key = identityKey(nextIdentity);
     for (const state of fields.values()) {
       state.marks = [];
@@ -1041,7 +1124,13 @@
     const expected = { learnerId: observed.learnerId, origin: observed.origin };
     const expectedKey = identityKey(expected);
     const expectedGeneration = identityGeneration;
+    applySessionResults(state);
     scheduleAutoCheck(state);
+    if (state.focusText !== null) {
+      const textAtFocus = state.focusText;
+      state.focusText = null;
+      void requestMemoryLookup(state, textAtFocus);
+    }
     void refreshTodayWords(state, expected);
     try {
       const words = await sender({ type: "words", force: true, expectedIdentity: expected });
@@ -1366,7 +1455,7 @@
       dismissedSuggestions,
       dismissedAll,
       showDismissed: identityFresh && state.showDismissed,
-      scanning: state.localStatus === "pending" || (identityFresh && checkingBatch && state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence)).length > 0),
+      scanning: state.localStatus === "pending" || (identityFresh && checkingField === state && state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence)).length > 0),
       lastAction,
       checksNotice,
       todayWords: identityFresh ? todayFor(identity)?.words ?? [] : [],
@@ -1383,11 +1472,13 @@
         if (retryCheck) {
           state.checkSession.retryFailed(state.text);
           state.checkError = null;
-          // A deliberate retry is explicit intent for the exact visible scope.
+          // A deliberate retry is explicit intent for the exact visible scope;
+          // it sends only unanswered sentences, never `fresh`.
           if (textEpoch > 0) {
-            explicitSentence(state, state.lastCaret ?? F.selectionOffset(state.field, state.snapshot), true);
+            explicitSentence(state, state.lastCaret ?? F.selectionOffset(state.field, state.snapshot));
           } else {
-            state.explicitCheck = { scope: null, fresh: true };
+            state.explicitCheck = { scope: null };
+            state.checkDue = Date.now();
             scheduleAutoCheck(state);
           }
         }
@@ -1437,7 +1528,7 @@
   // Sentences whose AI check is running right now: a dashed grey underline
   // and a card that says the sentence is being checked.
   function checkingSentences(state) {
-    if (!identityFresh || !identity || !checkingBatch || checkPausedUntil > Date.now()) return [];
+    if (!identityFresh || !identity || checkingField !== state || checkPausedUntil > Date.now()) return [];
     return state.checkSession.pending(state.text, (sentence) => sentenceAuthorized(state, sentence)).map(({ start, end }) => ({
       id: `checking:${start}:${end}`, checking: true, start, end, original: state.text.slice(start, end),
     }));
@@ -1799,7 +1890,7 @@
     const offset = F.selectionOffset(state.field, snapshot);
     if (!Number.isInteger(offset)) return;
     if (textEpoch > 0 && event.isTrusted) {
-      explicitSentence(state, offset, false);
+      explicitSentence(state, offset);
     }
     const mark = state.marks.find((item) => item.suggestion.start <= offset && offset <= item.suggestion.end
       && item.rects?.length);
@@ -2201,7 +2292,7 @@
     if (active !== state) {
       if (active) {
         active.intentRanges = [];
-        active.explicitCheck = false;
+        cancelModelCheck(active);
         invalidatePanelWork(active);
       }
       closeCard();
@@ -2213,15 +2304,15 @@
     ui.setNotice(null);
     updatePanel(state);
     if (refresh) {
+      state.focusText = state.text;
       void refreshIdentity(state).then((current) => {
         if (!current || active !== state || !fieldStillValid(state)) return;
         if (state.activeTab === "learning" && panel.isOpen()) void loadLearning(state);
       });
     }
     if (local) scheduleLocal(state);
-    // A normal prefilled field activation checks its sentences too: the
-    // session sends only sentences it has not seen, so nothing repeats.
-    scheduleAutoCheck(state);
+    // Activation never arms the model: it asks memory once for unanswered
+    // sentences; only a text change or an explicit action sends a model check.
   }
 
   function onFocus(event) {
@@ -2231,7 +2322,7 @@
     if (unsupported) {
       if (active) {
         active.intentRanges = [];
-        active.explicitCheck = false;
+        cancelModelCheck(active);
       }
       active = null;
       closeCard();
@@ -2241,6 +2332,7 @@
     }
     const state = stateFor(target);
     if (!state) {
+      cancelModelCheck(active);
       active = null;
       panel.setField(null);
       ui.setNotice(null);
@@ -2259,6 +2351,7 @@
         const state = fields.get(next.element);
         if (state) { activate(state); return; }
       }
+      cancelModelCheck(active);
       active = null;
       closeCard();
       panel.setField(null);
@@ -2309,7 +2402,11 @@
     const authorized = event.isTrusted === true && prior?.trusted && prior.type === type &&
       prior.epoch === textEpoch && prior.text === state.text && Number.isInteger(prior.caret) && Number.isInteger(at) &&
       G.attributedTextChange?.(state.text, snapshot.text, { start: prior.caret, end: prior.caret }, at, type);
-    rememberEdit(state, snapshot, trusted && inputTypeAllowed(type), authorized || null);
+    const typed = trusted && inputTypeAllowed(type);
+    // A paste is eligible for proofreading without counting as independent
+    // use of words. OS input can also insert a trusted replacement.
+    const modelEdit = typed || (trusted && ["insertFromPaste", "insertReplacementText"].includes(type));
+    rememberEdit(state, snapshot, typed, authorized || null, modelEdit);
   }
 
   function onCompositionStart(event) {
@@ -2453,6 +2550,7 @@
     identityFresh = false;
     stopListeners();
     for (const state of [...fields.values()]) {
+      cancelModelCheck(state);
       invalidatePanelWork(state);
       state.marks = [];
       ui.setLines(state, []);

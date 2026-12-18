@@ -286,6 +286,15 @@ function bodyText(body: unknown): string {
     : "";
 }
 
+function isMemoryOnly(body: unknown): boolean {
+  return typeof body === "object" && body !== null && "memoryOnly" in body && body.memoryOnly === true;
+}
+
+function bodySentences(body: unknown): string[] {
+  if (typeof body !== "object" || body === null || !("sentences" in body) || !Array.isArray(body.sentences)) return [];
+  return body.sentences.filter((sentence): sentence is string => typeof sentence === "string");
+}
+
 async function axNodes(cdp: CDPSession): Promise<AxNode[]> {
   const result = await cdp.send("Accessibility.getFullAXTree") as { nodes?: AxNode[] };
   return result.nodes ?? [];
@@ -632,8 +641,12 @@ test("persists the local server address and applies a server AI suggestion with 
       await page.locator(field.selector).focus();
       await expect(page.locator("gloss-writing-panel")).toBeAttached({ timeout: 15_000 });
       await typeFixtureText(page, field.selector, field.text);
+      // Wave 2: focus alone may send a memory-only lookup (sentences, no
+      // text, no model). The paid check this test applies a suggestion from
+      // is the non-memory request carrying the typed field text.
       const fieldPageProofreads = () => appRequests.filter((request) =>
-        request.path === "/api/proofread" && bodyText(request.body) === field.text);
+        request.path === "/api/proofread" && !isMemoryOnly(request.body)
+        && (bodyText(request.body) === field.text || bodySentences(request.body).includes(field.text)));
       // Checks start by themselves once the typing pauses; nothing has to be
       // opened for the server to be asked.
       await expect.poll(() => fieldPageProofreads().length, { timeout: 30_000 }).toBeGreaterThan(0);
@@ -650,7 +663,7 @@ test("persists the local server address and applies a server AI suggestion with 
     }
 
     expect(blockedRequests, "the test must not reach a remote origin or provider").toEqual([]);
-    expect(appRequests.filter((request) => request.path === "/api/proofread").length).toBeGreaterThanOrEqual(fields.length);
+    expect(appRequests.filter((request) => request.path === "/api/proofread" && !isMemoryOnly(request.body)).length).toBeGreaterThanOrEqual(fields.length);
   } finally {
     await cdp?.detach().catch(() => undefined);
     await context?.close().catch(() => undefined);

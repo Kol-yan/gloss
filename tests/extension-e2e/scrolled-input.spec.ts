@@ -231,7 +231,15 @@ function isMissingChromeDistribution(error: unknown): boolean {
 
 function proofreadMock(request: ApiRequest): ApiResponse | undefined {
   if (request.path !== "/api/proofread") return undefined;
-  const text = (request.body as { text?: unknown } | null)?.text;
+  const body = request.body as { text?: unknown; sentences?: unknown; memoryOnly?: unknown } | null;
+  // Wave 2 activation sends one memory-only lookup carrying sentences and no
+  // text. The engine does not know them, so every index comes back unknown
+  // and the sentences stay pending for the first real edit.
+  if (body?.memoryOnly === true) {
+    const sentences = Array.isArray(body.sentences) ? body.sentences : [];
+    return { body: { textHash: "a".repeat(64), suggestions: [], unknown: sentences.map((_, index) => index) } };
+  }
+  const text = body?.text;
   if (typeof text !== "string") return { status: 400, body: { error: { code: "invalid_request" } } };
   return { body: proofreadBody(text) };
 }
@@ -267,6 +275,13 @@ async function runCase(
     if (entry === "fill") {
       await instance.page.locator(field.selector).fill(SCROLLED_INPUT_SENTENCE);
       await instance.page.locator(field.selector).focus();
+      // A programmatic fill is not an edit, so wave 2 sends only the
+      // memory-only lookup for it. One trusted typed character and its
+      // deletion restore the exact sentence and arm the model check the
+      // geometry assertions need.
+      await instance.page.keyboard.press("End");
+      await instance.page.keyboard.type("x");
+      await instance.page.keyboard.press("Backspace");
     } else {
       await instance.page.locator(field.selector).fill("");
       await instance.page.locator(field.selector).focus();
