@@ -1,6 +1,10 @@
-# gloss
+# <img src="brand/gloss-mark.svg" alt="" width="40" height="40" align="absmiddle"> gloss
 
-**Turn the words you know into words you use.**
+**Write it right. Then make the words your own.**
+
+Free grammar checks · Open source · Bring your own AI key
+
+<img src="docs/readme-hero.png" alt="gloss underlines mistakes in a sentence, shows a word you are learning and takes dictation" width="830">
 
 gloss is for people who write in English as a second language. It checks your
 writing and picks out wording worth learning. Then it asks you to use that
