@@ -197,10 +197,20 @@ test("shows no floating today's words overlays, keeps own-use marks and the My w
   await expect.poll(() => instance?.apiRequests.filter((request) => request.path === "/api/words/today").length ?? 0)
     .toBeGreaterThan(0);
   const reloadedField = await focus(page);
+  const reloadedWidget = page.getByRole("button", { name: /^Open gloss writing suggestions/ });
+  await reloadedWidget.click();
+  await page.getByRole("button", { name: "Show more" }).click();
+  // The request may be served from the worker cache after reload. Wait for
+  // the visible word row so the typing check starts after data is ready.
+  await expect(page.locator("gloss-writing-panel .gs-section-row[aria-label='bottleneck, not yet']")).toBeVisible();
+  await reloadedWidget.click();
+  await reloadedField.focus();
   await pauseClock(page);
   await reloadedField.pressSequentially("bottlenecks ");
   await expect(page.locator("gloss-ui .today-reminder[role='status']")).toHaveCount(0);
-  const reloadedWidget = page.getByRole("button", { name: /^Open gloss writing suggestions/ });
+  await expect.poll(() => instance?.apiRequests.filter((request) =>
+    request.path === "/api/words/today" && request.method === "POST").length ?? 0).toBe(1);
+  await expect(reloadedField).toHaveValue("bottlenecks ");
   await reloadedWidget.hover();
   await expect(page.locator("gloss-ui .today-tip[role='tooltip']")).toHaveCount(0);
   await page.mouse.move(4, 4);
@@ -362,7 +372,11 @@ test("keeps the own-use checkmark clear of the next letter without changing the 
   async function expectMarkClearOfNextLetter(): Promise<void> {
     const mark = page.locator("gloss-ui .daily-mark").first();
     await expect(mark).toBeVisible();
-    const markBox = await mark.boundingBox();
+    let markBox: { x: number; y: number; width: number; height: number } | null = null;
+    await expect.poll(async () => {
+      markBox = await mark.boundingBox();
+      return markBox !== null;
+    }).toBe(true);
     const nextLetter = await field.evaluate((element) => {
       const text = element.textContent ?? "";
       const index = text.lastIndexOf("a");

@@ -500,7 +500,11 @@ function collectLineNodes(node: CdpNode, scope: Scope, out: Array<{ node: CdpNod
   if (node.contentDocument) collectLineNodes(node.contentDocument, "iframe", out);
   const attributes = node.attributes ?? [];
   const index = attributes.indexOf("class");
-  if (node.backendNodeId && index >= 0 && attributes[index + 1]?.split(/\s+/u).includes("gs-line")) {
+  const classes = index >= 0 ? attributes[index + 1]?.split(/\s+/u) ?? [] : [];
+  // Pending sentence markers can satisfy a line-count wait before the
+  // resolved word suggestion arrives. Geometry checks must measure the
+  // committed underline, not that temporary whole-sentence status marker.
+  if (node.backendNodeId && classes.includes("gs-line") && !classes.includes("is-waiting")) {
     out.push({ node, scope });
   }
 }
