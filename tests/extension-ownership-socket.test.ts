@@ -17,6 +17,7 @@ const mocks: {
   get: Mock;
   set: Mock;
   platform: Mock;
+  fetch: Mock;
   runtime: Record<string, unknown>;
 } = {
   storage: {},
@@ -24,6 +25,7 @@ const mocks: {
   get: vi.fn(),
   set: vi.fn(),
   platform: vi.fn(),
+  fetch: vi.fn(),
   runtime: {},
 };
 
@@ -110,6 +112,8 @@ describe("browser ownership socket wiring", () => {
       onStartup: { addListener: vi.fn() },
       onMessage: { addListener: vi.fn() },
     };
+    mocks.fetch = vi.fn(async () => ({ ok: true, text: async () => "gloss" }));
+    vi.stubGlobal("fetch", mocks.fetch);
     vi.stubGlobal("WebSocket", FakeSocket);
     vi.stubGlobal("chrome", {
       runtime: mocks.runtime,
@@ -186,6 +190,48 @@ describe("browser ownership socket wiring", () => {
 
     expect(FakeSocket.instances).toHaveLength(0);
     expect(mocks.platform).not.toHaveBeenCalled();
+  });
+
+  it("opens no socket while the Mac app is absent, backing off between probes", async () => {
+    mocks.fetch.mockRejectedValue(new Error("connection refused"));
+    await loadBackground();
+
+    expect(FakeSocket.instances).toHaveLength(0);
+    await settle(RETRY_MS - 1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    await settle(1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(FakeSocket.instances).toHaveLength(0);
+    // Second miss waits twice as long.
+    await settle(RETRY_MS - 1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    await settle(RETRY_MS + 1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+    expect(FakeSocket.instances).toHaveLength(0);
+  });
+
+  it("opens the socket once a restarting app starts answering", async () => {
+    mocks.fetch
+      .mockRejectedValueOnce(new Error("connection refused"))
+      .mockResolvedValue({ ok: true, text: async () => "gloss" });
+    await loadBackground();
+    expect(FakeSocket.instances).toHaveLength(0);
+
+    await settle(RETRY_MS);
+    expect(FakeSocket.instances).toHaveLength(1);
+    FakeSocket.instances[0].accept();
+    expect(FakeSocket.instances[0].sent).toEqual(["enabled"]);
+  });
+
+  it("cancels pending probes when the switch goes off while the app is absent", async () => {
+    mocks.fetch.mockRejectedValue(new Error("connection refused"));
+    await loadBackground();
+    storageChanged({ checksEnabled: { newValue: false } });
+    const probes = mocks.fetch.mock.calls.length;
+
+    await settle(120_000);
+    expect(mocks.fetch).toHaveBeenCalledTimes(probes);
+    expect(FakeSocket.instances).toHaveLength(0);
   });
 
   it("closes the socket at once when the browser switch goes off, and sends nothing more", async () => {

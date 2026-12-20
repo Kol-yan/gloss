@@ -158,6 +158,9 @@ const browserOwnership = createBrowserOwnership({
   runtime: ext.runtime,
   storage: ext.storage.local,
   createSocket: (url, protocol) => new WebSocket(url, protocol),
+  // Probe the app's HTTP presence first; the socket opens only on an answer,
+  // so a closed or restarting app leaves no WebSocket errors behind.
+  probeMacApp: () => macAppResponding((...args) => globalThis.fetch(...args)),
 });
 void browserOwnership.loadSwitch();
 

@@ -15,6 +15,11 @@ export const RETRY_MS = 3_000;
 // A connection that is still connecting after this long is abandoned and
 // retried, so a bridge that accepts TCP but stalls cannot hold the socket.
 export const CONNECT_TIMEOUT_MS = 5_000;
+// Back-off cap while the Mac app does not answer the presence probe: the
+// probe delay doubles each miss (retryMs, 2x, 4x, ...) up to this cap, so a
+// long-closed app costs one quiet fetch instead of a WebSocket error every
+// few seconds on chrome://extensions.
+export const PRESENCE_RETRY_MAX_MS = 30_000;
 
 const ENABLED_MESSAGE = "enabled";
 
@@ -29,12 +34,18 @@ export function createBrowserOwnership({
   runtime,
   storage,
   createSocket,
+  // Answers true only when the Mac app's loopback listener replies with its
+  // presence body. The socket opens only after a true answer, so an absent
+  // or restarting app never produces a WebSocket error. Defaults to present
+  // so direct unit wiring without a probe keeps the old behavior.
+  probeMacApp = async () => true,
   setTimer = (callback, ms) => setTimeout(callback, ms),
   clearTimer = (id) => clearTimeout(id),
   url = BROWSER_OWNERSHIP_URL,
   protocol = BROWSER_OWNERSHIP_PROTOCOL,
   heartbeatMs = HEARTBEAT_MS,
   retryMs = RETRY_MS,
+  presenceRetryMaxMs = PRESENCE_RETRY_MAX_MS,
   connectTimeoutMs = CONNECT_TIMEOUT_MS,
 }) {
   // The live session, or null while the switch is off or this is not a Mac.
@@ -73,6 +84,18 @@ export function createBrowserOwnership({
     }, retryMs);
   }
 
+  // Quiet path while the app is absent or restarting: probe again after a
+  // delay that doubles per miss, capped. No socket is opened on a miss.
+  function scheduleProbeRetry(current) {
+    if (session !== current) return;
+    const delay = Math.min(retryMs * 2 ** current.probeMisses, presenceRetryMaxMs);
+    current.probeMisses += 1;
+    current.retry = setTimer(() => {
+      current.retry = null;
+      void connect(current);
+    }, delay);
+  }
+
   // Drops a socket that is still connecting past the deadline, without
   // waiting for its own close event, and retries on the normal schedule.
   function abandon(current, socket) {
@@ -103,6 +126,18 @@ export function createBrowserOwnership({
       session = null;
       return;
     }
+    let present = false;
+    try {
+      present = await probeMacApp();
+    } catch {
+      present = false;
+    }
+    if (session !== current) return;
+    if (!present) {
+      scheduleProbeRetry(current);
+      return;
+    }
+    current.probeMisses = 0;
 
     let socket;
     try {
@@ -137,7 +172,7 @@ export function createBrowserOwnership({
 
   function start() {
     if (session) return;
-    const current = { socket: null, heartbeat: null, retry: null, connect: null };
+    const current = { socket: null, heartbeat: null, retry: null, connect: null, probeMisses: 0 };
     session = current;
     void connect(current);
   }
