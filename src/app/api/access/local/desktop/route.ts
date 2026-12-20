@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireEmptyAccessBody } from "@/server/auth/access-body";
-import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session";
+import { createEmbeddedLocalSession, setEmbeddedLocalSessionCookie } from "@/server/auth/embedded-local-session";
 import { EMBEDDED_LOCAL_SECRET_HEADER, matchesEmbeddedLocalSecret } from "@/server/auth/embedded-local-secret";
 import { isSameOriginPost } from "@/server/auth/origin";
-import { getSessionCookieName, SESSION_TTL_SECONDS } from "@/server/auth/sessions";
 import { learnerStatus } from "@/server/auth/status";
 import { getConfig, isEmbeddedLocalModeActive } from "@/server/config";
 import { errorResponse, jsonError } from "@/server/http";
@@ -24,15 +23,7 @@ export async function POST(request: Request) {
     const response = NextResponse.json(learnerStatus(redemption.learner, { config }), {
       headers: { "Cache-Control": "no-store" },
     });
-    response.cookies.set({
-      name: getSessionCookieName(request),
-      value: redemption.sessionToken,
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      path: "/",
-      maxAge: SESSION_TTL_SECONDS,
-    });
+    setEmbeddedLocalSessionCookie(response, request, redemption.sessionToken);
     return response;
   } catch (error) {
     return errorResponse(error);

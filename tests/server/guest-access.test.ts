@@ -7,6 +7,8 @@ vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersM
 import { GET as availabilityRoute, POST as guestRoute } from "@/app/api/access/guest/route";
 import { POST as desktopGuestRoute } from "@/app/api/access/guest/desktop/route";
 import { POST as localDesktopRoute } from "@/app/api/access/local/desktop/route";
+import { POST as handoffRoute } from "@/app/api/access/local/desktop/handoff/route";
+import { GET as handoffOpenRoute } from "@/app/api/access/local/desktop/open/route";
 import { guestClientIpHash, createGuestSession } from "@/server/auth/guest";
 import { findLearnerBySessionToken, getSessionCookieName, SESSION_TTL_SECONDS } from "@/server/auth/sessions";
 import { getConfig } from "@/server/config";
@@ -84,6 +86,7 @@ function cleanupGuestLearners() {
   db.prepare("DELETE FROM guest_enrollments").run();
   db.prepare(`DELETE FROM learners WHERE quota_profile IN ('guest', 'local')`).run();
   db.prepare("DELETE FROM settings WHERE key = 'embedded_local_learner_id'").run();
+  db.prepare("DELETE FROM settings WHERE key LIKE 'embedded_browser_handoff:%'").run();
 }
 
 describe("guest access", () => {
@@ -568,6 +571,64 @@ describe("guest access without Turnstile in production", () => {
       expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM learners WHERE quota_profile = 'local'").get()?.n)).toBe(1);
       expect(enrollmentCount()).toBe(0);
       expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n)).toBe(sessionsBeforeGuestRoute);
+    });
+  });
+
+  it("hands the embedded local session to a fresh browser through a one-time code", async () => {
+    const origin = "http://127.0.0.1:4377";
+    const host = "127.0.0.1:4377";
+    const launchSecret = "test-only-launch-secret";
+    await withEnv({
+      ...productionEnv(origin),
+      GLOSSY_EMBEDDED_LOCAL_MODE: "true",
+      GLOSSY_EMBEDDED_LOCAL_SECRET: launchSecret,
+    }, async () => {
+      const handoffRequest = (body: unknown, headers: Record<string, string> = {}) => new Request(`${origin}/api/access/local/desktop/handoff`, {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "content-type": "application/json", origin, "sec-fetch-site": "same-origin", host, ...headers },
+      });
+      const openRequest = (query: string) => new Request(`${origin}/api/access/local/desktop/open?${query}`, {
+        headers: { host },
+      });
+
+      // Without the launch secret nothing is minted and no learner appears.
+      expect((await handoffRoute(handoffRequest({ to: "/practice" }))).status).toBe(403);
+      expect((await handoffRoute(handoffRequest({ to: "/practice" }, { "x-gloss-local-secret": "wrong-launch-secret" }))).status).toBe(403);
+      expect((await handoffRoute(handoffRequest({ to: "https://example.com" }, { "x-gloss-local-secret": launchSecret }))).status).toBe(400);
+      expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM learners WHERE quota_profile = 'local'").get()?.n)).toBe(0);
+
+      const minted = await handoffRoute(handoffRequest({ to: "/practice" }, { "x-gloss-local-secret": launchSecret }));
+      expect(minted.status).toBe(200);
+      const { code } = await minted.json() as { code: string };
+      expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+      // The browser exchange sets the ordinary session cookie for the same
+      // learner the desktop session route creates, then redirects onward.
+      const opened = await handoffOpenRoute(openRequest(`code=${code}&to=/practice`)) as NextResponse;
+      expect(opened.status).toBe(303);
+      expect(opened.headers.get("location")).toBe(`http://${host}/practice`);
+      const cookie = opened.cookies.get("glossy_session")?.value ?? "";
+      const learner = findLearnerBySessionToken(cookie);
+      expect(learner?.quotaProfile).toBe("local");
+
+      // The code is single-use, and a tampered target never signs anyone in.
+      expect((await handoffOpenRoute(openRequest(`code=${code}&to=/practice`))).status).toBe(403);
+
+      const second = await handoffRoute(handoffRequest({ to: "/practice" }, { "x-gloss-local-secret": launchSecret }));
+      const { code: secondCode } = await second.json() as { code: string };
+      expect((await handoffOpenRoute(openRequest(`code=${secondCode}&to=/editor`))).status).toBe(403);
+
+      // An expired code is refused and removed.
+      const third = await handoffRoute(handoffRequest({ to: "/expressions" }, { "x-gloss-local-secret": launchSecret }));
+      const { code: thirdCode } = await third.json() as { code: string };
+      const { hashToken } = await import("@/server/auth/tokens");
+      getDb().prepare("UPDATE settings SET value = ? WHERE key = ?").run(
+        JSON.stringify({ to: "/expressions", expiresAt: new Date(Date.now() - 1000).toISOString() }),
+        `embedded_browser_handoff:${hashToken(thirdCode)}`,
+      );
+      expect((await handoffOpenRoute(openRequest(`code=${thirdCode}&to=/expressions`))).status).toBe(403);
+      expect(getDb().prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE 'embedded_browser_handoff:%'").get()).toEqual({ n: 0 });
     });
   });
 
