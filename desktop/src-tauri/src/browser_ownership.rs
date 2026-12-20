@@ -350,12 +350,34 @@ pub(crate) fn start_connection(stream: TcpStream, raw: Vec<u8>) {
 /// RAII clears the session on every exit. Never touches the existing
 /// `/` and `/connection` routes: the listener only calls here for
 /// `GET /browser-ownership`.
+fn reject(mut stream: &TcpStream, status: u16, body: &str) {
+    let status_text = if status == 403 { "Forbidden" } else { "Bad Request" };
+    let response = format!(
+        "HTTP/1.1 {status} {status_text}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
+
 fn serve_on(registry: &Registry, stream: TcpStream, raw: Vec<u8>) {
-    if validate_prelude(&raw).is_none() || stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT)).is_err() {
+    if validate_prelude(&raw).is_none() {
+        reject(&stream, 403, "forbidden");
         return;
     }
-    let Some(process) = registry.resolve_browser_process(&stream) else {
+    if stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT)).is_err() {
+        reject(&stream, 403, "forbidden");
         return;
+    }
+    // The peer-process scan can take seconds on a busy Mac (it walks every
+    // process table). Handshake first so a real extension origin gets its
+    // 101 at once instead of hanging until the scan finishes or the client
+    // gives up; registration still waits for a proven browser identity, and
+    // an unproven peer is closed without ever sending `ready`.
+    let peer_stream = match stream.try_clone() {
+        Ok(clone) => clone,
+        Err(_) => return,
     };
 
     let replay = ReplayStream::new(raw, stream);
@@ -385,8 +407,14 @@ fn serve_on(registry: &Registry, stream: TcpStream, raw: Vec<u8>) {
         Err(_) => return,
     };
 
+    let Some(process) = registry.resolve_browser_process(&peer_stream) else {
+        let _ = socket.close(None);
+        let _ = socket.get_mut().stream.flush();
+        return;
+    };
+
     let mut guard: Option<SessionGuard<'_>> = None;
-    socket.get_mut().deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    socket.get_mut().deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let message = match socket.read() {
             Ok(message) if Instant::now() < socket.get_mut().deadline => message,
@@ -671,7 +699,7 @@ mod tests {
             let mut client = TcpStream::connect(addr).expect("connect");
             client.write_all(&handshake_request(origin, "")).expect("handshake");
             let head = String::from_utf8_lossy(&read_head(&mut client)).into_owned();
-            assert!(!head.starts_with("HTTP/1.1 101"), "must not upgrade, got: {head}");
+            assert!(head.starts_with("HTTP/1.1 403"), "clear refusal, got: {head}");
             drop(client);
             handle.join().expect("server thread");
         }
@@ -691,7 +719,7 @@ mod tests {
         tampered = tampered.replacen(super::super::windows::PRESENCE_HOST, "evil.example", 1);
         client.write_all(tampered.as_bytes()).expect("handshake");
         let head = String::from_utf8_lossy(&read_head(&mut client)).into_owned();
-        assert!(!head.starts_with("HTTP/1.1 101"), "got: {head}");
+        assert!(head.starts_with("HTTP/1.1 403"), "clear refusal, got: {head}");
         drop(client);
         handle.join().expect("server thread");
     }
@@ -704,9 +732,62 @@ mod tests {
         let mut client = TcpStream::connect(addr).expect("connect");
         client.write_all(&handshake_request(Some("chrome-extension://abc"), "")).expect("handshake");
         let head = read_head(&mut client);
-        assert!(!head.starts_with(b"HTTP/1.1 101"), "must not upgrade without identity");
+        // Handshake answers at once (101), but an unproven peer never gets
+        // `ready` or a session: the socket closes instead of hanging.
+        assert!(head.starts_with(b"HTTP/1.1 101"), "handshake must not hang, got: {head:?}");
+        assert_eq!(read_server_text(&mut client), None, "no ready without identity");
         drop(client);
         handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn wrong_subprotocol_gets_a_clear_refusal() {
+        let (listener, handle) = with_server(test_registry());
+        let addr = listener.local_addr().expect("addr");
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let request = String::from_utf8(handshake_request(Some("chrome-extension://abc"), "")).expect("text").replacen(
+            OWNERSHIP_SUBPROTOCOL,
+            "gloss.other.v9",
+            1,
+        );
+        client.write_all(request.as_bytes()).expect("handshake");
+        let head = String::from_utf8_lossy(&read_head(&mut client)).into_owned();
+        assert!(head.starts_with("HTTP/1.1 403"), "clear refusal, got: {head}");
+        drop(client);
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn process_is_owned_while_socket_open_and_released_on_close() {
+        let registry = std::sync::Arc::new(test_registry());
+        let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral listener");
+        let owned = listener.try_clone().expect("clone listener");
+        let server_registry = registry.clone();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = owned.accept().expect("accept");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut raw = Vec::new();
+            let mut buffer = [0u8; 512];
+            while raw.len() < HANDSHAKE_LIMIT && !raw.windows(4).any(|part| part == b"\r\n\r\n") {
+                match (&stream).read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => raw.extend_from_slice(&buffer[..read]),
+                }
+            }
+            serve_on(&server_registry, stream, raw);
+        });
+        let addr = listener.local_addr().expect("addr");
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client.write_all(&handshake_request(Some("chrome-extension://abc"), "")).expect("handshake");
+        let head = String::from_utf8(read_head(&mut client)).expect("text head");
+        assert!(head.starts_with("HTTP/1.1 101"), "got: {head}");
+        assert!(!registry.owns_process(TEST_PID), "not owned before first enabled");
+        client.write_all(&masked_text("enabled")).expect("enabled");
+        assert_eq!(read_server_text(&mut client).as_deref(), Some("ready"));
+        assert!(registry.owns_process(TEST_PID), "owned while the socket is open");
+        drop(client);
+        handle.join().expect("server thread");
+        assert!(!registry.owns_process(TEST_PID), "released when the socket closes");
     }
 
     #[test]
