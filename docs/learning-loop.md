@@ -123,3 +123,46 @@ The extension does not store provider keys and does not support visitor BYOK.
 For provider routes, storage, and quotas, see [Models](models.md) and
 [Architecture](../ARCHITECTURE.md). For hosted setup, see
 [Self-hosting](../SELF_HOSTING.md).
+
+## 8. Grammar mistakes, the editor Learning tab, and the starter set
+
+An accepted correction is recorded as a grammar mistake event
+(`src/server/grammar/mistakes.ts`, `POST /api/mistakes`); no model is called.
+The same edit three times within 14 days becomes a grammar point for practice;
+"Not for me" hides it until the mistake recurs three more times. The learner's
+sentence context is kept at most 30 days and only when the recorded span
+aligns with the original text — a misaligned example is dropped rather than
+taught. Undoing an accepted correction (`DELETE`) no longer counts it.
+
+Opening the editor's Learning tab sends qualifying current text for expression
+suggestions (`src/features/editor/editor-screen.tsx`); results are cached per
+exact text in memory, a stale response never overwrites newer text, and the
+tab reports idle/pending/ready/failed/quota/unavailable without blocking
+Checks or AI. Saving a suggestion is the learner's choice; it is not evidence
+of independent use (see §1, §3).
+
+The starter vocabulary is validated at load and in tests
+(`src/server/learning/starter/schema.ts`, `scripts/check-starter-set.ts`):
+every entry needs a 2–12-word definition, an example sentence containing the
+entry, 3 hint phrases and pronunciation, with no duplicated expressions and
+no hint step that leaks the answer. The compiled-in set must stay at or above
+650 entries with at least 250 at C1 or above. Frequency bands derive from
+Google Books Ngram data under CC BY 3.0 (see `THIRD_PARTY_NOTICES.md`); the
+curated entries themselves are the project's own, under the application
+licence.
+
+## 9. Journal events and edge words
+
+Each learner has a stable learning device identity
+(`src/server/learning/events.ts`): `eventId` is `deviceId:deviceSeq`, where
+`deviceId` is 32 lowercase hex characters and `deviceSeq` is a per-device
+sequence from the learner row. Replay orders events by UTC time, then device
+ID, then sequence, so imports from several devices merge deterministically.
+Import deduplicates by `eventId` and rejects an event whose payload conflicts
+with the stored copy; the 8 MiB / 50,000-event limits are in §5.
+
+`GET /api/words/edge` (`src/server/learning/edge-words.ts`) returns at most
+three words from today's stored daily list that the learner is close to using
+unprompted (accepted independent uses below the Active threshold). It makes
+no model call, so the quiet line under the writing field is stable for the
+whole UTC day and never changes mid-writing.

@@ -6,7 +6,7 @@ gloss is one Next.js container with a SQLite database on a mounted folder. This 
 
 - A Linux host with Docker and Compose, about 1 GB of free memory.
 - HTTPS in front of the container (a reverse proxy or a tunnel). The session cookie is `Secure`, so browsers only keep it over HTTPS (or on `localhost`).
-- An OpenRouter API key (proofreading, sentence detection, practice exercises and translations) and, for evaluation of practice answers and speech-to-text, a Meta API key. Without a key the features that need it report that they are switched off, and the editor still runs its local checks.
+- An OpenRouter API key (proofreading, sentence detection, practice exercises and translations) and, for evaluation of practice answers and speech-to-text, a Meta API key. Without a key the features that need it report that they are switched off, and the editor still runs its local Harper checks. Learners can instead bring their own keys in AI Settings — see the [verified BYOK starting point in docs/models.md](docs/models.md#a-verified-byok-starting-point-gpt-oss-120b-on-groq).
 - Cloudflare Turnstile keys when the instance should offer the free guest demo. Guest enrollment without both keys is refused by default. A separate opt-in is available only for single-user use on the operator's own computer; see the local setup below.
 
 ## 1. Configure

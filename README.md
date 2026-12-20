@@ -14,18 +14,17 @@ of you, later from memory.
 The app supports learners from A2 to C1. Its Word Check is a self-report used
 to choose practice words, not a formal CEFR assessment.
 
-[Run the editor](#run-it-locally) to check your writing
-without an API key. [gloss.li](https://gloss.li) has installation guides
-and download status: gloss.li is a landing page, not the app. The hosted
-editor and guest sign-up are currently unavailable, and there is no hosted
-practice to open there. Practice runs where gloss runs for you — in the
-local Mac app or a [self-hosted](SELF_HOSTING.md) copy: write, save the
-wording gloss picks out, then practice it from memory. See the
-[roadmap](ROADMAP.md) for upcoming work.
+Gloss runs on your own computer or your own server — install it below and
+start writing; no hosted account is needed. [Run the editor](#run-it-locally)
+to check your writing without an API key, or build the Mac app from source
+([`desktop/`](desktop/README.md)). [gloss.li](https://gloss.li) is the
+project landing page with installation guides and download status.
+Practice runs in the local Mac app or a [self-hosted](SELF_HOSTING.md) copy:
+write, save the wording gloss picks out, then practise it from memory.
 
 | Surface | Status |
 |---|---|
-| Web app | Run the editor and practice on your own computer or server. |
+| Web app | Run the editor and practice on your own computer or server — see [self-hosting conditions](SELF_HOSTING.md#without-docker). |
 | Browser extension ([`extension/`](extension/README.md)) | Beta. Chromium build from source with device-local Harper checks; Firefox 140 or newer as an unsigned preview. No store listing yet. |
 | macOS app ([`desktop/`](desktop/README.md)) | Beta. Build from source. The app runs its own local engine. |
 
@@ -61,49 +60,27 @@ days apart.
 evidence. The current rules are in [docs/learning-loop.md](docs/learning-loop.md).
 
 
-## Models
+## Models and your own keys
 
-Routine text jobs (sentence detection, proofreading, practice exercises,
-practice translations and dictation clean-up) use a fast tier; the hosted
-default is `openai/gpt-oss-120b` via OpenRouter. Evaluating open-ended
-practice answers and speech-to-text use their own models. The model proposes
-and code decides: positions, diffs, verdicts and schedules come from
-deterministic code.
-
-You can bring your own provider keys and choose a model per task in AI
-Settings. See [evaluation results](eval/README.md) for corpus history and
-[docs/models.md](docs/models.md) for the model catalog, settings, prices and
-quotas.
+Local Harper checks always work without a key. AI-backed features — asking
+for a proofread, generating practice exercises, evaluating open-ended
+answers, translations and dictation clean-up — need a model configured by
+you: your server operator's keys, or your own provider keys in AI Settings.
+One verified starting point for the fast text jobs (proofreading, sentence
+detection, practice generation and translations) is GPT-OSS 120B on Groq,
+chosen per task in AI Settings; it does not cover open-ended evaluation or
+speech-to-text. See [docs/models.md](docs/models.md) for the catalog of
+verified task roles and [SELF_HOSTING.md](SELF_HOSTING.md) for operator
+setup. No hosted Gloss service is implied by these examples.
 
 ## Architecture
 
-gloss is one Next.js app with a SQLite database (`node:sqlite`). The same
-Docker image runs locally, hosted or self-hosted.
-
-```text
-Browser                                   Server (Next.js route handlers)
-├─ Editor + Harper rule checker (WASM)    ├─ Guest, invite and visitor-key sessions
-│   local suggestions, never uploaded     ├─ Budget: hosted quotas and spending caps
-├─ Practice: four exercise forms          ├─ Fast tier: detection, proofreading, exercises
-├─ Dictation                              ├─ Smart tier: evaluation; fast tier: dictation clean-up
-└─ My words                               ├─ Speech tier: speech-to-text
-                                          └─ SQLite
-```
-
-- **Local checks with selective cloud requests.** Rule-based checks run in the
-  browser. Cloud requests follow eligible typing, feature use, or an explicit
-  action such as proofreading or practice.
-- **The model proposes, code decides.** Models return corrected sentences or
-  facts about an answer. Positions, diffs, verdicts and schedules come from
-  deterministic code.
-- **Hosted budgets and visitor keys.** Hosted calls reserve a worst-case cost
-  and check learner quotas and instance daily and period ceilings. BYOK calls
-  have no Gloss daily quota or operator spending ceiling; for unpriced BYOK
-  models there is no local per-call money bound. Gloss allows at most two active
-  calls per learner and provider connection, with no per-minute BYOK cap.
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, API, budget and
-identity rules.
+gloss is one Next.js app with a SQLite database (`node:sqlite`), a Harper
+grammar checker (WebAssembly), Tauri for the macOS app and a Manifest V3
+extension. Local checks run on your device; cloud requests follow feature
+use or an explicit action. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
+invariants — identity, text ranges, privacy and budget rules — and
+[docs/models.md](docs/models.md) for model routing.
 
 ## Run it locally
 
@@ -204,6 +181,11 @@ npm run lint && npm run typecheck && npm test && npm run build
 - The corpus runners in `eval/` call models only with `--live`, and only up to
   a spend cap.
 
+## What's next
+
+An easy first start, a smooth way into full practice, and an install you
+can trust — see [ROADMAP.md](ROADMAP.md) for the short version.
+
 ## Licence
 
 gloss is licensed under [AGPL-3.0-only](LICENSE). If you run a modified
@@ -213,3 +195,5 @@ Third-party packages keep their own licences. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The models are reached over
 their providers' APIs under those providers' terms. No model weights are
 included.
+
+Built with Next.js, TypeScript and SQLite, the Harper grammar checker (WebAssembly), Tauri, and a Manifest V3 extension — see [ARCHITECTURE.md](ARCHITECTURE.md).

@@ -30,6 +30,16 @@ listed model's table price; a price override does not enable an unknown model.
 Visitors who bring their own keys can choose a provider and model for each task
 in AI Settings (see [Visitor keys](#visitor-keys)).
 
+### A verified BYOK starting point: GPT-OSS 120B on Groq
+
+For learners who bring their own key, the verified execution catalog
+includes GPT-OSS 120B on Groq for the Writing and Practice text tasks
+(proofreading, sentence detection, practice situation and exercise
+generation, practice translations, and dictation clean-up). Choose it per
+task in AI Settings. It does not cover smart-tier evaluation of open-ended
+answers or speech-to-text, and Groq free plans may apply daily rate limits.
+This is a bring-your-own-key option, not a hosted Gloss service.
+
 ## The smart tier: evaluating practice responses
 
 The regular word-engine session checks choice and recall answers in code. It
