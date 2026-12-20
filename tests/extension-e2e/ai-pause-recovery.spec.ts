@@ -42,6 +42,12 @@ function proofreadRequests(instance: Harness): ApiRequest[] {
   return instance.apiRequests.filter((request) => request.path === "/api/proofread");
 }
 
+// The paid re-check only: a memory-only lookup on focus also posts to
+// /api/proofread and must not count as the resumed AI check.
+function paidProofreadRequests(instance: Harness): ApiRequest[] {
+  return proofreadRequests(instance).filter((request) => (request.body as { memoryOnly?: unknown } | null)?.memoryOnly !== true);
+}
+
 function okAnswer(request: ApiRequest): ApiResponse {
   const text = (request.body as { text?: string } | null)?.text ?? "";
   const start = text.indexOf("goed");
@@ -90,6 +96,101 @@ test("asks the engine again within a minute after a long pause with no fallback,
   expect((later?.body as { text?: string }).text).toContain("goed");
 });
 
+test("resumes after the page was hidden during the pause and shown again", async () => {
+  test.setTimeout(180_000);
+  let refusing = true;
+  harness = await startHarness({
+    extensionPath: extensionPackage,
+    fixtureHtml: FIXTURE,
+    onApiRequest: (request) => {
+      if (request.path === "/api/me") {
+        return { body: { learner: { id: "pause-learner", displayName: "Fixture" }, aiEnabled: true, accessMode: "hosted",
+          quotas: { proofread: { used: 0, limit: 100 } } } };
+      }
+      if (request.path !== "/api/proofread") return undefined;
+      if (refusing) {
+        return { status: 429, body: { error: {
+          code: "rate_limited", message: "Please wait.", retryAt: Date.now() + 4 * 3_600_000,
+          task: "writing", fallbackConfigured: false,
+        } } };
+      }
+      return okAnswer(request);
+    },
+  });
+  await typeSentence(harness);
+  await expect.poll(() => paidProofreadRequests(harness!).length, { timeout: 20_000 }).toBe(1);
+  refusing = false;
+  // The learner switches to another tab for a while, then comes back. Hiding
+  // the page must not throw away the pending ask-again: it resumes by itself
+  // when the pause ends, with no new typing.
+  // Headless Chromium keeps every page "visible" and reports document.hidden
+  // per world, so flip it in the content script's own isolated world over CDP:
+  // that is the document the writing controller reads when a tab is hidden.
+  const session = await harness.context.newCDPSession(harness.page);
+  const isolatedIds: number[] = [];
+  session.on("Runtime.executionContextCreated", (event: unknown) => {
+    const context = (event as { context: { id: number; auxData?: { isDefault?: boolean } } }).context;
+    if (context.auxData?.isDefault === false) isolatedIds.push(context.id);
+  });
+  await session.send("Runtime.enable");
+  const setHidden = async (hidden: boolean): Promise<void> => {
+    await expect.poll(() => isolatedIds.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    for (const contextId of isolatedIds) {
+      await session.send("Runtime.evaluate", {
+        contextId,
+        expression: `Object.defineProperty(document, 'hidden', {value: ${hidden}, configurable: true}); document.dispatchEvent(new Event('visibilitychange'))`,
+      });
+    }
+  };
+  await setHidden(true);
+  await expect.poll(() => harness!.page.evaluate(() => document.querySelector("gloss-writing-panel")), { timeout: 10_000 }).toBeNull();
+  await setHidden(false);
+  await expect.poll(() => harness!.page.evaluate(() => document.querySelector("gloss-writing-panel")), { timeout: 10_000 }).not.toBeNull();
+  await expect.poll(() => paidProofreadRequests(harness!).length, { timeout: 100_000, intervals: [1_000] }).toBeGreaterThanOrEqual(2);
+});
+
+test("resumes when the extension service worker stops during the pause", async () => {
+  test.setTimeout(180_000);
+  let refusing = true;
+  harness = await startHarness({
+    extensionPath: extensionPackage,
+    fixtureHtml: FIXTURE,
+    onApiRequest: (request) => {
+      if (request.path === "/api/me") {
+        return { body: { learner: { id: "pause-learner", displayName: "Fixture" }, aiEnabled: true, accessMode: "hosted",
+          quotas: { proofread: { used: 0, limit: 100 } } } };
+      }
+      if (request.path !== "/api/proofread") return undefined;
+      if (refusing) {
+        return { status: 429, body: { error: {
+          code: "rate_limited", message: "Please wait.", retryAt: Date.now() + 4 * 3_600_000,
+          task: "writing", fallbackConfigured: false,
+        } } };
+      }
+      return okAnswer(request);
+    },
+  });
+  await typeSentence(harness);
+  await expect.poll(() => paidProofreadRequests(harness!).length, { timeout: 20_000 }).toBe(1);
+  refusing = false;
+  // MV3 service workers stop after about 30 s idle. Stopping it here must not
+  // lose the scheduled ask-again: the next check wakes it or an alarm does.
+  const browser = harness.context.browser();
+  if (!browser) throw new Error("Browser unavailable");
+  const cdp = await browser.newBrowserCDPSession();
+  try {
+    const targets = await cdp.send("Target.getTargets");
+    const serviceWorker = targets.targetInfos.find((target) =>
+      target.type === "service_worker" && target.url === `chrome-extension://${harness!.extensionId}/background.js`);
+    expect(serviceWorker).toBeTruthy();
+    const stopped = await cdp.send("Target.closeTarget", { targetId: serviceWorker!.targetId });
+    expect(stopped.success).toBe(true);
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+  await expect.poll(() => paidProofreadRequests(harness!).length, { timeout: 100_000, intervals: [1_000] }).toBeGreaterThanOrEqual(2);
+});
+
 test("resumes by itself when both models asked to wait only a few seconds", async () => {
   test.setTimeout(90_000);
   let refusals = 0;
@@ -113,7 +214,7 @@ test("resumes by itself when both models asked to wait only a few seconds", asyn
     },
   });
   await typeSentence(harness);
-  await expect.poll(() => proofreadRequests(harness!).length, { timeout: 60_000, intervals: [500] }).toBeGreaterThanOrEqual(3);
+  await expect.poll(() => paidProofreadRequests(harness!).length, { timeout: 60_000, intervals: [500] }).toBeGreaterThanOrEqual(3);
   // The pause held no longer than the engine's own deadline plus a little slack.
   expect(refusals).toBe(2);
 });

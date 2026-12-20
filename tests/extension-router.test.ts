@@ -364,13 +364,15 @@ describe("extension message router", () => {
       }>>(async () => ({ ok: true })),
       me: vi.fn(async (context?: { origin?: string }) => ({ ok: true, learnerId, origin: context?.origin ?? origin })),
     };
+    const pauses: number[] = [];
     const router = createRouter({
       api, extensionId: me.id, getSettings: async () => currentSettings,
       now: () => clock, randomToken: () => `context-${Math.random()}`,
       epochStorage: { get: async () => ({}), set: async () => undefined },
+      onPauseUntil: (until: number) => { pauses.push(until); },
     });
     return {
-      api, router,
+      api, router, pauses,
       advance: (ms: number) => { clock += ms; },
       setLearner: (id: string) => { learnerId = id; },
       setOrigin: (value: string) => { origin = value; currentSettings = readSettings({ ...currentSettings, appOrigin: value }); },
@@ -713,6 +715,19 @@ describe("extension message router", () => {
     advance(61_000);
     expect((await router.handle({ ...request, text: "A third sentence." }, me)).ok).toBe(true);
     expect(api.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports the shortened pause end so the background can arm a wake-up alarm", async () => {
+    const { router, api, pauses } = setup();
+    const retryAt = Date.UTC(2026, 10, 4, 12, 0, 0) + 4 * 3_600_000;
+    api.check.mockResolvedValueOnce({
+      ok: false, error: "rate_limited", retryAt, task: "writing", fallbackConfigured: false,
+    } as never);
+    const request = { type: "analyze", intent: { kind: "human-edit", epoch: 0 }, expectedIdentity: { learnerId: "l1", origin: settings.appOrigin }, fieldId: "field-1", text: "A sentence." };
+    await router.handle(request, me);
+    // Not the server's four-hour deadline: the wake-up must fire at the
+    // one-minute recheck the extension actually plans.
+    expect(pauses).toEqual([Date.UTC(2026, 10, 4, 12, 1, 0)]);
   });
 
   it("asks the server again within three minutes when both models refused for hours", async () => {
