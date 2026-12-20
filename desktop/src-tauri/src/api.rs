@@ -698,6 +698,39 @@ impl Client {
             .ok_or(ApiError::BadResponse)
     }
 
+    /// Mints a one-time code that signs the system browser in as this app's
+    /// local learner and lands it on `target`. The code is short-lived and
+    /// single-use; the browser never sees the app's session token.
+    pub async fn create_browser_handoff(&self, server: &Url, launch_secret: &str, target: &str) -> ApiResult<String> {
+        if !is_embedded_local_server(server) || !(16..=512).contains(&launch_secret.len()) {
+            return Err(ApiError::BadResponse);
+        }
+        let url = server.join("api/access/local/desktop/handoff").map_err(|_| ApiError::BadResponse)?;
+        let response = self
+            .http
+            .post(url)
+            .header(CONTENT_TYPE, "application/json")
+            .header("Origin", server.origin().ascii_serialization())
+            .header("X-Gloss-Local-Secret", launch_secret)
+            .body(serde_json::json!({ "to": target }).to_string())
+            .timeout(QUICK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| ApiError::Network)?;
+        if !response.status().is_success() {
+            return Err(error_from_response(response).await);
+        }
+        #[derive(Deserialize)]
+        struct Handoff {
+            code: String,
+        }
+        let handoff: Handoff = response.json().await.map_err(|_| ApiError::BadResponse)?;
+        if !looks_like_token(&handoff.code) {
+            return Err(ApiError::BadResponse);
+        }
+        Ok(handoff.code)
+    }
+
     pub async fn me(&self, session: &Session) -> ApiResult<MeResponse> {
         let response = self
             .http

@@ -613,11 +613,7 @@ pub fn open_editor(app: &AppHandle) {
 }
 
 pub(crate) fn open_local_page(app: &AppHandle, path: &str) {
-    let origin = app.state::<AppState>().origin();
-    let url = local_page_url(&origin, path);
-    if app.opener().open_url(url, None::<&str>).is_err() {
-        log::warn!("could not open {path} in the browser");
-    }
+    windows::open_local_page(app, path);
 }
 
 #[cfg(test)]

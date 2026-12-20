@@ -297,6 +297,45 @@ pub fn show_settings<R: Runtime>(app: &AppHandle<R>) {
     let _ = window.set_focus();
 }
 
+/// Opens one of the engine's local pages in the system browser. The
+/// embedded engine's learner lives behind its session cookie, which the
+/// browser does not have, so with the launch secret the app mints a
+/// one-time handoff code and opens that instead: the browser lands signed
+/// in as the same local learner. Without an embedded secret (public or
+/// self-hosted server) the plain page URL is unchanged.
+pub fn open_local_page(app: &AppHandle, path: &str) {
+    use tauri_plugin_opener::OpenerExt;
+
+    let state = app.state::<crate::state::AppState>();
+    let origin = state.origin();
+    let server = state.server();
+    let secret = crate::state::lock(&state.embedded_local_secret)
+        .clone()
+        .filter(|secret| crate::api::is_embedded_local_server(&server) && (16..=512).contains(&secret.len()));
+    if let Some(secret) = secret {
+        let app = app.clone();
+        let target = path.to_owned();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<crate::state::AppState>();
+            let url = match state.client.create_browser_handoff(&server, &secret, &target).await {
+                Ok(code) => format!(
+                    "{}/api/access/local/desktop/open?code={code}&to={target}",
+                    origin.trim_end_matches('/')
+                ),
+                Err(_) => format!("{}{target}", origin.trim_end_matches('/')),
+            };
+            if app.opener().open_url(url, None::<&str>).is_err() {
+                log::warn!("could not open {target} in the browser");
+            }
+        });
+        return;
+    }
+    let url = format!("{}{path}", origin.trim_end_matches('/'));
+    if app.opener().open_url(url, None::<&str>).is_err() {
+        log::warn!("could not open {path} in the browser");
+    }
+}
+
 pub fn panel_visible(app: &AppHandle) -> bool {
     app.get_webview_window(PANEL).and_then(|window| window.is_visible().ok()).unwrap_or(false)
 }
