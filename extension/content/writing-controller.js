@@ -2749,7 +2749,10 @@
     identityFresh = false;
     stopListeners();
     for (const state of [...fields.values()]) {
-      cancelModelCheck(state);
+      // Keep checkDue/checkPausedUntil: the pending ask-again (for example
+      // after a provider pause) must resume when the page is shown again,
+      // not be thrown away with the hidden page's timers. The run itself
+      // still waits for a fresh identity in resumePage/refreshIdentity.
       invalidatePanelWork(state);
       state.marks = [];
       ui.setLines(state, []);
@@ -2826,9 +2829,18 @@
     try { return F.unsupportedEditorIn(document.activeElement)?.name ?? null; } catch { return null; }
   }
 
+  // Background alarm wake-up (see background.js): re-arm the pending check.
+  // scheduleAutoCheck recomputes the wait from checkDue/checkPausedUntil and
+  // refuses to run without a fresh identity or pending sentences.
+  function resumeAutoCheck() {
+    if (!enabled || document.hidden) return;
+    scheduleAutoCheck(active);
+  }
+
   globalThis.glossWritingChecks = Object.freeze({
     setEnabled,
     refreshLocalChecks,
+    resumeAutoCheck,
     isEnabled: () => enabled,
     unsupportedEditorOnPage,
   });

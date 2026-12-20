@@ -12,7 +12,7 @@
   // A missing writing controller disables checks instead of falling back to
   // a broader cloud request.
   const checks = globalThis.glossWritingChecks ?? {
-    setEnabled() {}, refreshLocalChecks() {}, isEnabled: () => false, unsupportedEditorOnPage: () => null,
+    setEnabled() {}, refreshLocalChecks() {}, resumeAutoCheck() {}, isEnabled: () => false, unsupportedEditorOnPage: () => null,
   };
   let pageChecks = { on: false, offHere: false, globalOff: false, isApp: false };
   let checksGeneration = 0;
@@ -81,6 +81,11 @@
     if (message.type === "toast") {
       ui.showToast(message.toast ?? {}, handlers);
       if (message.toast?.tone === "success") void highlight.refresh(loadWords);
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (message.type === "resume-check") {
+      checks.resumeAutoCheck?.();
       sendResponse({ ok: true });
       return false;
     }
