@@ -147,6 +147,10 @@ fn attach_tray(app: &AppHandle, content: &MenuContent) -> tauri::Result<TrayHand
     }
     // Menu errors were handled above. Icon creation itself can still fail.
     let tray = builder.build(app)?;
+    log::info!(
+        "[gloss] menu: tray icon attached ({})",
+        if full { "full menu" } else if root.is_some() { "minimal menu" } else { "icon only" }
+    );
 
     Ok(TrayHandles { tray, root, full })
 }
@@ -462,8 +466,14 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     Ok(items)
 }
 
+/// Row ids of the minimal menu, in order. Practice and My words stay here
+/// even though they need no Accessibility consent, so the minimal menu is a
+/// recovery path, not a dead end.
+pub(crate) const MINIMAL_MENU_IDS: &[&str] = &["practice", "my-words", "settings", "quit"];
+
 /// The minimal menu attached when the full menu cannot be built: it always
-/// starts gloss with an icon and a working menu of Settings and Quit gloss.
+/// starts gloss with an icon and a working menu. Practice and My words work
+/// without Accessibility consent; Settings and Quit gloss close it.
 /// The rows about the app in front, as (id, text): turn gloss off there,
 /// turn it off for an hour, and put a dragged badge back. None when the
 /// toggle and snooze rows are not paired.
@@ -484,9 +494,16 @@ pub(crate) fn app_section(content: &MenuContent) -> Option<Vec<(&'static str, &s
 }
 
 fn build_minimal_items(app: &AppHandle) -> tauri::Result<Vec<MenuItemKind<tauri::Wry>>> {
+    let practice = MenuItem::with_id(app, "practice", "Practice", true, None::<&str>)?;
+    let my_words = MenuItem::with_id(app, "my-words", "My words", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit gloss", true, None::<&str>)?;
-    Ok(vec![MenuItemKind::MenuItem(settings_item), MenuItemKind::MenuItem(quit)])
+    Ok(vec![
+        MenuItemKind::MenuItem(practice),
+        MenuItemKind::MenuItem(my_words),
+        MenuItemKind::MenuItem(settings_item),
+        MenuItemKind::MenuItem(quit),
+    ])
 }
 
 fn front_app_name(app: &AppHandle) -> Option<String> {
@@ -608,8 +625,16 @@ pub(crate) fn local_page_url(origin: &str, path: &str) -> String {
     format!("{}{path}", origin.trim_end_matches('/'))
 }
 
+pub(crate) const PRACTICE_PATH: &str = "/practice";
+
 pub fn open_editor(app: &AppHandle) {
     open_local_page(app, "/editor");
+}
+
+/// Practice through the same desktop -> local browser handoff the tray
+/// uses. Independent of the tray icon and of Accessibility consent.
+pub fn open_practice(app: &AppHandle) {
+    open_local_page(app, PRACTICE_PATH);
 }
 
 pub(crate) fn open_local_page(app: &AppHandle, path: &str) {
@@ -639,6 +664,13 @@ mod tests {
             reset_badge: false,
             check_shortcut: "Cmd+Shift+K".into(),
         }
+    }
+
+    #[test]
+    fn the_minimal_menu_keeps_practice_and_my_words_without_accessibility() {
+        // Practice and My words do not need Accessibility consent, so the
+        // recovery menu must offer them before Settings and Quit.
+        assert_eq!(MINIMAL_MENU_IDS, &["practice", "my-words", "settings", "quit"]);
     }
 
     #[test]

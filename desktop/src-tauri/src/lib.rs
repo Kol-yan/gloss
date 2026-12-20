@@ -631,6 +631,7 @@ pub fn run() {
             commands::open_settings_page,
             commands::status_retry,
             commands::open_editor,
+            commands::open_practice,
             commands::ai_settings_request,
             commands::open_key_page,
             commands::take_pending_settings_page,

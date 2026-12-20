@@ -108,7 +108,9 @@ describe("tray menu stays attached through dictation refreshes", () => {
     const failed = facts(binary, "build_failure");
     expect(failed["build_failed"]).toBe("0");
     expect(failed["tray_stored"]).toBe("1");
-    expect(failed["backing_rows"]).toBe("2");
+    expect(failed["backing_rows"]).toBe("4");
+    expect(failed["signature"]).toContain("Practice");
+    expect(failed["signature"]).toContain("My words");
     expect(failed["signature"]).toContain("Settings");
     expect(failed["signature"]).toContain("Quit gloss");
     expect(Number(failed["warns"])).toBeGreaterThan(0);
@@ -156,8 +158,10 @@ describe("tray menu stays attached through dictation refreshes", () => {
     expect(repeated["backing_rows"]).toBe("19");
   });
 
-  it("keeps working Settings and Quit handlers on the minimal menu", { timeout: 180_000 }, () => {
+  it("keeps working Practice, My words, Settings and Quit handlers on the minimal menu", { timeout: 180_000 }, () => {
     const minimal = facts(binary, "minimal_dispatch");
+    expect(minimal["signature"]).toContain("Practice");
+    expect(minimal["signature"]).toContain("My words");
     expect(minimal["signature"]).toContain("Settings");
     expect(minimal["signature"]).toContain("Quit gloss");
     expect(minimal["settings_opens"]).toBe("1");

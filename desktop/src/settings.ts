@@ -7,7 +7,7 @@ import {
   learningJournalImportFailureMessage,
   learningJournalImportMessage,
 } from "./learning-journal";
-import { generalStatus, permissionView, tipShift } from "./general-view";
+import { checkAsYouTypeNote, generalStatus, permissionView, tipShift } from "./general-view";
 import type { Overview } from "./types";
 import type { ForgetTextsResponse } from "../../src/shared/contracts";
 
@@ -33,6 +33,8 @@ const microphoneAllowed = byId<HTMLElement>("microphone-allowed");
 const microphoneNotAsked = byId<HTMLElement>("microphone-not-asked");
 const permissionsCard = byId<HTMLElement>("permissions");
 const accessibilityAlert = byId<HTMLElement>("accessibility-alert");
+const accessibilityError = byId<HTMLParagraphElement>("accessibility-error");
+const checkAsYouTypeNoteEl = byId<HTMLElement>("check-as-you-type-note");
 const accessibilityRow = byId<HTMLElement>("accessibility-row");
 const generalCheckKey = byId<HTMLElement>("general-check-key");
 const generalDictationKey = byId<HTMLElement>("general-dictation-key");
@@ -55,6 +57,7 @@ const forgetTextsDialog = byId<HTMLDialogElement>("forget-texts-confirmation");
 const forgetTextsConfirm = byId<HTMLButtonElement>("forget-texts-confirm");
 const forgetTextsCancel = byId<HTMLButtonElement>("forget-texts-cancel");
 const openEditor = byId<HTMLButtonElement>("open-editor");
+const openPractice = byId<HTMLButtonElement>("open-practice");
 
 let os = "";
 let latestOverview: Overview | null = null;
@@ -179,6 +182,8 @@ function render(overview: Overview) {
   keyLive.hidden = !overview.account.shortcutPressed;
   // Checking as you type needs the same Accessibility permission anyway.
   checkAsYouType.checked = overview.settings.checkAsYouType;
+  checkAsYouTypeNoteEl.textContent = checkAsYouTypeNote(overview);
+  checkAsYouTypeNoteEl.toggleAttribute("hidden", checkAsYouTypeNoteEl.textContent === "");
   renderDisabledPrograms({
     container: disabledPrograms,
     disabledPrograms: overview.settings.disabledPrograms,
@@ -266,10 +271,11 @@ async function run(button: HTMLButtonElement | null, error: HTMLElement | null, 
 }
 
 accessibility.addEventListener("click", () => {
-  void run(accessibility, null, () => invoke<Overview>("open_accessibility_settings"));
+  void run(accessibility, accessibilityError, () => invoke<Overview>("open_accessibility_settings"));
 });
 microphone.addEventListener("click", () => void invoke("open_microphone_settings"));
 openEditor.addEventListener("click", () => void invoke("open_editor"));
+openPractice.addEventListener("click", () => void invoke("open_practice"));
 microphoneAlertButton.addEventListener("click", () => void invoke("open_microphone_settings"));
 
 // "Change" opens the Shortcuts page and focuses its control; recording stays there.

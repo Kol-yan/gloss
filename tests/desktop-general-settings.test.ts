@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { generalStatus, hiddenGeneralNotice, permissionView, tipShift } from "../desktop/src/general-view";
+import { checkAsYouTypeNote, generalStatus, hiddenGeneralNotice, permissionView, tipShift } from "../desktop/src/general-view";
 import { learningJournalExportMessage, learningJournalImportFailureMessage } from "../desktop/src/learning-journal";
 import type { Account } from "../desktop/src/types";
 
@@ -60,6 +60,37 @@ describe("General permission view", () => {
   it("reports non-macOS platforms as not macOS, whatever the permission", () => {
     expect(permissionView({ os: "linux", accessibility: "granted" }).macos).toBe(false);
     expect(permissionView({ os: "linux", accessibility: "missing" }).macos).toBe(false);
+  });
+});
+
+describe("Check as I type versus macOS consent", () => {
+  const base = { os: "macos", accessibility: "missing", settings: { checkAsYouType: true } } as never;
+  it("waits visibly while consent is off but the preference is on", () => {
+    expect(checkAsYouTypeNote(base)).toBe("Waiting for Accessibility");
+  });
+  it("is silent when granted, switched off, or not on macOS", () => {
+    expect(checkAsYouTypeNote({ os: "macos", accessibility: "granted", settings: { checkAsYouType: true } } as never)).toBe("");
+    expect(checkAsYouTypeNote({ os: "macos", accessibility: "missing", settings: { checkAsYouType: false } } as never)).toBe("");
+    expect(checkAsYouTypeNote({ os: "windows", accessibility: "notRequired", settings: { checkAsYouType: true } } as never)).toBe("");
+  });
+  it("opens Practice from General through the browser handoff, not the editor", () => {
+    const html = readFileSync("desktop/settings.html", "utf8");
+    const general = html.slice(html.indexOf('<main data-page="general">'), html.indexOf('<main data-page="shortcuts" hidden>'));
+    expect(general).toContain('id="open-practice"');
+    expect(general).toContain(">Open Practice</button>");
+    const settings = readFileSync("desktop/src/settings.ts", "utf8");
+    expect(settings).toContain('openPractice.addEventListener("click", () => void invoke("open_practice"))');
+    expect(settings).not.toContain('openPractice.addEventListener("click", () => void invoke("open_editor"))');
+    const commands = readFileSync("desktop/src-tauri/src/commands.rs", "utf8");
+    expect(commands).toContain("pub fn open_practice(app: AppHandle)");
+    expect(commands).toContain("tray::open_practice(&app)");
+    expect(readFileSync("desktop/src-tauri/src/tray.rs", "utf8")).toContain('PRACTICE_PATH: &str = "/practice"');
+    expect(readFileSync("desktop/src-tauri/src/lib.rs", "utf8")).toContain("commands::open_practice,");
+  });
+  it("shows the Settings failure where the button is", () => {
+    const html = readFileSync("desktop/settings.html", "utf8");
+    expect(html).toContain('id="accessibility-error"');
+    expect(readFileSync("desktop/src/settings.ts", "utf8")).toContain("run(accessibility, accessibilityError");
   });
 });
 

@@ -44,15 +44,26 @@
           <span class="q" tabindex="0" role="note" aria-label="gloss needs it to check text in other apps and to hear the dictation key.">?<span class="tb" role="tooltip">gloss needs it to check text in other apps and to hear the dictation key.</span></span>
         </div>
         <button id="accessibility" type="button" class="alert-button">Open System Settings</button>
+        <p id="accessibility-error" class="status" role="alert"></p>
       </section>
 
       <section class="card">
+        <div class="setting-row">
+          <div class="setting-title">
+            <span class="setting-name">Practice</span>
+            <span class="q" tabindex="0" role="note" aria-label="Open Practice in your browser. Works without Accessibility permission and without the menu bar icon.">?<span class="tb" role="tooltip">Open Practice in your browser. Works without Accessibility permission and without the menu bar icon.</span></span>
+          </div>
+          <div class="setting-side">
+            <button id="open-practice" type="button" class="link-button">Open Practice</button>
+          </div>
+        </div>
         <div class="setting-row">
           <div class="setting-title">
             <span class="setting-name">Check as I type</span>
             <span class="q" tabindex="0" role="note" aria-label="A small gloss badge appears beside the field with the number of fixes.">?<span class="tb" role="tooltip">A small gloss badge appears beside the field with the number of fixes.</span></span>
           </div>
           <div class="setting-side">
+            <span id="check-as-you-type-note" class="permission-note" hidden></span>
             <label class="switch">
               <input id="check-as-you-type" type="checkbox" role="switch" aria-label="Check as I type" checked />
               <span class="track" aria-hidden="true"></span>

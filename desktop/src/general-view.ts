@@ -36,6 +36,17 @@ function microphoneView(access: MicrophoneAccess | undefined): MicrophoneView {
   }
 }
 
+// The Check as I type switch is the user's on/off preference; macOS consent
+// is separate. While consent is off the preference stays saved and checking
+// resumes by itself on grant (the native permission monitor restarts the
+// field watcher), so General only notes that checking is waiting.
+export function checkAsYouTypeNote(
+  overview: Pick<Overview, "os" | "accessibility" | "settings">,
+): string {
+  if (overview.os !== "macos" || overview.accessibility !== "missing" || !overview.settings.checkAsYouType) return "";
+  return "Waiting for Accessibility";
+}
+
 // Only a missing permission needs the person; a platform that does not ask
 // for it has nothing to fix.
 export function permissionView(

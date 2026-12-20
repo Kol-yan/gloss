@@ -604,13 +604,16 @@ fn save(state: &AppState, next: Settings) -> CommandResult<()> {
 }
 
 #[tauri::command]
-pub fn open_accessibility_settings(state: State<'_, AppState>) -> Overview {
-    crate::accessibility::open_accessibility_settings(
+pub fn open_accessibility_settings(state: State<'_, AppState>) -> Result<Overview, String> {
+    let opened = crate::accessibility::open_accessibility_settings(
         crate::accessibility::permission_state(state.platform.accessibility()),
         || state.platform.request_accessibility(),
         || state.platform.open_privacy_settings(PrivacyPane::Accessibility),
     );
-    state.overview()
+    if !opened {
+        return Err(crate::accessibility::ACCESSIBILITY_SETTINGS_OPEN_ERROR.to_string());
+    }
+    Ok(state.overview())
 }
 
 #[tauri::command]
@@ -854,6 +857,11 @@ pub fn take_pending_settings_page(state: tauri::State<'_, crate::state::AppState
 #[tauri::command]
 pub fn open_editor(app: AppHandle) {
     tray::open_editor(&app);
+}
+
+#[tauri::command]
+pub fn open_practice(app: AppHandle) {
+    tray::open_practice(&app);
 }
 
 #[tauri::command]

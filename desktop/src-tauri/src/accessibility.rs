@@ -93,11 +93,13 @@ pub fn permission_state(permission: crate::platform::Permission) -> PermissionSt
 }
 
 /// Handles the Settings "Accessibility" button and the panel's
-/// GrantAccessibility action. When the permission is missing, this shows the
-/// system prompt (`AXIsProcessTrustedWithOptions` with the prompt option), so
-/// macOS adds the app to the Accessibility list itself; System Settings is
-/// not opened in that case. When the permission is already granted there is
-/// nothing to ask, so the Accessibility settings pane is opened instead.
+/// GrantAccessibility action. When the permission is missing, this first
+/// shows the system prompt (`AXIsProcessTrustedWithOptions` with the prompt
+/// option), so macOS adds the app to the Accessibility list itself, and then
+/// also opens the Accessibility settings pane: the prompt alone can be
+/// silently suppressed for an app that is already listed but off, which left
+/// the Settings button apparently doing nothing. The return value is whether
+/// the pane opened, so callers can show a fallback when it did not.
 pub fn open_accessibility_settings(
     permission: PermissionState,
     prompt: impl FnOnce(),
@@ -105,10 +107,12 @@ pub fn open_accessibility_settings(
 ) -> bool {
     if permission == PermissionState::Missing {
         prompt();
-        return false;
     }
     open()
 }
+
+pub const ACCESSIBILITY_SETTINGS_OPEN_ERROR: &str =
+    "System Settings could not be opened. Open macOS Settings > Privacy & Security > Accessibility and allow gloss.";
 
 #[cfg(test)]
 mod tests {
@@ -341,7 +345,7 @@ mod tests {
             settings_response.is_ok() && panel_response.is_ok(),
             "production Accessibility handlers failed: settings={settings_response:?}, panel={panel_response:?}"
         );
-        assert_eq!((settings_counts, panel_counts), ((0, 1), (0, 1)));
+        assert_eq!((settings_counts, panel_counts), ((1, 1), (1, 1)));
 
         let fake = FakePlatform::new(PermissionState::Missing);
         prompt_on_first_launch(fake.as_ref(), true);
