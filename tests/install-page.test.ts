@@ -22,7 +22,8 @@ describe("install page", () => {
     expect(html).toContain("Developer mode");
     expect(html).toContain("Load unpacked");
     expect(html).toContain('href="/download/extension"');
-    expect(html).toContain("Firefox: coming soon");
+    expect(html).toContain("Firefox: an unsigned preview");
+    expect(html).toContain("No downloadable preview is published yet");
   });
 
   it("says AI suggestions and My words need the Mac app or a server", () => {

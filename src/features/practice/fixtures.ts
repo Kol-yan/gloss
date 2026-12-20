@@ -1,4 +1,5 @@
-// Sample practice data for the dev-only gallery. Not model output; never import from a real page.
+// Sample practice data for the dev-only gallery and the static landing example.
+// Not model output; never import from a real practice page.
 import type { Evaluation, PracticeTask, SubmitAnswer, Verdict } from "./types";
 
 export const SAMPLE_WRITTEN_TASK: PracticeTask = {

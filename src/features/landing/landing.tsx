@@ -3,6 +3,7 @@ import { BrandLockup, BrandedText } from "@/components/brand";
 import { WordLine } from "@/features/onboarding/word-line";
 import { ToolIcon } from "@/features/onboarding/tool-icon";
 import { buttonClasses } from "@/components/ui/button";
+import { SAMPLE_ANSWER, SAMPLE_HIDDEN_TASK, SAMPLE_WRITTEN_TASK } from "@/features/practice/fixtures";
 import { CaptureHandoff } from "./capture-handoff";
 import { HeroLoop } from "./hero-loop";
 import "./landing.css";
@@ -11,7 +12,7 @@ const GITHUB = "https://github.com/Kol-yan/gloss";
 
 // Each tile shows a real gloss screen with the whole sentence inside it, never cut at an edge.
 const BLOCKS = [
-  { title: "Check as you write", text: "Grammar and punctuation, in any text field or app.", image: "/landing/tile-check.png", width: 721, height: 324 },
+  { title: "Check as you write", text: "Grammar and punctuation, in the Gloss editor, the Mac app and supported text fields.", image: "/landing/tile-check.png", width: 721, height: 324 },
   { title: "Dictate", text: "Hold a key, speak, and clean text lands where you were typing.", image: "/landing/tile-dictate.png", width: 502, height: 193 },
   { title: "Keep your words", text: "Save words and phrases. gloss marks them again when you write.", image: "/landing/tile-words.png", width: 721, height: 335 },
 ] as const;
@@ -20,18 +21,18 @@ const TOOLS = [
   {
     icon: "laptop",
     title: "Mac app",
-    line: "beta — dictate and check in any app",
+    line: "beta — dictate and check in supported apps",
     href: "/download/mac",
-    label: "Download the Mac app",
-    action: "Download",
+    label: "Mac app download status and source build",
+    action: "Status",
   },
   {
     icon: "browser",
     title: "Chrome extension",
-    line: "beta — checks every text field",
+    line: "beta — checks supported text fields as you type",
     href: "/download/extension",
-    label: "Download the Chrome extension",
-    action: "Download",
+    label: "Chrome extension download status and source build",
+    action: "Status",
   },
   {
     icon: "highlighter",
@@ -56,13 +57,14 @@ export function Landing({ demo = false }: { demo?: boolean }) {
           </Link>
           <h1 id="landing-headline">Write it right. Then make the words your own.</h1>
           <p className="landing-lede">
-            <BrandedText text="gloss checks your English as you type, everywhere, and turns your everyday writing into practice." />
+            <BrandedText text="gloss checks your English as you type in the editor and the extension, and turns words from your own writing into practice." />
           </p>
           <div className="landing-actions">
-            <a href="/download/mac" className={buttonClasses("primary", "md")}>Download for Mac</a>
+            <a href="#tools" className={buttonClasses("primary", "md")}>Get gloss for Mac</a>
+            <a href="/download/mac" className="landing-quiet-link">Download status</a>
             <a href="#tools" className={buttonClasses("quiet", "md", "landing-scroll")}>All downloads</a>
           </div>
-          <p className="landing-quiet">Free grammar checks · Open source · Bring your own AI key</p>
+          <p className="landing-quiet">Free local grammar checks · Open source · Bring your own AI key for cloud features</p>
           <p className="landing-practice">
             Short vocabulary practice: write, save the words gloss picks out, then recall them
             from memory in quick rounds. Practice runs in the local Mac app or a self-hosted
@@ -94,6 +96,25 @@ export function Landing({ demo = false }: { demo?: boolean }) {
       <section aria-labelledby="landing-learn-title" className="landing-learn">
         <div className="landing-inner">
           <h2 id="landing-learn-title">Turn the words you know into words you use.</h2>
+          <p className="landing-practice">A word you save from your own English writing comes back here: first recognise it, then recall it from a situation and use it in a sentence of your own.</p>
+          <figure className="landing-example">
+            <figcaption>One practice round, from a sample fixture</figcaption>
+            <ol className="landing-example-steps">
+              <li>
+                <span className="landing-example-label">Saved from your writing</span>
+                <p className="landing-example-word">{SAMPLE_WRITTEN_TASK.expression}</p>
+              </li>
+              <li>
+                <span className="landing-example-label">Recall from a situation</span>
+                <p className="landing-example-situation">{SAMPLE_HIDDEN_TASK.situation}</p>
+                <p className="landing-example-meaning">Meaning: {SAMPLE_WRITTEN_TASK.meaning}</p>
+              </li>
+              <li>
+                <span className="landing-example-label">Use it in a sentence</span>
+                <p className="landing-example-answer">&ldquo;{SAMPLE_ANSWER}&rdquo;</p>
+              </li>
+            </ol>
+          </figure>
         </div>
         <div className="landing-river">
           <WordLine mode="welcome" />

@@ -5,7 +5,7 @@ import { BrandName } from "@/components/brand";
 
 export const metadata: Metadata = {
   title: "Install",
-  description: "Install the gloss Mac app and the Chrome extension.",
+  description: "Install gloss from source, or check whether a downloadable Mac and extension preview is published yet.",
 };
 
 const LINK = "font-semibold text-accent-strong underline underline-offset-3";
@@ -32,6 +32,11 @@ export default function InstallPage() {
       <header className="flex flex-col gap-2">
         <p className="eyebrow">Install</p>
         <h1 className="text-3xl font-semibold tracking-tight">Get <BrandName /></h1>
+        <p>
+          No downloadable preview is published yet for either surface below. The verified
+          route today is building from source; the download buttons show the current status
+          and will link to a preview as soon as one is published.
+        </p>
       </header>
 
       <Section id="mac" title="Mac app (beta)">
@@ -39,7 +44,7 @@ export default function InstallPage() {
           The beta is not signed with an Apple Developer ID yet, so macOS blocks the first launch. One extra step opens it.
         </p>
         <Steps>
-          <li><a href="/download/mac" className={LINK}>Download the app</a> and open the <code>.dmg</code> file.</li>
+          <li><a href="/download/mac" className={LINK}>Check Mac download status</a>. When a preview is published, open the <code>.dmg</code> file. Until then, build from source: <a href="https://github.com/Kol-yan/gloss/blob/main/desktop/README.md" className={LINK}>Mac build guide</a>.</li>
           <li>Drag <BrandName /> into Applications.</li>
           <li>
             Open Terminal and run this once:
@@ -61,7 +66,7 @@ export default function InstallPage() {
       <Section id="extension" title="Chrome extension (beta)">
         <p>Until the extension is in the Chrome Web Store, you load it by hand.</p>
         <Steps>
-          <li><a href="/download/extension" className={LINK}>Download the zip</a> and unzip it.</li>
+          <li><a href="/download/extension" className={LINK}>Check extension download status</a>. When a preview zip is published, unzip it. Until then, build it from source: <a href="https://github.com/Kol-yan/gloss#browser-extension" className={LINK}>extension build steps</a>.</li>
           <li>Open <code>chrome://extensions</code>.</li>
           <li>Turn on Developer mode.</li>
           <li>Choose Load unpacked and select the unzipped folder.</li>
@@ -70,7 +75,7 @@ export default function InstallPage() {
           AI suggestions and My words need the <BrandName /> Mac app to be running (or a <BrandName /> server you run
           yourself). Without it the extension does on-device checks only.
         </p>
-        <p className="text-ink-muted">Firefox: coming soon.</p>
+        <p className="text-ink-muted">Firefox: an unsigned preview you build from source — see the <a href="https://github.com/Kol-yan/gloss/blob/main/extension/README.md#known-limits" className={LINK}>known limits</a>.</p>
       </Section>
 
       <p className="text-sm text-ink-muted">

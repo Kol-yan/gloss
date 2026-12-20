@@ -16,8 +16,8 @@ describe("download not-ready page", () => {
     it(`shows the final copy for ${product} without a releases link when none exist`, () => {
       const html = renderToStaticMarkup(createElement(NotReady, { product, hasRelease: false }));
       expect(html).toContain(TITLES[product]);
-      expect(html).toContain("The first preview build is on its way. Until then you can build gloss from source.");
-      expect(html).toContain("Open the README");
+      expect(html).toContain("No downloadable preview is published yet. The verified route today is building gloss from source.");
+      expect(html).toContain("Open the build guide");
       expect(html).not.toContain("Browse all releases on GitHub");
       expect(html).not.toContain("Try again in a little while");
       expect(html).toContain("Install steps");

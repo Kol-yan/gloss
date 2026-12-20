@@ -21,7 +21,7 @@ export function NotReady({ product, hasRelease = false }: { product: Product; ha
   return (
     <article className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-4 py-8 text-base leading-relaxed text-ink sm:py-12">
       <h1 className="text-3xl font-semibold tracking-tight">{copy.title}</h1>
-      <p>The first preview build is on its way. Until then you can build gloss from source. <a href={copy.readme} className={LINK}>Open the README</a></p>
+      <p>No downloadable preview is published yet. The verified route today is building gloss from source. <a href={copy.readme} className={LINK}>Open the build guide</a></p>
       {hasRelease ? (
         <p><a href={`${REPOSITORY_URL}/releases`} className={LINK}>Browse all releases on GitHub</a></p>
       ) : null}

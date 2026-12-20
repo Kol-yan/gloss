@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -39,8 +39,8 @@ describe("landing", () => {
 
   it("carries the approved copy, the product stage with a poster and the learning heading", () => {
     const html = renderToStaticMarkup(createElement(Landing));
-    expect(html).toContain("turns your everyday writing into practice.");
-    expect(html).toContain("Free grammar checks · Open source · Bring your own AI key");
+    expect(html).toContain("turns words from your own writing into practice.");
+    expect(html).toContain("Free local grammar checks · Open source · Bring your own AI key for cloud features");
     expect(html).toContain("Turn the words you know into words you use.");
     expect(html).toContain("Short vocabulary practice: write, save the words gloss picks out, then recall them");
     expect(html).toContain("Practice runs in the local Mac app or a self-hosted");
@@ -73,7 +73,29 @@ describe("landing", () => {
       expect(href).not.toMatch(/^\/(onboarding|editor|practice|words|expressions|settings|join|dev)(\/|$|#|\?)/);
     }
     expect(html).not.toContain("Start practising");
+    expect(html).not.toContain("every text field");
+    expect(html).toContain("recall it from a situation");
+    // Real fixture-based practice example (SAMPLE_WRITTEN_TASK / SAMPLE_HIDDEN_TASK / SAMPLE_ANSWER).
+    expect(html).toContain("One practice round, from a sample fixture");
+    expect(html).toContain("Saved from your writing");
+    expect(html).toContain(">push back<");
+    expect(html).toContain("Your manager wants to start the project on Monday");
+    expect(html).toContain("To move something to a later time.");
+    expect(html).toContain("Could we push back the start date until next Thursday?");
+    expect(html).toContain('class="landing-quiet-link"');
     expect(html).not.toMatch(/Meta|Muse|OpenRouter/);
+  });
+
+  it("defines every landing-* class the page renders, including the quiet link and practice example", () => {
+    const css = readFileSync(path.join(process.cwd(), "src/features/landing/landing.css"), "utf8");
+    const html = renderToStaticMarkup(createElement(Landing));
+    const classes = new Set(
+      [...html.matchAll(/class="([^"]+)"/g)]
+        .flatMap((match) => match[1].split(/\s+/))
+        .filter((name) => name.startsWith("landing")),
+    );
+    expect([...classes]).toEqual(expect.arrayContaining(["landing-quiet-link", "landing-example", "landing-example-steps"]));
+    for (const name of classes) expect(css, `definition for .${name}`).toContain(`.${name}`);
   });
 
   it("keeps the landing header quiet and public pages clear of demo links", () => {
