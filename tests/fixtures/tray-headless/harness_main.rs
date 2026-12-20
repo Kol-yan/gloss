@@ -235,7 +235,7 @@ fn scenario_root_failure() {
     tauri::fake::set_fail_root(false);
     tray::refresh(&app());
     println!("rows_after_recovery={}", tauri::fake::backing_rows());
-    println!("recovered={}", (tauri::fake::backing_rows() == 17) as u8);
+    println!("recovered={}", (tauri::fake::backing_rows() == 19) as u8);
     println!("warns={}", log::__counter::warns());
 }
 

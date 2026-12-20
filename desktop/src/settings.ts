@@ -54,6 +54,7 @@ const forgetTextsButton = byId<HTMLButtonElement>("forget-texts");
 const forgetTextsDialog = byId<HTMLDialogElement>("forget-texts-confirmation");
 const forgetTextsConfirm = byId<HTMLButtonElement>("forget-texts-confirm");
 const forgetTextsCancel = byId<HTMLButtonElement>("forget-texts-cancel");
+const openEditor = byId<HTMLButtonElement>("open-editor");
 
 let os = "";
 let latestOverview: Overview | null = null;
@@ -268,6 +269,7 @@ accessibility.addEventListener("click", () => {
   void run(accessibility, null, () => invoke<Overview>("open_accessibility_settings"));
 });
 microphone.addEventListener("click", () => void invoke("open_microphone_settings"));
+openEditor.addEventListener("click", () => void invoke("open_editor"));
 microphoneAlertButton.addEventListener("click", () => void invoke("open_microphone_settings"));
 
 // "Change" opens the Shortcuts page and focuses its control; recording stays there.

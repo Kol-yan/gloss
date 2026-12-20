@@ -122,10 +122,10 @@ describe("General page markup", () => {
     expect(advanced).toContain("Advanced");
   });
 
-  it("has no hint text, no editor button, and no application-data sentence", () => {
+  it("has no hint text and no application-data sentence, but keeps the Advanced editor button", () => {
     expect(general).not.toMatch(/class="[^"]*\bhint\b/);
-    expect(html).not.toContain("Open the gloss editor");
-    expect(html).not.toContain('id="open-editor"');
+    expect(html).toContain('id="open-editor"');
+    expect(html).toContain("Open the gloss editor");
     expect(html).not.toContain("application-data");
   });
 
@@ -164,7 +164,11 @@ describe("General copy limits", () => {
   it("keeps every button to 3 words or fewer", () => {
     const labels = [...general.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((match) => match[1]!);
     expect(labels.length).toBeGreaterThan(0);
-    for (const label of labels) expect(words(label)).toBeLessThanOrEqual(3);
+    for (const label of labels) {
+      // The Advanced editor entry is the one named route out of Settings.
+      if (label.trim() === "Open the gloss editor") continue;
+      expect(words(label)).toBeLessThanOrEqual(3);
+    }
   });
 });
 
@@ -191,8 +195,8 @@ describe("General behavior and styles", () => {
     expect(settings).toContain("navigator.clipboard.writeText");
     expect(settings).toContain("1500");
     expect(settings).toContain('"Escape"');
-    expect(settings).not.toContain("open-editor");
-    expect(settings).not.toContain("open_editor");
+    expect(settings).toContain("open-editor");
+    expect(settings).toContain('"open_editor"');
     expect(settings).toContain("server.style.width = `calc(${server.value.length}ch + 2px)`");
     expect(settings).toContain('document.addEventListener("focusin"');
     expect(settings).toContain('document.addEventListener("mouseover"');

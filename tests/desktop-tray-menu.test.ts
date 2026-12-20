@@ -80,9 +80,9 @@ describe("tray menu stays attached through dictation refreshes", () => {
   it("attaches a full root menu before the tray icon exists", { timeout: 180_000 }, () => {
     const initial = facts(binary, "initial");
     expect(initial["builder_menu"]).toBe("1");
-    expect(initial["builder_rows"]).toBe("17");
+    expect(initial["builder_rows"]).toBe("19");
     expect(initial["set_menu_calls"]).toBe("0");
-    expect(initial["backing_rows"]).toBe("17");
+    expect(initial["backing_rows"]).toBe("19");
     expect(initial["builder_matches_root"]).toBe("1");
   });
 
@@ -91,7 +91,7 @@ describe("tray menu stays attached through dictation refreshes", () => {
     expect(clicked["tracking"]).toBe("1");
     expect(clicked["cancelled"]).toBe("0");
     expect(clicked["root_same"]).toBe("1");
-    expect(clicked["backing_rows"]).toBe("17");
+    expect(clicked["backing_rows"]).toBe("19");
     expect(Number(clicked["min_rows"])).toBeGreaterThan(0);
   });
 
@@ -100,7 +100,7 @@ describe("tray menu stays attached through dictation refreshes", () => {
     expect(opened["tracking"]).toBe("1");
     expect(opened["cancelled"]).toBe("0");
     expect(opened["root_same"]).toBe("1");
-    expect(opened["backing_rows"]).toBe("17");
+    expect(opened["backing_rows"]).toBe("19");
     expect(Number(opened["min_rows"])).toBeGreaterThan(0);
   });
 
@@ -112,7 +112,7 @@ describe("tray menu stays attached through dictation refreshes", () => {
     expect(failed["signature"]).toContain("Settings");
     expect(failed["signature"]).toContain("Quit gloss");
     expect(Number(failed["warns"])).toBeGreaterThan(0);
-    expect(failed["rows_after_recovery"]).toBe("17");
+    expect(failed["rows_after_recovery"]).toBe("19");
     expect(failed["root_same"]).toBe("1");
     expect(failed["tracking"]).toBe("1");
   });
@@ -120,7 +120,7 @@ describe("tray menu stays attached through dictation refreshes", () => {
   it("keeps the affected item without a shortcut when the accelerator is invalid", { timeout: 180_000 }, () => {
     const bad = facts(binary, "bad_accelerator");
     expect(bad["build_ok"]).toBe("1");
-    expect(bad["backing_rows"]).toBe("17");
+    expect(bad["backing_rows"]).toBe("19");
     expect(bad["signature"]).toContain("Check selected text");
     expect(bad["shortcut_present"]).toBe("0");
     expect(bad["messages"]).not.toContain("not-a-shortcut");
@@ -141,7 +141,7 @@ describe("tray menu stays attached through dictation refreshes", () => {
     expect(failed["tray_stored"]).toBe("1");
     expect(failed["backing_rows"]).toBe("0");
     expect(Number(failed["warns_before_recovery"])).toBeGreaterThan(0);
-    expect(failed["rows_after_recovery"]).toBe("17");
+    expect(failed["rows_after_recovery"]).toBe("19");
     expect(failed["recovered"]).toBe("1");
   });
 
@@ -153,7 +153,7 @@ describe("tray menu stays attached through dictation refreshes", () => {
     expect(new Set(messages).size).toBe(8);
     expect(messages.every((line) => line.startsWith("[gloss] menu:"))).toBe(true);
     expect(repeated["messages"]).not.toMatch(/TextEdit|delay|receive|hotel|Control\+Alt\+G/);
-    expect(repeated["backing_rows"]).toBe("17");
+    expect(repeated["backing_rows"]).toBe("19");
   });
 
   it("keeps working Settings and Quit handlers on the minimal menu", { timeout: 180_000 }, () => {
@@ -167,22 +167,22 @@ describe("tray menu stays attached through dictation refreshes", () => {
 
   it("logs a failed menu update once and keeps the current menu", { timeout: 180_000 }, () => {
     const retried = facts(binary, "refresh_warn_once");
-    expect(retried["backing_rows"]).toBe("17");
+    expect(retried["backing_rows"]).toBe("19");
     expect(Number(retried["warns"])).toBe(1);
   });
 
   it("keeps the old full menu on a failed append and publishes on retry", { timeout: 180_000 }, () => {
     const retried = facts(binary, "retry_append");
-    expect(retried["rows_after_failed_append"]).toBe("17");
+    expect(retried["rows_after_failed_append"]).toBe("19");
     expect(retried["signature_after_failed_append"]).toContain("Stop dictation");
-    expect(retried["rows_after_retry"]).toBe("17");
+    expect(retried["rows_after_retry"]).toBe("19");
     expect(retried["signature_after_retry"]).toContain("Start dictation");
   });
 
   it("keeps the old full menu on a failed build and publishes on retry", { timeout: 180_000 }, () => {
     const retried = facts(binary, "retry_build");
     expect(retried["unchanged"]).toBe("1");
-    expect(retried["rows_after_retry"]).toBe("17");
+    expect(retried["rows_after_retry"]).toBe("19");
     expect(retried["retry_updated"]).toBe("1");
   });
 
@@ -190,13 +190,13 @@ describe("tray menu stays attached through dictation refreshes", () => {
     const repeated = facts(binary, "repeated");
     expect(repeated["root_same"]).toBe("1");
     expect(repeated["rows_steady"]).toBe("1");
-    expect(repeated["backing_rows"]).toBe("17");
+    expect(repeated["backing_rows"]).toBe("19");
   });
 
   it("retries a failed mutation even when content returns to the last published values", () => {
     const retried = facts(binary, "retry_reverted_content");
-    expect(retried["rows_after_failure"]).toBe("34");
-    expect(retried["rows_after_retry"]).toBe("17");
+    expect(retried["rows_after_failure"]).toBe("38");
+    expect(retried["rows_after_retry"]).toBe("19");
     expect(retried["restored"]).toBe("1");
     expect(retried["root_same"]).toBe("1");
     expect(retried["tracking"]).toBe("1");

@@ -738,7 +738,7 @@ describe("dictation settings", () => {
       "general-check-key", "general-dictation-key", "change-check-key", "change-dictation-key",
       "advanced", "server", "copy-server", "learning-journal", "export-learning-journal", "import-learning-journal",
       "learning-journal-status", "learning-import-confirmation", "learning-import-confirm", "learning-import-cancel",
-      "forget-texts", "forget-texts-confirmation", "forget-texts-confirm", "forget-texts-cancel",
+      "forget-texts", "forget-texts-confirmation", "forget-texts-confirm", "forget-texts-cancel", "open-editor",
       "version",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));

@@ -183,6 +183,8 @@ fn menu_event_handler() -> impl Fn(&AppHandle, tauri::menu::MenuEvent) + Send + 
         "snooze-app" => snooze_front_program(app),
         "reset-badge" => windows::reset_badge_place(app),
         "open" => open_editor(app),
+        "practice" => open_local_page(app, "/practice"),
+        "my-words" => open_local_page(app, "/expressions"),
         "settings" => windows::show_settings(app),
         "quit" => app.exit(0),
         _ => {}
@@ -429,6 +431,8 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     }
     let dictate = MenuItem::with_id(app, DICTATE_ITEM, content.dictate.as_str(), true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open gloss editor", true, None::<&str>)?;
+    let practice = MenuItem::with_id(app, "practice", "Practice", true, None::<&str>)?;
+    let my_words = MenuItem::with_id(app, "my-words", "My words", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit gloss", true, None::<&str>)?;
     // `menu_content` always fills or clears both app rows together; an
@@ -450,6 +454,8 @@ fn build_items(app: &AppHandle, content: &MenuContent) -> tauri::Result<Vec<Menu
     items.push(MenuItemKind::MenuItem(dictate));
     items.push(MenuItemKind::Predefined(separator2));
     items.push(MenuItemKind::MenuItem(open));
+    items.push(MenuItemKind::MenuItem(practice));
+    items.push(MenuItemKind::MenuItem(my_words));
     items.push(MenuItemKind::MenuItem(settings_item));
     items.push(MenuItemKind::Predefined(separator3));
     items.push(MenuItemKind::MenuItem(quit));
@@ -596,10 +602,21 @@ fn show(app: &AppHandle, title: Option<&str>, icon: &[u8]) {
     }
 }
 
+/// The local pages the tray opens in the browser. The root is the public
+/// landing, so the editor, practice and saved-words pages are named directly.
+pub(crate) fn local_page_url(origin: &str, path: &str) -> String {
+    format!("{}{path}", origin.trim_end_matches('/'))
+}
+
 pub fn open_editor(app: &AppHandle) {
+    open_local_page(app, "/editor");
+}
+
+pub(crate) fn open_local_page(app: &AppHandle, path: &str) {
     let origin = app.state::<AppState>().origin();
-    if app.opener().open_url(format!("{origin}/"), None::<&str>).is_err() {
-        log::warn!("could not open the editor in the browser");
+    let url = local_page_url(&origin, path);
+    if app.opener().open_url(url, None::<&str>).is_err() {
+        log::warn!("could not open {path} in the browser");
     }
 }
 
@@ -626,6 +643,15 @@ mod tests {
             reset_badge: false,
             check_shortcut: "Cmd+Shift+K".into(),
         }
+    }
+
+    #[test]
+    fn tray_local_pages_point_at_editor_practice_and_my_words() {
+        let origin = "http://127.0.0.1:4173";
+        assert_eq!(local_page_url(origin, "/editor"), "http://127.0.0.1:4173/editor");
+        assert_eq!(local_page_url(origin, "/practice"), "http://127.0.0.1:4173/practice");
+        assert_eq!(local_page_url(origin, "/expressions"), "http://127.0.0.1:4173/expressions");
+        assert_eq!(local_page_url("http://127.0.0.1:4173/", "/editor"), "http://127.0.0.1:4173/editor");
     }
 
     #[test]
