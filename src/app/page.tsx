@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { Landing } from "@/features/landing/landing";
-import { getConfig, isDemoEnabled } from "@/server/config";
+import { getConfig, isDemoEnabled, isEmbeddedLocalModeActive } from "@/server/config";
+import { LocalRoot } from "@/features/landing/local-root";
 
 export const metadata: Metadata = {
   title: { absolute: "gloss" },
@@ -14,7 +15,12 @@ export const metadata: Metadata = {
 // browser extension (text in the address fragment) still reach the editor.
 async function ConfiguredLanding() {
   await connection();
-  return <Landing demo={isDemoEnabled(getConfig())} />;
+  const config = getConfig();
+  // The desktop engine serves this root on the learner's own computer: show
+  // the way into the app pages instead of the public landing. gloss.li is
+  // never embedded local mode, so it stays a landing elsewhere.
+  if (isEmbeddedLocalModeActive(config)) return <LocalRoot />;
+  return <Landing demo={isDemoEnabled(config)} />;
 }
 
 export default function HomePage() {
