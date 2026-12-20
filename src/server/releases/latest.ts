@@ -72,6 +72,17 @@ async function loadReleases(now: number): Promise<Release[]> {
   }
 }
 
+// Whether any published release exists at all, for the not-ready page link.
+// False when GitHub cannot be reached, so the page never links to an empty list.
+export async function hasAnyRelease(now = Date.now()): Promise<boolean> {
+  try {
+    const releases = await loadReleases(now);
+    return releases.some((release) => release.draft !== true && typeof release.tag_name === "string");
+  } catch {
+    return false;
+  }
+}
+
 // The download URL of the newest release of the product that has the right file,
 // or null when there is none or GitHub cannot be reached.
 export async function latestDownloadUrl(product: Product, now = Date.now()): Promise<string | null> {

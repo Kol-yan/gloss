@@ -4,8 +4,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import InstallPage from "@/app/install/page";
-import NotReadyMacPage from "@/app/download/not-ready/mac/page";
-import NotReadyExtensionPage from "@/app/download/not-ready/extension/page";
+import { NotReady } from "@/features/download/not-ready";
 
 describe("install page", () => {
   const html = renderToStaticMarkup(createElement(InstallPage));
@@ -38,11 +37,11 @@ describe("install page", () => {
 
 describe("not-ready pages", () => {
   it("say how to get each product now", () => {
-    const mac = renderToStaticMarkup(createElement(NotReadyMacPage));
-    expect(mac).toContain("The Mac app download is not ready yet");
+    const mac = renderToStaticMarkup(createElement(NotReady, { product: "mac" }));
+    expect(mac).toContain("The Mac app is not published yet");
     expect(mac).toContain("desktop/README.md");
-    const extension = renderToStaticMarkup(createElement(NotReadyExtensionPage));
-    expect(extension).toContain("The extension download is not ready yet");
+    const extension = renderToStaticMarkup(createElement(NotReady, { product: "extension" }));
+    expect(extension).toContain("The extension is not published yet");
     expect(extension).toContain("#browser-extension");
   });
 
