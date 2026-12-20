@@ -42,6 +42,9 @@ describe("landing", () => {
     expect(html).toContain("turns your everyday writing into practice.");
     expect(html).toContain("Free grammar checks · Open source · Bring your own AI key");
     expect(html).toContain("Turn the words you know into words you use.");
+    expect(html).toContain("Short vocabulary practice: write, save the words gloss picks out, then recall them");
+    expect(html).toContain("Practice runs in the local Mac app or a self-hosted");
+    expect(html).toContain('href="/install"');
     expect(html).toContain('src="/loop/gloss-hero-loop-poster.jpg"');
     expect(html).toContain('width="1280" height="800"');
     // The muted loop is mounted after hydration; the server markup holds the poster only.

@@ -63,6 +63,12 @@ export function Landing({ demo = false }: { demo?: boolean }) {
             <a href="#tools" className={buttonClasses("quiet", "md", "landing-scroll")}>All downloads</a>
           </div>
           <p className="landing-quiet">Free grammar checks · Open source · Bring your own AI key</p>
+          <p className="landing-practice">
+            Short vocabulary practice: write, save the words gloss picks out, then recall them
+            from memory in quick rounds. Practice runs in the local Mac app or a self-hosted
+            copy — <a href="/install">see how to run gloss yourself</a>; this page is only the
+            front door.
+          </p>
         </div>
         <HeroLoop />
       </section>

@@ -81,6 +81,15 @@
   text-wrap: balance;
 }
 
+.landing-practice {
+  margin: 12px 0 0;
+  max-width: 52ch;
+  color: var(--color-ink-muted);
+  font-size: 15px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
 /* The product stage: its box is fixed by the 16:10 ratio, so the poster, the video and the
    late-mounted pause button never move anything. */
 .landing-stage-wrap {

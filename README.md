@@ -16,8 +16,12 @@ to choose practice words, not a formal CEFR assessment.
 
 [Run the editor](#run-it-locally) to check your writing
 without an API key. [gloss.li](https://gloss.li) has installation guides
-and download status. The hosted editor and guest sign-up are currently
-unavailable. See the [roadmap](ROADMAP.md) for upcoming work.
+and download status: gloss.li is a landing page, not the app. The hosted
+editor and guest sign-up are currently unavailable, and there is no hosted
+practice to open there. Practice runs where gloss runs for you — in the
+local Mac app or a [self-hosted](SELF_HOSTING.md) copy: write, save the
+wording gloss picks out, then practice it from memory. See the
+[roadmap](ROADMAP.md) for upcoming work.
 
 | Surface | Status |
 |---|---|
