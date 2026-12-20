@@ -146,10 +146,34 @@ const api = createApi({
   resolveOrigin,
   randomId: () => crypto.randomUUID(),
 });
+// A one-shot alarm at the shortened pause end: it survives this service
+// worker stopping (about 30 s idle) and wakes the worker to nudge open
+// pages, whose own timers may be throttled. The page timer remains the
+// primary driver; the alarm is only the backup wake-up.
+const PAUSE_RECHECK_ALARM = "gloss-pause-recheck";
+function armPauseRecheck(until) {
+  try {
+    ext.alarms?.create(PAUSE_RECHECK_ALARM, { when: until });
+  } catch {
+    // No alarms API (or a past time): the page timer still resumes the check.
+  }
+}
+ext.alarms?.onAlarm?.addListener((alarm) => {
+  if (alarm?.name !== PAUSE_RECHECK_ALARM) return;
+  void ext.tabs.query({}).then((tabs) => {
+    for (const tab of tabs ?? []) {
+      if (Number.isInteger(tab?.id) && tab.id >= 0) {
+        ext.tabs.sendMessage(tab.id, { type: "resume-check" }).catch(() => undefined);
+      }
+    }
+  }).catch(() => undefined);
+});
+
 const router = createRouter({
   api, extensionId: ext.runtime.id, getSettings, randomToken: () => crypto.randomUUID(), epochStorage: ext.storage.local,
   sessionStorage: ext.storage.session,
   sendToTab: (tabId, frameId, message) => ext.tabs.sendMessage(tabId, message, { frameId }),
+  onPauseUntil: armPauseRecheck,
 });
 
 // The Mac app learns that this browser belongs to the extension from one local

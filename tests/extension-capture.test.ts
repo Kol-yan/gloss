@@ -113,7 +113,7 @@ describe("extension manifest", () => {
 
   it("grants web access at installation without per-site prompts", () => {
     expect(manifest.manifest_version).toBe(3);
-    expect([...manifest.permissions].sort()).toEqual(["contextMenus", "storage"]);
+    expect([...manifest.permissions].sort()).toEqual(["alarms", "contextMenus", "storage"]);
     // Checks run on HTTP(S) sites by default, with a per-site opt-out.
     expect([...manifest.host_permissions].sort()).toEqual(["http://*/*", "https://*/*"]);
     expect(manifest).not.toHaveProperty("optional_host_permissions");

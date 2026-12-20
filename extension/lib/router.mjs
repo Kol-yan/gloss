@@ -98,6 +98,9 @@ export function createRouter({
   sendToTab = /** @type {((tabId: number, frameId: number, message: Record<string, unknown>) => Promise<unknown>) | undefined} */ (undefined),
   scheduleTimer = (fn, ms) => setTimeout(fn, ms),
   cancelTimer = (handle) => clearTimeout(handle),
+  // Told the shortened pause end whenever a pause starts, so the background
+  // can arm an alarm wake-up that survives this worker stopping.
+  onPauseUntil = (..._args) => {},
 }) {
   let generation = 0;
   let activeIdentityKey = null;
@@ -853,6 +856,9 @@ export function createRouter({
       pause = { error, until: Math.min(providerPause.retryAt, now() + recheck), identityKey: pauseIdentity, providerPause };
     }
     else if (PAUSE_MS[error]) pause = { error, until: now() + PAUSE_MS[error], identityKey: pauseIdentity };
+    if (pause && typeof onPauseUntil === "function") {
+      try { onPauseUntil(pause.until); } catch { /* The wake-up is a backup; the page timer still drives the retry. */ }
+    }
     const provider = error === "provider_key_rejected" && typeof result?.provider === "string" && result.provider.length <= 40
       ? { provider: result.provider } : {};
     const epoch = Number.isInteger(result?.textEpoch) && result.textEpoch >= 0 ? { textEpoch: result.textEpoch } : {};

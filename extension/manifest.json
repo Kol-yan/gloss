@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "Checks your English as you type in text fields on any website, and saves words you want to learn to My words.",
   "permissions": [
+    "alarms",
     "contextMenus",
     "storage"
   ],
