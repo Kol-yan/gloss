@@ -273,7 +273,7 @@ async function revealPanelFinding(page: Page, buttonName: string): Promise<void>
 function isBlockedLocalDiscovery(request: { url: string; method: string; serviceWorker: boolean }): boolean {
   const url = new URL(request.url);
   return request.serviceWorker && request.method === "GET"
-    && url.hostname === "127.0.0.1" && url.pathname === "/connection";
+    && url.hostname === "127.0.0.1" && (url.pathname === "/connection" || url.pathname === "/");
 }
 
 function expectNoExternalRequests(instance: Harness): void {
