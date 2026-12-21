@@ -307,6 +307,7 @@ pub fn show_settings<R: Runtime>(app: &AppHandle<R>) {
 pub(crate) const CHROME_BUNDLE_ID: &str = "com.google.Chrome";
 pub(crate) const PRACTICE_HANDOFF_UNAVAILABLE: &str = "This Mac has no local sign-in link to copy. Open Practice, then try again.";
 pub(crate) const CHROME_UNAVAILABLE: &str = "Google Chrome was not found on this Mac. Nothing was opened in another browser — try Copy sign-in link instead.";
+pub(crate) const CHROME_OPEN_FAILED: &str = "Chrome could not be opened. Nothing was opened in another browser — try Copy sign-in link instead.";
 
 /// Mints a fresh one-time sign-in URL for an explicit action. The URL is
 /// never returned to the webview, logged or stored: callers either hand it
@@ -314,13 +315,17 @@ pub(crate) const CHROME_UNAVAILABLE: &str = "Google Chrome was not found on this
 pub(crate) async fn mint_practice_handoff_url(app: &AppHandle, path: &str) -> Result<String, String> {
     let state = app.state::<crate::state::AppState>();
     let server = state.server();
+    // The URL host is fixed to the server captured before the await: a
+    // settings change while the mint is in flight can never redirect the
+    // fresh code to a different origin.
+    let origin = crate::settings::origin_string(&server);
     let secret = crate::state::lock(&state.embedded_local_secret)
         .clone()
         .filter(|secret| crate::api::is_embedded_local_server(&server) && (16..=512).contains(&secret.len()))
         .ok_or_else(|| PRACTICE_HANDOFF_UNAVAILABLE.to_string())?;
     let code = state.client.create_browser_handoff(&server, &secret, path).await
         .map_err(|_| PRACTICE_HANDOFF_UNAVAILABLE.to_string())?;
-    Ok(format!("{}/api/access/local/desktop/open?code={code}&to={path}", state.origin().trim_end_matches('/')))
+    Ok(format!("{}/api/access/local/desktop/open?code={code}&to={path}", origin.trim_end_matches('/')))
 }
 
 /// Opens a URL in Chrome, addressed by bundle ID through NSWorkspace —
@@ -329,10 +334,12 @@ pub(crate) async fn mint_practice_handoff_url(app: &AppHandle, path: &str) -> Re
 /// The opener plugin is deliberately not used here: its `with` argument
 /// shells out to the open command with -a <program>.
 #[cfg(target_os = "macos")]
-pub(crate) fn open_url_in_chrome(url: &str) -> Result<(), String> {
+pub(crate) async fn open_url_in_chrome(url: &str) -> Result<(), String> {
+    use block2::RcBlock;
     use objc2::rc::DefaultRetained;
-    use objc2_app_kit::{NSWorkspace, NSWorkspaceOpenConfiguration};
-    use objc2_foundation::{NSArray, NSString, NSURL};
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
+    use objc2_foundation::{NSArray, NSError, NSString, NSURL};
+    let receiver = {
     let workspace = NSWorkspace::sharedWorkspace();
     let bundle_id = NSString::from_str(CHROME_BUNDLE_ID);
     let app_url = workspace
@@ -342,17 +349,34 @@ pub(crate) fn open_url_in_chrome(url: &str) -> Result<(), String> {
         .ok_or_else(|| CHROME_UNAVAILABLE.to_string())?;
     let urls = NSArray::from_retained_slice(&[target]);
     let configuration = NSWorkspaceOpenConfiguration::default_retained();
+    // LaunchServices is asynchronous: wait for its completion handler so a
+    // failed launch is a visible error instead of a false "opened".
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+    let completion = RcBlock::new(move |app: *mut NSRunningApplication, error: *mut NSError| {
+        let failed = !error.is_null() || app.is_null();
+        let _ = sender.send(if failed { Err(CHROME_OPEN_FAILED.to_string()) } else { Ok(()) });
+    });
     workspace.openURLs_withApplicationAtURL_configuration_completionHandler(
         &urls,
         &app_url,
         &configuration,
-        None,
+        Some(&completion),
     );
-    Ok(())
+    drop((urls, app_url, configuration, workspace));
+    receiver
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        match receiver.recv_timeout(std::time::Duration::from_secs(15)) {
+            Ok(result) => result,
+            Err(_) => Err(CHROME_OPEN_FAILED.to_string()),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err(CHROME_OPEN_FAILED.to_string()))
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn open_url_in_chrome(_url: &str) -> Result<(), String> {
+pub(crate) async fn open_url_in_chrome(_url: &str) -> Result<(), String> {
     Err(CHROME_UNAVAILABLE.to_string())
 }
 
@@ -360,7 +384,7 @@ pub(crate) fn open_url_in_chrome(_url: &str) -> Result<(), String> {
 /// browser: a missing Chrome is a visible error, never a silent Dia open.
 pub(crate) async fn open_practice_in_chrome(app: &AppHandle) -> Result<(), String> {
     let url = mint_practice_handoff_url(app, crate::tray::PRACTICE_PATH).await?;
-    open_url_in_chrome(&url)
+    open_url_in_chrome(&url).await
 }
 
 /// Copies a fresh one-time sign-in link, made only for this click.
@@ -368,7 +392,7 @@ pub(crate) async fn copy_practice_signin_link(app: &AppHandle) -> Result<(), Str
     let url = mint_practice_handoff_url(app, crate::tray::PRACTICE_PATH).await?;
     let state = app.state::<crate::state::AppState>();
     let mut clipboard = state.platform.clipboard().map_err(|_| "The clipboard is not available. Try again.".to_string())?;
-    if clipboard.write_text(&url, false) { Ok(()) } else { Err("The clipboard is not available. Try again.".into()) }
+    if clipboard.write_text(&url, true) { Ok(()) } else { Err("The clipboard is not available. Try again.".into()) }
 }
 
 pub fn open_local_page(app: &AppHandle, path: &str) {
