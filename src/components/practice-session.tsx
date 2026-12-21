@@ -823,6 +823,25 @@ export function isShowableExample(example: string | null | undefined): example i
   return hasText(example) && !BLANK_EXAMPLE.test(example);
 }
 
+// Safe structural highlighting: split plain text around the target word;
+// no markup from the model is ever rendered as HTML.
+export function exampleSegments(example: string, word: string): { text: string; target: boolean }[] {
+  const clean = example.replace(/[*_`]+/g, "");
+  if (!word) return [{ text: clean, target: false }];
+  const lower = clean.toLowerCase(); const needle = word.toLowerCase();
+  const parts: { text: string; target: boolean }[] = [];
+  let at = 0;
+  for (;;) {
+    const hit = lower.indexOf(needle, at);
+    if (hit < 0) break;
+    if (hit > at) parts.push({ text: clean.slice(at, hit), target: false });
+    parts.push({ text: clean.slice(hit, hit + word.length), target: true });
+    at = hit + word.length;
+  }
+  if (at < clean.length || parts.length === 0) parts.push({ text: clean.slice(at), target: false });
+  return parts;
+}
+
 export function hintButtonLabel(hintLevel: number, hintStepCount: number): string | null {
   if (hintStepCount <= 0) return null;
   if (hintLevel <= 0) return "Hint";
@@ -899,11 +918,12 @@ export function PracticeAnswerDetails({ answer }: { answer: PracticeSessionAnswe
       ) : null}
       <p className={styles.sectionLabel}>Meaning</p>
       <p className={styles.meaning}>{answer.meaning}</p>
+      {answer.otherSenses?.length ? <p className={styles.meaning}>Also means: {answer.otherSenses.join("; ")}</p> : null}
       {showTranslation ? <p className={styles.translation}>Translation: {answer.translation}</p> : null}
       {showExample ? (
         <>
           <p className={styles.sectionLabel}>Example</p>
-          <p className={styles.example}>{answer.example.trim()}</p>
+          <p className={styles.example}>{exampleSegments(answer.example.trim(), answer.word).map((part, i) => part.target ? <strong key={i}>{part.text}</strong> : <span key={i}>{part.text}</span>)}</p>
         </>
       ) : null}
     </>

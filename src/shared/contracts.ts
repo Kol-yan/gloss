@@ -463,6 +463,9 @@ export const Evaluation = z.object({
   nextPracticeLabel: z.string().nullable(),
   // Id for another try at the same task; null when no retry is offered.
   retryAttemptId: z.string().nullable(),
+  // Other senses of a polysemous expression besides the shown one (curated
+  // My words path mirrors the main session). Absent for monosemous/old cards.
+  otherSenses: z.array(z.string().max(160)).max(6).optional(),
 });
 export type Evaluation = z.infer<typeof Evaluation>;
 
@@ -659,6 +662,9 @@ export const PracticeSessionAnswerView = z.object({
   // correction, rendered by the UI only when the server actually sends them.
   yourAnswer: z.string().max(500).optional(),
   spellingCorrection: z.string().max(500).optional(),
+  // Additive: other contextual senses of a polysemous word, shown in the
+  // debrief after the learner answered in the sense the task set.
+  otherSenses: z.array(z.string().max(160)).max(6).optional(),
 }).strict();
 export type PracticeSessionAnswerView = z.infer<typeof PracticeSessionAnswerView>;
 

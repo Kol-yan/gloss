@@ -110,8 +110,58 @@ Also provide wordData: a short factual origin note and word-structure note witho
 
 function clean(value: string): string { return value.replace(/[<>]/g, "").replace(/\s+/g, " ").trim(); }
 
+export function isDefinitionalExampleText(value: string, expression: string): boolean {
+  const esc = expression.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|\\bto\\s+)(${esc})\\b[^.!?]{0,40}\\b(means|is when|refers to)\\b`, "i").test(value)
+    || new RegExp(`\\b(${esc})\\s+(means|refers to)\\b`, "i").test(value);
+}
+
 function showableExample(value: string, expression: string): boolean {
-  return Boolean(value.trim()) && !/_{2,}/.test(value) && containsPhrase(value, expression) && /[.!?]["')\]]?\s*$/.test(value);
+  const text = value.replace(/[*_`]+/g, "");
+  return Boolean(text.trim()) && !/_{2,}/.test(text) && !isDefinitionalExampleText(text, expression) && containsPhrase(text, expression) && /[.!?]["')\]]?\s*$/.test(text);
+}
+
+// Domains where two different expressions can both fill the same definition
+// or completed sentence. A choice set containing two members of the shown
+// domain has no single answer, so it is rejected at preparation (bounded
+// retry / fallback then applies), never shown. Checked for every choice
+// rung against the full shown text (sentence after substitution for gaps,
+// plus prompt/context), not only the reproduced find out/look up case.
+const AMBIGUOUS_CHOICE_DOMAINS: { pattern: RegExp; group: string[] }[] = [
+  { pattern: /(learn|discover|find out|look up|check).*(fact|information|answer|meaning|details|word)|fact you did not know|didn.t know( yet)?/i, group: ["find out", "look up", "check"] },
+  { pattern: /(invent|make up|fabricat).*(story|excuse|lie)|story that (is|was) not true|not true/i, group: ["make up", "invent", "fabricate"] },
+  { pattern: /(postpone|put off|delay).*(meeting|flight|decision|trip|appointment|event|deadline)|later than (planned|scheduled)/i, group: ["put off", "postpone", "delay"] },
+  { pattern: /(investigat|look into|examine).*(problem|issue|case|matter|claim)/i, group: ["look into", "investigate", "examine"] },
+  { pattern: /(start|begin) ringing|alarm|phone.*ring/i, group: ["go off", "ring", "sound"] },
+  { pattern: /explode|detonat/i, group: ["go off", "explode", "detonate"] },
+  { pattern: /think deeply|reflect on|think about (your|past)/i, group: ["reflect", "ponder", "contemplate"] },
+];
+
+export function hasAmbiguousChoiceOptions(input: {
+  sentence: string; context?: string | null; prompt?: string;
+  options: string[] | null; answer: string;
+}): boolean {
+  if (!input.options || input.options.length < 2) return false;
+  const norm = input.options.map((o) => o.trim().toLowerCase());
+  const shownText = [input.sentence, input.context ?? "", input.prompt ?? ""].join(" ");
+  for (const domain of AMBIGUOUS_CHOICE_DOMAINS) {
+    if (!domain.pattern.test(shownText)) continue;
+    const inOptions = domain.group.filter((member) => norm.includes(member));
+    // The answer itself plus any same-domain rival both fit the shown sense.
+    if (inOptions.length >= 2) return true;
+  }
+  // Rung 1 meaning options: two options that both say "learn/discover a fact"
+  // (or invent/postpone equivalents) make two answers fit the shown sentence.
+  const meaningGroups: RegExp[] = [/\b(learn|discover)\b[^.]*\b(fact|information|answer|details)\b/i, /\b(invent|fabricate)\b[^.]*\b(story|excuse|lie)\b/i, /\b(postpone|delay)\b/i];
+  for (const pattern of meaningGroups) {
+    const fitting = input.options.filter((option) => pattern.test(option));
+    if (fitting.length >= 2) return true;
+  }
+  return false;
+}
+
+export function hasAmbiguousDefinitionOptions(sentence: string, options: string[] | null, answer: string): boolean {
+  return hasAmbiguousChoiceOptions({ sentence, options, answer });
 }
 function completedGap(sentence: string, answer: string): string | null {
   if ((sentence.match(/___/g) ?? []).length !== 1) return null;
@@ -214,6 +264,8 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
     fillAnswers,
   };
   exercise.answer = readAnswer(exercise, expression, meaning);
+  if (exercise.rung !== 4 && exercise.options &&
+    hasAmbiguousChoiceOptions({ sentence: exercise.rung === 3 ? completedGap(exercise.sentence, exercise.answer) ?? exercise.sentence : exercise.sentence, context: exercise.context, prompt: exercise.prompt, options: exercise.options, answer: exercise.answer })) return null;
   const normalizedTarget = normalizeForMatch(expression);
   if (exercise.rung === 1) {
     // A model may write the sentence with a gap instead of the expression.
@@ -226,6 +278,7 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
       normalizeForMatch(exercise.answer) !== normalizeForMatch(meaning) ||
       !meaningOptionsAreComparable(exercise.options.filter((option) => normalizeForMatch(option) !== normalizeForMatch(exercise.answer)), meaning)) return null;
   } else if (exercise.rung === 2) {
+    if (hasAmbiguousDefinitionOptions(exercise.sentence, exercise.options, exercise.answer)) return null;
     if (!exercise.options || exercise.options.length !== 4 || normalizeForMatch(exercise.answer) !== normalizedTarget ||
       containsPhrase(exercise.sentence, expression) || containsPhrase(exercise.prompt, expression)) return null;
   } else if (exercise.rung === 3) {
@@ -265,6 +318,7 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
   // A rung 1 sentence shows the expression; the card marks it, so emphasis
   // the model added around it is dropped rather than shown as text.
   if (exercise.rung === 1) exercise.sentence = exercise.sentence.replace(/[*_`]+/g, "");
+  exercise.example = exercise.example.replace(/[*_`]+/g, "");
   if (!normalizeForMatch(exercise.sentence)) return null;
   return exercise;
 }

@@ -80,6 +80,8 @@ export interface StoredWord {
   // Derived from this learner's saved expressions; source remains the stable
   // persisted identity/origin used by starter seeding.
   savedByUser?: boolean;
+  transparent?: boolean;
+  senses?: { id: string; gloss: string; example?: string }[];
   // The learner's initial self-report on the saved expression, when present.
   savedFamiliarity?: "new" | "known_unused" | "used";
   // First saved-expression timestamp; keeps the original priority wait when a

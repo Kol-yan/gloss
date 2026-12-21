@@ -113,6 +113,8 @@ export const StarterEntrySchema = z
     partOfSpeech: z.string().trim().min(1).max(40).optional(),
     confusables: z.array(z.string().trim().min(1).max(100)).max(8).optional(),
     translation: z.string().trim().min(1).max(120).optional(),
+    transparent: z.boolean().optional(),
+    senses: z.array(z.object({ id: z.string().min(1).max(40), gloss: z.string().trim().min(2).max(120), example: Example.optional() }).strict()).min(1).max(6).optional(),
   })
   .strict()
   .superRefine((entry, ctx) => {

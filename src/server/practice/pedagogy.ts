@@ -31,6 +31,8 @@ export interface TaskChoiceInput {
   reaction: PracticeReaction | null;
   status: "learning" | "ready" | "active" | "hidden";
   hasCollocations: boolean;
+  transparent?: boolean;
+  polysemous?: boolean;
   recent: RecentPracticeOutcome[];
 }
 
@@ -47,6 +49,11 @@ export function choosePracticeTask(input: TaskChoiceInput): TaskChoice {
   const lastThree = input.recent.slice(0, 3);
   const stuck = lastThree.length === 3 && lastThree.every((item) => !item.correct || item.hintLevel > 0);
   if (stuck || input.reaction === "too_hard") return { taskType: "cloze", rung: 3, stuck };
+
+  // Transparent constructions are practised by using them, not by defining
+  // them; polysemous ones by explaining one contextual sense.
+  if (input.transparent) return { taskType: "use_in_sentence", rung: 4, stuck: false };
+  if (input.polysemous && repetitions >= 3) return { taskType: "define_in_own_words", rung: 4, stuck: false };
 
   // Actively used words stay on light tasks. A fresh round can vary the light
   // choice between recognition and cloze without moving an active word up its

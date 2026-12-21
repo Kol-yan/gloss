@@ -153,12 +153,28 @@ export function dailyLearnAllowance(
   return left;
 }
 
+export const CEFR_RANK: Record<string, number> = { A2: 0, B1: 1, B2: 2, C1: 3 };
+
 export interface SelectionInput {
   words: readonly StoredWord[];
   brandNewToday: number;
   accuracy: number | null;
   now: Date;
   size?: number;
+  learnerLevel?: string | null;
+}
+
+// Transparent starter expressions below an Advanced learner's level are not
+// new material for them. Saved or already-practised words stay eligible:
+// the learner chose them, or review is due.
+export function isBelowLevelTransparentSeed(word: StoredWord, learnerLevel?: string | null): boolean {
+  if (!word.transparent || !learnerLevel) return false;
+  const learnerRank = CEFR_RANK[learnerLevel] ?? 1;
+  if (learnerRank < 2) return false;
+  const entryRank = word.level ? CEFR_RANK[word.level] : undefined;
+  if (entryRank === undefined || entryRank >= learnerRank) return false;
+  if (isUserSaved(word)) return false;
+  return word.answers === 0 && word.realUseCount === 0 && word.productiveAnswers === 0;
 }
 
 // Fill the 3/3/2 session shape first, then use any remaining seats for due
@@ -168,6 +184,7 @@ export function pickWords(input: SelectionInput): SessionWord[] {
   const now = input.now;
   const nowMs = now.getTime();
   const eligible = input.words.filter((word) =>
+    !isBelowLevelTransparentSeed(word, input.learnerLevel) &&
     word.status !== "hidden" &&
     isDue(word, nowMs) &&
     (word.dailyShows ?? 0) < MAX_DAILY_SHOWS &&

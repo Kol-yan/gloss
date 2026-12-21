@@ -89,6 +89,8 @@ function toStored(row: WordRow): StoredWord {
     normalized: row.normalized,
     source: row.source as WordSource,
     level: (row.level as StoredWord["level"]) ?? starterIndex().get(row.normalized)?.level ?? null,
+    transparent: starterIndex().get(row.normalized)?.transparent ?? false,
+    senses: starterIndex().get(row.normalized)?.senses,
     status: row.status as WordStatus,
     band: row.source === "saved"
       ? estimateBand(row.text, savedStarter?.tags)
@@ -518,6 +520,7 @@ function starterFillCandidates(
   return starterSet().entries.filter((entry) => {
     const entryRank = levelRank(entry.level);
     return entryRank <= learnerRank
+      && !(entry.transparent && learnerRank >= 2 && entryRank < learnerRank)
       && learnerRank - entryRank <= STARTER_INTAKE_MAX_LEVELS_BELOW
       && !existing.has(normalizeWord(entry.text));
   });
@@ -751,6 +754,7 @@ function selectSessionWords(tx: DatabaseSync, learnerId: string, now: Date, limi
     const today = now.toISOString().slice(0, 10);
     const reserved = reservedExpressions(tx, learnerId);
     const picked = pickWords({
+      learnerLevel: learnerLevel(learnerId, tx),
       words: words.filter((word) => !reserved.has(word.normalized)),
       brandNewToday: words.filter((word) => word.introducedOn === today).length,
       accuracy: readAccuracy(tx, learnerId),

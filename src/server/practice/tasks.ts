@@ -17,6 +17,7 @@ import {
 } from "../errors";
 import { newId } from "../ids";
 import { staleBefore } from "../stale";
+import { contextualMeaning } from "./senses";
 import { HIDDEN_CUE_AFTER_MS } from "./recall";
 import {
   ModelHttpError,
@@ -73,7 +74,9 @@ export async function createTask(
       requestId: input.requestId,
       generationId,
       expression: text,
-      meaning,
+      // Pin one contextual sense for polysemous words; saved meaning itself
+      // is returned/stored unchanged below.
+      meaning: contextualMeaning(text, meaning),
       kind: input.kind,
       cue,
     });

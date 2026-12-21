@@ -18,6 +18,7 @@ import {
   type PracticeSessionReactionRequest,
 } from "@/shared/contracts";
 import { sanitizeIpa } from "@/lib/pronunciation";
+import { otherSensesFor, senseTokens, shownSenseFor } from "./senses";
 import type { Learner } from "../auth/sessions";
 import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate, type Row } from "../db";
@@ -111,6 +112,7 @@ interface StoredExercise extends PoolExercise {
   answerMode: "choice" | "typed" | "output";
   isFallback: boolean;
   isWordOfDay?: boolean;
+  otherSenses?: string[];
 }
 
 function ensurePracticeWordData(db: DatabaseSync, learnerId: string, expressionId: string, entry: StarterEntry | null, now: string): void {
@@ -241,8 +243,8 @@ export function preparePracticeSession(
       const initialRung = size > 1 && choice.repetitions === 0 && choice.firstPracticeRung === null
         ? (1 + freshOrdinal++ % 3) as 1 | 2 | 3
         : undefined;
-      const task = choosePracticeTask({ ...choice, initialRung, variationIndex: ordinal + variationOffset });
-      return { word, meaning, ipa, ordinal, choice, task };
+      const task = choosePracticeTask({ ...choice, transparent: curated?.transparent ?? false, polysemous: Boolean(curated?.senses?.length), initialRung, variationIndex: ordinal + variationOffset });
+      return { word, meaning, ipa, ordinal, choice, task, routed: Boolean(curated?.transparent) || (Boolean(curated?.senses?.length) && task.taskType === "define_in_own_words") };
     });
     const lesson = softOpening(daily.applies
       ? dailyLessonOrder(taskRows, plan.ownSentence)
@@ -290,6 +292,7 @@ interface PlannedTaskRow {
   ipa: string | null;
   choice: ReturnType<typeof readTaskChoice>;
   task: TaskChoice;
+  routed?: boolean;
 }
 
 interface PlannedLessonTask {
@@ -326,6 +329,9 @@ function isColdOpening(entry: PlannedLessonTask): boolean {
 
 export function softOpening(lesson: PlannedLessonTask[]): PlannedLessonTask[] {
   if (lesson.length === 0 || !isColdOpening(lesson[0])) return lesson;
+  // A routed task (transparent -> use_in_sentence, polysemous -> define) keeps
+  // its type even as the opening task; softening must not bypass the routing.
+  if (lesson[0].row.routed) return lesson;
   const soft = lesson.findIndex((entry) => !isColdOpening(entry));
   if (soft > 0) {
     const out = [...lesson];
@@ -356,9 +362,12 @@ function engineLessonOrder(
       WHERE learner_id = ? AND expression_id = ? AND task_type IN ('define_in_own_words', 'use_in_sentence')
         AND (ai_verdict IS NULL OR ai_verdict <> 'unavailable')
       ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(learnerId, word.expressionId) as { task_type: string } | undefined;
-    const taskType: PracticeTaskType = previous?.task_type === "define_in_own_words"
+    const routedTask = taskRows.find((row) => row.word.expressionId === word.expressionId);
+    const taskType: PracticeTaskType = routedTask?.task.taskType === "use_in_sentence"
       ? "use_in_sentence"
-      : "define_in_own_words";
+      : previous?.task_type === "define_in_own_words"
+        ? "use_in_sentence"
+        : "define_in_own_words";
     return { expressionId: word.expressionId, taskType };
   });
   const outputByExpression = new Map(outputTasks.map((task) => [task.expressionId, task.taskType]));
@@ -953,7 +962,7 @@ export function submitPracticeAnswer(
         aiVerdict: "unavailable",
       }, { db: tx, now });
     }
-    const answerExample = safePracticeExample(aiEvaluation?.suggestedRewrite, exercise.example, String(item.word_text));
+    const answerExample = safePracticeExample(exercise.example, exercise.sentence, String(item.word_text));
     const answerView = PracticeSessionAnswerView.parse({
       exerciseId: input.exerciseId,
       reason: String(item.why),
@@ -976,6 +985,7 @@ export function submitPracticeAnswer(
       comesBackText: schedule ? relativeReturnText(schedule.comesBackAt, now) : "No schedule change",
       allowedReactions: outputUnavailable ? [] : ALLOWED_REACTIONS,
       reaction: null,
+      ...(otherSensesFor(String(item.word_text), String(item.meaning)) ? { otherSenses: otherSensesFor(String(item.word_text), String(item.meaning)) } : {}),
       availableFeedbackActions: aiEvaluation && aiEvaluation.verdict !== "unavailable"
         ? ["like_topic", "ai_verdict_disagreed"]
         : ["like_topic"],
@@ -1084,6 +1094,8 @@ export function addSavedWordToOpenRound(
     const choice = readTaskChoice(tx, learnerId, word.expressionId);
     const task = choosePracticeTask({
       ...choice,
+      transparent: curated?.transparent ?? false,
+      polysemous: Boolean(curated?.senses?.length),
       initialRung: choice.repetitions === 0 && choice.firstPracticeRung === null ? (1 + total % 3) as 1 | 2 | 3 : undefined,
       variationIndex: total,
     });
@@ -1409,10 +1421,19 @@ function fallbackExercise(expressionId: string, target: string, meaning: string,
   };
 }
 
+export function isDefinitionalExample(example: string, target: string): boolean {
+  const esc = target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Defines the expression ("X means ...", "To X ... means ...") rather
+  // than using it. A lone word "means" elsewhere does not disqualify.
+  return new RegExp(`(^|\\bto\\s+)(${esc})\\b[^.!?]{0,40}\\b(means|is when|refers to)\\b`, "i").test(example)
+    || new RegExp(`\\b(${esc})\\s+(means|refers to)\\b`, "i").test(example);
+}
+
 function safePracticeExample(candidate: string | null | undefined, fallback: string | null | undefined, target: string): string {
   for (const value of [candidate, fallback]) {
-    let example = value?.trim() ?? "";
+    let example = (value?.trim() ?? "").replace(/[*_`]+/g, "");
     if ((example.match(/___/g) ?? []).length === 1) example = example.replace("___", target);
+    if (isDefinitionalExample(example, target)) continue;
     if (example && example.length <= 320 && !/_{2,}/.test(example) && containsPhrase(example, target) && /[.!?][\"')\]]?\s*$/.test(example)) return example;
   }
   return "";
@@ -1458,6 +1479,9 @@ function safePracticeSituation(candidate: string, word: string): string {
   if (situation.length >= 20 && situation.length <= 320 && !leaksExpression(situation, word)) return situation;
   return templateSituation(word);
 }
+
+// senseTokens/shownSenseFor/otherSensesFor live in ./senses (shared with the
+// curated /practice?expression= path in tasks.ts/attempts.ts).
 
 function validateAndStoreExercise(input: {
   exercise: PoolExercise;
@@ -1529,7 +1553,11 @@ function validateAndStoreExercise(input: {
     acceptedAnswers = fillAnswers;
     prompt = "Complete the sentence with an answer that fits.";
   } else if (taskType === "define_in_own_words") {
-    prompt = taskInstruction(taskType, word);
+    const split = shownSenseFor(word, meaning);
+    prompt = split?.shown.example
+      ? `${taskInstruction(taskType, word)} In this sentence it is used like this: \u201C${split.shown.example}\u201D`
+      : split ? `${taskInstruction(taskType, word)} Here it means: ${split.shown.gloss}.`
+      : taskInstruction(taskType, word);
     answer = word;
     sentence = "";
   } else if (taskType === "use_in_sentence") {
@@ -1537,6 +1565,19 @@ function validateAndStoreExercise(input: {
     answer = word;
     situation = safePracticeSituation(exercise.situation ?? exercise.sentence, word);
     sentence = "";
+  }
+  if (taskType === "meaning_recognition") {
+    const split = shownSenseFor(word, meaning);
+    if (split) {
+      // The sentence must set the shown sense: its words fit that sense's
+      // gloss/example at least as well as every other sense.
+      const sentenceTokens = new Set(senseTokens(sentence));
+      const scoreFor = (text: string) => senseTokens(text).filter((tok) => sentenceTokens.has(tok)).length;
+      const shownScore = scoreFor(`${split.shown.gloss} ${split.shown.example ?? ""}`);
+      const senses = starterEntry(word)?.senses ?? [];
+      const rivalBest = Math.max(0, ...senses.filter((s) => s.id !== split.shown.id).map((s) => scoreFor(`${s.gloss} ${s.example ?? ""}`)));
+      if (shownScore === 0 || shownScore < rivalBest) throw new Error("sentence does not set the shown sense");
+    }
   }
   if (taskAnswerMode(taskType) === "choice" && (!options || options.length !== 4)) {
     throw new Error("choice task needs four options");
@@ -1609,6 +1650,7 @@ function validateAndStoreExercise(input: {
     isFallback: publicExercise.isFallback ?? false,
     isWordOfDay: publicExercise.isWordOfDay,
     situation: publicExercise.situation ?? null,
+    otherSenses: otherSensesFor(word, meaning),
   };
 }
 

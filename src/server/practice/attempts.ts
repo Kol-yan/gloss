@@ -2,6 +2,7 @@
 // computes the verdict, writes the evidence and schedules the next practice.
 import type { DatabaseSync } from "node:sqlite";
 import { hashText, normalizeText } from "@/lib/text";
+import { otherSensesFor } from "./senses";
 import { sanitizeIpa } from "@/lib/pronunciation";
 import type { Evaluation, SubmitAttemptRequest, Verdict } from "@/shared/contracts";
 import type { Learner } from "../auth/sessions";
@@ -184,6 +185,7 @@ export async function submitAttempt(
         transcriptEdited,
         nextPracticeLabel: null,
         retryAttemptId: attemptId,
+        ...(otherSensesFor(targetText, String(expression.meaning)) ? { otherSenses: otherSensesFor(targetText, String(expression.meaning)) } : {}),
       };
     }
     throw error;
@@ -292,6 +294,7 @@ export async function submitAttempt(
       transcriptEdited,
       nextPracticeLabel: nextPracticeAt ? nextPracticeLabel(new Date(nextPracticeAt), now) : null,
       retryAttemptId,
+      ...(otherSensesFor(targetText, String(expression.meaning)) ? { otherSenses: otherSensesFor(targetText, String(expression.meaning)) } : {}),
     };
   }, db);
 }
@@ -337,6 +340,7 @@ function storedEvaluation(
     transcriptEdited: attempt.transcript_edited === 1,
     nextPracticeLabel: next ? nextPracticeLabel(next, now) : null,
     retryAttemptId: retry ? String(retry.id) : null,
+    ...(otherSensesFor(String(expression.text), String(expression.meaning)) ? { otherSenses: otherSensesFor(String(expression.text), String(expression.meaning)) } : {}),
   };
 }
 

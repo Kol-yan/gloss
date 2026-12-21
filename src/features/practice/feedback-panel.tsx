@@ -53,6 +53,9 @@ export function FeedbackPanel({
         <p className="mt-0.5 border-l-2 border-line-strong pl-3 text-base leading-snug [overflow-wrap:anywhere]">{answer}</p>
       </div>
       <p className="text-base leading-snug">{feedback.message}</p>
+      {feedback.otherSenses?.length ? (
+        <p className="text-sm text-muted-foreground">Also means: {feedback.otherSenses.join("; ")}</p>
+      ) : null}
       {feedback.verdict !== "unavailable" && feedback.correction ? (
         <div className="rounded-chip bg-surface px-3 py-2">
           <p className="eyebrow">Try it like this</p>

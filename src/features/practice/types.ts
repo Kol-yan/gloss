@@ -18,7 +18,7 @@ export const VERDICT_LABEL: Record<Verdict, string> = {
 };
 
 // What the feedback panel needs from an evaluation.
-export type Feedback = Pick<Evaluation, "verdict" | "message" | "correction" | "target" | "ipa">;
+export type Feedback = Pick<Evaluation, "verdict" | "message" | "correction" | "target" | "ipa" | "otherSenses">;
 
 // Judges one answer. Never rejects: a failed call comes back as an
 // evaluation with verdict "unavailable", which is never counted.

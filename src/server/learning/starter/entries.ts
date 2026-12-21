@@ -46,6 +46,11 @@ export interface StarterEntry {
   collocations: string[];
   pronunciation: string;
   // Only where the history is well established; otherwise absent.
+  // Transparent: meaning is the sum of its parts (wait for, talk about).
+  transparent?: boolean;
+  // Optional contextual senses for polysemous entries; old cards without
+  // senses keep working from definition alone.
+  senses?: { id: string; gloss: string; example?: string }[];
   origin?: string;
   partOfSpeech?: string;
   confusables?: string[];
