@@ -21,6 +21,28 @@ export function VerdictBadge({ verdict }: { verdict: Verdict }) {
   );
 }
 
+
+// Same Got it / Fix / Polish contract as the main session, derived here from
+// the verdict, the learner's real answer and the server correction so the
+// curated path answers with the same plain lines.
+export function feedbackLinesFor(feedback: Feedback, answer: string): Array<{ label: string; text: string }> {
+  if (feedback.verdict === "unavailable") return [];
+  const lines: Array<{ label: string; text: string }> = [];
+  const quoted = answer.trim() ? ` in "${answer.trim().slice(0, 120)}"` : "";
+  if (feedback.verdict === "used_well" || feedback.verdict === "almost") {
+    lines.push({ label: "Got it", text: `You got this right${quoted}.` });
+  }
+  if (feedback.verdict === "almost" && feedback.correction) lines.push({ label: "Fix", text: feedback.correction });
+  if (feedback.verdict === "not_yet") {
+    lines.push({ label: "Fix", text: feedback.message });
+    if (feedback.correction) lines.push({ label: "Polish", text: `Try it like this: ${feedback.correction}` });
+  }
+  if (feedback.verdict === "used_well" && feedback.correction && feedback.correction.trim().toLowerCase() !== answer.trim().toLowerCase()) {
+    lines.push({ label: "Polish", text: `A slightly more natural way: ${feedback.correction}` });
+  }
+  return lines.slice(0, 3);
+}
+
 export function FeedbackPanel({
   feedback,
   answer,
@@ -53,6 +75,9 @@ export function FeedbackPanel({
         <p className="mt-0.5 border-l-2 border-line-strong pl-3 text-base leading-snug [overflow-wrap:anywhere]">{answer}</p>
       </div>
       <p className="text-base leading-snug">{feedback.message}</p>
+      {feedbackLinesFor(feedback, answer).map((line) => (
+        <p key={line.label} className="text-sm leading-snug"><strong>{line.label}:</strong> {line.text}</p>
+      ))}
       {feedback.otherSenses?.length ? (
         <p className="text-sm text-muted-foreground">Also means: {feedback.otherSenses.join("; ")}</p>
       ) : null}

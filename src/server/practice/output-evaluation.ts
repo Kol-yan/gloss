@@ -81,11 +81,13 @@ function computeVerdict(
   checklist: PracticeOutputEvaluation["checklist"],
   sense?: string,
 ): PracticeOutputEvaluation["verdict"] {
+  // A real, correct word used in another sense than the one being practised
+  // is a near miss, not a failure — the feedback explains the context. This
+  // outranks an all-passed checklist: the model may pass every item while
+  // still reporting that the practised sense was not the one used.
+  if (sense === "other") return "almost";
   const failed = checklist.filter((item) => !item.passed);
   if (!failed.length) return "pass";
-  // A real, correct word used in another sense than the one being practised
-  // is a near miss, not a failure — the feedback explains the context.
-  if (sense === "other") return "almost";
   if (failed.some((item) => item.check === STRICT_FAILURES[taskType]) || failed.length >= 2) return "fail";
   return "almost";
 }

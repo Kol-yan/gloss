@@ -661,6 +661,12 @@ export const PracticeSessionAnswerView = z.object({
   // Additive, prepared for wave 119: echoed learner text and a real spelling
   // correction, rendered by the UI only when the server actually sends them.
   yourAnswer: z.string().max(500).optional(),
+  // Additive: server-built Got it / Fix / Polish lines quoting the learner's
+  // real answer. Absent on old journal rows, which replay without them.
+  feedbackLines: z.array(z.object({
+    label: z.enum(["Got it", "Fix", "Polish"]),
+    text: z.string().max(500),
+  }).strict()).max(3).optional(),
   spellingCorrection: z.string().max(500).optional(),
   // Additive: other contextual senses of a polysemous word, shown in the
   // debrief after the learner answered in the sense the task set.

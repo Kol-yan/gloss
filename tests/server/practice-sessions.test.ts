@@ -755,7 +755,7 @@ describe("practice session API", () => {
     ));
     expect(hint.translation).toContain("encontrar una");
     expect(hint.hint).not.toContain("adapt");
-    const answer = await responseJson<{ answer: { correct: boolean; feedback: string | null; aiVerdict: string | null; spellingCorrection?: string; comesBackText: string } }>(await answerRoute(
+    const answer = await responseJson<{ answer: { correct: boolean; feedback: string | null; aiVerdict: string | null; spellingCorrection?: string; comesBackText: string; yourAnswer?: string; feedbackLines?: Array<{ label: string; text: string }> } }>(await answerRoute(
       post({ exerciseId: exercise?.exerciseId, answer: submitted, usedHint: true }), params(session.sessionId),
     ));
     expect(answer.answer.correct).toBe(expectedCorrect);
@@ -763,12 +763,16 @@ describe("practice session API", () => {
     if (submitted === "adpat") {
       // One clear slip: Almost (not Correct), the right form in Spelling, and
       // the attempt is still recorded so the word comes back on schedule.
-      expect(answer.answer).toMatchObject({ aiVerdict: "almost", spellingCorrection: "adapt" });
+      expect(answer.answer).toMatchObject({ aiVerdict: "almost", spellingCorrection: "adapt", yourAnswer: "adpat" });
+      expect(answer.answer.feedbackLines).toEqual([
+        { label: "Got it", text: expect.stringContaining('"adpat"') },
+        { label: "Fix", text: "Spelling: adapt" },
+      ]);
       expect(answer.answer.comesBackText).not.toBe("No schedule change");
       const replay = await responseJson<{ answer: { aiVerdict: string | null; spellingCorrection?: string } }>(await answerRoute(
         post({ exerciseId: exercise?.exerciseId, answer: "adpat", usedHint: true }), params(session.sessionId),
       ));
-      expect(replay.answer).toMatchObject({ aiVerdict: "almost", spellingCorrection: "adapt" });
+      expect(replay.answer).toMatchObject({ aiVerdict: "almost", spellingCorrection: "adapt", yourAnswer: "adpat" });
     }
   });
 

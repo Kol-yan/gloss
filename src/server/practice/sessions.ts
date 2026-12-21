@@ -887,6 +887,38 @@ function parseSavedOutputEvaluation(value: string | null): PracticeOutputEvaluat
   throw new ConflictError();
 }
 
+
+export function buildPracticeFeedbackLines(input: {
+  verdict: "pass" | "almost" | "fail" | "unavailable" | null;
+  correct: boolean;
+  checklist: Array<{ check: string; passed: boolean }>;
+  feedback: string | null;
+  yourAnswer?: string;
+  spellingCorrection?: string;
+  suggestedRewrite?: string;
+}): Array<{ label: "Got it" | "Fix" | "Polish"; text: string }> {
+  if (input.verdict === "unavailable") return [];
+  const lines: Array<{ label: "Got it" | "Fix" | "Polish"; text: string }> = [];
+  const answer = input.yourAnswer?.trim();
+  const passed = input.checklist.filter((i) => i.passed).map((i) => i.check);
+  const failed = input.checklist.filter((i) => !i.passed).map((i) => i.check);
+  const quoted = answer ? ` in "${answer.slice(0, 120)}"` : "";
+  if (input.spellingCorrection) {
+    lines.push({ label: "Got it", text: `You have the right word${quoted} — the meaning is there.` });
+    lines.push({ label: "Fix", text: `Spelling: ${input.spellingCorrection}` });
+    return lines;
+  }
+  if (passed.length) lines.push({ label: "Got it", text: `You got this right${quoted}: ${passed.join("; ")}.` });
+  else if (input.correct && answer) lines.push({ label: "Got it", text: `You got this right in "${answer.slice(0, 120)}".` });
+  if (failed.length) lines.push({ label: "Fix", text: `${input.feedback ?? "Try this part again:"} (${failed.join("; ")})` });
+  else if (!input.correct && input.feedback) lines.push({ label: "Fix", text: input.feedback });
+  const rewrite = input.suggestedRewrite?.trim();
+  if (rewrite && input.correct && answer && rewrite.toLowerCase() !== answer.toLowerCase()) {
+    lines.push({ label: "Polish", text: `A slightly more natural way: ${rewrite}` });
+  }
+  return lines.slice(0, 3);
+}
+
 export function submitPracticeAnswer(
   learnerId: string,
   sessionId: string,
@@ -976,6 +1008,16 @@ export function submitPracticeAnswer(
       ...(dontKnow ? { dontKnow: true } : {}),
       aiVerdict: aiEvaluation?.verdict ?? typedAiVerdict,
       ...(spellingSlip && result.closestAnswer ? { spellingCorrection: result.closestAnswer } : {}),
+      ...(!dontKnow && input.answer.trim() ? { yourAnswer: input.answer.trim().slice(0, 500) } : {}),
+      feedbackLines: buildPracticeFeedbackLines({
+        verdict: aiEvaluation?.verdict ?? typedAiVerdict,
+        correct,
+        checklist: aiEvaluation?.checklist ?? [],
+        feedback: aiEvaluation?.feedback ?? null,
+        yourAnswer: !dontKnow ? input.answer.trim().slice(0, 500) : undefined,
+        spellingCorrection: spellingSlip ? result.closestAnswer ?? undefined : undefined,
+        suggestedRewrite: aiEvaluation?.suggestedRewrite,
+      }),
       feedback: aiEvaluation?.feedback ?? (spellingSlip
         ? "You have the right word — just check the spelling."
         : exercise.answerMode === "typed" && !correct && !dontKnow
@@ -1717,6 +1759,19 @@ function answerForCurrentTranslation(db: DatabaseSync, learnerId: string, item: 
   return PracticeSessionAnswerView.parse({
     ...answer,
     ...((item as unknown as Record<string, unknown>).dont_know === 1 ? { dontKnow: true } : {}),
+    ...(answer.yourAnswer ? {} : (item as unknown as Record<string, unknown>).submitted_answer
+      ? { yourAnswer: String((item as unknown as Record<string, unknown>).submitted_answer).slice(0, 500) }
+      : {}),
+    ...(answer.feedbackLines?.length ? {} : {
+      feedbackLines: buildPracticeFeedbackLines({
+        verdict: answer.aiVerdict,
+        correct: answer.correct,
+        checklist: answer.checklist,
+        feedback: answer.feedback,
+        yourAnswer: (answer.yourAnswer ?? String((item as unknown as Record<string, unknown>).submitted_answer ?? "").slice(0, 500)) || undefined,
+        spellingCorrection: answer.spellingCorrection,
+      }),
+    }),
     translation: getCachedPracticeTranslation(db, {
       word: String(item.word_text),
       meaning: String(item.meaning),

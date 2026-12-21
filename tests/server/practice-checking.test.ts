@@ -69,6 +69,12 @@ describe("checkPracticeAnswer", () => {
     // A short transposition slip is still an (Almost) typo.
     expect(checkPracticeAnswer({ rung: 4, answer: "teh", expected: "the" })).toMatchObject({ correct: true, match: "typo", closestAnswer: "the" });
     expect(checkPracticeAnswer({ rung: 4, answer: "dog", expected: "cat" })).toMatchObject({ correct: false, match: "other" });
+    // A different real word at distance 1 is not a spelling slip.
+    expect(checkPracticeAnswer({ rung: 4, answer: "cat", expected: "bat" })).toMatchObject({ correct: false, match: "other" });
+    expect(checkPracticeAnswer({ rung: 4, answer: "form", expected: "firm" })).toMatchObject({ correct: false, match: "other" });
+    expect(checkPracticeAnswer({ rung: 3, answer: "take about", expected: "talk about" })).toMatchObject({ correct: false, match: "other" });
+    // A non-word slip at the same distance is still a typo.
+    expect(checkPracticeAnswer({ rung: 4, answer: "batx", expected: "bat" })).toMatchObject({ correct: true, match: "typo" });
   });
 
   it("treats a typo of an accepted alternative as Almost with that alternative as the correction", () => {

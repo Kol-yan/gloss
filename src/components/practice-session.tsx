@@ -1862,6 +1862,15 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
               ) : null}
               {answer.yourAnswer ? <p className={styles.returns}>Your answer: {answer.yourAnswer}</p> : null}
               {answer.spellingCorrection ? <p className={styles.returns}>Spelling: {answer.spellingCorrection}</p> : null}
+              {answer.feedbackLines?.length ? (
+                <ul className={styles.checklist} aria-label="Feedback lines">
+                  {answer.feedbackLines.map((line) => (
+                    <li className={styles.checklistItem} key={line.label}>
+                      <span>{line.label}</span><span>{line.text}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
               <div className={styles.wordRow}>
                 <h1 className={styles.word}>{answer.word}</h1>
                 <WordReason reason={answer.reason} className={styles.wordReason} />

@@ -111,6 +111,33 @@ describe("budgeted practice output evaluation", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps sense=other Almost even when every checklist item passes, and covers talk about", async () => {
+    const learner = login().learner;
+    fetchMock.mockResolvedValueOnce(chatReply({
+      checks: checklist("use_in_sentence"),
+      sense: "other",
+      feedback: "That is a real use, but this task practises discussing something — check the context.",
+      suggestedRewrite: "Let's talk about the plan.",
+    }));
+    await expect(evaluatePracticeOutput({
+      learnerId: learner.id, taskType: "use_in_sentence", target: "talk about",
+      meaning: "discuss something with someone", partOfSpeech: "verb phrase",
+      response: "The rumour talked about town for weeks.",
+    })).resolves.toMatchObject({ verdict: "almost" });
+    // talk about in the practised sense passes on a paraphrase.
+    fetchMock.mockResolvedValueOnce(chatReply({
+      checks: checklist("use_in_sentence"),
+      sense: "target",
+      feedback: "Yes, that uses it correctly.",
+      suggestedRewrite: "Let's talk about the plan.",
+    }));
+    await expect(evaluatePracticeOutput({
+      learnerId: learner.id, taskType: "use_in_sentence", target: "talk about",
+      meaning: "discuss something with someone", partOfSpeech: "verb phrase",
+      response: "We talked about the plan yesterday.",
+    })).resolves.toMatchObject({ verdict: "pass" });
+  });
+
   it("fails a blank answer without a model call", async () => {
     const learner = login().learner;
     await expect(evaluatePracticeOutput({

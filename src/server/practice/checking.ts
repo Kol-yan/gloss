@@ -1,4 +1,5 @@
 import { normalizeText } from "@/lib/text";
+import { frequencyTable } from "../learning/priority/frequency-bands";
 
 export function normalizePracticeAnswer(text: string): string {
   return normalizeText(text.normalize("NFKC"))
@@ -72,11 +73,34 @@ export function checkPracticeAnswer(input: {
     : null;
   const unambiguous = closest !== null &&
     withinLimit.filter((candidate) => candidate.distance === closest.distance).length === 1;
-  if (closest && unambiguous && !isFormError(normalizedAnswer, closest.normalized)) {
+  if (closest && unambiguous && !isFormError(normalizedAnswer, closest.normalized) && !isRealDifferentWord(normalizedAnswer, closest.normalized)) {
     return { ...base, correct: true, match: "typo", closestAnswer: closest.original };
   }
 
   return { ...base, correct: false, match: "other" };
+}
+
+// A different real English word at edit distance 1 ("cat" for "bat",
+// "take about" for "talk about") is a wrong answer, not a spelling slip:
+// the learner produced a word, not a mistyped target. The frequency table
+// is the project's existing word list, parsed once per process.
+function isRealDifferentWord(answer: string, candidate: string): boolean {
+  const answerTokens = answer.split(" ");
+  const candidateTokens = candidate.split(" ");
+  if (answerTokens.length !== candidateTokens.length) return false;
+  const differing = answerTokens.filter((token, index) => token !== candidateTokens[index]);
+  if (!differing.length || differing.length === answerTokens.length && answerTokens.length > 1) {
+    // A wholly different multiword phrase is "other" by distance anyway; the
+    // per-token guard below only matters when most tokens match.
+    if (!differing.length) return false;
+  }
+  const table = frequencyTable();
+  // The rare tail contains misspellings ("teh"); a few uncommon entries are
+  // archaic ("fro" for a dropped letter in "for") that no learner meaningfully
+  // types as another word here.
+  const archaic = new Set(["fro", "ere", "oft", "nay", "hath"]);
+  return differing.some((token) => /^[a-z][a-z'-]*$/.test(token) && !archaic.has(token)
+    && ["core", "common", "uncommon"].includes(table.get(token) ?? ""));
 }
 
 const INFLECTIONS = ["ingly", "edly", "ing", "est", "ers", "er", "es", "ed", "ly", "s", "d"];
