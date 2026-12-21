@@ -89,11 +89,7 @@ function isRealDifferentWord(answer: string, candidate: string): boolean {
   const candidateTokens = candidate.split(" ");
   if (answerTokens.length !== candidateTokens.length) return false;
   const differing = answerTokens.filter((token, index) => token !== candidateTokens[index]);
-  if (!differing.length || differing.length === answerTokens.length && answerTokens.length > 1) {
-    // A wholly different multiword phrase is "other" by distance anyway; the
-    // per-token guard below only matters when most tokens match.
-    if (!differing.length) return false;
-  }
+  if (!differing.length) return false;
   const table = frequencyTable();
   // The rare tail contains misspellings ("teh"); a few uncommon entries are
   // archaic ("fro" for a dropped letter in "for") that no learner meaningfully

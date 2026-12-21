@@ -910,10 +910,10 @@ export function buildPracticeFeedbackLines(input: {
   }
   if (passed.length) lines.push({ label: "Got it", text: `You got this right${quoted}: ${passed.join("; ")}.` });
   else if (input.correct && answer) lines.push({ label: "Got it", text: `You got this right in "${answer.slice(0, 120)}".` });
-  if (failed.length) lines.push({ label: "Fix", text: `${input.feedback ?? "Try this part again:"} (${failed.join("; ")})` });
-  else if (!input.correct && input.feedback) lines.push({ label: "Fix", text: input.feedback });
+  if (failed.length) lines.push({ label: "Fix", text: `${input.feedback ?? "Try this part again:"} (${failed.join("; ")})`.slice(0, 500) });
+  else if ((!input.correct || input.verdict === "almost") && input.feedback) lines.push({ label: "Fix", text: input.feedback });
   const rewrite = input.suggestedRewrite?.trim();
-  if (rewrite && input.correct && answer && rewrite.toLowerCase() !== answer.toLowerCase()) {
+  if (rewrite && input.verdict === "pass" && input.correct && answer && rewrite.toLowerCase() !== answer.toLowerCase()) {
     lines.push({ label: "Polish", text: `A slightly more natural way: ${rewrite}` });
   }
   return lines.slice(0, 3);
@@ -1000,6 +1000,13 @@ export function submitPracticeAnswer(
       }, { db: tx, now });
     }
     const answerExample = safePracticeExample(exercise.example, exercise.sentence, String(item.word_text));
+    const feedback = aiEvaluation?.feedback ?? (spellingSlip
+        ? "You have the right word — just check the spelling."
+        : exercise.answerMode === "typed" && !correct && !dontKnow
+          ? result.match === "empty"
+            ? "You left this one blank. Look at the meaning and try the word, or use a hint next time."
+            : "That doesn't fit this task. Here it means the word connected with this situation — try a hint next time if you need one."
+          : null);
     const answerView = PracticeSessionAnswerView.parse({
       exerciseId: input.exerciseId,
       reason: String(item.why),
@@ -1013,18 +1020,12 @@ export function submitPracticeAnswer(
         verdict: aiEvaluation?.verdict ?? typedAiVerdict,
         correct,
         checklist: aiEvaluation?.checklist ?? [],
-        feedback: aiEvaluation?.feedback ?? null,
+        feedback,
         yourAnswer: !dontKnow ? input.answer.trim().slice(0, 500) : undefined,
         spellingCorrection: spellingSlip ? result.closestAnswer ?? undefined : undefined,
         suggestedRewrite: aiEvaluation?.suggestedRewrite,
       }),
-      feedback: aiEvaluation?.feedback ?? (spellingSlip
-        ? "You have the right word — just check the spelling."
-        : exercise.answerMode === "typed" && !correct && !dontKnow
-          ? result.match === "empty"
-            ? "You left this one blank. Look at the meaning and try the word, or use a hint next time."
-            : "That doesn't fit this task. Here it means the word connected with this situation — try a hint next time if you need one."
-          : null),
+      feedback,
       checklist: aiEvaluation?.checklist ?? [],
       word: String(item.word_text),
       isNew,
@@ -1759,8 +1760,8 @@ function answerForCurrentTranslation(db: DatabaseSync, learnerId: string, item: 
   return PracticeSessionAnswerView.parse({
     ...answer,
     ...((item as unknown as Record<string, unknown>).dont_know === 1 ? { dontKnow: true } : {}),
-    ...(answer.yourAnswer ? {} : (item as unknown as Record<string, unknown>).submitted_answer
-      ? { yourAnswer: String((item as unknown as Record<string, unknown>).submitted_answer).slice(0, 500) }
+    ...(answer.yourAnswer ? {} : !answer.dontKnow && String((item as unknown as Record<string, unknown>).submitted_answer ?? "").trim()
+      ? { yourAnswer: String((item as unknown as Record<string, unknown>).submitted_answer).trim().slice(0, 500) }
       : {}),
     ...(answer.feedbackLines?.length ? {} : {
       feedbackLines: buildPracticeFeedbackLines({
@@ -1768,7 +1769,7 @@ function answerForCurrentTranslation(db: DatabaseSync, learnerId: string, item: 
         correct: answer.correct,
         checklist: answer.checklist,
         feedback: answer.feedback,
-        yourAnswer: (answer.yourAnswer ?? String((item as unknown as Record<string, unknown>).submitted_answer ?? "").slice(0, 500)) || undefined,
+        yourAnswer: answer.dontKnow ? undefined : (answer.yourAnswer ?? String((item as unknown as Record<string, unknown>).submitted_answer ?? "").trim().slice(0, 500)) || undefined,
         spellingCorrection: answer.spellingCorrection,
       }),
     }),

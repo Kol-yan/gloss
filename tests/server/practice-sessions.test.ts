@@ -236,13 +236,13 @@ function effectiveTaskType(row: { task_type: string; exercise_json?: string | nu
   return typeof exercise.taskType === "string" ? exercise.taskType : row.task_type;
 }
 
-async function prepareOutputExercise() {
+async function prepareOutputExercise(text = "resolve", meaning = "find a solution to a problem") {
   const learner = login();
   const { expressionId } = seedExpression(learner.learner.id, {
-    text: "resolve",
-    meaning: "find a solution to a problem",
+    text,
+    meaning,
   });
-  seedEngineWord(learner.learner.id, expressionId, "resolve", "ready", 3);
+  seedEngineWord(learner.learner.id, expressionId, text, "ready", 3);
   db().prepare("UPDATE word_progress SET answers = 5, correct_answers = 3 WHERE learner_id = ? AND expression_id = ?")
     .run(learner.learner.id, expressionId);
   const now = new Date().toISOString();
@@ -1097,6 +1097,39 @@ describe("practice session API", () => {
     expect(db().prepare(`SELECT status FROM practice_output_claims
       WHERE learner_id = ? AND session_item_id = ?`).get(learner.learner.id, exercise.exerciseId))
       .toEqual({ status: "dont_know" });
+  });
+
+  it.each([
+    { name: "paraphrase", answer: "We talked about the plan.", sense: "target", verdict: "pass" },
+    { name: "other sense", answer: "Talk about bad timing!", sense: "other", verdict: "almost" },
+    { name: "unrelated", answer: "The sky is blue.", sense: "none", verdict: "fail" },
+    { name: "blank", answer: "  ", sense: null, verdict: "fail" },
+    { name: "provider error", answer: "We talked about the plan.", sense: null, verdict: "unavailable" },
+    { name: "timeout", answer: "We talked about the plan.", sense: null, verdict: "unavailable" },
+  ])("checks talk about: $name and replays the first answer", async ({ name, answer, sense, verdict }) => {
+    const { sessionId, exercise } = await prepareOutputExercise("talk about", "discuss something with someone");
+    if (name === "provider error") fetchMock.mockRejectedValueOnce(new Error("provider failure"));
+    else if (name === "timeout") fetchMock.mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"));
+    else if (sense) fetchMock.mockResolvedValueOnce(chatReply({
+      sense,
+      checks: ["Word used in correct sense", "Part of speech correct", "Grammar acceptable", "Collocations and prepositions natural"]
+        .map((check) => ({ check, passed: true })),
+      feedback: sense === "other" ? "This expression can emphasize a reaction. Here it means to discuss something." : "Review the meaning in this context.",
+      suggestedRewrite: "We talked about the plan.",
+    }));
+    const request = (text: string) => post({ exerciseId: exercise.exerciseId, answer: text, usedHint: false });
+    const response = await answerRoute(request(answer), params(sessionId));
+    expect(response.status).toBe(200);
+    const body = await responseJson<{ answer: { aiVerdict: string; yourAnswer?: string } }>(response);
+    expect(body.answer.aiVerdict).toBe(verdict);
+    if (answer.trim()) expect(body.answer.yourAnswer).toBe(answer.trim());
+    else expect(body.answer.yourAnswer).toBeUndefined();
+    const calls = answer.trim() ? 1 : 0;
+    expect(fetchMock).toHaveBeenCalledTimes(calls);
+    const replay = await answerRoute(request("A different answer."), params(sessionId));
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(body);
+    expect(fetchMock).toHaveBeenCalledTimes(calls);
   });
 
   it("shows an unavailable evaluation without changing word progress", async () => {
