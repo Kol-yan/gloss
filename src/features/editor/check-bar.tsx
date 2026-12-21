@@ -38,6 +38,7 @@ export function CheckBar({
   localCheckStatus,
   detectStatus = "idle",
   providerPause = null,
+  localDesktop = false,
 }: {
   status: CheckStatus;
   // null when the number is unknown; the slot is then hidden.
@@ -52,9 +53,21 @@ export function CheckBar({
   // and "quota" (it stopped for today) say anything.
   detectStatus?: DetectorStatus;
   providerPause?: ProviderPause | null;
+  // Embedded Mac mode: point at Mac → Providers via Settings instead of
+  // implying a browser key. Local checks keep working either way.
+  localDesktop?: boolean;
 }) {
   // An empty editor explains itself; the "unavailable" note only matters once there is text to check.
-  const message = status === "unavailable" && textIsEmpty ? undefined : MESSAGES[status];
+  const message = status === "unavailable" && textIsEmpty ? undefined
+    : status === "unavailable" && localDesktop ? (
+      <>
+        AI checking isn&apos;t available today — no writing model is ready in the app. Checks on this device still work.{" "}
+        <Link href="/settings" className="font-semibold text-accent underline underline-offset-2">
+          Open Settings → Mac → Providers
+        </Link>{" "}
+        to reconnect your provider, then Retry.
+      </>
+    ) : MESSAGES[status];
   const blocked = status === "quota" || status === "unavailable";
   const pending = status === "pending";
   const nearLimit = length >= MAX_TEXT_LENGTH * 0.8;

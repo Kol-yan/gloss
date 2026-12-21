@@ -51,7 +51,15 @@ describe("embedded (Mac app) local mode never asks the browser for a key", () =>
 
   it("editor does not gate Check with AI on a browser key in embedded mode", () => {
     const source = readFileSync(new URL("../src/features/editor/editor-session.tsx", import.meta.url), "utf8");
-    expect(source).toContain("cloudAiAvailable(me.data, access.hasKey)");
+    expect(source).toContain('cloudAiAvailable(me.data, access.hasKey, "writing")');
+  });
+
+  it("editor unavailable state in embedded mode points to Settings → Mac → Providers, without a browser key ask", () => {
+    const source = readFileSync(new URL("../src/features/editor/check-bar.tsx", import.meta.url), "utf8");
+    expect(source).toContain("localDesktop");
+    expect(source).toContain("Mac → Providers");
+    expect(source).toContain('href="/settings"');
+    expect(source).toContain("Checks on this device still work");
   });
 
   it("practice setup error offers both Retry and a Settings path", () => {
@@ -75,6 +83,12 @@ describe("embedded (Mac app) local mode never asks the browser for a key", () =>
     // Not ready in the browser even though aiEnabled (kill switch) is on —
     // and still without asking the browser for a key.
     expect(cloudAiAvailable(notReady, false)).toBe(false);
+    // Per-task: practice-ready must not enable Writing, and vice versa.
+    const practiceOnly = MeResponse.parse({ ...ME_EMBEDDED, aiReady: true, aiTasks: {
+      writing: { ready: false, provider: "groq", model: "openai/gpt-oss-120b", reason: "missing_key" },
+      practice: { ready: true, provider: "groq", model: "openai/gpt-oss-120b", reason: null } } });
+    expect(cloudAiAvailable(practiceOnly, false, "writing")).toBe(false);
+    expect(cloudAiAvailable(practiceOnly, false, "practice")).toBe(true);
     const html = renderToStaticMarkup(createElement(EmbeddedSettingsPanel, { aiEnabled: notReady.aiReady ?? notReady.aiEnabled }));
     expect(html).toContain("No usable provider is synced yet");
     expect(html).not.toContain("A configured provider is ready");

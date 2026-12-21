@@ -83,6 +83,25 @@ describe("learner status: identity separate from AI capability", () => {
     expect(JSON.stringify(status)).not.toContain(groqKey);
   });
 
+  it("after restart (metadata row only, no in-memory key) practice is NOT ready, even if another provider key exists", () => {
+    const config = embeddedConfig();
+    const { learner } = createEmbeddedLocalSession({ db: temp.db, config });
+    const deps = { db: temp.db, config };
+    // Post-restart DB state: metadata row for groq persists, but the embedded
+    // key itself lived only in the old process memory.
+    temp.db.prepare("INSERT INTO learner_provider_keys (learner_id, provider, sealed, label, address, models, added_at) VALUES (?, 'groq', NULL, NULL, NULL, ?, ?)")
+      .run(learner.id, JSON.stringify(["openai/gpt-oss-120b"]), new Date().toISOString());
+    saveTaskChoice(learner.id, "practice", { provider: "groq", model: "openai/gpt-oss-120b" }, null, { db: temp.db, embeddedLocalMode: true });
+    // A different provider (openrouter) key is actually available in memory.
+    replaceEmbeddedProviderKeys(learner.id, [{ provider: "openrouter", key: VALID_KEY, label: null, address: null, models: [], addedAt: new Date().toISOString() }], { db: temp.db, embeddedLocalMode: true });
+    // replaceEmbeddedProviderKeys rewrites metadata too; restore groq metadata row to mirror restart+partial sync.
+    temp.db.prepare("INSERT INTO learner_provider_keys (learner_id, provider, sealed, label, address, models, added_at) VALUES (?, 'groq', NULL, NULL, NULL, ?, ?) ON CONFLICT (learner_id, provider) DO NOTHING")
+      .run(learner.id, JSON.stringify(["openai/gpt-oss-120b"]), new Date().toISOString());
+
+    const status = learnerStatus(learner, deps);
+    expect(status.aiTasks?.practice).toMatchObject({ ready: false, provider: "groq", model: "openai/gpt-oss-120b", reason: "missing_key" });
+  });
+
   it("keeps hosted aiReady identical to the existing hosted aiEnabled logic", () => {
     const learner = hostedLearner();
     const readyConfig = testConfig({ GLOSSY_PUBLIC_URL: "http://localhost:3000", OPENROUTER_API_KEY: VALID_KEY });

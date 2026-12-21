@@ -63,6 +63,8 @@ export type EditorScreenProps = {
   providerPause?: ProviderPause | null;
   // False when the server says cloud checking is off today. Local checks still work.
   aiAvailable?: boolean;
+  // Embedded Mac mode: unavailable message points to Settings → Mac → Providers.
+  localDesktop?: boolean;
   initialCheckStatus?: CheckStatus;
   // Cloud check. When missing, the check button reports that AI checking is unavailable.
   checkWithAi?: CheckWithAi;
@@ -113,6 +115,7 @@ export function EditorScreen({
   unlimitedChecks = false,
   providerPause = null,
   aiAvailable = true,
+  localDesktop = false,
   initialCheckStatus = "idle",
   checkWithAi,
   checkSentences,
@@ -1071,6 +1074,7 @@ export function EditorScreen({
             onOpenSheet={openSheet}
             localCheckStatus={localCheckStatus}
             providerPause={providerPause}
+            localDesktop={localDesktop}
           />
         </div>
 

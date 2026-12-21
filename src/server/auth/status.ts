@@ -6,7 +6,7 @@ import type { KeyStoreOptions } from "../models/key-store";
 import type { Learner } from "./sessions";
 import { checkMemoryState } from "../sentence-cache/proofread-memory";
 import { buildSettingsView } from "../models/screen";
-import { listStoredKeys } from "../models/key-store";
+import { listStoredKeys, readProviderKey } from "../models/key-store";
 
 export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeResponse {
   const accessMode = fundingSource(learner.id, deps.db);
@@ -64,15 +64,26 @@ function taskReadiness(
     return { writing: off, practice: { ...off } };
   }
   let view: ReturnType<typeof buildSettingsView> | undefined;
-  let hasKey = false;
+  // Single source of truth: a saved choice/metadata row is NOT readiness.
+  // Embedded keys live only in process memory (Mac Keychain stays owner), so
+  // after a restart the row remains but readProviderKey returns null until
+  // the next Mac sync. Readiness requires the actual key for the *selected*
+  // provider — another provider's key does not make this task ready.
+  const keyAvailable = (provider: string): boolean => {
+    try { return readProviderKey(learner.id, provider, options) !== null; }
+    catch { return false; }
+  };
+  let hasAnyKey = false;
   try {
     view = buildSettingsView(learner.id, options);
-    hasKey = listStoredKeys(learner.id, options).length > 0;
+    hasAnyKey = listStoredKeys(learner.id, options).some((k) => keyAvailable(k.provider));
   } catch { /* treated as not ready below */ }
-  const forTask = (selected: { provider: string; model: string } | null): TaskReadiness =>
-    selected
+  const forTask = (selected: { provider: string; model: string } | null): TaskReadiness => {
+    if (!selected) return task(false, null, null, hasAnyKey ? "model_not_selected" : "missing_key");
+    return keyAvailable(selected.provider)
       ? task(true, selected.provider, selected.model, null)
-      : task(false, null, null, hasKey ? "model_not_selected" : "missing_key");
+      : task(false, selected.provider, selected.model, "missing_key");
+  };
   return {
     writing: forTask(view?.tasks.writing.selected ?? null),
     practice: forTask(view?.tasks.practice.selected ?? null),
