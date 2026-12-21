@@ -10,8 +10,9 @@ import { DIFF_MARK_CSS } from "./card";
 import { STATUS_LINE_CSS } from "./status-line";
 
 export const SUGGESTION_TOKENS = {
-  surface: "#ffffff",
-  border: "#e3e0da",
+  /* gloss-tokens:begin suggestion-tokens */
+  surface: "#fffdf8",
+  border: "#d6cec1",
   hair: "#eeebe6",
   ink: "#203139",
   muted: "#51656e",
@@ -22,13 +23,14 @@ export const SUGGESTION_TOKENS = {
   fixBgHover: "#d6efe8",
   ins: "#0b5a43",
   del: "#a03a26",
-  err: "#b42318",
+  err: "#a03a26",
   underlineCheck: "#b8402a",
   underlineAi: "#3b78b5",
   underlineLearn: "#0d7a72",
   underlineWait: "#b9c2c5",
   radius: "14px",
   radiusFix: "8px",
+  /* gloss-tokens:end suggestion-tokens */
 } as const;
 
 const T = SUGGESTION_TOKENS;

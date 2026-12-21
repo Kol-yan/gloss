@@ -1,8 +1,10 @@
 :host, :root {
-  --gs-surface: #ffffff; --gs-border: #e3e0da; --gs-hair: #eeebe6; --gs-ink: #203139;
+  /* gloss-tokens:begin suggestion-vars */
+  --gs-surface: #fffdf8; --gs-border: #d6cec1; --gs-hair: #eeebe6; --gs-ink: #203139;
   --gs-muted: #51656e; --gs-faint: #8a9aa0; --gs-accent: #0a665f; --gs-brand: #0d7a72;
-  --gs-fix-bg: #e3f5ec; --gs-fix-bg-hover: #d6efe8; --gs-ins: #0b5a43; --gs-del: #a03a26; --gs-err: #b42318;
+  --gs-fix-bg: #e3f5ec; --gs-fix-bg-hover: #d6efe8; --gs-ins: #0b5a43; --gs-del: #a03a26; --gs-err: #a03a26;
   --gs-u-check: #b8402a; --gs-u-ai: #3b78b5; --gs-u-learn: #0d7a72; --gs-u-wait: #b9c2c5;
+  /* gloss-tokens:end suggestion-vars */
   --gs-active-sentence: rgb(184 64 42 / .08);
   --gs-radius: 14px; --gs-radius-fix: 8px;
   --gs-shadow: 0 18px 40px -22px rgb(32 49 57 / .45), 0 2px 8px rgb(32 49 57 / .12);

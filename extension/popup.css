@@ -78,17 +78,17 @@ input[role="switch"]:disabled { cursor: default; opacity: 0.45; }
 @media (prefers-color-scheme: dark) {
   :root {
     /* gloss-tokens:begin popup-dark (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
+    --paper: #18272c;
+    --card: #203139;
+    --ink: #e9efed;
+    --ink-muted: #c0cdcc;
+    --line: #526462;
     --accent: #8fd9cf;
     --accent-strong: #a2e4db;
     --accent-soft: #203e3b;
     --on-accent: #102629;
     /* gloss-tokens:end popup-dark */
     color-scheme: dark;
-    --paper: #18272c;
-    --card: #203139;
-    --ink: #e9efed;
-    --ink-muted: #c0cdcc;
-    --line: #526462;
     --switch-off: #637776;
   }
 }

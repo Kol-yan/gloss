@@ -8,8 +8,8 @@ test("saves an expression from a suggestion and lists it", async ({ editor, page
 
   await saveExpression(editor);
   // Wait for the first exercise, so leaving the page does not cut its preparation short.
-  // Its button reads "Get feedback" for a written task and "Check answer" otherwise.
-  await expect(page.getByRole("button", { name: /Check answer|Get feedback/ })).toBeVisible();
+  // Its button reads "Check" for a written task and "Check answer" otherwise.
+  await expect(page.getByRole("button", { name: /Check answer|^Check$/ })).toBeVisible();
 
   // The practice session has no site navigation, so go back to the list directly.
   await page.goto("/expressions");

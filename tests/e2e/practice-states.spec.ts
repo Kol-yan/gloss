@@ -90,7 +90,7 @@ const STATE_TEXT: Record<(typeof FIXTURES)[number], string> = {
   "two-hints": "Complete the sentence",
   correct: "Correct",
   "sparse-answer": "Correct",
-  review: "Review",
+  review: "Not quite",
   "new-word": "New to practice",
   "hidden-word": "Hidden from practice",
   "reactions-open": "Too easy",
@@ -262,6 +262,7 @@ test("practice keyboard shortcuts select, check, continue, hint and submit free 
   await expect(choices.nth(2)).toBeChecked();
   await page.keyboard.press("Enter");
   await expect(session.getByText("Correct", { exact: true })).toBeVisible();
+  await expect(session.getByRole("button", { name: "Continue" })).toBeFocused();
   await page.keyboard.press("Space");
   await expect(session.getByText("Recall the expression", { exact: true })).toBeVisible();
 
@@ -281,15 +282,24 @@ test("practice keyboard shortcuts select, check, continue, hint and submit free 
 
   await page.goto(appUrl("/practice?fixture=define-in-own-words"));
   await waitForSettled(page);
-  await session.getByLabel("Your answer").fill("A bottleneck slows the work down");
-  await page.keyboard.press("Control+Enter");
+  await session.getByRole("textbox", { name: "Your answer" }).fill("A bottleneck slows the work down");
+  await page.keyboard.press("Shift+Enter");
+  await expect(session.getByRole("textbox", { name: "Your answer" })).toHaveValue(/A bottleneck slows the work down\n/);
+  await page.keyboard.press("Enter");
   await expect(session.getByText("Correct", { exact: true })).toBeVisible();
 
   await page.goto(appUrl("/practice?fixture=define-in-own-words"));
   await waitForSettled(page);
-  await session.getByLabel("Your answer").fill("A bottleneck slows the work down");
+  await session.getByRole("textbox", { name: "Your answer" }).fill("A bottleneck slows the work down");
   await page.keyboard.press("Meta+Enter");
   await expect(session.getByText("Correct", { exact: true })).toBeVisible();
+
+  await page.goto(appUrl("/practice?fixture=cloze"));
+  await waitForSettled(page);
+  await session.getByRole("button", { name: "I don't know" }).click();
+  await expect(session.getByText("Answer shown", { exact: true })).toBeVisible();
+  await expect(session.getByText("Not quite", { exact: true })).toBeHidden();
+  await expect(session.getByRole("button", { name: "Continue" })).toBeFocused();
 
   await page.goto(appUrl("/practice?fixture=familiarity"));
   await waitForSettled(page);

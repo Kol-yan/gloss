@@ -336,7 +336,8 @@ const COLOR_KEYS = Object.keys(TOKENS.color);
 const WEB = { prefix: "--color-", file: "src/app/globals.css", indent: "  " };
 const fill = (text, prefix) => text.replace(/\{([a-z-]+)\}/g, (_, key) => `var(${prefix}${key})`);
 const colorLines = (prefix, keys, rename = {}) => keys.map((k) => `${prefix}${rename[k] ?? k}: ${TOKENS.color[k]};`);
-const darkLines = (prefix) => Object.entries(TOKENS.colorDark).map(([k, v]) => `${prefix}${k}: ${v};`);
+const darkLines = (prefix, section = "colorDark", rename = {}) =>
+  Object.entries(TOKENS[section]).map(([k, v]) => `${prefix}${rename[k] ?? k}: ${v};`);
 const radiusLines = (prefix, keys) => keys.map((k) => `${prefix}${k}: ${TOKENS.radius[k]};`);
 const spaceLines = () => Object.entries(TOKENS.space).map(([k, v]) => `--space-${k}: ${v};`);
 const BASIC = ["paper", "card", "ink", "ink-muted", "line", "accent", "accent-strong", "accent-soft", "on-accent"];
@@ -365,13 +366,13 @@ const REGIONS = {
       ...spaceLines(),
     ],
   },
-  "desktop-dark": { file: "desktop/src/styles.css", indent: "    ", lines: () => darkLines("--") },
+  "desktop-dark": { file: "desktop/src/styles.css", indent: "    ", lines: () => darkLines("--", "colorDarkDesktop") },
   "popup-light": {
     file: "extension/popup.css",
     indent: "  ",
     lines: () => [`--font-sans: ${TOKENS.type.sans};`, ...colorLines("--", BASIC)],
   },
-  "popup-dark": { file: "extension/popup.css", indent: "    ", lines: () => darkLines("--") },
+  "popup-dark": { file: "extension/popup.css", indent: "    ", lines: () => darkLines("--", "colorDarkPopup") },
   "options-light": {
     file: "extension/options.css",
     indent: "  ",
@@ -382,7 +383,31 @@ const REGIONS = {
       ...spaceLines(),
     ],
   },
-  "options-dark": { file: "extension/options.css", indent: "    ", lines: () => darkLines("--") },
+  "options-dark": { file: "extension/options.css", indent: "    ", lines: () => darkLines("--", "colorDarkOptions", { card: "surface" }) },
+  "suggestion-tokens": {
+    file: "src/shared/suggestions/ui/styles.ts",
+    indent: "  ",
+    lines: () => Object.entries(TOKENS.suggestion).map(([k, v]) => `${k}: ${JSON.stringify(v)},`),
+  },
+  "suggestion-vars": {
+    file: "desktop/src/suggestion-ui.css",
+    indent: "  ",
+    lines: () => {
+      const cssName = { surface: "--gs-surface", border: "--gs-border", hair: "--gs-hair", ink: "--gs-ink", muted: "--gs-muted", faint: "--gs-faint", accent: "--gs-accent", brand: "--gs-brand", fixBg: "--gs-fix-bg", fixBgHover: "--gs-fix-bg-hover", ins: "--gs-ins", del: "--gs-del", err: "--gs-err", underlineCheck: "--gs-u-check", underlineAi: "--gs-u-ai", underlineLearn: "--gs-u-learn", underlineWait: "--gs-u-wait" };
+      const groups = [["surface", "border", "hair", "ink"], ["muted", "faint", "accent", "brand"], ["fixBg", "fixBgHover", "ins", "del", "err"], ["underlineCheck", "underlineAi", "underlineLearn", "underlineWait"]];
+      return groups.map((g) => g.map((k) => `${cssName[k]}: ${TOKENS.suggestion[k]};`).join(" "));
+    },
+  },
+  "extension-ui-light": {
+    file: "extension/content/ui.js",
+    indent: "      ",
+    lines: () => Object.entries(TOKENS.extensionUi).map(([k, v]) => `--g-${k}: ${v};`),
+  },
+  "extension-ui-dark": {
+    file: "extension/content/ui.js",
+    indent: "        ",
+    lines: () => Object.entries(TOKENS.extensionUiDark).map(([k, v]) => `--g-${k}: ${v};`),
+  },
 };
 
 function applyRegions(out) {

@@ -4,10 +4,12 @@
   --paper: #f4efe7;
   --paper-deep: #efe7db;
   --card: #fffdf8;
+  --surface: #fffaf3;
   --white: #fffdf8;
   --ink: #203139;
   --ink-muted: #51656e;
   --line: #d6cec1;
+  --line-strong: #7d8a8f;
   --accent: #0d7a72;
   --accent-strong: #0a665f;
   --accent-soft: #d6efe8;
@@ -20,6 +22,11 @@
   --error-soft: #fbe9e4;
   --info: #2b5a8a;
   --info-soft: #e4eef8;
+  --info-mark: #3b78b5;
+  --neutral: #3f525a;
+  --neutral-soft: #e8e6e1;
+  --caution-mark: #b9690f;
+  --error-mark: #b8402a;
   --font-sans: "Avenir Next", "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
   --radius-chip: 0.5rem;
   --radius-control: 0.75rem;
@@ -36,7 +43,6 @@
   --space-8: 32px;
   /* gloss-tokens:end desktop-light */
   color-scheme: light dark;
-  --surface: #fffaf3;
   --radius: var(--radius-control);
   --line-soft: #e6dfd3;
   --dot: #3fae6a;
@@ -50,28 +56,28 @@
 @media (prefers-color-scheme: dark) {
   :root {
     /* gloss-tokens:begin desktop-dark (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
-    --accent: #8fd9cf;
-    --accent-strong: #a2e4db;
-    --accent-soft: #203e3b;
-    --on-accent: #102629;
-    /* gloss-tokens:end desktop-dark */
     --paper: #162127;
+    --paper-deep: #11191d;
     --surface: #1c2a31;
     --card: #20313a;
     --ink: #eef2f1;
     --ink-muted: #a9b8bd;
     --line: #36505a;
-    --error: #ff9b85;
-    --error-soft: #4a2620;
-    --caution: #f3c27a;
-    --caution-soft: #463416;
-    --info: #9cc3ef;
-    --info-soft: #1f3550;
+    --accent: #8fd9cf;
+    --accent-strong: #a2e4db;
+    --accent-soft: #203e3b;
+    --on-accent: #102629;
     --success: #8fd9b6;
     --success-soft: #1d3d31;
+    --caution: #f3c27a;
+    --caution-soft: #463416;
+    --error: #ff9b85;
+    --error-soft: #4a2620;
+    --info: #9cc3ef;
+    --info-soft: #1f3550;
+    /* gloss-tokens:end desktop-dark */
     --line-soft: #2b4049;
     --dot: #5fcf8c;
-    --paper-deep: #11191d;
   }
 }
 

@@ -449,7 +449,7 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
         return ok(lastAnswer);
       }
       const correct = !input.dontKnow && input.answer.trim().toLocaleLowerCase() === lastExercise.answer.toLocaleLowerCase();
-      lastAnswer = answerView(lastExercise, correct);
+      lastAnswer = answerView(lastExercise, correct, null, false, input.dontKnow ? { dontKnow: true } : {});
       answered += 1;
       if (correct) correctCount += 1;
       return ok(lastAnswer);

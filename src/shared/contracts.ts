@@ -653,6 +653,12 @@ export const PracticeSessionAnswerView = z.object({
   availableFeedbackActions: z.array(PracticeFeedbackAction),
   // Additive: set when the learner skipped this task instead of answering it.
   skipped: z.boolean().optional(),
+  // Additive: the learner revealed the answer with "I don't know" instead of answering.
+  dontKnow: z.boolean().optional(),
+  // Additive, prepared for wave 119: echoed learner text and a real spelling
+  // correction, rendered by the UI only when the server actually sends them.
+  yourAnswer: z.string().max(500).optional(),
+  spellingCorrection: z.string().max(500).optional(),
 }).strict();
 export type PracticeSessionAnswerView = z.infer<typeof PracticeSessionAnswerView>;
 

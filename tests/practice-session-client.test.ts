@@ -344,6 +344,23 @@ describe("local practice fixture client", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("marks an I-don't-know answer as revealed, not merely wrong", async () => {
+    const client = createFixturePracticeClient("flow");
+    const prepared = await client.prepare({ requestId: REQUEST_ID, size: 8 });
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    const next = await client.next(prepared.data.sessionId);
+    expect(next.ok && next.data.exercise).toBeTruthy();
+    if (!next.ok || !next.data.exercise) return;
+    const answer = await client.answer(prepared.data.sessionId, {
+      exerciseId: next.data.exercise.exerciseId, answer: "", usedHint: false, dontKnow: true,
+    });
+    expect(answer.ok).toBe(true);
+    if (!answer.ok) return;
+    expect(answer.data.answer.dontKnow).toBe(true);
+    expect(answer.data.answer.correct).toBe(false);
+  });
+
   it("accepts each documented fixed-state fixture name", () => {
     const names: PracticeFixtureName[] = [
       "preparing", "recognise", "meaning", "gap", "recall", "correct", "wrong", "end", "waiting", "error",

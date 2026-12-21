@@ -118,7 +118,7 @@ describe("practice session UI", () => {
     expect(firstHint.indexOf("Change to fit a new situation.")).toBeLessThan(firstHint.indexOf("Translation"));
     expect(firstHint.indexOf("Word structure")).toBeLessThan(firstHint.indexOf("Translation"));
     expect(renderFixture("wrong")).toContain("That does not match this task. Review the meaning and try another hint next time.");
-    expect(renderFixture("define-in-own-words")).toContain("Ctrl+Enter or Cmd+Enter checks");
+    expect(renderFixture("define-in-own-words")).toContain("Enter checks your answer. Shift+Enter adds a new line in a multiline field.");
   });
 
   it("marks the exact highlighted expression and displays all three accumulated hints", () => {
@@ -192,7 +192,7 @@ describe("practice session UI", () => {
     expect(html).toContain("Meaning");
     expect(html).toContain(`Translation: ${practiceFixtureTranslation}`);
     expect(html).toContain("Example");
-    expect(html).toContain("We’ll bring it back in 2 days.");
+    expect(html).toContain("Next review: in 2 days.");
     expect(html).not.toMatch(/20\d\d-\d\d-\d\d/);
     expect(html).not.toContain("This session · correct");
   });
@@ -201,7 +201,7 @@ describe("practice session UI", () => {
     const review = renderFixture("review");
     const newWord = renderFixture("new-word");
     const hiddenWord = renderFixture("hidden-word");
-    expect(review).toContain(">Review</p>");
+    expect(review).toContain(">Not quite</p>");
     expect(review).not.toContain("We’ll bring this back sooner");
     expect(review).toContain("Still learning");
     expect(newWord).not.toContain("New word");
@@ -413,6 +413,20 @@ describe("practice session UI", () => {
     ]) expect(html).toContain(hint);
   });
 
+  it("calls the free-answer submit Check, not Get feedback", () => {
+    const html = renderFixture("define-in-own-words");
+    expect(html).not.toContain("Get feedback");
+    expect(html).toMatch(/<button[^>]*>Check<\/button>/);
+  });
+
+  it("distinguishes a revealed answer from a wrong one and focuses Continue", () => {
+    const src = readFileSync(path.join(process.cwd(), "src/components/practice-session.tsx"), "utf8");
+    expect(src).toContain("Answer shown");
+    expect(src).toContain("answerRevealed");
+    expect(src).toContain("continueButtonRef.current?.focus()");
+    expect(src).not.toContain("Get feedback");
+  });
+
   it("shows Hint and I don't know as real buttons with a 44px tap area", () => {
     const html = renderFixture("cloze");
     expect(html).toMatch(/<button class="practice-session-secondary-button"[^>]*>Hint/);
@@ -518,4 +532,17 @@ describe("round summary and round size on screen", () => {
     expect(html).toContain("3 words. The rest are not due yet.");
     expect(renderFixture("gap")).not.toContain("are not due yet");
   });
+  it("puts verdict feedback and already-known action before meaning, next review by Continue", () => {
+    const html = renderFixture("model-feedback");
+    const feedbackAt = html.indexOf("Your explanation captures the main idea");
+    const meaningAt = html.indexOf("Meaning");
+    const alreadyAt = html.indexOf("I already know this");
+    expect(feedbackAt).toBeGreaterThan(-1);
+    expect(meaningAt).toBeGreaterThan(feedbackAt);
+    expect(alreadyAt).toBeGreaterThan(-1);
+    expect(alreadyAt).toBeLessThan(meaningAt);
+    expect(html).toContain("Next review:");
+    expect(html).not.toContain("Spelling:");
+  });
+
 });

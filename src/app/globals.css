@@ -33,17 +33,6 @@
   --color-*: initial;
 
   --color-glow: rgb(255 255 255 / 0.7);
-  --color-surface: #fffaf3;
-
-  --color-line-strong: #7d8a8f;
-
-
-  --color-caution-mark: #b9690f;
-  --color-error-mark: #b8402a;
-  --color-info-mark: #3b78b5;
-  --color-neutral: #3f525a;
-  --color-neutral-soft: #e8e6e1;
-
 
   /* Four radii plus the pill (rounded-full). */
   --radius-*: initial;
@@ -51,10 +40,12 @@
   --color-paper: #f4efe7;
   --color-paper-deep: #efe7db;
   --color-card: #fffdf8;
+  --color-surface: #fffaf3;
   --color-white: #fffdf8;
   --color-ink: #203139;
   --color-ink-muted: #51656e;
   --color-line: #d6cec1;
+  --color-line-strong: #7d8a8f;
   --color-accent: #0d7a72;
   --color-accent-strong: #0a665f;
   --color-accent-soft: #d6efe8;
@@ -67,6 +58,11 @@
   --color-error-soft: #fbe9e4;
   --color-info: #2b5a8a;
   --color-info-soft: #e4eef8;
+  --color-info-mark: #3b78b5;
+  --color-neutral: #3f525a;
+  --color-neutral-soft: #e8e6e1;
+  --color-caution-mark: #b9690f;
+  --color-error-mark: #b8402a;
   --font-sans: "Avenir Next", "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --radius-chip: 0.5rem;
@@ -125,36 +121,33 @@
 @media (prefers-color-scheme: dark) {
   :root {
     /* gloss-tokens:begin web-dark (generated from brand/tokens.json by brand/generate.mjs; edit the JSON) */
-    --color-accent: #8fd9cf;
-    --color-accent-strong: #a2e4db;
-    --color-accent-soft: #203e3b;
-    --color-on-accent: #102629;
-    /* gloss-tokens:end web-dark */
     --color-paper: #14191b;
     --color-paper-deep: #101517;
-    --color-glow: rgb(255 255 255 / 0.04);
     --color-surface: #1a2124;
     --color-card: #1f282b;
-
     --color-ink: #e9efef;
     --color-ink-muted: #9fb1b7;
     --color-line: #35444a;
     --color-line-strong: #7f9298;
-
-
+    --color-accent: #8fd9cf;
+    --color-accent-strong: #a2e4db;
+    --color-accent-soft: #203e3b;
+    --color-on-accent: #102629;
     --color-success: #7fd9b0;
     --color-success-soft: #133528;
     --color-caution: #f0b862;
     --color-caution-soft: #3b2a10;
-    --color-caution-mark: #d9962e;
     --color-error: #f2907c;
     --color-error-soft: #412019;
-    --color-error-mark: #e2705a;
     --color-info: #8fbcf0;
     --color-info-soft: #182c42;
     --color-info-mark: #6aa5e6;
     --color-neutral: #bccacf;
     --color-neutral-soft: #2a3438;
+    --color-caution-mark: #d9962e;
+    --color-error-mark: #e2705a;
+    /* gloss-tokens:end web-dark */
+    --color-glow: rgb(255 255 255 / 0.04);
   }
 }
 

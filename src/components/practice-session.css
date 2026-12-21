@@ -47,7 +47,7 @@
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, var(--color-accent), #51b4a6, #dfa94e, var(--color-accent));
+  background: linear-gradient(90deg, var(--color-accent), var(--color-accent-strong), var(--color-caution-mark), var(--color-accent));
   background-size: 220% 100%;
   animation: barGlow 1.8s ease-in-out infinite;
 }
@@ -382,8 +382,20 @@
 }
 
 .practice-session-answer-wrong {
+  background: var(--color-error-soft);
+  color: var(--color-error);
+}
+
+.practice-session-answer-almost {
   background: var(--color-caution-soft);
   color: var(--color-caution);
+}
+
+.practice-session-progress-header.practice-session-answer-correct,
+.practice-session-progress-header.practice-session-answer-almost,
+.practice-session-progress-header.practice-session-answer-wrong {
+  background: transparent;
+  color: inherit;
 }
 
 .practice-session-answer-correct .practice-session-segment-done {
@@ -391,6 +403,10 @@
 }
 
 .practice-session-answer-wrong .practice-session-segment-done {
+  background: var(--color-error);
+}
+
+.practice-session-answer-almost .practice-session-segment-done {
   background: var(--color-caution);
 }
 
@@ -989,6 +1005,12 @@
   font: inherit;
 }
 
+.practice-session-recall-field textarea::placeholder,
+.practice-session-recall-field input::placeholder {
+  color: var(--color-ink-muted);
+  opacity: 1;
+}
+
 .practice-session-recall-field textarea:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
@@ -1340,3 +1362,14 @@
     padding: 27px 21px;
   }
 }
+
+/* Verdict tint wins over the answer-screen card background and the
+   accent-strong result label above: the label itself carries the verdict. */
+.practice-session-answer-screen.practice-session-answer-correct { background: var(--color-success-soft); }
+.practice-session-answer-screen.practice-session-answer-almost { background: var(--color-caution-soft); }
+.practice-session-answer-screen.practice-session-answer-wrong { background: var(--color-error-soft); }
+.practice-session-answer-correct .practice-session-result-label { color: var(--color-success); }
+.practice-session-answer-almost .practice-session-result-label { color: var(--color-caution); }
+.practice-session-answer-wrong .practice-session-result-label { color: var(--color-error); }
+
+.practice-session-feedback-summary { margin: 2px 0 10px; font-size: 15px; line-height: 1.45; }

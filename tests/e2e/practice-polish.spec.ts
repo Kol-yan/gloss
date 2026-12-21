@@ -189,9 +189,10 @@ test("a failed Undo says so plainly and Try again puts the word back", async ({ 
 });
 
 test.describe("keyboard shortcut line", () => {
-  test("desktop keeps it", async ({ page }) => {
+  test("desktop keeps numbers on the options, not a long help line", async ({ page }) => {
     await page.goto("/practice?fixture=cloze");
-    await expect(page.locator(".practice-session-keyboard-help").first()).toBeVisible();
+    await expect(page.locator(".practice-session-keyboard-help")).toBeHidden();
+    await expect(page.getByRole("radio").first()).toBeVisible();
   });
 
   test.describe("touch screen", () => {

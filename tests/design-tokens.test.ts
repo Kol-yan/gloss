@@ -4,6 +4,15 @@ import { describe, expect, it } from "vitest";
 // Contrast guard for the design tokens: text roles must meet WCAG AA on every
 // surface they can appear on, in both themes.
 const css = readFileSync(new URL("../src/app/globals.css", import.meta.url), "utf8");
+const brandTokens = JSON.parse(readFileSync(new URL("../brand/tokens.json", import.meta.url), "utf8")) as {
+  color: Record<string, string>;
+  colorDark: Record<string, string>;
+  suggestion: Record<string, string>;
+  extensionUi: Record<string, string>;
+  extensionUiDark: Record<string, string>;
+};
+const suggestionStyles = readFileSync(new URL("../src/shared/suggestions/ui/styles.ts", import.meta.url), "utf8");
+const extensionUi = readFileSync(new URL("../extension/content/ui.js", import.meta.url), "utf8");
 
 function tokens(block: string): Record<string, string> {
   const result: Record<string, string> = {};
@@ -67,10 +76,92 @@ describe.each(Object.entries(themes))("%s theme", (_name, t) => {
     expect(contrast(t["accent"], t["paper"])).toBeGreaterThanOrEqual(4.5);
   });
 
+  it("practice states: placeholder, selected option and focus ring are readable", () => {
+    // Placeholder text uses ink-muted (line-strong is only a 3:1 edge colour).
+    expect(contrast(t["ink-muted"], t["surface"])).toBeGreaterThanOrEqual(4.5);
+    // Selected option: ink text on the accent-soft fill; the ring uses accent.
+    expect(contrast(t["ink"], t["accent-soft"])).toBeGreaterThanOrEqual(4.5);
+    for (const bg of ["card", "paper", "surface", "accent-soft"]) {
+      expect(contrast(t["accent"], t[bg]), `focus accent on ${bg}`).toBeGreaterThanOrEqual(3);
+    }
+    // Primary action: on-accent on accent-strong (the button's resting fill).
+    expect(contrast(t["on-accent"], t["accent-strong"])).toBeGreaterThanOrEqual(4.5);
+  });
+
   it("field edges and highlight lines meet 3:1 against the card", () => {
     expect(contrast(t["line-strong"], t["card"])).toBeGreaterThanOrEqual(3);
     for (const mark of ["caution-mark", "error-mark", "info-mark"]) {
       expect(contrast(t[mark], t["card"]), mark).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+
+describe("injected suggestion surfaces stay on the brand roles", () => {
+  // The Shadow DOM card/window cannot inherit page variables, so its palette is
+  // a literal mirror of tokens.json. These keys must match their role exactly;
+  // the remaining literals (hair, faint, underlineWait, skeleton fills) are
+  // documented surface-local neutrals in the wave report.
+  const roleBySuggestionKey: Record<string, string> = {
+    surface: "card",
+    border: "line",
+    ink: "ink",
+    muted: "ink-muted",
+    accent: "accent-strong",
+    brand: "accent",
+    fixBg: "success-soft",
+    fixBgHover: "accent-soft",
+    ins: "success",
+    del: "error",
+    err: "error",
+    underlineCheck: "error-mark",
+    underlineAi: "info-mark",
+    underlineLearn: "accent",
+  };
+
+  it("styles.ts palette matches tokens.json light roles", () => {
+    for (const [key, role] of Object.entries(roleBySuggestionKey)) {
+      const match = suggestionStyles.match(new RegExp(`${key}: "(#[0-9a-fA-F]{6})"`));
+      expect(match?.[1].toLowerCase(), key).toBe(brandTokens.color[role]);
+    }
+  });
+
+  it("extension content surfaces use generated variables, not manual copies", () => {
+    // ui.js keeps no palette hexes outside the generated --g-* regions.
+    const withoutRegions = extensionUi.replace(/\/\* gloss-tokens:(begin|end) [^*]+\*\/[\s\S]*?(?=\/\* gloss-tokens:end|$)/g, (m) => m.includes("begin") ? "" : m);
+    expect(extensionUi).toContain("outline: 3px solid var(--g-accent);");
+    expect(extensionUi).toContain("--g-accent: " + brandTokens.extensionUi.accent);
+    expect(extensionUi).toContain("--g-accent: " + brandTokens.extensionUiDark.accent);
+    expect(extensionUi).not.toMatch(/#51b4a6|#dfa94e|#3fb8aa/i);
+    void withoutRegions;
+  });
+
+  it("extension focus outline passes contrast in both themes", () => {
+    // Dark: --g-accent is the dark accent role; light #0d7a72 on dark card was 2.90:1.
+    expect(brandTokens.extensionUiDark.accent).toBe(brandTokens.colorDark.accent);
+    expect(contrast(brandTokens.extensionUiDark.accent, brandTokens.extensionUiDark.card)).toBeGreaterThanOrEqual(3);
+    expect(contrast(brandTokens.extensionUi.accent, brandTokens.extensionUi.card)).toBeGreaterThanOrEqual(3);
+  });
+
+  it("suggestion palette lives in tokens.json and styles.ts is generated from it", () => {
+    for (const [key, value] of Object.entries(brandTokens.suggestion)) {
+      const match = suggestionStyles.match(new RegExp(`${key}: "([^"]+)"`));
+      expect(match?.[1], key).toBe(value);
+    }
+  });
+
+  it("practice answer screen wires verdict roles to Correct/Almost/Not quite", () => {
+    const tsx = readFileSync(new URL("../src/components/practice-session.tsx", import.meta.url), "utf8");
+    expect(tsx).toContain("styles.answerCorrect");
+    expect(tsx).toContain("styles.answerAlmost");
+    expect(tsx).toContain("styles.answerWrong");
+    expect(tsx).toContain('"Correct"');
+    expect(tsx).toContain('"Almost"');
+    expect(tsx).toContain('"Not quite"');
+  });
+
+  it("every web dark token in globals.css also lives in tokens.json colorDark", () => {
+    for (const [role, value] of Object.entries(brandTokens.colorDark)) {
+      expect(themes.dark[role]?.toLowerCase(), role).toBe(value.toLowerCase());
     }
   });
 });

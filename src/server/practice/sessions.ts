@@ -959,6 +959,7 @@ export function submitPracticeAnswer(
       reason: String(item.why),
       taskType: exercise.taskType,
       correct,
+      ...(dontKnow ? { dontKnow: true } : {}),
       aiVerdict: aiEvaluation?.verdict ?? null,
       feedback: aiEvaluation?.feedback ?? (exercise.answerMode === "typed" && !correct && !dontKnow
         ? "That does not match this task. Review the meaning and try another hint next time."
@@ -1663,6 +1664,7 @@ function answerForCurrentTranslation(db: DatabaseSync, learnerId: string, item: 
   const answer = PracticeSessionAnswerView.parse(storedAnswer);
   return PracticeSessionAnswerView.parse({
     ...answer,
+    ...((item as unknown as Record<string, unknown>).dont_know === 1 ? { dontKnow: true } : {}),
     translation: getCachedPracticeTranslation(db, {
       word: String(item.word_text),
       meaning: String(item.meaning),
