@@ -705,8 +705,17 @@ export function shouldKeepPollingReadiness(
   return latest.status === "preparing" || latest.ready < latest.total || stage === "waiting";
 }
 
-export function friendlyFailure(failure: ApiFailure, action: RetryAction): { title: ReactNode; detail: ReactNode; action?: FailureAction } {
+export function friendlyFailure(failure: ApiFailure, action: RetryAction, options?: { localDesktop?: boolean }): { title: ReactNode; detail: ReactNode; action?: FailureAction } {
   const setup = SETUP_COPY[failure.code];
+  if (setup && options?.localDesktop) {
+    // Embedded (Mac app) mode: keys/models live in Mac → Providers, never in
+    // this browser. Settings here is the recovery page (steps + Retry).
+    return {
+      title: failure.code === "model_not_selected" ? "Choose a practice model in the Gloss app." : "Practice needs a provider from the Gloss app.",
+      detail: <>Open <strong>Mac → Providers</strong> in the Gloss app, add a key or choose a model, then retry — <Link href="/settings" className="font-semibold underline underline-offset-2">see recovery steps in Settings</Link>.</>,
+      action: { label: "Providers help", href: "/settings" },
+    };
+  }
   if (setup) return { title: setup.title, detail: null, action: { label: setup.action, href: "/settings" } };
   if (isQuota(failure)) {
     return {
@@ -963,6 +972,7 @@ function PracticeSessionAccess() {
 }
 
 function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSessionProps) {
+  const access = useAccess();
   const start = useMemo(() => initialState(initialFixture), [initialFixture]);
   const sessionClient = useMemo(
     () => client ?? (initialFixture ? createFixturePracticeClient(initialFixture) : livePracticeSessionClient),
@@ -1043,7 +1053,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       markSessionLost();
       return;
     }
-    const copy = friendlyFailure(failure, action);
+    const copy = friendlyFailure(failure, action, { localDesktop: access.session?.localDesktop ?? false });
     setScreen({ name: "error", ...copy, retry: action });
   };
 

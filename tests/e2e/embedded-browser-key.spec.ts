@@ -1,6 +1,32 @@
+import { DatabaseSync } from "node:sqlite";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { Editor, SAMPLE_TEXT, saveExpression } from "./fixtures";
 import { EMBEDDED_SECRET, EMBEDDED_URL } from "./env";
+
+// The correct answer for the active card, read from the isolated e2e DB
+// (same approach as practice.spec.ts) — the browser never sees a key.
+function savedPracticeItem(sessionId: string, exerciseId: string): {
+  answer: string; taskType: string; word: string; meaning: string;
+} {
+  const dataDir = process.env.GLOSS_E2E_DATA_DIR;
+  if (!dataDir) throw new Error("The isolated practice database is unavailable");
+  const database = new DatabaseSync(path.join(dataDir, "gloss-embedded.db"), { readOnly: true });
+  try {
+    const row = database.prepare(`SELECT exercise_json, meaning, word_text FROM practice_session_items
+      WHERE session_id = ? AND id = ?`).get(sessionId, exerciseId) as {
+        exercise_json: string; meaning: string; word_text: string;
+      } | undefined;
+    if (!row) throw new Error("The practice exercise was not saved");
+    const exercise = JSON.parse(row.exercise_json) as { answer?: unknown; taskType?: unknown };
+    if (typeof exercise.answer !== "string" || typeof exercise.taskType !== "string") {
+      throw new Error("The saved practice exercise is incomplete");
+    }
+    return { answer: exercise.answer, taskType: exercise.taskType, word: row.word_text, meaning: row.meaning };
+  } finally {
+    database.close();
+  }
+}
 
 // W117: the REAL embedded (Mac app) path in a fresh browser profile.
 // Setup (outside the browser, like the Mac app): launch-secret session,
@@ -52,6 +78,9 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
   expect(me.localDesktop).toBe(true);
   expect(me.accessMode).toBe("byok");
   expect(me.aiReady).toBe(true);
+  // Per-task readiness: Groq GPT-OSS 120B is chosen for both writing and practice.
+  expect(me.aiTasks?.practice).toMatchObject({ ready: true, provider: "groq", model: "openai/gpt-oss-120b" });
+  expect(me.aiTasks?.writing).toMatchObject({ ready: true, provider: "groq", model: "openai/gpt-oss-120b" });
 
   // 3b. Complete the learner onboarding (same steps the guest fixture uses)
   // so Practice opens instead of the "Get started" gate.
@@ -96,22 +125,63 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
   await editor.checkButton.click();
   await expect(editor.aiCard("fix")).toBeVisible();
 
-  // 6. Save the expression and run Practice to the next card.
+  // 6. Save the expression, answer the first Practice card correctly, see
+  // the breakdown, then advance to the NEXT card (not the round summary).
   await saveExpression(editor);
-  await page.getByRole("button", { name: "I don't know" }).click();
+  const sessionRegion = page.getByRole("region", { name: "Practice session" });
+  const active = await page.evaluate(async () => {
+    const activeResponse = await fetch("/api/practice/sessions");
+    if (!activeResponse.ok) throw new Error("No active practice session");
+    const activeBody = await activeResponse.json() as { session: { sessionId: string } | null };
+    if (!activeBody.session) throw new Error("No active practice session");
+    const nextResponse = await fetch(`/api/practice/sessions/${activeBody.session.sessionId}/next`);
+    if (!nextResponse.ok) throw new Error("No active practice exercise");
+    const nextBody = await nextResponse.json() as {
+      exercise: { exerciseId: string; answerMode: "choice" | "typed" | "output" } | null;
+    };
+    if (!nextBody.exercise) throw new Error("No active practice exercise");
+    return {
+      sessionId: activeBody.session.sessionId,
+      exerciseId: nextBody.exercise.exerciseId,
+      answerMode: nextBody.exercise.answerMode,
+    };
+  });
+  const item = savedPracticeItem(active.sessionId, active.exerciseId);
+  const answer = active.answerMode === "output"
+    ? item.taskType === "define_in_own_words" ? item.meaning : `I can ${item.word} the issue today.`
+    : item.answer;
+  if (active.answerMode === "choice") {
+    await page.getByRole("radio", { name: answer, exact: true }).check();
+  } else {
+    await page.getByRole("textbox", { name: "Your answer" }).fill(answer);
+  }
+  await page.getByRole("button", { name: "Check answer" }).click();
+  // Breakdown of the answered card is visible before moving on.
+  await expect(sessionRegion).toContainText("Correct");
+  await expect(sessionRegion).toContainText(item.meaning);
   await page.getByRole("button", { name: "Continue" }).click();
   const familiarity = page.getByRole("button", { name: "New to me" });
   const checkAnswer = page.getByRole("button", { name: "Check answer" });
   const summary = page.getByRole("heading", { name: /\d+ of \d+ answers correct/ });
-  await expect(familiarity.or(checkAnswer).or(summary)).toBeVisible();
+  await expect(familiarity.or(checkAnswer)).toBeVisible();
   if (await familiarity.isVisible()) await familiarity.click();
-  await expect(checkAnswer.or(summary)).toBeVisible();
+  // The next card is presented (a fresh answer control), not the summary.
+  await expect(checkAnswer).toBeVisible();
+  await expect(summary).toBeHidden();
 
   // 7. My words (/expressions, same screen as /words) with own data + Learning tab.
   await page.goto("/expressions");
   await expect(page.getByText(/resolve/).first()).toBeVisible();
   await page.getByRole("button", { name: "Learning" }).click();
   await expect(page.getByText(/resolve/).first()).toBeVisible();
+
+  // 8. Embedded Settings is the visible recovery path (Mac → Providers +
+  // Retry) and never offers a browser key field.
+  await page.goto("/settings");
+  await expect(page.getByText(/Mac → Providers/).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  await expect(page.locator('input[type="password"]')).toHaveCount(0);
+  await expect(page.getByPlaceholder(/openrouter|api key/i)).toHaveCount(0);
 
   // The browser never stored or sent a provider key at any point.
   expect(await page.evaluate(() => window.localStorage.getItem("gloss.openrouter-key"))).toBeNull();

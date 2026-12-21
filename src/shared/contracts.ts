@@ -241,6 +241,13 @@ export const MeResponse = z.object({
   // BYOK requires the kill switch on and a usable saved provider key. The
   // browser's own key is never part of this value.
   aiReady: z.boolean().optional(),
+  // Per-task model readiness (separate from the aggregate aiReady flag):
+  // a Groq key can make Practice ready while writing has no usable model,
+  // and vice versa. `reason` names the one recovery step for that task.
+  aiTasks: z.object({
+    writing: z.object({ ready: z.boolean(), provider: z.string().nullable(), model: z.string().nullable(), reason: z.enum(["missing_key", "model_not_selected", "ai_disabled"]).nullable() }),
+    practice: z.object({ ready: z.boolean(), provider: z.string().nullable(), model: z.string().nullable(), reason: z.enum(["missing_key", "model_not_selected", "ai_disabled"]).nullable() }),
+  }).optional(),
   quotas: z.record(QuotaKind, QuotaState),
   // AI checking quota for connection-status UIs; always mirrors the detect quota.
   checkQuota: QuotaState.optional(),

@@ -5,6 +5,8 @@ import { fundingSource, providerAccessForLearner, providerKey } from "../models/
 import type { KeyStoreOptions } from "../models/key-store";
 import type { Learner } from "./sessions";
 import { checkMemoryState } from "../sentence-cache/proofread-memory";
+import { buildSettingsView } from "../models/screen";
+import { listStoredKeys } from "../models/key-store";
 
 export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeResponse {
   const accessMode = fundingSource(learner.id, deps.db);
@@ -21,6 +23,7 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeRespon
   const aiReady = accessMode === "byok"
     ? aiEnabled && hasSavedProviderKey(learner, { db: deps.db, embeddedLocalMode: localDesktop })
     : aiEnabled;
+  const aiTasks = taskReadiness(learner, accessMode, aiEnabled, aiReady, { db: deps.db, embeddedLocalMode: localDesktop });
   return MeResponse.parse({
     learner: {
       id: learner.id,
@@ -31,10 +34,49 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeRespon
     ...checkMemoryState(learner, statusDeps),
     aiEnabled,
     aiReady,
+    aiTasks,
     localDesktop,
     quotas,
     checkQuota: quotas.detect,
   });
+}
+
+type TaskReadiness = { ready: boolean; provider: string | null; model: string | null; reason: "missing_key" | "model_not_selected" | "ai_disabled" | null };
+
+// Readiness is per task/model, not one global flag: Practice can be ready
+// (Groq chosen) while writing has no selected usable model, and vice versa.
+// Hosted has no per-learner model choice, so both tasks mirror aiReady.
+function taskReadiness(
+  learner: Learner,
+  accessMode: string,
+  aiEnabled: boolean,
+  aiReady: boolean,
+  options: KeyStoreOptions,
+): NonNullable<MeResponse["aiTasks"]> {
+  const task = (ready: boolean, provider: string | null, model: string | null, reason: TaskReadiness["reason"]): TaskReadiness =>
+    ({ ready, provider, model, reason: ready ? null : reason });
+  if (accessMode !== "byok") {
+    const reason = aiEnabled ? "missing_key" : "ai_disabled";
+    return { writing: task(aiReady, null, null, reason), practice: task(aiReady, null, null, reason) };
+  }
+  if (!aiEnabled) {
+    const off: TaskReadiness = task(false, null, null, "ai_disabled");
+    return { writing: off, practice: { ...off } };
+  }
+  let view: ReturnType<typeof buildSettingsView> | undefined;
+  let hasKey = false;
+  try {
+    view = buildSettingsView(learner.id, options);
+    hasKey = listStoredKeys(learner.id, options).length > 0;
+  } catch { /* treated as not ready below */ }
+  const forTask = (selected: { provider: string; model: string } | null): TaskReadiness =>
+    selected
+      ? task(true, selected.provider, selected.model, null)
+      : task(false, null, null, hasKey ? "model_not_selected" : "missing_key");
+  return {
+    writing: forTask(view?.tasks.writing.selected ?? null),
+    practice: forTask(view?.tasks.practice.selected ?? null),
+  };
 }
 
 function hasSavedProviderKey(learner: Learner, options: KeyStoreOptions): boolean {

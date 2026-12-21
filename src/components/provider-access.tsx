@@ -67,7 +67,7 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
   );
 }
 
-export function EmbeddedSettingsPanel({ aiEnabled }: { aiEnabled: boolean }) {
+export function EmbeddedSettingsPanel({ aiEnabled, aiTasks }: { aiEnabled: boolean; aiTasks?: { writing: { ready: boolean; provider: string | null; model: string | null; reason: string | null }; practice: { ready: boolean; provider: string | null; model: string | null; reason: string | null } } }) {
   return (
     <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
       <div>
@@ -84,6 +84,32 @@ export function EmbeddedSettingsPanel({ aiEnabled }: { aiEnabled: boolean }) {
           ? "A configured provider is ready. Practice, My words and Check with AI use it now."
           : "No usable provider is synced yet. Add one in the Gloss app (Mac → Providers), then retry here — your words and local checking keep working meanwhile."}
       </p>
+      {aiTasks ? (
+        <ul className="flex flex-col gap-1 text-sm text-ink-muted" aria-label="AI readiness by task">
+          {(["writing", "practice"] as const).map((name) => {
+            const t = aiTasks[name];
+            return (
+              <li key={name}>
+                <strong className="text-ink">{name === "writing" ? "Check with AI" : "Practice"}:</strong>{" "}
+                {t.ready
+                  ? `ready (${t.provider ?? ""} ${t.model ?? ""})`.trim()
+                  : t.reason === "model_not_selected"
+                    ? "no model chosen — pick one in Mac → Providers → Models"
+                    : t.reason === "ai_disabled"
+                      ? "paused in the Gloss app"
+                      : "no provider key synced — add one in Mac → Providers"}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      {!aiEnabled ? (
+        <p className="text-sm text-ink-muted">
+          To restore access: 1) in the Gloss app open Providers and add a key or choose a model
+          for the task above; 2) wait for sync to finish; 3) press Retry here. If sync keeps
+          failing, reopen the page from the Gloss app (Open Practice / tray) to re-run the Mac handoff.
+        </p>
+      ) : null}
       <Button variant="secondary" size="sm" onClick={() => window.location.reload()}>Retry</Button>
     </section>
   );
@@ -94,7 +120,7 @@ export function SettingsPanel() {
   const byok = access.session?.accessMode === "byok";
   // Embedded local (Mac app) mode: keys live in the app, synced to the local
   // engine. This browser panel must never offer to enter an OpenRouter key.
-  if (access.session?.localDesktop) return <EmbeddedSettingsPanel aiEnabled={access.session.aiReady ?? access.session.aiEnabled} />;
+  if (access.session?.localDesktop) return <EmbeddedSettingsPanel aiEnabled={access.session.aiReady ?? access.session.aiEnabled} aiTasks={access.session.aiTasks} />;
 
   return (
     <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">

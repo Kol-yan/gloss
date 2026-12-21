@@ -4,6 +4,7 @@ import { createEmbeddedLocalSession } from "@/server/auth/embedded-local-session
 import { learnerStatus } from "@/server/auth/status";
 import { setAiEnabled } from "@/server/budget";
 import { replaceEmbeddedProviderKeys } from "@/server/models/key-store";
+import { saveTaskChoice } from "@/server/models/screen";
 import type { AppConfig } from "@/server/config";
 import type { Learner } from "@/server/auth/sessions";
 import { createTempDb, testConfig, type TempDb } from "./helpers/db";
@@ -62,6 +63,24 @@ describe("learner status: identity separate from AI capability", () => {
 
     setAiEnabled(false, { db: temp.db });
     expect(learnerStatus(learner, deps)).toMatchObject({ localDesktop: true, aiEnabled: false, aiReady: false });
+  });
+
+  it("reports per-task model readiness separately (practice ready ≠ writing ready)", () => {
+    const config = embeddedConfig();
+    const { learner } = createEmbeddedLocalSession({ db: temp.db, config });
+    const deps = { db: temp.db, config };
+    const groqKey = "gsk_" + "k".repeat(24);
+    replaceEmbeddedProviderKeys(learner.id, [{
+      provider: "groq", key: groqKey, label: null, address: null,
+      models: ["openai/gpt-oss-120b"], addedAt: new Date().toISOString(),
+    }], { db: temp.db, embeddedLocalMode: true });
+    saveTaskChoice(learner.id, "practice", { provider: "groq", model: "openai/gpt-oss-120b" }, null, { db: temp.db, embeddedLocalMode: true });
+
+    const status = learnerStatus(learner, deps);
+    expect(status.aiTasks?.practice).toMatchObject({ ready: true, provider: "groq", model: "openai/gpt-oss-120b", reason: null });
+    expect(status.aiTasks?.writing.ready).toBe(false);
+    expect(status.aiTasks?.writing.reason).toBeTruthy();
+    expect(JSON.stringify(status)).not.toContain(groqKey);
   });
 
   it("keeps hosted aiReady identical to the existing hosted aiEnabled logic", () => {
