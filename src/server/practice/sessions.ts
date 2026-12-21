@@ -926,6 +926,11 @@ export function submitPracticeAnswer(
       ? outputEvaluation ?? { verdict: "unavailable" as const, feedback: "We could not check this response just now.", checklist: [], suggestedRewrite: "" }
       : null;
     const outputUnavailable = exercise.answerMode === "output" && !dontKnow && aiEvaluation?.verdict === "unavailable";
+    // Short typed answers: an exact or accepted answer is Correct; one clear
+    // spelling slip is Almost with the correct form shown as Spelling. The
+    // stored aiVerdict drives the Almost outcome and journal/schedule.
+    const spellingSlip = exercise.answerMode === "typed" && !dontKnow && result.match === "typo";
+    const typedAiVerdict = spellingSlip ? "almost" as const : null;
     const correct = exercise.answerMode === "output"
       ? aiEvaluation?.verdict === "pass" || aiEvaluation?.verdict === "almost"
       : result.correct && !dontKnow;
@@ -945,7 +950,7 @@ export function submitPracticeAnswer(
       taskType: taskTypeForStorage(exercise.taskType),
       hintLevel: Number(item.hint_level ?? 0),
       responseMs: item.issued_at ? Math.max(0, now.getTime() - Date.parse(item.issued_at)) : null,
-      aiVerdict: aiEvaluation?.verdict ?? null,
+      aiVerdict: aiEvaluation?.verdict ?? typedAiVerdict,
     }, { db: tx, now });
     if (outputUnavailable) {
       recordUnscoredPracticeAttempt({
@@ -969,10 +974,15 @@ export function submitPracticeAnswer(
       taskType: exercise.taskType,
       correct,
       ...(dontKnow ? { dontKnow: true } : {}),
-      aiVerdict: aiEvaluation?.verdict ?? null,
-      feedback: aiEvaluation?.feedback ?? (exercise.answerMode === "typed" && !correct && !dontKnow
-        ? "That does not match this task. Review the meaning and try another hint next time."
-        : null),
+      aiVerdict: aiEvaluation?.verdict ?? typedAiVerdict,
+      ...(spellingSlip && result.closestAnswer ? { spellingCorrection: result.closestAnswer } : {}),
+      feedback: aiEvaluation?.feedback ?? (spellingSlip
+        ? "You have the right word — just check the spelling."
+        : exercise.answerMode === "typed" && !correct && !dontKnow
+          ? result.match === "empty"
+            ? "You left this one blank. Look at the meaning and try the word, or use a hint next time."
+            : "That doesn't fit this task. Here it means the word connected with this situation — try a hint next time if you need one."
+          : null),
       checklist: aiEvaluation?.checklist ?? [],
       word: String(item.word_text),
       isNew,

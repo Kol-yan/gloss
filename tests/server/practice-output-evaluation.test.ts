@@ -67,4 +67,57 @@ describe("budgeted practice output evaluation", () => {
     }, { config: { ...getConfig(), practiceOutputMaxCostMicros: 1 } })).rejects.toBeInstanceOf(BudgetExhaustedError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("accepts a paraphrase, marks a correct other sense Almost, and fails an unrelated answer", async () => {
+    const learner = login().learner;
+    // Paraphrase of the target sense: every check passes.
+    fetchMock.mockResolvedValueOnce(chatReply({
+      checks: checklist("define_in_own_words"),
+      sense: "target",
+      feedback: "Yes — that captures the meaning.",
+      suggestedRewrite: "To wait for something is to stay ready for it to happen.",
+    }));
+    await expect(evaluatePracticeOutput({
+      learnerId: learner.id, taskType: "define_in_own_words", target: "wait for",
+      meaning: "stay ready for something to happen", partOfSpeech: null,
+      response: "to stay ready for it to happen",
+    })).resolves.toMatchObject({ verdict: "pass" });
+
+    // Correct word, wrong (other) sense: Almost, not a failure.
+    fetchMock.mockResolvedValueOnce(chatReply({
+      checks: checklist("use_in_sentence", "Word used in correct sense"),
+      sense: "other",
+      feedback: "That's a real meaning, but here the practised sense is staying ready — check the context.",
+      suggestedRewrite: "I'll wait for the bus.",
+    }));
+    await expect(evaluatePracticeOutput({
+      learnerId: learner.id, taskType: "use_in_sentence", target: "go off",
+      meaning: "explode or start ringing", partOfSpeech: "verb",
+      response: "The milk went off, so I threw it away.",
+    })).resolves.toMatchObject({ verdict: "almost" });
+
+    // Unrelated answer: fail, with the model naming the miss.
+    fetchMock.mockResolvedValueOnce(chatReply({
+      checks: checklist("define_in_own_words", "Target sense understood"),
+      sense: "none",
+      feedback: "That describes something else. This one is about pausing to think before you speak.",
+      suggestedRewrite: "Reflect means to think carefully about something.",
+    }));
+    await expect(evaluatePracticeOutput({
+      learnerId: learner.id, taskType: "define_in_own_words", target: "reflect",
+      meaning: "think carefully about something", partOfSpeech: null,
+      response: "a shiny mirror",
+    })).resolves.toMatchObject({ verdict: "fail" });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("fails a blank answer without a model call", async () => {
+    const learner = login().learner;
+    await expect(evaluatePracticeOutput({
+      learnerId: learner.id, taskType: "use_in_sentence", target: "in the meantime",
+      meaning: "during the time between two events", partOfSpeech: null,
+      response: "  ",
+    })).resolves.toMatchObject({ verdict: "fail", feedback: expect.stringContaining("blank") });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

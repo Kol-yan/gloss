@@ -728,6 +728,7 @@ describe("practice session API", () => {
   it.each([
     ["adjust", true],
     ["solve", false],
+    ["adpat", true],
   ] as const)("accepts only the validated list for a type-the-word task: %s", async (submitted, expectedCorrect) => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "adapt", meaning: "change to fit a new situation" });
@@ -754,11 +755,21 @@ describe("practice session API", () => {
     ));
     expect(hint.translation).toContain("encontrar una");
     expect(hint.hint).not.toContain("adapt");
-    const answer = await responseJson<{ answer: { correct: boolean; feedback: string | null } }>(await answerRoute(
+    const answer = await responseJson<{ answer: { correct: boolean; feedback: string | null; aiVerdict: string | null; spellingCorrection?: string; comesBackText: string } }>(await answerRoute(
       post({ exerciseId: exercise?.exerciseId, answer: submitted, usedHint: true }), params(session.sessionId),
     ));
     expect(answer.answer.correct).toBe(expectedCorrect);
-    if (!expectedCorrect) expect(answer.answer.feedback).toContain("does not match this task");
+    if (!expectedCorrect) expect(answer.answer.feedback).toContain("doesn't fit this task");
+    if (submitted === "adpat") {
+      // One clear slip: Almost (not Correct), the right form in Spelling, and
+      // the attempt is still recorded so the word comes back on schedule.
+      expect(answer.answer).toMatchObject({ aiVerdict: "almost", spellingCorrection: "adapt" });
+      expect(answer.answer.comesBackText).not.toBe("No schedule change");
+      const replay = await responseJson<{ answer: { aiVerdict: string | null; spellingCorrection?: string } }>(await answerRoute(
+        post({ exerciseId: exercise?.exerciseId, answer: "adpat", usedHint: true }), params(session.sessionId),
+      ));
+      expect(replay.answer).toMatchObject({ aiVerdict: "almost", spellingCorrection: "adapt" });
+    }
   });
 
   it("checks the final collocation frame instead of the pool sentence", async () => {

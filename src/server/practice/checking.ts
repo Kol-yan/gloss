@@ -10,6 +10,8 @@ export function normalizePracticeAnswer(text: string): string {
     .trim();
 }
 
+export type PracticeMatchKind = "exact" | "typo" | "other" | "empty" | "dontKnow";
+
 export function checkPracticeAnswer(input: {
   rung: 1 | 2 | 3 | 4;
   answer: string;
@@ -17,40 +19,88 @@ export function checkPracticeAnswer(input: {
   options?: string[];
   acceptedAnswers?: string[];
   dontKnow?: boolean;
-}): { correct: boolean; normalizedAnswer: string; typoDistance: number } {
+}): {
+  correct: boolean;
+  normalizedAnswer: string;
+  typoDistance: number;
+  match: PracticeMatchKind;
+  closestAnswer: string | null;
+} {
   const normalizedAnswer = normalizePracticeAnswer(input.answer);
-  const normalizedExpected = normalizePracticeAnswer(input.expected);
-  const acceptedAnswers = input.acceptedAnswers?.map(normalizePracticeAnswer).filter(Boolean);
-  const expectedLength = Array.from(normalizedExpected).length;
-  const typoLimit = expectedLength < 10 ? 1 : 2;
-  const typoDistance = (acceptedAnswers?.length ? acceptedAnswers : [normalizedExpected])
-    .reduce((closest, candidate) => Math.min(closest,
-      boundedDamerauLevenshtein(normalizedAnswer, candidate, typoLimit)), typoLimit + 1);
+  const candidates = (input.acceptedAnswers?.length ? input.acceptedAnswers : [input.expected])
+    .map((value) => ({ original: value.trim(), normalized: normalizePracticeAnswer(value) }))
+    .filter((candidate) => candidate.normalized.length > 0);
+  const expectedLength = Array.from(normalizePracticeAnswer(input.expected)).length;
+  const typoLimitFor = (candidateLength: number) => (candidateLength < 10 ? 1 : 2);
+  const scored = candidates.map((candidate) => ({
+    ...candidate,
+    limit: typoLimitFor(Array.from(candidate.normalized).length),
+    distance: boundedDamerauLevenshtein(normalizedAnswer, candidate.normalized, typoLimitFor(Array.from(candidate.normalized).length)),
+  }));
+  const typoDistance = scored.length
+    ? Math.min(...scored.map((candidate) => candidate.distance))
+    : typoLimitFor(expectedLength) + 1;
   const nonEmpty = normalizedAnswer.length > 0;
+  const base = { normalizedAnswer, typoDistance, closestAnswer: null as string | null };
+
+  if (input.dontKnow) return { ...base, correct: false, match: "dontKnow" };
+  if (!nonEmpty) return { ...base, correct: false, match: "empty" };
 
   if (input.options) {
     const options = input.options.map(normalizePracticeAnswer);
     const isOption = options.includes(normalizedAnswer);
+    const exact = normalizedAnswer === normalizePracticeAnswer(input.expected);
     return {
-      correct: nonEmpty && !input.dontKnow && isOption && normalizedAnswer === normalizedExpected,
-      normalizedAnswer,
-      typoDistance,
+      ...base,
+      correct: isOption && exact,
+      match: exact && isOption ? "exact" : "other",
     };
   }
 
-  if (acceptedAnswers?.length) {
-    return {
-      correct: nonEmpty && !input.dontKnow && acceptedAnswers.includes(normalizedAnswer),
-      normalizedAnswer,
-      typoDistance,
-    };
+  const exactCandidate = scored.find((candidate) => candidate.distance === 0);
+  if (exactCandidate) {
+    return { ...base, correct: true, match: "exact", closestAnswer: exactCandidate.original };
   }
 
-  return {
-    correct: nonEmpty && !input.dontKnow && typoDistance <= typoLimit,
-    normalizedAnswer,
-    typoDistance,
-  };
+  // A near match is a spelling slip only when it is unambiguous and is not a
+  // grammatical form the exercise itself is testing: an inflectional suffix
+  // (waits/wait, waited/wait) or a vowel-only change (ran/run) is the wrong
+  // form, not a typo, however close the strings are.
+  const withinLimit = scored.filter((candidate) => candidate.distance <= candidate.limit);
+  const closest = withinLimit.length
+    ? withinLimit.reduce((best, candidate) => (candidate.distance < best.distance ? candidate : best))
+    : null;
+  const unambiguous = closest !== null &&
+    withinLimit.filter((candidate) => candidate.distance === closest.distance).length === 1;
+  if (closest && unambiguous && !isFormError(normalizedAnswer, closest.normalized)) {
+    return { ...base, correct: true, match: "typo", closestAnswer: closest.original };
+  }
+
+  return { ...base, correct: false, match: "other" };
+}
+
+const INFLECTIONS = ["ingly", "edly", "ing", "est", "ers", "er", "es", "ed", "ly", "s", "d"];
+
+function isFormError(answer: string, candidate: string): boolean {
+  // Token-wise so a multiword answer keeps working ("wait for" variants).
+  const answerTokens = answer.split(" ");
+  const candidateTokens = candidate.split(" ");
+  if (answerTokens.length !== candidateTokens.length) return false;
+  return answerTokens.some((token, index) => {
+    const other = candidateTokens[index];
+    if (token === other) return false;
+    const [longer, shorter] = token.length > other.length ? [token, other] : [other, token];
+    if (longer.startsWith(shorter) && INFLECTIONS.some((suffix) => longer.slice(shorter.length) === suffix)) return true;
+    // Same length and every differing character is a vowel swap: ran/run,
+    // sang/sung — a different form of the word, not a slip of the fingers.
+    const a = Array.from(token);
+    const b = Array.from(other);
+    if (a.length === b.length) {
+      const diffs = a.map((ch, i) => (ch === b[i] ? null : [ch, b[i]] as const)).filter(Boolean) as ReadonlyArray<readonly [string, string]>;
+      if (diffs.length > 0 && diffs.every(([x, y]) => /[aeiou]/.test(x) && /[aeiou]/.test(y))) return true;
+    }
+    return false;
+  });
 }
 
 function boundedDamerauLevenshtein(left: string, right: string, limit: number): number {
