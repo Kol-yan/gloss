@@ -237,6 +237,10 @@ export const MeResponse = z.object({
   // True only for the embedded local (Mac app) engine: provider keys are owned
   // by the app and synced to the server, so the browser must never ask for one.
   localDesktop: z.boolean().optional(),
+  // Server-owned provider readiness for this learner. Hosted mirrors aiEnabled;
+  // BYOK requires the kill switch on and a usable saved provider key. The
+  // browser's own key is never part of this value.
+  aiReady: z.boolean().optional(),
   quotas: z.record(QuotaKind, QuotaState),
   // AI checking quota for connection-status UIs; always mirrors the detect quota.
   checkQuota: QuotaState.optional(),

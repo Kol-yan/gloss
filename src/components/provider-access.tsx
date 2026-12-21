@@ -94,7 +94,7 @@ export function SettingsPanel() {
   const byok = access.session?.accessMode === "byok";
   // Embedded local (Mac app) mode: keys live in the app, synced to the local
   // engine. This browser panel must never offer to enter an OpenRouter key.
-  if (access.session?.localDesktop) return <EmbeddedSettingsPanel aiEnabled={access.session.aiEnabled} />;
+  if (access.session?.localDesktop) return <EmbeddedSettingsPanel aiEnabled={access.session.aiReady ?? access.session.aiEnabled} />;
 
   return (
     <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">

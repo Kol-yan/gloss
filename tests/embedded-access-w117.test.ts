@@ -5,14 +5,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EmbeddedSettingsPanel, SettingsPanel } from "@/components/provider-access";
 import { setCurrentSession } from "@/features/api/access-store";
 import { learnerStatus } from "@/server/auth/status";
-import type { MeResponse } from "@/shared/contracts";
+import { MeResponse, type MeResponse as MeResponseT } from "@/shared/contracts";
+import { cloudAiAvailable } from "@/features/editor/cloud-access";
 import { isEmbeddedLocalModeActive } from "@/server/config";
 
-const ME_EMBEDDED: MeResponse = {
+const ME_EMBEDDED: MeResponseT = {
   learner: { id: "embedded-learner", displayName: "Owner" },
   accessMode: "byok",
   localDesktop: true,
   aiEnabled: true,
+  aiReady: true,
   quotas: { proofread: { used: 0, limit: 0, unlimited: true }, detect: { used: 0, limit: 0, unlimited: true }, evaluate: { used: 0, limit: 0, unlimited: true }, asrSeconds: { used: 0, limit: 0, unlimited: true } },
 };
 
@@ -49,7 +51,7 @@ describe("embedded (Mac app) local mode never asks the browser for a key", () =>
 
   it("editor does not gate Check with AI on a browser key in embedded mode", () => {
     const source = readFileSync(new URL("../src/features/editor/editor-session.tsx", import.meta.url), "utf8");
-    expect(source).toContain('me.data.localDesktop === true || me.data.accessMode !== "byok" || access.hasKey');
+    expect(source).toContain("cloudAiAvailable(me.data, access.hasKey)");
   });
 
   it("practice setup error offers both Retry and a Settings path", () => {
@@ -59,6 +61,23 @@ describe("embedded (Mac app) local mode never asks the browser for a key", () =>
     expect(source).toContain('href="/settings"');
     const written = readFileSync(new URL("../src/features/practice/written-practice.tsx", import.meta.url), "utf8");
     expect(written).toContain('href="/settings"');
+  });
+
+  it("provider readiness survives /me parsing and drives embedded availability (W117 regression)", () => {
+    // Server computes aiReady (status.ts); the shared schema must not drop it.
+    const ready = MeResponse.parse({ ...ME_EMBEDDED, aiReady: true });
+    expect(ready.aiReady).toBe(true);
+    expect(cloudAiAvailable(ready, false)).toBe(true);
+
+    const notReady = MeResponse.parse({ ...ME_EMBEDDED, aiReady: false });
+    expect(notReady.aiReady).toBe(false);
+    expect(notReady.aiEnabled).toBe(true);
+    // Not ready in the browser even though aiEnabled (kill switch) is on —
+    // and still without asking the browser for a key.
+    expect(cloudAiAvailable(notReady, false)).toBe(false);
+    const html = renderToStaticMarkup(createElement(EmbeddedSettingsPanel, { aiEnabled: notReady.aiReady ?? notReady.aiEnabled }));
+    expect(html).toContain("No usable provider is synced yet");
+    expect(html).not.toContain("A configured provider is ready");
   });
 
   it("server /me status flags embedded local mode only when the engine is embedded", () => {

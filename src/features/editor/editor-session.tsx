@@ -38,6 +38,7 @@ import type { Familiarity, PracticeOffer } from "@/features/practice/types";
 import { hashText } from "@/lib/text";
 import type { GrammarNotice, Suggestion } from "@/shared/contracts";
 import type { WritingRange } from "@/lib/expression-matches";
+import { cloudAiAvailable } from "./cloud-access";
 import { EditorScreen } from "./editor-screen";
 import type { AutoCheckSender, CheckMemoryHooks } from "./use-auto-check";
 import { mistakeContext } from "./mistake-context";
@@ -432,7 +433,7 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
           checksLeft={checksRemaining(quota)}
           unlimitedChecks={quota?.unlimited}
           providerPause={providerPause}
-          aiAvailable={me?.ok ? me.data.aiEnabled && (me.data.localDesktop === true || me.data.accessMode !== "byok" || access.hasKey) : false}
+          aiAvailable={me?.ok ? cloudAiAvailable(me.data, access.hasKey) : false}
           checkWithAi={checkWithAi}
           checkSentences={checkSentences}
           sendMemory={checkSentencesMemory}

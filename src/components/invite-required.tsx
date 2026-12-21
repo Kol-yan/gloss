@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { LocalDesktopPanel } from "@/features/api/access-gate";
 import { bootstrapGuestAccess, createGuestSession } from "@/features/api/client";
 import { useAccess } from "@/features/api/use-access";
 import { isPublicPath } from "@/lib/public-paths";
@@ -58,7 +59,9 @@ export function AccessBootstrap() {
     if (startsNoSession(pathname)) return () => { active = false; };
 
     void bootstrapGuestAccess().then((result) => {
-      if (active && result.kind === "ready") setMessage(null);
+      // In embedded local mode a bare browser has no session to bootstrap; the
+      // page's own LocalDesktopPanel explains how the app signs this browser in.
+      if (active && (result.kind === "ready" || result.kind === "local_desktop")) setMessage(null);
       if (active && result.kind === "unavailable") setMessage(result.message ?? "Free guest access is unavailable. Open Settings to use your own OpenRouter key.");
       if (active && result.kind === "turnstile") {
         setRequestedTurnstile({
@@ -144,6 +147,7 @@ function TurnstileWidget({ siteKey, action, onToken }: { siteKey: string; action
 
 export function GuestSessionRecovery({ className = "" }: { className?: string }) {
   const [starting, setStarting] = useState(false);
+  const [localDesktop, setLocalDesktop] = useState(false);
   const [turnstile, setTurnstile] = useState<{ siteKey: string; action?: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const onToken = useCallback(async (token: string) => {
@@ -165,6 +169,10 @@ export function GuestSessionRecovery({ className = "" }: { className?: string })
         window.location.reload();
         return;
       }
+      if (result.kind === "local_desktop") {
+        setLocalDesktop(true);
+        return;
+      }
       if (result.kind === "turnstile") {
         setTurnstile({ siteKey: result.siteKey, ...(result.action ? { action: result.action } : {}) });
         return;
@@ -177,6 +185,7 @@ export function GuestSessionRecovery({ className = "" }: { className?: string })
     }
   };
 
+  if (localDesktop) return <LocalDesktopPanel />;
   return (
     <section role="alert" className={`mx-auto mt-4 max-w-lg rounded-tile border border-line bg-card p-4 text-left shadow-card ${className}`}>
       <p className="text-sm leading-relaxed text-ink-muted">

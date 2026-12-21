@@ -9,7 +9,7 @@ import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
 import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/api/use-access";
 import { bootstrapGuestAccess, newRequestId } from "@/features/api/client";
-import { KeyEntryPanel } from "@/features/api/access-gate";
+import { KeyEntryPanel, LocalDesktopPanel } from "@/features/api/access-gate";
 import { ONBOARDING_LEVEL_GROUP_LIST, type OnboardingLevelGroup, type WordCheckAnswer, type WordCheckResponse } from "@/shared/contracts";
 import { getPracticeLanguageOptions, normalizeLanguageCode, practiceLanguageLabel } from "@/shared/practice-languages";
 import { onboardingClient, type OnboardingClient } from "./client";
@@ -114,6 +114,7 @@ export function OnboardingSignIn() {
   const [starting, setStarting] = useState(false);
   const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const [turnstileConfigured, setTurnstileConfigured] = useState(false);
+  const [localDesktop, setLocalDesktop] = useState(false);
   const { session } = useAccess();
   useEffect(() => { if (session) router.refresh(); }, [session, router]);
   const startAsGuest = async () => {
@@ -125,6 +126,7 @@ export function OnboardingSignIn() {
       return;
     }
     setUnavailable(true);
+    setLocalDesktop(result.kind === "local_desktop");
     setTurnstileConfigured(result.kind === "turnstile");
     setStarting(false);
   };
@@ -132,13 +134,15 @@ export function OnboardingSignIn() {
     <header className="onb-header"><Link href="/" aria-label="gloss, home"><BrandLockup /></Link></header>
     <div className="onb-content">
       {unavailable
-        ? <KeyEntryPanel
-            heading="Continue with your own OpenRouter key"
-            lede={turnstileConfigured
-              ? "Free guest access needs verification in this browser. Add your own OpenRouter key to continue."
-              : "Free guest access is unavailable right now. Add your own OpenRouter key to start the word check."}
-            onReady={() => router.refresh()}
-          />
+        ? localDesktop
+          ? <LocalDesktopPanel />
+          : <KeyEntryPanel
+              heading="Continue with your own OpenRouter key"
+              lede={turnstileConfigured
+                ? "Free guest access needs verification in this browser. Add your own OpenRouter key to continue."
+                : "Free guest access is unavailable right now. Add your own OpenRouter key to start the word check."}
+              onReady={() => router.refresh()}
+            />
         : <>
             <h1>Your guest session isn&apos;t available.</h1>
             <p className="onb-lede">Start a new guest workspace to continue. Saved work from the earlier session stays private.</p>

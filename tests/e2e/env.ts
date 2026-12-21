@@ -61,6 +61,27 @@ export function serverEnv(): Record<string, string> {
   };
 }
 
+// Embedded (Mac app) engine for the W117 browser scenario: one stable local
+// learner, no guest enrollment, and deliberately NO browser/server
+// OpenRouter key — provider keys arrive only through the Mac sync channel
+// (see embedded-browser-key.spec.ts). Runs on its own port/config so the
+// guest suite above keeps its fixture.
+export const EMBEDDED_URL = `http://127.0.0.1:${Number(process.env.GLOSS_E2E_EMBEDDED_PORT ?? 3722)}`;
+export const EMBEDDED_SECRET = ["e2e-embedded", "launch-secret"].join("-");
+
+export function embeddedServerEnv(): Record<string, string> {
+  return {
+    ...serverEnv(),
+    GLOSSY_PUBLIC_URL: EMBEDDED_URL,
+    GLOSS_LOCAL_GUEST_ACCESS: "false",
+    GLOSSY_EMBEDDED_LOCAL_MODE: "true",
+    GLOSSY_EMBEDDED_LOCAL_SECRET: EMBEDDED_SECRET,
+    OPENROUTER_API_KEY: "",
+    // A separate database file inside the same temp dir.
+    GLOSSY_DATABASE_PATH: path.join(dataDir(), "gloss-embedded.db"),
+  };
+}
+
 // Written by the global setup, read by the tests.
 export function inviteUrl(): string {
   const url = process.env.GLOSS_E2E_INVITE_URL;
