@@ -308,6 +308,55 @@ pub(crate) const CHROME_BUNDLE_ID: &str = "com.google.Chrome";
 pub(crate) const PRACTICE_HANDOFF_UNAVAILABLE: &str = "This Mac has no local sign-in link to copy. Open Practice, then try again.";
 pub(crate) const CHROME_UNAVAILABLE: &str = "Google Chrome was not found on this Mac. Nothing was opened in another browser — try Copy sign-in link instead.";
 pub(crate) const CHROME_OPEN_FAILED: &str = "Chrome could not be opened. Nothing was opened in another browser — try Copy sign-in link instead.";
+pub(crate) const CLIPBOARD_UNAVAILABLE: &str = "The clipboard is not available. Try again.";
+
+/// System opener seam: resolving Chrome by bundle ID and asking
+/// LaunchServices to open a URL in it. Production uses NSWorkspace;
+/// tests substitute a fake that records bundle/app/URL and can fail,
+/// so bundle choice and error propagation are checked by behaviour,
+/// not by searching the source text.
+pub(crate) trait ChromeOpener: Sync {
+    fn app_url_for_bundle(&self, bundle_id: &str) -> Option<String>;
+    fn open_at_app<'a>(
+        &'a self,
+        app_url: &'a str,
+        url: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+}
+
+/// Opens `url` in Chrome addressed by `CHROME_BUNDLE_ID`. A missing
+/// Chrome or a failed launch is returned as-is — this never falls back
+/// to the default browser.
+pub(crate) async fn open_url_in_chrome_with(
+    opener: &(dyn ChromeOpener + Sync),
+    url: &str,
+) -> Result<(), String> {
+    let app_url = opener
+        .app_url_for_bundle(CHROME_BUNDLE_ID)
+        .ok_or_else(|| CHROME_UNAVAILABLE.to_string())?;
+    opener.open_at_app(&app_url, url).await
+}
+
+/// Copies a freshly minted sign-in URL to the clipboard (transient, so
+/// clipboard-history tools skip it). A failed write is a visible error.
+pub(crate) fn copy_signin_url(
+    board: &mut dyn crate::platform::Clipboard,
+    url: &str,
+) -> Result<(), String> {
+    if board.write_text(url, true) {
+        Ok(())
+    } else {
+        Err(CLIPBOARD_UNAVAILABLE.to_string())
+    }
+}
+
+pub(crate) fn copy_signin_url_with_board(
+    board: Result<Box<dyn crate::platform::Clipboard>, crate::platform::PlatformError>,
+    url: &str,
+) -> Result<(), String> {
+    let mut board = board.map_err(|_| CLIPBOARD_UNAVAILABLE.to_string())?;
+    copy_signin_url(&mut *board, url)
+}
 
 /// Mints a fresh one-time sign-in URL for an explicit action. The URL is
 /// never returned to the webview, logged or stored: callers either hand it
@@ -334,36 +383,64 @@ pub(crate) async fn mint_practice_handoff_url(app: &AppHandle, path: &str) -> Re
 /// The opener plugin is deliberately not used here: its `with` argument
 /// shells out to the open command with -a <program>.
 #[cfg(target_os = "macos")]
-pub(crate) async fn open_url_in_chrome(url: &str) -> Result<(), String> {
+pub(crate) struct MacChromeOpener;
+
+#[cfg(target_os = "macos")]
+impl ChromeOpener for MacChromeOpener {
+    fn app_url_for_bundle(&self, bundle_id: &str) -> Option<String> {
+        use objc2::rc::DefaultRetained;
+        use objc2_app_kit::NSWorkspace;
+        use objc2_foundation::NSString;
+        let workspace = NSWorkspace::sharedWorkspace();
+        workspace
+            .URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id))?
+            .absoluteString()
+            .map(|value| value.to_string())
+    }
+
+    fn open_at_app<'a>(
+        &'a self,
+        app_url: &'a str,
+        url: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move { open_url_in_app(app_url, url).await })
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn open_url_in_app(app_url: &str, url: &str) -> Result<(), String> {
     use block2::RcBlock;
     use objc2::rc::DefaultRetained;
     use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
     use objc2_foundation::{NSArray, NSError, NSString, NSURL};
     let receiver = {
-    let workspace = NSWorkspace::sharedWorkspace();
-    let bundle_id = NSString::from_str(CHROME_BUNDLE_ID);
-    let app_url = workspace
-        .URLForApplicationWithBundleIdentifier(&bundle_id)
-        .ok_or_else(|| CHROME_UNAVAILABLE.to_string())?;
-    let target = NSURL::URLWithString(&NSString::from_str(url))
-        .ok_or_else(|| CHROME_UNAVAILABLE.to_string())?;
-    let urls = NSArray::from_retained_slice(&[target]);
-    let configuration = NSWorkspaceOpenConfiguration::default_retained();
-    // LaunchServices is asynchronous: wait for its completion handler so a
-    // failed launch is a visible error instead of a false "opened".
-    let (sender, receiver) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
-    let completion = RcBlock::new(move |app: *mut NSRunningApplication, error: *mut NSError| {
-        let failed = !error.is_null() || app.is_null();
-        let _ = sender.send(if failed { Err(CHROME_OPEN_FAILED.to_string()) } else { Ok(()) });
-    });
-    workspace.openURLs_withApplicationAtURL_configuration_completionHandler(
-        &urls,
-        &app_url,
-        &configuration,
-        Some(&completion),
-    );
-    drop((urls, app_url, configuration, workspace));
-    receiver
+        let workspace = NSWorkspace::sharedWorkspace();
+        let app_url = NSURL::URLWithString(&NSString::from_str(app_url))
+            .ok_or_else(|| CHROME_UNAVAILABLE.to_string())?;
+        let target = NSURL::URLWithString(&NSString::from_str(url))
+            .ok_or_else(|| CHROME_UNAVAILABLE.to_string())?;
+        let urls = NSArray::from_retained_slice(&[target]);
+        let configuration = NSWorkspaceOpenConfiguration::default_retained();
+        // LaunchServices is asynchronous: wait for its completion handler so a
+        // failed launch is a visible error instead of a false "opened".
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+        let completion =
+            RcBlock::new(move |app: *mut NSRunningApplication, error: *mut NSError| {
+                let failed = !error.is_null() || app.is_null();
+                let _ = sender.send(if failed {
+                    Err(CHROME_OPEN_FAILED.to_string())
+                } else {
+                    Ok(())
+                });
+            });
+        workspace.openURLs_withApplicationAtURL_configuration_completionHandler(
+            &urls,
+            &app_url,
+            &configuration,
+            Some(&completion),
+        );
+        drop((urls, app_url, configuration, workspace));
+        receiver
     };
     tauri::async_runtime::spawn_blocking(move || {
         match receiver.recv_timeout(std::time::Duration::from_secs(15)) {
@@ -376,8 +453,30 @@ pub(crate) async fn open_url_in_chrome(url: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) async fn open_url_in_chrome(_url: &str) -> Result<(), String> {
-    Err(CHROME_UNAVAILABLE.to_string())
+pub(crate) struct MacChromeOpener;
+
+#[cfg(not(target_os = "macos"))]
+impl ChromeOpener for MacChromeOpener {
+    fn app_url_for_bundle(&self, _bundle_id: &str) -> Option<String> {
+        None
+    }
+    fn open_at_app<'a>(
+        &'a self,
+        _app_url: &'a str,
+        _url: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async { Err(CHROME_OPEN_FAILED.to_string()) })
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn open_url_in_chrome(url: &str) -> Result<(), String> {
+    open_url_in_chrome_with(&MacChromeOpener, url).await
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) async fn open_url_in_chrome(url: &str) -> Result<(), String> {
+    open_url_in_chrome_with(&MacChromeOpener, url).await
 }
 
 /// Opens Practice in Chrome by bundle ID. No fallback to the default
@@ -391,8 +490,7 @@ pub(crate) async fn open_practice_in_chrome(app: &AppHandle) -> Result<(), Strin
 pub(crate) async fn copy_practice_signin_link(app: &AppHandle) -> Result<(), String> {
     let url = mint_practice_handoff_url(app, crate::tray::PRACTICE_PATH).await?;
     let state = app.state::<crate::state::AppState>();
-    let mut clipboard = state.platform.clipboard().map_err(|_| "The clipboard is not available. Try again.".to_string())?;
-    if clipboard.write_text(&url, true) { Ok(()) } else { Err("The clipboard is not available. Try again.".into()) }
+    copy_signin_url_with_board(state.platform.clipboard(), &url)
 }
 
 pub fn open_local_page(app: &AppHandle, path: &str) {
@@ -2244,5 +2342,132 @@ mod floating_sequence_tests {
             );
         }
         assert_eq!(effects.into_inner(), ["level", "configure", "order", "level", "configure", "order"]);
+    }
+}
+
+#[cfg(test)]
+mod practice_browser_tests {
+    use super::{
+        copy_signin_url, copy_signin_url_with_board, open_url_in_chrome_with, ChromeOpener,
+        CHROME_OPEN_FAILED, CHROME_UNAVAILABLE, CLIPBOARD_UNAVAILABLE,
+    };
+
+    /// Independently known Chrome bundle ID (verified against the real
+    /// installed app's Info.plist). Deliberately NOT derived from the
+    /// production constant, so a wrong production value fails here.
+    const EXPECTED_CHROME_BUNDLE_ID: &str = "com.google.Chrome";
+    use crate::platform::{ClipItem, ClipSnapshot, Clipboard, PlatformError};
+    use std::sync::Mutex;
+    use std::future::Future;
+    use std::pin::Pin;
+
+    /// Records the bundle actually asked for and every open call, the way
+    /// `order_floating`'s fake records configure/order steps. `found`
+    /// models LaunchServices resolving (or not resolving) the bundle;
+    /// `open_result` models the completion handler's verdict.
+    struct FakeOpener {
+        found: Option<String>,
+        open_result: Result<(), String>,
+        asked: Mutex<Vec<String>>,
+        opened: Mutex<Vec<(String, String)>>,
+    }
+
+    impl FakeOpener {
+        fn new(found: Option<String>, open_result: Result<(), String>) -> Self {
+            Self { found, open_result, asked: Mutex::new(Vec::new()), opened: Mutex::new(Vec::new()) }
+        }
+    }
+
+    impl ChromeOpener for FakeOpener {
+        fn app_url_for_bundle(&self, bundle_id: &str) -> Option<String> {
+            self.asked.lock().unwrap().push(bundle_id.to_string());
+            // Like LaunchServices: only the real Chrome bundle resolves.
+            if bundle_id == EXPECTED_CHROME_BUNDLE_ID {
+                self.found.clone()
+            } else {
+                None
+            }
+        }
+        fn open_at_app<'a>(
+            &'a self,
+            app_url: &'a str,
+            url: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+            self.opened.lock().unwrap().push((app_url.to_string(), url.to_string()));
+            let result = self.open_result.clone();
+            Box::pin(async move { result })
+        }
+    }
+
+    struct FakeClipboard {
+        writable: bool,
+        written: Mutex<Vec<(String, bool)>>,
+    }
+
+    impl Clipboard for FakeClipboard {
+        fn snapshot(&mut self) -> ClipSnapshot {
+            Vec::<ClipItem>::new()
+        }
+        fn restore(&mut self, _snapshot: ClipSnapshot) {}
+        fn clear(&mut self) {}
+        fn read_text(&mut self) -> Option<String> {
+            None
+        }
+        fn write_text(&mut self, text: &str, transient: bool) -> bool {
+            self.written.lock().unwrap().push((text.to_string(), transient));
+            self.writable
+        }
+        fn change_count(&mut self) -> Option<i64> {
+            None
+        }
+    }
+
+    const APP_URL: &str = "file:///Applications/Google%20Chrome.app/";
+
+    #[test]
+    fn chrome_is_addressed_by_bundle_id_and_opened_at_its_app_url() {
+        let opener = FakeOpener::new(Some(APP_URL.to_string()), Ok(()));
+        let result = tauri::async_runtime::block_on(open_url_in_chrome_with(&opener, "local://practice"));
+        assert_eq!(result, Ok(()));
+        assert_eq!(opener.asked.into_inner().unwrap(), [EXPECTED_CHROME_BUNDLE_ID.to_string()]);
+        assert_eq!(opener.opened.into_inner().unwrap(), [(APP_URL.to_string(), "local://practice".to_string())]);
+    }
+
+    #[test]
+    fn missing_chrome_is_a_visible_error_and_opens_nothing() {
+        // No fallback: when the bundle does not resolve, the default
+        // browser must never be asked to open the URL instead.
+        let opener = FakeOpener::new(None, Ok(()));
+        let result = tauri::async_runtime::block_on(open_url_in_chrome_with(&opener, "local://practice"));
+        assert_eq!(result, Err(CHROME_UNAVAILABLE.to_string()));
+        assert!(opener.opened.into_inner().unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_chrome_launch_propagates_without_retry_or_fallback() {
+        let opener = FakeOpener::new(Some(APP_URL.to_string()), Err(CHROME_OPEN_FAILED.to_string()));
+        let result = tauri::async_runtime::block_on(open_url_in_chrome_with(&opener, "local://practice"));
+        assert_eq!(result, Err(CHROME_OPEN_FAILED.to_string()));
+        // Exactly one open attempt: no retry, no second opener.
+        assert_eq!(opener.opened.into_inner().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn copied_link_is_written_transiently_with_the_exact_url() {
+        let mut board = FakeClipboard { writable: true, written: Mutex::new(Vec::new()) };
+        assert_eq!(copy_signin_url(&mut board, "local://practice?code=x"), Ok(()));
+        assert_eq!(board.written.into_inner().unwrap(), [("local://practice?code=x".to_string(), true)]);
+    }
+
+    #[test]
+    fn clipboard_write_failure_is_a_visible_error() {
+        let mut board = FakeClipboard { writable: false, written: Mutex::new(Vec::new()) };
+        assert_eq!(copy_signin_url(&mut board, "local://practice"), Err(CLIPBOARD_UNAVAILABLE.to_string()));
+    }
+
+    #[test]
+    fn unavailable_clipboard_is_a_visible_error() {
+        let result = copy_signin_url_with_board(Err(PlatformError::Clipboard), "local://practice");
+        assert_eq!(result, Err(CLIPBOARD_UNAVAILABLE.to_string()));
     }
 }

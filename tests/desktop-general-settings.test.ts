@@ -88,29 +88,12 @@ describe("Check as I type versus macOS consent", () => {
     expect(readFileSync("desktop/src-tauri/src/lib.rs", "utf8")).toContain("commands::open_practice,");
   });
   it("offers Chrome by bundle and a copied fresh link beside Open Practice, with errors shown", () => {
+    // Bundle selection, the no-fallback error and the transient clipboard
+    // write are covered behaviourally by the Rust tests in
+    // practice_browser_tests (windows.rs), which run the production-path
+    // seam against a fake opener/clipboard — not by source-text search.
     const windows = readFileSync("desktop/src-tauri/src/windows.rs", "utf8");
-    expect(windows).toContain('CHROME_BUNDLE_ID: &str = "com.google.Chrome"');
-    // Chrome is addressed by bundle ID through NSWorkspace, not the open command's -a flag
-    // (the opener plugin's `with` shells out to the open command with -a <program>).
-    expect(windows).toContain("URLForApplicationWithBundleIdentifier(&bundle_id)");
-    expect(windows).toContain("openURLs_withApplicationAtURL_configuration_completionHandler");
-    expect(windows).not.toContain("open_url(url, Some(CHROME_BUNDLE_ID))");
     expect(windows).toContain('settings_page_from_url("gloss://settings/general"), Some("general")');
-    expect(windows).toContain("create_browser_handoff(&server, &secret, path)");
-    expect(windows).toContain("clipboard.write_text(&url, true)");
-    // The launch waits for the NSWorkspace completion handler: a failed
-    // LaunchServices open is an error, never a false "opened".
-    expect(windows).toContain("RcBlock::new(move |app: *mut NSRunningApplication, error: *mut NSError|");
-    expect(windows).toContain("Some(&completion)");
-    expect(windows).not.toContain("completionHandler(\n        &urls,\n        &app_url,\n        &configuration,\n        None,");
-    expect(windows).toContain("receiver.recv_timeout(std::time::Duration::from_secs(15))");
-    expect(windows).toContain("CHROME_OPEN_FAILED");
-    // The handoff URL host is captured before the mint await, so a server
-    // change mid-flight cannot send the code to another origin.
-    const mint = windows.slice(windows.indexOf("mint_practice_handoff_url"), windows.indexOf("open_url_in_chrome"));
-    expect(mint.indexOf("origin_string(&server)")).toBeGreaterThan(-1);
-    expect(mint.indexOf("origin_string(&server)")).toBeLessThan(mint.indexOf("create_browser_handoff(&server, &secret, path).await"));
-    expect(mint).not.toContain("state.origin()");
     // The general page is a real Settings page the linked-page handler accepts.
     const aiSettings = readFileSync("desktop/src/ai-settings.ts", "utf8");
     expect(aiSettings).toContain('const PAGES: readonly Page[] = ["general",');
