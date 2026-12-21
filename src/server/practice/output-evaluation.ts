@@ -52,7 +52,7 @@ const JSON_SCHEMA = {
   schema: {
     type: "object",
     additionalProperties: false,
-    required: ["checks", "feedback", "suggestedRewrite"],
+    required: ["sense", "checks", "feedback", "suggestedRewrite"],
     properties: {
       sense: { type: "string", enum: ["target", "other", "none"] },
       checks: {

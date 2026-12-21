@@ -65,8 +65,10 @@ export function checkPracticeAnswer(input: {
 
   // A near match is a spelling slip only when it is unambiguous and is not a
   // grammatical form the exercise itself is testing: an inflectional suffix
-  // (waits/wait, waited/wait) or a vowel-only change (ran/run) is the wrong
-  // form, not a typo, however close the strings are.
+  // (waits/wait, waited/wait) is the wrong form, not a typo, however close
+  // the strings are. A vowel substitution (recieve/receive, seperate/separate)
+  // is a common spelling slip, not a form error, and may be a typo.
+  // (A real different word such as ran/run is still guarded below.)
   const withinLimit = scored.filter((candidate) => candidate.distance <= candidate.limit);
   const closest = withinLimit.length
     ? withinLimit.reduce((best, candidate) => (candidate.distance < best.distance ? candidate : best))
@@ -111,14 +113,6 @@ function isFormError(answer: string, candidate: string): boolean {
     if (token === other) return false;
     const [longer, shorter] = token.length > other.length ? [token, other] : [other, token];
     if (longer.startsWith(shorter) && INFLECTIONS.some((suffix) => longer.slice(shorter.length) === suffix)) return true;
-    // Same length and every differing character is a vowel swap: ran/run,
-    // sang/sung — a different form of the word, not a slip of the fingers.
-    const a = Array.from(token);
-    const b = Array.from(other);
-    if (a.length === b.length) {
-      const diffs = a.map((ch, i) => (ch === b[i] ? null : [ch, b[i]] as const)).filter(Boolean) as ReadonlyArray<readonly [string, string]>;
-      if (diffs.length > 0 && diffs.every(([x, y]) => /[aeiou]/.test(x) && /[aeiou]/.test(y))) return true;
-    }
     return false;
   });
 }
