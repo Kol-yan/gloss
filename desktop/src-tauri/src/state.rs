@@ -71,6 +71,7 @@ pub struct AccountView {
 pub struct Overview {
     pub settings: Settings,
     pub current_program: Option<String>,
+    pub available_programs: Vec<String>,
     pub account: AccountView,
     pub os: &'static str,
     pub accessibility: Permission,
@@ -193,6 +194,7 @@ impl AppState {
         Overview {
             settings: self.settings(),
             current_program: lock(&self.current_program).clone(),
+            available_programs: self.platform.running_app_names(),
             account: lock(&self.account).clone(),
             os: platform::os_name(),
             accessibility: self.platform.accessibility(),

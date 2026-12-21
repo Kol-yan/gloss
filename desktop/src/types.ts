@@ -36,6 +36,8 @@ export interface Account {
 export interface Overview {
   settings: Settings;
   currentProgram: string | null;
+  /** Regular apps currently running; may be absent from older builds. */
+  availablePrograms?: string[];
   account: Account;
   os: string;
   accessibility: Permission;

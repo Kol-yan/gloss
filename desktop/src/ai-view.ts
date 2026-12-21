@@ -421,7 +421,7 @@ export function renderUsage(view: AiUsageView): string {
   const operations = view.operations && view.operations.length > 0 ? renderOperations(view.operations, view.month) : "";
   return `<h2 class="title">Usage</h2>
     <div class="card usage-card"><div class="thead urow"><span>${esc(usageMonth(view.month))}</span>` +
-    `<span class="amount">Estimated cost${tip(ESTIMATE_ABOUT, true)}</span><span class="amount">Requests${tip(`Provider calls in ${usageMonth(view.month)}, including attempts that failed or switched to the fallback. Memory answers below are not requests.`, true)}</span></div>${rows}${memory}${operations}</div>`;
+    `<span class="amount">Estimated cost${tip(ESTIMATE_ABOUT, true)}</span><span class="amount">Requests${tip(`Provider calls in ${usageMonth(view.month)}. A switched call counts once per provider that served it. Memory answers are not requests.`, true)}</span></div>${rows}${memory}${operations}</div>`;
 }
 
 // ------------------------------------------------- Usage: operations block
@@ -475,5 +475,5 @@ export function renderOperations(operations: AiUsageOperationRow[], month = ""):
       `</dl></div>`;
   }).join("");
   const period = month ? ` — ${esc(usageMonth(month))}` : "";
-  return `<div class="thead"><span>Tokens${period}${tip("Token sums for the same month as the provider costs above. Counts are attempts per operation: a call that switched to a fallback counts once for the main provider and once for the fallback provider, so operation requests can add up to more than the Requests column. Averages divide by answers that reported token counts.", true)}</span></div>${items}`;
+  return `<div class="thead"><span>Tokens${period}${tip("Same month as above. Attempts sit under the serving provider, so counts add up to the Requests column. Averages divide by answers with token counts.", true)}</span></div>${items}`;
 }

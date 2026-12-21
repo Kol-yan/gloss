@@ -577,6 +577,23 @@ impl Platform for MacPlatform {
             .and_then(|running| running.localizedName().map(|name| name.to_string()))
     }
 
+    fn running_app_names(&self) -> Vec<String> {
+        let own_pid = std::process::id() as i32;
+        let mut names: Vec<String> = NSWorkspace::sharedWorkspace()
+            .runningApplications()
+            .iter()
+            .filter(|app| {
+                app.processIdentifier() != own_pid
+                    && app.activationPolicy() == objc2_app_kit::NSApplicationActivationPolicy::Regular
+            })
+            .filter_map(|app| app.localizedName().map(|name| name.to_string()))
+            .filter(|name| !name.trim().is_empty())
+            .collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup();
+        names
+    }
+
     fn app_presentation(&self, app: FocusedApp) -> AppPresentation {
         let Some(running) = NSRunningApplication::runningApplicationWithProcessIdentifier(app.pid) else {
             return AppPresentation::default();

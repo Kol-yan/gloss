@@ -192,11 +192,12 @@ function render(overview: Overview) {
     container: disabledPrograms,
     disabledPrograms: overview.settings.disabledPrograms,
     currentProgram: overview.currentProgram,
+    availablePrograms: overview.availablePrograms,
     onChange: (programs) => {
       if (savingDisabledPrograms) return;
       savingDisabledPrograms = true;
       disabledProgramsError.textContent = "";
-      disabledPrograms.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((control) => {
+      disabledPrograms.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>("input, button, select").forEach((control) => {
         control.disabled = true;
       });
       void invoke<Overview>("save_disabled_programs", { programs })

@@ -10,7 +10,7 @@ import {
 import { errorMessage, invoke, listen } from "./bridge";
 import { focusFallbackField } from "./fallback-field";
 import { dedupeModels, handlePickerKey, isPresetValue, nextBackupForPrimary, orderedChoiceKeys, pickerKey, planProbe, positionPicker,
-  type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
+  humanModelName, type PickerModel, type PickerPlacement, type PickerProviderState } from "./model-picker";
 import { fallbackTaskFromSettingsPage } from "../../src/shared/suggestions/ui/fallback-link";
 import { sameModelId, type AiSettingsView, type AiTask, type AiUsageView } from "../../src/shared/ai-settings";
 
@@ -396,7 +396,7 @@ async function choose(primary: { provider: string; model: string },
   // way; the arrived result attaches on the next load.
   const probe = planProbe(before, { primary, backup }, isUnchecked);
   if (!probe) return;
-  const name = full.find((model) => pickerKey(model) === pickerKey(probe))?.name ?? probe.model;
+  const name = full.find((model) => pickerKey(model) === pickerKey(probe))?.name ?? humanModelName(probe.model);
   modelStatus = { kind: "testing", name };
   render();
   let result: ModelStatus;
@@ -616,7 +616,7 @@ function onClick(event: Event) {
     case "test-model": {
       const owner = target.dataset.provider ?? "";
       const model = target.dataset.model ?? "";
-      const name = view?.tasks[task].models.find((item) => item.provider === owner && item.model === model)?.name ?? model;
+      const name = view?.tasks[task].models.find((item) => item.provider === owner && item.model === model)?.name ?? humanModelName(model);
       modelStatus = { kind: "testing", name };
       render();
       void aiApi.testKey(owner, model).then((result) => {

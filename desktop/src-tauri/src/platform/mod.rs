@@ -155,6 +155,11 @@ pub trait Platform: Send + Sync {
     fn app_name(&self, _app: FocusedApp) -> Option<String> {
         None
     }
+    /// Names of the regular apps currently running, for choosing one in
+    /// Settings without typing its name. Empty where unsupported.
+    fn running_app_names(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// App metadata for a non-focusing dictation island. Portable backends
     /// return empty fields until they can provide native app presentation.
     fn app_presentation(&self, _app: FocusedApp) -> AppPresentation {

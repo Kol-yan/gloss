@@ -109,7 +109,7 @@ function cacheKey(learnerId: string, provider: string, key: string, address = ""
   return `${learnerId}\u0000${provider}\u0000${keyFingerprint(key)}\u0000${address}`;
 }
 
-function prettyName(id: string): string {
+export function prettyName(id: string): string {
   const clean = id.replace(/^models\//, "");
   const last = clean.split("/").pop() ?? clean;
   const spaced = last.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();

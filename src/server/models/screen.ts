@@ -19,7 +19,7 @@ import {
 } from "./settings";
 import {
   discoverProviderModels, discoverProviderModelsWithStatus, filterDiscoveredForTask,
-  hasCachedProviderModelForTask, hasCachedProviderModelList, keyFingerprint, MODEL_ID_PATTERN, type ProviderModelFetcher,
+  hasCachedProviderModelForTask, hasCachedProviderModelList, keyFingerprint, MODEL_ID_PATTERN, prettyName, type ProviderModelFetcher,
 } from "./provider-model-list";
 import { validateCustomAddress } from "./key-test";
 
@@ -375,7 +375,7 @@ export async function buildSettingsViewWithDiscovery(
         provider: choice.provider,
         providerName: choice.provider === CUSTOM_PROVIDER && key?.label ? key.label : providerName(choice.provider),
         model: choice.model,
-        name: choice.model,
+        name: prettyName(choice.model),
         recommended: false,
         phrase: "",
         tooltip: "",

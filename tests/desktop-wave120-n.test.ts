@@ -5,6 +5,8 @@ import type { AiSettingsView } from "@/shared/ai-settings";
 import { createByokSession } from "@/server/auth/byok";
 import { recordModelUsage } from "@/server/usage/counter";
 import { buildUsageView } from "@/server/models/screen";
+import { prettyName } from "@/server/models/provider-model-list";
+import { readFileSync } from "node:fs";
 import { renderModels, renderUsage } from "../desktop/src/ai-view";
 import { humanModelName, modelTitle } from "../desktop/src/model-picker";
 import { buildChannelLabel } from "../desktop/src/general-view";
@@ -82,6 +84,30 @@ describe("wave120 N: usage labels and same-filter totals", () => {
     expect(html).toContain("Tokens — November 2026");
     expect(html).toContain("257 answers with token counts");
     expect(html).toContain("3,026 requests");
+    // A switched call was served by both providers: it is two provider
+    // requests, recorded under each serving provider — the operation total
+    // does not exceed the Requests column because of fallback.
+    expect(html).toContain("add up to the Requests column");
+    expect(html).not.toContain("can add up to more than the Requests column");
+    expect(html).toContain("counts once per provider that served it");
+  });
+
+  it("server-side synthesized rows get human names, not raw ids", () => {
+    expect(prettyName("llama-3.3-70b-versatile")).toBe("Llama 3.3 70b Versatile");
+    expect(prettyName("openai/gpt-oss-120b")).toBe("Gpt Oss 120b");
+    const screen = readFileSync("src/server/models/screen.ts", "utf8");
+    expect(screen).toContain("name: prettyName(choice.model)");
+    expect(screen).not.toContain("name: choice.model");
+  });
+
+  it("block list offers a real choice of running apps, keeping entries and the quick action", () => {
+    const source = readFileSync("desktop/src/disabled-programs.ts", "utf8");
+    expect(source).toContain('document.createElement("select")');
+    expect(source).toContain("Turn off in selected app");
+    expect(source).toContain("Turn off in ${current}");
+    expect(source).toContain("availablePrograms");
+    const overview = readFileSync("desktop/src-tauri/src/state.rs", "utf8");
+    expect(overview).toContain("available_programs: self.platform.running_app_names()");
   });
 
   it("daily provider totals and monthly operation totals agree under the same month filter", () => {
