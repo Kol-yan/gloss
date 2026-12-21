@@ -542,7 +542,7 @@ export function EditorScreen({
     setOfferState(null);
     setJobs({});
     setNotice(null);
-    setSampleNotice("Sample added. Press Check with AI for suggestions.");
+    setSampleNotice("Sample added. Local spelling and repeated-word checks run on the spot; press Check with AI for grammar that needs context.");
     surfaceRef.current?.focus();
   };
 

@@ -7,6 +7,7 @@ import type { Learner } from "./sessions";
 import { checkMemoryState } from "../sentence-cache/proofread-memory";
 import { buildSettingsView } from "../models/screen";
 import { listStoredKeys, readProviderKey } from "../models/key-store";
+import { getDb } from "../db/connection";
 
 export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeResponse {
   const accessMode = fundingSource(learner.id, deps.db);
@@ -36,6 +37,7 @@ export function learnerStatus(learner: Learner, deps: BudgetDeps = {}): MeRespon
     aiReady,
     aiTasks,
     localDesktop,
+    extensionUsed: extensionHasChecked(learner.id, deps.db),
     quotas,
     checkQuota: quotas.detect,
   });
@@ -105,6 +107,19 @@ function hasValidHostedKey(value: string | undefined): boolean {
   try {
     providerKey(value);
     return true;
+  } catch {
+    return false;
+  }
+}
+
+// A recorded extension check run is the only reliable "the extension is in
+// use" signal the server has. No record may just as well mean it is
+// installed but has not checked anything yet, so callers must not read
+// false as "not installed".
+function extensionHasChecked(learnerId: string, db: BudgetDeps["db"]): boolean {
+  try {
+    const database = db ?? getDb();
+    return database.prepare("SELECT 1 FROM check_runs WHERE learner_id = ? AND client = 'extension' LIMIT 1").get(learnerId) !== undefined;
   } catch {
     return false;
   }

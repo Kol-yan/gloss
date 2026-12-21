@@ -237,6 +237,10 @@ export const MeResponse = z.object({
   // True only for the embedded local (Mac app) engine: provider keys are owned
   // by the app and synced to the server, so the browser must never ask for one.
   localDesktop: z.boolean().optional(),
+  // True only after a writing check recorded by the browser extension for
+  // this learner. Absent/false means "no such check recorded", never
+  // "the extension is not installed": only a positive record is a signal.
+  extensionUsed: z.boolean().optional(),
   // Server-owned provider readiness for this learner. Hosted mirrors aiEnabled;
   // BYOK requires the kill switch on and a usable saved provider key. The
   // browser's own key is never part of this value.

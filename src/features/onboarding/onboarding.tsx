@@ -53,12 +53,19 @@ export function resolveTranslationLanguage(
   preference: string | null | undefined,
   browserLocale: string | null | undefined,
 ): string {
+  // A saved preference always wins, including an explicit "en" saved by an
+  // earlier flow: valid old settings are preserved as stored.
   if (typeof preference === "string" && preference.trim().length > 0) {
     return preference === NO_TRANSLATION_LANGUAGE
       ? NO_TRANSLATION_LANGUAGE
       : normalizeLanguageCode(preference);
   }
-  return normalizeLanguageCode(browserLocale);
+  // With no saved preference the browser language is only a hint. An
+  // English browser would preselect "translate into English" for someone
+  // learning English, which is never a real choice, so fall back to no
+  // translation and let the learner pick a language (or confirm none).
+  const hinted = normalizeLanguageCode(browserLocale);
+  return hinted === "en" ? NO_TRANSLATION_LANGUAGE : hinted;
 }
 
 type OnboardingLevelDraft = {
