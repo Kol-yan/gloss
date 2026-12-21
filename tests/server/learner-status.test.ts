@@ -102,6 +102,24 @@ describe("learner status: identity separate from AI capability", () => {
     expect(status.aiTasks?.practice).toMatchObject({ ready: false, provider: "groq", model: "openai/gpt-oss-120b", reason: "missing_key" });
   });
 
+  it("synced but unsuitable key for selected provider is NOT ready, even if another valid key exists", () => {
+    const config = embeddedConfig();
+    const { learner } = createEmbeddedLocalSession({ db: temp.db, config });
+    const deps = { db: temp.db, config };
+    // Short/invalid Groq key passes the lenient sync channel but router-side
+    // providerKey() rejects it; a valid OpenRouter key must not rescue Groq tasks.
+    replaceEmbeddedProviderKeys(learner.id, [
+      { provider: "groq", key: "x", label: null, address: null, models: ["openai/gpt-oss-120b"], addedAt: new Date().toISOString() },
+      { provider: "openrouter", key: VALID_KEY, label: null, address: null, models: [], addedAt: new Date().toISOString() },
+    ], { db: temp.db, embeddedLocalMode: true });
+    saveTaskChoice(learner.id, "practice", { provider: "groq", model: "openai/gpt-oss-120b" }, null, { db: temp.db, embeddedLocalMode: true });
+    saveTaskChoice(learner.id, "writing", { provider: "groq", model: "openai/gpt-oss-120b" }, null, { db: temp.db, embeddedLocalMode: true });
+
+    const status = learnerStatus(learner, deps);
+    expect(status.aiTasks?.practice).toMatchObject({ ready: false, provider: "groq", reason: "missing_key" });
+    expect(status.aiTasks?.writing).toMatchObject({ ready: false, provider: "groq", reason: "missing_key" });
+  });
+
   it("keeps hosted aiReady identical to the existing hosted aiEnabled logic", () => {
     const learner = hostedLearner();
     const readyConfig = testConfig({ GLOSSY_PUBLIC_URL: "http://localhost:3000", OPENROUTER_API_KEY: VALID_KEY });

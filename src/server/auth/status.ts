@@ -70,7 +70,9 @@ function taskReadiness(
   // the next Mac sync. Readiness requires the actual key for the *selected*
   // provider — another provider's key does not make this task ready.
   const keyAvailable = (provider: string): boolean => {
-    try { return readProviderKey(learner.id, provider, options) !== null; }
+    // Same suitability rule as providerAccessForLearner: presence alone is not
+    // readiness — a synced but malformed/unsuitable key must not report ready.
+    try { providerKey(readProviderKey(learner.id, provider, options), provider as never); return true; }
     catch { return false; }
   };
   let hasAnyKey = false;

@@ -151,6 +151,13 @@ export function EditorSession({ recheckSentences = NO_RECHECK }: { recheckSenten
       return { ok: false, reason: "unavailable" };
     }
     if (isQuota(result)) return { ok: false, reason: "quota" };
+    // Not-ready (e.g. synced key unsuitable) must surface as the Settings/
+    // Mac→Providers unavailable state, never a bare failure; refresh /me so
+    // readiness (and the check-bar path) reflects the server truth.
+    if (result.code === "provider_key_missing" || result.code === "model_not_selected") {
+      void getMe();
+      return { ok: false, reason: "unavailable" };
+    }
     if (isAiOff(result)) return { ok: false, reason: "unavailable" };
     return { ok: false, reason: "failed" };
   }, [intentGate, writingRequest]);
