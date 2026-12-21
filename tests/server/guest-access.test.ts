@@ -534,7 +534,7 @@ describe("guest access without Turnstile in production", () => {
       DESKTOP_GUEST_HOURLY_LIMIT: "1",
       DESKTOP_GUEST_HOURLY_IP_LIMIT: "1",
     }, async () => {
-      expect(await (await availabilityRoute()).json()).toEqual({ siteKey: null, available: true });
+      expect(await (await availabilityRoute()).json()).toEqual({ siteKey: null, available: true, localDesktop: true });
 
       const before = Number(getDb().prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n);
       const missingSecret = await localDesktopRoute(localRequest("/api/access/local/desktop", origin, host));

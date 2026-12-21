@@ -322,7 +322,14 @@ pub fn open_local_page(app: &AppHandle, path: &str) {
                     "{}/api/access/local/desktop/open?code={code}&to={target}",
                     origin.trim_end_matches('/')
                 ),
-                Err(_) => format!("{}{target}", origin.trim_end_matches('/')),
+                // A bare page URL has no session and would land in the
+                // signed-out fallback. Bring the app forward instead so the
+                // user can retry the one-time handoff from General/tray.
+                Err(error) => {
+                    log::warn!("could not create browser handoff for {target}: {}", error.log_code());
+                    show_settings(&app);
+                    return;
+                }
             };
             if app.opener().open_url(url, None::<&str>).is_err() {
                 log::warn!("could not open {target} in the browser");

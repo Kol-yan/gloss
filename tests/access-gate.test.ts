@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { AccessFallbackBody, KeyEntryPanel, TURNSTILE_ACCESS_LEDE } from "@/features/api/access-gate";
+import { AccessFallbackBody, KeyEntryPanel, LocalDesktopPanel, TURNSTILE_ACCESS_LEDE } from "@/features/api/access-gate";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }) }));
 
@@ -25,6 +25,18 @@ describe("access fallback when the free guest path is unavailable", () => {
     expect(html).toContain("Start with my key");
     expect(html).toContain("Your key is stored only in this browser.");
     expect(html).not.toContain("Open Settings");
+  });
+
+  it("explains the app sign-in path for a bare local URL instead of asking for a browser key", () => {
+    const html = renderToStaticMarkup(createElement(LocalDesktopPanel));
+    expect(html).toContain("Open this page from the Gloss app");
+    expect(html).toContain("not a fault");
+    expect(html).toContain("Each browser signs in separately");
+    expect(html).toContain("do not need to enter a key here");
+    expect(html).not.toContain("Start with my key");
+    const body = renderToStaticMarkup(createElement(AccessFallbackBody, { ...props, unavailable: true, localDesktop: true }));
+    expect(body).toContain("Open this page from the Gloss app");
+    expect(body).not.toContain("OpenRouter key");
   });
 
   it("uses the same key entry panel on every page", () => {

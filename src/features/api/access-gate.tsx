@@ -28,14 +28,37 @@ export function KeyEntryPanel({ heading, lede, onReady }: {
   );
 }
 
-export function AccessFallbackBody({ unavailable, heading, lede, loadingLabel, onReady }: {
+export function LocalDesktopPanel() {
+  return (
+    <section className="mx-auto mt-6 flex w-full max-w-lg flex-col gap-4 rounded-tile border border-line bg-card p-5 text-left shadow-card">
+      <div>
+        <h1 className="text-xl font-semibold">Open this page from the Gloss app</h1>
+        <p className="mt-2 text-sm leading-relaxed text-ink-muted">
+          This browser has not signed in to your local Gloss workspace yet. That is normal for a new
+          browser or profile — the address and port are not a fault.
+        </p>
+        <p className="mt-2 text-sm leading-relaxed text-ink-muted">
+          In the Gloss app, open Practice (or My words) from General settings or the menu-bar tray.
+          Gloss opens your default browser with a one-time sign-in link for this browser. Each browser
+          signs in separately; to sign in another browser, make that browser the default (or use its
+          Open link) and choose Open Practice again. Your provider keys stay in the Gloss app — you
+          do not need to enter a key here.
+        </p>
+      </div>
+    </section>
+  );
+}
+
+export function AccessFallbackBody({ unavailable, heading, lede, loadingLabel, onReady, localDesktop = false }: {
   unavailable: boolean;
   heading: string;
   lede: string;
   loadingLabel: string;
   onReady?: () => void;
+  localDesktop?: boolean;
 }) {
   if (!unavailable) return <LoadingState label={loadingLabel} />;
+  if (localDesktop) return <LocalDesktopPanel />;
   return <KeyEntryPanel heading={heading} lede={lede} onReady={onReady} />;
 }
 
@@ -54,6 +77,7 @@ export function AccessFallback({ heading, lede, loadingLabel, nextHref = "/onboa
   const { session } = useAccess();
   const [unavailable, setUnavailable] = useState(false);
   const [turnstileConfigured, setTurnstileConfigured] = useState(false);
+  const [localDesktop, setLocalDesktop] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -61,6 +85,7 @@ export function AccessFallback({ heading, lede, loadingLabel, nextHref = "/onboa
       if (active && result.kind !== "ready") {
         setUnavailable(true);
         setTurnstileConfigured(result.kind === "turnstile");
+        setLocalDesktop(result.kind === "local_desktop");
       }
     });
     return () => { active = false; };
@@ -77,6 +102,7 @@ export function AccessFallback({ heading, lede, loadingLabel, nextHref = "/onboa
       lede={turnstileConfigured ? TURNSTILE_ACCESS_LEDE : lede}
       loadingLabel={loadingLabel}
       onReady={() => router.replace(nextHref)}
+      localDesktop={localDesktop}
     />
   );
 }

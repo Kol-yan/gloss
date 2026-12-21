@@ -65,10 +65,12 @@ const GuestAccessResponse = z.object({
   siteKey: z.string().nullable(),
   available: z.boolean(),
   action: z.string().max(32).regex(/^[A-Za-z0-9_-]+$/).optional(),
+  localDesktop: z.boolean().optional(),
 }).strict();
 export type GuestBootstrapResult =
   | { kind: "ready" }
   | { kind: "turnstile"; siteKey: string; action?: string }
+  | { kind: "local_desktop" }
   | { kind: "unavailable"; message?: string };
 let sessionEpoch = 0;
 let meRequest: Promise<ApiResult<MeResponse>> | null = null;
@@ -182,6 +184,7 @@ export function bootstrapGuestAccess(): Promise<GuestBootstrapResult> {
       return getAccessSnapshot().session ? { kind: "ready" } : { kind: "unavailable" };
     }
     if (!access.ok || !access.data.available) return { kind: "unavailable" };
+    if (access.data.localDesktop) return { kind: "local_desktop" };
     if (access.data.siteKey) return {
       kind: "turnstile",
       siteKey: access.data.siteKey,
