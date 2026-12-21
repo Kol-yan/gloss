@@ -63,6 +63,7 @@ pub fn settings_page_from_url(link: &str) -> Option<&'static str> {
         "models-writing-fallback" => Some("models-writing-fallback"),
         "models-practice-fallback" => Some("models-practice-fallback"),
         "usage" => Some("usage"),
+        "general" => Some("general"),
         _ => None,
     }
 }
@@ -303,6 +304,73 @@ pub fn show_settings<R: Runtime>(app: &AppHandle<R>) {
 /// one-time handoff code and opens that instead: the browser lands signed
 /// in as the same local learner. Without an embedded secret (public or
 /// self-hosted server) the plain page URL is unchanged.
+pub(crate) const CHROME_BUNDLE_ID: &str = "com.google.Chrome";
+pub(crate) const PRACTICE_HANDOFF_UNAVAILABLE: &str = "This Mac has no local sign-in link to copy. Open Practice, then try again.";
+pub(crate) const CHROME_UNAVAILABLE: &str = "Google Chrome was not found on this Mac. Nothing was opened in another browser — try Copy sign-in link instead.";
+
+/// Mints a fresh one-time sign-in URL for an explicit action. The URL is
+/// never returned to the webview, logged or stored: callers either hand it
+/// to the OS opener or write it straight to the clipboard.
+pub(crate) async fn mint_practice_handoff_url(app: &AppHandle, path: &str) -> Result<String, String> {
+    let state = app.state::<crate::state::AppState>();
+    let server = state.server();
+    let secret = crate::state::lock(&state.embedded_local_secret)
+        .clone()
+        .filter(|secret| crate::api::is_embedded_local_server(&server) && (16..=512).contains(&secret.len()))
+        .ok_or_else(|| PRACTICE_HANDOFF_UNAVAILABLE.to_string())?;
+    let code = state.client.create_browser_handoff(&server, &secret, path).await
+        .map_err(|_| PRACTICE_HANDOFF_UNAVAILABLE.to_string())?;
+    Ok(format!("{}/api/access/local/desktop/open?code={code}&to={path}", state.origin().trim_end_matches('/')))
+}
+
+/// Opens a URL in Chrome, addressed by bundle ID through NSWorkspace —
+/// never the open command's -a flag (which matches by app name) and never the default
+/// browser: a missing Chrome is a visible error, never a silent Dia open.
+/// The opener plugin is deliberately not used here: its `with` argument
+/// shells out to the open command with -a <program>.
+#[cfg(target_os = "macos")]
+pub(crate) fn open_url_in_chrome(url: &str) -> Result<(), String> {
+    use objc2::rc::DefaultRetained;
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceOpenConfiguration};
+    use objc2_foundation::{NSArray, NSString, NSURL};
+    let workspace = NSWorkspace::sharedWorkspace();
+    let bundle_id = NSString::from_str(CHROME_BUNDLE_ID);
+    let app_url = workspace
+        .URLForApplicationWithBundleIdentifier(&bundle_id)
+        .ok_or_else(|| CHROME_UNAVAILABLE.to_string())?;
+    let target = NSURL::URLWithString(&NSString::from_str(url))
+        .ok_or_else(|| CHROME_UNAVAILABLE.to_string())?;
+    let urls = NSArray::from_retained_slice(&[target]);
+    let configuration = NSWorkspaceOpenConfiguration::default_retained();
+    workspace.openURLs_withApplicationAtURL_configuration_completionHandler(
+        &urls,
+        &app_url,
+        &configuration,
+        None,
+    );
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn open_url_in_chrome(_url: &str) -> Result<(), String> {
+    Err(CHROME_UNAVAILABLE.to_string())
+}
+
+/// Opens Practice in Chrome by bundle ID. No fallback to the default
+/// browser: a missing Chrome is a visible error, never a silent Dia open.
+pub(crate) async fn open_practice_in_chrome(app: &AppHandle) -> Result<(), String> {
+    let url = mint_practice_handoff_url(app, crate::tray::PRACTICE_PATH).await?;
+    open_url_in_chrome(&url)
+}
+
+/// Copies a fresh one-time sign-in link, made only for this click.
+pub(crate) async fn copy_practice_signin_link(app: &AppHandle) -> Result<(), String> {
+    let url = mint_practice_handoff_url(app, crate::tray::PRACTICE_PATH).await?;
+    let state = app.state::<crate::state::AppState>();
+    let mut clipboard = state.platform.clipboard().map_err(|_| "The clipboard is not available. Try again.".to_string())?;
+    if clipboard.write_text(&url, false) { Ok(()) } else { Err("The clipboard is not available. Try again.".into()) }
+}
+
 pub fn open_local_page(app: &AppHandle, path: &str) {
     use tauri_plugin_opener::OpenerExt;
 
@@ -1949,7 +2017,8 @@ mod link_tests {
             Some("models-practice-fallback")
         );
         assert_eq!(settings_page_from_url("gloss://settings/usage"), Some("usage"));
-        assert_eq!(settings_page_from_url("gloss://settings/general"), None);
+        assert_eq!(settings_page_from_url("gloss://settings/general"), Some("general"));
+        assert_eq!(settings_page_from_url("gloss://settings/general/"), Some("general"));
         assert_eq!(settings_page_from_url("gloss://other/providers"), None);
         assert_eq!(settings_page_from_url("https://settings/providers"), None);
         assert_eq!(settings_page_from_url("not a url"), None);

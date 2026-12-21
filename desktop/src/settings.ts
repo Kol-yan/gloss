@@ -286,6 +286,23 @@ accessibility.addEventListener("click", () => {
 microphone.addEventListener("click", () => void invoke("open_microphone_settings"));
 openEditor.addEventListener("click", () => void invoke("open_editor"));
 openPractice.addEventListener("click", () => void invoke("open_practice"));
+const openPracticeChrome = byId<HTMLButtonElement>("open-practice-chrome");
+const copySigninLink = byId<HTMLButtonElement>("copy-signin-link");
+const practiceStatus = byId<HTMLElement>("practice-status");
+async function runPracticeAction(button: HTMLButtonElement, command: string, done: string) {
+  button.disabled = true;
+  practiceStatus.textContent = "";
+  try {
+    await invoke(command);
+    practiceStatus.textContent = done;
+  } catch (failure) {
+    practiceStatus.textContent = errorMessage(failure);
+  } finally {
+    button.disabled = false;
+  }
+}
+openPracticeChrome.addEventListener("click", () => void runPracticeAction(openPracticeChrome, "open_practice_in_chrome", "Practice opened in Chrome."));
+copySigninLink.addEventListener("click", () => void runPracticeAction(copySigninLink, "copy_practice_signin_link", "Sign-in link copied. Paste it into another browser soon — it works once."));
 microphoneAlertButton.addEventListener("click", () => void invoke("open_microphone_settings"));
 
 // "Change" opens the Shortcuts page and focuses its control; recording stays there.

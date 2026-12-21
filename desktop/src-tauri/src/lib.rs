@@ -632,6 +632,8 @@ pub fn run() {
             commands::status_retry,
             commands::open_editor,
             commands::open_practice,
+            commands::open_practice_in_chrome,
+            commands::copy_practice_signin_link,
             commands::ai_settings_request,
             commands::open_key_page,
             commands::take_pending_settings_page,

@@ -632,6 +632,72 @@ describe("guest access without Turnstile in production", () => {
     });
   });
 
+  it("signs in two clean isolated browser contexts, each with a fresh code, and refuses repeats", async () => {
+    const origin = "http://127.0.0.1:4377";
+    const host = "127.0.0.1:4377";
+    const launchSecret = "test-only-launch-secret";
+    await withEnv({
+      ...productionEnv(origin),
+      GLOSSY_EMBEDDED_LOCAL_MODE: "true",
+      GLOSSY_EMBEDDED_LOCAL_SECRET: launchSecret,
+    }, async () => {
+      const mint = async () => {
+        const minted = await handoffRoute(new Request(`${origin}/api/access/local/desktop/handoff`, {
+          method: "POST",
+          body: JSON.stringify({ to: "/practice" }),
+          headers: { "content-type": "application/json", origin, "sec-fetch-site": "same-origin", host, "x-gloss-local-secret": launchSecret },
+        }));
+        expect(minted.status).toBe(200);
+        return (await minted.json() as { code: string }).code;
+      };
+      // Each context is a clean cookie jar: it starts with no session and
+      // no provider key, exactly like a new browser profile.
+      const redeem = async (code: string, jar: { cookie?: string }) => {
+        const req = new Request(`${origin}/api/access/local/desktop/open?code=${code}&to=/practice`, {
+          headers: { host, ...(jar.cookie ? { cookie: `glossy_session=${jar.cookie}` } : {}) },
+        });
+        return handoffOpenRoute(req) as Promise<NextResponse>;
+      };
+
+      const contextA: { cookie?: string } = {};
+      const codeA = await mint();
+      const openedA = await redeem(codeA, contextA);
+      expect(openedA.status).toBe(303);
+      const locationA = openedA.headers.get("location") ?? "";
+      expect(locationA).toBe(`http://${host}/practice`);
+      expect(locationA).not.toContain("code=");
+      contextA.cookie = openedA.cookies.get("glossy_session")?.value;
+      expect(contextA.cookie).toBeTruthy();
+      const learnerA = findLearnerBySessionToken(contextA.cookie ?? "");
+      expect(learnerA?.quotaProfile).toBe("local");
+      // Repeating the same link never signs in again.
+      expect((await redeem(codeA, contextA)).status).toBe(403);
+
+      // A second clean context needs its own fresh code and its own cookie;
+      // it lands on the same local learner without any provider key.
+      const contextB: { cookie?: string } = {};
+      const codeB = await mint();
+      expect(codeB).not.toBe(codeA);
+      const openedB = await redeem(codeB, contextB);
+      expect(openedB.status).toBe(303);
+      expect(openedB.headers.get("location") ?? "").not.toContain("code=");
+      contextB.cookie = openedB.cookies.get("glossy_session")?.value;
+      expect(contextB.cookie).toBeTruthy();
+      expect(contextB.cookie).not.toBe(contextA.cookie);
+      expect(findLearnerBySessionToken(contextB.cookie ?? "")?.id).toBe(learnerA?.id);
+
+      // An expired fresh link is refused in the clean context too.
+      const codeC = await mint();
+      const { hashToken } = await import("@/server/auth/tokens");
+      getDb().prepare("UPDATE settings SET value = ? WHERE key = ?").run(
+        JSON.stringify({ to: "/practice", expiresAt: new Date(Date.now() - 1000).toISOString() }),
+        `embedded_browser_handoff:${hashToken(codeC)}`,
+      );
+      expect((await redeem(codeC, contextB)).status).toBe(403);
+      expect(getDb().prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE 'embedded_browser_handoff:%'").get()).toEqual({ n: 0 });
+    });
+  });
+
   it("keeps the embedded local-session endpoint closed outside embedded mode", async () => {
     const origin = "http://127.0.0.1:4377";
     const host = "127.0.0.1:4377";

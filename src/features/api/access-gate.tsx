@@ -34,15 +34,12 @@ export function LocalDesktopPanel() {
       <div>
         <h1 className="text-xl font-semibold">Open this page from the Gloss app</h1>
         <p className="mt-2 text-sm leading-relaxed text-ink-muted">
-          This browser has not signed in to your local Gloss workspace yet. That is normal for a new
-          browser or profile — the address and port are not a fault.
+          In the Gloss app, go to General → Practice and choose “Open Practice in Chrome” or
+          “Copy sign-in link”, then paste the link in this browser. It works once and expires
+          soon. No provider key is needed here.
         </p>
         <p className="mt-2 text-sm leading-relaxed text-ink-muted">
-          In the Gloss app, open Practice (or My words) from General settings or the menu-bar tray.
-          Gloss opens your default browser with a one-time sign-in link for this browser. Each browser
-          signs in separately; to sign in another browser, make that browser the default (or use its
-          Open link) and choose Open Practice again. Your provider keys stay in the Gloss app — you
-          do not need to enter a key here.
+          <a className="underline" href="gloss://settings/general">Open Gloss</a>
         </p>
       </div>
     </section>

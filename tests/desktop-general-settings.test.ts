@@ -87,6 +87,26 @@ describe("Check as I type versus macOS consent", () => {
     expect(readFileSync("desktop/src-tauri/src/tray.rs", "utf8")).toContain('PRACTICE_PATH: &str = "/practice"');
     expect(readFileSync("desktop/src-tauri/src/lib.rs", "utf8")).toContain("commands::open_practice,");
   });
+  it("offers Chrome by bundle and a copied fresh link beside Open Practice, with errors shown", () => {
+    const windows = readFileSync("desktop/src-tauri/src/windows.rs", "utf8");
+    expect(windows).toContain('CHROME_BUNDLE_ID: &str = "com.google.Chrome"');
+    // Chrome is addressed by bundle ID through NSWorkspace, not the open command's -a flag
+    // (the opener plugin's `with` shells out to the open command with -a <program>).
+    expect(windows).toContain("URLForApplicationWithBundleIdentifier(&bundle_id)");
+    expect(windows).toContain("openURLs_withApplicationAtURL_configuration_completionHandler");
+    expect(windows).not.toContain("open_url(url, Some(CHROME_BUNDLE_ID))");
+    expect(windows).toContain('settings_page_from_url("gloss://settings/general"), Some("general")');
+    expect(windows).toContain("create_browser_handoff(&server, &secret, path)");
+    expect(windows).toContain("clipboard.write_text(&url, false)");
+    expect(windows).not.toContain("open_url(url, None::<&str>)\n    }\n    let url = format!");
+    const settings = readFileSync("desktop/src/settings.ts", "utf8");
+    expect(settings).toContain('"open_practice_in_chrome"');
+    expect(settings).toContain('"copy_practice_signin_link"');
+    expect(settings).toContain("practiceStatus.textContent = errorMessage(failure)");
+    const html = readFileSync("desktop/settings.html", "utf8");
+    expect(html).toContain('id="open-practice-chrome"');
+    expect(html).toContain('id="copy-signin-link"');
+  });
   it("shows the Settings failure where the button is", () => {
     const html = readFileSync("desktop/settings.html", "utf8");
     expect(html).toContain('id="accessibility-error"');
@@ -197,7 +217,7 @@ describe("General copy limits", () => {
     expect(labels.length).toBeGreaterThan(0);
     for (const label of labels) {
       // The Advanced editor entry is the one named route out of Settings.
-      if (label.trim() === "Open the gloss editor") continue;
+      if (label.trim() === "Open the gloss editor" || label.trim() === "Open Practice in Chrome") continue;
       expect(words(label)).toBeLessThanOrEqual(3);
     }
   });

@@ -865,6 +865,16 @@ pub fn open_practice(app: AppHandle) {
 }
 
 #[tauri::command]
+pub async fn open_practice_in_chrome(app: AppHandle) -> CommandResult<()> {
+    crate::windows::open_practice_in_chrome(&app).await
+}
+
+#[tauri::command]
+pub async fn copy_practice_signin_link(app: AppHandle) -> CommandResult<()> {
+    crate::windows::copy_practice_signin_link(&app).await
+}
+
+#[tauri::command]
 pub fn panel_state(state: State<'_, AppState>) -> PanelView {
     check::view(&state)
 }
