@@ -234,6 +234,9 @@ export const MeResponse = z.object({
   // False when the kill switch is off, the hosted budget is spent or its
   // fast-tier key is unavailable. Local checking keeps working either way.
   aiEnabled: z.boolean(),
+  // True only for the embedded local (Mac app) engine: provider keys are owned
+  // by the app and synced to the server, so the browser must never ask for one.
+  localDesktop: z.boolean().optional(),
   quotas: z.record(QuotaKind, QuotaState),
   // AI checking quota for connection-status UIs; always mirrors the detect quota.
   checkQuota: QuotaState.optional(),

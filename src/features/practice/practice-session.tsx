@@ -149,7 +149,21 @@ function PracticeForLearner({ expressionId }: { expressionId: string }) {
   if (stage.name === "error") {
     const { failure, kind } = stage;
     const setupMessage = modelSetupErrorMessage(failure.code);
-    if (setupMessage) return <LoadError title={setupMessage}>{null}</LoadError>;
+    if (setupMessage) {
+      return (
+        <LoadError
+          title={setupMessage}
+          action={(
+            <span className="flex flex-wrap items-center justify-center gap-2">
+              <button type="button" className={buttonClasses("primary")} onClick={() => loadTask(kind)}>Try again</button>
+              <Link href="/settings" className={buttonClasses("secondary")}>Open Settings</Link>
+            </span>
+          )}
+        >
+          The provider setup is incomplete, so this task could not be prepared. Your answer was not counted and your saved words are intact. Fix the provider or model in Settings — in the local Gloss app that is Mac → Providers — then try again.
+        </LoadError>
+      );
+    }
     if (isQuota(failure)) {
       return (
         <LoadError

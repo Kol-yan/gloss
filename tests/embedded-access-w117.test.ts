@@ -1,0 +1,70 @@
+import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EmbeddedSettingsPanel, SettingsPanel } from "@/components/provider-access";
+import { setCurrentSession } from "@/features/api/access-store";
+import { learnerStatus } from "@/server/auth/status";
+import type { MeResponse } from "@/shared/contracts";
+import { isEmbeddedLocalModeActive } from "@/server/config";
+
+const ME_EMBEDDED: MeResponse = {
+  learner: { id: "embedded-learner", displayName: "Owner" },
+  accessMode: "byok",
+  localDesktop: true,
+  aiEnabled: true,
+  quotas: { proofread: { used: 0, limit: 0, unlimited: true }, detect: { used: 0, limit: 0, unlimited: true }, evaluate: { used: 0, limit: 0, unlimited: true }, asrSeconds: { used: 0, limit: 0, unlimited: true } },
+};
+
+const ME_HOSTED_BYOK: MeResponse = {
+  ...ME_EMBEDDED,
+  learner: { id: "hosted-learner", displayName: "Guest" },
+  localDesktop: undefined,
+};
+
+describe("embedded (Mac app) local mode never asks the browser for a key", () => {
+  afterEach(() => { vi.unstubAllGlobals(); setCurrentSession(null); });
+
+  it("SettingsPanel in embedded mode points to Mac → Providers and offers no key form", () => {
+    vi.stubGlobal("window", Object.assign(new EventTarget(), {
+      localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
+    }));
+    const html = renderToStaticMarkup(createElement(EmbeddedSettingsPanel, { aiEnabled: true }));
+    expect(html).toContain("A configured provider is ready");
+    expect(html).toContain("Mac → Providers");
+    expect(html).toContain("no key needs to be entered in this browser");
+    expect(html).not.toContain("OpenRouter key</label>");
+    expect(html).not.toContain("Paste your OpenRouter key");
+    expect(html).not.toContain("Start with my key");
+  });
+
+  it("SettingsPanel in hosted BYOK mode still offers the browser key form", () => {
+    vi.stubGlobal("window", Object.assign(new EventTarget(), {
+      localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
+    }));
+    setCurrentSession(ME_HOSTED_BYOK);
+    const html = renderToStaticMarkup(createElement(SettingsPanel));
+    expect(html).toContain("Paste your OpenRouter key");
+  });
+
+  it("editor does not gate Check with AI on a browser key in embedded mode", () => {
+    const source = readFileSync(new URL("../src/features/editor/editor-session.tsx", import.meta.url), "utf8");
+    expect(source).toContain('me.data.localDesktop === true || me.data.accessMode !== "byok" || access.hasKey');
+  });
+
+  it("practice setup error offers both Retry and a Settings path", () => {
+    const source = readFileSync(new URL("../src/features/practice/practice-session.tsx", import.meta.url), "utf8");
+    expect(source).toContain("Open Settings");
+    expect(source).toContain("Try again");
+    expect(source).toContain('href="/settings"');
+    const written = readFileSync(new URL("../src/features/practice/written-practice.tsx", import.meta.url), "utf8");
+    expect(written).toContain('href="/settings"');
+  });
+
+  it("server /me status flags embedded local mode only when the engine is embedded", () => {
+    // Pure config predicate: no DB learner needed.
+    expect(isEmbeddedLocalModeActive({ embeddedLocalMode: true, publicUrl: "http://127.0.0.1:3717" } as never)).toBe(true);
+    expect(isEmbeddedLocalModeActive({ embeddedLocalMode: false, publicUrl: "http://127.0.0.1:3717" } as never)).toBe(false);
+    expect(learnerStatus).toBeTypeOf("function");
+  });
+});

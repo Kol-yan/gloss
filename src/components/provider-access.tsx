@@ -67,9 +67,34 @@ export function ProviderKeyForm({ onReady, compact = false }: { onReady?: () => 
   );
 }
 
+export function EmbeddedSettingsPanel({ aiEnabled }: { aiEnabled: boolean }) {
+  return (
+    <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">
+      <div>
+        <p className="eyebrow">Settings</p>
+        <h1 id="settings-title" className="mt-1 text-2xl font-semibold tracking-tight">Cloud access</h1>
+      </div>
+      <p className="text-sm leading-relaxed text-ink-muted">
+        Provider keys are managed in the Gloss app: open <strong>Mac → Providers</strong> there to
+        add a key or choose a model. Gloss syncs them to this local workspace automatically —
+        no key needs to be entered in this browser.
+      </p>
+      <p className="text-sm text-ink-muted">
+        {aiEnabled
+          ? "A configured provider is ready. Practice, My words and Check with AI use it now."
+          : "No usable provider is synced yet. Add one in the Gloss app (Mac → Providers), then retry here — your words and local checking keep working meanwhile."}
+      </p>
+      <Button variant="secondary" size="sm" onClick={() => window.location.reload()}>Retry</Button>
+    </section>
+  );
+}
+
 export function SettingsPanel() {
   const access = useAccess();
   const byok = access.session?.accessMode === "byok";
+  // Embedded local (Mac app) mode: keys live in the app, synced to the local
+  // engine. This browser panel must never offer to enter an OpenRouter key.
+  if (access.session?.localDesktop) return <EmbeddedSettingsPanel aiEnabled={access.session.aiEnabled} />;
 
   return (
     <section aria-labelledby="settings-title" className="mx-auto flex w-full max-w-xl flex-col gap-4 rounded-card border border-line bg-card p-5 shadow-card sm:p-7">

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { FeedbackPanel } from "./feedback-panel";
@@ -68,7 +69,9 @@ export function WrittenPractice({ task, submit, onContinue, initial }: WrittenPr
       <PracticeShell
         rail={
           <>
-            {unavailable && retry ? (
+            {unavailable && !retry ? (
+              <Link href="/settings" className="text-sm font-semibold underline underline-offset-2">Open Settings</Link>
+            ) : unavailable && retry ? (
               <Button variant="quiet" onClick={() => onContinue(null)} disabled={rechecking}>
                 Continue
               </Button>
