@@ -760,14 +760,25 @@ describe("practice session API", () => {
     ));
     expect(answer.answer.correct).toBe(expectedCorrect);
     if (!expectedCorrect) expect(answer.answer.feedback).toContain("doesn't fit this task");
+    if (expectedCorrect && submitted !== "adpat") {
+      // Correct typed fallback without server/AI feedback: a neutral,
+      // substantive line that does not repeat the learner's answer (shown
+      // once as "Your answer") and contains no invented praise.
+      expect(answer.answer.feedback).toBeTruthy();
+      expect(answer.answer.feedback).not.toContain(submitted);
+      expect(answer.answer.feedback).toContain("change to fit a new situation");
+      expect(answer.answer.feedbackLines ?? []).toEqual([]);
+    }
     if (submitted === "adpat") {
       // One clear slip: Almost (not Correct), the right form in Spelling, and
       // the attempt is still recorded so the word comes back on schedule.
       expect(answer.answer).toMatchObject({ aiVerdict: "almost", spellingCorrection: "adapt", yourAnswer: "adpat" });
+      // No invented Got-it praise and no second quoting of the learner's
+      // answer (it is already shown once as Your answer).
       expect(answer.answer.feedbackLines).toEqual([
-        { label: "Got it", text: expect.stringContaining('"adpat"') },
         { label: "Fix", text: "Spelling: adapt" },
       ]);
+      expect(JSON.stringify(answer.answer.feedbackLines)).not.toContain("adpat");
       expect(answer.answer.comesBackText).not.toBe("No schedule change");
       const replay = await responseJson<{ answer: { aiVerdict: string | null; spellingCorrection?: string } }>(await answerRoute(
         post({ exerciseId: exercise?.exerciseId, answer: "adpat", usedHint: true }), params(session.sessionId),

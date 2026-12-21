@@ -910,7 +910,7 @@ export function PracticeAnswerPronunciation({ word, ipa }: { word: string; ipa: 
   if (!hasText(word)) return null;
   return (
     <span className={styles.pronunciationInline}>
-      <VocabularyPronunciation text={word} ipa={ipa} allowPhrase />
+      <VocabularyPronunciation text={word} ipa={ipa} allowPhrase iconOnly />
     </span>
   );
 }
@@ -1609,6 +1609,10 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         || element instanceof HTMLTextAreaElement;
       const onButton = Boolean(element?.closest("button") || element?.closest("a"));
 
+      // The review menu handles its own Escape (close + refocus its trigger);
+      // this document handler must not then move focus to Exit practice.
+      // Checked via the DOM because this listener's closure can be stale.
+      if (event.key === "Escape" && (element?.closest('[role="menu"][aria-label="More actions"]') || element?.closest('button[aria-haspopup="menu"][aria-expanded="true"]'))) return;
       if (event.key === "Escape" && (screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity")) {
         event.preventDefault();
         document.querySelector<HTMLAnchorElement>(".practice-session-exit-link")?.focus();
@@ -1903,12 +1907,22 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                       disabled={busy || sessionLost || Boolean(answer.reaction)}
                       onClick={() => void saveReaction("already_know")}
                     >
-                      {answer.reaction === "already_know" ? "Undo" : "I already knew it"}
+                      {answer.reaction === "already_know" ? "Marked as known" : "I already knew it"}
                     </button>
                   ) : null}
-                  <div className={styles.reviewMenuWrap}>
+                  <div className={styles.reviewMenuWrap} onKeyDownCapture={(event) => {
+                    // Escape while the menu is open (focus may still be on the
+                    // trigger right after opening): close here and stop the
+                    // event before the document handler moves focus to Exit.
+                    if (event.key === "Escape" && reviewMenuOpen) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setReviewMenuOpen(false);
+                      reviewMenuButtonRef.current?.focus();
+                    }
+                  }}>
                     <button ref={reviewMenuButtonRef} className={styles.quietButton} type="button" aria-haspopup="menu" aria-expanded={reviewMenuOpen} aria-label="More actions" onClick={() => setReviewMenuOpen((open) => !open)} onKeyDown={(event) => {
-                      if (event.key === "Escape") { setReviewMenuOpen(false); }
+                      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setReviewMenuOpen(false); reviewMenuButtonRef.current?.focus(); }
                       if (event.key === "ArrowDown" && reviewMenuRef.current) { event.preventDefault(); reviewMenuRef.current.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")[0]?.focus(); }
                     }}>•••</button>
                     {reviewMenuOpen ? (

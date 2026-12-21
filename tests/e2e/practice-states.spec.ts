@@ -134,7 +134,8 @@ test.describe("practice screen states", () => {
 
         await expect(session).toBeVisible();
         await waitForSettled(page);
-        await expect(session.getByText(STATE_TEXT[name], { exact: name !== "model-feedback" })).toBeVisible();
+        const stateText = session.getByText(STATE_TEXT[name], { exact: name !== "model-feedback" });
+        await expect(name === "quota-answer" ? stateText.first() : stateText).toBeVisible();
         if (name !== "loading" && name !== "end" && name !== "waiting" && name !== "round-wait") {
           await expect(page.getByRole("link", { name: "Exit practice" })).toHaveAttribute("href", "/");
         }
@@ -305,6 +306,30 @@ test("practice keyboard shortcuts select, check, continue, hint and submit free 
   await waitForSettled(page);
   await page.keyboard.press("2");
   await expect(session.getByText("Complete the phrase", { exact: true })).toBeVisible();
+});
+
+test("Escape in the review menu returns focus to the menu button, not Exit practice", async ({ practicePage: page }) => {
+  const session = page.getByRole("region", { name: "Practice session" });
+  await page.goto(appUrl("/practice?fixture=correct"));
+  await waitForSettled(page);
+  const menuButton = session.getByRole("button", { name: "More actions" });
+  await menuButton.click();
+  await expect(session.getByRole("menu", { name: "More actions" })).toBeVisible();
+  // Immediately after opening, focus is still on the trigger (no ArrowDown yet):
+  // Escape must close + keep focus there, not jump to Exit practice.
+  await expect(menuButton).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(session.getByRole("menu", { name: "More actions" })).toBeHidden();
+  await expect(menuButton).toBeFocused();
+  await expect(page.getByRole("link", { name: "Exit practice" })).not.toBeFocused();
+  // Reopen and Escape from inside the menu items as well.
+  await menuButton.click();
+  await expect(session.getByRole("menu", { name: "More actions" })).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await expect(session.getByRole("menu", { name: "More actions" })).toBeHidden();
+  await expect(menuButton).toBeFocused();
+  await expect(page.getByRole("link", { name: "Exit practice" })).not.toBeFocused();
 });
 
 test("highlighted expressions stay readable in light and dark themes", async ({ practicePage: page }) => {

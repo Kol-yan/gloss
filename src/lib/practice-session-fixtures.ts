@@ -449,7 +449,14 @@ export function createFixturePracticeClient(name: PracticeFixtureName): Practice
         return ok(lastAnswer);
       }
       const correct = !input.dontKnow && input.answer.trim().toLocaleLowerCase() === lastExercise.answer.toLocaleLowerCase();
-      lastAnswer = answerView(lastExercise, correct, null, false, input.dontKnow ? { dontKnow: true } : {});
+      lastAnswer = answerView(lastExercise, correct, null, false, input.dontKnow
+        ? { dontKnow: true }
+        : {
+            yourAnswer: input.answer.trim().slice(0, 500),
+            feedbackLines: correct
+              ? [{ label: "Got it" as const, text: "That matches the expected answer." }]
+              : [{ label: "Fix" as const, text: `Not quite. The answer we accept is: "${lastExercise.answer}".` }],
+          });
       answered += 1;
       if (correct) correctCount += 1;
       return ok(lastAnswer);

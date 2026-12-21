@@ -11,21 +11,23 @@ import {
   subscribePronunciation,
 } from "@/features/speech/pronunciation";
 import { Button } from "./ui/button";
+import { SpeakerIcon } from "./ui/icons";
 
-export function VocabularyPronunciation({ text, ipa, allowPhrase = false }: {
+export function VocabularyPronunciation({ text, ipa, allowPhrase = false, iconOnly = false }: {
   text: string | null | undefined;
   ipa?: string | null;
   allowPhrase?: boolean;
+  iconOnly?: boolean;
 }) {
   if (!text || (!isSingleLexicalWord(text) && (!allowPhrase || !/^[\p{L}\p{M}\p{N}'’ -]{1,120}$/u.test(text.trim())))) return null;
   const word = text.trim();
   // A phrase shows its audio even without a stored transcription: the local
   // voice reads it, and the IPA line appears when one is known.
   const pronunciation = sanitizeIpa(ipa, word);
-  return <WordPronunciation key={word} word={word} ipa={pronunciation} allowPhrase={allowPhrase} />;
+  return <WordPronunciation key={word} word={word} ipa={pronunciation} allowPhrase={allowPhrase} iconOnly={iconOnly} />;
 }
 
-function WordPronunciation({ word, ipa, allowPhrase }: { word: string; ipa: string | null; allowPhrase: boolean }) {
+function WordPronunciation({ word, ipa, allowPhrase, iconOnly = false }: { word: string; ipa: string | null; allowPhrase: boolean; iconOnly?: boolean }) {
   const [owner] = useState(() => Symbol("pronunciation"));
   const statusId = useId();
   const state = useSyncExternalStore(subscribePronunciation, getPronunciationState, getServerPronunciationState);
@@ -51,14 +53,14 @@ function WordPronunciation({ word, ipa, allowPhrase }: { word: string; ipa: stri
       <Button
         variant="quiet"
         size="sm"
-        className="h-8 px-1 text-xs"
+        className={iconOnly ? "practice-pronunciation-listen" : "h-8 px-1 text-xs"}
         disabled={blocked && !playing}
         aria-label={playing ? `Stop pronunciation of ${word}` : `Pronounce ${word}`}
         aria-describedby={statusId}
         aria-pressed={playing}
         onClick={() => playing ? stopOwnedPronunciation(owner) : (isSingleLexicalWord(word) ? pronounceWord(word, owner) : allowPhrase && pronouncePhrase(word, owner))}
       >
-        {label}
+        {iconOnly ? (<><SpeakerIcon size={20} /><span className="sr-only">{label}</span></>) : label}
       </Button>
       {state.availability === "ready" && state.voiceLanguage && !/^en-US(?:-|$)/i.test(state.voiceLanguage) ? (
         <span className="text-xs leading-snug text-ink-muted">Device voice: {state.voiceLanguage}</span>

@@ -902,14 +902,15 @@ export function buildPracticeFeedbackLines(input: {
   const answer = input.yourAnswer?.trim();
   const passed = input.checklist.filter((i) => i.passed).map((i) => i.check);
   const failed = input.checklist.filter((i) => !i.passed).map((i) => i.check);
-  const quoted = answer ? ` in "${answer.slice(0, 120)}"` : "";
+  // Never quote the learner's answer here: the UI already shows it once as
+  // "Your answer". A Got it line needs real checklist evidence — correctness
+  // alone must not invent praise in the fallback path.
+  void answer;
   if (input.spellingCorrection) {
-    lines.push({ label: "Got it", text: `You have the right word${quoted} — the meaning is there.` });
     lines.push({ label: "Fix", text: `Spelling: ${input.spellingCorrection}` });
     return lines;
   }
-  if (passed.length) lines.push({ label: "Got it", text: `You got this right${quoted}: ${passed.join("; ")}.` });
-  else if (input.correct && answer) lines.push({ label: "Got it", text: `You got this right in "${answer.slice(0, 120)}".` });
+  if (passed.length) lines.push({ label: "Got it", text: `Correct on: ${passed.join("; ")}.` });
   if (failed.length) lines.push({ label: "Fix", text: `${input.feedback ?? "Try this part again:"} (${failed.join("; ")})`.slice(0, 500) });
   else if ((!input.correct || input.verdict === "almost") && input.feedback) lines.push({ label: "Fix", text: input.feedback });
   const rewrite = input.suggestedRewrite?.trim();
@@ -1002,11 +1003,17 @@ export function submitPracticeAnswer(
     const answerExample = safePracticeExample(exercise.example, exercise.sentence, String(item.word_text));
     const feedback = aiEvaluation?.feedback ?? (spellingSlip
         ? "You have the right word — just check the spelling."
-        : exercise.answerMode === "typed" && !correct && !dontKnow
-          ? result.match === "empty"
-            ? "You left this one blank. Look at the meaning and try the word, or use a hint next time."
-            : "That doesn't fit this task. Here it means the word connected with this situation — try a hint next time if you need one."
-          : null);
+          : exercise.answerMode === "typed" && !correct && !dontKnow
+            ? result.match === "empty"
+              ? "You left this one blank. Look at the meaning and try the word, or use a hint next time."
+              : "That doesn't fit this task. Here it means the word connected with this situation — try a hint next time if you need one."
+            : correct && !dontKnow && (exercise.answerMode === "choice" || exercise.answerMode === "typed")
+              // Combat fallback when no server/AI feedback came back: one
+              // neutral, substantive line grounded in the word's meaning.
+              // No invented praise, and the learner's answer is never quoted
+              // here — the UI already shows it once as "Your answer".
+              ? `This matches the meaning in the task: ${String(item.meaning).trim()}`.slice(0, 300)
+              : null);
     const answerView = PracticeSessionAnswerView.parse({
       exerciseId: input.exerciseId,
       reason: String(item.why),
