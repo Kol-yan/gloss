@@ -112,7 +112,11 @@ function cacheKey(learnerId: string, provider: string, key: string, address = ""
 function prettyName(id: string): string {
   const clean = id.replace(/^models\//, "");
   const last = clean.split("/").pop() ?? clean;
-  return last.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_NAME_CHARS) || id;
+  const spaced = last.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+  const titled = spaced.split(" ").map((word) =>
+    /[a-z]/.test(word) && word === word.toLowerCase() && !/^\d/.test(word)
+      ? word[0].toUpperCase() + word.slice(1) : word).join(" ");
+  return titled.slice(0, MAX_NAME_CHARS) || id;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

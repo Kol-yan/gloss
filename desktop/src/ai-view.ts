@@ -6,7 +6,7 @@ import type {
 } from "../../src/shared/ai-settings";
 import { providerIcon } from "./ai-icons";
 import {
-  groupHead, groupModels, modelTags, modelText, modelTitle, pickerKey, renderModelPicker,
+  groupHead, groupModels, humanModelName, modelTags, modelText, modelTitle, pickerKey, renderModelPicker,
   type PickerModel, type PickerProviderState, type PresetField,
 } from "./model-picker";
 
@@ -115,7 +115,7 @@ function selectedBeyondList(data: AiTaskViewOf, providerName: (id: string) => st
   if (known) return known;
   return {
     provider: selected.provider, providerName: providerName(selected.provider), model: selected.model,
-    name: selected.model, recommended: false, phrase: "", tooltip: "", preview: false,
+    name: humanModelName(selected.model), recommended: false, phrase: "", tooltip: "", preview: false,
     mode: null, checked: false,
   };
 }
@@ -181,6 +181,9 @@ export function renderModels(
       presetField, providerStates, dictation)}</div>`
     : "";
   // The fallback may be any model except the main one itself.
+  // The server's compatible list wins while it has entries. An empty list
+  // usually means discovery has not loaded yet, so the task-filtered full
+  // list (minus the main model) stands in until it arrives.
   const fallbackBase = data.fallbackModels && data.fallbackModels.length
     ? (data.fallbackModels as PickerModel[])
     : fullList(data).filter((model) => pickerKey(model) !== selectedKey);
@@ -188,9 +191,14 @@ export function renderModels(
   const selectedFallback: PickerModel | undefined = fallbackBase.find((model) => pickerKey(model) === backupKey) ??
     (data.backup ? {
       provider: data.backup.provider, providerName: providerName(data.backup.provider), model: data.backup.model,
-      name: data.backup.model, recommended: false, phrase: "", tooltip: "", preview: false, mode: null, checked: false,
+      name: humanModelName(data.backup.model), recommended: false, phrase: "", tooltip: "", preview: false, mode: null, checked: false,
     } : undefined);
-  const fallbackReady = Boolean(data.backup) || (Boolean(data.selected) && fullList(data).length > 1);
+  const fallbackReady = Boolean(data.backup) || fallbackBase.length > 0;
+  const fallbackEmptyNote = data.selected && !data.backup && fallbackBase.length === 0
+    ? `<p class="fallback-empty">No other model with your connected providers can do “${esc(current.label)}” yet. ` +
+      `A fallback must serve the same task and be a different model — add a provider, or choose a different main model.</p>` +
+      `<p class="fallback-empty"><button type="button" class="link" data-action="go" data-page="providers">Add provider</button></p>`
+    : "";
   const title = `<h3 class="fallback-title" id="ai-fallback-title">Fallback${tip(FALLBACK_ABOUT)}</h3>`;
   const triggerBody = selectedFallback
     ? `${logo(selectedFallback.provider)}${modelText(selectedFallback)}`
@@ -200,6 +208,7 @@ export function renderModels(
       `<button type="button" class="fallback-trigger" disabled>${triggerBody}<span class="chev" aria-hidden="true">⌄</span></button></section>`
     : !fallbackReady
     ? `<section class="fallback-section is-disabled" id="ai-fallback-field" tabindex="-1" aria-labelledby="ai-fallback-title">${title}` +
+      fallbackEmptyNote +
       `<p class="fallback-empty">Needs a second model. <button type="button" class="link" data-action="go" data-page="providers">Add provider</button></p></section>`
     : `<section class="fallback-section" id="ai-fallback-field" tabindex="-1" aria-labelledby="ai-fallback-title">${title}` +
       `<div class="fallback-picker">` +
@@ -409,10 +418,10 @@ export function renderUsage(view: AiUsageView): string {
       <span class="amount">${esc(cost.text)}${cost.why ? tip(cost.why) : ""}</span>
       <span class="amount">${row.requests.toLocaleString("en-US")}</span></div>`;
   }).join("");
-  const operations = view.operations && view.operations.length > 0 ? renderOperations(view.operations) : "";
+  const operations = view.operations && view.operations.length > 0 ? renderOperations(view.operations, view.month) : "";
   return `<h2 class="title">Usage</h2>
     <div class="card usage-card"><div class="thead urow"><span>${esc(usageMonth(view.month))}</span>` +
-    `<span class="amount">Estimated cost${tip(ESTIMATE_ABOUT, true)}</span><span class="amount">Requests</span></div>${rows}${memory}${operations}</div>`;
+    `<span class="amount">Estimated cost${tip(ESTIMATE_ABOUT, true)}</span><span class="amount">Requests${tip(`Provider calls in ${usageMonth(view.month)}, including attempts that failed or switched to the fallback. Memory answers below are not requests.`, true)}</span></div>${rows}${memory}${operations}</div>`;
 }
 
 // ------------------------------------------------- Usage: operations block
@@ -445,7 +454,7 @@ function figure(label: string, value: string, note: string | null = null): strin
 // counts are open; the four token figures follow. Only the average's basis and
 // the reasoning share sit behind a "?". The provider name is cut with a title
 // so a long custom name cannot push the counts or figures out of the card.
-export function renderOperations(operations: AiUsageOperationRow[]): string {
+export function renderOperations(operations: AiUsageOperationRow[], month = ""): string {
   const items = operations.map((row) => {
     const average = operationAverage(row);
     const counts = [
@@ -465,5 +474,6 @@ export function renderOperations(operations: AiUsageOperationRow[]): string {
       figure("Average", average.text, average.why) +
       `</dl></div>`;
   }).join("");
-  return `<div class="thead"><span>Tokens</span></div>${items}`;
+  const period = month ? ` — ${esc(usageMonth(month))}` : "";
+  return `<div class="thead"><span>Tokens${period}${tip("Token sums for the same month as the provider costs above. Counts are attempts per operation: a call that switched to a fallback counts once for the main provider and once for the fallback provider, so operation requests can add up to more than the Requests column. Averages divide by answers that reported token counts.", true)}</span></div>${items}`;
 }

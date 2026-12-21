@@ -67,3 +67,11 @@ export function tipShift(box: { left: number; right: number; width: number }, wi
   if (box.right > windowWidth - margin) return Math.round(windowWidth - margin - box.right);
   return 0;
 }
+
+// The channel comes from the build's own version (CARGO_PKG_VERSION via the
+// overview): a prerelease suffix such as -alpha or -preview marks the build.
+// No suffix, no badge — nothing to edit by hand in a release manifest.
+export function buildChannelLabel(versionText: string): string {
+  const suffix = /-(alpha|preview|beta|rc)(?:\.|-|$)/i.exec(versionText.trim());
+  return suffix ? suffix[1].toUpperCase() : "";
+}

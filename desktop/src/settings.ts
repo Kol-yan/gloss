@@ -7,7 +7,7 @@ import {
   learningJournalImportFailureMessage,
   learningJournalImportMessage,
 } from "./learning-journal";
-import { checkAsYouTypeNote, generalStatus, permissionView, tipShift } from "./general-view";
+import { buildChannelLabel, checkAsYouTypeNote, generalStatus, permissionView, tipShift } from "./general-view";
 import type { Overview } from "./types";
 import type { ForgetTextsResponse } from "../../src/shared/contracts";
 
@@ -45,6 +45,10 @@ const status = byId<HTMLParagraphElement>("status");
 const server = byId<HTMLInputElement>("server");
 const copyServer = byId<HTMLButtonElement>("copy-server");
 const version = byId<HTMLSpanElement>("version");
+const buildChannel = byId<HTMLSpanElement>("build-channel");
+const dictationUnavailableNote = byId<HTMLParagraphElement>("dictation-unavailable-note");
+const checkUnavailableNote = byId<HTMLParagraphElement>("check-unavailable-note");
+
 const learningJournal = byId<HTMLElement>("learning-journal");
 const exportLearningJournal = byId<HTMLButtonElement>("export-learning-journal");
 const importLearningJournal = byId<HTMLButtonElement>("import-learning-journal");
@@ -208,6 +212,11 @@ function render(overview: Overview) {
   });
   checkAsYouType.closest(".setting-row")?.toggleAttribute("hidden", !mac);
   version.textContent = `Version ${overview.version}`;
+  const channel = buildChannelLabel(overview.version);
+  buildChannel.hidden = channel === "";
+  buildChannel.textContent = channel;
+  dictationUnavailableNote.hidden = mac;
+  checkUnavailableNote.hidden = !mac || permission.accessibility === "allowed";
 }
 
 // The Mac checks: Harper runs in a worker of this webview, the shared check

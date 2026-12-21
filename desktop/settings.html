@@ -20,7 +20,7 @@
           <img class="brand-tile" src="/brand/logo.svg" alt="" width="20" height="20" />
           <div>
             <strong>gloss</strong>
-            <span id="version"></span>
+            <span id="version"></span> <span id="build-channel" class="build-channel" hidden></span>
           </div>
         </div>
       </nav>
@@ -200,6 +200,7 @@
         </div>
         <button id="dictation-key" class="keys-button" type="button" aria-label="Record a custom dictation shortcut" hidden>Record a combination</button>
         <p id="dictation-key-hint" class="hint">Custom shortcuts use a modifier and another key.</p>
+        <p id="dictation-unavailable-note" class="hint" hidden>Right Command, Right Option and Right Control work only in the Mac app. Here, dictation needs a custom combination.</p>
         <div class="dictation-setting">
           <label for="dictation-max-duration">Maximum per recording</label>
           <select id="dictation-max-duration" aria-describedby="dictation-limit">
@@ -217,6 +218,7 @@
       <section class="tile" aria-labelledby="check-heading">
         <h2 id="check-heading">Check: select text in any app and press <button id="check-key" class="keys keys-button" type="button" aria-label="Change the check shortcut">Control+Option+G</button></h2>
         <p class="hint">gloss shows fixes in a small window, then puts the corrected text back in place. Click the shortcut to change it.</p>
+        <p id="check-unavailable-note" class="hint" hidden>Check in other apps is unavailable until Accessibility is allowed on this Mac — the shortcut cannot read or replace text in other apps.</p>
       </section>
 
       <button id="reset-shortcuts" type="button" class="link-button">Reset to defaults</button>
