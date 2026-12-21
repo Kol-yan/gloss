@@ -5,7 +5,6 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type React
 import { BrandName } from "@/components/brand";
 import { DemoSpentNotice, GuestSessionRecovery } from "@/components/invite-required";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
-import { WordReason } from "@/components/word-reason";
 import { PracticeSummary } from "@/components/practice-summary";
 import { StatusLine } from "@/components/status-line";
 import { Button } from "@/components/ui/button";
@@ -59,11 +58,7 @@ import "./practice-session.css";
 const styles = {
   accessScreen: "practice-session-access-screen",
   answerBody: "practice-session-answer-body",
-  answerCorrect: "practice-session-answer-correct",
   answerScreen: "practice-session-answer-screen",
-  answerAlmost: "practice-session-answer-almost",
-  answerWrong: "practice-session-answer-wrong",
-  band: "practice-session-band",
   endActions: "practice-session-end-actions",
   endEyebrow: "practice-session-end-eyebrow",
   endLine: "practice-session-end-line",
@@ -77,9 +72,7 @@ const styles = {
   footerAnswer: "practice-session-footer-answer",
   fallbackNote: "practice-session-fallback-note",
   wordOfDay: "practice-session-word-of-day",
-  wordReason: "practice-session-word-reason",
   situation: "practice-session-situation",
-  wordStatus: "practice-session-word-status",
   hero: "practice-session-hero",
   hintText: "practice-session-hint-text",
   promptDisclosure: "practice-session-prompt-disclosure",
@@ -101,6 +94,7 @@ const styles = {
   pathBlock: "practice-session-path-block",
   pathDot: "practice-session-path-dot",
   progressHeader: "practice-session-progress-header",
+  topRow: "practice-session-top-row",
   promptText: "practice-session-prompt-text",
   primaryButton: "practice-session-primary-button",
   progressFill: "practice-session-progress-fill",
@@ -109,10 +103,7 @@ const styles = {
   pronunciation: "practice-session-pronunciation",
   quietButton: "practice-session-quiet-button",
   quietLink: "practice-session-quiet-link",
-  reaction: "practice-session-reaction",
   roundNote: "practice-session-round-note",
-  reactionSelected: "practice-session-reaction-selected",
-  reactions: "practice-session-reactions",
   recallField: "practice-session-recall-field",
   resultLabel: "practice-session-result-label",
   returns: "practice-session-returns",
@@ -125,13 +116,13 @@ const styles = {
   hintItem: "practice-session-hint-item",
   hintLabel: "practice-session-hint-label",
   keyboardHelp: "practice-session-keyboard-help",
-  feedback: "practice-session-feedback",
   feedbackSummary: "practice-session-feedback-summary",
   checklist: "practice-session-checklist",
   checklistItem: "practice-session-checklist-item",
   familiarityOptions: "practice-session-familiarity-options",
   familiarityScreen: "practice-session-familiarity-screen",
   familiarityTitle: "practice-session-familiarity-title",
+  familiarityWord: "practice-session-familiarity-word",
   familiarityOption: "practice-session-familiarity-option",
   familiarityText: "practice-session-familiarity-text",
   familiarityHint: "practice-session-familiarity-hint",
@@ -151,6 +142,24 @@ const styles = {
   window: "practice-session-window",
   word: "practice-session-word",
   wordRow: "practice-session-word-row",
+  exerciseWord: "practice-session-exercise-word",
+  fieldLabel: "practice-session-field-label",
+  verdictBand: "practice-session-verdict-band",
+  verdictCorrect: "practice-session-verdict-correct",
+  verdictAlmost: "practice-session-verdict-almost",
+  verdictWrong: "practice-session-verdict-wrong",
+  verdictUnknown: "practice-session-verdict-unknown",
+  verdictIcon: "practice-session-verdict-icon",
+  keyCap: "practice-session-key-cap",
+  tagGotIt: "practice-session-tag-got-it",
+  tagFix: "practice-session-tag-fix",
+  tagPolish: "practice-session-tag-polish",
+  pronunciationInline: "practice-session-pronunciation-inline",
+  alsoMeans: "practice-session-also-means",
+  wordRowActions: "practice-session-word-row-actions",
+  reviewMenuWrap: "practice-session-review-menu-wrap",
+  reviewMenu: "practice-session-review-menu",
+  savedLine: "practice-session-saved-line",
 } as const;
 
 type Screen =
@@ -212,10 +221,10 @@ const HINT_STEP_LABELS: ReadonlyArray<readonly [prefix: string, label: string]> 
 ];
 
 const FAMILIARITY_CHOICES: { rating: PracticeFamiliarityRating; label: string; hint: string }[] = [
-  { rating: "unknown", label: "New to me", hint: "I can’t recognize it well enough yet." },
-  { rating: "seen_in_context", label: "Seen it before", hint: "I can follow it when it appears, but it is still passive." },
-  { rating: "know_not_using", label: "I know it, but don’t use it", hint: "I understand it clearly, but it rarely comes out in my own speech." },
-  { rating: "actively_using", label: "I use it", hint: "It already feels available when I speak or write." },
+  { rating: "unknown", label: "New to me", hint: "I don’t recognize it yet." },
+  { rating: "seen_in_context", label: "Seen it before", hint: "I follow it, but I don’t use it." },
+  { rating: "know_not_using", label: "Know it, rarely use it", hint: "Clear to me, rare in my speech." },
+  { rating: "actively_using", label: "I use it", hint: "It comes out when I speak or write." },
 ];
 
 type PendingPracticeAnswer = {
@@ -335,7 +344,7 @@ function answerForFixture(correct: boolean, fixture: PracticeFixtureName): Pract
     meaning: item.meaning,
     translation: item.translation,
     example: item.example,
-    comesBackText: fixture === "quota-answer" ? "No schedule change" : correct ? "in 2 days" : "tomorrow",
+    comesBackText: fixture === "hidden-word" ? "hidden from practice" : fixture === "quota-answer" ? "No schedule change" : correct ? "in 2 days" : "tomorrow",
     allowedReactions: REACTIONS.map(({ key }) => key),
     reaction: null,
     availableFeedbackActions: fixture === "model-feedback" ? ["like_topic", "ai_verdict_disagreed"] : ["like_topic"],
@@ -755,13 +764,6 @@ export function noticeForAnswerFailure(failure: ApiFailure): string {
   return "Your answer is still here; try again in a moment.";
 }
 
-function wordStatusLabel(status: PracticeSessionAnswerView["wordStatus"]): string | null {
-  if (status === "learning") return "Still learning";
-  if (status === "ready") return "Ready to review";
-  if (status === "active") return "In use";
-  return "Hidden from practice";
-}
-
 function showWordOfDay(exercise: PracticeSessionExercise): boolean {
   return exercise.taskType === "use_in_sentence"
     && exercise.isWordOfDay === true
@@ -904,21 +906,29 @@ export function PracticeHintButton({
   );
 }
 
+export function PracticeAnswerPronunciation({ word, ipa }: { word: string; ipa: string | null }) {
+  if (!hasText(word)) return null;
+  return (
+    <span className={styles.pronunciationInline}>
+      <VocabularyPronunciation text={word} ipa={ipa} allowPhrase />
+    </span>
+  );
+}
+
 export function PracticeAnswerDetails({ answer }: { answer: PracticeSessionAnswerView }) {
   // Phrases get their audio too, with or without a stored transcription.
-  const showPronunciation = hasText(answer.word);
   const showTranslation = hasText(answer.translation) && !isDuplicateTranslation(answer.translation, answer.meaning);
   const showExample = isShowableExample(answer.example);
   return (
     <>
-      {showPronunciation ? (
-        <div className={styles.pronunciation}>
-          <VocabularyPronunciation text={answer.word} ipa={answer.ipa} allowPhrase />
-        </div>
-      ) : null}
       <p className={styles.sectionLabel}>Meaning</p>
       <p className={styles.meaning}>{answer.meaning}</p>
-      {answer.otherSenses?.length ? <p className={styles.meaning}>Also means: {answer.otherSenses.join("; ")}</p> : null}
+      {answer.otherSenses?.length ? (
+        <>
+          <p className={styles.sectionLabel}>Also means</p>
+          {answer.otherSenses.map((sense) => <p className={styles.alsoMeans} key={sense}>{sense}</p>)}
+        </>
+      ) : null}
       {showTranslation ? <p className={styles.translation}>Translation: {answer.translation}</p> : null}
       {showExample ? (
         <>
@@ -1017,6 +1027,9 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
   const [usedHint, setUsedHint] = useState((start.exercise?.hintLevel ?? 0) > 0);
   const [hintPending, setHintPending] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(start.reactionsOpen ?? false);
+  const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
+  const reviewMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const reviewMenuRef = useRef<HTMLDivElement>(null);
   const [savedFeedback, setSavedFeedback] = useState<PracticeFeedbackAction[]>([]);
   const [familiaritySaved, setFamiliaritySaved] = useState(false);
   const [notice, setNotice] = useState<ReactNode | null>(null);
@@ -1143,7 +1156,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         }
       }
       setReactionsOpen(false);
-      setSavedFeedback([]);
+      setSavedFeedback([]); setReviewMenuOpen(false); setReactionsOpen(false);
       setScreen({ name: "exercise" });
     } else if (result.data.status === "waiting") {
       setExercise(null);
@@ -1230,7 +1243,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
       setUsedHint(false);
       setHintPending(false);
       setReactionsOpen(false);
-      setSavedFeedback([]);
+      setSavedFeedback([]); setReviewMenuOpen(false); setReactionsOpen(false);
       const active = startAnotherRound
         ? null
         : await sessionClient.active({ signal: run.controller.signal });
@@ -1694,10 +1707,15 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
     <div className={styles.viewport}>
       <div className="practice-session-shell">
         {screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity" || screen.name === "grammar" ? (
-          <div className={`${styles.progressHeader} ${screen.name === "answer" && answer && !answerRevealed && answer.aiVerdict !== "unavailable" ? answer.aiVerdict === "pass" || (answer.aiVerdict === null && answer.correct) ? styles.answerCorrect : answer.aiVerdict === "almost" ? styles.answerAlmost : styles.answerWrong : ""}`} role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={total} aria-valuenow={shownProgress}>
-            {Array.from({ length: total }, (_, index) => (
-              <span key={index} className={index < shownProgress ? styles.segmentDone : index === activeIndex ? styles.segmentCurrent : styles.segment} />
-            ))}
+          <div className={styles.topRow}>
+            <div className={styles.progressHeader} role="progressbar" aria-label={progressLabel} aria-valuemin={0} aria-valuemax={total} aria-valuenow={shownProgress}>
+              {Array.from({ length: total }, (_, index) => (
+                <span key={index} className={index < shownProgress ? styles.segmentDone : index === activeIndex ? styles.segmentCurrent : styles.segment} />
+              ))}
+            </div>
+            <nav className={styles.sessionNavigation} aria-label="Practice session actions">
+              <Link className={styles.exitLink} href="/">Exit practice</Link>
+            </nav>
           </div>
         ) : null}
         {screen.name === "exercise" && completed === 0 && readiness.note ? (
@@ -1705,11 +1723,6 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         ) : null}
         <section className={styles.window} aria-label="Practice session">
         {sessionLost ? <GuestSessionRecovery /> : null}
-        {screen.name === "exercise" || screen.name === "answer" || screen.name === "familiarity" || screen.name === "grammar" ? (
-          <nav className={styles.sessionNavigation} aria-label="Practice session actions">
-            <Link className={styles.exitLink} href="/">Exit practice</Link>
-          </nav>
-        ) : null}
         {screen.name === "boot" || screen.name === "preparing" || screen.name === "loading-next" || screen.name === "waiting" ? (
           <div className={styles.loadingContent} role="status" aria-live="polite">
             <div
@@ -1740,7 +1753,14 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
             <div className={styles.sessionBody}>
               <p className={styles.eyebrow}>{TASK_CAPTIONS[exercise.taskType]}</p>
               {showWordOfDay(exercise) ? <p className={styles.wordOfDay}>Word of the day</p> : null}
-              <p className={styles.instruction}>{exercise.instruction}</p>
+              {exercise.answerMode === "output" ? (
+                <>
+                  <h1 className={styles.exerciseWord}>{exercise.instruction.match(/“([^”]+)”/)?.[1] ?? exercise.prompt}</h1>
+                  <label className={styles.fieldLabel} htmlFor={recallId}>{exercise.prompt}</label>
+                </>
+              ) : (
+                <p className={styles.instruction}>{exercise.instruction}</p>
+              )}
               {showWordOfDay(exercise) ? <p className={styles.situation}>{exercise.situation?.trim()}</p> : null}
               {exercise.sentence ? <p className={styles.hero}>{renderMarkedExpression(exercise.sentence, exercise.markedExpression)}</p> : null}
               {exercise.taskType === "meaning_to_word" || exercise.taskType === "context_recall" ? (
@@ -1766,7 +1786,6 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                 </div>
               ) : exercise.answerMode === "output" ? (
                 <div className={styles.recallField}>
-                  <label className={styles.srOnly} htmlFor={recallId}>Your answer</label>
                   <VoiceAnswerField
                     id={recallId}
                     value={typedAnswer}
@@ -1826,7 +1845,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                 type="submit"
                 disabled={busy || sessionLost || (exercise.answerMode !== "choice" ? !typedAnswer.trim() : selected === null)}
               >
-                {busy ? "Checking…" : exercise.answerMode === "output" ? "Check" : "Check answer"}
+                {busy ? "Checking…" : <>Check<span className={styles.keyCap} aria-hidden="true">↵</span></>}
               </button>
             </footer>
             <p className={styles.srOnly}>Enter checks your answer. Shift+Enter adds a new line in a multiline field.</p>
@@ -1848,52 +1867,82 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
         ) : null}
 
         {screen.name === "answer" && answer ? (
-          <div className={`${styles.answerScreen} ${answerRevealed || answer.aiVerdict === "unavailable" ? "" : answer.aiVerdict === "pass" || (answer.aiVerdict === null && answer.correct) ? styles.answerCorrect : answer.aiVerdict === "almost" ? styles.answerAlmost : styles.answerWrong}`}>
-            <div className={styles.answerBody}>
-              {answer.aiVerdict === "unavailable" ? null : answerRevealed ? (
-                <p className={styles.resultLabel} role="status">Answer shown</p>
-              ) : (
-                <p className={styles.resultLabel} role="status">{answer.aiVerdict === "pass" || (answer.aiVerdict === null && answer.correct) ? "Correct" : answer.aiVerdict === "almost" ? "Almost" : "Not quite"}</p>
-              )}
+          <div className={styles.answerScreen}>
+            <div className={`${styles.verdictBand} ${answerRevealed ? styles.verdictUnknown : answer.aiVerdict === "unavailable" ? styles.verdictUnknown : answer.aiVerdict === "pass" || (answer.aiVerdict === null && answer.correct) ? styles.verdictCorrect : answer.aiVerdict === "almost" ? styles.verdictAlmost : styles.verdictWrong}`}>
+              <p className={styles.resultLabel} role="status">
+                <span className={styles.verdictIcon} aria-hidden="true">{answerRevealed || answer.aiVerdict === "unavailable" ? <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round"><path d="M12 11v6M12 7.2v.1" /></svg> : answer.aiVerdict === "almost" ? <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round"><path d="M6 12h12" /></svg> : answer.aiVerdict === "pass" || (answer.aiVerdict === null && answer.correct) ? <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg> : <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>}</span>
+                {answerRevealed ? "Here’s the answer" : answer.aiVerdict === "unavailable" ? "Not checked" : answer.aiVerdict === "pass" || (answer.aiVerdict === null && answer.correct) ? "Correct" : answer.aiVerdict === "almost" ? "Almost" : "Not quite"}
+              </p>
               {answerRevealed ? (
-                <p className={styles.feedbackSummary}>You revealed the answer instead of guessing. Review it below.</p>
-              ) : answer.aiVerdict !== "unavailable" && answer.feedback ? (
+                <p className={styles.feedbackSummary}>No problem. Read the meaning and the example, and it will come back soon.</p>
+              ) : answer.feedback ? (
                 <p className={styles.feedbackSummary}>{answer.feedback}</p>
               ) : null}
-              {answer.yourAnswer ? <p className={styles.returns}>Your answer: {answer.yourAnswer}</p> : null}
-              {answer.spellingCorrection ? <p className={styles.returns}>Spelling: {answer.spellingCorrection}</p> : null}
-              {answer.feedbackLines?.length ? (
+              {!answerRevealed && answer.yourAnswer ? <p className={styles.returns}>Your answer: “{answer.yourAnswer}”</p> : null}
+              {!answerRevealed && answer.spellingCorrection ? <p className={styles.returns}>Spelling: {answer.spellingCorrection}</p> : null}
+              {!answerRevealed && answer.feedbackLines?.length ? (
                 <ul className={styles.checklist} aria-label="Feedback lines">
                   {answer.feedbackLines.map((line) => (
                     <li className={styles.checklistItem} key={line.label}>
-                      <span>{line.label}</span><span>{line.text}</span>
+                      <span className={line.label === "Got it" ? styles.tagGotIt : line.label === "Fix" ? styles.tagFix : styles.tagPolish}>{line.label}</span><span>{line.text}</span>
                     </li>
                   ))}
                 </ul>
               ) : null}
+            </div>
+            <div className={styles.answerBody}>
               <div className={styles.wordRow}>
                 <h1 className={styles.word}>{answer.word}</h1>
-                <WordReason reason={answer.reason} className={styles.wordReason} />
-                {answer.isNew ? <span className={styles.wordStatus}>New to practice</span> : null}
-                {wordStatusLabel(answer.wordStatus) ? (
-                  <span className={styles.wordStatus}>{wordStatusLabel(answer.wordStatus)}</span>
-                ) : null}
-                {answer.allowedReactions.includes("already_know") ? (
-                  <button
-                    className={styles.reaction}
-                    type="button"
-                    aria-pressed={answer.reaction === "already_know"}
-                    disabled={busy || sessionLost || Boolean(answer.reaction)}
-                    onClick={() => void saveReaction("already_know")}
-                  >
-                    {fixtureReactionLabels.already_know}
-                  </button>
-                ) : null}
-                {answer.allowedReactions.some((reaction) => reaction !== "already_know") ? (
-                  <button className={styles.reaction} type="button" aria-expanded={reactionsOpen} disabled={sessionLost} onClick={() => setReactionsOpen((open) => !open)}>
-                    {reactionsOpen ? "Fewer reactions" : "More reactions"}
-                  </button>
-                ) : null}
+                <PracticeAnswerPronunciation word={answer.word} ipa={answer.ipa} />
+                <div className={styles.wordRowActions}>
+                  {answer.allowedReactions.includes("already_know") ? (
+                    <button
+                      className={styles.quietButton}
+                      type="button"
+                      aria-pressed={answer.reaction === "already_know"}
+                      disabled={busy || sessionLost || Boolean(answer.reaction)}
+                      onClick={() => void saveReaction("already_know")}
+                    >
+                      {answer.reaction === "already_know" ? "Undo" : "I already knew it"}
+                    </button>
+                  ) : null}
+                  <div className={styles.reviewMenuWrap}>
+                    <button ref={reviewMenuButtonRef} className={styles.quietButton} type="button" aria-haspopup="menu" aria-expanded={reviewMenuOpen} aria-label="More actions" onClick={() => setReviewMenuOpen((open) => !open)} onKeyDown={(event) => {
+                      if (event.key === "Escape") { setReviewMenuOpen(false); }
+                      if (event.key === "ArrowDown" && reviewMenuRef.current) { event.preventDefault(); reviewMenuRef.current.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")[0]?.focus(); }
+                    }}>•••</button>
+                    {reviewMenuOpen ? (
+                      <div ref={reviewMenuRef} className={styles.reviewMenu} role="menu" aria-label="More actions" onKeyDown={(event) => {
+                        const items = [...(reviewMenuRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+                        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+                        if (event.key === "Escape") { setReviewMenuOpen(false); reviewMenuButtonRef.current?.focus(); }
+                        else if (event.key === "ArrowDown") { event.preventDefault(); items[(index + 1) % items.length]?.focus(); }
+                        else if (event.key === "ArrowUp") { event.preventDefault(); items[(index - 1 + items.length) % items.length]?.focus(); }
+                      }}>
+                        {answer.availableFeedbackActions.includes("ai_verdict_disagreed") ? (
+                          <button type="button" role="menuitem" onClick={() => { void saveFeedback("ai_verdict_disagreed"); setReviewMenuOpen(false); }} disabled={busy || sessionLost || savedFeedback.includes("ai_verdict_disagreed")}>
+                            {savedFeedback.includes("ai_verdict_disagreed") ? "Disagreement recorded" : "I disagree with this check"}
+                          </button>
+                        ) : null}
+                        {answer.availableFeedbackActions.includes("like_topic") ? (
+                          <button type="button" role="menuitem" onClick={() => { void saveFeedback("like_topic"); setReviewMenuOpen(false); }} disabled={busy || sessionLost || savedFeedback.includes("like_topic")}>
+                            {savedFeedback.includes("like_topic") ? "Topic liked" : "More like this topic"}
+                          </button>
+                        ) : null}
+                        {answer.allowedReactions.some((reaction) => reaction !== "already_know") ? (
+                          <button type="button" role="menuitem" aria-expanded={reactionsOpen} onClick={() => setReactionsOpen((open) => !open)} disabled={sessionLost || Boolean(answer.reaction)}>
+                            Other reactions…
+                          </button>
+                        ) : null}
+                        {reactionsOpen ? REACTIONS.filter(({ key }) => key !== "already_know" && answer.allowedReactions.includes(key)).map(({ key }) => (
+                          <button key={key} type="button" role="menuitem" aria-pressed={answer.reaction === key} disabled={busy || sessionLost || Boolean(answer.reaction)} onClick={() => { void saveReaction(key); setReviewMenuOpen(false); }}>
+                            {fixtureReactionLabels[key]}
+                          </button>
+                        )) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
               </div>
               {answer.aiVerdict === "unavailable" ? (
                 <StatusLine
@@ -1905,69 +1954,14 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                 />
               ) : null}
               <PracticeAnswerDetails answer={answer} />
-              {answer.feedback ? (
-                <section className={styles.feedback} aria-label="Model feedback">
-                  <p className={styles.sectionLabel}>Feedback</p>
-                  {answer.aiVerdict === "unavailable" ? <p>{answer.feedback}</p> : null}
-                  {answer.checklist.length ? (
-                    <ul className={styles.checklist}>
-                      {answer.checklist.map((item) => (
-                        <li className={styles.checklistItem} key={item.check}>
-                          <span aria-hidden="true">{item.passed ? "✓" : "○"}</span>
-                          <span>{item.check}</span>
-                          <span>{item.passed ? "Met" : "Try this"}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                  {answer.availableFeedbackActions.includes("ai_verdict_disagreed") ? (
-                    <button
-                      className={styles.quietButton}
-                      type="button"
-                      onClick={() => void saveFeedback("ai_verdict_disagreed")}
-                      disabled={busy || sessionLost || savedFeedback.includes("ai_verdict_disagreed")}
-                    >
-                      {savedFeedback.includes("ai_verdict_disagreed") ? "Disagreement recorded" : "I disagree"}
-                    </button>
-                  ) : null}
-                </section>
-              ) : null}
-
-              <div className={styles.reactions} aria-label="How did that feel?">
-                {REACTIONS.filter(({ key }) => key !== "already_know" && answer.allowedReactions.includes(key) && reactionsOpen).map(({ key }) => (
-                  <button
-                    key={key}
-                    className={`${styles.reaction} ${answer.reaction === key ? styles.reactionSelected : ""}`}
-                    type="button"
-                    title={fixtureReactionLabels[key]}
-                    aria-label={fixtureReactionLabels[key]}
-                    aria-pressed={answer.reaction === key}
-                    disabled={busy || sessionLost || Boolean(answer.reaction)}
-                    onClick={() => void saveReaction(key)}
-                  >
-                    {fixtureReactionLabels[key]}
-                  </button>
-                ))}
-                {answer.availableFeedbackActions.includes("like_topic") ? (
-                  <button
-                    className={styles.reaction}
-                    type="button"
-                    onClick={() => void saveFeedback("like_topic")}
-                    disabled={busy || sessionLost || savedFeedback.includes("like_topic")}
-                  >
-                    {savedFeedback.includes("like_topic") ? "Topic liked" : "Like topic"}
-                  </button>
-                ) : null}
-              </div>
               {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
             </div>
             <footer className={styles.footerAnswer}>
               <span className={styles.returns}>{answer.comesBackText === "hidden from practice" ? "Hidden from practice." : answer.comesBackText === "No schedule change" ? "The review schedule stays the same." : `Next review: ${answer.comesBackText}.`}</span>
               <button ref={continueButtonRef} className={styles.primaryButton} type="button" onClick={() => void continueAnswer()} disabled={busy || sessionLost}>
-                {busy ? "Continuing…" : "Continue"}
+                {busy ? "Continuing…" : <>Continue<span className={styles.keyCap} aria-hidden="true">↵</span></>}
               </button>
             </footer>
-            <p className={styles.keyboardHelp}>Enter, Space or → to continue</p>
           </div>
         ) : null}
 
@@ -1975,12 +1969,12 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
           <div className={styles.familiarityScreen}>
             <div className={styles.answerBody}>
               <p className={styles.eyebrow}>Quick question</p>
-              <h1 className={styles.familiarityTitle}>How familiar was this expression before today?</h1>
-              <p className={styles.word}>{answer.word}</p>
-              <div className={styles.familiarityOptions} role="group" aria-label="Choose how familiar this expression was">
+              <h1 className={styles.familiarityWord}>{answer.word}</h1>
+              <p className={styles.instruction}>How well did you know it before today?</p>
+              <div className={styles.familiarityOptions} role="radiogroup" aria-label="How well did you know it">
                 {FAMILIARITY_CHOICES.map(({ rating, label, hint }, index) => (
-                  <button className={styles.familiarityOption} key={rating} type="button" disabled={busy || sessionLost || familiaritySaved} onClick={() => void submitFamiliarity(rating)}>
-                    <span className={styles.optionNumber}>{index + 1}</span>
+                  <button className={styles.familiarityOption} key={rating} type="button" role="radio" aria-checked={exercise.familiarity === rating} disabled={busy || sessionLost || familiaritySaved} onClick={() => void submitFamiliarity(rating)}>
+                    <span className={styles.optionNumber} aria-hidden="true">{index + 1}</span>
                     <span className={styles.familiarityText}>
                       <span>{label}</span>
                       <span className={styles.familiarityHint}>{hint}</span>
@@ -1988,8 +1982,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
                   </button>
                 ))}
               </div>
-              {familiaritySaved ? <p className={styles.notice} role="status">Saved</p> : null}
-              <p className={styles.keyboardHelp}>Press 1–4 to choose.</p>
+              {familiaritySaved ? <p className={styles.savedLine} role="status">Saved</p> : null}
               {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
             </div>
           </div>

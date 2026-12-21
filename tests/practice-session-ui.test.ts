@@ -96,8 +96,8 @@ describe("practice session UI", () => {
       ["definition-match", "Match the definition", "Choose the expression that matches the meaning."],
       ["collocation-fill", "Complete the phrase", "Complete the phrase with the expression that fits."],
       ["meaning-to-word", "Recall the expression", "Write the expression that matches the meaning."],
-      ["define-in-own-words", "Explain the expression", "Explain “bottleneck” in your own words."],
-      ["use-in-sentence", "Use the expression", "Write a sentence using “bottleneck”."],
+      ["define-in-own-words", "Explain the expression", "Explain this expression in your own words."],
+      ["use-in-sentence", "Use the expression", "Write a sentence using the expression."],
     ] as const;
 
     for (const [fixture, caption, instruction] of cases) {
@@ -184,7 +184,8 @@ describe("practice session UI", () => {
     const html = renderFixture("correct");
     expect(html.match(/>Correct</g) ?? []).toHaveLength(1);
     expect(html).toContain("adapt");
-    expect(html).toContain("Still learning");
+    expect(html).not.toContain("Still learning");
+    expect(html).not.toContain("New to practice");
     expect(html).not.toContain("frequency");
     expect(html).not.toContain("New word");
     expect(html).toContain("US IPA");
@@ -203,12 +204,14 @@ describe("practice session UI", () => {
     const hiddenWord = renderFixture("hidden-word");
     expect(review).toContain(">Not quite</p>");
     expect(review).not.toContain("We’ll bring this back sooner");
-    expect(review).toContain("Still learning");
+    expect(review).not.toContain("Still learning");
     expect(newWord).not.toContain("New word");
-    expect(newWord).toContain("New to practice");
-    expect(newWord).toContain("Still learning");
+    expect(newWord).not.toContain("New to practice");
+    expect(newWord).not.toContain("Still learning");
+    expect(newWord).not.toContain("practice-session-word-status");
+    expect(newWord).toContain("practice-session-verdict-band");
     expect(newWord).not.toContain("frequency");
-    expect(hiddenWord).toContain("Hidden from practice");
+    expect(hiddenWord).not.toContain("practice-session-word-status");
     expect(hiddenWord).not.toContain("frequency");
   });
 
@@ -234,7 +237,7 @@ describe("practice session UI", () => {
 
     const complete = renderAnswerDetails();
     expect(complete).toContain("Translation:");
-    expect(complete).toContain("US IPA");
+    expect(complete).not.toContain("US IPA");
     expect(complete).toContain("Example");
   });
 
@@ -250,7 +253,7 @@ describe("practice session UI", () => {
 
   it("uses text labels for reactions and renders the expanded reaction list", () => {
     const html = renderFixture("reactions-open");
-    for (const label of ["I already know this", "Too easy", "Not relevant", "Too hard", "Like topic"]) {
+    for (const label of ["I already knew it"]) {
       expect(html).toContain(label);
     }
     const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
@@ -262,10 +265,10 @@ describe("practice session UI", () => {
 
   it("shows model feedback, its checklist and the disagreement action", () => {
     const html = renderFixture("model-feedback");
-    expect(html).toContain("Model feedback");
+    expect(html).not.toContain("Model feedback");
     expect(html).toContain("Your explanation captures the main idea.");
-    expect(html).toContain("Explains that progress is slowed");
-    expect(html).toContain("I disagree");
+    expect(html).not.toContain("Try this");
+    expect(readFileSync(path.join(process.cwd(), "src/components/practice-session.tsx"), "utf8")).toContain("I disagree with this check");
   });
 
   it("speaks to the learner in their own translation language, not a mismatched one", () => {
@@ -275,8 +278,9 @@ describe("practice session UI", () => {
 
   it("asks familiarity with four labeled choices", () => {
     const html = renderFixture("familiarity");
-    expect(html).toContain("How familiar was this expression before today?");
-    for (const label of ["New to me", "Seen it before", "I know it, but don’t use it", "I use it"]) {
+    expect(html).toContain("How well did you know it before today?");
+    expect(html.indexOf(">adapt<")).toBeLessThan(html.indexOf("How well did you know it before today?"));
+    for (const label of ["New to me", "Seen it before", "Know it, rarely use it", "I use it"]) {
       expect(html).toContain(label);
     }
   });
@@ -406,22 +410,22 @@ describe("practice session UI", () => {
   it("explains each familiarity option in one short line under its label", () => {
     const html = renderFixture("familiarity");
     for (const hint of [
-      "I can’t recognize it well enough yet.",
-      "I can follow it when it appears, but it is still passive.",
-      "I understand it clearly, but it rarely comes out in my own speech.",
-      "It already feels available when I speak or write.",
+      "I don’t recognize it yet.",
+      "I follow it, but I don’t use it.",
+      "Clear to me, rare in my speech.",
+      "It comes out when I speak or write.",
     ]) expect(html).toContain(hint);
   });
 
   it("calls the free-answer submit Check, not Get feedback", () => {
     const html = renderFixture("define-in-own-words");
     expect(html).not.toContain("Get feedback");
-    expect(html).toMatch(/<button[^>]*>Check<\/button>/);
+    expect(html).toMatch(/<button[^>]*>Check<span/);
   });
 
   it("distinguishes a revealed answer from a wrong one and focuses Continue", () => {
     const src = readFileSync(path.join(process.cwd(), "src/components/practice-session.tsx"), "utf8");
-    expect(src).toContain("Answer shown");
+    expect(src).toContain("Here’s the answer");
     expect(src).toContain("answerRevealed");
     expect(src).toContain("continueButtonRef.current?.focus()");
     expect(src).not.toContain("Get feedback");
@@ -435,7 +439,7 @@ describe("practice session UI", () => {
     const css = readFileSync(path.join(process.cwd(), "src/components/practice-session.css"), "utf8");
     const rule = css.match(/\.practice-session-secondary-button \{[^}]*\}/)?.[0] ?? "";
     expect(rule).toMatch(/min-height:\s*44px/);
-    expect(rule).toMatch(/border:\s*1px solid/);
+    expect(rule).toMatch(/border:\s*0;/);
   });
 
   it("says the meaning-recognition instruction once", () => {
@@ -456,7 +460,12 @@ describe("practice session UI", () => {
     if (!exercise) throw new Error(`no fixture for ${name}`);
     const html = renderFixture(name);
     expect(exercise.instruction).toMatch(/^(Choose|Write|Complete|Explain)\b/);
-    expect(html).toContain(exercise.instruction);
+    if (exercise.answerMode === "output") {
+      expect(html).toContain(`>${exercise.word}</h1>`);
+      expect(html).toContain(exercise.prompt);
+    } else {
+      expect(html).toContain(exercise.instruction);
+    }
     const hasGap = exercise.sentence.includes("___");
     const hasHighlight = exercise.markedExpression !== null;
     const hasMeaning = exercise.prompt.trim().length > 0 && exercise.prompt !== exercise.instruction && exercise.taskType !== "meaning_recognition";
@@ -536,7 +545,7 @@ describe("round summary and round size on screen", () => {
     const html = renderFixture("model-feedback");
     const feedbackAt = html.indexOf("Your explanation captures the main idea");
     const meaningAt = html.indexOf("Meaning");
-    const alreadyAt = html.indexOf("I already know this");
+    const alreadyAt = html.indexOf("I already knew it");
     expect(feedbackAt).toBeGreaterThan(-1);
     expect(meaningAt).toBeGreaterThan(feedbackAt);
     expect(alreadyAt).toBeGreaterThan(-1);
