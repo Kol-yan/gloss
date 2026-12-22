@@ -34,6 +34,14 @@ describe("labels", () => {
     expect(nextPracticeLabel(new Date("2026-11-03T15:00:00Z"), NOW)).toBe("Tomorrow");
     expect(nextPracticeLabel(new Date("2026-11-05T15:00:00Z"), NOW)).toBe("In 3 days");
   });
+
+  it("never promises \"Tomorrow\" for a return minutes away across UTC midnight (wave123 S)", () => {
+    const beforeMidnight = new Date("2026-12-21T23:58:00Z");
+    expect(nextPracticeLabel(new Date("2026-12-22T00:08:00Z"), beforeMidnight)).toBe("Today");
+    expect(nextPracticeLabel(new Date("2026-12-22T00:00:00Z"), beforeMidnight)).toBe("Today");
+    // Beyond the imminent hour the next UTC calendar day is honestly "Tomorrow".
+    expect(nextPracticeLabel(new Date("2026-12-22T23:58:00Z"), beforeMidnight)).toBe("Tomorrow");
+  });
 });
 
 describe("parseWav", () => {
