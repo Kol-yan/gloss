@@ -28,6 +28,7 @@ mod push_to_talk;
 mod selection;
 mod settings;
 mod shortcuts;
+mod slots;
 mod state;
 #[cfg(debug_assertions)]
 mod test_hook;

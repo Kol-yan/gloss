@@ -9,8 +9,9 @@
 //! The owner is usually a helper of the browser (renderer, network service).
 //! The browser is the main program of the same `.app` bundle, reached by
 //! walking the parent chain. Cocoa must also agree that this pid is a running
-//! application of that bundle. Any doubt returns `None`: no identity, so the
-//! connection owns nothing.
+//! application of that bundle, and the bundle must declare that it opens web
+//! addresses, as every browser does and other apps do not. Any doubt returns
+//! `None`: no identity, so the connection owns nothing.
 //!
 //! Only pids, user ids, start times, executable paths and the kernel's endpoint
 //! table are read. Nothing here reads page content, URLs, window titles or
@@ -23,6 +24,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::path::Path;
 
 use objc2_app_kit::NSRunningApplication;
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSString, NSURL};
 
 /// One browser process, identified by pid and start time. The start time keeps
 /// the identity unique even after the pid is reused.
@@ -68,7 +70,8 @@ unsafe extern "C" {
 ///
 /// `None` unless both endpoints are IPv4 loopback, exactly one same-user
 /// process holds the mirror socket, that process is a helper or the main
-/// program of a running browser app, and the app is not this app.
+/// program of a running app that opens web addresses, and the app is not this
+/// app.
 pub(crate) fn peer_browser(stream: &TcpStream) -> Option<BrowserProcess> {
     let (local, peer) = loopback_endpoints(stream)?;
     let owner = single_socket_owner(local, peer)?;
@@ -201,8 +204,37 @@ fn confirm_running_app(pid: i32, started_at_us: u64, app: &str) -> Option<Browse
     if running.processIdentifier() != pid {
         return None;
     }
-    let bundle = running.bundleURL()?.path()?.to_string();
-    same_location(&bundle, app).then_some(BrowserProcess { pid, started_at: started_at_us })
+    let bundle_url = running.bundleURL()?;
+    let bundle = bundle_url.path()?.to_string();
+    (same_location(&bundle, app) && opens_web_addresses(&bundle_url))
+        .then_some(BrowserProcess { pid, started_at: started_at_us })
+}
+
+/// Whether the bundle's `Info.plist` lists `http` among the address schemes it
+/// opens. macOS offers only such apps as the default browser. This keeps chat
+/// apps, editors and other programs that merely embed a web engine out.
+fn opens_web_addresses(bundle: &NSURL) -> bool {
+    let declared = || {
+        let types = NSBundle::bundleWithURL(bundle)?
+            .objectForInfoDictionaryKey(&NSString::from_str("CFBundleURLTypes"))?
+            .downcast::<NSArray>()
+            .ok()?;
+        let schemes_key = NSString::from_str("CFBundleURLSchemes");
+        Some(types.iter().any(|entry| {
+            entry
+                .downcast_ref::<NSDictionary>()
+                .and_then(|entry| entry.objectForKey(&schemes_key))
+                .and_then(|schemes| schemes.downcast::<NSArray>().ok())
+                .is_some_and(|schemes| {
+                    schemes.iter().any(|scheme| {
+                        scheme
+                            .downcast_ref::<NSString>()
+                            .is_some_and(|name| name.to_string().eq_ignore_ascii_case("http"))
+                    })
+                })
+        }))
+    };
+    declared().unwrap_or(false)
 }
 
 fn process_info(pid: i32) -> Option<ProcessInfo> {
@@ -289,6 +321,15 @@ mod tests {
     fn executable_path_of_this_process_is_known() {
         assert!(executable_path(getpid()).is_some_and(|path| path.starts_with('/')));
         assert!(executable_path(i32::MAX).is_none());
+    }
+
+    /// Safari and TextEdit come with macOS.
+    #[test]
+    fn only_a_bundle_that_opens_web_addresses_counts_as_a_browser() {
+        let bundle = |path: &str| NSURL::fileURLWithPath(&NSString::from_str(path));
+        assert!(opens_web_addresses(&bundle("/Applications/Safari.app")));
+        assert!(!opens_web_addresses(&bundle("/System/Applications/TextEdit.app")));
+        assert!(!opens_web_addresses(&bundle("/Applications/No Such App.app")));
     }
 
     #[test]
