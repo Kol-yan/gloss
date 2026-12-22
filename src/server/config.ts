@@ -11,15 +11,22 @@ export const QuotaProfileNameSchema = z.enum(QUOTA_PROFILE_NAMES);
 
 export type QuotaLimits = Record<QuotaKind, number>;
 
-// Daily per-learner limits. proofread/detect/evaluate count operations;
-// asrSeconds counts seconds of audio. Detector and generator quotas are separate.
+// One round prepares at most eight words. A word usually takes three requests
+// (generation, its check, a translation) and up to seven when a candidate is
+// rejected, so this is the most one full round is expected to spend.
+export const PRACTICE_UNITS_PER_ROUND = 56;
+const practiceRounds = (rounds: number) => rounds * PRACTICE_UNITS_PER_ROUND;
+
+// Daily per-learner limits. proofread/detect/evaluate/practice count
+// operations; asrSeconds counts seconds of audio. Checking the learner's
+// writing (detect) and preparing practice never use each other's allowance.
 export const QUOTA_PROFILES: Record<QuotaProfileName, QuotaLimits> = {
-  guest: { proofread: 30, detect: 30, evaluate: 3, asrSeconds: 300 },
+  guest: { proofread: 30, detect: 30, evaluate: 3, practice: practiceRounds(2), asrSeconds: 300 },
   // The local-only guest profile is available only on the operator's loopback server.
-  local: { proofread: 30, detect: 150, evaluate: 3, asrSeconds: 300 },
-  pilot: { proofread: 20, detect: 100, evaluate: 12, asrSeconds: 180 },
-  judge: { proofread: 30, detect: 30, evaluate: 30, asrSeconds: 300 },
-  owner: { proofread: 200, detect: 200, evaluate: 100, asrSeconds: 1800 },
+  local: { proofread: 30, detect: 150, evaluate: 3, practice: practiceRounds(5), asrSeconds: 300 },
+  pilot: { proofread: 20, detect: 100, evaluate: 12, practice: practiceRounds(5), asrSeconds: 180 },
+  judge: { proofread: 30, detect: 30, evaluate: 30, practice: practiceRounds(5), asrSeconds: 300 },
+  owner: { proofread: 200, detect: 200, evaluate: 100, practice: practiceRounds(10), asrSeconds: 1800 },
 };
 
 export function quotaLimits(profile: QuotaProfileName): QuotaLimits {

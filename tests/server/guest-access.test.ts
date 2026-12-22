@@ -566,7 +566,7 @@ describe("guest access without Turnstile in production", () => {
       expect(ApiError.parse(await web.json()).error.code).toBe("ai_disabled");
 
       expect(first).toMatchObject({ accessMode: "byok", learner: { displayName: "You" } });
-      expect(first.quotas.proofread.unlimited).toBe(true);
+      expect(first.quotas.proofread?.unlimited).toBe(true);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM learners WHERE quota_profile = 'local'").get()?.n)).toBe(1);
       expect(enrollmentCount()).toBe(0);

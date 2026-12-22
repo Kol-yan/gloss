@@ -195,25 +195,27 @@ OpenRouter's own throughput routing to fall back across providers.
 
 Current daily quotas per learner (`src/server/config.ts`):
 
-| Profile | `proofread` | `detect` | `evaluate` | `asrSeconds` |
-|---|---:|---:|---:|---:|
-| `guest` | 30 | 30 | 3 | 300 |
-| `local` | 30 | 150 | 3 | 300 |
-| `pilot` | 20 | 100 | 12 | 180 |
-| `judge` | 30 | 30 | 30 | 300 |
-| `owner` | 200 | 200 | 100 | 1800 |
+| Profile | `proofread` | `detect` | `practice` | `evaluate` | `asrSeconds` |
+|---|---:|---:|---:|---:|---:|
+| `guest` | 30 | 30 | 112 | 3 | 300 |
+| `local` | 30 | 150 | 280 | 3 | 300 |
+| `pilot` | 20 | 100 | 280 | 12 | 180 |
+| `judge` | 30 | 30 | 280 | 30 | 300 |
+| `owner` | 200 | 200 | 560 | 100 | 1800 |
 
 The `local` profile applies only when the operator explicitly enables guest
-access on a loopback-only local server; it raises the `detect` allowance while
+access on a loopback-only local server; it raises the `detect` and `practice` allowances while
 keeping the other limits the same as `guest`. Daily limits count operations
 except `asrSeconds`: batch recordings round up to whole seconds, while realtime
 dictation reserves quota in blocks of up to 10 seconds.
 The role-to-quota mapping is:
 
 - `proofread` and dictation clean-up count as `proofread`;
-- sentence detection, saved-expression suggestions, practice exercise
-  generation, practice quality checks, and practice translations count as
-  `detect`;
+- sentence detection and saved-expression suggestions count as `detect`;
+- practice exercise generation, practice quality checks, practice translations
+  and word meanings count as `practice`, so a round never uses up the checks
+  in the editor. One round needs at most 56 units
+  (`PRACTICE_UNITS_PER_ROUND`), and the limits are whole rounds;
 - practice situation construction and answer evaluation count as `evaluate`;
 - practice speech transcription and dictation speech recognition count as
   `asrSeconds`.

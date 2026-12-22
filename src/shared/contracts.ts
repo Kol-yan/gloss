@@ -160,7 +160,9 @@ export const DetectRequest = z.object({
 }).strict();
 export type DetectRequest = z.infer<typeof DetectRequest>;
 
-export const QuotaKind = z.enum(["proofread", "detect", "evaluate", "asrSeconds"]);
+// `detect` pays for checking the learner's writing; `practice` for preparing
+// practice (exercises, their checks, translations and word meanings).
+export const QuotaKind = z.enum(["proofread", "detect", "evaluate", "practice", "asrSeconds"]);
 export type QuotaKind = z.infer<typeof QuotaKind>;
 
 export const QuotaState = z.object({
@@ -252,7 +254,8 @@ export const MeResponse = z.object({
     writing: z.object({ ready: z.boolean(), provider: z.string().nullable(), model: z.string().nullable(), reason: z.enum(["missing_key", "model_not_selected", "ai_disabled"]).nullable() }),
     practice: z.object({ ready: z.boolean(), provider: z.string().nullable(), model: z.string().nullable(), reason: z.enum(["missing_key", "model_not_selected", "ai_disabled"]).nullable() }),
   }).optional(),
-  quotas: z.record(QuotaKind, QuotaState),
+  // Partial: a server one release older or newer may count other kinds.
+  quotas: z.partialRecord(QuotaKind, QuotaState),
   // AI checking quota for connection-status UIs; always mirrors the detect quota.
   checkQuota: QuotaState.optional(),
 });

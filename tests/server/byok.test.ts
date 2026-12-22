@@ -81,7 +81,7 @@ describe("public BYOK access", () => {
   it("creates an isolated browser session without sending or persisting the key", async () => {
     const body = await enroll();
     expect(body.accessMode).toBe("byok");
-    expect(body.quotas.proofread.unlimited).toBe(true);
+    expect(body.quotas.proofread?.unlimited).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
     const rows = db().prepare("SELECT * FROM learners WHERE id = ?").all(body.learner.id);
     expect(rows[0]).toMatchObject({ funding_source: "byok", quota_profile: "pilot" });
@@ -379,7 +379,7 @@ describe("visitor accounting and rate limits", () => {
     const upgraded = MeResponse.parse(await (await enrollRoute(request("/api/access/byok"))).json());
     expect(upgraded.learner.id).toBe(guest.learner.id);
     expect(db().prepare("SELECT quota_profile FROM learners WHERE id = ?").get(guest.learner.id)).toEqual({ quota_profile: "guest" });
-    expect(upgraded.quotas.proofread.unlimited).toBe(true);
+    expect(upgraded.quotas.proofread?.unlimited).toBe(true);
     // Even a pre-upgrade Learner object must report current persisted funding.
     expect(getQuotaUsage(guest.learner).proofread.unlimited).toBe(true);
     expect(() => reserve({ learnerId: guest.learner.id, kind: "proofread", requestId: requestId(), units: 31, maxCostMicros: 10 }, { now })).not.toThrow();

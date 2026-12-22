@@ -13,6 +13,7 @@ import { getConfig, type AppConfig } from "../config";
 import { getDb, immediate } from "../db";
 import type { Row } from "../db";
 import { isKnownLanguageCode } from "@/shared/practice-languages";
+import { logPracticeFailure } from "./log";
 
 export const PRACTICE_TRANSLATION_SCHEMA = {
   name: "practice_meaning_translation",
@@ -149,7 +150,7 @@ export async function ensurePracticeTranslation(
     const requestId = `practice-translation:${cacheKey}`;
     const reservation = immediate((tx) => reserve({
       learnerId,
-      kind: "detect",
+      kind: "practice",
       role: "practice_translation",
       requestId,
       units: 1,
@@ -173,7 +174,8 @@ export async function ensurePracticeTranslation(
     });
     finishClaim(db, cacheKey, "ready", result.value.translation, now);
     return result.value.translation;
-  } catch {
+  } catch (error) {
+    logPracticeFailure("translate_meaning", error);
     if (reservationCreated) finishClaim(db, cacheKey, "unavailable", null, now);
     else releaseClaim(db, cacheKey);
     return null;

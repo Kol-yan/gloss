@@ -515,7 +515,7 @@ export async function takePoolExercise(
       if (maxCostMicros > appConfig.practiceGenerationMaxCostMicros) throw new BudgetExhaustedError();
       const reservation = immediate((tx) => {
         assertLease(tx, learnerId, expressionId, generationId);
-        return reserve({ learnerId, kind: "detect", role: "practice_pool", requestId: `practice-pool:${generationId}:${attempt}`, units: 1, maxCostMicros }, { db: tx, now, config: appConfig });
+        return reserve({ learnerId, kind: "practice", role: "practice_pool", requestId: `practice-pool:${generationId}:${attempt}`, units: 1, maxCostMicros }, { db: tx, now, config: appConfig });
       }, db);
       try {
         ({ value } = await runReservedChat({

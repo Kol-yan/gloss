@@ -99,6 +99,7 @@ describe("Word check migrations", () => {
         "0041_sentence_facts.sql",
         "0042_fix_decisions.sql",
         "0043_practice_exercise_sense_context.sql",
+        "0044_practice_quota.sql",
       ]);
       expect(db.prepare("SELECT level FROM learners WHERE id = ?").get(learner)).toEqual({ level: null });
       expect(

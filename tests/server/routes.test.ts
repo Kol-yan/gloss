@@ -101,6 +101,7 @@ describe("GET /api/me", () => {
       proofread: { used: 0, limit: 20 },
       detect: { used: 0, limit: 100 },
       evaluate: { used: 0, limit: 12 },
+      practice: { used: 0, limit: 280 },
       asrSeconds: { used: 0, limit: 180 },
     });
 

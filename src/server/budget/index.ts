@@ -414,11 +414,11 @@ export function getQuotaUsage(
   if (funding?.funding_source === "byok") {
     // Keep numeric fields parseable by existing clients; unlimited is authoritative.
     const unlimited = () => ({ used: 0, limit: Number.MAX_SAFE_INTEGER, unlimited: true });
-    return { proofread: unlimited(), detect: unlimited(), evaluate: unlimited(), asrSeconds: unlimited() };
+    return { proofread: unlimited(), detect: unlimited(), evaluate: unlimited(), practice: unlimited(), asrSeconds: unlimited() };
   }
   if (isEmbeddedLocalLearner(learner.id, db, deps.config ?? getConfig())) {
     const unlimited = () => ({ used: 0, limit: Number.MAX_SAFE_INTEGER, unlimited: true });
-    return { proofread: unlimited(), detect: unlimited(), evaluate: unlimited(), asrSeconds: unlimited() };
+    return { proofread: unlimited(), detect: unlimited(), evaluate: unlimited(), practice: unlimited(), asrSeconds: unlimited() };
   }
   const limits = quotaLimits(learner.quotaProfile);
   return {
@@ -433,6 +433,10 @@ export function getQuotaUsage(
     evaluate: {
       used: unitsUsed(db, learner.id, "evaluate", start, end),
       limit: limits.evaluate,
+    },
+    practice: {
+      used: unitsUsed(db, learner.id, "practice", start, end),
+      limit: limits.practice,
     },
     asrSeconds: {
       used: unitsUsed(db, learner.id, "asrSeconds", start, end),
