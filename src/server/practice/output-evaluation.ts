@@ -17,6 +17,10 @@ export interface PracticeOutputEvaluation {
   feedback: string;
   checklist: Array<{ check: string; passed: boolean }>;
   suggestedRewrite: string;
+  // Optional learner-facing one-liners about this specific answer. The rubric
+  // labels themselves never reach the learner; these carry the substance.
+  gotIt?: string;
+  fix?: string;
 }
 
 export function unavailablePracticeOutput(message = "We could not check this response just now."): PracticeOutputEvaluation {
@@ -52,9 +56,11 @@ const JSON_SCHEMA = {
   schema: {
     type: "object",
     additionalProperties: false,
-    required: ["sense", "checks", "feedback", "suggestedRewrite"],
+    required: ["sense", "checks", "feedback", "suggestedRewrite", "gotIt", "fix"],
     properties: {
       sense: { type: "string", enum: ["target", "other", "none"] },
+      gotIt: { type: "string" },
+      fix: { type: "string" },
       checks: {
         type: "array",
         minItems: 3,
@@ -117,13 +123,21 @@ function messages(input: {
         "Checklist:",
         ...checklist.map((label) => `- ${label}`),
         "Return checks using these exact labels. Do not include a verdict. Suggested rewrite must be a concise example answer.",
+        "gotIt: at most one short sentence naming concretely what this learner got right in this answer (empty string when nothing specific can be said). fix: at most one short sentence naming concretely what to change in this answer (empty string when nothing specific can be said). Neither may repeat the learner's answer or your feedback text; neither may name a checklist label or any grading criterion.",
       ].filter(Boolean).join("\n"),
     },
   ];
 }
 
+function oneLine(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const text = plain(value);
+  const sentence = text.split(/(?<=[.!?])\s+/)[0]?.trim() ?? "";
+  return sentence.slice(0, 220);
+}
+
 function parse(content: string, taskType: "define_in_own_words" | "use_in_sentence"): PracticeOutputEvaluation | null {
-  const raw = parseModelJson(content) as { checks?: unknown; feedback?: unknown; suggestedRewrite?: unknown; sense?: unknown } | undefined;
+  const raw = parseModelJson(content) as { checks?: unknown; feedback?: unknown; suggestedRewrite?: unknown; sense?: unknown; gotIt?: unknown; fix?: unknown } | undefined;
   const sense = raw?.sense === "target" || raw?.sense === "other" || raw?.sense === "none" ? raw.sense : undefined;
   if (!raw || !Array.isArray(raw.checks) || typeof raw.feedback !== "string" || typeof raw.suggestedRewrite !== "string") return null;
   const checks = raw.checks.filter((item): item is { check: string; passed: boolean } =>
@@ -133,11 +147,17 @@ function parse(content: string, taskType: "define_in_own_words" | "use_in_senten
   const normalized = new Map(checks.map((item) => [item.check.trim().toLowerCase(), item.passed]));
   if (normalized.size !== expected.length || expected.some((label) => !normalized.has(label.toLowerCase()))) return null;
   const checklist = expected.map((check) => ({ check, passed: normalized.get(check.toLowerCase())! }));
+  const feedback = plain(raw.feedback).slice(0, 220) || "Review the checklist and try again.";
+  const gotIt = oneLine(raw.gotIt);
+  const fix = oneLine(raw.fix);
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
   return {
     verdict: sense === "none" ? "fail" : computeVerdict(taskType, checklist, sense),
-    feedback: plain(raw.feedback).slice(0, 220) || "Review the checklist and try again.",
+    feedback,
     checklist,
     suggestedRewrite: plain(raw.suggestedRewrite).slice(0, 260),
+    ...(gotIt && !same(gotIt, feedback) ? { gotIt } : {}),
+    ...(fix && !same(fix, feedback) && !same(fix, gotIt) ? { fix } : {}),
   };
 }
 

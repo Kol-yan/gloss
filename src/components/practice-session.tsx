@@ -923,6 +923,12 @@ export function PracticeAnswerDetails({ answer }: { answer: PracticeSessionAnswe
     <>
       <p className={styles.sectionLabel}>Meaning</p>
       <p className={styles.meaning}>{answer.meaning}</p>
+      {answer.correctAnswer ? (
+        <>
+          <p className={styles.sectionLabel}>Correct answer</p>
+          <p className={styles.meaning}>{answer.correctAnswer}</p>
+        </>
+      ) : null}
       {answer.otherSenses?.length ? (
         <>
           <p className={styles.sectionLabel}>Also means</p>

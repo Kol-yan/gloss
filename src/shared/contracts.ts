@@ -675,6 +675,9 @@ export const PracticeSessionAnswerView = z.object({
   // Additive: other contextual senses of a polysemous word, shown in the
   // debrief after the learner answered in the sense the task set.
   otherSenses: z.array(z.string().max(160)).max(6).optional(),
+  // Additive: the correct option for a wrong choice answer. Sent only on the
+  // after-check answer view — never on the exercise shown before checking.
+  correctAnswer: z.string().max(500).optional(),
 }).strict();
 export type PracticeSessionAnswerView = z.infer<typeof PracticeSessionAnswerView>;
 

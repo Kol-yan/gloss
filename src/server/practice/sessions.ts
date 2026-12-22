@@ -888,6 +888,38 @@ function parseSavedOutputEvaluation(value: string | null): PracticeOutputEvaluat
 }
 
 
+// Internal checklist labels stay server-side. The learner sees at most one
+// short, concrete Got it and one Fix line about this answer — never a rubric
+// name or a paraphrase of one — and a line that would only repeat the main
+// feedback (or the learner's own answer) is omitted entirely.
+const FALLBACK_FIX_BY_CHECK_INDEX: Record<string, string> = {
+  "define_in_own_words:0": "Say the meaning this task is about, in your own words.",
+  "define_in_own_words:1": "Rephrase it so the meaning comes through clearly.",
+  "define_in_own_words:2": "Check that your wording does not change the meaning.",
+  "use_in_sentence:0": "Use it in the sense the task is about.",
+  "use_in_sentence:1": "Check that its form fits the sentence.",
+  "use_in_sentence:2": "Check the grammar around it.",
+  "use_in_sentence:3": "Check the words that go with it.",
+};
+
+// A Fix line that says the same thing as the main feedback (or as the
+// learner's own answer) in different words is still a repeat: compare word
+// sets, not only exact strings. Containment either way, or a majority
+// overlap of content words, counts as the same statement.
+function isSemanticallyRedundant(candidate: string, other: string | undefined): boolean {
+  if (!other?.trim()) return false;
+  const words = (text: string) => new Set(text.toLowerCase().match(/[a-z]{3,}/g) ?? []);
+  const a = words(candidate); const b = words(other);
+  if (!a.size || !b.size) return false;
+  const joined = (set: Set<string>) => [...set].sort().join(" ");
+  if (joined(a) === joined(b)) return true;
+  const smaller = a.size <= b.size ? a : b;
+  const larger = a.size <= b.size ? b : a;
+  let shared = 0;
+  for (const word of smaller) if (larger.has(word)) shared += 1;
+  return shared / smaller.size >= 0.6;
+}
+
 export function buildPracticeFeedbackLines(input: {
   verdict: "pass" | "almost" | "fail" | "unavailable" | null;
   correct: boolean;
@@ -896,25 +928,49 @@ export function buildPracticeFeedbackLines(input: {
   yourAnswer?: string;
   spellingCorrection?: string;
   suggestedRewrite?: string;
+  taskType?: string | null;
+  gotIt?: string;
+  fix?: string;
 }): Array<{ label: "Got it" | "Fix" | "Polish"; text: string }> {
   if (input.verdict === "unavailable") return [];
   const lines: Array<{ label: "Got it" | "Fix" | "Polish"; text: string }> = [];
   const answer = input.yourAnswer?.trim();
-  const passed = input.checklist.filter((i) => i.passed).map((i) => i.check);
-  const failed = input.checklist.filter((i) => !i.passed).map((i) => i.check);
   // Never quote the learner's answer here: the UI already shows it once as
-  // "Your answer". A Got it line needs real checklist evidence — correctness
-  // alone must not invent praise in the fallback path.
-  void answer;
+  // "Your answer".
   if (input.spellingCorrection) {
     lines.push({ label: "Fix", text: `Spelling: ${input.spellingCorrection}` });
     return lines;
   }
-  if (passed.length) lines.push({ label: "Got it", text: `Correct on: ${passed.join("; ")}.` });
-  if (failed.length) lines.push({ label: "Fix", text: `${input.feedback ?? "Try this part again:"} (${failed.join("; ")})`.slice(0, 500) });
-  else if ((!input.correct || input.verdict === "almost") && input.feedback) lines.push({ label: "Fix", text: input.feedback });
+  const feedback = input.feedback?.trim();
+  const usable = (text: string | undefined): string | undefined => {
+    const value = text?.trim();
+    if (!value) return undefined;
+    if (feedback && value.toLowerCase() === feedback.toLowerCase()) return undefined;
+    if (answer && value.toLowerCase() === answer.toLowerCase()) return undefined;
+    return value;
+  };
+  const hasPassed = input.checklist.some((i) => i.passed);
+  // No concrete model line, no Got it: a generic praise filler repeats the
+  // verdict without saying anything about this answer, so it is omitted.
+  if (input.verdict === "pass" || input.verdict === "almost" || hasPassed) {
+    const gotIt = usable(input.gotIt);
+    if (gotIt) lines.push({ label: "Got it", text: gotIt });
+  }
+  const firstFailedIndex = input.checklist.findIndex((i) => !i.passed);
+  const fallbackFix = firstFailedIndex >= 0 && input.taskType
+    ? FALLBACK_FIX_BY_CHECK_INDEX[`${input.taskType}:${firstFailedIndex}`]
+    : undefined;
+  const fixCandidate = usable(input.fix) ?? usable(fallbackFix);
+  const fix = fixCandidate && !isSemanticallyRedundant(fixCandidate, feedback) && !isSemanticallyRedundant(fixCandidate, answer)
+    ? fixCandidate
+    : undefined;
+  if (fix && !lines.some((line) => line.text.toLowerCase() === fix.toLowerCase())) {
+    lines.push({ label: "Fix", text: fix });
+  }
+  // Explain tasks (define_in_own_words) never show a Polish line: a usable
+  // example sentence belongs in the Example field instead.
   const rewrite = input.suggestedRewrite?.trim();
-  if (rewrite && input.verdict === "pass" && input.correct && answer && rewrite.toLowerCase() !== answer.toLowerCase()) {
+  if (input.taskType !== "define_in_own_words" && rewrite && input.verdict === "pass" && input.correct && answer && rewrite.toLowerCase() !== answer.toLowerCase()) {
     lines.push({ label: "Polish", text: `A slightly more natural way: ${rewrite}` });
   }
   return lines.slice(0, 3);
@@ -1000,7 +1056,13 @@ export function submitPracticeAnswer(
         aiVerdict: "unavailable",
       }, { db: tx, now });
     }
-    const answerExample = safePracticeExample(exercise.example, exercise.sentence, String(item.word_text));
+    const answerExample = practiceExampleFor({
+      example: exercise.example,
+      sentence: exercise.sentence,
+      suggestedRewrite: aiEvaluation?.suggestedRewrite,
+      word: String(item.word_text),
+      meaning: String(item.meaning),
+    });
     const feedback = aiEvaluation?.feedback ?? (spellingSlip
         ? "You have the right word — just check the spelling."
           : exercise.answerMode === "typed" && !correct && !dontKnow
@@ -1031,9 +1093,15 @@ export function submitPracticeAnswer(
         yourAnswer: !dontKnow ? input.answer.trim().slice(0, 500) : undefined,
         spellingCorrection: spellingSlip ? result.closestAnswer ?? undefined : undefined,
         suggestedRewrite: aiEvaluation?.suggestedRewrite,
+        taskType: exercise.taskType,
+        gotIt: aiEvaluation?.gotIt,
+        fix: aiEvaluation?.fix,
       }),
       feedback,
-      checklist: aiEvaluation?.checklist ?? [],
+      // Internal rubric stays in output_evaluation_json only; the learner-
+      // facing view carries no checklist labels.
+      checklist: [],
+      ...(exercise.answerMode === "choice" && !correct ? { correctAnswer: exercise.answer } : {}),
       word: String(item.word_text),
       isNew,
       wordStatus: String(item.word_status),
@@ -1090,7 +1158,7 @@ function skipIssuedItem(
     ipa: sanitizeIpa(item.ipa, String(item.word_text)),
     meaning: String(item.meaning),
     translation: null,
-    example: "",
+    example: practiceExampleFor({ example: exercise.example, sentence: exercise.sentence, word: String(item.word_text), meaning: String(item.meaning) }),
     comesBackText: "No schedule change",
     allowedReactions: [],
     reaction: null,
@@ -1489,8 +1557,8 @@ export function isDefinitionalExample(example: string, target: string): boolean 
     || new RegExp(`\\b(${esc})\\s+(means|refers to)\\b`, "i").test(example);
 }
 
-function safePracticeExample(candidate: string | null | undefined, fallback: string | null | undefined, target: string): string {
-  for (const value of [candidate, fallback]) {
+function safePracticeExample(candidate: string | null | undefined, fallback: string | null | undefined, target: string, ...extra: Array<string | null | undefined>): string {
+  for (const value of [candidate, fallback, ...extra]) {
     let example = (value?.trim() ?? "").replace(/[*_`]+/g, "");
     if ((example.match(/___/g) ?? []).length === 1) example = example.replace("___", target);
     if (isDefinitionalExample(example, target)) continue;
@@ -1498,6 +1566,21 @@ function safePracticeExample(candidate: string | null | undefined, fallback: str
   }
   return "";
 }
+// Every debrief needs a live example in the practised sense — including
+// "I don't know" and old saved rows. Use only already-checked material
+// (exercise example/sentence, an existing model rewrite, starter sense
+// data); never make a paid call just to reveal an answer.
+function practiceExampleFor(input: {
+  example?: string | null;
+  sentence?: string | null;
+  suggestedRewrite?: string | null;
+  word: string;
+  meaning: string;
+}): string {
+  const starterExample = shownSenseFor(input.word, input.meaning)?.shown.example ?? null;
+  return safePracticeExample(input.example, input.sentence, input.word, input.suggestedRewrite, starterExample);
+}
+
 function fillPracticeExample(sentence: string, acceptedAnswers: readonly string[], target: string): { answer: string; example: string } | null {
   if ((sentence.match(/___/g) ?? []).length !== 1) return null;
   for (const answer of acceptedAnswers) {
@@ -1764,21 +1847,48 @@ function findPendingFamiliarity(db: DatabaseSync, learnerId: string, sessionId: 
 
 function answerForCurrentTranslation(db: DatabaseSync, learnerId: string, item: ItemRow, storedAnswer: unknown) {
   const answer = PracticeSessionAnswerView.parse(storedAnswer);
+  // Old saved rows may carry rubric labels or stale lines in answer_json.
+  // Rebuild them from the stored evaluation (never a new model call) and
+  // strip the checklist from the learner-facing view.
+  let storedEvaluation: PracticeOutputEvaluation | null = null;
+  try {
+    const rawEvaluation = (item as unknown as Record<string, unknown>).output_evaluation_json;
+    if (typeof rawEvaluation === "string" && rawEvaluation) storedEvaluation = JSON.parse(rawEvaluation) as PracticeOutputEvaluation;
+  } catch { storedEvaluation = null; }
+  let storedExercise: ReturnType<typeof parseStoredExercise> | null = null;
+  try { storedExercise = parseStoredExercise(item, db); } catch { storedExercise = null; }
+  const checklistForLines = storedEvaluation?.checklist ?? answer.checklist;
+  const example = answer.example && isShowableStoredExample(answer.example, String(item.word_text))
+    ? answer.example
+    : practiceExampleFor({
+        example: storedExercise?.example,
+        sentence: storedExercise?.sentence,
+        suggestedRewrite: storedEvaluation?.suggestedRewrite,
+        word: String(item.word_text),
+        meaning: String(item.meaning),
+      });
+  const needsCorrectAnswer = !answer.correctAnswer && !answer.correct && !answer.skipped
+    && storedExercise?.answerMode === "choice" && storedExercise.answer;
   return PracticeSessionAnswerView.parse({
     ...answer,
+    checklist: [],
+    ...(example ? { example } : {}),
+    ...(needsCorrectAnswer ? { correctAnswer: storedExercise!.answer } : {}),
     ...((item as unknown as Record<string, unknown>).dont_know === 1 ? { dontKnow: true } : {}),
     ...(answer.yourAnswer ? {} : !answer.dontKnow && String((item as unknown as Record<string, unknown>).submitted_answer ?? "").trim()
       ? { yourAnswer: String((item as unknown as Record<string, unknown>).submitted_answer).trim().slice(0, 500) }
       : {}),
-    ...(answer.feedbackLines?.length ? {} : {
-      feedbackLines: buildPracticeFeedbackLines({
-        verdict: answer.aiVerdict,
-        correct: answer.correct,
-        checklist: answer.checklist,
-        feedback: answer.feedback,
-        yourAnswer: answer.dontKnow ? undefined : (answer.yourAnswer ?? String((item as unknown as Record<string, unknown>).submitted_answer ?? "").trim().slice(0, 500)) || undefined,
-        spellingCorrection: answer.spellingCorrection,
-      }),
+    feedbackLines: buildPracticeFeedbackLines({
+      verdict: answer.aiVerdict,
+      correct: answer.correct,
+      checklist: checklistForLines,
+      feedback: answer.feedback,
+      yourAnswer: answer.dontKnow ? undefined : (answer.yourAnswer ?? String((item as unknown as Record<string, unknown>).submitted_answer ?? "").trim().slice(0, 500)) || undefined,
+      spellingCorrection: answer.spellingCorrection,
+      suggestedRewrite: storedEvaluation?.suggestedRewrite,
+      taskType: answer.taskType,
+      gotIt: storedEvaluation?.gotIt,
+      fix: storedEvaluation?.fix,
     }),
     translation: getCachedPracticeTranslation(db, {
       word: String(item.word_text),
@@ -1786,6 +1896,10 @@ function answerForCurrentTranslation(db: DatabaseSync, learnerId: string, item: 
       language: learnerTranslationLanguage(db, learnerId),
     }),
   });
+}
+
+function isShowableStoredExample(example: string, target: string): boolean {
+  return safePracticeExample(example, null, target) !== "";
 }
 
 function parseStoredExercise(item: ItemRow, db: DatabaseSync = getDb()): StoredExercise {

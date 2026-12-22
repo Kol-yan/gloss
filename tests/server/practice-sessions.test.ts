@@ -1020,7 +1020,8 @@ describe("practice session API", () => {
       }), params(session.sessionId)),
     );
     expect(response.answer).toMatchObject({ correct: true, aiVerdict: "pass", reason: expect.any(String) });
-    expect(response.answer.checklist).toHaveLength(3);
+    // Rubric labels are internal: the learner-facing view carries no checklist.
+    expect(response.answer.checklist).toHaveLength(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(db().prepare(`SELECT task_type, ai_verdict, correct, used_hint, hint_level FROM word_practice_events
       WHERE learner_id = ? AND expression_id = ? AND task_type = 'define_in_own_words'`)
@@ -1632,7 +1633,12 @@ describe("practice session API", () => {
     expect(next.exercise?.taskType).toBe("cloze");
     const response = await answerRoute(post({ exerciseId: next.exercise?.exerciseId, answer: "", usedHint: false, dontKnow: true }), params(prepared.sessionId));
     expect(response.status).toBe(200);
-    expect(await responseJson(response)).toMatchObject({ answer: { correct: false } });
+    const body = await responseJson(response) as { answer: { correct: boolean; correctAnswer?: string; example: string } };
+    expect(body.answer).toMatchObject({ correct: false });
+    // Wrong/revealed choice carries the correct option in its own field, and
+    // the debrief always has a live example using the target word.
+    expect(body.answer.correctAnswer).toBeTruthy();
+    expect(body.answer.example.toLowerCase()).toContain("careful");
     const progress = db().prepare("SELECT productive_answers, consecutive_errors FROM word_progress WHERE learner_id = ? AND expression_id = ?")
       .get(learner.learner.id, expressionId) as { productive_answers: number; consecutive_errors: number };
     expect(progress).toEqual({ productive_answers: 0, consecutive_errors: 1 });
