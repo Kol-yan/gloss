@@ -7,7 +7,7 @@ import { newId } from "@/server/ids";
 import { AiDisabledError, BudgetExhaustedError, NotFoundError, QuotaExceededError } from "@/server/errors";
 import { ModelOutputError } from "@/server/models/errors";
 import { MOCK_AMBIGUITY_MARKER } from "@/server/models/mock-provider";
-import { parseBundle, shuffleChoiceOptions, takePoolExercise } from "@/server/practice/exercise-pool";
+import { gapNeedsVerbEnding, inspectBundle, parseBundle, shuffleChoiceOptions, takePoolExercise } from "@/server/practice/exercise-pool";
 import { practiceExercisePassesQuality } from "@/server/practice/quality-check";
 import { choosePracticeTask } from "@/server/practice/pedagogy";
 import { normalizeForMatch } from "@/server/practice/text";
@@ -743,5 +743,36 @@ describe("practice exercise pool", () => {
       expect(fetchMock).not.toHaveBeenCalled();
       expect(state.db.prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ? AND request_id LIKE 'practice-pool:%'").get(state.learnerId)?.n).toBe(0);
     } finally { state.cleanup(); }
+  });
+});
+
+describe("frames that need a verb ending", () => {
+  it("finds a singular subject right before the gap", () => {
+    for (const bad of [
+      "When the timer ___, you take the cake out.", "She often ___ excuses for being late.", "He ___ a story.",
+      "The novelist ___ intricate plots.", "If the oven timer ___, take the cake out.", "The car ___.",
+    ]) expect(gapNeedsVerbEnding(bad), bad).toBe(true);
+    for (const good of [
+      "The alarm will ___ at six.", "The alarms ___ at six.", "Did the alarm ___ last night?", "I heard the alarm ___.",
+      "We had to ___ a delay.", "She can't ___ now.", "The police ___ the suspect.", "They often ___ excuses.", "The kids often ___ excuses.", "The oven timer will ___ soon.", "After the break we ___ again.", "Please ___ and finish.",
+    ]) expect(gapNeedsVerbEnding(good), good).toBe(false);
+  });
+
+  it("drops such a frame for a verb and keeps it for other expressions", () => {
+    const text = (partOfSpeech: string) => {
+      const value = bundle();
+      value.wordData.partOfSpeech = partOfSpeech;
+      value.exercises[4].sentence = "The guest ___ when it rains.";
+      return inspectBundle(JSON.stringify(value), TARGET, MEANING, new Set());
+    };
+    expect(text("verb phrase").rejections).toEqual([{ index: 4, reason: "verb_ending" }]);
+    expect(text("").rejections).toEqual([]);
+  });
+
+  it("uses the completed gap sentence as the example, starting with a capital", () => {
+    const value = bundle();
+    value.exercises[4].sentence = "___ if you are busy, and we can meet next week.";
+    const { accepted } = inspectBundle(JSON.stringify(value), TARGET, MEANING, new Set());
+    expect(accepted[4].example).toBe("Take a rain check if you are busy, and we can meet next week.");
   });
 });

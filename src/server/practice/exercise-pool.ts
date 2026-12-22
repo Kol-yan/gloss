@@ -112,7 +112,7 @@ Rung 3: sentence has exactly one ___ gap and no other target; prompt asks which 
 For rungs 2 and 3, use distractors that are clearly wrong in the exact sentence. Do not use synonyms, near-synonyms, or any alternative that could also complete the context. Grammatical shape may match, but meaning must not. For rung 1, keep all meanings similar in length and structure while making only one meaning fit. If a rung 3 blank follows "a" or "an", all four options must fit that article equally well.
 Rung 4: sentence is one grammatical fill-in frame with exactly one ___ gap and no target outside the gap. context is a separate short situation without the target or a gap. prompt and context describe a situation where the learner would use the target; options is null; answer is the exact target. acceptedAnswers is an exhaustive list of one to four distinct expressions that answer a type-the-word prompt in this context, including the target. fillAnswers is a separate exhaustive list of one to four distinct strings that grammatically and naturally fill the sentence gap and whose completed sentence contains the target expression; if no small, clear list can be made, leave fillAnswers empty so that fill-in tasks are rejected. Never omit a reasonable alternative from either list. Keep the context specific enough that each list is complete.
 For rungs 1 through 3, acceptedAnswers and fillAnswers are null, and context is empty. senseContext is a separate one-sentence English example that uses the target in exactly the supplied meaning's sense and no other sense; it must contain the exact target expression, be 12-320 characters, and be unambiguous (for a polysemous target such as "go on", only the intended sense fits). For non-polysemous targets senseContext may repeat the example sentence. Never leave senseContext empty for a polysemous target.
-Also provide wordData: a short factual origin note and word-structure note without repeating the target expression, part of speech, up to eight natural collocations, up to eight known confusable expressions, and a translation only when known from supplied data; use empty strings or empty arrays when information is unavailable. Never invent etymology or confusables. hint is one plain sentence of 6 to 20 words that leads the learner to the meaning through a familiar situation or question. A hint never contains the target or its forms, never states the meaning, and never talks about grammar, word type or letters. Always put the exact target expression, as supplied, in the answer of rungs 2, 3 and 4. Each example must be a complete English sentence containing the exact target expression. In rungs 3 and 4 the sentence must be grammatical with the exact target, unchanged, in the gap: choose the subject, tense and frame so that no ending has to be added. Use unique natural sentences across all eight exercises. Keep every field concise: never markdown. Return one JSON object with exactly these field names and every field present: {"wordData":{"origin":"","morphology":"","partOfSpeech":"","collocations":[],"confusables":[],"translation":""},"exercises":[{"rung":1,"sentence":"","context":"","senseContext":"","prompt":"","options":["","","",""],"acceptedAnswers":null,"fillAnswers":null,"answer":"","hint":"","example":""}]}. Use an empty string for text that does not apply, and null for options, acceptedAnswers or fillAnswers that do not apply.`;
+Also provide wordData: a short factual origin note and word-structure note without repeating the target expression, part of speech, up to eight natural collocations, up to eight known confusable expressions, and a translation only when known from supplied data; use empty strings or empty arrays when information is unavailable. Never invent etymology or confusables. hint is one plain sentence of 6 to 20 words that leads the learner to the meaning through a familiar situation or question. A hint never contains the target or its forms, never states the meaning, and never talks about grammar, word type or letters. Always put the exact target expression, as supplied, in the answer of rungs 2, 3 and 4. Each example must be a complete English sentence containing the exact target expression. In rungs 3 and 4 the sentence must be grammatical with the exact target, unchanged, in the gap: choose the subject, tense and frame so that no ending has to be added. Only when the target is a verb, put "will", "can", "should", "to" or a plural subject right before the gap ("the alarm will ___", "they often ___"), never a singular subject ("the alarm ___", "she ___") or a past event. Never put a pronoun object right after a gap for a phrasal verb. When the target is a linking or time phrase, put the gap where the phrase naturally stands, usually at the start of a clause ("Dinner is in the oven; ___, set the table"), never between "will" or "can" and a verb. Use unique natural sentences across all eight exercises. Keep every field concise: never markdown. Return one JSON object with exactly these field names and every field present: {"wordData":{"origin":"","morphology":"","partOfSpeech":"","collocations":[],"confusables":[],"translation":""},"exercises":[{"rung":1,"sentence":"","context":"","senseContext":"","prompt":"","options":["","","",""],"acceptedAnswers":null,"fillAnswers":null,"answer":"","hint":"","example":""}]}. Use an empty string for text that does not apply, and null for options, acceptedAnswers or fillAnswers that do not apply.`;
 
 export const PRACTICE_POOL_PROMPT_VERSION = "practice-pool-v2";
 
@@ -180,9 +180,34 @@ export function hasAmbiguousChoiceOptions(input: {
 export function hasAmbiguousDefinitionOptions(sentence: string, options: string[] | null, answer: string): boolean {
   return hasAmbiguousChoiceOptions({ sentence, options, answer });
 }
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 function completedGap(sentence: string, answer: string): string | null {
   if ((sentence.match(/___/g) ?? []).length !== 1) return null;
   return sentence.replace("___", answer);
+}
+
+// Words that let a bare verb follow a singular subject, or end a clause.
+const BARE_VERB_BEFORE = /^(?:do|does|did|will|would|can|could|shall|should|may|might|must|let|make|made|help|helped|see|saw|hear|heard|watch|watched|have|had)$/i;
+const NOT_A_SINGULAR_SUBJECT = /^(?:to|and|or|not|will|would|can|cannot|could|shall|should|may|might|must|do|does|did|they|we|you|i|then|also|please|just|people|police|children|men|women|\w*s|\w+n['\u2019]t)$/i;
+const SUBJECT_BEFORE_GAP = /(?:(\S+)\s+)?\b(?:(?:he|she|it)(?:\s+(?:\w+ly|often|always|never|sometimes))?|(?:the|a|an|my|your|his|her|our|their|this|that)((?:\s+\w[\w'\u2019]*){1,2}))\s+___/i;
+
+// "The timer ___" cannot take a base verb: the learner would have to accept
+// "the timer go off". True only for a clear singular subject before the gap.
+export function gapNeedsVerbEnding(sentence: string): boolean {
+  const match = SUBJECT_BEFORE_GAP.exec(sentence);
+  if (!match || BARE_VERB_BEFORE.test(match[1] ?? "")) return false;
+  return !(match[2] ?? "").split(/\s+/).filter(Boolean).some((word) => NOT_A_SINGULAR_SUBJECT.test(word));
+}
+
+// Only a base-form verb can lack an ending. An unknown word type is left alone.
+function isBaseVerb(expression: string, partOfSpeech: string): boolean {
+  const first = normalizeForMatch(expression).split(" ")[0];
+  if (/(?:[^s]s|ed|ing)$/.test(first)) return false;
+  const morphology = starterEntry(expression)?.morphology;
+  return morphology ? /^(?:\w+ )?verb\b/i.test(morphology) : /\bverb\b/i.test(partOfSpeech);
 }
 
 export function shuffleChoiceOptions<T extends { options: string[] | null; answer: string }>(exercise: T): T {
@@ -268,7 +293,7 @@ function hintDisclosure(input: { hint: string; expression: string; meaning: stri
 
 export type PoolRejectionReason =
   | "shape" | "ambiguous_options" | "rung1_frame" | "rung2_frame" | "rung3_frame" | "rung4_frame"
-  | "rung4_context" | "options" | "sense_context" | "length" | "repeated";
+  | "rung4_context" | "verb_ending" | "options" | "sense_context" | "length" | "repeated";
 
 export interface PoolRejection { index: number; reason: PoolRejectionReason }
 
@@ -318,9 +343,10 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
   const context = rung === 4 ? clean(value.context) : "";
   const providedExample = clean(value.example);
   const senseContext = clean(value.senseContext);
-  const fillExample = rung === 4
-    ? fillAnswers?.map((answer) => completedGap(sentence, answer)).find((candidate) => candidate && showableExample(candidate, expression)) ?? ""
-    : "";
+  // The learner's own sentence, completed, is the closest example.
+  const fills = rung === 4 ? fillAnswers ?? [] : rung === 3 ? [expression] : [];
+  const fillExample = capitalized(fills.map((answer) => completedGap(sentence, answer))
+    .find((candidate) => candidate && showableExample(candidate, expression)) ?? "");
   const exercise: GeneratedExercise = {
     rung,
     sentence,
@@ -433,11 +459,16 @@ export function inspectBundle(
     confusables: list(rawData.confusables).filter((item) => !containsPhrase(item, expression)).slice(0, 8),
     translation: typeof rawData.translation === "string" ? clean(rawData.translation).slice(0, 120) : "",
   };
+  const baseVerb = isBaseVerb(expression, wordData.partOfSpeech);
   const seenSentences = new Set<string>();
   for (const [index, raw] of parsed.exercises.entries()) {
     const exercise = parseExercise(raw, expression, meaning);
     if (typeof exercise === "string") {
       rejections.push({ index, reason: exercise });
+      continue;
+    }
+    if (exercise.rung >= 3 && baseVerb && gapNeedsVerbEnding(exercise.sentence)) {
+      rejections.push({ index, reason: "verb_ending" });
       continue;
     }
     const key = sentenceHash(exercise.sentence);
