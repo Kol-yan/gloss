@@ -30,7 +30,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         </a>
         <AppHeader />
         <AccessBootstrap />
-        <main id="content" className="min-h-0 flex-1 overflow-y-auto">
+        {/* relative: hidden screen-reader text stays inside this scroller, or it gives the page a second scrollbar */}
+        <main id="content" className="relative min-h-0 flex-1 overflow-y-auto">
           {children}
         </main>
       </body>

@@ -38,13 +38,14 @@ export function NextUp({ nextUp, totalWords, listId }: { nextUp: NextUpList; tot
           const progress = Math.min(word.activeProgress.acceptedUses, word.activeProgress.requiredUses);
           return (
             <li key={word.id} className="min-w-0 py-3">
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="[overflow-wrap:anywhere] text-lg font-semibold leading-snug">{word.text}</span>
-                <VocabularyPronunciation text={word.text} ipa={word.ipa} allowPhrase />
-                <span className="flex-1" />
-                <span className="rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
+              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 sm:grid-cols-[minmax(0,1fr)_7rem_13rem]">
+                <span className="min-w-0 [overflow-wrap:anywhere] text-lg font-semibold leading-snug">{word.text}</span>
+                <span className="justify-self-start rounded-full bg-surface px-2.5 py-1 text-xs font-semibold text-ink-muted">
                   {NEXT_UP_CHIP[word.label]}
                 </span>
+                <div className="col-span-2 min-w-0 sm:col-span-1">
+                  <VocabularyPronunciation text={word.text} ipa={word.ipa} allowPhrase column />
+                </div>
               </div>
               <p className="mt-1 text-sm text-ink">{word.reason}</p>
               <div className="mt-1.5 flex min-w-0 items-center gap-3">

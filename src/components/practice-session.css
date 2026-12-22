@@ -1477,27 +1477,3 @@
     border-radius: 18px;
   }
 }
-
-.practice-pronunciation-listen {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 40px;
-  height: 40px;
-  padding: 0;
-  border: 1px solid var(--color-line);
-  border-radius: 50%;
-  background: var(--color-card);
-  color: var(--color-accent-strong);
-  cursor: pointer;
-}
-
-.practice-pronunciation-listen:hover:not(:disabled) {
-  border-color: var(--color-accent);
-  background: var(--color-accent-soft);
-}
-
-.practice-pronunciation-listen:disabled {
-  opacity: 0.62;
-  cursor: default;
-}
