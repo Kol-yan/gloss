@@ -63,6 +63,15 @@ describe("learner-facing practice feedback lines", () => {
     expect(lines.map((l) => l.label)).not.toContain("Polish");
   });
 
+  it("shows no praise next to Not quite", () => {
+    const lines = buildPracticeFeedbackLines({
+      verdict: "fail", correct: false, taskType: "define_in_own_words",
+      checklist: [{ check: "Target sense understood", passed: false }, { check: "No meaning-distorting errors", passed: true }],
+      feedback: "You described going to bed.", gotIt: "You wrote a full sentence.", fix: "Think of an alarm clock.",
+    });
+    expect(lines).toEqual([{ label: "Fix", text: "Think of an alarm clock." }]);
+  });
+
   it("omits a Fix that semantically restates the main feedback in other words", () => {
     const lines = buildPracticeFeedbackLines({
       verdict: "fail",
