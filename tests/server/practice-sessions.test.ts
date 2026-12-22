@@ -787,6 +787,33 @@ describe("practice session API", () => {
     }
   });
 
+  it("counts an Almost attempt but not as correct in the finish summary (wave123 S)", async () => {
+    const learner = login();
+    const { expressionId } = seedExpression(learner.learner.id, { text: "adapt", meaning: "change to fit a new situation" });
+    seedEngineWord(learner.learner.id, expressionId, "adapt", "learning", 1);
+    const session = preparePracticeSession(learner.learner, { requestId: crypto.randomUUID(), size: 1 });
+    db().prepare("UPDATE practice_session_items SET task_type = 'meaning_to_word' WHERE learner_id = ? AND session_id = ?")
+      .run(learner.learner.id, session.sessionId);
+    harness.acceptedAnswerOverride = ["adapt", "adjust"];
+    await continuePracticePreparation(learner.learner.id, session.sessionId, { provider: "meta" });
+    const exercise = nextPracticeExercise(learner.learner.id, session.sessionId).exercise;
+    const answer = await responseJson<{ answer: { aiVerdict: string; correct: boolean } }>(await answerRoute(
+      post({ exerciseId: exercise?.exerciseId, answer: "adpat", usedHint: true }), params(session.sessionId),
+    ));
+    expect(answer.answer).toMatchObject({ aiVerdict: "almost", correct: true });
+    // The attempt is recorded (answers grows, word scheduled a day out) ...
+    const progress = db().prepare("SELECT answers, correct_answers, next_at FROM word_progress WHERE learner_id = ? AND expression_id = ?")
+      .get(learner.learner.id, expressionId) as { answers: number; correct_answers: number; next_at: string };
+    expect(progress.answers).toBe(1);
+    expect(progress.next_at).not.toBeNull();
+    const finished = finishPracticeSession(learner.learner.id, session.sessionId, { now: new Date(Date.parse(new Date().toISOString())) });
+    // ... but the summary never counts Almost as correct.
+    expect(finished).toMatchObject({ answered: 1, correct: 0 });
+    expect(finished.words?.[0]).toMatchObject({ outcome: "almost", checked: true });
+    // Re-fetching the finished summary replays the stored legacy JSON.
+    expect(finishPracticeSession(learner.learner.id, session.sessionId)).toEqual(finished);
+  });
+
   it("checks the final collocation frame instead of the pool sentence", async () => {
     const learner = login();
     const { expressionId } = seedExpression(learner.learner.id, { text: "resolve", meaning: "find a solution to a problem" });

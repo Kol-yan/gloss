@@ -1321,7 +1321,13 @@ export function finishPracticeSession(
     }
     const now = deps.now ?? new Date();
     const answered = tx.prepare(
-      `SELECT COUNT(*) AS count, COALESCE(SUM(answer_correct), 0) AS correct
+      `SELECT COUNT(*) AS count, COALESCE(SUM(CASE
+         WHEN item.answer_correct = 1
+           AND CASE WHEN json_valid(item.output_evaluation_json) THEN json_extract(item.output_evaluation_json, '$.verdict') END IS NOT 'almost'
+           AND CASE WHEN json_valid(item.answer_json) THEN json_extract(item.answer_json, '$.aiVerdict') END IS NOT 'almost'
+           AND NOT EXISTS (SELECT 1 FROM word_practice_events AS almost_event
+             WHERE almost_event.id = item.id AND almost_event.learner_id = item.learner_id AND almost_event.ai_verdict = 'almost')
+         THEN 1 ELSE 0 END), 0) AS correct
        FROM practice_session_items AS item
        WHERE item.learner_id = ? AND item.session_id = ? AND item.status = 'answered'
          AND item.answer_correct IS NOT NULL
@@ -2040,12 +2046,36 @@ function hasRecentReveal(db: DatabaseSync, learnerId: string, expressionId: stri
   ).get(learnerId, expressionId, cutoff));
 }
 
-function relativeReturnText(value: string, now: Date): string {
-  // A miss comes back within the hour: say so instead of rounding up to a day.
+const RETURN_IMMINENT_MS = 60 * 60 * 1000;
+
+function zonedDayKey(at: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+}
+
+// The promised return is a calendar promise, so it is computed from calendar
+// days in an explicit zone (UTC by default: no learner timezone is stored),
+// never by rounding a sub-day delta up to "tomorrow". A return at most an
+// hour away is imminent however the calendar date falls, so it can never be
+// promised as "tomorrow" and then be available minutes later.
+export function practiceReturnText(value: string, now: Date, timeZone = "UTC"): string {
   const at = new Date(value);
-  if (at.getTime() > now.getTime() && at.toISOString().slice(0, 10) === now.toISOString().slice(0, 10)) return "later today";
-  const days = Math.max(1, Math.ceil((new Date(value).getTime() - now.getTime()) / (24 * 60 * 60 * 1000)));
-  return days === 1 ? "tomorrow" : `in ${days} days`;
+  if (Number.isNaN(at.getTime())) return relativeReturnText(value, now);
+  const deltaMs = at.getTime() - now.getTime();
+  if (deltaMs <= RETURN_IMMINENT_MS) return "later today";
+  const dayDiff = Math.round(
+    (Date.parse(`${zonedDayKey(at, timeZone)}T00:00:00.000Z`) - Date.parse(`${zonedDayKey(now, timeZone)}T00:00:00.000Z`)) / (24 * 60 * 60 * 1000),
+  );
+  if (dayDiff <= 0) return "later today";
+  return dayDiff === 1 ? "tomorrow" : `in ${dayDiff} days`;
+}
+
+function relativeReturnText(value: string, now: Date): string {
+  const at = new Date(value);
+  const deltaMs = at.getTime() - now.getTime();
+  // A miss comes back within the hour (or has just come due): say so instead
+  // of rounding a sub-day delta up to a day. Beyond that, whole calendar days.
+  if (Number.isNaN(at.getTime()) || deltaMs <= RETURN_IMMINENT_MS) return "later today";
+  return practiceReturnText(value, now);
 }
 
 // Answered words in session order for the finished-session screen. Unanswered
@@ -2099,7 +2129,7 @@ function buildFinishWords(
     ).get(learnerId, String(item.expression_id)) as { status: string; next_at: string | null } | undefined;
     const status = (progress ? String(progress.status) : beforeStatus) as "learning" | "ready" | "active" | "hidden";
     // A hidden word never comes back, so its calendar date must not leak in
-    // as a "tomorrow" return; a return later the same UTC day reads better as
+    // as a "tomorrow" return; an imminent or same-day return reads better as
     // "later today" through the shared end-screen helper.
     const comesBackText = status === "hidden"
       ? "Hidden from practice"
@@ -2153,14 +2183,13 @@ function isUnavailableFinishAnswer(
   ).get(itemId, learnerId));
 }
 
-// Used by the finished-session screen: a return later on the same UTC day is
-// more useful to the learner than calling it "tomorrow".
+// Used by the finished-session screen: the return text must match the actual
+// availability moment, so an imminent return is never called "tomorrow".
 function nextRoundReturnText(nextAt: string | null, now: Date): string | null {
   if (!nextAt) return null;
   const at = new Date(nextAt);
   if (Number.isNaN(at.getTime())) return null;
-  if (at.toISOString().slice(0, 10) === now.toISOString().slice(0, 10)) return "later today";
-  return relativeReturnText(nextAt, now);
+  return practiceReturnText(nextAt, now);
 }
 
 function containsWord(text: string, word: string): boolean {
