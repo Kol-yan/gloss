@@ -4,6 +4,7 @@ import { loadDataset, parseDataset } from "../../eval/bench/lib/datasets";
 import { ADAPTERS } from "../../eval/bench/lib/roles";
 import type { CallOutcome } from "../../eval/bench/lib/target";
 import { main, parseOptions, runItems } from "../../eval/bench/run";
+import { benchArguments } from "../../eval/run-evaluation";
 
 describe("bench datasets", () => {
   it("load and pass validation", async () => {
@@ -72,6 +73,28 @@ describe("bench datasets", () => {
     const line = JSON.stringify({ id: "d-1", transcript: "um hi", expected: "Hi." });
     expect(() => parseDataset("dictation", `${line}\n${line}`)).toThrow(/duplicate id/);
     expect(() => parseDataset("dictation", JSON.stringify({ id: "d-1", transcript: "a", expected: "A", extra: 1 }))).toThrow();
+  });
+});
+
+describe("practice roles", () => {
+  it("send the app's own request and answer I don't know without a model", async () => {
+    const items = await loadDataset("practice-output");
+    const unknown = items.find((item) => item.group === "dont-know")!;
+    expect(ADAPTERS["practice-output"].request(unknown, "smart")).toBeNull();
+    expect(ADAPTERS["practice-output"].judge(unknown, null)).toMatchObject({ valid: true, card: { verdict: "fail", example: expect.stringMatching(/\w/) } });
+    for (const target of ["go off", "in the meantime", "go on", "reflect", "rule out"]) {
+      expect(items.filter((item) => item.target === target).map((item) => item.group), target)
+        .toEqual(expect.arrayContaining(["correct", "wrong", "other-meaning", "dont-know"]));
+    }
+    const pool = await loadDataset("practice-pool");
+    expect(pool).toHaveLength(10);
+    expect(pool.filter((item) => item.group === "several-meanings").length).toBeGreaterThanOrEqual(4);
+    expect(ADAPTERS["practice-pool"].request(pool[0], "fast")).toMatchObject({ kind: "practice", reservationRole: "practice_pool" });
+  });
+
+  it("the short evaluation runner measures the current judge and needs --live to spend", () => {
+    expect(benchArguments([])).toEqual(["--role", "practice-output", "--dry-run", "--max-usd", "0.15"]);
+    expect(benchArguments(["--live", "--cap-usd", "0.25"])).toEqual(["--role", "practice-output", "--max-usd", "0.25"]);
   });
 });
 
@@ -145,7 +168,7 @@ describe("runItems", () => {
 
 describe("dry run", () => {
   it("runs each role through the app's mock provider without keys", async () => {
-    for (const role of ["proofread", "dictation", "evaluation"]) {
+    for (const role of ["proofread", "dictation", "evaluation", "practice-output", "practice-pool"]) {
       const written = new Map<string, string>();
       const logs: string[] = [];
       const code = await main(["--role", role, "--dry-run", "--limit", "3"], {

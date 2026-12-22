@@ -5,7 +5,7 @@ import { z } from "zod";
 import { normalizeText, splitSentences } from "@/lib/text";
 import { buildCleanupMessages, DICTATION_CLEANUP_VERSION, DICTATION_JSON_SCHEMA, parseCleanup } from "@/server/dictation/service";
 import { parseModelJson } from "@/server/models/json";
-import { DICTATION_CLEANUP_ROLE, EVALUATE_ATTEMPT_ROLE, PROOFREAD_ROLE } from "@/server/models/roles";
+import { DICTATION_CLEANUP_ROLE, EVALUATE_ATTEMPT_ROLE, PRACTICE_GENERATION_ROLE, PRACTICE_OUTPUT_ROLE, PROOFREAD_ROLE } from "@/server/models/roles";
 import {
   buildEvaluationMessages,
   computeVerdict,
@@ -13,10 +13,24 @@ import {
   EVALUATION_PROMPT_VERSION,
   parseEvaluation,
 } from "@/server/practice/evaluation";
+import {
+  buildPoolMessages,
+  inspectBundle,
+  PRACTICE_POOL_JSON_SCHEMA,
+  PRACTICE_POOL_PROMPT_VERSION,
+} from "@/server/practice/exercise-pool";
+import {
+  buildPracticeOutputMessages,
+  parsePracticeOutput,
+  PRACTICE_OUTPUT_JSON_SCHEMA,
+  PRACTICE_OUTPUT_PROMPT_VERSION,
+} from "@/server/practice/output-evaluation";
+import { curatedExampleFor } from "@/server/practice/senses";
+import { buildPracticeFeedbackLines } from "@/server/practice/sessions";
 import { resolveProofread } from "@/server/proofread/edits";
 import { buildProofreadMessages, PROOFREAD_PROMPT_VERSION } from "@/server/proofread/prompt";
 import { parseProofreadOutput, PROOFREAD_JSON_SCHEMA } from "@/server/proofread/schema";
-import type { BenchRole, DictationItem, EvaluationItem, ItemFor, ProofreadItem } from "./datasets";
+import type { BenchRole, DictationItem, EvaluationItem, ItemFor, PracticeOutputItem, PracticePoolItem, ProofreadItem } from "./datasets";
 import {
   scoreDictation,
   scoreEvaluation,
@@ -32,13 +46,31 @@ import type { RoleCall } from "./target";
 export type RoleResult =
   | { role: "proofread"; valid: boolean; score: ProofreadScore | null; edits: string[]; improvements: number }
   | { role: "dictation"; valid: boolean; score: DictationScore | null; output: string | null; appAccepted: boolean }
-  | { role: "evaluation"; valid: boolean; score: EvaluationScore; verdict: JudgedVerdict | null };
+  | { role: "evaluation"; valid: boolean; score: EvaluationScore; verdict: JudgedVerdict | null }
+  | { role: "practice-output"; valid: boolean; acceptable: boolean; card: LearnerCard | null }
+  | { role: "practice-pool"; valid: boolean; accepted: PoolExerciseText[]; rejected: PoolRejectedText[] };
+
+// What the learner reads after answering, with nothing shortened.
+export interface LearnerCard {
+  verdict: "pass" | "almost" | "fail";
+  feedback: string;
+  gotIt: string;
+  fix: string;
+  polish: string;
+  example: string;
+}
+
+export interface PoolExerciseText {
+  rung: number; sentence: string; senseContext: string; options: string[] | null; answer: string; hint: string; example: string;
+}
+export interface PoolRejectedText { reason: string; rung: number | null; text: string }
 
 export interface RoleAdapter<R extends BenchRole> {
   role: R;
   promptVersion: string;
   defaultTier: ModelTier;
-  request(item: ItemFor<R>, tier: ModelTier): RoleCall;
+  // Null when the app answers this item without a model.
+  request(item: ItemFor<R>, tier: ModelTier): RoleCall | null;
   // `content` is null when the call itself failed.
   judge(item: ItemFor<R>, content: string | null): RoleResult;
 }
@@ -132,4 +164,83 @@ const evaluation: RoleAdapter<"evaluation"> = {
   },
 };
 
-export const ADAPTERS: { [R in BenchRole]: RoleAdapter<R> } = { proofread, dictation, evaluation };
+const practiceOutput: RoleAdapter<"practice-output"> = {
+  role: "practice-output",
+  promptVersion: PRACTICE_OUTPUT_PROMPT_VERSION,
+  defaultTier: PRACTICE_OUTPUT_ROLE.tier,
+  request(item: PracticeOutputItem, tier) {
+    if (item.group === "dont-know") return null;
+    return {
+      kind: "evaluate",
+      reservationRole: "practice_output",
+      tier,
+      messages: buildPracticeOutputMessages({ ...item, response: item.answer }),
+      jsonSchema: PRACTICE_OUTPUT_JSON_SCHEMA,
+      maxTokens: PRACTICE_OUTPUT_ROLE.maxTokens,
+      temperature: PRACTICE_OUTPUT_ROLE.temperature,
+      reasoningEffort: PRACTICE_OUTPUT_ROLE.reasoningEffort,
+    };
+  },
+  judge(item: PracticeOutputItem, content) {
+    const curated = curatedExampleFor(item.target, item.meaning) ?? "";
+    if (item.group === "dont-know") {
+      return {
+        role: "practice-output", valid: true, acceptable: true,
+        card: { verdict: "fail", feedback: "", gotIt: "", fix: "", polish: "", example: curated },
+      };
+    }
+    const evaluation = content === null ? null : parsePracticeOutput(content, item.taskType);
+    if (!evaluation || evaluation.verdict === "unavailable") {
+      return { role: "practice-output", valid: false, acceptable: false, card: null };
+    }
+    const lines = buildPracticeFeedbackLines({
+      ...evaluation, correct: evaluation.verdict !== "fail", yourAnswer: item.answer, taskType: item.taskType,
+    });
+    const line = (label: string) => lines.find((entry) => entry.label === label)?.text ?? "";
+    return {
+      role: "practice-output",
+      valid: true,
+      acceptable: item.acceptable.includes(evaluation.verdict),
+      card: {
+        verdict: evaluation.verdict, feedback: evaluation.feedback,
+        gotIt: line("Got it"), fix: line("Fix"), polish: line("Polish"), example: evaluation.example || curated,
+      },
+    };
+  },
+};
+
+const practicePool: RoleAdapter<"practice-pool"> = {
+  role: "practice-pool",
+  promptVersion: PRACTICE_POOL_PROMPT_VERSION,
+  defaultTier: PRACTICE_GENERATION_ROLE.tier,
+  request(item: PracticePoolItem, tier) {
+    return {
+      kind: "practice",
+      reservationRole: "practice_pool",
+      tier,
+      messages: buildPoolMessages({ expression: item.expression, meaning: item.meaning, recentSentences: [], nonce: item.id }),
+      jsonSchema: PRACTICE_POOL_JSON_SCHEMA,
+      maxTokens: PRACTICE_GENERATION_ROLE.maxTokens,
+      temperature: PRACTICE_GENERATION_ROLE.temperature,
+    };
+  },
+  judge(item: PracticePoolItem, content) {
+    if (content === null) return { role: "practice-pool", valid: false, accepted: [], rejected: [] };
+    const { bundle, accepted, rejections } = inspectBundle(content, item.expression, item.meaning, new Set());
+    const raw = (parseModelJson(content) as { exercises?: unknown[] } | undefined)?.exercises ?? [];
+    return {
+      role: "practice-pool",
+      valid: bundle !== null,
+      accepted: accepted.map(({ rung, sentence, senseContext, options, answer, hint, example }) =>
+        ({ rung, sentence, senseContext: senseContext ?? "", options, answer, hint, example })),
+      rejected: rejections.map(({ index, reason }) => {
+        const exercise = raw[index] as { rung?: unknown } | undefined;
+        return { reason, rung: typeof exercise?.rung === "number" ? exercise.rung : null, text: JSON.stringify(exercise ?? null) };
+      }),
+    };
+  },
+};
+
+export const ADAPTERS: { [R in BenchRole]: RoleAdapter<R> } = {
+  proofread, dictation, evaluation, "practice-output": practiceOutput, "practice-pool": practicePool,
+};

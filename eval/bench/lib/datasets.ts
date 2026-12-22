@@ -8,7 +8,7 @@ import { z } from "zod";
 import { normalizeText } from "@/lib/text";
 import { containsWords, uniqueRange } from "./scorers";
 
-export const ROLES = ["proofread", "dictation", "evaluation"] as const;
+export const ROLES = ["proofread", "dictation", "evaluation", "practice-output", "practice-pool"] as const;
 export type BenchRole = (typeof ROLES)[number];
 
 export const DATA_DIR = fileURLToPath(new URL("../data/", import.meta.url));
@@ -16,6 +16,8 @@ export const DATASET_FILES: Record<BenchRole, string> = {
   proofread: resolve(DATA_DIR, "proofread.jsonl"),
   dictation: resolve(DATA_DIR, "dictation.jsonl"),
   evaluation: resolve(DATA_DIR, "evaluation.jsonl"),
+  "practice-output": resolve(DATA_DIR, "practice-output.jsonl"),
+  "practice-pool": resolve(DATA_DIR, "practice-pool.jsonl"),
 };
 
 const id = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
@@ -63,13 +65,41 @@ export const EvaluationItem = z.object({
 }).strict();
 export type EvaluationItem = z.infer<typeof EvaluationItem>;
 
-export type ItemFor<R extends BenchRole> = R extends "proofread"
-  ? ProofreadItem
-  : R extends "dictation"
-    ? DictationItem
-    : EvaluationItem;
+const outputVerdict = z.enum(["pass", "almost", "fail"]);
+export const PracticeOutputItem = z.object({
+  id,
+  // `dont-know` items never reach a model, exactly as in the app.
+  group: z.enum(["correct", "wrong", "other-meaning", "dont-know", "injection"]),
+  taskType: z.enum(["define_in_own_words", "use_in_sentence"]),
+  target: z.string().min(1),
+  meaning: z.string().min(1),
+  partOfSpeech: z.string().nullable(),
+  answer: z.string().max(500),
+  acceptable: z.array(outputVerdict).min(1),
+}).strict();
+export type PracticeOutputItem = z.infer<typeof PracticeOutputItem>;
 
-const SCHEMAS = { proofread: ProofreadItem, dictation: DictationItem, evaluation: EvaluationItem } as const;
+export const PracticePoolItem = z.object({
+  id,
+  group: z.enum(["several-meanings", "one-meaning"]),
+  expression: z.string().min(1),
+  meaning: z.string().min(1),
+}).strict();
+export type PracticePoolItem = z.infer<typeof PracticePoolItem>;
+
+interface ItemTypes {
+  proofread: ProofreadItem;
+  dictation: DictationItem;
+  evaluation: EvaluationItem;
+  "practice-output": PracticeOutputItem;
+  "practice-pool": PracticePoolItem;
+}
+export type ItemFor<R extends BenchRole> = ItemTypes[R];
+
+const SCHEMAS = {
+  proofread: ProofreadItem, dictation: DictationItem, evaluation: EvaluationItem,
+  "practice-output": PracticeOutputItem, "practice-pool": PracticePoolItem,
+} as const;
 
 // Checks that go beyond the shape: positions must be addressable exactly the
 // way the app addresses them, and the answer key must be self-consistent.
@@ -97,7 +127,10 @@ export function itemProblems(role: BenchRole, item: unknown): string[] {
       if (!containsWords(entry.transcript, term)) problems.push(`keep term not spoken: ${term}`);
       if (!containsWords(entry.expected, term)) problems.push(`keep term not expected: ${term}`);
     }
-  } else {
+  } else if (role === "practice-output") {
+    const entry = item as PracticeOutputItem;
+    if ((entry.group === "dont-know") !== (entry.answer === "")) problems.push("only dont-know items have an empty answer");
+  } else if (role === "evaluation") {
     const entry = item as EvaluationItem;
     if (!entry.acceptable.includes(entry.expected)) problems.push("expected verdict is not acceptable");
   }
