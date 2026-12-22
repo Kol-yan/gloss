@@ -164,18 +164,28 @@ export interface SelectionInput {
   learnerLevel?: string | null;
 }
 
-// Transparent starter expressions below an Advanced learner's level are not
-// new material for them. Saved or already-practised words stay eligible:
-// the learner chose them, or review is due.
-export function isBelowLevelTransparentSeed(word: StoredWord, learnerLevel?: string | null): boolean {
-  if (!word.transparent || !learnerLevel) return false;
-  const learnerRank = CEFR_RANK[learnerLevel] ?? 1;
-  if (learnerRank < 2) return false;
+// General level policy (no per-expression exception list): an untouched,
+// not-user-saved starter seed whose curated level is strictly below the
+// learner's level is too basic as new practice material at that level, so
+// queue assembly skips it. Two routes to "too basic": a transparent seed one
+// level below (its meaning needs no teaching), or any seed two or more
+// levels below. One level below and opaque is ordinary consolidation and
+// stays eligible. Rows are never deleted: saved, already-practised
+// or really-used words stay eligible (the learner chose them or review is
+// due), and a word queued earlier is simply bypassed in later rounds.
+export function isBelowLevelSeed(word: StoredWord, learnerLevel?: string | null): boolean {
+  if (!learnerLevel) return false;
+  const learnerRank = CEFR_RANK[learnerLevel];
+  if (learnerRank === undefined) return false;
   const entryRank = word.level ? CEFR_RANK[word.level] : undefined;
   if (entryRank === undefined || entryRank >= learnerRank) return false;
+  if (!word.transparent && learnerRank - entryRank < 2) return false;
   if (isUserSaved(word)) return false;
-  return word.answers === 0 && word.realUseCount === 0 && word.productiveAnswers === 0;
+  return word.answers === 0 && word.correctAnswers === 0 && word.realUseCount === 0 && word.productiveAnswers === 0;
 }
+
+// Backwards-compatible name for the earlier transparent-only rule.
+export const isBelowLevelTransparentSeed = isBelowLevelSeed;
 
 // Fill the 3/3/2 session shape first, then use any remaining seats for due
 // candidates. The tail still respects due time and history caps.
@@ -184,7 +194,7 @@ export function pickWords(input: SelectionInput): SessionWord[] {
   const now = input.now;
   const nowMs = now.getTime();
   const eligible = input.words.filter((word) =>
-    !isBelowLevelTransparentSeed(word, input.learnerLevel) &&
+    !isBelowLevelSeed(word, input.learnerLevel) &&
     word.status !== "hidden" &&
     isDue(word, nowMs) &&
     (word.dailyShows ?? 0) < MAX_DAILY_SHOWS &&

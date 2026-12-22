@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { pickWords, isBelowLevelTransparentSeed } from "@/server/learning/priority/scheduler";
 import { choosePracticeTask } from "@/server/practice/pedagogy";
-import { hasAmbiguousDefinitionOptions, hasAmbiguousChoiceOptions, parseBundle, isDefinitionalExampleText } from "@/server/practice/exercise-pool";
+import { hasAmbiguousDefinitionOptions, hasAmbiguousChoiceOptions, parseBundle, isDefinitionalExampleText, senseContextIsValid, hintIsUseless } from "@/server/practice/exercise-pool";
 import { softOpening } from "@/server/practice/sessions";
 import { isDefinitionalExample } from "@/server/practice/sessions";
 import { exampleSegments } from "@/components/practice-session";
@@ -105,5 +105,82 @@ describe("choice ambiguity beyond find out/look up (wave119 L review)", () => {
     expect(go.senses!.map((s) => s.example)).toContain("The lights went off during the storm.");
     const lesson = softOpening([{ row: { routed: true, task: { taskType: "use_in_sentence", rung: 4, stuck: false }, choice: { correctAnswers: 0 }, word: {} } as never, taskType: "use_in_sentence" }]);
     expect(lesson[0].taskType).toBe("use_in_sentence");
+  });
+});
+
+describe("general level policy (wave123 L)", () => {
+  const reported = ["of course", "wait for", "how many", "how much", "all right"];
+  const extraBasic = ["thank you", "hold on"];
+  it("excludes untouched below-level seeds for B2/C1 without any exception list, keeps them at their level", () => {
+    for (const text of [...reported, ...extraBasic]) {
+      const entry = starterEntry(text)!;
+      expect(entry, text).toBeTruthy();
+      const w = word({ text, normalized: text, level: entry.level, transparent: entry.transparent ?? false, band: entry.band });
+      expect(isBelowLevelTransparentSeed(w, "C1"), text).toBe(true);
+      // One level below and opaque stays eligible (consolidation); the
+      // transparent seed (wait for) is already too basic for B2.
+      expect(isBelowLevelTransparentSeed(w, "B2"), text).toBe(entry.transparent === true || entry.level === "A2");
+      expect(isBelowLevelTransparentSeed(w, entry.level), text).toBe(false);
+      expect(isBelowLevelTransparentSeed({ ...w, answers: 1 }, "C1"), text).toBe(false);
+      expect(isBelowLevelTransparentSeed({ ...w, savedByUser: true }, "C1"), text).toBe(false);
+    }
+  });
+  it("keeps a useful expression at its own level in the new queue", () => {
+    const entry = starterEntry("in the meantime")!;
+    expect(entry.level).toBe("C1");
+    const w = word({ text: entry.text, normalized: entry.text, level: entry.level, transparent: false, band: entry.band });
+    expect(isBelowLevelTransparentSeed(w, "C1")).toBe(false);
+    const picked = pickWords({ words: [w], brandNewToday: 0, accuracy: null, now: NOW, learnerLevel: "C1", size: 8 });
+    expect(picked.map((x) => x.text)).toContain("in the meantime");
+  });
+  it("already-queued below-level seeds are bypassed, not deleted (pickWords is read-only)", () => {
+    const w = word({ text: "of course", normalized: "of course", level: "B1", transparent: false });
+    const before = { ...w };
+    const picked = pickWords({ words: [w], brandNewToday: 0, accuracy: null, now: NOW, learnerLevel: "C1", size: 8 });
+    expect(picked).toEqual([]);
+    expect(w).toEqual(before);
+  });
+});
+
+describe("polysemous sense context and hint validation (wave123 L)", () => {
+  it("go on carries senses; a separate unambiguous context sentence is required", () => {
+    const go = starterEntry("go on")!;
+    expect(go.senses?.map((x) => x.id)).toEqual(["continue", "happen", "proceed-encourage"]);
+    const meaning = go.senses![0].gloss;
+    expect(senseContextIsValid("go on", meaning, "Please go on with the story; we are listening.")).toBe(true);
+    expect(senseContextIsValid("go on", meaning, "The meeting went on for almost two hours.")).toBe(false);
+    expect(senseContextIsValid("go on", meaning, "")).toBe(false);
+    expect(senseContextIsValid("go on", meaning, null)).toBe(false);
+    expect(senseContextIsValid("go on", meaning, "The meeting will go on for almost two hours." as unknown as string)).toBe(false);
+    expect(senseContextIsValid("go on", meaning, 123 as unknown as string)).toBe(false);
+    expect(senseContextIsValid("go on", meaning, [] as unknown as string)).toBe(false);
+    expect(senseContextIsValid("go on", meaning, {} as unknown as string)).toBe(false);
+    // The matching sense still passes with its own context.
+    const happen = go.senses![1].gloss;
+    expect(senseContextIsValid("go on", happen, "The meeting will go on for almost two hours.")).toBe(true);
+  });
+  it("useless hint types and answer-revealing hints are rejected, substantive hints kept", () => {
+    expect(hintIsUseless("phrase")).toBe(true);
+    expect(hintIsUseless("A phrasal verb")).toBe(true);
+    const mk = (hint: string) => {
+      const ex = (rung: number) => ({ rung, sentence: rung === 1 ? "She will find out tomorrow." : rung === 2 ? "To learn a fact you did not know" : rung === 3 ? "She will ___ tomorrow." : "He will ___ tomorrow morning.", senseContext: "She will find out tomorrow.", context: rung === 4 ? "A situation where learning a new fact matters here." : "", prompt: "Choose.", options: rung === 1 ? ["learn a fact you did not know", "guess a fact", "forget a fact quickly", "hide a fact away"] : rung === 4 ? null : ["find out", "guess", "ignore", "forget"], acceptedAnswers: rung === 4 ? ["find out"] : null, fillAnswers: rung === 4 ? ["find out"] : null, answer: rung === 1 ? "learn a fact you did not know" : "find out", hint, example: "She will find out tomorrow." });
+      return JSON.stringify({ wordData: { origin: "", morphology: "", partOfSpeech: "phrasal verb", collocations: [], confusables: [], translation: "" }, exercises: [ex(1), ex(2), ex(3), ex(4)] });
+    };
+    expect(parseBundle(mk("find out"), "find out", "learn a fact you did not know", new Set())).toBeNull();
+    // Non-string senseContext must drop the item, never throw.
+    const badType = mk("Think about discovering something new.").replace('"She will find out tomorrow."', '123');
+    expect(() => parseBundle(badType, "find out", "learn a fact you did not know", new Set())).not.toThrow();
+    // Wrong-sense context for go on (continue shown, happen context) rejected at bundle level.
+    const goMk = (senseContext: unknown) => {
+      const ex = (rung: number) => ({ rung, sentence: rung === 1 ? "Please go on with the story now." : rung === 2 ? "continue doing something after a pause" : rung === 3 ? "Please ___ with the story now." : "Please ___ with the story now.", senseContext, context: rung === 4 ? "A situation where continuing matters here." : "", prompt: "Choose.", options: rung === 1 ? ["continue doing something after a pause","stop talking completely now","leave the room quietly now","begin again from the start"] : rung === 4 ? null : ["go on","leave","begin","finish"], acceptedAnswers: rung === 4 ? ["go on"] : null, fillAnswers: rung === 4 ? ["go on"] : null, answer: rung === 1 ? "continue doing something after a pause" : "go on", hint: "Recall proceeding after a pause.", example: "Please go on with the story now." });
+      return JSON.stringify({ wordData: { origin: "", morphology: "", partOfSpeech: "phrasal verb", collocations: [], confusables: [], translation: "" }, exercises: [ex(1), ex(2), ex(3), ex(4)] });
+    };
+    expect(parseBundle(goMk("The meeting will go on for almost two hours."), "go on", "continue doing something after a pause", new Set())).toBeNull();
+    expect(() => parseBundle(goMk(123), "go on", "continue doing something after a pause", new Set())).not.toThrow();
+    expect(parseBundle(goMk(123), "go on", "continue doing something after a pause", new Set())).toBeNull();
+    expect(parseBundle(mk("phrase"), "find out", "learn a fact you did not know", new Set())).toBeNull();
+    const ok = parseBundle(mk("Think about discovering something new."), "find out", "learn a fact you did not know", new Set());
+    expect(ok?.exercises.length).toBeGreaterThanOrEqual(4);
+    expect(ok?.exercises.every((e) => e.hint === "Think about discovering something new.")).toBe(true);
   });
 });

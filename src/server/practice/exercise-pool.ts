@@ -15,6 +15,8 @@ import { ModelOutputError } from "../models/errors";
 import { runReservedChat } from "../models/reserved-chat";
 import { reserve } from "../budget";
 import { starterEntry } from "../learning/starter";
+import { practiceHintLeaks } from "./hints";
+import { senseTokens, shownSenseFor } from "./senses";
 import { normalizeForMatch, containsPhrase } from "./text";
 import { pickVariant } from "./variant-rotation";
 
@@ -24,6 +26,8 @@ export type PoolExercise = {
   rung: 1 | 2 | 3 | 4;
   sentence: string;
   context?: string | null;
+  // Separate unambiguous sentence pinning one sense for polysemous words.
+  senseContext?: string | null;
   situation?: string | null;
   prompt: string;
   options: string[] | null;
@@ -78,11 +82,12 @@ export const PRACTICE_POOL_JSON_SCHEMA = {
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["rung", "sentence", "context", "prompt", "options", "acceptedAnswers", "fillAnswers", "answer", "hint", "example"],
+          required: ["rung", "sentence", "context", "senseContext", "prompt", "options", "acceptedAnswers", "fillAnswers", "answer", "hint", "example"],
           properties: {
             rung: { type: "integer", enum: [1, 2, 3, 4] },
             sentence: { type: "string" },
             context: { type: "string" },
+            senseContext: { type: "string" },
             prompt: { type: "string" },
             options: { anyOf: [{ type: "array", minItems: 4, maxItems: 4, items: { type: "string" } }, { type: "null" }] },
             acceptedAnswers: { anyOf: [{ type: "array", minItems: 0, maxItems: 4, items: { type: "string", minLength: 1, maxLength: 120 } }, { type: "null" }] },
@@ -105,7 +110,7 @@ Rung 2: sentence is a concise lexical definition that matches the supplied meani
 Rung 3: sentence has exactly one ___ gap and no other target; prompt asks which expression fills the gap; options are four distinct expressions including the exact target; answer is the exact target.
 For rungs 2 and 3, use distractors that are clearly wrong in the exact sentence. Do not use synonyms, near-synonyms, or any alternative that could also complete the context. Grammatical shape may match, but meaning must not. For rung 1, keep all meanings similar in length and structure while making only one meaning fit. If a rung 3 blank follows "a" or "an", all four options must fit that article equally well.
 Rung 4: sentence is one grammatical fill-in frame with exactly one ___ gap and no target outside the gap. context is a separate short situation without the target or a gap. prompt and context describe a situation where the learner would use the target; options is null; answer is the exact target. acceptedAnswers is an exhaustive list of one to four distinct expressions that answer a type-the-word prompt in this context, including the target. fillAnswers is a separate exhaustive list of one to four distinct strings that grammatically and naturally fill the sentence gap and whose completed sentence contains the target expression; if no small, clear list can be made, leave fillAnswers empty so that fill-in tasks are rejected. Never omit a reasonable alternative from either list. Keep the context specific enough that each list is complete.
-For rungs 1 through 3, acceptedAnswers and fillAnswers are null, and context is empty.
+For rungs 1 through 3, acceptedAnswers and fillAnswers are null, and context is empty. senseContext is a separate one-sentence English example that uses the target in exactly the supplied meaning's sense and no other sense; it must contain the exact target expression, be 12-320 characters, and be unambiguous (for a polysemous target such as "go on", only the intended sense fits). For non-polysemous targets senseContext may repeat the example sentence. Never leave senseContext empty for a polysemous target.
 Also provide wordData: a short factual origin note and word-structure note without repeating the target expression, part of speech, up to eight natural collocations, up to eight known confusable expressions, and a translation only when known from supplied data; use empty strings or empty arrays when information is unavailable. Never invent etymology or confusables. Hints must not reveal the target. Always put the exact target expression, as supplied, in the answer of rungs 2, 3 and 4. Each example must be a complete English sentence containing the exact target expression. Use unique natural sentences across all eight exercises. Keep every field concise: send an empty string rather than null, never markdown. Return only the requested JSON.`;
 
 function clean(value: string): string { return value.replace(/[<>]/g, "").replace(/\s+/g, " ").trim(); }
@@ -215,19 +220,65 @@ function articleDoesNotReveal(sentence: string, options: string[], answer: strin
   return options.every((option) => vowelInitial(option) === answerShape);
 }
 
+
+const SENSE_STOPWORDS = new Set(["the","and","for","with","that","this","from","have","will","would","your","you","are","was","were","been","being","can","could","should","about","into","over","after","before","when","while","what","them","they","then","than","also","just","like","some","more","most","other","only","please","tell","done","does","into"]);
+export function senseContextIsValid(expression: string, meaning: string, senseContext: unknown): boolean {
+  if (typeof senseContext !== "string") return !shownSenseFor(expression, meaning);
+  const split = shownSenseFor(expression, meaning);
+  if (!split) return true;
+  const text = senseContext.replace(/\s+/g, " ").trim();
+  if (text.length < 12 || text.length > 320 || !containsPhrase(text, expression)) return false;
+  const senses = starterEntry(expression)?.senses ?? [];
+  const targetTokens = new Set(senseTokens(expression));
+  const senseTokenSet = (gloss: string, example?: string) => new Set(senseTokens(`${gloss} ${example ?? ""}`).filter((tok) => !SENSE_STOPWORDS.has(tok) && !targetTokens.has(tok)));
+  const shownTokens = senseTokenSet(split.shown.gloss, split.shown.example);
+  const otherSets = senses.filter((s) => s.id !== split.shown.id).map((s) => senseTokenSet(s.gloss, s.example));
+  const otherUnion = new Set(otherSets.flatMap((s) => [...s]));
+  const distinctiveShown = [...shownTokens].filter((tok) => !otherUnion.has(tok));
+  const tokens = new Set(senseTokens(text).filter((tok) => !SENSE_STOPWORDS.has(tok) && !targetTokens.has(tok)));
+  // The context must positively use the shown sense and must not use the
+  // distinctive vocabulary of any other sense. A generic overlap (the/for/time)
+  // can no longer let a wrong-sense sentence through.
+  if (!distinctiveShown.some((tok) => tokens.has(tok))) return false;
+  return otherSets.every((set) => ![...set].filter((tok) => !shownTokens.has(tok)).some((tok) => tokens.has(tok)));
+}
+
+const USELESS_HINT_TYPES = new Set(["phrase", "word", "expression", "verb phrase", "phrasal verb", "idiom", "a phrase", "a word", "an expression", "type: phrase", "type: word"]);
+
+export function hintIsUseless(value: string): boolean {
+  const normalized = value.trim().toLowerCase().replace(/[.:;]+$/, "").replace(/\s+/g, " ");
+  return USELESS_HINT_TYPES.has(normalized) || /^(a |an )?(phrase|word|expression|verb phrase|phrasal verb|idiom)$/.test(normalized);
+}
+
+function hintDisclosure(input: { hint: string; expression: string; meaning: string; answer: string; acceptedAnswers?: string[] | null; sentence?: string; prompt?: string }): boolean {
+  const hint = input.hint.trim();
+  if (!hint) return false;
+  if (hintIsUseless(hint)) return true;
+  if (normalizeForMatch(hint) === normalizeForMatch(input.answer)) return true;
+  return practiceHintLeaks(hint, {
+    expression: input.expression,
+    answer: input.answer,
+    acceptedAnswers: input.acceptedAnswers ?? null,
+    question: input.prompt ?? null,
+    sentence: input.sentence ?? null,
+    meaning: input.meaning,
+    origin: null, morphology: null, collocations: [], confusables: [], translation: null,
+  });
+}
+
 // One item, or null when it cannot be repaired. Every check is about this
 // item alone, so one malformed exercise costs one exercise, not the round.
 function parseExercise(raw: unknown, expression: string, meaning: string): GeneratedExercise | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
   const rung = value.rung;
-  const keys = ["rung", "sentence", "context", "prompt", "options", "acceptedAnswers", "fillAnswers", "answer", "hint", "example"];
-  if (Object.keys(value).some((key) => !keys.includes(key)) || keys.some((key) => !(key in value)) ||
+  const keys = ["rung", "sentence", "context", "senseContext", "prompt", "options", "acceptedAnswers", "fillAnswers", "answer", "hint", "example"];
+  if (Object.keys(value).some((key) => !keys.includes(key)) || keys.filter((k) => k !== "senseContext").some((key) => !(key in value)) ||
     typeof rung !== "number" || !Number.isInteger(rung) || ![1, 2, 3, 4].includes(rung) ||
-    !["sentence", "context", "prompt", "answer", "hint", "example"].every((k) => typeof value[k] === "string" || value[k] === null)) return null;
+    !["sentence", "context", "senseContext", "prompt", "answer", "hint", "example"].every((k) => typeof value[k] === "string" || value[k] === null || (k === "senseContext" && value[k] === undefined))) return null;
   // A model may return null for a field it was not asked to fill (a hint,
   // or the options of a rung 4 recall); an empty string is the absent value.
-  for (const key of ["sentence", "context", "prompt", "answer", "hint", "example"]) {
+  for (const key of ["sentence", "context", "senseContext", "prompt", "answer", "hint", "example"]) {
     if (value[key] === null) value[key] = "";
   }
   // Option rungs use four short options; recall uses no options at all.
@@ -253,6 +304,7 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
     rung: Number(rung) as 1 | 2 | 3 | 4,
     sentence,
     context,
+    senseContext: clean((value.senseContext as string) ?? ""),
     prompt: clean(value.prompt as string),
     answer: clean(value.answer as string),
     hint: clean(value.hint as string),
@@ -312,6 +364,8 @@ function parseExercise(raw: unknown, expression: string, meaning: string): Gener
     if (exercise.options.some((option) => !option || option.length > 120)) return null;
   }
   if (containsPhrase(exercise.hint, expression)) return null;
+  if (!senseContextIsValid(expression, meaning, exercise.senseContext)) return null;
+  if (hintDisclosure({ hint: exercise.hint, expression, meaning, answer: exercise.answer, acceptedAnswers: exercise.acceptedAnswers, sentence: exercise.sentence, prompt: exercise.prompt })) return null;
   if (exercise.sentence.length < 12 || exercise.sentence.length > 320 || exercise.prompt.length < 4 ||
     exercise.prompt.length > 240 || exercise.answer.length > 120 || !exercise.answer ||
     exercise.hint.length > 200 || exercise.example.length > 320) return null;
@@ -376,6 +430,7 @@ function rowExercise(row: Record<string, unknown>): PoolExercise {
     id: String(row.id), expressionId: String(row.expression_id), rung,
     sentence: String(row.sentence), prompt: String(row.prompt),
     context: rung === 4 && stored && !Array.isArray(stored) ? stored.context ?? null : null,
+    senseContext: typeof row.sense_context === "string" ? row.sense_context : null,
     options: rung === 4 ? null : storedChoices,
     acceptedAnswers: rung === 4 ? Array.isArray(stored) ? stored : stored?.acceptedAnswers ?? null : null,
     fillAnswers: rung === 4 && stored && !Array.isArray(stored) ? stored.fillAnswers ?? null : null,
@@ -393,7 +448,13 @@ function claimCached(
         AND h.expression_id = p.expression_id AND h.sentence_hash = p.sentence_hash
       WHERE p.learner_id = ? AND p.expression_id = ? AND p.rung = ?
       GROUP BY p.id`).all(learnerId, expressionId, rung) as Array<Record<string, unknown>>;
-    const available = rows.filter((row) => !excludedSentenceHashes.has(String(row.sentence_hash)));
+    const targetRow = tx.prepare(`SELECT e.text AS text, e.meaning AS meaning FROM expressions e WHERE e.learner_id = ? AND e.id = ?
+      UNION ALL SELECT w.text AS text, NULL AS meaning FROM word_progress w WHERE w.learner_id = ? AND w.expression_id = ? LIMIT 1`)
+      .get(learnerId, expressionId, learnerId, expressionId) as { text: string; meaning: string | null } | undefined;
+    const starter = targetRow ? starterEntry(targetRow.text) : undefined;
+    const targetMeaning = targetRow?.meaning ?? starter?.definition ?? "";
+    const available = rows.filter((row) => !excludedSentenceHashes.has(String(row.sentence_hash)) &&
+      (!targetRow || senseContextIsValid(targetRow.text, targetMeaning, typeof row.sense_context === "string" ? row.sense_context : null)));
     const picked = pickVariant(available.map((row) => ({
       id: String(row.id),
       shownCount: Number(row.shown_count),
@@ -491,15 +552,15 @@ export async function takePoolExercise(
         const hash = sentenceHash(item.sentence);
         if (recent.hashes.has(hash)) continue;
         tx.prepare(`INSERT OR IGNORE INTO practice_exercise_pool
-          (id, learner_id, expression_id, rung, sentence, sentence_hash, prompt, options_json, answer, hint, example, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          (id, learner_id, expression_id, rung, sentence, sentence_hash, prompt, options_json, answer, hint, example, sense_context, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(newId(), learnerId, expressionId, item.rung, item.sentence, hash, item.prompt,
             item.rung === 4 ? JSON.stringify({
               acceptedAnswers: item.acceptedAnswers ?? [],
               fillAnswers: item.fillAnswers ?? [],
               context: item.context ?? "",
             }) : item.options === null ? null : JSON.stringify(item.options),
-            item.answer, item.hint, item.example, now.toISOString());
+            item.answer, item.hint, item.example, item.senseContext ?? "", now.toISOString());
       }
       tx.prepare(`INSERT INTO practice_word_data
         (learner_id, expression_id, origin, morphology, part_of_speech, collocations_json, confusables_json, translation, source, updated_at)

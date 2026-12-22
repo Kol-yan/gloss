@@ -88,6 +88,7 @@ describe("GET /api/health", () => {
         "0040_sentence_key_upgrade.sql",
         "0041_sentence_facts.sql",
         "0042_fix_decisions.sql",
+        "0043_practice_exercise_sense_context.sql",
     ]);
   });
 
