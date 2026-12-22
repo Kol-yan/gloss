@@ -351,11 +351,21 @@ describe("practice session UI", () => {
     expect(notice).not.toContain("try again in a moment");
   });
 
+  it("sends a learner whose keys live on the server to the Mac app, never to a key form", () => {
+    for (const code of ["provider_key_missing", "model_not_selected", "provider_key_rejected"] as const) {
+      const failure = { ok: false as const, code, message: "raw provider error" };
+      const page = friendlyFailure(failure, "prepare", { keySource: "server" });
+      expect(page.action).toEqual({ label: "Providers help", href: "/settings" });
+      expect(`${page.title} ${noticeForAnswerFailure(failure, "server")}`).toContain("Gloss app");
+      expect(noticeForAnswerFailure(failure, "server")).toContain("in the Gloss app");
+    }
+  });
+
   it("names the missing setup step in plain words with one action to fix it", () => {
     const cases = [
-      ["setup-key-missing", "provider_key_missing", "Practice needs your AI key.", "Add your AI key in Settings.", "Add key"],
+      ["setup-key-missing", "provider_key_missing", "Practice needs your provider key.", "Add your provider key in Settings.", "Add key"],
       ["setup-model-unselected", "model_not_selected", "Choose a model for practice.", "Choose a model in Settings.", "Choose model"],
-      ["setup-key-rejected", "provider_key_rejected", "Your AI key isn't working.", "Update your AI key in Settings.", "Update key"],
+      ["setup-key-rejected", "provider_key_rejected", "Your provider key isn't working.", "Update your provider key in Settings.", "Update key"],
     ] as const;
     for (const [fixture, code, title, notice, action] of cases) {
       const raw = { ok: false as const, code, message: "raw provider error: key rejected" };

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/api/use-access";
 import { bootstrapGuestAccess, newRequestId } from "@/features/api/client";
 import { KeyEntryPanel, LocalDesktopPanel } from "@/features/api/access-gate";
+import { guestUnavailableLede, OWN_KEY_HEADING, VERIFICATION_OR_OWN_KEY } from "@/shared/provider-key-copy";
 import { ONBOARDING_LEVEL_GROUP_LIST, type OnboardingLevelGroup, type WordCheckAnswer, type WordCheckResponse } from "@/shared/contracts";
 import { getPracticeLanguageOptions, normalizeLanguageCode, practiceLanguageLabel } from "@/shared/practice-languages";
 import { onboardingClient, type OnboardingClient } from "./client";
@@ -144,10 +145,10 @@ export function OnboardingSignIn() {
         ? localDesktop
           ? <LocalDesktopPanel />
           : <KeyEntryPanel
-              heading="Continue with your own OpenRouter key"
+              heading={OWN_KEY_HEADING}
               lede={turnstileConfigured
-                ? "Free guest access needs verification in this browser. Add your own OpenRouter key to continue."
-                : "Free guest access is unavailable right now. Add your own OpenRouter key to start the word check."}
+                ? VERIFICATION_OR_OWN_KEY
+                : guestUnavailableLede("start the word check")}
               onReady={() => router.refresh()}
             />
         : <>

@@ -105,8 +105,9 @@ export function forgetProviderKey() {
   publish({ ...snapshot, hasKey: false, storageNotice });
 }
 
-// A saved visitor key must never be attached to an invitation-funded request.
+// A saved visitor key must never be attached to a request that someone else
+// pays for, or that the server answers with a key saved there.
 export function getRequestProviderKey() {
   if (!initialized) readBrowserKey();
-  return snapshot.session?.accessMode === "byok" ? providerKey : "";
+  return snapshot.session?.keySource === "browser" ? providerKey : "";
 }

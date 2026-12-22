@@ -6,7 +6,7 @@ test.describe("G3 provider-key status lifecycle", () => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       await joinAsNewLearner(page);
       await page.goto(appUrl("/settings"));
-      await page.getByRole("textbox", { name: "OpenRouter key" }).fill(["sk", "or", "v1", "e2e-placeholder-key"].join("-"));
+      await page.getByRole("textbox", { name: "Provider key" }).fill(["sk", "or", "v1", "e2e-placeholder-key"].join("-"));
       await page.getByRole("button", { name: "Start with my key" }).click();
       const ready = page.getByRole("status").getByText("Your key is ready.", { exact: true });
       await expect(ready).toBeVisible();
@@ -14,7 +14,7 @@ test.describe("G3 provider-key status lifecycle", () => {
 
       await page.getByRole("button", { name: "Forget key" }).click();
       await expect(ready).toHaveCount(0);
-      await expect(page.getByText("Add your OpenRouter key to continue this workspace.", { exact: true })).toBeVisible();
+      await expect(page.getByText("Add your provider key to continue this workspace.", { exact: true })).toBeVisible();
       await screenshot(page, testInfo, `G3-5-key-forgotten-${viewport.name}.png`);
     });
   }

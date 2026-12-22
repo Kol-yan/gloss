@@ -333,23 +333,23 @@ for (const viewport of VIEWPORTS) {
       await expect(page).toHaveURL("/onboarding");
       await waitForGuestStartHydration(page);
       await page.getByRole("button", { name: "Start over as a guest" }).click();
-      await expect(page.getByRole("heading", { name: "Continue with your own OpenRouter key" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Continue with your own provider key" })).toBeVisible();
       await page.goto("/practice");
-      await expect(page.getByRole("heading", { name: "Continue with your own OpenRouter key" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Continue with your own provider key" })).toBeVisible();
       await shot(page, "practice-gate");
       await page.goto("/words");
-      await expect(page.getByRole("heading", { name: "Continue with your own OpenRouter key" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Continue with your own provider key" })).toBeVisible();
       await shot(page, "words-gate");
       await page.goto("/expressions");
-      await expect(page.getByRole("heading", { name: "Continue with your own OpenRouter key" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Continue with your own provider key" })).toBeVisible();
 
       // Back to onboarding for the real own-key entry (screenshot precedes fill).
       await page.goto("/onboarding");
       await waitForGuestStartHydration(page);
       await page.getByRole("button", { name: "Start over as a guest" }).click();
-      await expect(page.getByLabel("OpenRouter key")).toBeEditable();
+      await expect(page.getByLabel("Provider key")).toBeEditable();
       await shot(page, "key-form");
-      await page.getByLabel("OpenRouter key").fill(VISITOR_KEY);
+      await page.getByLabel("Provider key").fill(VISITOR_KEY);
       await page.getByRole("button", { name: "Start with my key" }).click();
       await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
       await shot(page, "welcome");
@@ -951,8 +951,8 @@ test("configured Turnstile still offers own-key entry on practice words onboardi
       guestPosts += 1;
       return route.continue();
     });
-    const ownKeyHeading = page.getByRole("heading", { name: "Continue with your own OpenRouter key" });
-    const turnstileCopy = page.getByText("Complete the security check to use free guest access, or continue with your own OpenRouter key.");
+    const ownKeyHeading = page.getByRole("heading", { name: "Continue with your own provider key" });
+    const turnstileCopy = page.getByText("Complete the security check to use free guest access, or continue with your own provider key.");
     await page.goto("/practice");
     await expect(ownKeyHeading).toBeVisible();
     await expect(turnstileCopy).toBeVisible();
@@ -964,12 +964,12 @@ test("configured Turnstile still offers own-key entry on practice words onboardi
     await expect(page.getByRole("button", { name: "Start over as a guest" })).toBeVisible();
     await page.getByRole("button", { name: "Start over as a guest" }).click();
     await expect(ownKeyHeading).toBeVisible();
-    await expect(page.getByText("Free guest access needs verification in this browser. Add your own OpenRouter key to continue.")).toBeVisible();
+    await expect(page.getByText("Free guest access needs verification in this browser. Add your own provider key to continue.")).toBeVisible();
     expect(guestPosts).toBe(0);
 
     // A successful own-key enrollment reaches onboarding (real BYOK session).
-    await expect(page.getByLabel("OpenRouter key")).toBeEditable();
-    await page.getByLabel("OpenRouter key").fill(VISITOR_KEY);
+    await expect(page.getByLabel("Provider key")).toBeEditable();
+    await page.getByLabel("Provider key").fill(VISITOR_KEY);
     await page.getByRole("button", { name: "Start with my key" }).click();
     await expect(page.getByRole("heading", { name: "Nice to meet you." })).toBeVisible();
     expect(guestPosts).toBe(0);

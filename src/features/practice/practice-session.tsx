@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { buttonClasses } from "@/components/ui/button";
+import { KeyHint } from "@/components/key-hint";
 import { EmptyState } from "@/components/empty-state";
 import { AccessUnavailable, DemoSpentNotice } from "@/components/invite-required";
 import { LoadError, LoadingState } from "@/components/load-states";
@@ -23,6 +24,7 @@ import { useLoad } from "@/features/api/use-load";
 import { setupVoiceReason, type Transcribe } from "@/features/speech/types";
 import type { PracticeKind } from "@/shared/contracts";
 import { modelSetupErrorMessage } from "@/shared/contracts";
+import { DEMO_USED_UP, DEMO_USED_UP_ADD_KEY, SERVER_KEY_HINT } from "@/shared/provider-key-copy";
 import { WrittenPractice } from "./written-practice";
 import type { Evaluation, PracticeTask, SubmitAnswer } from "./types";
 
@@ -37,7 +39,7 @@ function unavailableEvaluation(attemptId: string, failure: ApiFailure, target: s
   const setupMessage = modelSetupErrorMessage(failure.code);
   const retryable = !isQuota(failure) && !isAiOff(failure) && !setupMessage;
   const message = setupMessage ?? (isQuota(failure) || failure.code === "budget_exhausted"
-    ? "The free demo is used up. Add your own OpenRouter key in Settings to keep going."
+    ? DEMO_USED_UP_ADD_KEY
     : isAiOff(failure)
       ? "Checking isn't available today. Your answer wasn't counted."
       : "We couldn't check this answer. It wasn't counted either way.");
@@ -160,7 +162,7 @@ function PracticeForLearner({ expressionId }: { expressionId: string }) {
             </span>
           )}
         >
-          The provider setup is incomplete, so this task could not be prepared. Your answer was not counted and your saved words are intact. Fix the provider or model in Settings — in the local Gloss app that is Mac → Providers — then try again.
+          {access.session?.keySource === "server" ? SERVER_KEY_HINT : null} Your words are saved and nothing was counted.
         </LoadError>
       );
     }
@@ -174,8 +176,7 @@ function PracticeForLearner({ expressionId }: { expressionId: string }) {
             </Link>
           }
         >
-          The free demo is used up. Add your own OpenRouter key in{" "}
-          <Link href="/settings" className="font-semibold underline underline-offset-2">Settings</Link> to keep going. Your expressions are saved.
+          {DEMO_USED_UP} <KeyHint /> Your expressions are saved.
         </LoadError>
       );
     }

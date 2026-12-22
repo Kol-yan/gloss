@@ -228,6 +228,11 @@ export const MeResponse = z.object({
     translationLanguage: z.string().nullable().optional(),
   }),
   accessMode: z.enum(["hosted", "byok"]),
+  // Where the key that pays for cloud checks lives. "hosted": the operator
+  // pays. "server": the learner's keys are saved on the server (always so for
+  // the Mac app's engine), so the website never asks for one. "browser": the
+  // learner still brings a key in this browser.
+  keySource: z.enum(["browser", "server", "hosted"]),
   textEpoch: TextEpoch.optional(),
   decisionsRevision: TextEpoch.optional(),
   settingsRevision: z.string().optional(),

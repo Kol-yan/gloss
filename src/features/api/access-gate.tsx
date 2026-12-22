@@ -4,13 +4,12 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { LoadingState } from "@/components/load-states";
 import { ProviderKeyForm } from "@/components/provider-access";
+import { TURNSTILE_ACCESS_LEDE } from "@/shared/provider-key-copy";
 import { bootstrapGuestAccess } from "./client";
 import { useAccess } from "./use-access";
 
-export const TURNSTILE_ACCESS_LEDE = "Complete the security check to use free guest access, or continue with your own OpenRouter key.";
-
 // Shown when the free guest enrollment is not available: the visitor can enter
-// an OpenRouter key in place and continue, instead of reaching a dead end that
+// a provider key in place and continue, instead of reaching a dead end that
 // only points at Settings.
 export function KeyEntryPanel({ heading, lede, onReady }: {
   heading: string;

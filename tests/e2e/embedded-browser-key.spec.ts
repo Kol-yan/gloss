@@ -44,9 +44,9 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
   // 1. Mac-owned learner session via the launch secret (the standard Mac entry).
   const sessionRes = await request.post(`${EMBEDDED_URL}/api/access/local/desktop`, { headers: { ...secret, Origin: EMBEDDED_URL }, data: {} });
   expect(sessionRes.ok()).toBe(true);
-  // Production session cookies are Secure; over loopback http the test
-  // context may not replay them, so pass the Mac session cookie explicitly.
+  // The engine serves plain http on this Mac, so its cookie is not Secure.
   const setCookie = sessionRes.headersArray().find((h) => h.name.toLowerCase() === "set-cookie")?.value ?? "";
+  expect(setCookie).not.toMatch(/; Secure/i);
   const cookie = setCookie.split(";")[0];
   expect(cookie).toContain("=");
 
@@ -76,6 +76,7 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
   expect(meRes.ok()).toBe(true);
   const me = await meRes.json();
   expect(me.localDesktop).toBe(true);
+  expect(me.keySource).toBe("server");
   expect(me.accessMode).toBe("byok");
   expect(me.aiReady).toBe(true);
   // Per-task readiness: Groq GPT-OSS 120B is chosen for both writing and practice.
@@ -113,8 +114,15 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
   });
   expect(handoffRes.ok()).toBe(true);
   const { code } = await handoffRes.json();
+  // A browser that used an earlier build still holds its Secure cookie. The new
+  // link must win over it.
+  const [name] = cookie.split("=");
+  await page.context().addCookies([{ name, value: "a".repeat(43), url: EMBEDDED_URL, secure: true }]);
   await page.goto(`${EMBEDDED_URL}/api/access/local/desktop/open?code=${code}&to=/editor`);
   await expect(page).toHaveURL("/editor");
+  const signedIn = (await page.context().cookies()).filter((item) => item.name === name);
+  expect(signedIn).toHaveLength(1);
+  expect(signedIn[0].secure).toBe(false);
   await expect(page.getByRole("textbox", { name: "Your text" })).toBeEditable();
 
   expect(await page.evaluate(() => window.localStorage.getItem("gloss.openrouter-key"))).toBeNull();
@@ -153,15 +161,15 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
   if (active.answerMode === "choice") {
     await page.getByRole("radio", { name: answer, exact: true }).check();
   } else {
-    await page.getByRole("textbox", { name: "Your answer" }).fill(answer);
+    await sessionRegion.getByRole("textbox").fill(answer);
   }
-  await page.getByRole("button", { name: "Check answer" }).click();
+  await page.getByRole("button", { name: "Check", exact: true }).click();
   // Breakdown of the answered card is visible before moving on.
   await expect(sessionRegion).toContainText("Correct");
   await expect(sessionRegion).toContainText(item.meaning);
   await page.getByRole("button", { name: "Continue" }).click();
-  const familiarity = page.getByRole("button", { name: "New to me" });
-  const checkAnswer = page.getByRole("button", { name: "Check answer" });
+  const familiarity = page.getByRole("radio", { name: /^New to me/ });
+  const checkAnswer = page.getByRole("button", { name: "Check", exact: true });
   const summary = page.getByRole("heading", { name: /\d+ of \d+ answers correct/ });
   await expect(familiarity.or(checkAnswer)).toBeVisible();
   if (await familiarity.isVisible()) await familiarity.click();
@@ -172,14 +180,16 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
   // 7. My words (/expressions, same screen as /words) with own data + Learning tab.
   await page.goto("/expressions");
   await expect(page.getByText(/resolve/).first()).toBeVisible();
+  // The first card is random: a correct answer may already have moved the saved
+  // word on, so only the filter itself is checked.
   await page.getByRole("button", { name: "Learning" }).click();
-  await expect(page.getByText(/resolve/).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Learning" })).toHaveAttribute("aria-pressed", "true");
 
-  // 8. Embedded Settings is the visible recovery path (Mac → Providers +
-  // Retry) and never offers a browser key field.
+  // 8. Embedded Settings is the visible recovery path (Open Gloss +
+  // Check again) and never offers a browser key field.
   await page.goto("/settings");
-  await expect(page.getByText(/Mac → Providers/).first()).toBeVisible();
-  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open Gloss" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Check again" })).toBeVisible();
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
   await expect(page.getByPlaceholder(/openrouter|api key/i)).toHaveCount(0);
 
@@ -189,4 +199,50 @@ test("embedded Mac handoff with synced Groq: practice, My words, Learning, Check
     expect(body).not.toContain(GROQ_KEY);
     expect(body).not.toContain(OPENROUTER_KEY);
   }
+});
+
+// The same engine before any key is synced. The browser holds a leftover key
+// from another gloss site: it must be neither asked for nor sent.
+test("an engine without keys sends the browser to the Mac app and never asks for a key", async ({ page, request }, testInfo) => {
+  const secret = { "x-gloss-local-secret": EMBEDDED_SECRET, Origin: EMBEDDED_URL };
+  const sessionRes = await request.post(`${EMBEDDED_URL}/api/access/local/desktop`, { headers: secret, data: {} });
+  const cookie = (sessionRes.headersArray().find((h) => h.name.toLowerCase() === "set-cookie")?.value ?? "").split(";")[0];
+  const cleared = await request.put(`${EMBEDDED_URL}/api/desktop/provider-keys`, {
+    headers: { ...secret, Cookie: cookie }, data: { credentials: [] },
+  });
+  expect(cleared.ok(), await cleared.text()).toBe(true);
+  const { code } = await (await request.post(`${EMBEDDED_URL}/api/access/local/desktop/handoff`, {
+    headers: secret, data: { to: "/practice" },
+  })).json() as { code: string };
+
+  await page.addInitScript((key) => window.localStorage.setItem("gloss.openrouter-key", key), OPENROUTER_KEY);
+  const sentKeys: string[] = [];
+  page.on("request", (req) => {
+    const sent = req.headers()["x-gloss-provider-key"];
+    if (sent) sentKeys.push(req.url());
+  });
+
+  const shot = async (name: string) => {
+    const folder = process.env.GLOSS_E2E_SHOTS_DIR ?? testInfo.outputDir;
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.screenshot({ path: path.join(folder, `K-${name}-desktop.png`) });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: path.join(folder, `K-${name}-phone.png`), fullPage: true });
+  };
+  const asksForNoKey = async () => {
+    await expect(page.locator('input[type="password"]')).toHaveCount(0);
+    await expect(page.getByText(/(add|paste|use) your (own )?(provider|OpenRouter|AI) key/i)).toHaveCount(0);
+  };
+
+  await page.goto(`${EMBEDDED_URL}/api/access/local/desktop/open?code=${code}&to=/practice`);
+  await expect(page).toHaveURL(/\/(practice|onboarding)$/);
+  await page.waitForLoadState("networkidle");
+  await asksForNoKey();
+  await shot("practice-without-key-mac-engine");
+
+  await page.goto("/settings");
+  await expect(page.getByText("Practice: add a key in the Gloss app")).toBeVisible();
+  await asksForNoKey();
+  await shot("settings-keys-in-mac-app");
+  expect(sentKeys).toEqual([]);
 });
