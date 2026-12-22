@@ -5,6 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type React
 import { BrandName } from "@/components/brand";
 import { DemoSpentNotice, GuestSessionRecovery } from "@/components/invite-required";
 import { VocabularyPronunciation } from "@/components/vocabulary-pronunciation";
+import { WordReason } from "@/components/word-reason";
 import { PracticeSummary } from "@/components/practice-summary";
 import { StatusLine } from "@/components/status-line";
 import { Button } from "@/components/ui/button";
@@ -1903,6 +1904,7 @@ function PracticeSessionBody({ client, initialFixture, learnerId }: PracticeSess
             <div className={styles.answerBody}>
               <div className={styles.wordRow}>
                 <h1 className={styles.word}>{answer.word}</h1>
+                <WordReason reason={answer.reason} />
                 <PracticeAnswerPronunciation word={answer.word} ipa={answer.ipa} />
                 <div className={styles.wordRowActions}>
                   {answer.allowedReactions.includes("already_know") ? (

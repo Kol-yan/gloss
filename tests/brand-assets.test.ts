@@ -40,7 +40,7 @@ describe("brand assets are generated from the one master mark", () => {
     expect(built.size).toBeGreaterThan(30);
     for (const [file, data] of built) {
       const committed = disk(file);
-      if (file.endsWith(".svg") || file.endsWith(".css")) {
+      if (typeof data === "string") {
         expect(committed.toString("utf8"), file).toBe(data);
       } else if (file.endsWith(".png")) {
         await samePng(file, committed, data as Buffer);

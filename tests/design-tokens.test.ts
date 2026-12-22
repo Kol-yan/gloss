@@ -151,9 +151,9 @@ describe("injected suggestion surfaces stay on the brand roles", () => {
 
   it("practice answer screen wires verdict roles to Correct/Almost/Not quite", () => {
     const tsx = readFileSync(new URL("../src/components/practice-session.tsx", import.meta.url), "utf8");
-    expect(tsx).toContain("styles.answerCorrect");
-    expect(tsx).toContain("styles.answerAlmost");
-    expect(tsx).toContain("styles.answerWrong");
+    expect(tsx).toContain("styles.verdictCorrect");
+    expect(tsx).toContain("styles.verdictAlmost");
+    expect(tsx).toContain("styles.verdictWrong");
     expect(tsx).toContain('"Correct"');
     expect(tsx).toContain('"Almost"');
     expect(tsx).toContain('"Not quite"');
