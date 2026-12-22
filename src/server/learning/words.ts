@@ -22,12 +22,13 @@ import type { ServerDeps } from "../deps";
 import { listExpressions } from "../practice/expressions";
 import { nextPracticeLabel } from "../practice/labels";
 import { readIndependentUseEvents } from "./journal";
+import { learnerLevel } from "./onboarding/word-check";
 import { estimateBand, normalizeWord } from "./priority/intake";
 import { applyRealUse } from "./priority/rules";
 import { contentWords, rankNextUp, type NextUpCandidate } from "./priority/next-up";
 import { readOwnStems } from "./priority/own-text";
 import { BRAND_NEW_PER_DAY, REAL_USES_TO_ACTIVE } from "./priority/settings";
-import { isBrandNew, sessionReasonFor } from "./priority/scheduler";
+import { isBelowLevelSeed, isBrandNew, sessionReasonFor } from "./priority/scheduler";
 import type { StoredWord, WordSource } from "./priority/types";
 import { starterSet } from "./starter";
 import { getCachedPracticeTranslation } from "../practice/translations";
@@ -324,7 +325,10 @@ interface StoredWordInput {
 
 function storedWordFor(input: StoredWordInput): StoredWord {
   const row = input.progress;
+  const curated = starterSet().byText.get(input.normalized);
   return {
+    level: curated?.level ?? null,
+    transparent: curated?.transparent ?? false,
     expressionId: row?.expression_id ?? "",
     learnerId: input.learnerId,
     text: input.text,
@@ -414,7 +418,11 @@ function buildNextUp(
       createdAt: row?.created_at ?? "",
     });
   });
-  const picks = rankNextUp(candidates, readOwnStems(db, learnerId, now));
+  // The same level rule as a round: a base phrase below the learner's level is
+  // never offered as the next word, whatever list it is on.
+  const level = learnerLevel(learnerId, db);
+  const suitable = candidates.filter((candidate) => !isBelowLevelSeed(candidate.word, level));
+  const picks = rankNextUp(suitable, readOwnStems(db, learnerId, now));
   const byId = new Map(candidates.map((candidate) => [candidate.word.normalized, candidate]));
   const day = now.toISOString().slice(0, 10);
   // Same rule as the daily limit in the engine: still brand new and introduced today.

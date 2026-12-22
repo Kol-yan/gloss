@@ -4,6 +4,7 @@ import { WordsResponse } from "@/shared/contracts";
 vi.mock("next/headers", async () => (await import("./helpers/app")).nextHeadersMock);
 
 import { GET as wordsRoute } from "@/app/api/words/route";
+import { recordChosenLevel } from "@/server/learning/onboarding/word-check";
 import { normalizeWord } from "@/server/learning/priority/intake";
 import { stem } from "@/server/learning/priority/next-up";
 import { readOwnStems, readOwnTexts } from "@/server/learning/priority/own-text";
@@ -155,5 +156,18 @@ describe("GET /api/words: next up", () => {
     expect(searched.nextUp).toBeUndefined();
     const filtered = WordsResponse.parse(await (await get("?status=ready")).json());
     expect(filtered.nextUp).toBeUndefined();
+  });
+});
+
+describe("base phrases in Next up", () => {
+  it("leaves out phrases below the learner's level and keeps the ones they saved", async () => {
+    const learner = login("pilot").learner.id;
+    recordChosenLevel(learner, "B2", { db: db() });
+    for (const text of ["of course", "wait for", "how much", "all right", "in the meantime"]) seedProgress(learner, { text });
+    seedExpression(learner, { text: "how many", meaning: "used to ask about a number" });
+    const body = WordsResponse.parse(await (await get()).json());
+    const offered = body.nextUp?.words.map((word) => word.text) ?? [];
+    expect(offered).toEqual(expect.arrayContaining(["in the meantime", "how many"]));
+    for (const base of ["of course", "wait for", "how much", "all right"]) expect(offered).not.toContain(base);
   });
 });
