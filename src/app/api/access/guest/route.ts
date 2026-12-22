@@ -7,7 +7,7 @@ import {
   findLearnerBySessionToken,
   getSessionCookieName,
   renewSessionExpiry,
-  SESSION_TTL_SECONDS,
+  sessionCookie,
 } from "@/server/auth/sessions";
 import { guestAccessAvailability, verifyGuestTurnstile } from "@/server/auth/turnstile";
 import { notifyGuestCreation } from "@/server/budget/alerts";
@@ -16,8 +16,7 @@ import { RateLimitedError } from "@/server/errors";
 import { getDb } from "@/server/db";
 import { errorResponse, jsonError, jsonOk } from "@/server/http";
 import { learnerStatus } from "@/server/auth/status";
-
-const UNAVAILABLE_MESSAGE = "Free guest access is unavailable right now. Add your own OpenRouter key in Settings to keep going.";
+import { GUEST_LIMIT_ADD_KEY, GUEST_UNAVAILABLE_ADD_KEY } from "@/shared/provider-key-copy";
 
 export async function GET() {
   try {
@@ -33,7 +32,7 @@ export async function POST(request: Request) {
     const { turnstileToken } = await parseGuestAccessBody(request);
     const config = getConfig();
     if (isEmbeddedLocalModeActive(config)) {
-      return jsonError("ai_disabled", 503, UNAVAILABLE_MESSAGE);
+      return jsonError("ai_disabled", 503, GUEST_UNAVAILABLE_ADD_KEY);
     }
     const cookieName = getSessionCookieName(request);
     const store = await cookies();
@@ -41,11 +40,11 @@ export async function POST(request: Request) {
     const current = findLearnerBySessionToken(currentToken);
     if (current && currentToken) {
       const renewed = renewSessionExpiry(currentToken);
-      if (renewed) return setSessionCookie(learnerStatus(current), currentToken, cookieName);
+      if (renewed) return signedIn(request, learnerStatus(current), currentToken);
     }
 
     if (!guestAccessAvailability(config).available) {
-      return jsonError("ai_disabled", 503, UNAVAILABLE_MESSAGE);
+      return jsonError("ai_disabled", 503, GUEST_UNAVAILABLE_ADD_KEY);
     }
     if (!await verifyGuestTurnstile(turnstileToken, request, config)) {
       return jsonError("invalid_request", 403, "Please complete the security check and try again.");
@@ -58,7 +57,7 @@ export async function POST(request: Request) {
       redemption = createGuestSession(ipHash, { config, now });
     } catch (error) {
       if (error instanceof RateLimitedError) {
-        const response = jsonError("rate_limited", 429, "Free guest access is limited for today. Add your own OpenRouter key in Settings to keep going.");
+        const response = jsonError("rate_limited", 429, GUEST_LIMIT_ADD_KEY);
         response.headers.set("Retry-After", String(Math.ceil(error.retryAfterMs / 1_000)));
         return response;
       }
@@ -66,15 +65,14 @@ export async function POST(request: Request) {
     }
 
     notifyGuestCreation(getDb(), now, config);
-    return setSessionCookie(learnerStatus(redemption.learner), redemption.sessionToken, cookieName);
+    return signedIn(request, learnerStatus(redemption.learner), redemption.sessionToken);
   } catch (error) {
     return errorResponse(error);
   }
 }
 
-function setSessionCookie(body: unknown, token: string, name: string): NextResponse {
+function signedIn(request: Request, body: unknown, token: string): NextResponse {
   const response = NextResponse.json(body, { headers: { "Cache-Control": "no-store" } });
-  response.cookies.set({ name, value: token, httpOnly: true, sameSite: "lax",
-    secure: process.env.NODE_ENV === "production", path: "/", maxAge: SESSION_TTL_SECONDS });
+  response.cookies.set(sessionCookie(request, token));
   return response;
 }

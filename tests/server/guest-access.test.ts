@@ -253,7 +253,7 @@ describe("guest access", () => {
       expect(response.status).toBe(503);
       const error = ApiError.parse(await response.json());
       expect(error.error.code).toBe("ai_disabled");
-      expect(error.error.message).toContain("Add your own OpenRouter key");
+      expect(error.error.message).toContain("Add your own provider key");
       expect(fetchMock).not.toHaveBeenCalled();
       expect(Number(getDb().prepare("SELECT COUNT(*) AS n FROM guest_enrollments").get()?.n)).toBe(0);
     });
@@ -267,6 +267,7 @@ describe("guest access", () => {
       TURNSTILE_ACTION: "guest_access",
       TURNSTILE_HOSTNAME: "localhost",
       BYOK_TRUST_PROXY_HEADERS: "true",
+      GLOSSY_PUBLIC_URL: "https://gloss.example",
     }, async () => {
       fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
         success: true, action: "guest_access", hostname: "localhost",
@@ -668,6 +669,10 @@ describe("guest access without Turnstile in production", () => {
       expect(locationA).not.toContain("code=");
       contextA.cookie = openedA.cookies.get("glossy_session")?.value;
       expect(contextA.cookie).toBeTruthy();
+      // The engine is a production build on plain http: Safari drops a Secure
+      // cookie there, and the link would sign nobody in.
+      expect(openedA.headers.get("set-cookie")).toMatch(/; HttpOnly/i);
+      expect(openedA.headers.get("set-cookie")).not.toMatch(/; Secure/i);
       const learnerA = findLearnerBySessionToken(contextA.cookie ?? "");
       expect(learnerA?.quotaProfile).toBe("local");
       // Repeating the same link never signs in again.

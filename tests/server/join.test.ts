@@ -53,10 +53,14 @@ describe("POST /join/[token]/continue", () => {
     expect(uses(token)).toBe(1);
   });
 
-  it("marks the cookie Secure in production", async () => {
+  it.each([
+    ["https://gloss.example", true],
+    ["http://127.0.0.1:4377", false],
+  ])("marks the cookie Secure by the public address %s, not by the build", async (publicUrl, secure) => {
     vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("GLOSSY_PUBLIC_URL", publicUrl);
     try {
-      expect((await post(newInvite())).cookies.get(cookieName())?.secure).toBe(true);
+      expect((await post(newInvite())).cookies.get(cookieName())?.secure).toBe(secure);
     } finally {
       vi.unstubAllEnvs();
     }
