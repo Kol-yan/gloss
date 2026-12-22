@@ -740,6 +740,8 @@ describe("dictation settings", () => {
       "learning-journal-status", "learning-import-confirmation", "learning-import-confirm", "learning-import-cancel",
       "forget-texts", "forget-texts-confirmation", "forget-texts-confirm", "forget-texts-cancel", "open-editor",
       "version", "accessibility-error", "check-as-you-type-note", "open-practice",
+      "copy-signin-link", "practice-status", "signin-link-error",
+      "build-channel", "dictation-unavailable-note", "check-unavailable-note",
     ];
     const elements = new Map(ids.map((id) => [id, mockElement()]));
     elements.get("dictation-shortcut")!.options = ["rightCommand", "rightOption", "rightControl", "custom"].map((value) => ({
@@ -768,7 +770,7 @@ describe("dictation settings", () => {
       .replace(/^import .* from "\.\/automatic-check";\n/m, "")
       .replace(/^import \{ renderDisabledPrograms \} from "\.\/disabled-programs";\n/m, "")
       .replace(/^import \{\n[\s\S]*?\} from "\.\/learning-journal";\n/m, "")
-      .replace(/^import \{ checkAsYouTypeNote, generalStatus, permissionView, tipShift \} from "\.\/general-view";\n/m, "")
+      .replace(/^import \{[^}]*\} from "\.\/general-view";\n/m, "")
       .replace(/^import type \{ Overview \} from "\.\/types";\n/m, "")
       .replace(/^import type \{ ForgetTextsResponse \} from "[^"]+";\n/m, "")
       .replaceAll("import.meta.url", '"http://localhost"');
@@ -779,6 +781,7 @@ describe("dictation settings", () => {
       checkAsYouTypeNote: () => "",
       permissionView,
       tipShift,
+      buildChannelLabel: () => "",
       renderDisabledPrograms: () => undefined,
       learningJournalExportFailureMessage: () => "Export failed.",
       learningJournalExportMessage: () => "Saved.",
