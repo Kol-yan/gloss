@@ -14,6 +14,7 @@ import { ConflictError, InvalidRequestError, NotFoundError } from "../errors";
 import { newId } from "../ids";
 import { dayLabel, nextPracticeLabel } from "./labels";
 import { addSavedWordToOpenRound } from "./sessions";
+import { logPracticeFailure } from "./log";
 
 // Latest events kept per expression in the list; older ones stay in the database.
 const MAX_ENTRIES_PER_EXPRESSION = 30;
@@ -89,7 +90,8 @@ export function createExpression(
   if (created) {
     try {
       addSavedWordToOpenRound(learner.id, result.expression.id, deps);
-    } catch {
+    } catch (error) {
+      logPracticeFailure("join_open_round", error);
       // The word still comes first in the next round.
     }
   }

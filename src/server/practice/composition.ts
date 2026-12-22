@@ -21,6 +21,7 @@ import { resolveProviderAccess, resolveTextRoute, type ProviderAccess } from "..
 import { ModelNotConfiguredError, UnknownModelError } from "../models/errors";
 import { PRACTICE_OUTPUT_ROLE } from "../models/roles";
 import type { SessionWord, WordStatus } from "./word-source";
+import { logPracticeFailure } from "./log";
 
 // The existing free-sentence task: "Write a sentence using <word>."
 export const OWN_SENTENCE_TASK_TYPE = "use_in_sentence" as const;
@@ -144,6 +145,7 @@ export function readLessonWordsOfTheDay(
     const access = resolveProviderAccess(learner.id, providerAccess, tx);
     resolveTextRoute(access, config, PRACTICE_OUTPUT_ROLE.tier);
   } catch (error) {
+    logPracticeFailure("daily_lesson_route", error);
     if (error instanceof AiDisabledError || error instanceof ModelNotConfiguredError || error instanceof UnknownModelError) {
       return NOT_APPLIED;
     }
