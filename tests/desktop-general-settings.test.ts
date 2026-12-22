@@ -73,40 +73,42 @@ describe("Check as I type versus macOS consent", () => {
     expect(checkAsYouTypeNote({ os: "macos", accessibility: "missing", settings: { checkAsYouType: false } } as never)).toBe("");
     expect(checkAsYouTypeNote({ os: "windows", accessibility: "notRequired", settings: { checkAsYouType: true } } as never)).toBe("");
   });
-  it("opens Practice from General through the browser handoff, not the editor", () => {
+  it("has one Open Practice button that opens the default browser", () => {
     const html = readFileSync("desktop/settings.html", "utf8");
     const general = html.slice(html.indexOf('<main data-page="general">'), html.indexOf('<main data-page="shortcuts" hidden>'));
     expect(general).toContain('id="open-practice"');
-    expect(general).toContain(">Open Practice</button>");
+    expect(general.match(/>Open Practice</g)).toHaveLength(1);
+    expect(html).not.toContain("Open Practice in Chrome");
+    expect(html).not.toContain("open-practice-chrome");
     const settings = readFileSync("desktop/src/settings.ts", "utf8");
-    expect(settings).toContain('openPractice.addEventListener("click", () => void invoke("open_practice"))');
-    expect(settings).not.toContain('openPractice.addEventListener("click", () => void invoke("open_editor"))');
+    expect(settings).toContain('runPracticeAction(openPractice, practiceStatus, "open_practice")');
+    expect(settings).not.toContain("Practice opened");
     const commands = readFileSync("desktop/src-tauri/src/commands.rs", "utf8");
-    expect(commands).toContain("pub fn open_practice(app: AppHandle)");
-    expect(commands).toContain("tray::open_practice(&app)");
+    expect(commands).toContain("crate::windows::open_practice(&app).await");
+    expect(commands).not.toContain("open_practice_in_chrome");
+    const handlers = readFileSync("desktop/src-tauri/src/lib.rs", "utf8");
+    expect(handlers).toContain("commands::open_practice,");
+    expect(handlers).not.toContain("open_practice_in_chrome");
     expect(readFileSync("desktop/src-tauri/src/tray.rs", "utf8")).toContain('PRACTICE_PATH: &str = "/practice"');
-    expect(readFileSync("desktop/src-tauri/src/lib.rs", "utf8")).toContain("commands::open_practice,");
   });
-  it("offers Chrome by bundle and a copied fresh link beside Open Practice, with errors shown", () => {
-    // Bundle selection, the no-fallback error and the transient clipboard
-    // write are covered behaviourally by the Rust tests in
-    // practice_browser_tests (windows.rs), which run the production-path
-    // seam against a fake opener/clipboard — not by source-text search.
-    const windows = readFileSync("desktop/src-tauri/src/windows.rs", "utf8");
-    expect(windows).toContain('settings_page_from_url("gloss://settings/general"), Some("general")');
-    // The general page is a real Settings page the linked-page handler accepts.
-    const aiSettings = readFileSync("desktop/src/ai-settings.ts", "utf8");
-    expect(aiSettings).toContain('const PAGES: readonly Page[] = ["general",');
-    expect(aiSettings).toContain("if (!name || !PAGES.includes(name as Page)) return;");
-    expect(aiSettings).toContain('show("general")');
-    expect(windows).not.toContain("open_url(url, None::<&str>)\n    }\n    let url = format!");
-    const settings = readFileSync("desktop/src/settings.ts", "utf8");
-    expect(settings).toContain('"open_practice_in_chrome"');
-    expect(settings).toContain('"copy_practice_signin_link"');
-    expect(settings).toContain("practiceStatus.textContent = errorMessage(failure)");
+  it("keeps Copy sign-in link in Advanced, with each failure under its own row", () => {
     const html = readFileSync("desktop/settings.html", "utf8");
-    expect(html).toContain('id="open-practice-chrome"');
-    expect(html).toContain('id="copy-signin-link"');
+    const advanced = html.slice(html.indexOf('<details id="advanced"'), html.indexOf("</details>", html.indexOf('<details id="advanced"')));
+    expect(advanced).toContain('id="copy-signin-link"');
+    expect(html.match(/id="copy-signin-link"/g)).toHaveLength(1);
+    expect(advanced).toContain('<p id="signin-link-error" class="row-error" role="alert"></p>');
+    expect(html).toContain('<p id="practice-status" class="row-error" role="alert"></p>');
+    const settings = readFileSync("desktop/src/settings.ts", "utf8");
+    expect(settings).toContain('"copy_practice_signin_link"');
+    expect(settings).toContain("problem.textContent = errorMessage(failure)");
+    const css = readFileSync("desktop/src/general.css", "utf8");
+    expect(css).toMatch(/\.row-error:empty \{\s*display: none;/);
+  });
+  it("opens the editor page from the tray item named Open gloss editor", () => {
+    const tray = readFileSync("desktop/src-tauri/src/tray.rs", "utf8");
+    expect(tray).toContain('MenuItem::with_id(app, "open", "Open gloss editor"');
+    expect(tray).toContain('"open" => open_editor(app)');
+    expect(tray).toMatch(/pub fn open_editor\(app: &AppHandle\) \{\s*open_local_page\(app, "\/editor"\);/);
   });
   it("shows the Settings failure where the button is", () => {
     const html = readFileSync("desktop/settings.html", "utf8");
@@ -128,6 +130,7 @@ describe("General page markup", () => {
     "Dictation needs it. macOS asks the first time you dictate.",
     "Paste it into the browser extension to connect it by hand.",
     "Your words, progress and practice. They stay on this Mac.",
+    "Paste the link into that browser. It works once.",
     "gloss needs it to check text in other apps and to hear the dictation key.",
     "Dictation needs it to hear you.",
   ];
@@ -218,7 +221,7 @@ describe("General copy limits", () => {
     expect(labels.length).toBeGreaterThan(0);
     for (const label of labels) {
       // The Advanced editor entry is the one named route out of Settings.
-      if (label.trim() === "Open the gloss editor" || label.trim() === "Open Practice in Chrome") continue;
+      if (label.trim() === "Open the gloss editor") continue;
       expect(words(label)).toBeLessThanOrEqual(3);
     }
   });

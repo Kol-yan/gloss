@@ -631,12 +631,6 @@ pub fn open_editor(app: &AppHandle) {
     open_local_page(app, "/editor");
 }
 
-/// Practice through the same desktop -> local browser handoff the tray
-/// uses. Independent of the tray icon and of Accessibility consent.
-pub fn open_practice(app: &AppHandle) {
-    open_local_page(app, PRACTICE_PATH);
-}
-
 pub(crate) fn open_local_page(app: &AppHandle, path: &str) {
     windows::open_local_page(app, path);
 }

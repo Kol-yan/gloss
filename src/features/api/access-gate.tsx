@@ -34,9 +34,9 @@ export function LocalDesktopPanel() {
       <div>
         <h1 className="text-xl font-semibold">Open this page from the Gloss app</h1>
         <p className="mt-2 text-sm leading-relaxed text-ink-muted">
-          In the Gloss app, go to General → Practice and choose “Open Practice in Chrome” or
-          “Copy sign-in link”, then paste the link in this browser. It works once and expires
-          soon. No provider key is needed here.
+          In the Gloss app, go to General → Advanced and choose “Copy sign-in link”, then paste
+          the link in this browser. It works once and expires soon. No provider key is needed
+          here.
         </p>
         <p className="mt-2 text-sm leading-relaxed text-ink-muted">
           <a className="underline" href="gloss://settings/general">Open Gloss</a>

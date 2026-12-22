@@ -860,13 +860,8 @@ pub fn open_editor(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn open_practice(app: AppHandle) {
-    tray::open_practice(&app);
-}
-
-#[tauri::command]
-pub async fn open_practice_in_chrome(app: AppHandle) -> CommandResult<()> {
-    crate::windows::open_practice_in_chrome(&app).await
+pub async fn open_practice(app: AppHandle) -> CommandResult<()> {
+    crate::windows::open_practice(&app).await
 }
 
 #[tauri::command]

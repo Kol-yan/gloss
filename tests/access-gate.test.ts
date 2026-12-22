@@ -30,7 +30,8 @@ describe("access fallback when the free guest path is unavailable", () => {
   it("explains the app sign-in path for a bare local URL instead of asking for a browser key", () => {
     const html = renderToStaticMarkup(createElement(LocalDesktopPanel));
     expect(html).toContain("Open this page from the Gloss app");
-    expect(html).toContain("Open Practice in Chrome");
+    expect(html).toContain("General → Advanced");
+    expect(html).not.toContain("Chrome");
     expect(html).toContain("Copy sign-in link");
     expect(html).toContain("No provider key is needed here");
     expect(html).toContain('href="gloss://settings/general"');
