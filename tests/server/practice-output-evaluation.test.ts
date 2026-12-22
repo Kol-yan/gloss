@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { getConfig } from "@/server/config";
 import { BudgetExhaustedError } from "@/server/errors";
 import { PRACTICE_OUTPUT_ROLE } from "@/server/models/roles";
-import { evaluatePracticeOutput } from "@/server/practice/output-evaluation";
+import { evaluatePracticeOutput, parsePracticeOutput } from "@/server/practice/output-evaluation";
 import { chatReply, db, fetchMock, installApp, login } from "./helpers/app";
 
 installApp();
@@ -136,6 +136,23 @@ describe("budgeted practice output evaluation", () => {
       meaning: "discuss something with someone", partOfSpeech: "verb phrase",
       response: "We talked about the plan yesterday.",
     })).resolves.toMatchObject({ verdict: "pass" });
+  });
+
+  it("never shows rubric wording and keeps the model's example sentence", () => {
+    const parsed = parsePracticeOutput(JSON.stringify({
+      sense: "none",
+      checks: checklist("define_in_own_words", "Target sense understood"),
+      feedback: "The target sense was not understood.",
+      gotIt: "Your explanation is semantically correct.",
+      fix: "Think of an alarm clock in the morning.",
+      example: "My alarm will go off at seven.",
+      suggestedRewrite: "",
+    }), "define_in_own_words");
+    expect(parsed).toMatchObject({
+      verdict: "fail", fix: "Think of an alarm clock in the morning.", example: "My alarm will go off at seven.",
+    });
+    expect(parsed?.gotIt).toBeUndefined();
+    expect(parsed?.feedback).toBe("Your answer does not match the meaning. Read it below and look at the example.");
   });
 
   it("fails a blank answer without a model call", async () => {

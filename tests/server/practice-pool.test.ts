@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { setAiEnabled } from "@/server/budget";
+import { getQuotaUsage, reserve, setAiEnabled } from "@/server/budget";
 import { PRACTICE_QUALITY_MAX_COST_MICROS } from "@/server/budget/provider-request";
-import { loadConfig } from "@/server/config";
+import { loadConfig, QUOTA_PROFILES } from "@/server/config";
 import { newId } from "@/server/ids";
 import { AiDisabledError, BudgetExhaustedError, NotFoundError, QuotaExceededError } from "@/server/errors";
 import { ModelOutputError } from "@/server/models/errors";
@@ -493,7 +493,7 @@ describe("practice exercise pool", () => {
       expect(state.db.prepare("SELECT confusables_json FROM practice_word_data WHERE learner_id = ? AND expression_id = ?")
         .get(state.learnerId, state.expressionId)).toEqual({ confusables_json: JSON.stringify(["rain date"]) });
       expect(state.db.prepare("SELECT kind, max_cost_micros, status FROM usage_reservations WHERE learner_id = ?").all(state.learnerId))
-        .toEqual([expect.objectContaining({ kind: "detect", max_cost_micros: expect.any(Number), status: "settled" })]);
+        .toEqual([expect.objectContaining({ kind: "practice", max_cost_micros: expect.any(Number), status: "settled" })]);
       expect(state.db.prepare("SELECT COUNT(*) AS n FROM practice_exercise_history WHERE learner_id = ?").get(state.learnerId)?.n).toBe(2);
     } finally { state.cleanup(); }
   });
@@ -612,7 +612,7 @@ describe("practice exercise pool", () => {
     const state = setup();
     const valid = bundle("partial").exercises;
     const payload = { wordData: bundle().wordData, exercises: [valid[0], null, { ...valid[2], options: [TARGET, TARGET, "a", "b"] },
-      valid[1], valid[4], valid[5], { ...valid[6], hint: TARGET }, { ...valid[7], answer: "wrong" }] };
+      valid[1], valid[4], valid[5], { ...valid[6], fillAnswers: 7 }, { ...valid[7], answer: "wrong" }] };
     expect(parseBundle(JSON.stringify(payload), TARGET, MEANING, new Set())?.exercises).toHaveLength(4);
     const fetchMock = installResponse(bundle("corrected"));
     fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify({
@@ -682,7 +682,52 @@ describe("practice exercise pool", () => {
     } finally { state.cleanup(); }
   });
 
-  it("enforces the per-call cap, kill switch, and detect quota before transport", async () => {
+  it("prepares practice when the checking allowance is used up, and leaves that allowance alone", async () => {
+    const state = setup();
+    installResponse(bundle("own-quota"));
+    try {
+      for (let i = 0; i < QUOTA_PROFILES.judge.detect; i++) {
+        reserve({ learnerId: state.learnerId, kind: "detect", role: "detect", requestId: `check-${i}`, units: 1, maxCostMicros: 0 },
+          { db: state.db, now: AT, config: state.config });
+      }
+      const learner = { id: state.learnerId, quotaProfile: "judge" as const };
+      const before = getQuotaUsage(learner, { db: state.db, now: AT, config: state.config });
+      expect(before.detect.used).toBe(before.detect.limit);
+      await takePoolExercise(state.learnerId, state.expressionId, 1, { db: state.db, now: AT, config: state.config });
+      const after = getQuotaUsage(learner, { db: state.db, now: AT, config: state.config });
+      expect(after.practice.used).toBe(1);
+      expect(after.detect).toEqual(before.detect);
+      // One request is one ledger row, whatever its kind.
+      expect(state.db.prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE role = 'practice_pool'").get()?.n).toBe(1);
+    } finally { state.cleanup(); }
+  });
+
+  it("reads a reply from a provider that does not enforce the schema", () => {
+    const loose = bundle("loose");
+    const exercises = loose.exercises.map((exercise) => {
+      const copy: Record<string, unknown> = { ...exercise, expression: TARGET };
+      if (exercise.rung !== 4) { copy.acceptedAnswers = ""; copy.fillAnswers = ""; }
+      else copy.options = "";
+      delete copy.prompt;
+      delete copy.example;
+      return copy;
+    });
+    const parsed = parseBundle(JSON.stringify({ wordData: { origin: `From ${TARGET}.`, collocations: "" }, exercises }), TARGET, MEANING, new Set());
+    expect(parsed?.exercises).toHaveLength(8);
+    expect(parsed?.exercises.every((exercise) => exercise.prompt.length > 4)).toBe(true);
+    expect(parsed?.wordData).toMatchObject({ origin: "", collocations: [] });
+  });
+
+  it("drops a leading \"to\" from every meaning option, so it does not mark the answer", () => {
+    const generated = bundle("infinitive");
+    generated.exercises[0].options = [`to ${MEANING}`, "to accept immediately", "cancel permanently", "to ask for directions"];
+    generated.exercises[0].answer = `to ${MEANING}`;
+    const first = parseBundle(JSON.stringify(generated), TARGET, MEANING, new Set())?.exercises[0];
+    expect(first?.answer).toBe(MEANING);
+    expect(first?.options?.some((option) => option.startsWith("to "))).toBe(false);
+  });
+
+  it("enforces the per-call cap, kill switch, and practice quota before transport", async () => {
     const state = setup();
     const fetchMock = installResponse(bundle());
     try {
@@ -690,8 +735,10 @@ describe("practice exercise pool", () => {
       setAiEnabled(false, { db: state.db, now: AT, config: state.config });
       await expect(takePoolExercise(state.learnerId, state.expressionId, 1, { db: state.db, now: AT, config: state.config })).rejects.toBeInstanceOf(AiDisabledError);
       setAiEnabled(true, { db: state.db, now: AT, config: state.config });
-      for (let i = 0; i < 30; i++) state.db.prepare(`INSERT INTO usage_reservations (id, learner_id, kind, request_id, units, max_cost_micros, actual_cost_micros, status, created_at)
-        VALUES (?, ?, 'detect', ?, 1, 0, 0, 'settled', ?)`).run(newId(), state.learnerId, `prior-${i}`, AT.toISOString());
+      // A used-up checking allowance does not stop practice; its own one does.
+      const fill = (kind: "detect" | "practice", count: number) => { for (let i = 0; i < count; i++) state.db.prepare(`INSERT INTO usage_reservations (id, learner_id, kind, request_id, units, max_cost_micros, actual_cost_micros, status, created_at)
+        VALUES (?, ?, ?, ?, 1, 0, 0, 'settled', ?)`).run(newId(), state.learnerId, kind, `prior-${i}`, AT.toISOString()); };
+      fill("practice", QUOTA_PROFILES.judge.practice);
       await expect(takePoolExercise(state.learnerId, state.expressionId, 1, { db: state.db, now: AT, config: state.config })).rejects.toBeInstanceOf(QuotaExceededError);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(state.db.prepare("SELECT COUNT(*) AS n FROM usage_reservations WHERE learner_id = ? AND request_id LIKE 'practice-pool:%'").get(state.learnerId)?.n).toBe(0);
