@@ -203,6 +203,7 @@ build an unpacked package or ZIP with:
 ```bash
 npm run extension:package
 npm run extension:zip
+npm run extension:zip -- --store
 ```
 
 Run `npm test` for unit tests and `npm run test:extension:e2e` for the
@@ -228,20 +229,24 @@ and the replacement flag refuses every other fixed path. Reload Chrome from
 `about:debugging#/runtime/this-firefox`, choose **This Firefox**, choose
 **Load Temporary Add-on…**, then select `manifest.json` in the Firefox output
 folder. The temporary add-on ends with that Firefox session. Rebuilding at the
-fixed paths keeps the Chrome extension ID and browser settings. The Chrome Web
-Store ZIP remains a separate package.
+fixed paths keeps the browser settings. Every Chrome build has the same permanent
+ID, except the package for the Chrome Web Store, which assigns its own.
 
 ## Store package
 
 ```bash
 npm run extension:package
 npm run extension:zip
+npm run extension:zip -- --store
 ```
 
 The first command builds Chrome and Firefox unpacked packages in sibling
 folders under a temporary directory and prints both paths.
 `npm run extension:zip` builds the Chrome production package,
-then writes a versioned ZIP to a temporary directory and prints its path.
+then writes a versioned ZIP to a temporary directory and prints its path. With
+`--store` the ZIP is for the Chrome Web Store: its manifest has no `key`, and the
+ID from the store must be in the Mac app first
+([how to](../docs/releasing.md#the-extension-id-and-the-chrome-web-store)).
 Both outputs default outside the repository; set `GLOSS_EXTENSION_PACKAGE_OUT`
 or `GLOSS_EXTENSION_ZIP_OUT` to choose another empty package directory or new
 ZIP path outside a Git worktree. To rebuild the same unpacked folder every time, set
